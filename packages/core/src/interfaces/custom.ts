@@ -6,6 +6,7 @@
  */
 import { defaultKv } from '@aura/kv-store';
 import { CustomInterfaceSchema, type CustomInterface } from '../types/manifest.js';
+import { safeParse3 } from '../types/zodCompat.js';
 
 export const CUSTOM_INTERFACES_KEY = { ns: 'os', key: 'interfaces' } as const;
 
@@ -15,7 +16,7 @@ export async function loadCustomInterfaces(): Promise<CustomInterface[]> {
     const raw = await kv.getValue<unknown[]>(CUSTOM_INTERFACES_KEY.ns, CUSTOM_INTERFACES_KEY.key);
     // Re-validate on read: a hand-edited or stale entry is skipped, never fatal.
     return (raw ?? []).flatMap((e) => {
-      const p = CustomInterfaceSchema.safeParse(e);
+      const p = safeParse3(CustomInterfaceSchema, e);
       return p.success ? [p.data] : [];
     });
   } finally {

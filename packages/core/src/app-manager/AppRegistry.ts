@@ -2,6 +2,7 @@ import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import chokidar from 'chokidar';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
+import { ZOD3 } from '../types/zodCompat.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
@@ -127,7 +128,7 @@ export class AppRegistry {
     const dir = this.opts.overlayAppsDir;
     const id = raw['id'];
     const overlay = dir && typeof id === 'string' ? readManifestOverlay(dir, id) : null;
-    return AppManifestSchema.parse(applyManifestOverlay(raw, overlay));
+    return AppManifestSchema.parse(applyManifestOverlay(raw, overlay), ZOD3);
   }
 
   private handleUnlink(manifestPath: string, scope: ScopeDefinition): void {
