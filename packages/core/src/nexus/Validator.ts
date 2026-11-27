@@ -7,6 +7,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
+import { safeParse3 } from '../types/zodCompat.js';
 
 /** An install refused before the owner's approval and before anything was written, with its D105 body. */
 export class InstallRefusedError extends Error {
@@ -40,9 +41,9 @@ export function validateStagedDir(stagingDir: string): AppManifest {
       `app.manifest.json is not valid JSON: ${(err as Error).message}`,
     ]);
   }
-  const result = AppManifestSchema.safeParse(parsed);
+  const result = safeParse3(AppManifestSchema, parsed);
   if (!result.success) {
-    const issues = result.error.issues.map(
+    const issues = result.issues.map(
       (i) => `${i.path.join('.') || '<root>'}: ${i.message}`,
     );
     throw new NexusValidationError(issues);
