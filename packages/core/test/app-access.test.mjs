@@ -62,7 +62,8 @@ test('an apps.view grant needs a target and the consumer installation; nothing e
   await assert.rejects(() => grants.grant(ML, 'apps.view', { by: BY, scope: appTargetScope('com.aura.sentinel', 'x') }), (e) => e instanceof GrantError && e.status === 409);
   await assert.rejects(() => grants.grant(ML, 'apps.view', { by: BY, scope: appTargetScope('com.aura.sentinel', ''), installationId: 'i1' }), (e) => e.status === 409);
   await assert.rejects(() => grants.grant(ML, 'notifications.locked', { by: BY, scope: appTargetScope('com.aura.sentinel', 'x') }), GrantError);
-  await assert.rejects(() => grants.grant(ML, 'notifications.locked', { by: BY, installationId: 'i1' }), GrantError);
+  // S1(b): every app grant is pinned to an installation (not only app-access ones), so one without it is refused.
+  await assert.rejects(() => grants.grant(ML, 'notifications.locked', { by: BY }), (e) => e instanceof GrantError && e.status === 409);
   await assert.rejects(() => grants.grant({ kind: 'apiKey', id: 'k1' }, 'apps.view', { by: BY, scope: appTargetScope('a.b', 'x'), installationId: 'i' }), GrantError);
   await assert.rejects(() => grants.grant(ML, 'apps.embed', { by: BY, scope: appTargetScope('a.b', 'x'), installationId: 'i' }), GrantError);
 });

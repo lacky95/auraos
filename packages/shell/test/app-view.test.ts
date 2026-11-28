@@ -47,7 +47,8 @@ const slotOf = (slot: number, label: string, instanceId: string | null) => ({ sl
 const rec = (appId: string, installationId: string, label: string) => ({
   installationId, appId, instanceScope: scope, baseName: label, state: 'active', slots: [slotOf(1, label, appId)], createdAt: 1,
 });
-const live = (instanceId: string) => ({ instanceId, port: appPort, state: 'resumed', inPool: false, sandbox: 'proot' });
+// D58: the runner names the upstream host (int-next).
+const live = (instanceId: string) => ({ instanceId, port: appPort, state: 'resumed', inPool: false, sandbox: 'proot', upstreamHost: '127.0.0.1' });
 
 const labels: Record<string, any> = {
   sentinel1: { status: 'active', record: rec(TARGET, T_INSTALL, 'sentinel1'), slot: slotOf(1, 'sentinel1', TARGET) },
