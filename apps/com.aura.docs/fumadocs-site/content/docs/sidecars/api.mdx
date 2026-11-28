@@ -41,7 +41,7 @@ entries at once and can reverse-proxy one of them as the app window. Its
 
 | `mode` | Containers run by | App needs | Notes |
 |---|---|---|---|
-| `'docker'` (default) | the SDK, over the docker socket | the `docker` tool | [App-managed](/docs/sidecars/app-managed) |
+| `'docker'` (default) | the SDK, over the docker socket | (no longer possible: no app gets the socket) | Fails; use `'os'`. [App-managed](/docs/sidecars/app-managed) |
 | `'os'` | the OS, through `osSidecars()` | `sidecars.spawn` | Each service is spawned as `{ template: service.name, takeover: true }`, plus `wait: { ready: true }` when it declares `readiness`. `onSeed` throws; use `services[].seed`. |
 | `'auto'` | `'os'` when the container has no docker socket but has a token, else `'docker'` | either | `host.mode` tells you what was picked |
 

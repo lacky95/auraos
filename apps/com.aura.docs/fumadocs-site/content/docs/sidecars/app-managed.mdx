@@ -1,17 +1,22 @@
 ---
 title: App-managed sidecars
-description: The original path, where your app runs docker itself through the SDK's docker mode, how it differs from the OS path, and how to migrate to mode 'os'.
+description: The original path, where an app ran docker itself through the SDK's docker mode. No app gets the Docker socket any more, so this page is how to migrate to mode 'os'.
 ---
 
 Before the OS could start sidecars, apps ran them themselves: the SDK's
 `createSidecars` in `mode: 'docker'` (the default), or a hand-rolled
-`docker run`. That keeps working unchanged. It needs `sandbox: "container"`
-and `"docker"` in `tools[]`; only then does the OS bind the host docker
-socket into the app, which makes the app **host root**.
+`docker run`, with the host Docker socket bound into the app.
 
-Use it only when the OS path can't do what you need: volumes outside your
-app's data (`volume` / `subpath`), or an app that runs docker anyway.
-Otherwise [migrate](#migrate-to-os-managed).
+**That no longer works.** No app container and no sidecar gets the Docker
+socket (Phase 5, J.7): `"docker"` in `tools[]` puts only the `docker` CLI on
+the app's PATH, never the socket, and a template with `inheritDockerSocket`
+is refused (403). An app that still calls `docker` or uses `mode: 'docker'`
+fails to start its sidecars. [Migrate to OS-managed sidecars](#migrate-to-os-managed)
+(`mode: 'os'`, permission `sidecars.spawn`). Removing the SDK's docker mode
+itself follows in Phase 6.
+
+The sections below describe how the docker mode behaved, as a reference for
+migrating an app that used it.
 
 ## Setup
 
@@ -61,13 +66,15 @@ one: the SDK accepts fields the OS has no use for (`volume`, `subpath`).
 - **`envInherit`** reads the controller's `process.env`. The OS path reads
   OS Context, then the app container's env.
 - **Privileged fields** (`privileged`, `capabilities`, `devices`, `publish`)
-  need no extra permission: the app is host root already.
+  needed no extra permission, because the app was host root. On the OS path
+  they need `sidecars.privileged`.
 
 ## Example: Hermes
 
-A foreign agent image with every flag on, including the docker socket (it
-spawns its own sandboxes), and its home on a `subpath`. Both are reasons to
-stay app-managed:
+How an app-managed manifest looked: a foreign agent image with every flag
+on, including the docker socket (it spawned its own sandboxes), and its home
+on a `subpath`. On this release it no longer starts (no socket, a `subpath`
+volume is refused on the OS path); shown only as a migration reference:
 
 ```jsonc
 "tools": ["bash", "node", "docker", "*"],
@@ -103,10 +110,10 @@ Going from `mode: 'docker'` to `mode: 'os'` is mostly a manifest change.
 + "permissions": ["sidecars.spawn"],
 ```
 
-Keep `"docker"` only if the app still needs it for something else, or a
-template sets `inheritDockerSocket` (refused without it). A template with
-`privileged`, `capabilities`, `devices` or `publish` also needs
-`sidecars.privileged`.
+Keep `"docker"` only if the app needs the `docker` CLI for something that
+needs no daemon; it never brings the socket. Drop `inheritDockerSocket`
+from every template (refused, 403). A template with `privileged`,
+`capabilities`, `devices` or `publish` also needs `sidecars.privileged`.
 
 **2. Volumes.** Plain volumes (`{ name, target }`) keep their data, nothing
 to do. The OS uses the same precedence as the SDK: an existing
@@ -139,7 +146,7 @@ re-seed. More: [Seeding](/docs/sidecars/templates#seeding).
   });
 ```
 
-`'auto'` works too, and picks `'os'` once the docker socket is gone. Or call
+`'auto'` works too: with no docker socket in the app it picks `'os'`. Or call
 `osSidecars().spawn({ template })` yourself for per-spawn options.
 
 **5. Switch over.** The app-managed container from before still runs under

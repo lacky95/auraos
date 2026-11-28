@@ -675,7 +675,7 @@ manages every `services[]` entry as a sidecar and reverse-proxies the
 | `mode` | Who runs them | Needs |
 |---|---|---|
 | `'os'` (recommended) | the OS, via `osSidecars()`; each service spawned as `{ template: service.name, takeover: true }`, waiting for its `readiness` when declared. `onSeed` throws, use `services[].seed`. | `sidecars.spawn` |
-| `'docker'` (default) | the SDK, over the docker socket ([app-managed](/docs/sidecars/app-managed)) | the `docker` tool |
+| `'docker'` (default) | the SDK, over the docker socket ([app-managed](/docs/sidecars/app-managed)). **No app gets the socket any more: it fails; use `'os'`** | (no longer possible) |
 | `'auto'` | `'os'` when there is no docker socket but a token, else `'docker'` | either |
 
 Moving an app from `'docker'` to `'os'`:
