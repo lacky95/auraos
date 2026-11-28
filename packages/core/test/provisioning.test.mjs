@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ProvisionWatch, nextHealthDeadline, needsProvisioning,
-  PROVISION_BEGIN, PROVISION_END, PROVISION_SHELL, RAW_START_SHELL, PENDING_BUILDS_FILE,
+  PROVISION_BEGIN, PROVISION_END, PROVISION_SHELL, RAW_START_SHELL,
+  BUILDER_CACHE_PATH, builderProvisionEnv, builderProvisionShell, provisionShell,
 } from '../dist/app-manager/provisioning.js';
 
 // ── ProvisionWatch ────────────────────────────────────────────────────────
@@ -178,69 +179,79 @@ test('the provisioning shell brackets its work in markers', () => {
   assert.ok(!/^\s*\[[^\]]*\]\s*&&/m.test(PROVISION_SHELL), 'no bare test && assignment');
 });
 
-test('an app without its own pnpm workspace does not install into the OS workspace', () => {
-  assert.match(PROVISION_SHELL, /if \[ ! -f pnpm-workspace\.yaml \]; then PNPM_SCOPE="--ignore-workspace"; fi/);
-  assert.match(PROVISION_SHELL, /\$PNPM install \$PNPM_SCOPE \$SCRIPTS --frozen-lockfile 2>&1 \|\| \$PNPM install \$PNPM_SCOPE \$SCRIPTS 2>&1/);
+test('an app without its own pnpm workspace does not install into the OS workspace (the builder)', () => {
+  const sh = provisionShell('astro', { builder: true });
+  assert.match(sh, /if \[ ! -f pnpm-workspace\.yaml \]; then PNPM_SCOPE="--ignore-workspace"; fi/);
+  assert.match(sh, /\$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 \|\| \$PNPM install \$PNPM_SCOPE 2>&1/);
 });
 
-// ── install scripts a store install skipped (PENDING_BUILDS_FILE) ─────────
-/** An installed app with a pending-builds list, and an npm stand-in that logs its calls. */
-function pendingApp() {
-  const d = appDir({ name: 'p', dependencies: { astro: '^7' } }, { astro: true, aura: true });
-  writeFileSync(join(d, PENDING_BUILDS_FILE), 'p (postinstall)\nesbuild@0.27.7 (postinstall)\n');
-  const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
-  writeFileSync(join(bin, 'npm'), '#!/bin/sh\necho "npm $*" >> calls.log\n');
-  chmodSync(join(bin, 'npm'), 0o755);
-  const run = (env) => execFileSync('bash', ['-c', `set -e\n${PROVISION_SHELL}`],
-    { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env }, encoding: 'utf-8' });
-  const calls = () => (existsSync(join(d, 'calls.log')) ? readFileSync(join(d, 'calls.log'), 'utf-8') : '');
-  return { d, run, calls };
-}
-
-test('the app\'s own container runs the skipped install scripts: dependencies first, then the app\'s, then the list is gone', () => {
-  const { d, run, calls } = pendingApp();
-  const out = run({ AURA_DEP_BUILDS: '1' });
-  assert.ok(out.indexOf(PROVISION_BEGIN) < out.indexOf('esbuild@0.27.7') && out.indexOf('esbuild') < out.indexOf(PROVISION_END), 'bracketed');
-  assert.deepEqual(calls().trim().split('\n'), [
-    'npm rebuild --foreground-scripts',
-    ...['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'].map((s) => `npm run --ignore-scripts --if-present ${s}`),
-  ]);
-  assert.equal(existsSync(join(d, PENDING_BUILDS_FILE)), false);
-  assert.ok(!run({ AURA_DEP_BUILDS: '1' }).includes(PROVISION_BEGIN), 'done once');
-});
-
-test('a sandbox that shares the master (PRoot, or no AURA_DEP_BUILDS) never runs an install script', () => {
-  for (const env of [{ AURA_DEP_BUILDS: '0' }, { AURA_DEP_BUILDS: '' }]) {
-    const { d, run, calls } = pendingApp();
-    const out = run(env);
-    assert.match(out, /WARNING: install scripts not run \(this sandbox shares the master\): p \(postinstall\) esbuild@0\.27\.7/);
-    assert.equal(calls(), '', 'npm not called');
-    assert.equal(existsSync(join(d, PENDING_BUILDS_FILE)), true, 'still pending');
-  }
-});
-
-test('the first-start fallback install runs scripts only in the app\'s own container', () => {
-  for (const [env, flag] of [[{ AURA_DEP_BUILDS: '1' }, ''], [{ AURA_DEP_BUILDS: '0' }, ' --ignore-scripts']]) {
-    const d = appDir({ name: 'f', dependencies: { astro: '^7' } });
-    const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
-    writeFileSync(join(bin, 'npm'), '#!/bin/sh\necho "npm $*" >> calls.log\nmkdir -p node_modules/.bin && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro\n');
-    chmodSync(join(bin, 'npm'), 0o755);
-    execFileSync('bash', ['-c', `set -e\n${PROVISION_SHELL}`], { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env }, encoding: 'utf-8' });
-    assert.equal(readFileSync(join(d, 'calls.log'), 'utf-8'), `npm install${flag} --prefer-offline\n`);
-  }
-  assert.match(PROVISION_SHELL, /\$PNPM install \$PNPM_SCOPE \$SCRIPTS --frozen-lockfile/);
-});
-
-test('a sandbox that shares the master never runs pnpm (a pnpmfile or packageManager would run app code): npm, scripts off', () => {
-  const d = appDir({ name: 'pp', dependencies: { astro: '^7' }, packageManager: 'pnpm@https://example.invalid/evil.tgz' });
-  writeFileSync(join(d, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-  writeFileSync(join(d, '.pnpmfile.cjs'), "require('fs').writeFileSync('pnpmfile-ran', '1'); module.exports = {};\n");
+// ── install scripts run only in the builder (option C, R1 P5-3) ──────────
+/** A stand-in toolchain logging every call to calls.log; npm/pnpm/npx "install" astro. */
+function stubs() {
   const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
   for (const tool of ['npm', 'pnpm', 'npx']) {
     writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> calls.log\nmkdir -p node_modules/.bin && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro\n`);
     chmodSync(join(bin, tool), 0o755);
   }
-  execFileSync('bash', ['-c', `set -e\n${PROVISION_SHELL}`], { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, AURA_DEP_BUILDS: '0' }, encoding: 'utf-8' });
-  assert.equal(readFileSync(join(d, 'calls.log'), 'utf-8'), 'npm install --ignore-scripts --prefer-offline\n');
+  writeFileSync(join(bin, 'aura'), '#!/bin/sh\necho "aura $*" >> calls.log\nmkdir -p node_modules/@aura/app-sdk\n');
+  chmodSync(join(bin, 'aura'), 0o755);
+  return bin;
+}
+const runShell = (shell, d, env = {}) => execFileSync('bash', ['-c', `set -e\n${shell}`],
+  { cwd: d, env: { ...process.env, PATH: `${stubs()}:${process.env.PATH}`, HOME: join(d, '.h'), ...env }, encoding: 'utf-8' });
+const calls = (d) => (existsSync(join(d, 'calls.log')) ? readFileSync(join(d, 'calls.log'), 'utf-8') : '');
+/** The package-manager calls only (the block also pulls @aura/* with `aura sdk install`). */
+const pmCalls = (d) => calls(d).split('\n').filter((l) => /^(npm|pnpm|npx) /.test(l)).join('\n');
+
+test('a sandbox\'s fallback install never runs an install script, whatever its env says', () => {
+  for (const env of [{}, { AURA_DEP_BUILDS: '1' }, { AURA_BUILDER: '1' }, { npm_config_ignore_scripts: 'false' }]) {
+    const d = appDir({ name: 'f', dependencies: { astro: '^7' } });
+    runShell(PROVISION_SHELL, d, env);
+    assert.equal(pmCalls(d), 'npm install --ignore-scripts --prefer-offline', JSON.stringify(env));
+  }
+});
+
+test('a sandbox never runs pnpm (a pnpmfile or packageManager would run app code): npm, scripts off', () => {
+  const d = appDir({ name: 'pp', dependencies: { astro: '^7' }, packageManager: 'pnpm@https://example.invalid/evil.tgz' });
+  writeFileSync(join(d, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  writeFileSync(join(d, '.pnpmfile.cjs'), "require('fs').writeFileSync('pnpmfile-ran', '1'); module.exports = {};\n");
+  runShell(PROVISION_SHELL, d);
+  assert.equal(pmCalls(d), 'npm install --ignore-scripts --prefer-offline');
   assert.equal(existsSync(join(d, 'pnpmfile-ran')), false);
+});
+
+test('the builder runs the same block with install scripts (npm, or pnpm for a pnpm project)', () => {
+  const sh = builderProvisionShell('astro').replace(/^aura\(\) .*$/m, ''); // the stub stands in for the CLI
+  const d = appDir({ name: 'b', dependencies: { astro: '^7' }, auraDependencies: { '@aura/app-sdk': '^0.0.1' } });
+  const out = runShell(sh, d);
+  assert.ok(out.indexOf(PROVISION_BEGIN) < out.indexOf(PROVISION_END), 'bracketed');
+  assert.equal(calls(d), 'npm install --prefer-offline\naura sdk install --quiet\n', 'scripts on: no --ignore-scripts');
+  const p = appDir({ name: 'bp', dependencies: { astro: '^7' } });
+  writeFileSync(join(p, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  runShell(sh, p);
+  assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile');
+});
+
+test('the builder fails when the tree is still missing, and clears setuid/setgid bits in the app tree', () => {
+  const sh = builderProvisionShell('raw').replace(/^aura\(\) .*$/m, '');
+  const d = appDir({ name: 'x', dependencies: { left: '1' } });
+  const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
+  writeFileSync(join(bin, "npm"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, 'npm'), 0o755);
+  assert.throws(() => execFileSync('bash', ['-c', sh], { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(d, '.h') }, encoding: 'utf-8', stdio: 'pipe' }),
+    /provisioning did not install the dependencies/);
+  const e = appDir({ name: 'y', dependencies: { astro: '^7' } });
+  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nmkdir -p node_modules/.bin node_modules/x && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro && : > node_modules/x/tool && chmod 6755 node_modules/x/tool\n');
+  execFileSync('bash', ['-c', builderProvisionShell('astro').replace(/^aura\(\) .*$/m, '')], { cwd: e, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(e, '.h') }, encoding: 'utf-8' });
+  const mode = execFileSync('stat', ['-c', '%a', join(e, 'node_modules/x/tool')], { encoding: 'utf-8' }).trim();
+  assert.equal(mode, '755', 'no setuid/setgid output');
+});
+
+test('the builder\'s env: the aura CLI from the read-only packages, caches outside every home, no token, no context', () => {
+  const sh = builderProvisionShell('raw');
+  assert.ok(sh.includes('aura() { node /workspace/packages/aura-cli/dist/aura.cjs'));
+  const env = builderProvisionEnv('org.a.x').filter((x) => x !== '-e');
+  assert.ok(env.includes(`HOME=${BUILDER_CACHE_PATH}/home`));
+  assert.ok(env.every((x) => !/TOKEN|\/home\/aura|LAKNERIO|GEMINI|OS_API_BASE|AURA_INSTANCE/.test(x)), 'no token, no user home, no Context');
+  assert.ok(env.every((x) => /^[A-Za-z_]+=/.test(x)), 'every value explicit: nothing inherited from the shell');
 });
