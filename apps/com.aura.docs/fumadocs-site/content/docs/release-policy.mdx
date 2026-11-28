@@ -1,9 +1,19 @@
 ---
 title: Release policy
-description: How AuraOS ships fixes and hotfixes (owner policy, 2026-11-28).
+description: How AuraOS ships features, fixes and hotfixes (owner policy, 2026-11-28).
 ---
 
-AuraOS ships changes on one of two paths, decided by their **impact on the live system**, not by how hard they are to build.
+AuraOS sorts every change into one of three categories, by its **impact on the live system**, not by how hard it is to build.
+
+| Category | What | Path |
+|---|---|---|
+| Feature | new functionality | the planned release train |
+| Fix | non-critical defects, or defects in unreleased functionality | the planned release train |
+| Hotfix | security vulnerabilities, significant regressions or critical defects in the live system | highest priority, deployed as soon as it is validated |
+
+## Feature
+
+New functionality ships with the planned release train (R1, R2, …), validated with that release. Something once called a hotfix is a feature if it adds functionality.
 
 ## Fix
 
