@@ -4,7 +4,8 @@
  *
  * No `/run/context` mount (stream C, Q7): an app's Context keys are exactly
  * what the kernel resolved for this start (`ctx.contextEnv`, declared AND
- * granted, context/grantedContext.ts). The runners only turn them into argv.
+ * granted, context/grantedContext.ts). The runners only hand them over: the
+ * container runner in the start's env file (runtimes/container/envFile.ts), never as argv.
  */
 import { join } from 'node:path';
 import type { VolumeEntry } from '../../context/VolumeStore.js';
@@ -21,14 +22,6 @@ export function containerContextMounts(o: { appDataVolume: string; volumes: Volu
   ]);
 }
 
-/**
- * The granted context env as `-e` pairs. Pushed BEFORE the fixed OS vars, so
- * docker's last-wins semantics keep a context key named e.g. APP_ID / PATH /
- * HOME from clobbering an OS-critical variable.
- */
-export function containerContextEnv(contextEnv: Record<string, string> | undefined): string[] {
-  return Object.entries(contextEnv ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-}
 
 /**
  * PRoot binds of the Context Volumes (proot binds are RW regardless of mode).

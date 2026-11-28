@@ -39,6 +39,11 @@
 // Root requests (owner decision 5-main item 3, new fixture `approved-root`):
 // an approved root request runs as --user 0:0 with cap-drop ALL and
 // no-new-privileges; every other fixture is unchanged.
+// L5 (Sentinel snapshot, security fix): the infrastructure env, the Context
+// keys and the instance token leave the command line for the start's env file
+// (runtimes/container/envFile.ts). The container column records it where
+// docker gets it, `--env-file` right after `run`, as the file's lines in
+// order; every other argv entry is unchanged.
 //
 // Run via: node tools/run-tests.mjs --only=core
 
@@ -198,7 +203,12 @@ async function containerArgv(fx) {
   const instanceId = `${m.id}-1`;
   const ctx = { appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, instanceId), contextEnv: { ...fx.contextEnv }, ...fx.ctx };
   const argv = runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, fx.volumes, fx.term ?? null);
-  return norm(noSocket(argv));
+  return norm(withEnvFile(noSocket(argv), runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx)));
+}
+
+/** The argv as docker gets it (envFile.ts): `--env-file` after the subcommand, recorded as the file's lines. */
+function withEnvFile(argv, lines) {
+  return lines.length ? [argv[0], '--env-file', lines, ...argv.slice(1)] : argv;
 }
 
 /** The app identity a PRoot fixture without one runs as (PRoot refuses root, R2). */
@@ -383,7 +393,8 @@ test('Normal layout: container and build argv match golden/spawn-args-normal.jso
     const m = manifest(fx.manifest);
     const instanceId = `${m.id}-1`;
     const ctx = { appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, instanceId), contextEnv: { ...fx.contextEnv }, ...fx.ctx };
-    out[name] = norm(noSocket(runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, fx.volumes, fx.term ?? null)));
+    out[name] = norm(withEnvFile(noSocket(runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, fx.volumes, fx.term ?? null)),
+      runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx)));
   }
   const buildDir = join(dataDir, 'scopes', 'users', 'default', 'apps', 'io.golden.build');
   mkdirSync(buildDir, { recursive: true });

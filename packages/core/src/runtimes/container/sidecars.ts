@@ -18,7 +18,8 @@
  * `aura.parent` makes the runner's reaper treat it like any sidecar (removed
  * on stop and crash, skipped by orphan adoption). Every docker call is async:
  * dynamic sidecars come in bursts, and the kernel's event loop serves every
- * app at once. Argv is golden (test/golden-workload-args.test.mjs).
+ * app at once. Argv is golden (test/golden-workload-args.test.mjs). Env never
+ * travels as argv: a create, seed or exec hands docker an env file (envFile.ts).
  *
  * The runner's facts are handed in (no runtime import of app-manager, D97).
  */
@@ -35,6 +36,7 @@ import { containerHomeMount } from '../spawn/homeArgs.js';
 import { LOGICAL_HOME_PATH as SHARED_HOME_PATH } from '../../homes/types.js';
 import { MOUNT_ROOT_PATH, MY_TOOLS_PATH } from '../spawn/paths.js';
 import { systemTreeMount, systemTreeNodeModules } from '../spawn/systemTreeArgs.js';
+import { envFileLines, withEnvFile } from './envFile.js';
 
 /** What the sidecar mechanism needs of the container runner. */
 export interface ContainerSidecarFacts {
@@ -54,8 +56,16 @@ const BOOT_CHECK_MS = 400;
 
 interface DockerResult { code: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean }
 
-/** Run docker; never rejects — the caller decides what a non-zero exit means. */
-function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number } = {}): Promise<DockerResult> {
+/**
+ * Run docker; never rejects — the caller decides what a non-zero exit means
+ * (only an env file that can't be written does). `envFile`: the call's env
+ * lines (envFileLines), handed over as `--env-file` (envFile.ts), never as argv.
+ */
+function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number; envFile?: readonly string[] } = {}): Promise<DockerResult> {
+  return withEnvFile(args, opts.envFile ?? [], (argv) => dockerRun(argv, opts));
+}
+
+function dockerRun(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number }): Promise<DockerResult> {
   return new Promise((resolve) => {
     // Own timer instead of execFile's `timeout`: the docker CLI forwards the
     // SIGTERM to the exec'd process and then exits CLEANLY, so execFile
@@ -86,8 +96,8 @@ function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxB
   });
 }
 
-async function dockerOk(args: string[], what: string, timeoutMs?: number): Promise<string> {
-  const r = await docker(args, { timeoutMs });
+async function dockerOk(args: string[], what: string, timeoutMs?: number, envFile?: readonly string[]): Promise<string> {
+  const r = await docker(args, { timeoutMs, ...(envFile ? { envFile } : {}) });
   if (r.code !== 0) throw new Error(`${what}: ${r.stderr.trim() || `docker exited ${r.code}`}`);
   return r.stdout;
 }
@@ -167,10 +177,13 @@ async function rootHomeUser(req: RuntimeWorkloadCreate): Promise<string> {
   return verified;
 }
 
-/** The `docker create` argv of one OS sidecar (golden: test/golden-workload-args.test.mjs). */
+/** One OS sidecar's `docker create`: its argv and its env file's lines (envFile.ts). */
+export interface SidecarCreate { args: string[]; envFile: string[] }
+
+/** The `docker create` of one OS sidecar (golden: test/golden-workload-args.test.mjs). */
 export async function sidecarCreateArgs(
   req: RuntimeWorkloadCreate, rt: SidecarRuntimeFacts, facts: { mountRootSubpath(consumer: string): string; baseImage: string; network?: string },
-): Promise<string[]> {
+): Promise<SidecarCreate> {
   const { instanceId, appId, spec } = req;
   // B12b: a root installation's home sidecar: verified non-root and unable to escalate, else refused here.
   // (a) first, then (c): no nosuid home here, so a verified user is refused too (sidecarIdentityArgs has its flags).
@@ -208,11 +221,7 @@ export async function sidecarCreateArgs(
     ...volumeArgs(spec),
     // inheritHome: the app's own App Home (spawn/homeArgs.ts): the sidecar doesn't exceed its app.
     ...homeMount,
-    // HOME after the template env (a template can't point it elsewhere while
-    // the mount is there); identity last: a template env key can't replace
-    // the OS's own values.
-    ...Object.entries({ ...req.env, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity })
-      .flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+    // The env (template env, HOME, identity with the token) is in the env file, below.
     ...spec.capabilities.flatMap((c) => ['--cap-add', c]),
     ...spec.devices.flatMap((d) => ['--device', d]),
     ...(spec.privileged ? ['--privileged'] : []),
@@ -232,7 +241,10 @@ export async function sidecarCreateArgs(
       '-e', `AURA_MOUNT_ROOT=${MOUNT_ROOT_PATH}`);
   }
   a.push(spec.image, ...spec.command);
-  return a;
+  // HOME after the template env (a template can't point it elsewhere while
+  // the mount is there); identity last: a template env key can't replace
+  // the OS's own values. Docker reads the file before every `-e` above.
+  return { args: a, envFile: envFileLines({ ...req.env, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity }) };
 }
 
 async function inspect(ref: string): Promise<RuntimeWorkloadState | null> {
@@ -307,20 +319,19 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       // lets the reaper remove it if the instance dies mid-seed.
       const args = ['run', '--rm', '--network', rt.network, ...rawSocketArgs(spec), '--label', 'aura.mount=1', '--label', `aura.parent=${instanceId}`,
         ...volumeArgs(spec),
-        ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
         ...(spec.user ? ['--user', spec.user] : []),
         ...(spec.workdir ? ['--workdir', spec.workdir] : []),
         spec.image, ...spec.seed!.command];
-      const r = await docker(args, { timeoutMs: 10 * 60_000 });
+      const r = await docker(args, { timeoutMs: 10 * 60_000, envFile: envFileLines(env) });
       if (r.code !== 0) throw new Error(`seed for ${spec.name} failed: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
     },
     async create(req) {
       // D107: mandatory isolation is this runtime's to enforce (its feature says so), or the create is refused.
       const network = req.spec.network === 'instance' ? runner.isolatedNetwork(req.instanceId) : undefined;
-      const args = await sidecarCreateArgs(req, runner.sidecarRuntime(), {
+      const { args, envFile } = await sidecarCreateArgs(req, runner.sidecarRuntime(), {
         mountRootSubpath: (c) => runner.mountRootSubpath(c), baseImage: opts.baseImage, ...(network ? { network } : {}),
       });
-      return (await dockerOk(args, `docker create ${sidecarContainerName(req.instanceId, req.spec.name)}`)).trim();
+      return (await dockerOk(args, `docker create ${sidecarContainerName(req.instanceId, req.spec.name)}`, undefined, envFile)).trim();
     },
     async start(id, ref) {
       const started = await docker(['start', id]);
@@ -350,8 +361,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
         ...(req.stdin !== undefined ? ['-i'] : []),
         ...(req.user ? ['--user', req.user] : []),
         ...(req.workdir ? ['--workdir', req.workdir] : []),
-        ...Object.entries(req.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
-        ref, ...req.argv], { timeoutMs: req.timeoutMs, input: req.stdin });
+        ref, ...req.argv], { timeoutMs: req.timeoutMs, input: req.stdin, envFile: envFileLines(req.env) });
       return { exitCode: r.timedOut ? null : r.code, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, timedOut: r.timedOut };
     },
     async output(ref, o) {

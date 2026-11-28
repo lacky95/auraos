@@ -91,6 +91,12 @@
   ],
   "user-tools-token-owner-preview": [
     "run",
+    "--env-file",
+    [
+      "FOO=bar",
+      "APP_ID=clobber-attempt",
+      "AURA_INSTANCE_TOKEN=tok-1"
+    ],
     "--rm",
     "-d",
     "--init",
@@ -145,10 +151,6 @@
     "--mount",
     "type=volume,source=golden_app-data,target=/mnt/ro,volume-subpath=context/volumes/ro,readonly",
     "-e",
-    "FOO=bar",
-    "-e",
-    "APP_ID=clobber-attempt",
-    "-e",
     "APP_ID=org.golden.user",
     "-e",
     "APP_INSTANCE_ID=org.golden.user-1",
@@ -184,8 +186,6 @@
     "AURA_TOOLS_MODE=symlink",
     "-e",
     "AURA_MOUNT_ROOT=/mnt/aura",
-    "-e",
-    "AURA_INSTANCE_TOKEN=tok-1",
     "-e",
     "AURA_LIFECYCLE_TOKEN",
     "-e",

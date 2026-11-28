@@ -13,6 +13,11 @@
 // token and its nonce (<TOKEN>, <NONCE>). A deliberate change updates
 // test/golden/workload-args.json in the same commit, owner-approved.
 //
+// L5 (Sentinel snapshot, security fix): a create, seed or exec hands docker
+// its env as an env file (runtimes/container/envFile.ts), never as `-e K=V`.
+// The fake reads the file while the call runs and records it in place of its
+// path: `--env-file`, then the file's lines in order.
+//
 // Missing golden file: the test writes it from the current code and fails.
 //
 // Run via: node tools/run-tests.mjs --only=core
@@ -56,7 +61,7 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
   });
   t.mock.method(childProcess, 'execFile', (cmd, args, _opts, cb) => {
     assert.equal(cmd, 'docker');
-    calls.push([...args]);
+    calls.push(args.map((a, i) => (args[i - 1] === '--env-file' ? fs.readFileSync(a, 'utf-8').split('\n').filter(Boolean) : a)));
     // `docker --config <dir> pull …`: a credentialed pull (the auth file dir is the throwaway one).
     const [verb] = args[0] === '--config' ? args.slice(2) : args;
     if (verb === 'volume') reply(cb, args.at(-1) === `aura-${APP}-legacy` ? 0 : 1, '', 'no such volume');

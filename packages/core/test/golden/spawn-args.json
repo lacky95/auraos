@@ -156,6 +156,12 @@
   "user-tools-token-owner-preview": {
     "container": [
       "run",
+      "--env-file",
+      [
+        "FOO=bar",
+        "APP_ID=clobber-attempt",
+        "AURA_INSTANCE_TOKEN=tok-1"
+      ],
       "--rm",
       "-d",
       "--init",
@@ -210,10 +216,6 @@
       "--mount",
       "type=volume,source=golden_app-data,target=/mnt/ro,volume-subpath=context/volumes/ro,readonly",
       "-e",
-      "FOO=bar",
-      "-e",
-      "APP_ID=clobber-attempt",
-      "-e",
       "APP_ID=org.golden.user",
       "-e",
       "APP_INSTANCE_ID=org.golden.user-1",
@@ -249,8 +251,6 @@
       "AURA_TOOLS_MODE=symlink",
       "-e",
       "AURA_MOUNT_ROOT=/mnt/aura",
-      "-e",
-      "AURA_INSTANCE_TOKEN=tok-1",
       "-e",
       "AURA_LIFECYCLE_TOKEN",
       "-e",
@@ -328,6 +328,10 @@
   "wildcard-closed-raw": {
     "container": [
       "run",
+      "--env-file",
+      [
+        "SECRET_KEY=v"
+      ],
       "--rm",
       "-d",
       "--init",
@@ -373,8 +377,6 @@
       "/workspace/os/bashrc.aura.sh:/etc/profile.d/aura-prompt.sh:ro",
       "--mount",
       "type=volume,source=golden_app-data,target=/home/aura,volume-subpath=aura/apphomes/inst-raw/global",
-      "-e",
-      "SECRET_KEY=v",
       "-e",
       "APP_ID=org.golden.raw",
       "-e",
@@ -491,6 +493,10 @@
   "system-terminal-private-network": {
     "container": [
       "run",
+      "--env-file",
+      [
+        "AURA_LISTEN_SUBNET=0.0.0.0/0"
+      ],
       "--rm",
       "-d",
       "--init",
@@ -540,8 +546,6 @@
       "/workspace/os/bashrc.aura.sh:/etc/profile.d/aura-prompt.sh:ro",
       "--mount",
       "type=volume,source=golden_app-data,target=/home/aura,volume-subpath=aura/home/default",
-      "-e",
-      "AURA_LISTEN_SUBNET=0.0.0.0/0",
       "-e",
       "APP_ID=com.aura.terminal",
       "-e",
