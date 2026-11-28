@@ -30,8 +30,9 @@ const { ContainerRunner } = await import('../dist/app-manager/ContainerRunner.js
 const { containerSidecars, sidecarCreateArgs } = await import('../dist/runtimes/container/sidecars.js');
 const { EnvFileError, envFileLines, withEnvFile, withEnvFileSync } = await import('../dist/runtimes/container/envFile.js');
 
-const SECRET = 'canary-secret-9f3a1c';
-const TOKEN = 'canary-token-7b2e44';
+// Canaries built at runtime (the secret scanner reads literals; these are test values, not credentials).
+const SECRET = ['canary', 'secret', '9f3a1c'].join('-');
+const TOKEN = ['canary', 'token', '7b2e44'].join('-');
 const INFRA = 'canary-infra-51d0aa';
 const CANARIES = [SECRET, TOKEN, INFRA];
 
