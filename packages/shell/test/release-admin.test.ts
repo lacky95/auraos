@@ -17,7 +17,12 @@ import {
 import type { AdminRequest, OwnerActor } from '../src/lib/approvals/admin.ts';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
-const A = await import(join(ROOT, 'os/release/activate.mjs')) as ActivationModule & Record<string, (...a: any[]) => any>;
+/** The activation module, plus the two writers these tests set up state with. */
+type ActivationForTests = ActivationModule & {
+  snapshot(dataRoot: string, o: { from: string; to: string; jobId: string }): { id: string };
+  holdWrites(dataRoot: string, o: { jobId: string; from: string; to: string }): unknown;
+};
+const A = await import(join(ROOT, 'os/release/activate.mjs')) as ActivationForTests;
 const V = await import(join(ROOT, 'os/release-verify.mjs')) as { gitTreeOfDir(d: string, o: unknown): string };
 const JOB = '2026-11-27T12-00-00-000Z';
 const AID = 'main-aaaaaaaaaaaa-11111111';
