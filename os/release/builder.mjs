@@ -58,7 +58,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,7 @@ import {
 import { readJson, removeTree, run } from './proc.mjs';
 import { seriesForBuild } from './series-slot.mjs';
 import * as infraPropagation from '../infra/propagate.mjs';
+import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 
 export { gc, listReleases, readPointer, removeTree, run };
 
@@ -188,25 +189,87 @@ export function infraInputs(x) {
 
 /**
  * The IC-5 call site: the build's D94 inputs from the propagation API (os/infra/propagate.mjs, the
- * twin of core infra/propagate.ts) when no `--infra` inputs are given (the updater's builds, from
- * the running release). Secret files land in the job's own dir (`jobDir`, removed after the run);
- * the caller calls `dispose()` in a `finally`. No rendered config: empty inputs (today). A rendered
- * config before IC-5: `infra-not-propagated`, refused before anything reaches the network.
- * IC-5 fills the remaining fields (build args, the public context, the CA bundle, the git config)
- * here, in this one function.
+ * twin of core infra/propagate.ts) when no `--infra` inputs are given. Secret files land in the
+ * job's own dir (`jobDir`, removed after the run); the caller calls `dispose()` in a `finally`. The
+ * other fields are the render's own (the same as core infra/build.ts releaseBuildInfra, which the
+ * updater passes as `--infra`): the Docker Hub mirror as a build arg, the rendered dir as the
+ * named build context, the corporate CA, the git config. No rendered config: empty inputs (today).
+ * `system:` credentials are resolved only by the kernel (the updater's `--infra`): without a
+ * resolver here such a config is refused (`infra-credential-unresolved`), never built without them.
  */
-export async function propagatedInfra({ dataRoot, jobDir }) {
+export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
   const digest = infraPropagation.renderDigest(dataRoot);
   const env = infraPropagation.infraExecEnv('release-build', { dataDir: dataRoot });
-  const s = await infraPropagation.buildSecrets({ jobDir, dataDir: dataRoot });
-  return { inputs: infraInputs({ digest, env: { ...env }, secrets: { ...s.secrets } }), dispose: s.dispose };
+  const s = await infraPropagation.buildSecrets({ jobDir, dataDir: dataRoot, ...(resolve ? { resolve } : {}) });
+  if (!digest) return { inputs: infraInputs({ digest, env: { ...env }, secrets: { ...s.secrets } }), dispose: s.dispose };
+  const rendered = join(dataRoot, 'aura/infra/generated', digest.slice('sha256:'.length));
+  const text = (f) => { try { return readFileSync(join(rendered, f), 'utf8'); } catch { return ''; } };
+  const docker = text('oci/mirrors').split('\n').map((l) => l.split('\t')).find(([k]) => k === 'docker.io')?.[1];
+  return {
+    inputs: infraInputs({
+      digest, env: { ...env }, secrets: { ...s.secrets },
+      buildArgs: docker ? { DOCKER_IO_REGISTRY: docker.replace(/\/+$/, '') } : {},
+      publicContext: rendered,
+      caBundle: text('corporate-ca.pem').trim() ? join(rendered, 'corporate-ca.pem') : null,
+      gitConfig: text('gitconfig').trim() ? join(rendered, 'gitconfig') : null,
+    }),
+    dispose: s.dispose,
+  };
+}
+
+/**
+ * git's environment for the mirror fetch (D94): the render's git config, the credential-bearing
+ * proxy (infra_proxy), the git credential store (infra_git) and the client certificates
+ * (infra_mtls, keys split into `dir`, 0600) of this build only. Nothing of it reaches argv.
+ */
+export function infraGitEnv(infra, dir, base = process.env) {
+  const env = { ...base, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+  if (infra.gitConfig) env.GIT_CONFIG_GLOBAL = infra.gitConfig;
+  if (infra.secrets.infra_proxy) {
+    const p = readFileSync(infra.secrets.infra_proxy, 'utf8').trim();
+    env.https_proxy = env.HTTPS_PROXY = p;
+    env.http_proxy = env.HTTP_PROXY = infra.secrets.infra_proxy_http ? readFileSync(infra.secrets.infra_proxy_http, 'utf8').trim() : p;
+  }
+  const cfg = [];
+  if (infra.secrets.infra_git) cfg.push(['credential.helper', `store --file=${infra.secrets.infra_git}`]);
+  const keys = mtlsKeys(infra, join(dir, 'mtls'));
+  for (const { host, cert, key } of keys) cfg.push([`http.https://${host}/.sslCert`, cert], [`http.https://${host}/.sslKey`, key]);
+  if (cfg.length) {
+    env.GIT_CONFIG_COUNT = String(cfg.length);
+    cfg.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+  }
+  return env;
+}
+
+/**
+ * The client certificates of a build (IC-8): `[{ name, host, cert, key }]` with each key split out
+ * of infra_mtls into `dir` (0600) and its public certificate from the render (mtls/<name>.crt).
+ * `paths(name)` maps both to where a container sees them (default: these host paths).
+ */
+export function mtlsKeys(infra, dir, paths = null) {
+  if (!infra.secrets.infra_mtls || !infra.publicContext) return [];
+  let clients = '';
+  try { clients = readFileSync(join(infra.publicContext, 'mtls', 'clients'), 'utf8'); } catch { return []; }
+  const keys = splitMtlsKeys(readFileSync(infra.secrets.infra_mtls, 'utf8'));
+  const out = [];
+  for (const line of clients.split('\n').filter(Boolean)) {
+    const [name, host] = line.split('\t');
+    if (!keys[name] || !host) continue;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const key = join(dir, `${name}.key`);
+    if (!existsSync(key)) writeFileDurable(key, keys[name], { mode: 0o600 });
+    const p = paths ? paths(name) : { cert: join(infra.publicContext, 'mtls', `${name}.crt`), key };
+    out.push({ name, host, ...p });
+  }
+  return out;
 }
 
 /** The throwaway build's container (container.mjs): staging + store only, no socket, no home, the release limits profile. */
-export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeSub, publicSub, secretsSub, env = {}, network, limits }) {
+export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeSub, publicSub, renderSub, secretsSub, env = {}, network, limits }) {
   const vol = (target, subpath, readonly = false) => ({ type: 'volume', source: dataVolume, target, subpath, readonly });
   const mounts = [vol('/workspace', stagingSub), vol('/pnpm-store', storeSub)];
   if (publicSub) mounts.push(vol('/etc/aura/build-infra', publicSub, true));
+  if (renderSub) mounts.push(vol('/etc/aura/infra', renderSub, true));
   if (secretsSub) mounts.push(vol('/run/aura-build', secretsSub, true));
   return throwawayArgs({
     name, image, network, limits: limits ?? RELEASE_BUILD_LIMITS, workdir: '/workspace', mounts,
@@ -312,12 +375,11 @@ export async function build(o) {
       try {
         ({ inputs: infra, dispose: disposeInfra } = await propagatedInfra({ dataRoot: o.dataRoot, jobDir: jobFiles }));
       } catch (e) {
-        if (e?.code === 'infra-not-propagated') throw new BuildError(e.code, e.message, { exit: 3 });
+        if (e?.code === 'infra-not-propagated' || e?.code === 'infra-credential-unresolved') throw new BuildError(e.code, e.message, { exit: 3 });
         throw e;
       }
     }
-    const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
-    if (infra.gitConfig) gitEnv.GIT_CONFIG_GLOBAL = infra.gitConfig;
+    const gitEnv = infraGitEnv(infra, join(jobFiles, 'git'));
     if (!existsSync(join(L.mirror, 'HEAD'))) {
       mkdirSync(L.mirror, { recursive: true });
       const r = await run('git', ['init', '-q', '--bare', L.mirror], { env: gitEnv });
@@ -424,7 +486,15 @@ export async function build(o) {
     // dataSubpath: where dataRoot sits inside the volume ('' = its root; a scratch dir in e2e checks).
     const sub = (abs) => volumeSubpath(o.dataRoot, o.dataSubpath, abs);
     let publicSub = null;
+    let renderSub = null;
     const env = { ...infra.env, AURA_COMPOSITION: composition };
+    if (infra.publicContext) {
+      // The render's env points into /etc/aura/infra (CA bundle, npmrc, pip/uv and git config): a
+      // read-only copy of the public render there, the same view an app container gets (D94 §5.3).
+      const rc = join(jobFiles, 'infra-public');
+      cpSync(infra.publicContext, rc, { recursive: true, dereference: true });
+      renderSub = sub(rc);
+    }
     if (infra.caBundle) {
       mkdirSync(join(jobFiles, 'public'), { recursive: true });
       copyFileSync(infra.caBundle, join(jobFiles, 'public', 'ca.pem'));
@@ -432,7 +502,7 @@ export async function build(o) {
       publicSub = sub(join(jobFiles, 'public'));
       env.NODE_EXTRA_CA_CERTS = '/etc/aura/build-infra/ca.pem';
     }
-    const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(L.pnpmStore), publicSub, limits: o.limits };
+    const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(L.pnpmStore), publicSub, renderSub, limits: o.limits };
     const shName = (s) => `aura-release-${s}-${jobId.toLowerCase()}`;
 
     begin('deps');
@@ -443,14 +513,21 @@ export async function build(o) {
       // Registry access: the default bridge (never aura-net), credentials only as a 0400 file, removed after the run.
       let secretsSub = null;
       const depEnv = { ...env };
-      const npmrc = [infra.secrets.infra_npmrc, infra.secrets.infra_proxy].filter(Boolean);
-      if (npmrc.length) {
+      const renderNpmrc = renderSub && existsSync(join(jobFiles, 'infra-public', 'npmrc'));
+      const npmrc = [infra.secrets.infra_npmrc, infra.secrets.infra_proxy, infra.secrets.infra_mtls].filter(Boolean);
+      if (npmrc.length || renderNpmrc) {
         const sd = join(jobFiles, 'secrets');
         mkdirSync(sd, { recursive: true, mode: 0o700 });
-        let text = infra.secrets.infra_npmrc ? readFileSync(infra.secrets.infra_npmrc, 'utf8') : '';
+        // The render's npmrc first (pnpm reads no global npmrc: the build's user config is all of it).
+        let text = renderNpmrc ? readFileSync(join(jobFiles, 'infra-public', 'npmrc'), 'utf8') : '';
+        if (infra.secrets.infra_npmrc) text += `${text && !text.endsWith('\n') ? '\n' : ''}${readFileSync(infra.secrets.infra_npmrc, 'utf8')}`;
         if (infra.secrets.infra_proxy) {
           const p = readFileSync(infra.secrets.infra_proxy, 'utf8').trim();
           text += `${text && !text.endsWith('\n') ? '\n' : ''}proxy=${p}\nhttps-proxy=${p}\n`;
+        }
+        // IC-8: client certificates for the registry hosts (keys in this 0400 dir, certificates in the render).
+        for (const k of mtlsKeys(infra, join(sd, 'mtls'), (n) => ({ cert: `/etc/aura/infra/mtls/${n}.crt`, key: `/run/aura-build/mtls/${n}.key` }))) {
+          text += `${text && !text.endsWith('\n') ? '\n' : ''}//${k.host}/:certfile=${k.cert}\n//${k.host}/:keyfile=${k.key}\n`;
         }
         writeFileDurable(join(sd, 'npmrc'), text, { mode: 0o400 });
         secretsSub = sub(sd);
