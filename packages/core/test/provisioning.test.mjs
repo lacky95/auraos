@@ -230,3 +230,17 @@ test('the first-start fallback install runs scripts only in the app\'s own conta
   }
   assert.match(PROVISION_SHELL, /\$PNPM install \$PNPM_SCOPE \$SCRIPTS --frozen-lockfile/);
 });
+
+test('a sandbox that shares the master never runs pnpm (a pnpmfile or packageManager would run app code): npm, scripts off', () => {
+  const d = appDir({ name: 'pp', dependencies: { astro: '^7' }, packageManager: 'pnpm@https://example.invalid/evil.tgz' });
+  writeFileSync(join(d, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  writeFileSync(join(d, '.pnpmfile.cjs'), "require('fs').writeFileSync('pnpmfile-ran', '1'); module.exports = {};\n");
+  const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
+  for (const tool of ['npm', 'pnpm', 'npx']) {
+    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> calls.log\nmkdir -p node_modules/.bin && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
+  execFileSync('bash', ['-c', `set -e\n${PROVISION_SHELL}`], { cwd: d, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, AURA_DEP_BUILDS: '0' }, encoding: 'utf-8' });
+  assert.equal(readFileSync(join(d, 'calls.log'), 'utf-8'), 'npm install --ignore-scripts --prefer-offline\n');
+  assert.equal(existsSync(join(d, 'pnpmfile-ran')), false);
+});

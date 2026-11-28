@@ -132,7 +132,11 @@ if [ "$PROVISION" = 1 ]; then
     # platform-specific optional deps (npm/cli#4828, e.g. rollup's native
     # binary). pnpm isn't in the base image, so fall back to npx, pinned
     # to package.json's "packageManager" when it names pnpm.
-    if [ -f pnpm-lock.yaml ]; then
+    # Only where install scripts may run (the app's own container): pnpm runs
+    # app-chosen code even with --ignore-scripts (a .pnpmfile.cjs, the pnpm
+    # version packageManager names), so a sandbox that shares the master
+    # installs with npm, scripts off.
+    if [ -f pnpm-lock.yaml ] && [ -z "\$SCRIPTS" ]; then
       PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' package.json 2>/dev/null | head -n1)
       if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes \${PNPM_SPEC:-pnpm@latest}"; fi
       # An app with no pnpm-workspace.yaml of its own would resolve upward to
