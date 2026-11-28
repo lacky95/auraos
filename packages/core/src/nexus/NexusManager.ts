@@ -23,7 +23,7 @@ type OsEventBus = typeof OsEventBusSingleton;
 import { CatalogAggregator } from './CatalogAggregator.js';
 import { Installer, removeContained } from './Installer.js';
 import { NexusValidationError, validateStagedDir } from './Validator.js';
-import { hostConflicts, isProtectedHostName, type HostClaim } from '../app-hosts/appHosts.js';
+import { hostConflicts, isProtectedHostName, manifestHostPortProblem, type HostClaim } from '../app-hosts/appHosts.js';
 import type { AppHostLifecycle, AppIdentityFacts, AppRestoreCheck } from '../app-hosts/lifecycle.js';
 import { fetchLocal } from './Fetchers/LocalFetcher.js';
 import { fetchGit } from './Fetchers/GitFetcher.js';
@@ -832,6 +832,10 @@ export class NexusManager {
       add(c.name, `hosts: '${c.name}' is already the app host of ${c.heldBy}`);
     }
     const own = new Set(claims.filter((c) => c.appId === manifest.id).flatMap((c) => c.hosts.map((h) => h.name)));
+    for (const host of manifest.hosts) {
+      const port = manifestHostPortProblem(manifest, host);
+      if (port) add(host.name, port);
+    }
     for (const { name } of manifest.hosts) {
       if (this.hostLifecycle) {
         for (const p of await this.hostLifecycle.manifestHostProblems(manifest.id, [name], own)) add(name, p);

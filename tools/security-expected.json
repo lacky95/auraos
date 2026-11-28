@@ -62,6 +62,20 @@
       "forbid": ["handleAppGateway", "serveAppRuntime", "ownerSsrHeader"]
     },
     {
+      "id": "manifest-host-not-the-app/upgrade",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "async function serveManifestUpgrade(",
+      "require": ["if (!url.startsWith('/') || isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return fail(404", "if (req.headers.origin !== edge.origin) return fail(403"],
+      "forbid": ["handleAppGatewayUpgrade", "ownerSsrHeader"]
+    },
+    {
+      "id": "manifest-host-not-the-app/headers",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "function manifestExtraHeaders(",
+      "require": ["t.sidecar ? {} :"],
+      "forbid": ["OWNER_SSR_HEADER", "GATEWAY_IDENTITY_HEADER", "ownerSsrHeader"]
+    },
+    {
       "id": "app-host-cookies",
       "file": "packages/shell/server/app-hosts.mjs",
       "require": ["HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax"]

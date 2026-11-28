@@ -953,3 +953,10 @@ test('overlay: a same-id user app is never linked, and a link breaks with its so
   });
   assert.equal(await registry.approvedOverlay(wrong), false);
 });
+
+test('ManifestHostGuard drops a PRoot app\'s host that names a port without a service (D11)', () => {
+  const guard = new ManifestHostGuard();
+  const hosts = [{ name: 'peek', port: 4004 }, { name: 'own' }, { name: 'ui', service: 'worker', port: 8787 }];
+  assert.deepEqual(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []).map((h) => h.name), ['own', 'ui']);
+  assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'container', hosts }, []), hosts);
+});

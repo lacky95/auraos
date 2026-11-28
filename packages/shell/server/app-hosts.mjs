@@ -68,6 +68,11 @@ const AURA_COOKIES = new Set([
   appHostCookieName(true), appHostCookieName(false), appHostEmbedCookieName(true), appHostEmbedCookieName(false),
   appHostManifestCookieName(true), appHostManifestCookieName(false), probeCookieName(true), probeCookieName(false), ...SESSION_COOKIES,
 ]);
+/**
+ * The same names lowercased, for `Set-Cookie` (`setCookieName` lowercases): an
+ * upstream may not set `__Host-aura_host` or `__Host-aura_app` in any spelling.
+ */
+const AURA_COOKIES_LC = new Set([...AURA_COOKIES].map((n) => n.toLowerCase()));
 const AURA_BEARER = /(?:^|,)\s*Bearer\s+(?:aura-(?:sess1|admin1)\.|aura1\.|aura_k1_)/i;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const EXACT_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
@@ -237,7 +242,7 @@ function appResponseHeaders(rawHeaders, frameAncestors, opts) {
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
     const name = rawHeaders[i].toLowerCase();
     if (HOP_BY_HOP.has(name) || name === 'x-frame-options' || name.startsWith('x-aura-')) continue;
-    if (name === 'set-cookie' && AURA_COOKIES.has(setCookieName(rawHeaders[i + 1]))) continue;
+    if (name === 'set-cookie' && AURA_COOKIES_LC.has(setCookieName(rawHeaders[i + 1]))) continue;
     if (name === 'set-cookie' && hostOnly && hasDomainAttribute(rawHeaders[i + 1])) continue;
     out.push(rawHeaders[i], rawHeaders[i + 1]);
   }
@@ -384,6 +389,10 @@ export function createAppHostRouter({
       if (!tpl || !port) return null;
       return { host: sidecarHost(inst.instanceId, spec.service), port, appId: route.appId, instanceId: inst.instanceId, sidecar: true, appName: route.appName };
     }
+    // A container app: any port in its own container. PRoot shares the master's
+    // network, where another port could be another app's server: its own port only
+    // (core manifestHostPortProblem refuses such a manifest at install).
+    if (inst.sandbox !== 'container' && spec.port !== undefined && spec.port !== inst.port) return { refused: true };
     return {
       host: inst.sandbox === 'container' ? `aura-${inst.instanceId}` : '127.0.0.1',
       port: spec.port ?? inst.port, appId: route.appId, instanceId: inst.instanceId, sidecar: false, appName: route.appName,
@@ -706,6 +715,7 @@ export function createAppHostRouter({
     if (isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return page(404, 'Not found', 'This path is reserved by AuraOS.');
 
     const t = manifestTarget(route);
+    if (t?.refused) return page(404, 'No app here', 'This host names a port its app may not serve.');
     if (!t) return page(503, `Starting ${route.appName}…`, 'This page reloads by itself when it is up.', { refresh: 2 });
     const headers = appRequestHeaders(req, 'app-hosts-http');
     for (const [k, v] of Object.entries(manifestExtraHeaders(req, edge, t))) headers.push(k, v);
@@ -738,6 +748,7 @@ export function createAppHostRouter({
       }
       t = manifestTarget(route);
     } catch { return fail(503, 'Service Unavailable'); }
+    if (t?.refused) return fail(404, 'Not Found');
     if (!t) return fail(503, 'Service Unavailable');
     const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
     const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];

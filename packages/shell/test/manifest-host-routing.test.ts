@@ -31,6 +31,8 @@ function fake(who: string) {
     seen.push({ who, url: req.url ?? '', headers: req.headers });
     res.setHeader('set-cookie', [
       'own=1; Path=/', 'aura_host=forged; Path=/', 'aura_app=forged; Path=/', 'wide=1; Path=/; Domain=desk.example',
+      // The HTTPS names, in the spelling Aura uses and in another one.
+      '__Host-aura_host=forged; Path=/; Secure', '__Host-aura_app=forged; Path=/; Secure', '__HOST-AURA_APP=forged; Path=/; Secure',
     ]);
     res.setHeader('x-aura-app-id', 'io.other.app');
     res.writeHead(200, { 'content-type': 'text/plain' });
@@ -304,7 +306,7 @@ test('the sidecar never sees an Aura cookie, token, identity or forwarded claim'
   assert.equal(h['x-forwarded-host'], SIDE_HOST);
 });
 
-test('a sidecar can set no Aura cookie and no cookie for the parent domain', async () => {
+test('a sidecar can set no Aura cookie (any spelling, HTTPS names too) and no cookie for the parent domain', async () => {
   const cookie = await signIn();
   const r = await get(SIDE_HOST, '/', { cookie });
   assert.deepEqual(r.headers['set-cookie'], ['own=1; Path=/']);
@@ -324,4 +326,31 @@ test('state changes and sockets need this exact origin', async () => {
 test('a host claim is never issued malformed or together with an embed claim', () => {
   assert.throws(() => hostCode({ host: { name: 'Bad-Name', instanceId: 'x' } }), TypeError);
   assert.throws(() => hostCode({ embed: { sessionId: 'com.aura.terminal#a1', embedder: 'board' } }), TypeError);
+});
+
+test('a PRoot app\'s host serves only its own port: another port is refused, nothing is dialled', async () => {
+  apps[0].manifest.hosts.push({ name: 'boardpeek', port: 4004 }, { name: 'boardown', port: appPort });
+  const peek = `boardpeek--${BASE}`;
+  const cookie = await signIn(peek, { aud: `http://${peek}`, label: 'boardpeek', host: { name: 'boardpeek', instanceId: 'io.acme.board' } });
+  const r = await get(peek, '/', { cookie });
+  assert.equal(r.status, 404);
+  assert.match(r.body, /port its app may not serve/);
+  assert.match(await upgrade(peek, '/ws', { cookie, origin: `http://${peek}` }), /^HTTP\/1\.1 404/);
+  assert.equal(seen.length, 0);
+  // Its own port, named explicitly, is its own server.
+  const own = `boardown--${BASE}`;
+  const ownCookie = await signIn(own, { aud: `http://${own}`, label: 'boardown', host: { name: 'boardown', instanceId: 'io.acme.board' } });
+  await get(own, '/', { cookie: ownCookie });
+  assert.equal(seen.at(-1)?.who, 'app');
+});
+
+test('a container app\'s host may name a port in its own container', async () => {
+  apps[0].instances = apps[0].instances.map((i: any) => ({ ...i, sandbox: 'container' }));
+  apps[0].manifest.hosts.push({ name: 'boardpeek', port: 4004 });
+  const peek = `boardpeek--${BASE}`;
+  const cookie = await signIn(peek, { aud: `http://${peek}`, label: 'boardpeek', host: { name: 'boardpeek', instanceId: 'io.acme.board' } });
+  const r = await get(peek, '/', { cookie });
+  // Dialled at aura-<instance>:4004 (not resolvable here): never refused as another app's port.
+  assert.doesNotMatch(r.body, /port its app may not serve/);
+  assert.notEqual(r.status, 404);
 });
