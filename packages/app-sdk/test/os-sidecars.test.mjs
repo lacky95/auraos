@@ -209,3 +209,23 @@ test("createSidecars mode 'os' passes services[].tools as spawn tools; an empty 
   assert.deepEqual(bodies.find((b) => b.template === 'worker'), { template: 'worker', takeover: true, tools: ['jq', 'git'] });
   assert.deepEqual(bodies.find((b) => b.template === 'plain'), { template: 'plain', takeover: true }, 'an empty list sends nothing');
 });
+
+test("createSidecars mode 'os' sends a service's env with the spawn (runtime values, merged by the OS); none sends none", async (t) => {
+  const os = await fakeOs(t, () => [201, { ok: true, created: true, sidecar: sidecar('steel') }]);
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  process.env.OS_API_BASE = os.base;
+  process.env.AURA_INSTANCE_TOKEN = 'tok';
+  // The app derives a value at runtime (here from its port) and passes the services with it.
+  const host = createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 4141, mode: 'os', log: () => {},
+    services: [
+      { name: 'steel', image: 'steel:1', env: { LOG: 'true', DOMAIN: 'aura-a.b-2:4141' } },
+      { name: 'plain', image: 'alpine:3', env: {} },
+      { name: 'bare', image: 'alpine:3' },
+    ] });
+  await host.ensureAll();
+  const bodies = os.seen.filter((r) => r.method === 'POST').map((r) => r.body);
+  assert.deepEqual(bodies.find((b) => b.template === 'steel'), { template: 'steel', takeover: true, env: { LOG: 'true', DOMAIN: 'aura-a.b-2:4141' } });
+  assert.deepEqual(bodies.find((b) => b.template === 'plain'), { template: 'plain', takeover: true }, 'an empty env sends nothing');
+  assert.deepEqual(bodies.find((b) => b.template === 'bare'), { template: 'bare', takeover: true });
+});

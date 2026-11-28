@@ -142,6 +142,13 @@ re-seed. More: [Seeding](/docs/sidecars/templates#seeding).
 `'auto'` works too, and picks `'os'` once the docker socket is gone. Or call
 `osSidecars().spawn({ template })` yourself for per-spawn options.
 
+A value only known at runtime (one derived from `APP_PORT`, say) stays where it
+was: set it in that service's `env` in the `services` you pass. `mode: 'os'`
+sends each service's `env` with the spawn; the OS merges it over the
+template's, keeps a running sidecar whose env is unchanged and recreates one
+whose env changed. A manual `docker inspect` / `docker rm` to catch a stale
+value goes away.
+
 **5. Switch over.** The app-managed container from before still runs under
 the same name. `createSidecars` in `mode: 'os'` handles that: it spawns with
 `takeover: true`, so the OS replaces your own old container on the first
