@@ -6,6 +6,8 @@ import { edgeView } from '../../server/host-policy.mjs';
  * The URL is built from the host the CALLER used — `{name}--{that host}`, same
  * scheme and port — so nothing is stored or configured. Behind an edge the
  * shell reads `X-Forwarded-Proto`/`-Host`. Routing: server/app-hosts.mjs.
+ * `url` is the slot-1 address; a browser opens it only with a sign-in its
+ * app's own page asks for (`/api/app-hosts/host-handoff`, D11).
  */
 export interface AppHostDTO {
   /** `<appId>/<name>`, like an interface ref. */

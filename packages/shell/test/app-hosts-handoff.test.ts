@@ -63,6 +63,7 @@ const registry = {
     if (registryDown) throw new Error('kv down');
     return labels[label] ?? { status: 'unknown' };
   },
+  listForApp: async (appId: string) => Object.values(labels).map((l: any) => l.record).filter((r: any) => r?.appId === appId),
 };
 const svc = { registry, sessionLive: async (sid: string) => liveSessions.has(sid) };
 
@@ -703,11 +704,14 @@ test('a service-only app gets no UI host', async () => {
 
 // ── failure ─────────────────────────────────────────────────────────────────
 
-test('a manifest host name is not served: only registry labels are', async () => {
-  labels = {};
+test('a manifest host name is served only on its own sign-in, never on the app cookie (D11)', async () => {
+  const appCookie = await signIn();
   apps = [{ manifest: { id: 'io.acme.notes', name: 'Notes', componentType: 'activity', hosts: [{ name: 'named' }] }, instances: [live('io.acme.notes')] }];
-  assert.equal((await get(`named--${BASE}`)).status, 404);
-  assert.match(await upgrade(`named--${BASE}`, '/ws', { Origin: `http://named--${BASE}` }), /^HTTP\/1\.1 404/);
+  assert.equal((await get(`named--${BASE}`)).status, 401);
+  assert.equal((await get(`named--${BASE}`, '/', { cookie: appCookie })).status, 401);
+  assert.match(await upgrade(`named--${BASE}`, '/ws', { Origin: `http://named--${BASE}`, Cookie: appCookie }), /^HTTP\/1\.1 401/);
+  // A name no manifest declares stays unserved.
+  assert.equal((await get(`unnamed--${BASE}`)).status, 404);
   assert.equal(seen.length, 0);
 });
 

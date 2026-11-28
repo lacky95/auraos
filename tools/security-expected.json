@@ -55,6 +55,13 @@
       "require": ["name === 'x-frame-options'", "name.startsWith('x-aura-')", "out.push('content-security-policy', `frame-ancestors ${frameAncestors.join(' ')}`)"]
     },
     {
+      "id": "manifest-host-not-the-app",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "async function serveManifestRequest(",
+      "require": ["if (isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return page(404", "appResponseHeaders(raw, ancestors, { hostOnly: true })"],
+      "forbid": ["handleAppGateway", "serveAppRuntime", "ownerSsrHeader"]
+    },
+    {
       "id": "app-host-cookies",
       "file": "packages/shell/server/app-hosts.mjs",
       "require": ["HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax"]
