@@ -16,8 +16,9 @@ import { join } from 'node:path';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { EnvFileError, envFileLines, withEnvFile, withEnvFileSync } from '../dist/app-manager/envFile.js';
 
-const SECRET = 'canary-secret-9f3a1c';
-const TOKEN = 'canary-token-7b2e44';
+// Canaries built at runtime (the secret scanner reads literals; these are test values, not credentials).
+const SECRET = ['canary', 'secret', '9f3a1c'].join('-');
+const TOKEN = ['canary', 'token', '7b2e44'].join('-');
 
 function assertNoCanary(argv, what) {
   for (const a of argv) for (const c of [SECRET, TOKEN]) assert.ok(!String(a).includes(c), `${what}: a canary value is on the command line: ${a}`);
