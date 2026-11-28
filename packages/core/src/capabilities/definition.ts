@@ -15,6 +15,13 @@
  *   steps    a fixed set of structured steps (below), each an argv or a file
  *            write the master performs; there is no free-form command
  *
+ * `package_root` (optional, any source): the directory the binary must run
+ * from, copied whole into the toolchain and granted as one unit — for tools
+ * that find their resources relative to their own executable (Codex).
+ * `binary_path`, when given, must lie inside it. Both may hold `*` inside a
+ * segment (see below); the install resolves them and refuses a binary found
+ * outside the root found.
+ *
  * Steps (each a one-key map in YAML):
  *   apt: [names]                          verified apt-get install
  *   download: {url, sha256, to, mode?}    one https file, checked against sha256
@@ -65,6 +72,7 @@ export interface CapabilityDefinition {
   aliases?: string[];
   tags?: string[];
   login_probe?: string[];
+  package_root?: string;
   description?: string;
 }
 
@@ -113,6 +121,15 @@ function str(name: string, where: string, v: unknown, re: RegExp | null, max = 5
   if (typeof v !== 'string' || !v.length || v.length > max) fail(name, `${where} must be a string`);
   if (re && !re.test(v as string)) fail(name, `${where} is not valid: ${JSON.stringify(v)}`);
   return v as string;
+}
+
+/** `binary_path` / `package_root`: a normalized absolute path, `*` only inside a segment (never `**`). */
+function pathPattern(name: string, where: string, v: unknown): string {
+  const p = str(name, where, v, BINARY_PATH_RE);
+  if (posix.normalize(p) !== p || p.split('/').some((seg) => seg === '..' || seg.includes('**')) || p.endsWith('/')) {
+    fail(name, `${where} must be a normalized absolute path (\`*\` only inside a segment)`);
+  }
+  return p;
 }
 
 /** An absolute, normalized path with no traversal. */
@@ -226,19 +243,19 @@ function homePath(name: string, where: string, v: unknown): string {
  */
 export function parseCapabilityDefinition(name: string, raw: unknown): CapabilityDefinition {
   if (!CAPABILITY_NAME_RE.test(name)) fail(JSON.stringify(name), 'not a capability name');
-  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'aliases', 'tags', 'login_probe', 'description']);
+  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'package_root', 'aliases', 'tags', 'login_probe', 'description']);
   const source = o['source'];
   if (source !== 'builtin' && source !== 'apt' && source !== 'npm' && source !== 'steps') {
     fail(name, `source must be builtin, apt, npm or steps (got ${JSON.stringify(source)})`);
   }
   const def: CapabilityDefinition = { source: source as CapabilitySourceKind };
   if (o['binary'] !== undefined) def.binary = str(name, 'binary', o['binary'], BINARY_RE, 64);
-  if (o['binary_path'] !== undefined) {
-    const p = str(name, 'binary_path', o['binary_path'], BINARY_PATH_RE);
-    if (posix.normalize(p) !== p || p.split('/').some((seg) => seg === '..' || seg.includes('**')) || p.endsWith('/')) {
-      fail(name, 'binary_path must be a normalized absolute path (`*` only inside a segment)');
-    }
-    def.binary_path = p;
+  if (o['binary_path'] !== undefined) def.binary_path = pathPattern(name, 'binary_path', o['binary_path']);
+  if (o['package_root'] !== undefined) {
+    // Same pattern rules as binary_path (one entry for every architecture);
+    // the install resolves both and refuses a binary outside the root found.
+    def.package_root = pathPattern(name, 'package_root', o['package_root']);
+    if (def.binary_path && !def.binary_path.startsWith(`${def.package_root}/`)) fail(name, 'binary_path must be inside package_root');
   }
   if (o['description'] !== undefined) def.description = str(name, 'description', o['description'], null, 500);
   if (o['sidecars'] !== undefined) {

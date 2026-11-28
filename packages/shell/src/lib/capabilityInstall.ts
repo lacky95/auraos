@@ -21,7 +21,8 @@ import { delimiter, dirname, join } from 'node:path';
 import {
   detectSidecars, findBinaryPath, readAliasMap, readSidecarMap, setAliases, setSidecars,
   readLinkage, stageLibs, stageIntoRootfs, setLibs, readLibMap, orphanedLibs, conflictingLibs,
-  toolchainLibFor, toolchainMirrorLib, infraDownloadUrl, type CapabilityDefinition, type CapabilityStep, type LibDep,
+  toolchainLibFor, toolchainMirrorLib, infraDownloadUrl, packageEntry, stagePackage, removePackage, setPackage,
+  type CapabilityDefinition, type CapabilityStep, type LibDep,
 } from '@aura/core';
 import { aptInstallArgv, aptUpdateArgv, type RunCommand } from './privilegedExec.ts';
 
@@ -183,10 +184,28 @@ const TOOLCHAIN_LIB_DIRS = [
 function installWithSidecars(
   src: string,
   binaryName: string,
-  entry: { sidecars?: string[] },
+  entry: { sidecars?: string[]; package_root?: string },
   baseRootfs: string,
   force = false,
 ): { libsCopied: number; libs: LibDep[]; sidecars: string[] } {
+  // A package-tree tool (tool-packages.ts) gets its whole package in both
+  // stores, staged before anything records it. The flat binary below stays as
+  // it always was: it is what makes the name grantable and listable.
+  if (entry.package_root) {
+    // package_root may be a `*` pattern like binary_path (one entry for every
+    // architecture): resolve it here; packageEntry refuses a binary outside it.
+    const root = findBinaryPath(entry.package_root);
+    if (!root) throw new Error(`${binaryName}: its package root '${entry.package_root}' is missing`);
+    const rel = packageEntry(root, src);
+    stagePackage(root, TOOLCHAIN_BIN_DIRS, binaryName);
+    setPackage(TOOLCHAIN_BIN_DIRS, binaryName, rel);
+    console.log(`[cap] ${binaryName}: package ${root} (runs ${rel})`);
+  } else {
+    // Same rule as the sidecar map: a tool that stopped shipping a package
+    // must not keep a stale one.
+    setPackage(TOOLCHAIN_BIN_DIRS, binaryName, null);
+    removePackage(TOOLCHAIN_BIN_DIRS, binaryName);
+  }
   installBinary(src, join(TOOLCHAIN_BIN, binaryName), force);
 
   const found = detectSidecars({ binaryPath: src, binaryName, declared: entry.sidecars });
@@ -441,6 +460,8 @@ function removeToolchainEntry(name: string, def: CapabilityDefinition, run: RunC
   // ownership model, and a stale .so there is inert.
   setSidecars(TOOLCHAIN_BIN_DIRS, binaryName, []);
   setAliases(TOOLCHAIN_BIN_DIRS, binaryName, []);
+  setPackage(TOOLCHAIN_BIN_DIRS, binaryName, null);
+  removePackage(TOOLCHAIN_BIN_DIRS, binaryName);
   if (def.source === 'apt' && def.package) {
     try { run('apt-get', ['remove', '-y', '-q', '--', def.package], { timeoutMs: 300_000 }); } catch { /* ignore */ }
   } else if (def.source === 'npm' && def.package) {
