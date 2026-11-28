@@ -28,7 +28,16 @@ function world({ securityUpdate = false, runningImage = 'aura-shell:fp-b' } = {}
     writeFileSync(join(d, 'release.json'), JSON.stringify({ v: 1, id, version: id.split('-')[0], commit: id.split('-')[1], provenance: 'upstream-signed',
       images: { shell: `aura-shell:fp-${id[2] === '1' ? 'a' : 'b'}`, base: 'aura-base:fp', target: 'release' }, meta: { signed: true, securityUpdate }, ...extra }));
     writeFileSync(join(d, 'docker-compose.release.yml'), 'services: {}\n');
-    writeFileSync(join(d, 'packages', 'shell', 'server.mjs'), `console.log('SERVED ${id} ' + process.cwd() + ' ' + process.env.NODE_ENV);\n`);
+    writeFileSync(join(d, 'packages', 'shell', 'server.mjs'), `console.log('SERVED ${id} ' + process.cwd() + ' ' + process.env.NODE_ENV + ' infra=' + (process.env.E2E_INFRA_PROXY ?? '-'));\n`);
+    // A stand-in for the release's own D94 renderer (os/infra/render.mjs apply): generated/current with env.sh + npmrc.
+    mkdirSync(join(d, 'os', 'infra'), { recursive: true });
+    writeFileSync(join(d, 'os', 'infra', 'render.mjs'), `import f from 'node:fs'; import p from 'node:path';
+const data = process.argv[process.argv.indexOf('--data') + 1], g = p.join(data, 'aura', 'infra', 'generated');
+f.mkdirSync(p.join(g, 'd1'), { recursive: true });
+f.writeFileSync(p.join(g, 'd1', 'env.sh'), 'export E2E_INFRA_PROXY=http://proxy.corp.example:3128\\n');
+f.writeFileSync(p.join(g, 'd1', 'npmrc'), 'registry=https://npm.corp.example/\\n');
+f.rmSync(p.join(g, 'current'), { force: true }); f.symlinkSync('d1', p.join(g, 'current'));
+`);
     for (const f of ['aura-cli-shim.sh', 'bashrc.aura.sh', 'toolchain-path.sh']) writeFileSync(join(d, 'os', f), '#\n');
     writeFileSync(join(d, '.complete'), '');
     return d;
@@ -57,6 +66,9 @@ exit 0
     .replaceAll('/os/toolchain/bin/aura', join(t, 'toolchain-aura'))
     .replaceAll('/os/base-rootfs/', `${t}/base-rootfs/`)
     .replaceAll('/etc/profile.d/aura-toolchain.sh', join(t, 'aura-toolchain.sh'))
+    .replace('INFRA_LINK=/etc/aura/infra', `INFRA_LINK=${join(t, 'etc-aura-infra')}`)
+    .replace('APT_DROPIN=/etc/apt/apt.conf.d/90aura-infra', `APT_DROPIN=${join(t, 'apt-90aura-infra')}`)
+    .replace('GLOBAL_NPMRC=/usr/local/etc/npmrc', `GLOBAL_NPMRC=${join(t, 'global-npmrc')}`)
     .replace(/(?<=\s)\/home\/(master|aura)\b/g, (_m, who) => join(t, `home-${who}`));
   for (const s of ['release-entry.sh', 'release-ctl.sh']) writeFileSync(join(t, s), sub(readFileSync(join(ROOT, 'os', s), 'utf8')));
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AURA_DATA_DIR: data, AURA_BOOT_FAIL_HOLD_S: '0', HOSTNAME: 'recovery' };
@@ -106,6 +118,36 @@ test('release-entry: a non-empty /workspace (a checkout bind) is refused, never 
   const r = w.run('release-entry.sh');
   assert.equal(r.status, 1);
   assert.match(r.stderr, /is not empty/);
+});
+
+test('release-entry: a stored D94 config is rendered by the release and exported before the shell starts (IC-5 in the Normal layout)', () => {
+  const w = world();
+  let r = w.run('release-entry.sh');
+  assert.match(r.stdout, /infra=-/, 'no config: nothing rendered or exported');
+  assert.equal(existsSync(join(w.t, 'etc-aura-infra')), false);
+  mkdirSync(join(w.data, 'aura', 'infra'), { recursive: true });
+  writeFileSync(join(w.data, 'aura', 'infra', 'config.yaml'), 'version: 1\n');
+  r = w.run('release-entry.sh');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /infra=http:\/\/proxy\.corp\.example:3128/, 'the shell inherits the rendered env');
+  assert.equal(readlinkSync(join(w.t, 'etc-aura-infra')), join(w.data, 'aura', 'infra', 'generated', 'current'));
+  assert.equal(readlinkSync(join(w.t, 'global-npmrc')), join(w.t, 'etc-aura-infra', 'npmrc'), 'the tools\' system files are linked');
+  spawnSync('rm', [join(w.data, 'aura', 'infra', 'config.yaml')]);
+  r = w.run('release-entry.sh');
+  assert.match(r.stdout, /infra=-/);
+  assert.equal(existsSync(join(w.t, 'etc-aura-infra')), false, 'a removed config unlinks it');
+  assert.equal(existsSync(join(w.t, 'global-npmrc')), false);
+});
+
+test('release-ctl up: the install\'s runtime override on the data volume joins the release\'s compose file', () => {
+  const w = world({ runningImage: 'aura-shell:fp-b' });
+  let r = w.run('release-ctl.sh', ['up']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(w.dockerLog(), /compose\.infra\.yml/, 'none written: the release file alone');
+  writeFileSync(join(w.data, 'aura', 'release', 'compose.infra.yml'), 'services:\n  aura-os:\n    dns: [10.2.2.2]\n');
+  r = w.run('release-ctl.sh', ['use', A]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${A}/docker-compose.release.yml -f ${w.data}/aura/release/compose.infra.yml up -d --no-build --force-recreate aura-os`));
 });
 
 test('release-ctl rollback: lock, pointer swap, compose.env, a plain restart when the image is unchanged', () => {

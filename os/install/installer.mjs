@@ -17,7 +17,8 @@
 //   fingerprint FILE...                                          key ids and fingerprints
 //   requirements --repo R [--config F]                           what to mirror (D94 §6.1.5)
 //   audit-public --repo R --config F                             public build inputs under publicFallback: deny
-//   write-data  --data D [--seed S] [--credentials C] [--system-mode M] [--source-json F]   first-boot handoff into the data volume
+//   write-data  --data D [--seed S] [--credentials C] [--system-mode M] [--source-json F] [--release-override F]
+//                 first-boot handoff into the data volume (F: the Normal layout's runtime override, below)
 //   build-inputs --state-dir S [--config F]                      the release builder's D94 inputs (JSON; paths, never values)
 //   runner-plan --root R [--config F] [--node-image I]           RUNNER_TAG/RUNNER_NODE/RUNNER_CLI KEY=value lines
 //   redact      [--config F --credentials-dir D]                 stdin → stdout with secrets redacted
@@ -55,6 +56,22 @@ export const proxyEnv = (cfg) => proxy.render(cfg, { noProxyExtra: [] }).env ?? 
 const readText = (f) => (f && existsSync(f) ? readFileSync(f, 'utf8') : null);
 
 /**
+ * The shell container's compose DNS keys. O11: the host (Docker's) resolver is
+ * the default, so `host`/`default` set nothing; servers and search domains
+ * only when configured.
+ */
+function dnsOf(cfg) {
+  const out = {};
+  const dns = cfg.network?.dns;
+  if (Array.isArray(dns)) out.dns = dns;
+  else if (dns && typeof dns === 'object') {
+    if (dns.servers) out.dns = dns.servers;
+    if (dns.search) out.dns_search = dns.search;
+  }
+  return out;
+}
+
+/**
  * compose.infra.yml: non-secret only (the named build context with the
  * adapters' public render, the base-image registry arg, the runtime proxy env
  * and CA mount, DNS). Safe to keep. The image build reads proxy, CA and
@@ -71,17 +88,27 @@ export function renderInfraOverride(cfg, { publicDir, hasCorporateCa }) {
   if (hasCorporateCa) runtimeEnv.NODE_EXTRA_CA_CERTS = '/etc/aura/infra-install/corporate-ca.pem';
   if (Object.keys(runtimeEnv).length) os.environment = runtimeEnv;
   os.volumes = [`${publicDir}:/etc/aura/infra-install:ro`];
-  const dns = cfg.network?.dns;
-  // O11: the host (Docker's) resolver is the default, so `host`/`default` set
-  // nothing; servers and search domains only when configured.
-  if (Array.isArray(dns)) os.dns = dns;
-  else if (dns && typeof dns === 'object') {
-    if (dns.servers) os.dns = dns.servers;
-    if (dns.search) os.dns_search = dns.search;
-  }
+  Object.assign(os, dnsOf(cfg));
   return '# Rendered by install.sh from the D94 infrastructure config: non-secret values only.\n'
     + '# Re-render with install.sh --config; do not edit.\n'
     + toYaml({ services: { 'aura-base': { build }, 'aura-os': os } });
+}
+
+/**
+ * The Normal layout's runtime override (aura/release/compose.infra.yml on the
+ * data volume; os/release-ctl.sh adds it to every `up` and recreate, so the
+ * updater and host recovery keep it): only what the shell container needs
+ * from Docker itself, DNS. The proxy and the CA reach the Normal shell through
+ * the stored config (os/release-entry.sh renders and exports it, IC-5), so
+ * nothing here names a host path or goes stale when the config changes.
+ * Null when there is nothing to set (no file: today's behaviour).
+ */
+export function renderReleaseOverride(cfg) {
+  const os = dnsOf(cfg);
+  if (!Object.keys(os).length) return null;
+  return '# Rendered by install.sh from the D94 infrastructure config (network.dns): the Normal layout\'s\n'
+    + '# runtime override, read by os/release-ctl.sh. Re-render with install.sh --config; do not edit.\n'
+    + toYaml({ services: { 'aura-os': os } });
 }
 
 /** compose.secrets.yml: BuildKit secret declarations for install-time builds only. */
@@ -192,6 +219,9 @@ export function stage({ config: configFile, credentialsDir, stateDir, systemBund
     for (const [id, content] of Object.entries(secrets)) writeSecretFile(join(secDir, id), content);
   }
   writeFileSync(join(S, 'compose.infra.yml'), renderInfraOverride(cfg, { publicDir: pub, hasCorporateCa: Boolean(corp) }), { mode: 0o644 });
+  const rel = renderReleaseOverride(cfg);
+  if (rel) writeFileSync(join(S, 'compose.release-infra.yml'), rel, { mode: 0o644 });
+  else rmSync(join(S, 'compose.release-infra.yml'), { force: true });
   const sec = renderSecretsOverride(Object.keys(secrets).sort(), secDir);
   if (sec) writeFileSync(join(S, 'compose.secrets.yml'), sec, { mode: 0o600 });
   else rmSync(join(S, 'compose.secrets.yml'), { force: true });
@@ -313,7 +343,7 @@ function cmdAuditPublic(a) {
 }
 
 /** First-boot handoff into the data volume (run in a container with the volume at --data). */
-export function writeData({ data, seed, credentials, systemMode, sourceJson }) {
+export function writeData({ data, seed, credentials, systemMode, sourceJson, releaseOverride }) {
   const out = {};
   if (seed) out.infra = importSeedIfAbsent(infraDir(data), seed);
   if (credentials) {
@@ -330,6 +360,13 @@ export function writeData({ data, seed, credentials, systemMode, sourceJson }) {
     mkdirSync(join(data, 'aura'), { recursive: true });
     writeFileSync(join(data, 'aura', 'system-mode'), `${systemMode}\n`);
     out.systemMode = systemMode;
+  }
+  // The Normal layout's runtime override (renderReleaseOverride): written, or a stale one removed.
+  if (systemMode === 'normal' || releaseOverride) {
+    const f = join(data, 'aura', 'release', 'compose.infra.yml');
+    mkdirSync(join(data, 'aura', 'release'), { recursive: true });
+    if (releaseOverride) { writeFileSync(f, readFileSync(releaseOverride, 'utf8'), { mode: 0o644 }); out.releaseOverride = true; }
+    else rmSync(f, { force: true });
   }
   if (sourceJson) {
     const src = JSON.parse(readFileSync(sourceJson, 'utf8'));
@@ -425,7 +462,7 @@ export function main(argv = process.argv.slice(2)) {
       case 'fingerprint': return verifierMain(['fingerprint', ...rest]);
       case 'requirements': need('repo'); return cmdRequirements(a);
       case 'audit-public': need('repo', 'config'); return cmdAuditPublic(a);
-      case 'write-data': need('data'); say(JSON.stringify(writeData({ data: a.data, seed: a.seed, credentials: a.credentials, systemMode: a['system-mode'], sourceJson: a['source-json'] }))); return 0;
+      case 'write-data': need('data'); say(JSON.stringify(writeData({ data: a.data, seed: a.seed, credentials: a.credentials, systemMode: a['system-mode'], sourceJson: a['source-json'], releaseOverride: typeof a['release-override'] === 'string' ? a['release-override'] : undefined }))); return 0;
       case 'store-show': need('data'); { const s = readStore(infraDir(a.data)); say(s ? `${s.file} ${s.digest}` : 'no infrastructure config'); return 0; }
       case 'runner-plan': need('root'); return cmdRunnerPlan(a);
       case 'build-inputs': need('state-dir'); say(JSON.stringify(buildInputs({ stateDir: a['state-dir'], config: a.config }))); return 0;

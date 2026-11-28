@@ -577,7 +577,7 @@ const S = {
     const relRestore = document.getElementById('rel-restore') as HTMLInputElement;
     // Never "signed" unless the release IS the maintainer-signed one (D71).
     const relLabel = (r) => !r ? '—' : r.missing ? `${r.id} (missing)`
-      : `${r.version || 'main'} · ${String(r.commit || '').slice(0, 12)} · ${r.provenance === 'upstream-signed' ? 'signed release'
+      : `${r.version || 'main'}${r.provenance === 'upstream-signed' && r.maturity ? ` · ${r.maturity}` : ''} · ${String(r.commit || '').slice(0, 12)} · ${r.provenance === 'upstream-signed' ? 'signed release'
         : r.provenance === 'locally-modified' ? 'locally modified, not a signed release' : 'unsigned (main channel)'}${r.securityUpdate ? ` · security update${r.severity ? ` (${r.severity})` : ''}` : ''}`;
     const relSay = (t) => { if (relNote) relNote.textContent = t; };
     async function relSend(path, body) {

@@ -231,7 +231,7 @@ function releaseLayout(id = '0.1.0-0123456789ab-cafebabe', record: Record<string
   const rel = join(root, 'data', 'releases', id);
   mkdirSync(rel, { recursive: true });
   writeFileSync(join(rel, 'release.json'), JSON.stringify({
-    v: 1, id, version: '0.1.0', commit: '0123456789abcdef0123456789abcdef01234567', channel: 'signed',
+    v: 1, id, version: '0.1.0', commit: '0123456789abcdef0123456789abcdef01234567', channel: 'signed', maturity: 'alpha',
     provenance: 'upstream-signed', meta: { signed: true, keyId: 'abcd1234abcd1234', metaDigest: 'sha256:x', securityUpdate: false }, ...record,
   }));
   writeFileSync(join(rel, '.complete'), '');
@@ -251,15 +251,16 @@ test('Phase 6 L: from a release, Normal is enforced whatever the switch says, wi
   assert.equal(s.configured, 'developer');
   assert.equal(s.normalEnforced, true);
   assert.deepEqual(s.release, {
-    id, commit: '0123456789abcdef0123456789abcdef01234567', version: '0.1.0', channel: 'signed', provenance: 'upstream-signed',
-    signed: true, keyId: 'abcd1234abcd1234', previous: '0.0.9-aaaaaaaaaaaa-bbbbbbbb',
+    id, commit: '0123456789abcdef0123456789abcdef01234567', version: '0.1.0', channel: 'signed', maturity: 'alpha', provenance: 'upstream-signed',
+    base: null, signed: true, keyId: 'abcd1234abcd1234', previous: '0.0.9-aaaaaaaaaaaa-bbbbbbbb',
   });
   assert.equal(systemMode(), 'normal');
 });
 
 test('Phase 6 L: a locally modified release is never shown as signed (D71)', () => {
-  releaseLayout('0.1.0-0123456789ab-11111111', { provenance: 'locally-modified' });
+  releaseLayout('0.1.0-0123456789ab-11111111', { provenance: 'locally-modified', base: { commit: 'fedcba9876543210fedcba9876543210fedcba98', version: '0.0.9' } });
   assert.equal(systemModeState().release?.signed, false);
+  assert.equal(systemModeState().release?.base, '0.0.9', 'named after the signed release it derives from');
   assert.equal(systemModeState().release?.keyId, 'abcd1234abcd1234');
 });
 

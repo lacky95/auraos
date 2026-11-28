@@ -117,6 +117,7 @@ test('with a config: endpoints probed through the proxy and CA; no credential in
   const f = exampleFixture(EXAMPLE.replace('publicFallback: deny', 'publicFallback: allow'));
   const fake = fakeBin();
   const r = install(['--config', f.file, '--credentials-dir', f.creds, '--source', src.url, '--trusted-key', src.keyFile], { fake });
+  // Not an AuraOS tree: the release builder refuses it (after the preflight and staging this test is about).
   assert.equal(r.status, 3, r.out);
   assert.match(r.out, /ok +npm reachable: https:\/\/artifactory\.corp\.example\/api\/npm\/npm-remote\/ \(HTTP 200\)/);
   assert.match(r.calls, /curl -K \S+curlrc .*--cert \S+client-artifactory-mtls\.crt --key \S+client-artifactory-mtls\.key https:\/\/artifactory\.corp\.example/);
@@ -161,15 +162,17 @@ test('a wrong pinned key is refused', () => {
   assert.match(r.out, /refused \(untrusted-key\)/);
 });
 
-test('Normal Mode (default): the release builder builds the verified release, then stops before the runtime (stream L)', () => {
+test('Normal Mode (default): the release builder builds the verified release, then os/release-ctl.sh up starts it (6B.SI)', () => {
   const key = throwawayKey();
   const src = auraSource(key);
   const keyFile = join(tmp(), 'release.pub');
   writeFileSync(keyFile, key.pem);
   const fake = fakeBin();
   const r = install(['--source', `file://${src.dir}`, '--trusted-key', keyFile], { fake });
-  assert.equal(r.status, 3, r.out);
+  assert.equal(r.status, 0, r.out);
   assert.match(r.out, /Verified stable release 0\.1\.0 \(v0\.1\.0\): commit [0-9a-f]{40}/);
+  assert.match(r.out, new RegExp(`signed by key ${key.keyId} \\(fingerprint [0-9a-f]{64}\\)`), 'the signing key with its fingerprint');
+  assert.match(r.out, new RegExp(`Pinned release key from \\S+release\\.pub \\(--trusted-key\\):\\n +key id +${key.keyId}\\n +fingerprint +[0-9a-f]{64}`));
   assert.match(r.out, /ok +release builder runner aura-release-runner:[0-9a-f]{16} built/);
   assert.match(r.calls, /docker buildx build --load -t aura-release-runner:[0-9a-f]{16} --build-arg NODE_IMAGE=node:22\.23\.5-bookworm --build-arg DOCKER_CLI_IMAGE=docker:29\.3\.1-cli -f \S+os\/release\/runner\/Dockerfile \S+\/os$/m);
   const runner = r.calls.split('\n').find((l) => / aura-release-runner:\S+ node \S+os\/release\/builder\.mjs build /.test(l));
@@ -177,18 +180,68 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(runner, /--data-root \/data --data-volume \S+_aura-app-data .*--expect-commit [0-9a-f]{40} .*--first-install/);
   assert.match(r.out, /stage: staged tree = verified tree/);
   assert.match(r.out, /release (0\.1\.0-[0-9a-f]{12}-[0-9a-f]{8}) built \(read-only, current\)/);
-  assert.match(r.out, /the Normal-mode runtime \(Phase 6 stream L\) is not there yet: nothing was started/);
   const lines = r.calls.split('\n');
   const handoff = lines.findIndex((l) => / write-data --data \/data .*--system-mode normal --source-json /.test(l));
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
-  assert.doesNotMatch(r.calls, /docker compose .* up/, 'nothing started');
+  // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
+  const up = lines.findIndex((l) => /^docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME=auraos -e AURA_APP_DATA_VOLUME=auraos_aura-app-data -v auraos_aura-app-data:\/data -v \S+:\/var\/run\/docker\.sock aura-shell:\S+ \/os\/release-ctl\.sh up$/.test(l));
+  assert.ok(up > firstBuild, r.calls);
+  assert.doesNotMatch(r.calls, /docker compose .* up/, 'no compose from the host: release-ctl.sh starts it');
+  assert.match(r.out, /AuraOS is ready\./);
+  assert.match(r.out, new RegExp(`running \\(Normal Mode, release 0\\.1\\.0-[0-9a-f]{12}-[0-9a-f]{8}, channel signed, stable, signed by key ${key.keyId} \\(pinned with --trusted-key\\)\\)`));
+  assert.match(r.out, /Host recovery \(no shell needed\): docker run --rm -v auraos_aura-app-data:\/data .*\/os\/release-ctl\.sh status/);
   // The release and the first pointer are on the data volume; no staging copy on the host.
   const ptr = JSON.parse(readFileSync(join(fake.data, 'aura/release/pointer.json'), 'utf8'));
   assert.equal(ptr.previous, null);
   assert.ok(existsSync(join(fake.data, 'releases', ptr.current, '.complete')));
   assert.equal(JSON.parse(readFileSync(join(fake.data, 'releases', ptr.current, 'release.json'), 'utf8')).provenance, 'upstream-signed');
   assert.deepEqual(readdirSync(r.state).filter((n) => n.startsWith('staging-')), []);
+});
+
+test('an existing aura-shell: the preflight warns, an install refuses before it writes anything', () => {
+  const src = signedSource();
+  const fake = fakeBin();
+  fake.env.FAKE_SHELL_EXISTS = '1';
+  const pre = install(['--check-only', '--source', src.url], { fake });
+  assert.equal(pre.status, 0, pre.out);
+  assert.match(pre.out, /warn +an AuraOS shell \(container aura-shell\) already exists/);
+  const r = install(['--source', src.url, '--trusted-key', src.keyFile], { fake });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /already exists on this host: nothing was changed/);
+  assert.equal(existsSync(join(r.state, 'source.git')), false);
+  assert.doesNotMatch(r.calls, /docker (compose .* up|run |volume create)/);
+});
+
+test('the trust anchor: the shipped keys are listed with their fingerprints and need an explicit --accept-shipped-key unattended', () => {
+  // A copy of this installer that ships one key (the repository ships none yet).
+  const key = throwawayKey();
+  const root = tmp('aura-inst-copy-');
+  mkdirSync(join(root, 'os/release-keys'), { recursive: true });
+  spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
+  for (const d of ['install', 'infra', 'release-verify.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
+  writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
+  const src = signedSource();
+  const run = (args) => {
+    const state = join(tmp('aura-inst-'), 'state');
+    const fake = fakeBin();
+    const r = spawnSync('sh', [join(root, 'install.sh'), '--state-dir', state, ...args], {
+      encoding: 'utf8', input: '', env: { ...process.env, ...fake.env, HOME: tmp(), GIT_CONFIG_NOSYSTEM: '1', AURA_INSTALL_MIN_DISK_GB: '0' },
+    });
+    return { ...r, out: r.stdout + r.stderr };
+  };
+  const r = run(['--source', src.url]);
+  assert.equal(r.status, 3, r.out);
+  assert.match(r.out, new RegExp(`Release keys shipped with this installer .*:\\n +key id +${key.keyId}\\n +fingerprint +[0-9a-f]{64}`));
+  assert.match(r.out, /unattended install: confirm the trust anchor explicitly with --accept-shipped-key/);
+  const ok = run(['--source', src.url, '--accept-shipped-key']);
+  assert.match(ok.out, /Trusting the shipped release keys \(--accept-shipped-key\)/);
+  // The source's release is signed by another key: accepting the shipped one does not make it trusted.
+  assert.match(ok.out, /refused \(untrusted-key\)/);
+  assert.equal(ok.status, 3);
+  const bad = run(['--source', src.url, '--trusted-key', 'not-a-key']);
+  assert.equal(bad.status, 64, bad.out);
+  assert.match(bad.out, /neither a public key file nor a key id/);
 });
 
 test('maturity floor: an alpha-only source is refused for --maturity stable, installed by default', () => {

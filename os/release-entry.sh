@@ -9,6 +9,13 @@
 #      working (D57), and /releases is a read-only mount, so any write into the
 #      tree fails with EROFS, root included (D34)
 #   4. the CLI shim and the AuraOS bashrc from the release (as boot.sh does)
+#   4b. the D94 infrastructure config (IC-5), as boot.sh applies it: the
+#      release's os/infra/render.mjs renders /data/aura/infra/config.yaml into
+#      generated/current, linked at /etc/aura/infra, and its non-secret env is
+#      exported before Node starts. That is what carries the proxy and the CA
+#      in the Normal layout: no compose override from the installer's state
+#      dir is needed (or visible) when release-ctl.sh or the updater recreates
+#      the shell. No config: nothing happens.
 #   5. exec node packages/shell/server.mjs (production; node is PID 1, so
 #      `docker stop` runs the kernel shutdown, D77)
 #
@@ -22,6 +29,9 @@ RELEASES=/releases
 WORKSPACE=/workspace
 BOOT_DIR=$DATA/aura/boot
 POINTER=$DATA/aura/release/pointer.json
+INFRA_LINK=/etc/aura/infra
+APT_DROPIN=/etc/apt/apt.conf.d/90aura-infra
+GLOBAL_NPMRC=/usr/local/etc/npmrc
 mkdir -p "$BOOT_DIR"
 
 phase() {
@@ -93,6 +103,31 @@ install -D -m 0755 "$WORKSPACE/os/aura-cli-shim.sh" /usr/local/bin/aura \
   && install -D -m 0644 "$WORKSPACE/os/bashrc.aura.sh" /os/base-rootfs/etc/bash.bashrc \
   && install -D -m 0644 "$WORKSPACE/os/toolchain-path.sh" /etc/profile.d/aura-toolchain.sh \
   || fail "installing the CLI shim and bashrc from the release"
+
+# D94 (IC-5): the same step as os/boot.sh's, from the release's own renderer.
+# A failed render starts the shell without the config (as boot.sh does), so
+# the owner can still reach `aura admin infra doctor`.
+infra_links() {   # $1 = on|off
+  for _p in "$APT_DROPIN:apt/apt.conf.d/90aura-infra" "$GLOBAL_NPMRC:npmrc"; do
+    _dst=${_p%%:*} _src=$INFRA_LINK/${_p#*:}
+    if [ "$1" = on ] && [ -f "$_src" ]; then mkdir -p "${_dst%/*}" && ln -sfn "$_src" "$_dst"
+    elif [ -L "$_dst" ] && case $(readlink "$_dst") in "$INFRA_LINK"/*) true ;; *) false ;; esac; then rm -f "$_dst"; fi
+  done
+}
+if [ -f "$DATA/aura/infra/config.yaml" ]; then
+  phase infrastructure
+  if node "$WORKSPACE/os/infra/render.mjs" apply --data "$DATA" && [ -f "$DATA/aura/infra/generated/current/env.sh" ]; then
+    mkdir -p "${INFRA_LINK%/*}" && ln -sfn "$DATA/aura/infra/generated/current" "$INFRA_LINK"
+    # shellcheck disable=SC1091
+    . "$INFRA_LINK/env.sh"
+    infra_links on
+  else
+    echo '[aura] boot: the infrastructure config was not applied (see above): the shell starts without it — aura admin infra doctor' >&2
+  fi
+else
+  infra_links off
+  rm -f "$INFRA_LINK"
+fi
 
 # Git must never ask for credentials (see boot.sh).
 export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never

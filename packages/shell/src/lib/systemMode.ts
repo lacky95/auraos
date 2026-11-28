@@ -75,7 +75,11 @@ export interface RunningRelease {
   commit: string | null;
   version: string | null;
   channel: string | null;
+  /** The signed maturity label (`alpha|beta|stable`); null on `main` (Phase 8 decision 5: separate from trust). */
+  maturity: string | null;
   provenance: string | null;
+  /** `locally-modified` only: the signed version (else commit) it derives from. */
+  base: string | null;
   /** Maintainer-signed metadata: only ever true for `upstream-signed` (D71, owner answer a). */
   signed: boolean;
   keyId: string | null;
@@ -100,7 +104,8 @@ export function runningRelease(): RunningRelease | null {
         const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
         const provenance = str(rec?.provenance);
         release = {
-          id: r.id, commit: r.commit, version: str(rec?.version), channel: str(rec?.channel), provenance,
+          id: r.id, commit: r.commit, version: str(rec?.version), channel: str(rec?.channel), maturity: str(rec?.maturity), provenance,
+          base: provenance === 'locally-modified' ? str(rec?.base?.version) ?? str(rec?.base?.commit)?.slice(0, 12) ?? null : null,
           signed: provenance === 'upstream-signed' && rec?.meta?.signed === true,
           keyId: rec?.meta?.signed === true ? str(rec.meta.keyId) : null,
           previous: ptr?.current === r.id ? str(ptr.previous) : null,

@@ -40,6 +40,8 @@ interface ModeState {
 export interface ReleaseView {
   id: string; commit: string | null; version: string | null; channel: string | null;
   provenance: string | null; signed: boolean; keyId: string | null; previous: string | null;
+  /** Older shells send neither. */
+  maturity?: string | null; base?: string | null;
 }
 interface Refusal { error?: string; message?: string; hint?: string; tree?: Tree; recommend?: Array<{ step: string; what: string }> }
 
@@ -72,10 +74,15 @@ function printTree(t: Tree): void {
 export function releaseLine(r: ReleaseView): string {
   return `release ${r.version ?? r.id}${r.commit ? ` ${r.commit.slice(0, 7)}` : ''}${r.previous ? `, previous ${r.previous}` : ''}`;
 }
-/** Channel and provenance; never "signed" unless the release is maintainer-signed (D71, owner answer a). */
+/**
+ * Channel, maturity and provenance; never "signed" unless the release is maintainer-signed (D71,
+ * owner answer a). The maturity is a signed label, shown only with a signature (Phase 8 decision 5).
+ */
 export function provenanceLine(r: ReleaseView): string {
   const trust = r.signed ? color.green(`signed${r.keyId ? ` (key ${r.keyId})` : ''}`) : color.yellow('not maintainer-signed');
-  return `channel ${r.channel ?? '-'}, ${r.provenance ?? 'unknown provenance'}, ${trust}`;
+  const maturity = r.signed && r.maturity ? `, ${r.maturity}` : '';
+  const prov = r.provenance === 'locally-modified' && r.base ? `locally-modified (based on ${r.base})` : r.provenance ?? 'unknown provenance';
+  return `channel ${r.channel ?? '-'}${maturity}, ${prov}, ${trust}`;
 }
 /** Where system changes go in Normal Mode (D34, D68). */
 export const SYSTEM_CHANGES = 'aura system patch start | save | activate (D68): the release itself is read-only';

@@ -123,6 +123,28 @@ test('build secrets: per-ecosystem files from the credentials; never in public o
   }
 });
 
+test('the Normal layout\'s runtime override: DNS only (no host path, no proxy, no CA), none without DNS; write-data keeps it on the volume', () => {
+  const cfg = C.parseInfraConfig(EXAMPLE).config;
+  const plain = INST.renderReleaseOverride(C.parseInfraConfig('version: 1\nnetwork:\n  dns: host\n').config);
+  assert.equal(plain, null, 'dns: host sets nothing: no override file (today\'s behaviour)');
+  const withDns = C.parseInfraConfig('version: 1\nnetwork:\n  dns: { servers: [10.2.2.2], search: [corp.example] }\n').config;
+  const o = YAML.parse(INST.renderReleaseOverride(withDns));
+  assert.deepEqual(o, { services: { 'aura-os': { dns: ['10.2.2.2'], dns_search: ['corp.example'] } } });
+  const ex = INST.renderReleaseOverride(cfg);
+  if (ex) assert.doesNotMatch(ex, /volumes|environment|PROXY|CA_CERTS|CANARY|\/etc\/aura/, 'nothing but DNS');
+  // write-data: Normal mode writes it (or removes a stale one); Developer mode leaves it alone.
+  const d = tmp('relov');
+  const f = join(d, 'ov.yml');
+  writeFileSync(f, INST.renderReleaseOverride(withDns));
+  const target = join(d, 'data', 'aura', 'release', 'compose.infra.yml');
+  INST.writeData({ data: join(d, 'data'), systemMode: 'normal', releaseOverride: f });
+  assert.match(readFileSync(target, 'utf8'), /dns_search/);
+  INST.writeData({ data: join(d, 'data'), systemMode: 'developer' });
+  assert.ok(existsSync(target), 'Developer mode does not touch it');
+  INST.writeData({ data: join(d, 'data'), systemMode: 'normal' });
+  assert.equal(existsSync(target), false, 'a Normal install without DNS removes a stale override');
+});
+
 test('redactSecrets: userinfo, auth headers, npm auth, PEM keys and known values', () => {
   const pem = execFileSync('openssl', ['genpkey', '-algorithm', 'ed25519']).toString();
   const text = [

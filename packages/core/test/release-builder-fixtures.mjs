@@ -21,6 +21,8 @@ if (a[0] === 'info') { console.log(a.join(' ').includes('DockerRootDir') ? env('
 if (a[0] === 'version') { console.log(env('FAKE_DOCKER_VERSION', '27.3.1')); exit(0); }
 if (a[0] === 'compose') { if (a[1] === 'version') console.log(env('FAKE_COMPOSE_VERSION', '2.29.7')); exit(0); }
 if (a[0] === 'inspect') { console.log('running'); exit(0); }
+// install.sh: a fresh host has no aura-shell yet (FAKE_SHELL_EXISTS: one is there).
+if (a[0] === 'container' && a[1] === 'inspect') exit(env('FAKE_SHELL_EXISTS') ? 0 : 1);
 if (a[0] === 'exec') exit(a.join(' ').includes('credentialsImported') ? 1 : 0);
 if (a[0] === 'pull') exit(0);
 if (a[0] === 'buildx' && a[1] === 'version') exit(env('FAKE_NO_BUILDX') ? 1 : 0);
