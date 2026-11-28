@@ -166,7 +166,7 @@ test('contract report: version, declarations, findings, source scan, signals', a
   assert.deepEqual(lean.incompatibleBy, { contract: 0, setup: 0 });
 });
 
-test('contract report (owner decision 11): `incompatible` counts every app the start gate refuses, by cause; the deprecated `unknownContract` equals it', async () => {
+test('contract report (owner decision 11): `incompatible` counts every app the contract refuses, by cause; the deprecated `unknownContract` equals it; a setup app is not incompatible with the engine (D108)', async () => {
   const m = (id: string, over: Record<string, unknown>) => core.AppManifestSchema.parse({ id, name: id, version: '1.0.0', ...over });
   const app = (manifest: ReturnType<typeof m>) => ({
     appId: manifest.id, name: manifest.name, scope: 'user', dir: mkdtempSync(join(tmpdir(), 'contract-f-')), sandbox: 'container', ownNamespace: true, manifest, instances: [],
@@ -174,17 +174,18 @@ test('contract report (owner decision 11): `incompatible` counts every app the s
   const r = await contractReport({
     apps: () => [
       app(m('com.ex.future', { auraContract: 2 })),
-      app(m('com.ex.setup', { auraContract: 1, setup: { fields: [] } })),
-      app(m('com.ex.both', { auraContract: 2, profiles: [] })),
+      app(m('com.ex.setup', { auraContract: 1, setup: {} })),
+      app(m('com.ex.both', { auraContract: 2, profiles: [{ id: 'p', title: 'P' }] })),
       app(m('com.ex.plain', { auraContract: 1 })),
     ],
     contextKeys: async () => [], signals: async () => ({}),
   });
   assert.deepEqual(r.apps.map((a) => [a.appId, a.blocked ?? null]), [
-    ['com.ex.both', 'contract-unsupported'], ['com.ex.future', 'contract-unsupported'], ['com.ex.plain', null], ['com.ex.setup', 'setup-unsupported'],
+    // 7c P3: setup/profiles are the setup engine's (needs-setup until ready), never a contract incompatibility.
+    ['com.ex.both', 'contract-unsupported'], ['com.ex.future', 'contract-unsupported'], ['com.ex.plain', null], ['com.ex.setup', null],
   ]);
   assert.ok('incompatible' in r.summary && 'unknownContract' in r.summary);
-  assert.equal(r.summary['incompatible'], 3, 'like /api/apps: the newer contracts and the setup/profiles app');
+  assert.equal(r.summary['incompatible'], 2, 'the newer contracts');
   assert.equal(r.summary['unknownContract'], r.summary['incompatible']);
-  assert.deepEqual(r.incompatibleBy, { contract: 2, setup: 1 }, 'one cause per app, the contract first');
+  assert.deepEqual(r.incompatibleBy, { contract: 2, setup: 0 }, 'one cause per app; `setup` stays for API compatibility (0 with the engine)');
 });
