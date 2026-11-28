@@ -7,8 +7,9 @@ import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from './tool-provision.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/spawn/homeArgs.js';
-import { containerContextEnv, containerContextMounts } from '../runtimes/spawn/contextArgs.js';
-import { containerInfraArgs } from '../runtimes/spawn/infraArgs.js';
+import { containerContextMounts } from '../runtimes/spawn/contextArgs.js';
+import { containerInfraMount, infraEnvFor } from '../runtimes/spawn/infraArgs.js';
+import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/container/envFile.js';
 import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/spawn/networkArgs.js';
 import { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from '../runtimes/container/networks.js';
 import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '../runtimes/spawn/identityArgs.js';
@@ -512,20 +513,22 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // A non-root app (stream A): its passwd and group, mounted read-only.
     if (isNonRootIdentity(ctx.identity)) writeIdentityFiles(this.dataDir, instanceId, ctx.identity, ctx.installationId ?? null);
     const args = this.buildDockerArgs(instanceId, appId, port, manifest, hostname, ctx, contextVolumes, term);
+    const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx);
     console.log(`[ContainerRunner] Spawning ${hostname} (app=${appId}) on port ${port}`);
 
     // Use spawnSync (not execSync with a joined string) so multi-word args
     // like `bash -c '<SYNTHESISED_ENTRYPOINT>'` don't get re-split by the
     // shell — every entry in `args` ends up as a separate argv slot. The
     // lifecycle token reaches the container through the client's env
-    // (`-e AURA_LIFECYCLE_TOKEN` without a value), not its command line.
+    // (`-e AURA_LIFECYCLE_TOKEN` without a value), the Context keys and the
+    // instance token through the env file: none is on its command line.
     const lifecycleToken = newLifecycleToken();
     // A session host's server takes its token from a one-time file, not its env (stream T).
     if (sessionHostUser(appId, ctx)) writeSessionSecret(this.dataDir, instanceId, lifecycleToken, sessionServerOwner(ctx.identity));
-    const r = spawnSync('docker', args, {
+    const r = withEnvFileSync(args, envFile, (argv) => spawnSync('docker', argv, {
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, encoding: 'utf-8',
       env: { ...process.env, AURA_LIFECYCLE_TOKEN: lifecycleToken },
-    });
+    }));
     if (r.status !== 0) {
       throw new Error(`docker run failed for ${instanceId} (status=${r.status}): ${r.stderr?.trim() || r.error?.message || 'no stderr'}`);
     }
@@ -867,17 +870,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...containerHomeMount({ appDataVolume, home: ctx.home }),
       // The shared Context Volumes (spawn/contextArgs.ts). No /run/context (stream C).
       ...containerContextMounts({ appDataVolume, volumes: contextVolumes }),
-      // D94 IC-5 (spawn/infraArgs.ts): the infrastructure defaults the kernel resolved (none without
-      // a config). Before the Context keys, so an app's own granted key (e.g. its proxy) wins.
-      ...containerInfraArgs({
-        infra: ctx.infra, appDataVolume,
-        noProxyExtra: [hostname, ...(manifest.services ?? []).map((svc) => sidecarContainerName(instanceId, svc.name))],
-      }),
+      // D94 IC-5 (spawn/infraArgs.ts): the render the kernel resolved (none without a config);
+      // its env is in the start's env file (buildDockerEnvFile).
+      ...containerInfraMount({ infra: ctx.infra, appDataVolume }),
       // No Docker socket, ever (stream J.7, spawn/socketArgs.ts): only a root tab's session has it.
-      // The Context keys the kernel granted this start (declared AND granted,
-      // stream C) FIRST — the fixed OS vars below are pushed after, so a
-      // context key can't clobber them (docker's last-wins semantics).
-      ...containerContextEnv(ctx.contextEnv),
+      // The Context keys and the instance token are in the start's env file
+      // (buildDockerEnvFile), never on the command line.
     ];
 
     a.push(
@@ -935,12 +933,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // Where cross-app mounts appear, so apps and the CLI can find them
       // without hardcoding a path the OS may move.
       '-e', `AURA_MOUNT_ROOT=${MOUNT_ROOT_PATH}`,
-      // Bearer for the token-gated OS routes (sidecars). After contextEnv so a
-      // context key of the same name can't replace it.
-      ...(ctx.instanceToken ? ['-e', `AURA_INSTANCE_TOKEN=${ctx.instanceToken.token}`] : []),
       // Per-start shell→app lifecycle secret (lifecycleGate.ts). Name only:
       // docker takes the value from spawn()'s env, so it stays off the
-      // command line. After contextEnv, like the instance token.
+      // command line. After the env file, like every fixed var here.
       // A session host takes it from a one-time file instead (spawn/sessionArgs.ts): never in its env.
       ...(sessionHostUser(appId, ctx) ? [] : ['-e', 'AURA_LIFECYCLE_TOKEN']),
       // D89 B4: a strict relay mode (app-sdk shell-peer); nothing in the default `warn`.
@@ -957,6 +952,25 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     a.push(...terminalSessionCommand(appId, ctx, entrypoint));
     void manifest; // unused — kept for future per-manifest customisation
     return a;
+  }
+
+  /**
+   * The start's env file (runtimes/container/envFile.ts, L5): every value that
+   * must not be on the command line. Docker reads it before every `-e` of
+   * buildDockerArgs, so the fixed OS vars there still win over a Context key
+   * of the same name (docker's last-wins semantics), and within the file the
+   * order is the one the `-e` pairs had: the D94 infrastructure env
+   * (spawn/infraArgs.ts) first, so an app's own granted key (e.g. its proxy)
+   * wins; then the Context keys the kernel granted this start (declared AND
+   * granted, stream C); last the instance token, the bearer for the
+   * token-gated OS routes, so a Context key of that name can't replace it.
+   */
+  private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
+    return envFileLines([
+      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarContainerName(instanceId, svc.name))])),
+      ...Object.entries(ctx.contextEnv ?? {}),
+      ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
+    ]);
   }
 
   private resolveEntrypoint(appDir: string, appId: string, manifest: AppManifest): string[] {
@@ -1599,12 +1613,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async exec(instanceId: string, argv: string[], opts: SandboxExecOpts = {}): Promise<{ stdout: string; stderr: string }> {
     const c = this.containers.get(instanceId);
     if (!c || !argv.length) throw new Error(`${instanceId} is not running in a container`);
-    const envFlags = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
     // A session host's container runs as root (its launcher): an exec runs as its session user (stream T2).
     const user = c.sessionUser ? ['--user', c.sessionUser] : [];
-    return execFileAsync('docker', ['exec', '-w', `/workspace/apps/${c.appId}`, ...user, ...envFlags, this.containerName(instanceId), ...argv], {
-      timeout: opts.timeoutMs ?? 120_000, maxBuffer: 16 * 1024 * 1024,
-    });
+    // The caller's env in an env file, never on the command line (runtimes/container/envFile.ts).
+    return withEnvFile(['exec', '-w', `/workspace/apps/${c.appId}`, ...user, this.containerName(instanceId), ...argv], envFileLines(opts.env),
+      (a) => execFileAsync('docker', a, { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 16 * 1024 * 1024 }));
   }
 
   /**

@@ -21,11 +21,20 @@ export function infraEnvFor(infra: InfraSpawnView | null | undefined, noProxyExt
   return env;
 }
 
-/** Container: the read-only render at /etc/aura/infra (a subpath of the app-data volume) and its env. */
+/** Container: the read-only render at /etc/aura/infra (a subpath of the app-data volume). */
+export function containerInfraMount(o: { infra?: InfraSpawnView | null; appDataVolume: string }): string[] {
+  if (!o.infra) return [];
+  return ['--mount', `type=volume,source=${o.appDataVolume},target=${INFRA_ROOT},volume-subpath=${o.infra.subpath},readonly`];
+}
+
+/**
+ * Container: the render and its env as `-e` (the updater). An app start puts the env in its env
+ * file instead (runtimes/container/envFile.ts), next to the Context keys that must come after it.
+ */
 export function containerInfraArgs(o: { infra?: InfraSpawnView | null; appDataVolume: string; noProxyExtra?: readonly string[] }): string[] {
   if (!o.infra) return [];
   return [
-    '--mount', `type=volume,source=${o.appDataVolume},target=${INFRA_ROOT},volume-subpath=${o.infra.subpath},readonly`,
+    ...containerInfraMount(o),
     ...Object.entries(infraEnvFor(o.infra, o.noProxyExtra)).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
   ];
 }
