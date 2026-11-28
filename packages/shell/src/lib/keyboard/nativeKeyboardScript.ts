@@ -20,6 +20,10 @@
  * focused; `focusin` covers fields an app focuses itself, which iOS 13+
  * re-evaluates live. The original value is kept in `data-aura-inputmode` and
  * put back when the policy is turned off, so apps keep their own hints.
+ * In a rich-text editor (contenteditable) the tap lands on a paragraph or a
+ * span inside it; iOS reads `inputmode` from the editing host only, and
+ * editors such as ProseMirror re-render a child whose attributes change, so
+ * the attribute goes on the host.
  *
  * The `field` messages let the shell open its keyboard when a field gets
  * focus and close it again when focus leaves — the device keyboard's own
@@ -40,7 +44,8 @@ function coarse(){try{return matchMedia('(pointer: coarse)').matches;}catch(_){r
 function editable(el){if(!el||el.nodeType!==1||el.disabled||el.readOnly)return false;if(el.isContentEditable)return true;var t=el.tagName;if(t==='TEXTAREA')return true;if(t!=='INPUT')return false;return /^(text|search|email|url|tel|password|number|)$/i.test(el.type||'');}
 function deepTarget(e){var p=e.composedPath?e.composedPath():null;var t=p&&p[0];return t&&t.nodeType===1?t:e.target;}
 function focused(){var a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;return a;}
-function mute(el){if(!editable(el))return;if(!el.hasAttribute(ATTR)){el.setAttribute(ATTR,el.getAttribute('inputmode')||'');muted.push(el);}if(el.getAttribute('inputmode')!=='none')el.setAttribute('inputmode','none');}
+function host(el){if(el&&el.isContentEditable)while(el.parentElement&&el.parentElement.isContentEditable)el=el.parentElement;return el;}
+function mute(el){el=host(el);if(!editable(el))return;if(!el.hasAttribute(ATTR)){el.setAttribute(ATTR,el.getAttribute('inputmode')||'');muted.push(el);}if(el.getAttribute('inputmode')!=='none')el.setAttribute('inputmode','none');}
 function unmuteAll(){for(var i=0;i<muted.length;i++){var el=muted[i],o=el.getAttribute(ATTR);if(o)el.setAttribute('inputmode',o);else el.removeAttribute('inputmode');el.removeAttribute(ATTR);}muted=[];}
 function post(m){try{P.postMessage(m,P===window?location.origin:${target});}catch(_){}}
 function setOn(v){v=!!v;if(v===on)return;on=v;if(on)mute(focused());else unmuteAll();}

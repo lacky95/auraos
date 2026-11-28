@@ -287,6 +287,18 @@ test('device keyboard: pointerdown mutes the field before focus lands (iOS picks
   assert.equal(b.hasAttribute('inputmode'), false);       // only text fields
 });
 
+test('device keyboard: a tap inside a rich-text editor mutes the editing host, not the paragraph', async () => {
+  const { doc, win, policy } = setupNative('<div id="ed" contenteditable="true"><p id="p">hi <b id="w">there</b></p></div>');
+  await policy(true);
+  const ed = doc.getElementById('ed')!;
+  doc.getElementById('w')!.dispatchEvent(new win.Event('pointerdown', { bubbles: true, composed: true }));
+  assert.equal(ed.getAttribute('inputmode'), 'none');
+  assert.equal(doc.getElementById('p')!.hasAttribute('inputmode'), false);   // the editor's own nodes stay untouched
+  assert.equal(doc.getElementById('w')!.hasAttribute('inputmode'), false);
+  await policy(false);
+  assert.equal(ed.hasAttribute('inputmode'), false);
+});
+
 test('device keyboard: hello on load, field focus/blur reports on touch screens, other senders ignored', async () => {
   const { doc, sent, policy, tick, fields } = setupNative('<input id="i" type="text">');
   await tick();
