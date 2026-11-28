@@ -68,7 +68,7 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       args.forEach((a, i) => { if (args[i - 1] === '--label') { const j = a.indexOf('='); labels[a.slice(0, j)] = a.slice(j + 1); } });
       const id = `id${nextId++}`;
       onCreate?.(name, args);
-      containers.set(name, { id, name, state: 'created', labels, args });
+      containers.set(name, { id, name, state: 'created', labels, args, env: dockerEnv(args) });
       reply(cb, 0, `${id}\n`);
     } else if (verb === 'start') {
       const c = byRef(args[1]);
@@ -128,6 +128,14 @@ function fixture(t, opts = {}) {
 }
 
 const flag = (args, name) => args.flatMap((a, i) => (args[i - 1] === name ? [a] : []));
+/**
+ * The env docker gives a create, in its order: the env file (read while the
+ * call runs; L5: never `-e K=V` for it), then every `-e`.
+ */
+const dockerEnv = (args) => [
+  ...flag(args, '--env-file').flatMap((f) => readFileSync(f, 'utf-8').split('\n').filter(Boolean)),
+  ...flag(args, '-e'),
+];
 
 test('spawn: labels, network, env order, own token, mount root, no socket', async (t) => {
   const d = fakeDocker(t);
@@ -144,13 +152,14 @@ test('spawn: labels, network, env order, own token, mount root, no socket', asyn
   assert.equal(c.labels['aura.managed'], 'os');
   assert.equal(flag(c.args, '--network')[0], 'aura-net');
   assert.deepEqual(flag(c.args, '--cap-drop'), ['NET_RAW'], 'no raw sockets on a shell network (D88 S1)');
-  const env = Object.fromEntries(flag(c.args, '-e').map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
+  const env = Object.fromEntries(c.env.map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
   assert.equal(env.A, '2', 'request env wins over the template');
   assert.equal(env.CTX_KEY, 'ctx-value', 'envInherit from OS Context');
   assert.equal(env.K1, 'from-parent', 'envInherit falls back to the app container env');
   assert.equal(env.AURA_INSTANCE_ID, INST);
   assert.equal(env.AURA_SIDECAR_NAME, 'box');
   assert.deepEqual(tokens.verify(env.AURA_INSTANCE_TOKEN), { instanceId: INST, sidecar: 'box' }, 'the sidecar gets its OWN token');
+  assert.ok(!c.args.some((a) => a.includes(env.AURA_INSTANCE_TOKEN)), 'L5: the token is in the env file, never on the command line');
   assert.ok(!c.args.includes('/var/run/docker.sock:/var/run/docker.sock'));
   assert.ok(flag(c.args, '--mount').some((m) => m.includes('target=/mnt/aura') && m.includes(`volume-subpath=aura/mounts/${INST}--box`)));
   assert.ok(flag(c.args, '--mount').some((m) => m.includes('target=/data') && m.includes('/.sidecars/box/data')));
@@ -242,7 +251,7 @@ test('reconcile re-learns live sidecars (token, fan-out) and reaps dead parents'
   const d = fakeDocker(t);
   const first = fixture(t);
   await first.mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
-  const env = flag(d.containers.get(`aura-${INST}--box`).args, '-e').find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN='));
+  const env = d.containers.get(`aura-${INST}--box`).env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN='));
   const token = env.slice('AURA_INSTANCE_TOKEN='.length);
   d.containers.set('aura-gone.app--x', { id: 'zz', name: 'aura-gone.app--x', state: 'running',
     labels: { 'aura.managed': 'os', 'aura.parent': 'gone.app', 'aura.sidecar.spec': JSON.stringify({ name: 'x', template: 'x', image: 'i', specHash: 'h', mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' }) } });
@@ -381,8 +390,8 @@ test('inheritHome mounts the shared user home and sets HOME after the template e
   const c = d.containers.get(`aura-${INST}--home`);
   assert.ok(flag(c.args, '--mount').some((m) => m === `type=volume,source=appvol,target=/home/aura,volume-subpath=${userHomeSubpath()}`),
     flag(c.args, '--mount').join(' | '));
-  const homes = flag(c.args, '-e').filter((kv) => kv.startsWith('HOME='));
-  assert.equal(homes.at(-1), 'HOME=/home/aura', 'last -e HOME wins in docker');
+  const homes = c.env.filter((kv) => kv.startsWith('HOME='));
+  assert.equal(homes.at(-1), 'HOME=/home/aura', 'the last HOME wins in docker');
   const plain = d.containers.get(`aura-${INST}--box`);
   assert.equal(plain, undefined);
   await fixture(t).mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
@@ -418,7 +427,7 @@ test('tools: own dir at /aura/my-tools (consumer key), provisioned before create
   const c = d.containers.get(`aura-${INST}--worker`);
   const mounts = flag(c.args, '--mount');
   assert.ok(mounts.includes(`type=volume,source=appvol,target=/aura/my-tools,volume-subpath=aura/runtime/${INST}--worker/tools,readonly`), mounts.join(' | '));
-  assert.ok(flag(c.args, '-e').includes('PATH=/aura/my-tools:/usr/bin:/bin'));
+  assert.ok(c.env.includes('PATH=/aura/my-tools:/usr/bin:/bin'));
   assert.equal(JSON.parse(c.labels['aura.sidecar.spec']).ownTools, true);
   // inheritTools keeps the app's dir; a plain template gets none.
   await f.mgr.spawn(INST, { template: 'inh' }, { instanceId: INST });
@@ -695,4 +704,25 @@ test('a rejected login and an anonymous refusal are image_auth with their own ad
   answer = { code: 1, stderr: 'Error response from daemon: manifest unknown' };
   await assert.rejects(anon.mgr.spawn(INST, { template: 'priv' }, { instanceId: INST }),
     (err) => !(err instanceof ImageAuthError) && /docker pull .*manifest unknown/.test(err.message));
+});
+
+// L5 (Sentinel snapshot, security fix): a sidecar's env (template env, inherited
+// Context keys, its token) and an exec's env never travel as `-e K=V`: the
+// create, the seed and the exec each hand docker an env file (envFile.ts).
+test('L5: no secret, Context value or token on any docker command line (create, seed, exec)', async (t) => {
+  const d = fakeDocker(t);
+  const CANARY = 'canary-not-a-real-value';
+  const svc = [{ name: 'db', image: 'postgres:16', command: [], env: { POSTGRES_PASSWORD: CANARY }, envInherit: ['CTX_KEY'],
+    volumes: [{ name: 'pg', target: '/var/lib/postgresql/data' }], seed: { command: ['init-db'] }, inheritIdentity: true }];
+  const { mgr } = fixture(t, { services: svc });
+  await mgr.spawn(INST, { template: 'db' }, { instanceId: INST });
+  await mgr.exec(INST, 'db', { cmd: ['psql'], env: { PGPASSWORD: CANARY } });
+  const c = d.containers.get(`aura-${INST}--db`);
+  const token = c.env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN=')).slice('AURA_INSTANCE_TOKEN='.length);
+  assert.ok(c.env.includes(`POSTGRES_PASSWORD=${CANARY}`) && c.env.includes('CTX_KEY=ctx-value'), 'the values reach the sidecar');
+  for (const call of d.calls) {
+    for (const a of call) for (const x of [CANARY, 'ctx-value', token]) assert.ok(!String(a).includes(x), `on the command line: ${call.join(' ')}`);
+  }
+  assert.deepEqual(d.calls.filter((a) => a[1] === '--env-file').map((a) => a[0]).sort(), ['create', 'exec', 'run'], 'create, seed and exec each use an env file');
+  for (const a of d.calls.filter((x) => x[1] === '--env-file')) assert.ok(!existsSync(a[2]), 'the env file is removed after the call');
 });
