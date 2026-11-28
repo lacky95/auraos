@@ -16,7 +16,7 @@ import { SIDECAR_TOOL_RE, effectiveSidecarTools } from './sidecar-tools.js';
 import { privateHomeSidecarRefusal } from './privateHomeNetwork.js';
 import { inheritHomeUser } from '../runtimes/spawn/identityArgs.js';
 import type { ResolvedHome } from '../homes/types.js';
-import { authFailureReason, isAuthFailure, parseImageRef } from '../nexus/RegistryAuth.js';
+import { authFailureReason, isAuthFailure, parseImageRef } from '../types/imageRefs.js';
 import type { PullCredential } from '../nexus/types.js';
 import {
   SidecarIdentityError, SpecError, resolveSidecarSpec, specHash,

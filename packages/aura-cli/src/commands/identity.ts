@@ -128,7 +128,7 @@ export function registerIdentity(program: Command): void {
       return printCode({ purpose: 'reset', username: name });
     });
 
-  const system = program.command('system').description('This Aura\'s identity (host commands) and system patches (D68).');
+  const system = program.command('system').description('This Aura\'s identity (host commands).');
   registerSystemPatch(system);
   system
     .command('reidentify')

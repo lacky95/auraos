@@ -543,7 +543,7 @@ export function registerDevPatch(dev: Command): void {
     .command('save')
     .option('-m, --message <msg>', 'Commit message for uncommitted changes (the patch subject)')
     .option('-C, --workspace <dir>', 'The workspace (default: the one this directory is in)')
-    .description('Commit the workspace and save its patches + aura-patches.json as one commit in the patch repo.')
+    .description('Commit the workspace and save its patches + aura-patches.yaml as one commit in the patch repo.')
     .action(async (o: { message?: string; workspace?: string }) => {
       const ws = findWorkspace(o.workspace ?? process.cwd());
       if (!ws) fail('not in a patch workspace — cd to /mnt/aura/work/<app> (aura dev patch start <app>)');

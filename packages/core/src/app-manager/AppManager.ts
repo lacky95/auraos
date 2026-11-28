@@ -1,7 +1,6 @@
 import { effectiveSourceMode, installRecordPath, type SourceModeInfo } from './contracts.js';
-import { resolvePullCredential, type InstallOrigin } from '../nexus/RegistryAuth.js';
+import type { InstallOrigin } from '../nexus/RegistryAuth.js';
 import type { PullCredential } from '../nexus/types.js';
-import { loadSourcesConfig } from '../nexus/SourcesConfig.js';
 import { DEFAULT_OWNER_ID, type UserSessionsEnded } from '../auth/identityContracts.js';
 import { adoptedInstanceOwner } from './instanceOwner.js';
 
@@ -235,6 +234,8 @@ export class AppManager {
   private readonly context: GrantedContextDeps;
   /** Phase 7a: install recovery at boot, from the composition point (opts.installRecovery). */
   private readonly installRecovery: (() => Array<{ scope: string; appId: string; outcome: string; detail?: string }>) | null;
+  /** The registry credential resolver (nexus resolvePullCredential), from the composition root. */
+  private readonly pullCredential: ((origin: InstallOrigin | null, image: string, secret: (key: string) => Promise<string | null>) => Promise<PullCredential | null>) | null;
   /** Stream C: the Context migration's app-source scanner, from the composition point (opts.contractScan). */
   private readonly contractScan: NonNullable<ConstructorParameters<typeof AppManager>[0]['contractScan']> | null;
   /** 5b G: probe idmapped binds at init (opts.probeIdmappedMounts, the composition point only). */
@@ -329,6 +330,8 @@ export class AppManager {
      * scopes, so it never sees a half-switched app dir. Absent: none run.
      */
     installRecovery?: () => Array<{ scope: string; appId: string; outcome: string; detail?: string }>;
+    /** Phase 7a-int (D97): how to resolve a pull credential for an app's image (nexus, handed in by bootSystem). */
+    pullCredential?: (origin: InstallOrigin | null, image: string, secret: (key: string) => Promise<string | null>) => Promise<PullCredential | null>;
     /** The D64 switch `app-root-execution`; default: the owner's security policy record. */
     rootExecutionPolicy?: () => Promise<AppRootExecutionPolicy>;
     /**
@@ -462,6 +465,7 @@ export class AppManager {
     this.contractScan = opts.contractScan ?? null;
     this.probeIdmap = opts.probeIdmappedMounts === true;
     this.installRecovery = opts.installRecovery ?? null;
+    this.pullCredential = opts.pullCredential ?? null;
     this.context = opts.context ?? (() => {
       const auth = async () => this.auth();
       return liveGrantedContextDeps({
@@ -3602,10 +3606,9 @@ export class AppManager {
    * whichever runtime pulls it (SidecarManager today). Null: pull anonymously.
    */
   pullCredentialFor(appId: string, image: string): Promise<PullCredential | null> {
-    return resolvePullCredential(this.installOriginOf(appId), image, {
-      sources: loadSourcesConfig,
-      secret:  (key) => new ContextStore(this.dataDir).get(key),
-    });
+    // The resolver is nexus's, handed in by the composition root (D97: Execution does not import nexus).
+    if (!this.pullCredential) return Promise.resolve(null);
+    return this.pullCredential(this.installOriginOf(appId), image, (key) => new ContextStore(this.dataDir).get(key));
   }
 
   getScopeDefinitions(): ScopeDefinition[] {
