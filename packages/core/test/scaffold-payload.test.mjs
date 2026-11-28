@@ -11,10 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { refusedScaffoldFiles, refusedStoreInstallFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS } from '../dist/scopes/scaffoldPayload.js';
-import { PENDING_BUILDS_FILE, provisionApp } from '../dist/app-manager/provisioning.js';
 import { AURA_NPMRC } from '../dist/scopes/portability.js';
 import {
-  installAppDepsUnprivileged, installStoreDepsUnprivileged, INSTALL_GID, INSTALL_UID, STORE_INSTALL_ARGS,
+  installAppDepsUnprivileged, INSTALL_GID, INSTALL_UID,
   unprivilegedInstallEnv, unprivilegedPnpm,
 } from '../dist/app-manager/unprivilegedInstall.js';
 
@@ -228,82 +227,6 @@ function fakeTools(root) {
   writeFileSync(log, ''); chmodSync(log, 0o666);
   return { bin, log };
 }
-
-test('a store install runs as the install user, outside the app dir, with scripts off and no shell secrets; the app\'s data keeps its owners', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'aura-nis-'));
-  chmodSync(root, 0o755);
-  const tools = fakeTools(root);
-  const dir = storeApp(root, { pkg: { scripts: { postinstall: 'id' } } });
-  mkdirSync(join(dir, '.sidecars', 'db'), { recursive: true });
-  writeFileSync(join(dir, '.sidecars', 'db', 'PG_VERSION'), '16');
-  chownSync(join(dir, '.sidecars', 'db'), 999, 999); chownSync(join(dir, '.sidecars', 'db', 'PG_VERSION'), 999, 999);
-  const paths = { storeDir: join(root, 'store'), toolsDir: join(root, 'tools'), workDir: join(root, 'work') };
-  const env = { PATH: `${tools.bin}:${process.env.PATH}`, AURA_NIS_SECRET: 'leaked', HOME: '/root' };
-  try {
-    const r = await provisionApp(dir, undefined, 'astro', { paths, env });
-    assert.deepEqual(r.ran, ['npm install', 'aura sdk install']);
-    const calls = readFileSync(tools.log, 'utf-8').trim().split('\n');
-    assert.equal(calls.length, 2, calls.join('\n'));
-    for (const c of calls) {
-      assert.match(c, new RegExp(`uid=${INSTALL_UID} `), `as the install user: ${c}`);
-      assert.match(c, /secret=none /, `no shell secret: ${c}`);
-      assert.ok(!c.includes(`cwd=${dir} `), `never in the app dir: ${c}`);
-      assert.match(c, new RegExp(`cwd=${join(root, 'work')}/`), c);
-    }
-    assert.match(calls[0], new RegExp(STORE_INSTALL_ARGS.join(' ').replace(/[-]/g, '\\-')));
-    assert.match(calls[0], / --ignore-scripts /);
-    assert.equal(statSync(join(dir, '.sidecars', 'db', 'PG_VERSION')).uid, 999, 'runtime data keeps its owner');
-    for (const p of ['node_modules', 'node_modules/.bin/astro', 'node_modules/dep', 'node_modules/@aura/app-sdk']) assert.equal(statSync(join(dir, p)).uid, 0, `${p} is root's`);
-    assert.equal(statSync(dir).uid, 0);
-    assert.deepEqual(readFileSync(join(dir, PENDING_BUILDS_FILE), 'utf-8').trim().split('\n'), ['io.example.store (postinstall)', 'dep@1.0.0 (postinstall)']);
-    assert.ok(r.warnings.some((w) => /container sandbox runs them/.test(w)));
-    assert.deepEqual(execFileSync('ls', ['-A', join(root, 'work')], { encoding: 'utf-8' }), '', 'the work dir is gone');
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('a failed store npm install moves nothing into the app and throws (the sandbox installs at first start)', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'aura-nis-'));
-  chmodSync(root, 0o755);
-  const bin = join(root, 'bin'); mkdirSync(bin);
-  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nmkdir -p node_modules/half\nexit 1\n'); chmodSync(join(bin, 'npm'), 0o755);
-  const dir = storeApp(root);
-  try {
-    await assert.rejects(installStoreDepsUnprivileged(dir, {
-      npm: true, sdk: false, env: { PATH: `${bin}:${process.env.PATH}` },
-      paths: { storeDir: join(root, 'store'), toolsDir: join(root, 'tools'), workDir: join(root, 'work') },
-    }), /npm install failed/);
-    assert.equal(existsSync(join(dir, 'node_modules')), false);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('real npm: a store app\'s and its dependency\'s install scripts do not run in the shell, and are left for the sandbox', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, async (t) => {
-  const npmOk = (() => { try { execFileSync('npm', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-  if (!npmOk) return t.skip('no npm here');
-  const root = mkdtempSync(join(tmpdir(), 'aura-nis-real-'));
-  chmodSync(root, 0o755);
-  const marks = join(root, 'marks'); mkdirSync(marks); chmodSync(marks, 0o1777); // a script as the install user could write here
-  const mark = join(marks, 'm');
-  // A local tarball (readable by the install user): its postinstall would write a marker.
-  const depSrc = join(root, 'depsrc', 'package'); mkdirSync(depSrc, { recursive: true });
-  writeFileSync(join(depSrc, 'package.json'), JSON.stringify({ name: 'nisdep', version: '1.0.0', scripts: { preinstall: `id -u > ${mark}-dep-pre`, postinstall: `id -u > ${mark}-dep-post` } }));
-  execFileSync('tar', ['-czf', join(root, 'nisdep.tgz'), '-C', join(root, 'depsrc'), 'package']);
-  chmodSync(join(root, 'nisdep.tgz'), 0o644);
-  const dir = join(root, 'app'); mkdirSync(dir);
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({
-    name: 'nisapp', version: '0.0.0', private: true, dependencies: { nisdep: `file:${join(root, 'nisdep.tgz')}` },
-    scripts: Object.fromEntries(['preinstall', 'install', 'postinstall', 'prepare'].map((p) => [p, `id -u > ${mark}-app-${p}`])),
-  }));
-  try {
-    const r = await provisionApp(dir, undefined, 'raw', { paths: { storeDir: join(root, 'store'), toolsDir: join(root, 'tools'), workDir: join(root, 'work') } });
-    assert.deepEqual(r.ran, ['npm install']);
-    assert.ok(existsSync(join(dir, 'node_modules', 'nisdep', 'package.json')), 'npm installed the dependency');
-    assert.equal(statSync(join(dir, 'node_modules', 'nisdep')).uid, 0);
-    assert.deepEqual(execFileSync('sh', ['-c', `ls ${mark}-* 2>/dev/null || true`], { encoding: 'utf-8' }), '', 'no install script ran');
-    const pending = readFileSync(join(dir, PENDING_BUILDS_FILE), 'utf-8');
-    assert.match(pending, /^nisapp \(preinstall\)$/m); assert.match(pending, /^nisapp \(prepare\)$/m);
-    assert.match(pending, /^nisdep@1\.0\.0 \(preinstall, postinstall\)$/m);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
 
 test("the Docker socket follows the release, never a declaration (owner 2026-11-27)", async () => {
   const { dockerSocketGranted } = await import("../dist/app-manager/tool-allowlist.js");

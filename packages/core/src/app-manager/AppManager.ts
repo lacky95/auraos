@@ -34,7 +34,7 @@ import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
 import { ContainerRunner } from './ContainerRunner.js';
 import { appFingerprint, discardBuildStaging, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
-import { refreshAuraPackages } from './provisioning.js';
+import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
 import { InstanceTokens } from './InstanceTokens.js';
@@ -869,6 +869,37 @@ export class AppManager {
 
   /** One app build at a time (each is a capped container, still heavy). */
   private buildChain: Promise<unknown> = Promise.resolve();
+  /** In-flight builder provisioning per app dir (one at a time per tree). */
+  private readonly provisioning = new Map<string, Promise<{ ok: boolean; ran: boolean; output: string }>>();
+
+  /**
+   * Install an app's dependencies — and run their install scripts — in the
+   * throwaway builder container (P5-3, ContainerRunner.provisionApp): as root
+   * inside that container, with no app runtime, no socket, no home, no
+   * Context and no token, caches in `/data/aura/cache/builder`. Never in the
+   * shell, never in the app. `ok` means the app no longer needs
+   * provisioning. After an install or update (Nexus), before a build and
+   * before a start that would otherwise fall back to the sandbox's own
+   * install (which never runs install scripts).
+   */
+  async provisionApp(appId: string, opts: { appDir?: string; onLine?: (line: string) => void } = {}): Promise<{ ok: boolean; ran: boolean; output: string }> {
+    const manifest = this.registry.getById(appId);
+    if (!manifest) throw new Error(`App not found: ${appId}`);
+    const appDir = opts.appDir ?? manifest.appDir;
+    const runtime = manifest.runtime === 'raw' ? 'raw' : 'astro';
+    if (!needsProvisioning(appDir, runtime)) return { ok: true, ran: false, output: '' };
+    const running = this.provisioning.get(appDir);
+    if (running) return running;
+    const run = (async () => {
+      console.log(`[AppManager] provision: ${appId} in the builder …`);
+      const res = await (this.runners.container as ContainerRunner).provisionApp(appId, appDir, runtime, opts.onLine ? { onLine: opts.onLine } : {});
+      const ok = res.ok && !needsProvisioning(appDir, runtime);
+      console.log(`[AppManager] provision: ${appId} ${ok ? 'ok' : 'FAILED'}`);
+      return { ok, ran: true, output: res.output };
+    })();
+    this.provisioning.set(appDir, run);
+    try { return await run; } finally { this.provisioning.delete(appDir); }
+  }
 
   /**
    * `astro build` an app (ContainerRunner.buildApp — a throwaway container)
@@ -890,7 +921,9 @@ export class AppManager {
     if (!cap.capable) return done({ ok: true, built: false, skipped: `${cap.reason}${cap.detail ? `: ${cap.detail}` : ''}` });
     if (!opts.force && serveState(manifest.appDir, manifest).mode === 'prod') return done({ ok: true, built: false, skipped: 'build is current' });
     if (!existsSync(join(manifest.appDir, 'node_modules'))) {
-      return done({ ok: false, built: false, skipped: 'dependencies not installed yet — start the app once' });
+      // The throwaway builder installs them (P5-3): never the app, never at its start.
+      const p = await this.provisionApp(appId);
+      if (!p.ok) return done({ ok: false, built: false, skipped: 'dependencies could not be installed', output: p.output });
     }
     const run = async () => {
       const fingerprint = appFingerprint(manifest.appDir, manifest.build?.ignore ?? []);
@@ -1581,6 +1614,13 @@ export class AppManager {
 
     try {
       const runner = this.runners[manifest.sandbox] ?? this.runners['proot'];
+      // Dependencies (and their install scripts) come from the builder, not
+      // from the sandbox's own fallback install, which runs no scripts.
+      const appDir = opts.preview?.appDir ?? manifest.appDir;
+      if (needsProvisioning(appDir, manifest.runtime === 'raw' ? 'raw' : 'astro')) {
+        const p = await this.provisionApp(appId, { appDir }).catch((err: Error) => ({ ok: false, ran: true, output: err.message }));
+        if (!p.ok) console.warn(`[AppManager] ${appId}: the builder could not install its dependencies; its sandbox installs them without install scripts: ${p.output.trim().split('\n').slice(-3).join(' | ')}`);
+      }
       const pid = await runner.spawn(instanceId, appId, port, manifest, {
         appDir:          opts.preview?.appDir ?? manifest.appDir,
         instanceDataDir,

@@ -5,6 +5,7 @@
 //
 //   pnpm --filter @aura/core test
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,7 @@ import { NexusManager } from '../dist/nexus/NexusManager.js';
 import { effectiveSourceMode, listWorkspaces, workspaceSubpath, withoutCredentials } from '../dist/nexus/AppSource.js';
 import { ContainerRunner, ownSourceReadOnly } from '../dist/app-manager/ContainerRunner.js';
 import { appFingerprint, serveState, writeBuildStamp } from '../dist/app-manager/appBuild.js';
-import { needsProvisioning, provisionApp } from '../dist/app-manager/provisioning.js';
+import { builderProvisionShell, needsProvisioning } from '../dist/app-manager/provisioning.js';
 import { portAppDirForScope } from '../dist/scopes/portability.js';
 import { validateStagedDir } from '../dist/nexus/Validator.js';
 
@@ -200,17 +201,13 @@ for (const id of ['com.aura.terminal', 'com.aura.settings']) {
     for (const t of ['bash', 'node', 'aura', 'oras']) assert.ok(manifest.tools.includes(t), `tool ${t}`);
     assert.equal(manifest.originId, json(join(sysDir, 'app.manifest.json')).originId, 'the identity is the system app\'s');
 
-    // Provisioning (the npm stand-in refuses `workspace:` as npm does) and the serve state.
+    // Provisioning in the builder's shell (the npm stand-in refuses `workspace:` as npm does) and the serve state.
     const tools = fakeToolchain(root);
-    const path = process.env.PATH;
-    process.env.PATH = `${tools.bin}:${path}`;
-    try {
-      // The unprivileged store install, as the test's own user (the stand-ins live in a 0700 temp dir).
-      const inst = { uid: process.getuid(), gid: process.getgid(), paths: { storeDir: join(root, 'istore'), toolsDir: join(root, 'itools'), workDir: join(root, 'iwork') } };
-      await assert.rejects(provisionApp(sysDir, undefined, 'astro', inst), /npm install failed/, 'unported, it would not install');
-      const prov = await provisionApp(appDir, undefined, 'astro', inst);
-      assert.deepEqual(prov.ran, ['npm install', 'aura sdk install']);
-    } finally { process.env.PATH = path; }
+    const sh = builderProvisionShell('astro').replace(/^aura\(\) .*$/m, ''); // the stub stands in for the CLI
+    const provision = (dir) => spawnSync('bash', ['-c', sh], { cwd: dir, encoding: 'utf-8', env: { ...process.env, PATH: `${tools.bin}:${process.env.PATH}`, HOME: join(root, 'h') } });
+    assert.notEqual(provision(sysDir).status, 0, 'unported, it would not install');
+    assert.equal(provision(appDir).status, 0);
+    assert.match(readFileSync(tools.log, 'utf-8'), /npm install --prefer-offline[\s\S]*aura sdk install --quiet/);
     assert.equal(needsProvisioning(appDir), false);
     assert.deepEqual(serveState(appDir, manifest), serveState(sysDir, validateStagedDir(sysDir)));
   });

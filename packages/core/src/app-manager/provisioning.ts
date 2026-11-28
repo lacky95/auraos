@@ -16,7 +16,8 @@
  *
  * Two changes share this module:
  *
- *  1. `provisionApp()` runs the same steps at INSTALL time, where taking two
+ *  1. `AppManager.provisionApp()` runs the same steps at INSTALL time, in the
+ *     throwaway builder (below), where taking two
  *     minutes is expected and can be reported. After it, first launch is a
  *     boot like any other.
  *
@@ -26,33 +27,23 @@
  *     log knows the app is being prepared rather than failing to start, and
  *     holds the boot budget open instead of killing it.
  *
- * Install scripts never run as root in the shell (owner 2026-11-27: "without
- * allowing untrusted scripts to execute as root"). provisionApp installs
- * unprivileged with scripts off (unprivilegedInstall.ts); the scripts it
- * skipped are listed in PENDING_BUILDS_FILE and run by the entrypoint in the
- * app's own container (AURA_DEP_BUILDS=1, ContainerRunner), as the app. A
- * sandbox that shares the master (PRoot) never runs install scripts.
+ * Install scripts run in ONE place (owner 2026-11-27/28, option C; R1's P5-3
+ * builder): the throwaway builder container (`builderProvisionShell`,
+ * `ContainerRunner.provisionApp`), as root inside that container only, with
+ * the app's tree, the read-only OS packages and its own caches — no home, no
+ * Context, no token, no Docker socket. Never in the shell, never in an app's
+ * sandbox: the fallback in a sandbox installs with npm and `--ignore-scripts`
+ * (no pnpm either: pnpm runs app-chosen code — a .pnpmfile.cjs, the version
+ * packageManager names — even with scripts off).
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { installStoreDepsUnprivileged, type StoreInstallOpts } from './unprivilegedInstall.js';
+import { ALL_TOOLS_PATH, MY_TOOLS_PATH, provisionAllowlist, toolchainMirrorBin } from './tool-provision.js';
 
 /** Printed by the synthesised entrypoint around the provisioning block. */
 export const PROVISION_BEGIN = '@@aura:provision:begin@@';
 export const PROVISION_END   = '@@aura:provision:end@@';
-
-/**
- * The install scripts a shell-side install skipped (one per line), for the
- * app's own sandbox to run at its next start. Inside node_modules, so a fresh
- * install (or deleting node_modules) clears it with the tree it belongs to.
- */
-export const PENDING_BUILDS_FILE = 'node_modules/.aura-pending-builds';
-
-/** Root lifecycle scripts `npm install` runs after the dependencies, in its order. */
-const ROOT_INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'] as const;
-/** A dependency's install scripts (`npm rebuild` runs them; binding.gyp alone means `node-gyp rebuild`). */
-const DEP_INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'] as const;
 
 /**
  * Absolute ceiling on provisioning, so a wedged install still fails rather
@@ -102,41 +93,24 @@ const NPM_MISSING_SHELL = {
 /**
  * The provisioning block an app's start runs first, as shell source.
  *
- * Shared by both runners so the markers can never drift from the work they
- * bracket. Written with explicit `if` blocks: under `set -e` a bare
- * `[ -x foo ] && VAR=1` exits the script when the test is false.
+ * Shared by both runners and the builder so the markers can never drift from
+ * the work they bracket. Written with explicit `if` blocks: under `set -e` a
+ * bare `[ -x foo ] && VAR=1` exits the script when the test is false.
+ *
+ * `builder` decides where install scripts may run, in the generated text
+ * itself (no env switch an app's env or a Context key could flip): only the
+ * builder's copy runs them (and pnpm); a sandbox's copy installs with npm,
+ * `--ignore-scripts`.
  */
-export function provisionShell(runtime: 'astro' | 'raw'): string {
+export function provisionShell(runtime: 'astro' | 'raw', opts: { builder?: boolean } = {}): string {
   const npmMissing = NPM_MISSING_SHELL[runtime];
-  return `PROVISION=0
-if ${npmMissing}; then
-  PROVISION=1
-fi
-if [ ! -d node_modules/@aura ] && grep -qE '"(aura)?[dD]ependencies"|"@aura/' package.json 2>/dev/null; then
-  PROVISION=1
-fi
-if [ -f ${PENDING_BUILDS_FILE} ]; then
-  PROVISION=1
-fi
-if [ "$PROVISION" = 1 ]; then
-  # Bracket the slow part so the runner can tell "being prepared" from
-  # "failing to boot" and hold its health budget open. See provisioning.ts.
-  echo "${PROVISION_BEGIN}"
-  # Install scripts run only in the app's own container (the runner sets
-  # AURA_DEP_BUILDS=1), never in a sandbox that shares the master (PRoot).
-  SCRIPTS=""
-  if [ "\${AURA_DEP_BUILDS:-0}" != 1 ]; then SCRIPTS="--ignore-scripts"; fi
-  if ${npmMissing}; then
-    # Install with the package manager the lockfile belongs to. A pnpm
-    # project installed by npm resolves from scratch and can miss
-    # platform-specific optional deps (npm/cli#4828, e.g. rollup's native
-    # binary). pnpm isn't in the base image, so fall back to npx, pinned
-    # to package.json's "packageManager" when it names pnpm.
-    # Only where install scripts may run (the app's own container): pnpm runs
-    # app-chosen code even with --ignore-scripts (a .pnpmfile.cjs, the pnpm
-    # version packageManager names), so a sandbox that shares the master
-    # installs with npm, scripts off.
-    if [ -f pnpm-lock.yaml ] && [ -z "\$SCRIPTS" ]; then
+  const install = opts.builder
+    ? `    # The builder (P5-3): install with the package manager the lockfile
+    # belongs to. A pnpm project installed by npm resolves from scratch and can
+    # miss platform-specific optional deps (npm/cli#4828, e.g. rollup's native
+    # binary). pnpm isn't in the base image, so fall back to npx, pinned to
+    # package.json's "packageManager" when it names pnpm.
+    if [ -f pnpm-lock.yaml ]; then
       PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' package.json 2>/dev/null | head -n1)
       if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes \${PNPM_SPEC:-pnpm@latest}"; fi
       # An app with no pnpm-workspace.yaml of its own would resolve upward to
@@ -144,27 +118,30 @@ if [ "$PROVISION" = 1 ]; then
       PNPM_SCOPE=""
       if [ ! -f pnpm-workspace.yaml ]; then PNPM_SCOPE="--ignore-workspace"; fi
       echo "[\${APP_ID:-app}] pnpm install via '\$PNPM' (dependencies not yet installed)..."
-      \$PNPM install \$PNPM_SCOPE \$SCRIPTS --frozen-lockfile 2>&1 || \$PNPM install \$PNPM_SCOPE \$SCRIPTS 2>&1 \\
+      \$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 || \$PNPM install \$PNPM_SCOPE 2>&1 \\
         || echo "[\${APP_ID:-app}] WARNING: pnpm install exited non-zero (often just ignored build scripts) — trying to boot anyway"
     else
       echo "[\${APP_ID:-app}] npm install (dependencies not yet installed)..."
-      npm install \$SCRIPTS --prefer-offline 2>&1 || npm install \$SCRIPTS
-    fi
-  fi
-  if [ -f ${PENDING_BUILDS_FILE} ]; then
-    if [ -z "\$SCRIPTS" ]; then
-      # The install scripts the store install skipped in the shell, run here
-      # as the app: the dependencies' (npm rebuild), then the app's own, in
-      # npm install's order (--ignore-scripts: exactly that script, no pre/post).
-      echo "[\${APP_ID:-app}] running the dependency install scripts in the app's sandbox: \$(tr '\\n' ' ' < ${PENDING_BUILDS_FILE})"
-      if npm rebuild --foreground-scripts 2>&1${ROOT_INSTALL_SCRIPTS.map((s) => ` && npm run --ignore-scripts --if-present ${s} 2>&1`).join('')}; then
-        rm -f ${PENDING_BUILDS_FILE}
-      else
-        echo "[\${APP_ID:-app}] WARNING: a dependency install script failed (retried at the next start) — trying to boot anyway"
-      fi
-    else
-      echo "[\${APP_ID:-app}] WARNING: install scripts not run (this sandbox shares the master): \$(tr '\\n' ' ' < ${PENDING_BUILDS_FILE})"
-    fi
+      npm install --prefer-offline 2>&1 || npm install
+    fi`
+    : `    # An app's own sandbox never runs an install script, nor pnpm (it runs
+    # app-chosen code even with --ignore-scripts): the OS builder does that
+    # (provisioning.ts). This fallback installs the tree, scripts off.
+    echo "[\${APP_ID:-app}] npm install --ignore-scripts (dependencies not yet installed; install scripts run only in the OS builder)..."
+    npm install --ignore-scripts --prefer-offline 2>&1 || npm install --ignore-scripts`;
+  return `PROVISION=0
+if ${npmMissing}; then
+  PROVISION=1
+fi
+if [ ! -d node_modules/@aura ] && grep -qE '"(aura)?[dD]ependencies"|"@aura/' package.json 2>/dev/null; then
+  PROVISION=1
+fi
+if [ "$PROVISION" = 1 ]; then
+  # Bracket the slow part so the runner can tell "being prepared" from
+  # "failing to boot" and hold its health budget open. See provisioning.ts.
+  echo "${PROVISION_BEGIN}"
+  if ${npmMissing}; then
+${install}
   fi
   if [ ! -d node_modules/@aura ] && grep -qE '"(aura)?[dD]ependencies"|"@aura/' package.json 2>/dev/null; then
     # Never fatal (the app may still boot), but never silent either: a
@@ -248,13 +225,6 @@ export function nextHealthDeadline(opts: {
   return Math.max(deadline, Math.min(now + bootBudgetMs, hardDeadline));
 }
 
-export interface ProvisionResult {
-  /** Steps actually run, in order. Empty when the app was already ready. */
-  ran:      string[];
-  /** Non-fatal problems worth surfacing; provisioning still succeeded. */
-  warnings: string[];
-}
-
 /** Does this app still need dependencies installed? */
 export function needsProvisioning(appDir: string, runtime: AppRuntime = 'astro'): boolean {
   if (!existsSync(join(appDir, 'package.json'))) return false;
@@ -284,82 +254,77 @@ function referencesAuraPackages(appDir: string): boolean {
   } catch { return false; }
 }
 
-/**
- * The install scripts an install with scripts off skipped: the app's own
- * lifecycle scripts and every installed package with an install script (or a
- * binding.gyp). Symlinks are not followed.
- */
-export function pendingDependencyBuilds(appDir: string): string[] {
-  const out: string[] = [];
-  const pkg = readPkg(join(appDir, 'package.json'));
-  for (const s of ROOT_INSTALL_SCRIPTS) if (pkg?.scripts?.[s]) out.push(`${pkg.name ?? 'app'} (${s})`);
-  const seen = new Set<string>();
-  const walk = (nm: string, depth: number): void => {
-    let names: string[];
-    try { names = readdirSync(nm); } catch { return; }
-    for (const name of names) {
-      if (name.startsWith('.')) continue;
-      const dir = join(nm, name);
-      if (!isDir(dir)) continue;
-      if (name.startsWith('@')) { walk(dir, depth); continue; }
-      const dep = readPkg(join(dir, 'package.json'));
-      if (!dep) continue;
-      const scripts = DEP_INSTALL_SCRIPTS.filter((s) => dep.scripts?.[s]);
-      if (scripts.length || existsSync(join(dir, 'binding.gyp'))) {
-        const id = `${dep.name ?? name}@${dep.version ?? '?'}`;
-        if (!seen.has(id)) { seen.add(id); out.push(`${id} (${scripts.length ? scripts.join(', ') : 'binding.gyp'})`); }
-      }
-      if (depth < 12) walk(join(dir, 'node_modules'), depth + 1);
-    }
-  };
-  walk(join(appDir, 'node_modules'), 0);
-  return out;
-}
+/** Where the builder keeps package caches: never a home (P5-3). */
+export const BUILDER_CACHE_SUBPATH = 'aura/cache/builder';
+export const BUILDER_CACHE_PATH = '/aura-cache';
 
-function isDir(p: string): boolean {
-  try { return lstatSync(p).isDirectory(); } catch { return false; }
-}
-
-function readPkg(p: string): { name?: string; version?: string; scripts?: Record<string, string> } | null {
-  try { return JSON.parse(readFileSync(p, 'utf-8')) as { name?: string; version?: string; scripts?: Record<string, string> }; }
-  catch { return null; }
+/** The builder's env: caches in the builder cache dir; no token, no context, no home. */
+export function builderProvisionEnv(appId: string): string[] {
+  return [
+    '-e', `APP_ID=${appId}`,
+    '-e', `HOME=${BUILDER_CACHE_PATH}/home`,
+    '-e', `npm_config_cache=${BUILDER_CACHE_PATH}/npm`,
+    '-e', `npm_config_store_dir=${BUILDER_CACHE_PATH}/pnpm-store`,
+    '-e', `XDG_CACHE_HOME=${BUILDER_CACHE_PATH}/xdg`,
+    '-e', 'npm_config_update_notifier=false',
+    '-e', 'ASTRO_TELEMETRY_DISABLED=1',
+  ];
 }
 
 /**
- * Install an app's dependencies at install time (Nexus install, update, patch
- * activation), never as root and never running an install script: the
- * unprivileged install (unprivilegedInstall.ts) as the install user, scripts
- * off, in a work dir; node_modules is then moved into the app dir — the dir
- * the app's sandbox later mounts. The scripts it skipped go to
- * PENDING_BUILDS_FILE for the app's own sandbox. `onLine` receives command
- * output for progress.
- *
- * Never throws for a failed `aura sdk install`: an app that declares no
- * `@aura/*` package, or a registry that is briefly down, must not turn a
- * working install into a failed one. A failed `npm install` DOES throw —
- * without it there is no app.
+ * The toolchain binaries the throwaway builder gets: the OS install
+ * workflow's own OCI retrieval (`aura sdk install` → `oras pull`). OS
+ * infrastructure, not a capability grant: the builder runs no app. The
+ * `aura-base` image has no `oras` of its own.
  */
-export async function provisionApp(
-  appDir:   string,
-  onLine?:  (line: string) => void,
-  runtime:  AppRuntime = 'astro',
-  /** The unprivileged install's paths and identity (tests). */
-  install:  Partial<Pick<StoreInstallOpts, 'paths' | 'env' | 'uid' | 'gid'>> = {},
-): Promise<ProvisionResult> {
-  if (!existsSync(join(appDir, 'package.json'))) return { ran: [], warnings: [] };
-  const npm = npmMissing(appDir, runtime);
-  // A fresh node_modules replaces the app's, @aura/* included.
-  const sdk = referencesAuraPackages(appDir) && (npm || !existsSync(join(appDir, 'node_modules', '@aura')));
-  if (!npm && !sdk) return { ran: [], warnings: [] };
-  const result = await installStoreDepsUnprivileged(appDir, { ...install, npm, sdk, ...(onLine ? { onLine } : {}) });
-  if (npm && existsSync(join(appDir, 'node_modules'))) {
-    const pending = pendingDependencyBuilds(appDir);
-    if (pending.length) {
-      writeFileSync(join(appDir, PENDING_BUILDS_FILE), `${pending.join('\n')}\n`);
-      result.warnings.push(`install scripts not run by the install; a container sandbox runs them at the app's first start: ${pending.join(', ')}`);
-    }
-  }
-  return result;
+export const BUILDER_TOOLS = ['oras'] as const;
+
+/**
+ * Materialise {@link BUILDER_TOOLS} for one builder run with the allowlist
+ * provisioning every sandbox uses (`provisionAllowlist`), under
+ * `<dataDir>/aura/runtime/<name>/tools`, and return the `docker run`
+ * arguments that mount it read-only at /aura/my-tools and put it first on
+ * PATH. The builder gets exactly these tools, nothing an app was granted.
+ * `release()` removes the dir after the run.
+ */
+export function provisionBuilderTools(opts: { dataDir: string; appDataVolume: string; name: string }): {
+  args: string[]; dir: string; linked: string[]; missing: string[]; release: () => void;
+} {
+  const subpath = `aura/runtime/${opts.name}/tools`;
+  const dir = join(opts.dataDir, subpath);
+  const res = provisionAllowlist({
+    dataDir: opts.dataDir, dir, tools: [...BUILDER_TOOLS], legacyStoreBin: toolchainMirrorBin(opts.dataDir),
+  });
+  const args = [
+    // Legacy symlink mode resolves the allowlist through the store, exactly
+    // like an app container (ContainerRunner toolMounts).
+    ...(res.mode === 'symlink'
+      ? ['--mount', `type=volume,source=${opts.appDataVolume},target=${ALL_TOOLS_PATH},volume-subpath=aura/toolchain/bin,readonly`]
+      : []),
+    '--mount', `type=volume,source=${opts.appDataVolume},target=${MY_TOOLS_PATH},volume-subpath=${subpath},readonly`,
+    '-e', `PATH=${MY_TOOLS_PATH}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+  ];
+  const release = () => { try { rmSync(join(opts.dataDir, 'aura', 'runtime', opts.name), { recursive: true, force: true }); } catch { /* next run replaces it */ } };
+  return { args, dir, linked: res.linked, missing: res.missing, release };
+}
+
+/**
+ * The provisioning of the throwaway builder (P5-3): the start shell's own
+ * block, so the two can never drift, as root in the builder container, with
+ * install scripts. The `aura` CLI comes from the read-only packages mount.
+ * The output can't carry privilege into the app: setuid/setgid bits are
+ * cleared in the app tree. Fails when the app still needs provisioning.
+ */
+export function builderProvisionShell(runtime: AppRuntime): string {
+  return `set -e
+mkdir -p "$HOME"
+aura() { node /workspace/packages/aura-cli/dist/aura.cjs "$@"; }
+${provisionShell(runtime, { builder: true })}
+find . -xdev \\( -perm -4000 -o -perm -2000 \\) -type f -exec chmod ug-s {} + 2>/dev/null || true
+if ${NPM_MISSING_SHELL[runtime]}; then
+  echo "[\${APP_ID:-app}] provisioning did not install the dependencies" >&2
+  exit 1
+fi`;
 }
 
 /** Does this app hold a registry copy of @aura/* (not workspace links) to keep current? */

@@ -1,6 +1,6 @@
 import { spawn, spawnSync, execSync, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
@@ -21,6 +21,7 @@ import { ContextStore } from '../context/ContextStore.js';
 import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch, nextHealthDeadline,
+  BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,
 } from './provisioning.js';
 import { BUILD_STAGING_DIR, serveState } from './appBuild.js';
 import { BASE_IMAGE, whenBaseImageReady } from './BaseImage.js';
@@ -779,9 +780,6 @@ export class ContainerRunner implements SandboxRunner {
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
       // apart. Apps with their own entrypoint ignore it.
       '-e', `AURA_SERVE=${serveState(ctx.appDir, manifest).mode}`,
-      // The app's own container: the entrypoint may run the install scripts a
-      // store install skipped in the shell (provisioning.ts PENDING_BUILDS_FILE).
-      '-e', 'AURA_DEP_BUILDS=1',
       // Hostname override read by bashrc.aura.sh's PS1. We also set the
       // kernel hostname via --hostname above, but a process can sethostname()
       // away from that; the env stays put across `docker exec` invocations
@@ -1441,6 +1439,64 @@ export class ContainerRunner implements SandboxRunner {
       child.stderr?.on('data', keep);
       const timer = setTimeout(() => {
         keep(Buffer.from(`\n[build] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
+        try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
+      }, timeoutMs);
+      child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
+      child.on('close', (code) => { clearTimeout(timer); untrack(); resolve({ ok: code === 0, output }); });
+    });
+  }
+
+  /**
+   * Install an app's dependencies in a throwaway builder container (P5-3, the
+   * one place install scripts run): the start shell's own provisioning block
+   * (`builderProvisionShell`), as root inside that container only, on the
+   * shared network (the local registry serves `@aura/*`), with the app's tree,
+   * the read-only OS packages and its own caches — no socket, no home, no
+   * Context, no token, no raw sockets, no new privileges. Package caches live
+   * in the builder cache dir (`/data/aura/cache/builder`, root, 0700), never in
+   * a home. The app never runs here. Capped like a build.
+   */
+  async provisionApp(
+    appId: string, appDir: string, runtime: 'astro' | 'raw', opts: { timeoutMs?: number; onLine?: (line: string) => void } = {},
+  ): Promise<{ ok: boolean; output: string }> {
+    await whenBaseImageReady();
+    const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    chmodSync(cacheDir, 0o700);
+    const name = `aura-provision-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+    // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
+    const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
+    if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
+    const args = [
+      'run', '--rm', '--name', name, '--hostname', 'aura-builder',
+      '--network', SHARED_NETWORK, ...rawSocketArgs(),
+      '--security-opt', 'no-new-privileges',
+      '--pids-limit', '512', '--memory', '3g', '--cpus', '2',
+      '--workdir', `/workspace/apps/${appId}`,
+      ...this.buildAppDirMount(appDir, appId, this.appDataVolume),
+      ...this.workspaceMounts(),
+      '--mount', `type=volume,source=${this.nodeModulesVolume},target=/workspace/node_modules,readonly`,
+      '--mount', `type=volume,source=${this.appDataVolume},target=${BUILDER_CACHE_PATH},volume-subpath=${BUILDER_CACHE_SUBPATH}`,
+      ...tools.args,
+      ...builderProvisionEnv(appId),
+      BASE_IMAGE,
+      'bash', '-c', builderProvisionShell(runtime),
+    ];
+    const timeoutMs = opts.timeoutMs ?? PROVISION_TIMEOUT_MS;
+    return await new Promise((resolve) => {
+      let output = '';
+      const keep = (d: Buffer) => {
+        output = (output + d.toString()).slice(-16_000);
+        if (opts.onLine) for (const l of d.toString().split('\n')) if (l.trim()) opts.onLine(l.trim());
+      };
+      const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], env: WATCHER_ENV });
+      const pid = child.pid;
+      if (pid) this.buildPids.add(pid);
+      const untrack = () => { if (pid) this.buildPids.delete(pid); tools.release(); };
+      child.stdout?.on('data', keep);
+      child.stderr?.on('data', keep);
+      const timer = setTimeout(() => {
+        keep(Buffer.from(`\n[provision] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
         try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
       }, timeoutMs);
       child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
