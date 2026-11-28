@@ -348,3 +348,34 @@ test('twin: os/infra/propagate.mjs (builder, installer) answers exactly like cor
   writeFileSync(join(d.data, 'aura/infra/generated/current/manifest.json'), '{');
   assert.throws(() => OS.infraExecEnv('app', { dataDir: d.data }), (e) => e.code === 'infra-not-propagated');
 });
+
+test('builder call site (IC-5): propagatedInfra = core releaseBuildInfra field for field; git env and mTLS keys per build; the render mounted for the build containers', async () => {
+  const B = await import(join(ROOT, 'os/release/builder.mjs'));
+  const { releaseBuildInfra } = await import('../dist/infra/build.js');
+  const SEC = await import(join(ROOT, 'os/infra/secrets.mjs'));
+  const d = renderedData();
+  const resolve = SEC.bootstrapResolver(d.creds);
+  const viaKernel = await releaseBuildInfra({ runId: 'twin', dataDir: d.data, resolve });
+  const job = tmp('aura-bjob-');
+  const viaBuilder = await B.propagatedInfra({ dataRoot: d.data, jobDir: job, resolve });
+  const k = viaKernel.inputs, b = viaBuilder.inputs;
+  for (const f of ['digest', 'buildArgs', 'env', 'publicContext', 'caBundle', 'gitConfig']) assert.deepEqual(b[f], k[f], f);
+  assert.deepEqual(Object.keys(b.secrets).sort(), Object.keys(k.secrets).sort());
+  for (const id of Object.keys(b.secrets)) assert.equal(readFileSync(b.secrets[id], 'utf8'), readFileSync(k.secrets[id], 'utf8'), id);
+  // Without a resolver a config with credentials is refused, never built without them.
+  await assert.rejects(B.propagatedInfra({ dataRoot: d.data, jobDir: tmp('aura-bjob-') }), (e) => e.code === 'infra-credential-unresolved');
+  // git: the proxy with its credential, the credential store, the client certificate: env only.
+  const gdir = tmp('aura-bgit-');
+  const env = B.infraGitEnv(b, gdir, { PATH: '/bin' });
+  assert.equal(env.HTTPS_PROXY, `http://${CANARY.proxy}@proxy.corp.example:3128/`);
+  assert.equal(env.GIT_CONFIG_GLOBAL, b.gitConfig);
+  const cfg = Object.fromEntries(Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]));
+  assert.match(cfg['credential.helper'], /^store --file=.*infra_git$/);
+  assert.equal(cfg['http.https://artifactory.corp.example/.sslKey'], join(gdir, 'mtls', 'artifactory-mtls.key'));
+  assert.equal(statSync(join(gdir, 'mtls', 'artifactory-mtls.key')).mode & 0o777, 0o600);
+  assert.match(cfg['http.https://artifactory.corp.example/.sslCert'], /mtls\/artifactory-mtls\.crt$/);
+  const args = B.buildContainerArgs({ name: 'n', image: 'i', dataVolume: 'v', stagingSub: 's', storeSub: 'p', renderSub: 'j/infra-public', env: { A: '1' }, network: 'none' });
+  assert.ok(args.join(' ').includes('target=/etc/aura/infra') && args.join(' ').includes('j/infra-public'), 'the render, read-only, where its env points');
+  noCanary(JSON.stringify(args), 'the build container argv');
+  await viaBuilder.dispose();
+});
