@@ -167,14 +167,15 @@ export interface SetupGate {
    * unchanged. Profile overlays (sandbox, requests, service network, limits,
    * readiness, home, env) reach the spawn only through it.
    */
-  manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null): M;
+  /** `instanceId`: the setup maintenance instance gets the configuration it initializes (its sidecars too). */
+  manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null, instanceId?: string): M;
   /**
    * The home environment of the app's gate-validated effective configuration (null: none known yet).
    * The warm pool reads it: a `private` app is never warmed (a pool member is for nobody).
    */
   effectiveHome?(appId: string): 'app' | 'private' | null;
   /** The sidecar env resolver of a ready app's gate-validated effective configuration (P4), or null. */
-  sidecarValues(appId: string): Promise<SidecarSetupValues | null>;
+  sidecarValues(appId: string, instanceId?: string): Promise<SidecarSetupValues | null>;
   /** Recovery after a kernel restart (initializing runs) and the blocking subscriptions. Idempotent. */
   start(): void;
   /** Ends the subscriptions (shutdown, tests). */

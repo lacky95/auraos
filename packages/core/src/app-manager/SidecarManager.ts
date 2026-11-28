@@ -189,7 +189,7 @@ interface SidecarManagerOpts {
    * it (the profile's service env, home, network, limits, readiness), for the
    * template a spawn resolves. Absent: the registry's manifest.
    */
-  effectiveManifest?(appId: string, base: AppManifest): AppManifest;
+  effectiveManifest?(appId: string, base: AppManifest, instanceId?: string): AppManifest;
   /**
    * B12b: whether the app's current installation holds
    * `home.inherit.sidecar:<template>` (GrantStore, pinned). Absent or failing:
@@ -334,7 +334,7 @@ export class SidecarManager {
     if (!inst) throw new SpecError(404, `Instance not found: ${instanceId}`);
     const registered = this.opts.registry.getById(inst.appId);
     if (!registered) throw new SpecError(404, `App not found: ${inst.appId}`);
-    const manifest = this.opts.effectiveManifest?.(inst.appId, registered) ?? registered;
+    const manifest = this.opts.effectiveManifest?.(inst.appId, registered, instanceId) ?? registered;
     const rt = this.opts.runner.sidecarRuntime();
     const appDataSubpath = dirname(inst.instanceDataDir).slice(rt.dataDir.length).replace(/^\/+/, '');
 

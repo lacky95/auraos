@@ -187,6 +187,12 @@ export class SetupService implements SetupEngine {
   private readonly previous = new Map<string, { desired: DesiredConfig | null; userDesired: DesiredConfig | null }>();
   /** The maintenance instance whose setup hooks run now (installationId → instanceId): only it reads the pending configuration. */
   private readonly hookInstances = new Map<string, string>();
+  /**
+   * The configuration a `setup` maintenance start initializes (appId → effective), validated by its gate.
+   * Read only for the hook instance itself (`hookInstances`), e.g. by the sidecars its onSetup starts:
+   * the profile's overlay and setup values, before the run is `ready` (P10: the admin bootstrap).
+   */
+  private readonly initializing = new Map<string, EffectiveConfig>();
   private watcher: BlockingWatcher | null = null;
 
   constructor(private readonly deps: SetupEngineDeps) {
@@ -801,7 +807,10 @@ export class SetupService implements SetupEngine {
     try {
       await runSetupHooks({
         appId: ctx.appId, manifest: ctx.m, userId: ctx.userId, starter: this.deps.maintenance(),
-        onSession: (id) => { if (id) this.hookInstances.set(ctx.installationId, id); else this.hookInstances.delete(ctx.installationId); },
+        onSession: (id) => {
+          if (id) { this.hookInstances.set(ctx.installationId, id); this.initializing.set(ctx.appId, effective); }
+          else { this.hookInstances.delete(ctx.installationId); this.initializing.delete(ctx.appId); }
+        },
         hook: { configDigest: effective.configDigest, previousDigest: summary.configDigest, attempt: summary.attempt, reason },
       });
     } catch (err) {
@@ -954,6 +963,7 @@ export class SetupService implements SetupEngine {
     const name = this.deps.appName(appId) ?? appId;
     if (opts.maintenance === 'setup' && ctx.state === 'initializing') {
       const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+      if (r.effective) this.initializing.set(appId, r.effective); else this.initializing.delete(appId);
       return r.effective ? { ok: true, effective: r.effective }
         : decide({ ok: false, block: setupGateBlock(appId, 'setup-required', 'initializing', `${name} can't be initialized: ${refusalOf(r.blocking).message}`, `aura app setup ${appId} --resume`) });
     }
@@ -990,9 +1000,15 @@ export class SetupService implements SetupEngine {
     return decide({ ok: true, effective: r.effective });
   }
 
-  manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null): M {
+  /** The configuration being initialized, for the hook instance `instanceId` only (null for every other caller). */
+  private initializingFor(appId: string, instanceId: string | undefined): EffectiveConfig | null {
+    const e = instanceId ? this.initializing.get(appId) : undefined;
+    return e && this.hookInstances.get(e.installationId) === instanceId ? e : null;
+  }
+
+  manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null, instanceId?: string): M {
     if (!declaresSetup(base)) return base;
-    const e = effective ?? this.effective.get(appId);
+    const e = effective ?? this.initializingFor(appId, instanceId) ?? this.effective.get(appId);
     return e ? effectiveManifestView(base, e) : base;
   }
 
@@ -1004,8 +1020,8 @@ export class SetupService implements SetupEngine {
     return this.blocks.get(appId) ?? null;
   }
 
-  async sidecarValues(appId: string): Promise<SidecarSetupValues | null> {
-    const effective = this.effective.get(appId);
+  async sidecarValues(appId: string, instanceId?: string): Promise<SidecarSetupValues | null> {
+    const effective = this.initializingFor(appId, instanceId) ?? this.effective.get(appId);
     if (!effective) return null;
     const userId = this.deps.ownerId;
     return sidecarSetupValues(effective, vaultSecretReader({

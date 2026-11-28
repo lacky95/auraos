@@ -389,6 +389,33 @@ for (const [label, change] of [
 
 // ── item 9: the hook's own maintenance instance reads its pending configuration ──
 
+test('item 9b (INT, P10): the sidecars a setup hook starts get the configuration it initializes (overlay + setup values); nobody else does', async () => {
+  const m = profiled([{ id: 'p', title: 'P', overlay: { environmentScope: 'user' } }], { environmentScope: 'global', setup: { version: 1,
+    fields: { key: { type: 'secret', title: 'Key', secret: { source: 'generate', length: 32 } } },
+    init: { hook: true, idempotent: true } } });
+  let w;
+  const seen = {};
+  const starter = fakeStarter({
+    onSetup: async () => {
+      const base = w.kernel.registry?.getById?.(w.appId) ?? m;
+      seen.hookView = w.svc.manifestView(w.appId, base, null, `${w.appId}-m`).environmentScope;
+      seen.otherView = w.svc.manifestView(w.appId, base, null, `${w.appId}-1`).environmentScope;
+      seen.hookValues = await w.svc.sidecarValues(w.appId, `${w.appId}-m`);
+      seen.otherValues = await w.svc.sidecarValues(w.appId, `${w.appId}-1`);
+      return { ok: true };
+    },
+  });
+  w = await world(h, m, { starter });
+  await w.svc.apply(w.appId, { profile: 'p' }, OWNER);
+  await w.svc.settled();
+  assert.equal(seen.hookView, 'user', 'the hook instance sees the profile overlay');
+  assert.equal(seen.otherView, 'global', 'another instance sees the base while initializing');
+  assert.ok(seen.hookValues, "the hook instance's sidecars get setup values");
+  assert.equal(seen.otherValues, null, 'another instance gets none while initializing');
+  assert.equal((await w.summary()).state, 'ready');
+  assert.equal(w.svc.manifestView(w.appId, m, null, `${w.appId}-1`).environmentScope, 'user', 'after ready: the ready view for everyone');
+});
+
 test('item 9: while initializing, only the app\'s own setup maintenance instance reads the configuration it initializes (handles only)', async () => {
   const m = profiled([{ id: 'p', title: 'P', overlay: {} }], { setup: { version: 1,
     fields: { url: { type: 'string', title: 'URL', default: 'https://x.example' }, key: { type: 'secret', title: 'Key', secret: { source: 'generate', length: 32 } } },

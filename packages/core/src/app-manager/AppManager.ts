@@ -590,9 +590,9 @@ export class AppManager {
       // D108 (P4): setup values of the gate-validated effective configuration; the templates as its profile shapes them.
       setupValues: async (instanceId) => {
         const appId = this.instances.get(instanceId)?.appId;
-        return appId && this.setup ? this.setup.sidecarValues(appId) : null;
+        return appId && this.setup ? this.setup.sidecarValues(appId, instanceId) : null;
       },
-      effectiveManifest: (appId, base) => (this.setup ? this.setup.manifestView(appId, base) : base),
+      effectiveManifest: (appId, base, instanceId) => (this.setup ? this.setup.manifestView(appId, base, null, instanceId) : base),
       // B12b: a root installation's home sidecar only with the owner's grant, pinned to this installation (S1).
       homeInheritGranted: async (appId, template) => appGrantCounts(
         await this.auth().grants.get({ kind: 'app', id: appId }, homeInheritSidecarPermission(template)),
