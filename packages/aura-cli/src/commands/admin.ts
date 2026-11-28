@@ -50,8 +50,10 @@ export function notifPermission(name: string): string {
   if (/^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/.test(name)) return name;
   // A system Context key (Phase 5 stream C): context.read:<KEY>, for an app that declares it in context[].
   if (/^context\.read:[A-Z_][A-Z0-9_]{0,127}$/.test(name)) return name;
+  // B12b: a root installation's inheritHome sidecar template gets the app's home: home.inherit.sidecar:<template>.
+  if (/^home\.inherit\.sidecar:[a-z][a-z0-9-]{0,47}$/.test(name)) return name;
   const p = FEATURES[name];
-  if (!p) fail(`unknown notification permission '${name}' — use locked | popup | read | systemModal, or terminal.embed | terminal.sessions.list | terminal.screen.read | system.kv.os.<topic>.write | context.read:<KEY>`);
+  if (!p) fail(`unknown notification permission '${name}' — use locked | popup | read | systemModal, or terminal.embed | terminal.sessions.list | terminal.screen.read | system.kv.os.<topic>.write | context.read:<KEY> | home.inherit.sidecar:<template>`);
   return p!;
 }
 
@@ -291,6 +293,8 @@ export function printAccessReport(report: unknown): void {
 interface ContractReportBody {
   contract: number;
   summary: Record<string, number>;
+  /** Why the `incompatible` apps are refused (shells before owner decision 11 send none). */
+  incompatibleBy?: { contract: number; setup: number };
   apps: Array<{
     appId: string; scope: string;
     contract: { version: number | null; status: string };
@@ -298,6 +302,8 @@ interface ContractReportBody {
     source: Array<{ file: string; line: number; code: string; message: string }>;
     signals: Record<string, number>;
     readsRawContext: boolean;
+    /** The start gate's refusal code, when AuraOS never starts the app. */
+    blocked?: string;
     dataDir?: { outside: boolean; home: string; installFolder: { writes: string[] }; containerLayer: Array<{ instanceId: string; writes?: string[]; error?: string }> };
   }>;
 }
@@ -310,7 +316,8 @@ export function printContractReport(report: unknown): void {
   console.log(table(r.apps.map((a) => ({
     APP: a.appId,
     SCOPE: a.scope,
-    CONTRACT: a.contract.version === null ? color.yellow('none') : a.contract.status === 'current' ? String(a.contract.version) : color.red(`${a.contract.version} incompatible`),
+    CONTRACT: a.blocked === 'setup-unsupported' ? color.red(`${a.contract.version ?? 'none'} incompatible (setup)`)
+      : a.contract.version === null ? color.yellow('none') : a.contract.status === 'current' ? String(a.contract.version) : color.red(`${a.contract.version} incompatible`),
     FINDINGS: String(a.findings.length + a.source.length),
     'RAW-CONTEXT': a.readsRawContext ? color.yellow('yes') : '-',
     SIGNALS: Object.entries(a.signals).map(([k, n]) => `${k}=${n}`).join(' ') || '-',
@@ -327,7 +334,9 @@ export function printContractReport(report: unknown): void {
     console.log(`\n${color.bold(a.appId)}`);
     for (const l of lines) console.log(`  ${l}`);
   }
-  console.log(`\ncontract ${r.contract}: ${Object.entries(r.summary ?? {}).map(([k, n]) => `${k}=${n}`).join(' ')}`);
+  const by = r.incompatibleBy && r.incompatibleBy.contract + r.incompatibleBy.setup > 0
+    ? ` (incompatible: contract=${r.incompatibleBy.contract} setup=${r.incompatibleBy.setup})` : '';
+  console.log(`\ncontract ${r.contract}: ${Object.entries(r.summary ?? {}).map(([k, n]) => `${k}=${n}`).join(' ')}${by}`);
 }
 
 // ─── aura admin notif … ─────────────────────────────────────────────────────
