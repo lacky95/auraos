@@ -85,9 +85,12 @@ export type UpdatePhase =
  *            held, health, accept writes; automatic rollback before that).
  *   rollback Normal mode: back to the previous release; its data only when
  *            the owner chose to restore the snapshot (Q35).
+ *   to-normal Developer → Normal: the clean HEAD built as the first release,
+ *            then the recreate into the Normal layout (back to Developer, with
+ *            the data, if it is not healthy before accepting writes).
  */
-export type UpdateMode = 'update' | 'rebuild' | 'restart' | 'release' | 'rollback';
-export const RELEASE_MODES: ReadonlySet<UpdateMode> = new Set(['release', 'rollback']);
+export type UpdateMode = 'update' | 'rebuild' | 'restart' | 'release' | 'rollback' | 'to-normal';
+export const RELEASE_MODES: ReadonlySet<UpdateMode> = new Set(['release', 'rollback', 'to-normal']);
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 
@@ -139,6 +142,7 @@ export const RELEASE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'action',   label: 'Action triggered' },
   { key: 'drain',    label: 'Desktop saved, apps told to get ready' },
   { key: 'lock',     label: 'Activation lock taken' },
+  { key: 'build',    label: 'First release built from the clean checkout (Developer → Normal only)' },
   { key: 'verify',   label: 'Release verified (complete, tree digest, signature)' },
   { key: 'stop',     label: 'Kernel stopped (apps keep running)' },
   { key: 'snapshot', label: 'Data snapshot taken (Valkey + migrations)' },
@@ -175,6 +179,9 @@ export interface UpdateJob {
   restoreData?: boolean;
   /** `release`: Terminal sessions (D35) switch now, or on their next start (default). */
   when?: 'now' | 'next-start';
+  /** `release`: the target is a signed security update (D71; severity when it names one). */
+  securityUpdate?: boolean;
+  severity?: string;
   /** Set by the shell once it audited and announced a finished release job (boot report). */
   reported?: string;
   error?: string;
@@ -211,6 +218,9 @@ export interface StartOptions {
   mode?: UpdateMode;
   branch?: string;
   dryRun?: boolean;
+  /** `to-normal`: the composition of the first release (default desktop); D94 build inputs (as startBuild). */
+  composition?: 'desktop' | 'server';
+  infra?: { file: string; dir: string } | null;
   /** `release`: the built release to switch to. */
   releaseId?: string;
   /** `release`: D35, Terminal sessions switch now or on their next start (default). */
@@ -520,6 +530,7 @@ export class SelfUpdater {
    */
   start(opts: StartOptions = {}): { ok: true; job: UpdateJob } | { ok: false; reason: string } {
     const mode: UpdateMode = opts.mode ?? 'update';
+    if (mode === 'to-normal') return this.startToNormal(opts);
     if (RELEASE_MODES.has(mode)) return this.startRelease(mode, opts);
     const branch = (opts.branch ?? 'main').trim();
     if (!UPDATE_BRANCH_RE.test(branch)) {
@@ -602,7 +613,7 @@ export class SelfUpdater {
       return { ok: false, reason: mode === 'release' ? 'No release id to activate.' : 'There is no previous release to roll back to.' };
     }
     if (to === from) return { ok: false, reason: `Release ${to} is already current.` };
-    const toRec = readJsonFile<ReleaseRecordLite>(join(L.release(to), 'release.json'));
+    const toRec = readJsonFile<ReleaseRecordLite & { meta?: { signed?: boolean; securityUpdate?: boolean; severity?: string } }>(join(L.release(to), 'release.json'));
     const fromRec = readJsonFile<ReleaseRecordLite>(join(L.release(from), 'release.json'));
     if (!existsSync(join(L.release(to), '.complete')) || !toRec) return { ok: false, reason: `Release ${to} is not complete.` };
     if (!fromRec) return { ok: false, reason: `The running release ${from} has no record: it cannot be the trusted side of an activation.` };
@@ -622,6 +633,9 @@ export class SelfUpdater {
     const job: UpdateJob = {
       id, phase: 'queued', startedAt: now, mode, branch: '', dryRun: false,
       fromRelease: from, toRelease: to, snapshot: restoreSnapshot, ...(mode === 'rollback' ? { restoreData: Boolean(restoreSnapshot) } : { when }),
+      // D71: a signed security update is flagged on the job (an unsigned claim never counts).
+      securityUpdate: mode === 'release' && toRec.meta?.signed === true && toRec.meta.securityUpdate === true,
+      ...(mode === 'release' && toRec.meta?.signed === true && toRec.meta.securityUpdate === true && toRec.meta.severity ? { severity: toRec.meta.severity } : {}),
       steps: RELEASE_STEPS.map((s) => (s.key === 'action'
         ? { ...s, status: 'done' as StepStatus, detail: describeRelease(mode, from, to, Boolean(restoreSnapshot)), at: now }
         : s.key === 'drain'
@@ -635,7 +649,60 @@ export class SelfUpdater {
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode,
       from, to, restoreSnapshot, fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
       project: probed.project, composeFile: probed.composeFile, workDir: probed.workDir,
-      confirmInsecure: opts.confirmInsecure ?? '',
+      confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
+    });
+    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script);
+    return launched.ok ? { ok: true, job } : launched;
+  }
+
+  /**
+   * Developer → Normal (the mode switch as a recreate, plan §5 L / owner question f): the release builder
+   * builds the CLEAN checkout's HEAD (main channel, the current composition) as the first release under this
+   * job's activation lock; then the kernel stops, the data is snapshotted, the first pointer is adopted with
+   * writes held, the mode file says normal, and aura-shell is recreated from the release's own compose file
+   * (its image's os/release-ctl.sh `up`). Healthy → accept writes. Anything failing before that goes back to
+   * the Developer layout with the data snapshot (the pointer is kept aside). The caller (system-mode route)
+   * checked the clean tree and asked the owner; this checks the mechanics again.
+   */
+  private startToNormal(opts: StartOptions): { ok: true; job: UpdateJob } | { ok: false; reason: string } {
+    if (this.isRunning()) return { ok: false, reason: 'An update or release job is already running.' };
+    this.settleAbandoned();
+    const L = layout(this.dataDir);
+    if (existsSync(L.pointer)) return { ok: false, reason: 'This install already runs the Normal layout (a release pointer exists).' };
+    const ws = '/workspace';
+    const git = (...args: string[]): string => execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args],
+      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
+    let head = '';
+    try {
+      if (git('status', '--porcelain', '--untracked-files=no')) return { ok: false, reason: '/workspace has uncommitted changes: the first release is built from a clean HEAD only.' };
+      head = git('rev-parse', 'HEAD');
+      if (git('rev-parse', 'refs/heads/main') !== head) return { ok: false, reason: 'HEAD is not main: the first release is built from main (check out main, or move your work to a branch first).' };
+    } catch { return { ok: false, reason: '/workspace is not a git checkout: nothing to build a release from.' }; }
+    if (renderDigest(this.dataDir) !== null && !opts.infra) {
+      return { ok: false, reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
+    }
+    const probed = this.probe();
+    if (!probed.ok) return { ok: false, reason: probed.reason };
+    const id = new Date().toISOString().replace(/[:.]/g, '-');
+    const now = new Date().toISOString();
+    const job: UpdateJob = {
+      id, phase: 'queued', startedAt: now, mode: 'to-normal', branch: 'main', dryRun: false, fromRelease: 'developer', fromRev: head,
+      steps: RELEASE_STEPS.map((s) => (s.key === 'action'
+        ? { ...s, status: 'done' as StepStatus, detail: `Developer → Normal: build ${head.slice(0, 12)} as the first release, then recreate`, at: now }
+        : s.key === 'drain'
+          ? { ...s, status: (opts.drained ? 'done' : 'skipped') as StepStatus, detail: opts.drained ? 'desktop saved' : 'not drained by the caller', at: now }
+          : { ...s, status: 'pending' as StepStatus })),
+      log: [`queued: to-normal from ${head.slice(0, 12)}`],
+    };
+    mkdirSync(this.jobsDir(), { recursive: true });
+    writeFileSync(this.jobFile(id), JSON.stringify(job, null, 2));
+    const script = releaseScript({
+      jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode: 'to-normal',
+      from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
+      project: probed.project, composeFile: probed.composeFile, workDir: probed.workDir, confirmInsecure: '',
+      dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
+      sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
+      ...(opts.infra ? { infra: opts.infra } : {}),
     });
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script);
     return launched.ok ? { ok: true, job } : launched;
@@ -1210,8 +1277,14 @@ interface ReleaseScriptInput {
   jobFile: string; logFile: string; jobId: string; mode: UpdateMode;
   from: string; to: string; restoreSnapshot: string | null; fromImage: string; toImage: string;
   project: string; composeFile: string; workDir: string; confirmInsecure: string;
-  /** Tests: the data root, the activation module, the shell's base URL, the health budget and poll (s). */
-  dataDir?: string; activate?: string; releaseCtl?: string; shellUrl?: string; healthBudget?: number; poll?: number;
+  /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
+  dataVolume?: string;
+  /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
+  headCommit?: string; composition?: string; infra?: { file: string; dir: string };
+  /** `to-normal`: where later releases come from (source.json, written once the install is Normal). */
+  sourceUrl?: string;
+  /** Tests: the data root, the activation module, release-ctl, the builder, the shell's base URL, the health budget and poll (s). */
+  dataDir?: string; activate?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
 }
 
 /** Render the release program (exported for tests, like renderUpdaterScript: it is generated shell). */
@@ -1228,7 +1301,10 @@ export function renderReleaseScript(o: Omit<ReleaseScriptInput, 'project' | 'com
  */
 function releaseScript(o: ReleaseScriptInput): string {
   const data = o.dataDir ?? '/data';
-  const act = o.activate ?? `${data}/releases/${o.from}/os/release/activate.mjs`;
+  // The trusted side: the running release's tree, or the owner's own checkout for Developer → Normal.
+  const trusted = o.mode === 'to-normal' ? o.workDir : `${data}/releases/${o.from}`;
+  const act = o.activate ?? `${trusted}/os/release/activate.mjs`;
+  const builder = o.builder ?? `${trusted}/os/release/builder.mjs`;
   const url = o.shellUrl ?? 'http://aura-shell:3000';
   return `
 set -uo pipefail
@@ -1243,8 +1319,16 @@ RESTORE_SNAPSHOT=${JSON.stringify(o.restoreSnapshot ?? '')}
 FROM_IMAGE=${JSON.stringify(o.fromImage)}
 TO_IMAGE=${JSON.stringify(o.toImage)}
 CONFIRM_INSECURE=${JSON.stringify(o.confirmInsecure)}
-TRUSTED="$DATA/releases/$FROM"
+TRUSTED=${JSON.stringify(trusted)}
 ACT=${JSON.stringify(act)}
+BUILDER=${JSON.stringify(builder)}
+VOL=${JSON.stringify(o.dataVolume ?? '')}
+HEAD_COMMIT=${JSON.stringify(o.headCommit ?? '')}
+COMPOSITION=${JSON.stringify(o.composition ?? 'desktop')}
+INFRA_FILE=${JSON.stringify(o.infra?.file ?? '')}
+INFRA_DIR=${JSON.stringify(o.infra?.dir ?? '')}
+MODE_FILE="$DATA/aura/system-mode"
+SOURCE_URL=${JSON.stringify(o.sourceUrl ?? '')}
 RELEASE_CTL=${JSON.stringify(o.releaseCtl ?? '/os/release-ctl.sh')}
 SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
@@ -1268,11 +1352,32 @@ running_image() { docker inspect -f '{{.Config.Image}}' aura-shell 2>/dev/null |
 # one writer, the image's os/release-ctl.sh (stream L): "env <id>" for the
 # release, then a plain start when the image is the same (release-entry.sh
 # reads the pointer), else "up" (a recreate from the release's own compose file).
+# Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
+# image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
+ctl() {
+  if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
+    docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
+      -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" "$TO_IMAGE" /os/release-ctl.sh "$@"
+  else
+    "$RELEASE_CTL" "$@"
+  fi
+}
 start_shell() {
   local img="$1" id="$2"
-  "$RELEASE_CTL" env "$id" >>"$LOGFILE" 2>&1 || { HEALTH_REASON="release-ctl.sh env $id failed"; return 1; }
+  if [ "$MODE" = "to-normal" ]; then
+    # The stopped container goes (its apps keep running and are adopted), then the layout's own compose.
+    docker rm -f aura-shell >/dev/null 2>&1 || true
+    if [ "$id" = developer ]; then
+      # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
+      (cd "$WS" && docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
+    else
+      ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
+    fi
+    return 0
+  fi
+  ctl env "$id" >>"$LOGFILE" 2>&1 || { HEALTH_REASON="release-ctl.sh env $id failed"; return 1; }
   if [ -n "$img" ] && [ "$(running_image)" != "$img" ]; then
-    "$RELEASE_CTL" up 2>&1 | tee -a "$LOGFILE" | tail -3
+    ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
   else
     docker start aura-shell >/dev/null 2>&1
   fi
@@ -1321,6 +1426,22 @@ if ! grep -q '"ok": true' "$LOCKOUT" 2>/dev/null; then
 fi
 step lock done "held by $ID"
 
+if [ "$MODE" = "to-normal" ]; then
+  [ -n "$INFRA_DIR" ] && trap 'release_lock; rm -rf "$INFRA_DIR"' EXIT
+  step build running
+  say building "building ${'$'}{HEAD_COMMIT:0:12} as the first release (the checkout keeps running)"
+  B=$(node "$BUILDER" build --data-root "$DATA" --data-volume "$VOL" --fetch-from "$WS" --channel main --ref refs/heads/main \
+      --expect-commit "$HEAD_COMMIT" --composition "$COMPOSITION" --job "$ID" --held-by "$ID" \
+      $([ -n "$INFRA_FILE" ] && printf -- '--infra %s' "$INFRA_FILE") 2>>"$LOGFILE")
+  TO=$(printf '%s' "$B" | field id)
+  if [ -z "$TO" ]; then step build failed "$(printf '%s' "$B" | field error)"; fail "the first release did not build; the Developer layout is unchanged: $(printf '%s' "$B" | field error)"; fi
+  TO_IMAGE=$(node -e 'try{process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).images.shell||"")}catch{}' "$DATA/releases/$TO/release.json")
+  setrev toRelease "$TO"
+  step build done "$TO"
+else
+  step build skipped "the release is built already"
+fi
+
 step verify running
 if [ "$MODE" = "rollback" ]; then
   # 5b owner answer 1: never back past a resolved critical fix; others only when confirmed.
@@ -1335,14 +1456,19 @@ docker stop -t 15 aura-shell >/dev/null 2>&1 || true
 if shell_running; then step stop failed "aura-shell still running"; fail "could not stop aura-shell"; fi
 step stop done
 
-if [ "$MODE" = "release" ]; then
+if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
   step snapshot running
-  S=$(act snapshot --to "$TO" --job "$ID") || { step snapshot failed "$(printf '%s' "$S" | field error)"; docker start aura-shell >/dev/null 2>&1; fail "the data snapshot failed; nothing was switched: $(printf '%s' "$S" | field error)"; }
+  S=$(act snapshot --from "$FROM" --to "$TO" --job "$ID") || { step snapshot failed "$(printf '%s' "$S" | field error)"; docker start aura-shell >/dev/null 2>&1; fail "the data snapshot failed; nothing was switched: $(printf '%s' "$S" | field error)"; }
   SNAP=$(printf '%s' "$S" | field id)
   setrev snapshot "$SNAP"
   step snapshot done "$SNAP"
   step switch running
-  P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start aura-shell >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
+  if [ "$MODE" = "to-normal" ]; then
+    P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start aura-shell >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
+    printf 'normal\n' > "$MODE_FILE"
+  else
+    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start aura-shell >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
+  fi
   step switch done "$FROM → $TO (writes held)"
   step restore skipped "a release activation keeps the data"
 else
@@ -1379,6 +1505,17 @@ if wait_healthy "$SINCE"; then
   step accept running
   if A=$(act accept --job "$ID" --trusted "$TRUSTED" --url "$SHELL_URL"); then
     step accept done "via $(printf '%s' "$A" | field via)"
+    if [ "$MODE" = "to-normal" ] && [ ! -f "$DATA/aura/release/source.json" ]; then
+      # The update source of a Normal install (install.sh writes it on a fresh install): the checkout's remote, main.
+      node -e 'const fs=require("fs");const [f,url,rec]=process.argv.slice(1);let r={};try{r=JSON.parse(fs.readFileSync(rec,"utf8"))}catch{};fs.writeFileSync(f,JSON.stringify({v:1,url,channel:"main",maturity:"",ref:"refs/heads/main",commit:r.commit||"",gitTree:r.gitTree||"",version:r.version||"",signed:false,keyId:"",metaDigest:"",provenance:r.provenance||"upstream-unsigned",mode:"normal",installedAt:new Date().toISOString(),installer:"aura mode normal --convert"},null,2)+"\\n")' \
+        "$DATA/aura/release/source.json" "$SOURCE_URL" "$DATA/releases/$TO/release.json" 2>>"$LOGFILE" || true
+    fi
+    if [ "$MODE" = "release" ]; then
+      # 6B.B: old releases, their images and snapshots go under THIS job's lock (current + previous kept).
+      G=$(node "$BUILDER" gc --data-root "$DATA" --data-volume "$VOL" --held-by "$ID" 2>>"$LOGFILE") \
+        && say verifying "gc: $(printf '%s' "$G" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write((j.removed||[]).length?"removed "+j.removed.join(", "):"nothing to remove")}catch{process.stdout.write("done")}})')" \
+        || say verifying "gc failed (the release is active; old releases stay until the next gc): $(printf '%s' "$G" | field error)"
+    fi
     step rollback skipped "not needed"
     step complete done "release $TO active"
     say done "release $TO is active and accepting writes"
@@ -1398,7 +1535,12 @@ step rollback running
 setrev error "$HEALTH_REASON"
 say rolling-back "$TO failed before accepting writes ($HEALTH_REASON) — restoring $FROM and its data"
 docker stop -t 15 aura-shell >/dev/null 2>&1 || true
-act revert --job "$ID" >/dev/null || { step rollback failed "pointer revert failed"; fail "the automatic rollback could not switch back (manual attention: release-ctl.sh rollback)"; }
+if [ "$MODE" = "to-normal" ]; then
+  act abandon-first --job "$ID" >/dev/null || { step rollback failed "pointer not set aside"; fail "the fallback to the Developer layout could not set the first pointer aside (manual attention)"; }
+  printf 'developer\n' > "$MODE_FILE"
+else
+  act revert --job "$ID" >/dev/null || { step rollback failed "pointer revert failed"; fail "the automatic rollback could not switch back (manual attention: release-ctl.sh rollback)"; }
+fi
 act restore --snapshot "$SNAP" >/dev/null || { step rollback failed "snapshot restore failed"; fail "the automatic rollback could not restore the data snapshot $SNAP (the pointer is on $FROM; manual attention)"; }
 act release-hold >/dev/null
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)

@@ -3,6 +3,7 @@ import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import { json } from '../../../lib/approvals/service.ts';
+import { compositionOf } from '../../../integrations/composition.mjs';
 import {
   exportPatches, moveToDevBranch, systemModeState, workspaceTree, writeSystemMode, type WorkspaceTree,
 } from '../../../lib/systemMode.ts';
@@ -18,6 +19,8 @@ import {
  *          Terminal), or the host operator (`aura mode developer` / `aura
  *          approve` on the host, D12, D18). The desktop session alone is not
  *          enough (D1).
+ *   PUT { mode: 'normal', convert: true } → Developer → Normal: the clean HEAD becomes the first release and
+ *        AuraOS is recreated from it (the password; lib/release/releaseAdmin.ts postConvert, Phase 6 U)
  *   PUT { mode: 'normal', cleanup?: 'branch' }
  *        → the clean-tree flow (D4): a tree that differs from the release is
  *          409 tree-not-clean with the list and the recommendations, in
@@ -34,7 +37,7 @@ import {
  * Developer Mode is refused here (409 `developer-needs-checkout`); moving
  * between the layouts is a recreate of the shell (owner question f).
  */
-interface Body { mode?: unknown; cleanup?: unknown; action?: unknown }
+interface Body { mode?: unknown; cleanup?: unknown; action?: unknown; convert?: unknown }
 
 const RECOMMEND = [
   { step: 'a', what: 'Make the tree clean: commit and push your work, or discard it (git stash, git checkout, git clean).' },
@@ -125,6 +128,12 @@ export const PUT: APIRoute = async (ctx) => {
     }, 409);
   }
   if (cleanup && tree.clean) return json({ error: 'nothing-to-clean', message: 'The tree is clean: switch off without cleanup.' }, 400);
+  // Phase 6 U: convert to the Normal layout (the clean HEAD becomes the first release; lib/release/releaseAdmin.ts).
+  if (body.convert === true) {
+    if (cleanup) return json({ error: 'convert-needs-clean-tree', message: 'Clean up first (aura mode normal --move-to-branch), then convert.' }, 400);
+    const { liveReleaseDeps, postConvert } = await import('../../../lib/release/releaseAdmin.ts');
+    return postConvert(ctx, liveReleaseDeps(), tree, compositionOf(process.env));
+  }
   const actor = await ownerAction(ctx, {
     action: 'admin.change', level: cleanup ? 'fresh' : 'session',
     // HEAD binds the approval to the tree it was shown for.
