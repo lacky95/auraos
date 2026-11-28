@@ -19,7 +19,7 @@ import * as core from '@aura/core';
 import { defaultKv } from '@aura/kv-store';
 import { flushAndFreeze, RESTART_DAEMON_KEY, SKIP_KEY, unfreeze } from './desktopSession.js';
 
-export type RestartMode = 'restart' | 'update' | 'rebuild' | 'release' | 'rollback';
+export type RestartMode = 'restart' | 'update' | 'rebuild' | 'release' | 'rollback' | 'to-normal';
 export interface PlannedRestartOpts {
   mode?: RestartMode;
   /** `release` (Phase 6 U): the built release to switch to; D35 `when` for the Terminal. */
@@ -28,6 +28,9 @@ export interface PlannedRestartOpts {
   /** `rollback`: also restore the data snapshot (Q35); the advisories a security rollback confirmed. */
   restoreData?: boolean;
   confirmInsecure?: string;
+  /** `to-normal` (Developer → Normal): the first release's composition and its D94 build inputs. */
+  composition?: 'desktop' | 'server';
+  infra?: { file: string; dir: string };
   /** Bring the desktop (activities, workspaces, layouts) back after the restart (default true). */
   restore?: boolean;
   branch?: string;
@@ -95,6 +98,8 @@ export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<Pla
     ...(opts.when ? { when: opts.when } : {}),
     ...(opts.restoreData ? { restoreData: true } : {}),
     ...(opts.confirmInsecure ? { confirmInsecure: opts.confirmInsecure } : {}),
+    ...(opts.composition ? { composition: opts.composition } : {}),
+    ...(opts.infra ? { infra: opts.infra } : {}),
     // D94 IC-6: the updater's compose download follows infra-public-fallback.
     publicFallback: await core.readInfraPolicy().then((p) => p.publicFallback, () => 'deny' as const),
     drained: true,

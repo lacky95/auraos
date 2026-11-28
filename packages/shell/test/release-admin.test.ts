@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { isHeldWrite, resetWriteGate, writeGate, RELEASE_VERIFYING } from '../src/lib/release/writeGate.ts';
 import {
-  postAcceptWrites, postActivate, postRollback, releaseActivator, getStatus,
+  postAcceptWrites, postActivate, postConvert, postRollback, releaseActivator, getStatus,
   type ActivationModule, type ReleaseAdminDeps,
 } from '../src/lib/release/releaseAdmin.ts';
 import type { AdminRequest, OwnerActor } from '../src/lib/approvals/admin.ts';
@@ -195,4 +195,20 @@ test('status shows an abandoned hold; the 7b ReleaseActivator starts the same jo
   const r = await releaseActivator(g.deps).activate({ releaseId: BID, endsSessions: [], when: 'next-start' });
   assert.deepEqual(r, { ok: true, pending: true, jobId: JOB });
   assert.equal(g.asked.length, 0, 'the approval is the caller\'s (system.patch.activate)');
+});
+
+test('Developer -> Normal: refused on a release or a dirty tree; the password, then the to-normal job', async () => {
+  const normal = fake(owner);
+  assert.equal((await postConvert(ctx, normal.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop')).status, 409, 'already a release');
+  const dev = fake(owner);
+  dev.deps.trustedTree = () => null;
+  const dirty = await postConvert(ctx, dev.deps, { clean: false, head: 'h'.repeat(40) }, 'desktop');
+  assert.equal(dirty.status, 409);
+  assert.equal(dev.asked.length, 0, 'a dirty tree asks nobody');
+  const r = await postConvert(ctx, dev.deps, { clean: true, head: 'h'.repeat(40) }, 'server');
+  assert.equal(r.status, 202);
+  assert.equal(dev.asked[0]!.level, 'fresh');
+  assert.deepEqual(dev.asked[0]!.payload, { op: 'system-mode.convert', head: 'h'.repeat(40), composition: 'server' });
+  assert.deepEqual(dev.restarts, [{ mode: 'to-normal', composition: 'server' }]);
+  assert.equal(dev.audits[0]!.action, 'system-mode.convert');
 });

@@ -9,6 +9,7 @@ import { color, fail, ok } from '../lib/format.js';
  *   aura mode developer                turn Developer Mode on: your password in the desktop's
  *                                      dialog, or directly on the host (D12)
  *   aura mode normal [--move-to-branch]  turn it off: the clean-tree flow
+ *   aura mode normal --convert         Developer → Normal layout (Phase 6 U)
  *   aura mode export-patches           save what differs as patch files
  *
  *   aura dev rebuild | restart         Developer Mode: build what changed and restart / restart
@@ -96,6 +97,15 @@ async function show(): Promise<void> {
   if (s.tree) printTree(s.tree);
 }
 
+/** Developer → Normal (Phase 6 U): the shell builds the clean HEAD as the first release and recreates AuraOS from it. */
+async function convert(): Promise<void> {
+  let r: { job?: { id?: string }; head?: string };
+  try { r = await api.put(ROUTE, { mode: 'normal', convert: true }); }
+  catch (err) { const x = refusalOf(err); fail(`mode: ${x?.message ?? x?.error ?? (err as Error).message}`); }
+  ok(`Converting to the Normal layout (job ${r!.job?.id ?? '?'}): ${r!.head?.slice(0, 12) ?? 'HEAD'} is built as the first release, then AuraOS restarts from it.`);
+  console.log(color.dim('  The build takes a while; this shell connection drops at the restart. `aura release status` shows the result.'));
+}
+
 async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   let s: ModeState & { detached?: string[]; cleanup?: { branch: string; mainBranch?: string; backup: string } };
   try {
@@ -135,6 +145,7 @@ export function registerSystemMode(program: Command): void {
   program
     .command('mode [mode]')
     .description('Show or switch the system mode: developer (AuraOS runs from /workspace, you develop it) or normal. Also: export-patches.')
+    .option('--convert', 'aura mode normal: convert this install to the Normal layout: the clean HEAD becomes the first release and AuraOS restarts from it (asks for your password)')
     .option('--move-to-branch', 'Switching off with a tree that differs: move everything to a dev/<date> branch, keep a 30-day backup, reset to the release (asks for your password)')
     .addHelpText('after', [
       '',
@@ -144,16 +155,21 @@ export function registerSystemMode(program: Command): void {
       '  aura mode export-patches           # save your changes to /data/aura/dev-patches/<date>/',
       '  aura mode normal                   # off: refused while /workspace differs from the release',
       '  aura mode normal --move-to-branch  # off, with the automatic clean-up',
+      '  aura mode normal --convert         # convert to the Normal layout (a locked release built from the clean HEAD)',
       '',
       'Normal mode is enforced when AuraOS runs from a release (the Normal layout): the release is read-only,',
       'system changes go through aura system patch (D68). In a checkout (the Developer layout) it is recorded only.',
     ].join('\n'))
-    .action(async (mode: string | undefined, opts: { moveToBranch?: boolean }) => {
+    .action(async (mode: string | undefined, opts: { moveToBranch?: boolean; convert?: boolean }) => {
       try {
         if (mode === undefined) return await show();
         if (mode === 'export-patches') return await exportPatches();
         if (mode !== 'developer' && mode !== 'normal') fail(`mode must be developer, normal or export-patches (got '${mode}')`);
         if (opts.moveToBranch && mode !== 'normal') fail('--move-to-branch applies to aura mode normal');
+        if (opts.convert) {
+          if (mode !== 'normal' || opts.moveToBranch) fail('--convert applies to aura mode normal (with a clean tree)');
+          return await convert();
+        }
         await setMode(mode, opts.moveToBranch === true);
       } catch (err) {
         fail(`mode: ${(err as Error).message}`);

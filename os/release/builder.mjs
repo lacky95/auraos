@@ -40,7 +40,7 @@
 //                     [--infra FILE] [--first-install] [--job ID]
 //   builder.mjs status --data-root D
 //   builder.mjs gc --data-root D [--data-volume V [--data-subpath P]] [--prune-store auto|now|never] [--held-by JOB]
-//     --held-by: the caller (stream U's switch job) holds the activation lock as JOB; gc runs under it
+//     --held-by (also for build): the caller (stream U's switch job) holds the activation lock as JOB; it runs under it
 //     and leaves it held. Without it, gc takes the lock itself.
 //   builder.mjs check [--only=PKGS] [--worktree DIR] [--cpus N --memory 6g --pids N] [--network none|bridge]
 //                     [--timeout SEC] [--env K=V]... [--lock FILE | --no-lock] [--no-git] [-- CMD...]
@@ -588,6 +588,13 @@ export function status(dataRoot) {
 
 const jsonOut = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
 
+/** A lock handle for a lock another process of the same job holds (`--held-by`): owned while it names the job. */
+function heldLock(file, jobId) {
+  const owned = () => lockStatus(file).holder?.jobId === jobId;
+  if (!owned()) throw new BuildError(ACTIVATION_BUSY, `${ACTIVATION_BUSY}: build --held-by ${jobId}, but the activation lock is not held by it`, { exit: 3 });
+  return { jobId, brokeStale: null, owned, release: () => false };
+}
+
 export async function main(argv = process.argv.slice(2)) {
   if (argv[0] === 'check') return checkMain(argv.slice(1));
   const a = parseArgs(argv);
@@ -607,6 +614,8 @@ export async function main(argv = process.argv.slice(2)) {
           infra: typeof a.infra === 'string' ? JSON.parse(readFileSync(a.infra, 'utf8')) : null,
           firstInstall: a['first-install'] === true,
           jobId: typeof a.job === 'string' ? a.job : undefined,
+          // Stream U's job (Developer → Normal) holds the activation lock for the whole switch; the build runs under it.
+          ...(typeof a['held-by'] === 'string' ? { lock: heldLock(layout(a['data-root']).lock, a['held-by']) } : {}),
         });
         jsonOut({ ok: true, id: r.id, reused: r.reused, job: r.job, provenance: r.release?.provenance, images: r.release?.images });
         return 0;

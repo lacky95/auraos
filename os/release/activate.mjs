@@ -39,6 +39,8 @@
 //   activate.mjs switch   --data D --to R --job J [--snapshot S]
 //   activate.mjs health   --data D --since ISO
 //   activate.mjs accept   --data D --job J [--trusted T] [--url URL]
+//   activate.mjs adopt-first --data D --to R --job J [--snapshot S]   Developer → Normal: the first pointer, held
+//   activate.mjs abandon-first --data D --job J   the Developer → Normal fallback: the pointer aside
 //   activate.mjs revert   --data D --job J
 //   activate.mjs restore  --data D --snapshot S
 //   activate.mjs release-hold --data D
@@ -431,6 +433,29 @@ export function writePointer(dataRoot, { current, previous = null, jobId, now = 
   return next;
 }
 
+/**
+ * Developer → Normal (the mode-switch recreate): the first release becomes current with writes held. Refused
+ * when a pointer exists (switching releases is `switchTo`). The caller holds the lock and stopped the kernel.
+ */
+export function adoptFirst(dataRoot, { to, jobId, snapshot: snapId = null, now = new Date() }) {
+  assertJobId(jobId);
+  if (readPointer(dataRoot)) refuse('pointer-exists', 'a release is already current: this install runs the Normal layout');
+  if (!readRelease(dataRoot, to)) refuse('incomplete', `release ${to} is not complete`);
+  holdWrites(dataRoot, { jobId, from: 'developer', to, snapshot: snapId, now });
+  return writePointer(dataRoot, { current: to, previous: null, jobId, now });
+}
+
+/** The Developer → Normal fallback: the first pointer goes aside (kept, never deleted), the install is Developer again. */
+export function abandonFirst(dataRoot, { jobId, now = new Date() }) {
+  assertJobId(jobId);
+  const ptr = readPointer(dataRoot);
+  if (!ptr) return { removed: false };
+  if (ptr.previous) refuse('not-first', 'the pointer has a previous release: this is not a first release to abandon');
+  const aside = `${layout(dataRoot).pointer}.abandoned-${compactTs(now)}`;
+  renameSync(layout(dataRoot).pointer, aside);
+  return { removed: true, keptAt: relative(dataRoot, aside) };
+}
+
 /** Roll the pointer back: `{current: previous, previous: null}` (a second rollback has no target). */
 export function revert(dataRoot, { jobId, now = new Date() }) {
   assertJobId(jobId);
@@ -586,6 +611,8 @@ export async function main(argv = process.argv.slice(2)) {
       case 'switch': out({ ok: true, pointer: switchTo(data, { to: str(a.to), jobId: str(a.job), snapshot: str(a.snapshot) ?? null }) }); return 0;
       case 'health': { const h = health(data, { since: str(a.since) }); out(h); return h.ok ? 0 : (h.failed ? 1 : 2); }
       case 'accept': out(await accept(data, { jobId: str(a.job), trustedTree: str(a.trusted), url: str(a.url) })); return 0;
+      case 'adopt-first': out({ ok: true, pointer: adoptFirst(data, { to: str(a.to), jobId: str(a.job), snapshot: str(a.snapshot) ?? null }) }); return 0;
+      case 'abandon-first': out({ ok: true, ...abandonFirst(data, { jobId: str(a.job) }) }); return 0;
       case 'revert': out({ ok: true, pointer: revert(data, { jobId: str(a.job) }) }); return 0;
       case 'restore': out({ ok: true, ...restore(data, { snapshot: str(a.snapshot) }) }); return 0;
       case 'release-hold': out({ ok: true, removed: releaseHold(data) }); return 0;

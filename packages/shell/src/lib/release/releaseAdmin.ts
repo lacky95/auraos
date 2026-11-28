@@ -105,7 +105,10 @@ export interface ReleaseAdminDeps {
   ownerAction(ctx: RouteCtx, req: AdminRequest): Promise<OwnerActor | Response>;
   audit(actor: OwnerActor | null, action: string, opts: { target?: string; outcome?: 'ok' | 'denied' | 'failed'; detail?: Record<string, unknown> }): Promise<void>;
   /** The drain + the detached updater (lib/plannedRestart.ts). */
-  plannedRestart(opts: { mode: 'release' | 'rollback'; releaseId?: string; when?: 'now' | 'next-start'; restoreData?: boolean; confirmInsecure?: string }): Promise<{ ok: true; job: unknown } | { ok: false; error: string }>;
+  plannedRestart(opts: {
+    mode: 'release' | 'rollback' | 'to-normal'; releaseId?: string; when?: 'now' | 'next-start'; restoreData?: boolean; confirmInsecure?: string;
+    composition?: 'desktop' | 'server'; infra?: { file: string; dir: string };
+  }): Promise<{ ok: true; job: unknown } | { ok: false; error: string }>;
   /** Installed apps whose `auraContract` major the target release does not support (listed, never blocking: G refuses them at start). */
   incompatibleApps(auraContract: number | null): string[];
   /** The kernel: writes accepted. */
@@ -347,6 +350,41 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
   const apps = act.changedApps(prev, cur);
   if (apps.length) void deps.switchSystemApps(apps, job?.when === 'now' ? 'now' : 'next-start').catch((err) => console.warn(`[release] switching system apps failed: ${(err as Error).message}`));
   return json({ ok: true, release: ptr?.current ?? null, acceptingWritesAt: new Date().toISOString(), switchedApps: apps });
+}
+
+// ── Developer → Normal (the mode-switch recreate) ───────────────────────────
+
+/**
+ * `PUT /api/admin/system-mode { mode: 'normal', convert: true }`: the owner converts this install to the
+ * Normal layout (plan §5 L, owner question f). The clean HEAD of /workspace becomes the first release; the
+ * updater (`to-normal`) recreates aura-shell from it and falls back to the Developer layout with the data
+ * if it is not healthy. Never automatic (owner answer d: live stays Developer): the password, every time.
+ * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
+ */
+export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server'): Promise<Response> {
+  if (deps.trustedTree()) return json({ ok: false, error: 'already-normal', message: 'This install already runs from a release (the Normal layout).' }, 409);
+  if (!tree.clean || !tree.head) {
+    return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
+  }
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', level: 'fresh',
+    payload: { op: 'system-mode.convert', head: tree.head, composition },
+    title: 'Convert AuraOS to the Normal layout',
+    details: [
+      `Builds ${tree.head.slice(0, 12)} (the clean checkout) as the first locked release, then restarts AuraOS from it: no /workspace bind, system code read-only.`,
+      'Your data, users and apps stay. Changes are held until the release is healthy; if it does not come up, AuraOS goes back to the Developer layout with its data.',
+      'Going back to Developer Mode later is a host command (docker compose up of the checkout).',
+    ],
+    highRisk: [{ item: 'Developer Mode ends: /workspace is no longer what runs', why: 'the Normal layout runs the locked release only (D1, D4)', added: true }],
+  });
+  if (actor instanceof Response) return actor;
+  let infra: { file: string; dir: string } | null = null;
+  try { infra = (await deps.buildInfra?.(`to-normal-${Date.now()}`)) ?? null; }
+  catch (err) { return failureResponse(ctx, err, { status: 409, error: 'convert-refused', what: 'the infrastructure inputs of the build' }); }
+  const res = await deps.plannedRestart({ mode: 'to-normal', composition, ...(infra ? { infra } : {}) });
+  if (!res.ok && infra) rmSync(infra.dir, { recursive: true, force: true });
+  await deps.audit(actor, 'system-mode.convert', { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { head: tree.head, composition, ...(res.ok ? {} : { reason: res.error }) } });
+  return res.ok ? json({ ok: true, job: res.job, head: tree.head }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
 }
 
 // ── the boot report ─────────────────────────────────────────────────────────

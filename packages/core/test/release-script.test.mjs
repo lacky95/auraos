@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, V, tmp, write } from './release-fixtures.mjs';
 import { RELEASE_STEPS, renderReleaseScript } from '../dist/index.js';
@@ -44,29 +44,43 @@ function putRelease(data, id, apps = {}) {
 function stubs(dir, data) {
   mkdirSync(dir, { recursive: true });
   const put = (name, body) => { writeFileSync(join(dir, name), `#!/usr/bin/env bash\n${body}\n`); chmodSync(join(dir, name), 0o755); };
+  // "the kernel" of whatever the pointer names (no pointer: the Developer layout) boots into status.json.
+  put('boot', `
+echo running > ${dir}/state
+node -e '
+  const fs=require("fs"); const [data, fail]=process.argv.slice(1);
+  let cur="developer"; try { cur=JSON.parse(fs.readFileSync(data+"/aura/release/pointer.json","utf8")).current; } catch {}
+  const now=new Date().toISOString();
+  const held=fs.existsSync(data+"/aura/boot/writes-held");
+  let st={v:1,startedAt:now,kernelReadyAt:now,acceptingWrites:!held,services:{"io.e2e.svc":{state:"resumed",readyAt:now}},kv:{version:"8.1.3"}};
+  if (fail && cur===fail) { fs.writeFileSync(data+"/kv/dump.rdb","REDIS0011 with B marker"); st={...st,kernelReadyAt:null,error:"migration threw"}; }
+  fs.mkdirSync(data+"/aura/boot",{recursive:true}); fs.writeFileSync(data+"/aura/boot/status.json", JSON.stringify(st));
+' "${data}" "\${FAIL_RELEASE:-}"`);
   put('docker', `
 STATE=${dir}/state
+echo "$*" >> ${dir}/docker.log
 case "$*" in
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
   stop*)  echo stopped > $STATE ;;
-  start*)
-    echo running > $STATE
-    node -e '
-      const fs=require("fs"); const [data, fail]=process.argv.slice(1);
-      const cur=JSON.parse(fs.readFileSync(data+"/aura/release/pointer.json","utf8")).current;
-      const now=new Date().toISOString();
-      const held=fs.existsSync(data+"/aura/boot/writes-held");
-      let st={v:1,startedAt:now,kernelReadyAt:now,acceptingWrites:!held,services:{"io.e2e.svc":{state:"resumed",readyAt:now}},kv:{version:"8.1.3"}};
-      if (fail && cur===fail) { fs.writeFileSync(data+"/kv/dump.rdb","REDIS0011 with B marker"); st={...st,kernelReadyAt:null,error:"migration threw"}; }
-      fs.mkdirSync(data+"/aura/boot",{recursive:true}); fs.writeFileSync(data+"/aura/boot/status.json", JSON.stringify(st));
-    ' "${data}" "\${FAIL_RELEASE:-}" ;;
-  *compose*) echo "compose must not run: the image is the same" >&2; exit 9 ;;
+  start*) ${dir}/boot ;;
+  rm*) echo removed > $STATE ;;
+  *compose*)
+    # only the Developer layout's own compose (the fallback of Developer -> Normal) may run here
+    [ -f "${data}/aura/release/pointer.json" ] && { echo "compose must not run with a release pointer" >&2; exit 9; }
+    ${dir}/boot ;;
   *) : ;;
 esac`);
   put('curl', 'echo 200');
-  // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged.
-  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log`);
+  // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
+  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
+  // os/release/builder.mjs (run with node): gc --held-by / build --held-by are logged; build "builds" FIRST_ID.
+  writeFileSync(join(dir, 'builder'), `const fs = require('fs'); const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(join(dir, 'builder.log'))}, a.join(' ') + '\\n');
+if (a[0] === 'gc') console.log(JSON.stringify({ ok: true, removed: [] }));
+if (a[0] === 'build') console.log(JSON.stringify(process.env.FIRST_ID ? { ok: true, id: process.env.FIRST_ID } : { ok: false, error: 'compile error' }));
+process.exitCode = a[0] === 'build' && !process.env.FIRST_ID ? 1 : 0;
+`);
   return dir;
 }
 
@@ -80,7 +94,7 @@ function setup() {
   return data;
 }
 
-function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = null, env = {} } = {}) {
+function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = null, env = {}, extra = {} } = {}) {
   const work = tmp('aura-relscript-run-');
   const jobFile = join(work, 'job.json');
   writeFileSync(jobFile, JSON.stringify({
@@ -88,7 +102,7 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
   }));
   const script = renderReleaseScript({
     jobFile, logFile: join(work, 'job.log'), jobId: JOB, mode, from, to, restoreSnapshot, fromImage: 'aura-shell:same', toImage: 'aura-shell:same',
-    confirmInsecure: '', dataDir: data, activate: ACT, releaseCtl: join(work, 'bin', 'release-ctl.sh'), shellUrl: 'http://shell.invalid', healthBudget: 4, poll: 1,
+    confirmInsecure: '', dataDir: data, activate: ACT, releaseCtl: join(work, 'bin', 'release-ctl.sh'), builder: join(work, 'bin', 'builder'), dataVolume: 'p_aura-app-data', ...extra, shellUrl: 'http://shell.invalid', healthBudget: 4, poll: 1,
   });
   const file = join(work, 'run.sh');
   writeFileSync(file, script);
@@ -99,8 +113,9 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
     execFileSync('bash', [file], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` } });
   } catch (e) { status = e.status ?? 1; }
   const job = JSON.parse(readFileSync(jobFile, 'utf8'));
-  const ctl = existsSync(join(bin, 'ctl.log')) ? readFileSync(join(bin, 'ctl.log'), 'utf8') : '';
-  return { status, job, ctl, step: (k) => job.steps.find((s) => s.key === k), log: readFileSync(join(work, 'job.log'), 'utf8') };
+  const logOf = (n) => (existsSync(join(bin, n)) ? readFileSync(join(bin, n), 'utf8') : '');
+  const ctl = logOf('ctl.log');
+  return { status, job, ctl, builderLog: logOf('builder.log'), dockerLog: logOf('docker.log'), step: (k) => job.steps.find((s) => s.key === k), log: readFileSync(join(work, 'job.log'), 'utf8') };
 }
 
 const pointer = (data) => JSON.parse(readFileSync(LAYOUT.layout(data).pointer, 'utf8'));
@@ -119,6 +134,7 @@ test('release: lock, verify, stop, snapshot, switch (held), start, health, accep
   assert.equal(existsSync(LAYOUT.layout(data).lock), false);
   assert.ok(!r.job.steps.some((s) => s.status === 'running'));
   assert.equal(r.ctl.trim(), `env ${BID}`, 'compose.env through release-ctl.sh; same image: a plain start, no up');
+  assert.match(r.builderLog, new RegExp(`^gc --data-root ${data} --data-volume p_aura-app-data --held-by ${JOB}$`, 'm'), 'gc under this job\'s lock after the switch');
 });
 
 test('boot-fails-before-writes: automatic rollback, release AND data (the marker key is gone)', () => {
@@ -197,4 +213,51 @@ test('interrupted-switch: an abandoned hold (pointer switched, never accepted) i
   assert.equal(pointer(data).current, AID);
   assert.equal(A.readWritesHeld(data), null, 'the rolled-back release does not boot held');
   assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 original');
+});
+
+test('to-normal: the clean HEAD built under the job lock, snapshot, first pointer held, mode normal, release-ctl up, accept, source.json', () => {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = tmp('aura-relscript-ws-');
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), sourceUrl: 'https://example.invalid/aura.git' } });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.job.phase, 'done');
+  assert.equal(r.job.toRelease, CID);
+  for (const k of ['lock', 'build', 'verify', 'stop', 'snapshot', 'switch', 'start', 'health', 'accept']) assert.equal(r.step(k).status, 'done', k);
+  assert.match(r.builderLog, new RegExp(`^build --data-root ${data} --data-volume p_aura-app-data --fetch-from ${ws} --channel main --ref refs/heads/main --expect-commit h{40} --composition desktop --job ${JOB} --held-by ${JOB}`, 'm'));
+  assert.doesNotMatch(r.builderLog, /^gc/m, 'nothing to collect after a first release');
+  assert.deepEqual([pointer(data).current, pointer(data).previous], [CID, null]);
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'normal');
+  assert.match(r.dockerLog, /^rm -f aura-shell$/m, 'the stopped Developer container goes');
+  assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
+  assert.equal(A.readWritesHeld(data), null);
+  assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
+});
+
+test('to-normal fails before accepting writes: back to the Developer layout with its data; the pointer kept aside', () => {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = tmp('aura-relscript-ws-');
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.equal(existsSync(LAYOUT.layout(data).pointer), false, 'no pointer: the Developer layout again');
+  assert.ok(readdirSync(join(data, 'aura/release')).some((n) => n.startsWith('pointer.json.abandoned-')), 'kept aside');
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+  assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 developer', 'the data snapshot is back');
+  assert.match(r.dockerLog, /compose -p aura -f \/workspace\/docker-compose\.yml --project-directory .* up -d --no-build aura-os/);
+  assert.equal(A.readWritesHeld(data), null);
+});
+
+test('to-normal: a failed build changes nothing (no pointer, the Developer container never stopped)', () => {
+  const data = tmp('aura-relscript-dev-');
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: '' }, extra: { workDir: tmp('aura-ws-'), headCommit: 'h'.repeat(40) } });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('build').status, 'failed');
+  assert.equal(r.step('stop').status, 'pending');
+  assert.equal(existsSync(LAYOUT.layout(data).pointer), false);
 });
