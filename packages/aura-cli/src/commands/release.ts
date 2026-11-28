@@ -20,7 +20,7 @@ import { color, fail, ok } from '../lib/format.js';
  *   aura release job <id>            one build or activation job checklist
  */
 interface ReleaseView {
-  id: string; version: string | null; commit: string; channel: string; provenance: string;
+  id: string; version: string | null; commit: string; channel: string; maturity?: string | null; provenance: string;
   signed: boolean; securityUpdate: boolean; severity: string | null; composition: string; missing?: boolean;
 }
 interface Step { key: string; label: string; status: string; detail?: string }
@@ -48,7 +48,9 @@ function line(label: string, r: ReleaseView | null | undefined): void {
   if (!r) { console.log(`${label}none`); return; }
   if (r.missing) { console.log(`${label}${r.id} ${color.red('(missing or incomplete)')}`); return; }
   const sec = r.securityUpdate ? color.yellow(` security update${r.severity ? ` (${r.severity})` : ''}`) : '';
-  console.log(`${label}${color.bold(r.version ?? 'main')} ${color.dim(r.commit.slice(0, 12))} ${provenanceText(r)}${sec} ${color.dim(r.id)}`);
+  // The maturity is a signed label (Phase 8 decision 5): shown with a signed release only.
+  const maturity = r.provenance === 'upstream-signed' && r.maturity ? ` ${r.maturity}` : '';
+  console.log(`${label}${color.bold(r.version ?? 'main')}${maturity} ${color.dim(r.commit.slice(0, 12))} ${provenanceText(r)}${sec} ${color.dim(r.id)}`);
 }
 
 function printJob(job: Job): void {

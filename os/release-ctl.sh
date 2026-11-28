@@ -11,7 +11,8 @@
 #   use <id> [--force-insecure]  switch to a kept, complete release, then restart the shell
 #   env [<id>]                 (re)write aura/release/compose.env for a release (default: current)
 #   up                         start the shell of the current release (compose up of its own
-#                              docker-compose.release.yml with compose.env)
+#                              docker-compose.release.yml with compose.env, plus the install's
+#                              aura/release/compose.infra.yml when install.sh --config wrote one)
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -40,6 +41,8 @@ import { writePointer } from '/os/release/activate.mjs';
 const DATA = process.env.AURA_DATA_DIR ?? '/data';
 const L = layout(DATA);
 const COMPOSE_ENV = join(DATA, 'aura', 'release', 'compose.env');
+/** The install's runtime override (install.sh --config: network.dns), on the data volume so every up/recreate keeps it. */
+const COMPOSE_INFRA = join(DATA, 'aura', 'release', 'compose.infra.yml');
 const SHELL = process.env.AURA_SHELL_CONTAINER ?? 'aura-shell';
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = new Set(rest.filter((a) => a.startsWith('--')));
@@ -99,7 +102,8 @@ function composeUp(id, env) {
   if (!existsSync(file)) die(1, `release ${id} has no docker-compose.release.yml: it predates the Normal layout`);
   // The shared network outlives every layout (the Developer compose and ContainerRunner create it too).
   if (docker(['network', 'inspect', 'aura-net']).status !== 0) docker(['network', 'create', '--driver', 'bridge', 'aura-net']);
-  const r = docker(['compose', '-p', env.COMPOSE_PROJECT_NAME, '--env-file', COMPOSE_ENV, '-f', file, 'up', '-d', '--no-build', '--force-recreate', 'aura-os'], { stdio: 'inherit' });
+  const files = ['-f', file, ...(existsSync(COMPOSE_INFRA) ? ['-f', COMPOSE_INFRA] : [])];
+  const r = docker(['compose', '-p', env.COMPOSE_PROJECT_NAME, '--env-file', COMPOSE_ENV, ...files, 'up', '-d', '--no-build', '--force-recreate', 'aura-os'], { stdio: 'inherit' });
   if (r.status !== 0) die(1, `docker compose up of release ${id} failed`);
 }
 

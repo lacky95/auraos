@@ -187,6 +187,9 @@ preflight() {
     return 0
   fi
   ok "Docker daemon reachable"
+  if docker container inspect aura-shell >/dev/null 2>&1; then
+    warn "an AuraOS shell (container aura-shell) already exists on this host: an install refuses until it is removed (this installer installs fresh; update an existing install from Settings or aura release)"
+  fi
   v=$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 0)
   if ver_ge "$v" "$MIN_DOCKER"; then ok "Docker Engine $v"; else check_fail docker "Docker Engine $v" "upgrade to Docker Engine >= $MIN_DOCKER (volume-subpath mounts)"; fi
   v=$(docker compose version --short 2>/dev/null || echo 0)
@@ -325,57 +328,85 @@ if [ "$FAILS" -gt 0 ]; then
 fi
 say "Preflight passed."
 [ "$CHECK_ONLY" = 1 ] && exit 0
+# A fresh install only: the Normal and the Developer layout both name the shell container
+# aura-shell, and replacing a running install is an update (or a deliberate removal), not this.
+docker container inspect aura-shell >/dev/null 2>&1 \
+  && die 1 "an AuraOS shell (container aura-shell) already exists on this host: nothing was changed. Remove it first (docker rm -f aura-shell; its data volume stays), or update the existing install"
 
 # ── 2. config before any download or build (D94 §6.2) ───────────────────────
 mkdir -p "$STATE_DIR"; chmod 750 "$STATE_DIR"; hmount "$STATE_DIR"
 if [ -n "$CONFIG" ]; then
   say "Staging the infrastructure config into $STATE_DIR"
-  rm -f "$STATE_DIR/compose.infra.yml"
+  rm -f "$STATE_DIR/compose.infra.yml" "$STATE_DIR/compose.release-infra.yml"
   helper stage --config "$CONFIG" ${CRED_DIR:+--credentials-dir "$CRED_DIR"} --state-dir "$STATE_DIR" 2>&1 | redact | tee -a "$LOG"
   [ -f "$STATE_DIR/compose.infra.yml" ] || die 1 "staging the config failed (see above)"
 fi
 
+[ -n "$CONFIG" ] || rm -f "$STATE_DIR/compose.infra.yml" "$STATE_DIR/compose.release-infra.yml"
+
 # ── 3. release selection and verification (D71, owner answers a and c) ──────
+# The trust anchor of a fresh install (owner question m): the keys this installer ships
+# (os/release-keys/), or the ones the operator pins with --trusted-key. Either way the operator
+# sees every key id and full fingerprint and confirms them; unattended, only an explicit
+# --trusted-key or --accept-shipped-key counts as that confirmation.
+# key_lines FILE...: "key id / fingerprint" lines for public key files.
+key_lines() { helper fingerprint "$@" | sed -n -e 's/.*"keyId": "\([0-9a-f]*\)".*/  key id      \1/p' -e 's/.*"fingerprint": "\([0-9a-f]*\)".*/  fingerprint \1/p'; }
 KEYARGS="--keys $INSTALLER_ROOT/os/release-keys"
 [ -d "$STATE_DIR/release-keys" ] && KEYARGS="$KEYARGS --keys $STATE_DIR/release-keys"
+TRUST_HOW=
 if [ "$CHANNEL" = signed ]; then
   if [ -n "$TRUSTED_KEYS" ]; then
     KEYARGS= PINS=
     for k in $TRUSTED_KEYS; do
       if [ -f "$k" ]; then
         k=$(abspath "$k"); hmount "$(dirname "$k")" ro
-        id=$(helper fingerprint "$k" | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
-        [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key"
+        id=$(helper fingerprint "$k" 2>/dev/null | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
+        [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key (PEM)"
         KEYARGS="$KEYARGS --key $k"; PINS="$PINS --pin $id"
-        say "Pinned release key $id (from $k)"
+        say "Pinned release key from $k (--trusted-key):"
+        key_lines "$k" | tee -a "$LOG"
       else
+        case $(printf '%s' "$k" | tr -d ': ' | tr 'A-F' 'a-f') in
+          *[!0-9a-f]*) die 64 "--trusted-key $k: neither a public key file nor a key id (16 hex) or fingerprint (64 hex)" ;;
+        esac
         PINS="$PINS --pin $k"
-        say "Pinned release key $k"
+        say "Pinned release key $k (--trusted-key): it must be one of the keys this installer ships or one in $STATE_DIR/release-keys"
       fi
     done
     KEYARGS="--keys $INSTALLER_ROOT/os/release-keys $KEYARGS $PINS"
     [ -d "$STATE_DIR/release-keys" ] && KEYARGS="--keys $STATE_DIR/release-keys $KEYARGS"
+    TRUST_HOW="pinned with --trusted-key"
   else
     n=$(ls "$INSTALLER_ROOT/os/release-keys"/*.pub 2>/dev/null | wc -l)
-    [ "$n" -gt 0 ] || die 3 "this installer ships no release key yet: pass --trusted-key <public key file or fingerprint> (the maintainer publishes it)"
-    say "Release keys shipped with this installer:"
+    [ "$n" -gt 0 ] || die 3 "this installer ships no release key yet: pass --trusted-key <public key file, key id or fingerprint> (the maintainer publishes the key and its fingerprint)"
+    say "Release keys shipped with this installer ($INSTALLER_ROOT/os/release-keys):"
     # shellcheck disable=SC2046
-    helper fingerprint $(ls "$INSTALLER_ROOT/os/release-keys"/*.pub) | sed -n -e 's/.*"keyId": "\([0-9a-f]*\)".*/  key id      \1/p' -e 's/.*"fingerprint": "\([0-9a-f]*\)".*/  fingerprint \1/p' | tee -a "$LOG"
-    if [ "$ACCEPT_SHIPPED" = 0 ]; then
-      [ "$UNATTENDED" = 1 ] && die 3 "unattended: confirm the trust anchor with --accept-shipped-key or pin it with --trusted-key"
-      printf 'Trust these release keys? Compare the fingerprint with the one the maintainer publishes. [y/N] ' >/dev/tty
+    key_lines $(ls "$INSTALLER_ROOT/os/release-keys"/*.pub) | tee -a "$LOG"
+    if [ "$ACCEPT_SHIPPED" = 1 ]; then
+      say "Trusting the shipped release keys (--accept-shipped-key). Compare the fingerprints above with the ones the maintainer publishes."
+      TRUST_HOW="shipped key accepted with --accept-shipped-key"
+    else
+      [ "$UNATTENDED" = 1 ] && die 3 "unattended install: confirm the trust anchor explicitly with --accept-shipped-key (the key above), or pin a key with --trusted-key <file|key id|fingerprint>"
+      printf 'Trust these release keys? Compare the fingerprints with the ones the maintainer publishes. [y/N] ' >/dev/tty
       read -r answer </dev/tty || answer=
-      case $answer in y|Y|yes) ;; *) die 3 "release keys not confirmed" ;; esac
+      case $answer in y|Y|yes) ;; *) die 3 "release keys not confirmed: nothing was downloaded or installed" ;; esac
+      TRUST_HOW="shipped key confirmed interactively"
     fi
   fi
 else
   say "WARNING: channel main installs an UNSIGNED development revision (owner opt-in; provenance upstream-unsigned)."
+  say "         Nothing is signature-checked on this channel; security-update flags are ignored (D71)."
   if [ "$UNATTENDED" = 0 ]; then
     printf 'Install an unsigned revision? [y/N] ' >/dev/tty
     read -r answer </dev/tty || answer=
     case $answer in y|Y|yes) ;; *) die 3 "not confirmed" ;; esac
   fi
 fi
+# One line for the end of the install: what was installed and how it is trusted (never "signed" for main).
+release_trust() {
+  if [ "$REL_SIGNED" = 1 ]; then printf 'channel signed, %s, signed by key %s (%s)' "${REL_MATURITY:-?}" "$REL_KEYID" "$TRUST_HOW"
+  else printf 'channel main, %s, not signed' "$PROV"; fi
+}
 
 MIRROR="$STATE_DIR/source.git"
 [ -d "$MIRROR" ] || git init -q --bare "$MIRROR"
@@ -395,7 +426,8 @@ if [ "$REL_OK" != 1 ]; then
   die 3 "release verification refused ($REL_CODE): nothing from the candidate was run or built"
 fi
 if [ "$CHANNEL" = signed ]; then
-  say "Verified $REL_MATURITY release ${REL_VERSION} ($REL_REF): commit $REL_COMMIT, tree $REL_TREE, signed by key $REL_KEYID${REL_CHAIN:+ (key chain via $REL_CHAIN)}"
+  say "Verified $REL_MATURITY release ${REL_VERSION} ($REL_REF): commit $REL_COMMIT, tree $REL_TREE"
+  say "  signed by key $REL_KEYID${REL_FINGERPRINT:+ (fingerprint $REL_FINGERPRINT)}${REL_CHAIN:+, key chain via $REL_CHAIN}"
   [ -n "$REL_SECURITY" ] && say "  this is a security update (severity $REL_SECURITY)"
 else
   say "Selected unsigned revision $REL_COMMIT ($REL_REF), tree $REL_TREE"
@@ -426,6 +458,8 @@ write_data() {
   [ -d "$STATE_DIR/seed" ] && seedargs="--seed $STATE_DIR/seed"
   # D94 IC-5: the bootstrap credentials for the first boot's import into the System Context (then deleted there).
   [ -d "$STATE_DIR/credentials" ] && seedargs="$seedargs --credentials $STATE_DIR/credentials"
+  # The Normal layout's runtime override (network.dns), kept on the data volume for os/release-ctl.sh.
+  [ "$MODE" = normal ] && [ -f "$STATE_DIR/compose.release-infra.yml" ] && seedargs="$seedargs --release-override $STATE_DIR/compose.release-infra.yml"
   # shellcheck disable=SC2086
   logged docker run --rm --network none -e HOME=/tmp -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$STATE_DIR:$STATE_DIR:ro" \
     -v "$TMP:$TMP:ro" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
@@ -512,11 +546,27 @@ if [ "$MODE" = normal ]; then
   fi
   REL_ID=$(sed -n 's/^ *"id": "\([^"]*\)".*/\1/p' "$TMP/build.json" | head -1)
   ok "release $REL_ID built (read-only, current)"
-  # ── STREAM L HANDOFF ─────────────────────────────────────────────────────
-  # The Normal layout starts from the release's own compose file and entry script (Phase 6
-  # stream L: docker-compose.release.yml, release-entry.sh). Until L lands, the install stops
-  # here: the release is built and current, no AuraOS container was started.
-  die 3 "release $REL_ID is built and current, but the Normal-mode runtime (Phase 6 stream L) is not there yet: nothing was started. Use --developer for the Developer layout."
+  # The Normal layout starts from the release's own compose file and entry script (stream L:
+  # docker-compose.release.yml, release-entry.sh) through os/release-ctl.sh `up` in a throwaway
+  # container of the release's own shell image: the same command the updater and host recovery
+  # use, so a later recreate starts the shell exactly the same way. Everything it needs is on the
+  # data volume (compose.env, the D94 runtime override aura/release/compose.infra.yml, the
+  # stored config): nothing from this host's state dir.
+  REL_IMAGE=$(sed -n 's/^ *"shell": "\([^"]*\)".*/\1/p' "$TMP/build.json" | head -1)
+  case $REL_IMAGE in aura-shell:*) ;; *) die 1 "the release builder named no shell image for $REL_ID (see the log)" ;; esac
+  say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
+  if ! logged docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
+      -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
+    tail -20 "$LOG"
+    die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
+  fi
+  wait_ready
+  finish_credentials
+  say ""
+  say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at http://<this host>:3000"
+  say "Owner setup code: docker exec aura-shell aura setup-code"
+  say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
+  exit 0
 fi
 
 # Developer layout (today's git checkout + compose, D57/owner answer d), from the verified commit.
@@ -541,7 +591,7 @@ rm -rf "$STATE_DIR/rendered/secrets" "$STATE_DIR/compose.secrets.yml"
 wait_ready
 finish_credentials
 say ""
-say "AuraOS $REL_VERSION is running (Developer Mode, $PROV) at http://<this host>:3000"
+say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at http://<this host>:3000"
 say "Owner setup code: docker exec aura-shell aura setup-code"
 [ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR -f $DIR/docker-compose.yml -f $STATE_DIR/compose.infra.yml up -d --build"
 exit 0

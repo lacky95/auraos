@@ -126,16 +126,23 @@ up in seconds.
 
 ```bash
 sh install.sh --check-only                          # preflight only: Docker, Compose, buildx, disk, network
-sh install.sh --trusted-key release.pub --developer # newest signed release, Developer layout at /opt/auraos
+sh install.sh --trusted-key release.pub             # newest signed release, Normal Mode (a locked, read-only release)
+sh install.sh --accept-shipped-key                  # the same, trusting the key this installer ships (fingerprint shown)
+sh install.sh --trusted-key release.pub --developer # Developer layout: a git checkout at /opt/auraos
 sh install.sh --config infrastructure.yaml --credentials-dir ./creds …   # corporate proxy, CA, mirrors, DNS, mTLS (D94)
 ```
 
 It verifies the release's Ed25519 signature (`tools/release/README.md`) before anything
-from it runs, and applies `--config` before anything is downloaded or built. Credentials
-are only referenced from the config (files in `--credentials-dir`, mode 0600) and never
-land in Git, images, layers or logs. Normal Mode (the default) needs the release builder,
-which is not built yet; until then use `--developer`. `sh install.sh --help` lists every
-option.
+from it runs, and applies `--config` before anything is downloaded or built. The trust
+anchor is explicit: the installer prints the key id and full fingerprint of every key it
+trusts; compare them with the ones the maintainer publishes. Unattended, it needs
+`--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`. Credentials are only
+referenced from the config (files in `--credentials-dir`, mode 0600) and never land in
+Git, images, layers or logs. Normal Mode (the default) builds the release with the release
+builder and starts it from the release's own compose file (`os/release-ctl.sh up`, the same
+command host recovery uses). `aura status` and Settings → About show the channel
+(`signed` or the unsigned `main`), the maturity and the provenance. `sh install.sh --help`
+lists every option.
 
 On the desktop, the bell at the bottom right holds a *Welcome to AuraOS*
 checklist with the next steps. Open the launcher with the `⣿` button in the
