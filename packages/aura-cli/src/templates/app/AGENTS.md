@@ -66,6 +66,14 @@ Interface Registry. **Each app** is its own server with an
 `sandbox` names the runtime: `container` or `proot`). The OS calls the app's
 lifecycle endpoints and shows its UI in windows.
 
+**Runtimes.** An app that names no `sandbox` runs on the default runtime,
+`container` unless the owner changed it (Settings → Runtimes, `aura runtime
+default`). An unknown or disabled runtime is a clear error at start, never
+replaced by another one, and no installation changes runtime without a
+recorded decision. PRoot is cheap but weak isolation: it needs the host
+option `proot-host`, and closed apps cannot run on it. Every app runs as its
+own non-root app identity with no capabilities (Docs: "Runtimes").
+
 ## Where your window lives: the App Host
 
 Each app window is an iframe on an **App Host**: an origin of its own,
@@ -157,8 +165,9 @@ default (`aura dev clean-manifest` strips default-valued fields).
 }
 ```
 
-Optional: `sandbox`, `maxInstances`, `maxActivitiesPerInstance`,
-`defaultLaunch`, `backgroundService`, `warmPool`, `viewConfig`,
+Optional: `sandbox`, `environmentScope`, `maxInstances`,
+`maxActivitiesPerInstance`, `defaultLaunch`, `backgroundService`,
+`keepRunningOnBuild`, `warmPool`, `viewConfig`,
 `preferredLayout`, `themeStrategy`, `theme`, `keymapActions`,
 `dataProvider`, `provides`, `consumes`, `context`, `services`, `serverPort`,
 `icon`, `entrypoint`.
@@ -169,6 +178,11 @@ Optional: `sandbox`, `maxInstances`, `maxActivitiesPerInstance`,
   installed copy into a git checkout at that commit.
 - `source: { defaultMode: "closed" | "open" }`: what an installed copy starts
   as (see "Source changes"). The owner's choice per install wins.
+- `execution: { runAs: "root", reason }` only REQUESTS root for the app
+  process. Avoid it: the owner must approve it with their password (high
+  risk), and without the approval the app installs but does not start. It is
+  root inside the container only: no capabilities, no Docker socket, no host
+  access; PRoot refuses it.
 - *Instance* = one backend process (one server, one port); *Activity* = one
   window. Activities can share an instance, each with its own `activityId`.
 
@@ -178,17 +192,25 @@ The manifest declares everything the app uses: `permissions[]`, the Context
 keys it reads (`context[]`), its sidecars (`services[]`), what it offers
 (`provides[]`) and other apps' interfaces it uses (`consumes[]`). A
 declaration only **requests**: privileged access is granted by the owner,
-never by the manifest alone. Never put `docker` in `tools[]` to get the
-Docker socket; use OS sidecars (below).
+never by the manifest alone. No app gets the Docker socket, whatever it
+declares; use OS sidecars (below).
 
 - **Data** goes in `getAppContext().dataDir` (`/data`), never in `~` or the
   app folder. In the user and global scopes that data is stored inside this
   folder (`{{APP_ID}}/`, sidecar volumes in `.sidecars/`, with logins and
   databases): keep the runtime-data lines of `.gitignore`; `aura dev
   publish` refuses while any of it is tracked.
-- **Context** (OS-managed settings and secrets): read it on the server with
-  `osClient.context.get('KEY')` for keys in `context[]`, not from
-  `/run/context`. A page never sees a value.
+- **Home**: `~` (`/home/aura`) is the app's own **App Home**, per
+  installation (`environmentScope`: `global`, the default, one for everyone;
+  `user`, one per user). It starts empty and is for the tools' config and
+  logins, not app data. No app ever sees a user's Private Home (Docs: "Core
+  concepts", Homes).
+- **Context** (OS-managed settings and secrets): only keys declared in
+  `context[]` **and** granted by the owner (`context.read:<KEY>`, with the
+  install approval or `aura admin grant`) reach the app: on the server
+  through `osClient.context.get('KEY')` and in its env. Otherwise 403
+  `context-undeclared` / `context-not-granted`. There is no `/run/context`;
+  a page never sees a value.
 - **Errors:** every SDK call throws `OsError`: `status`, a closed `code`,
   and for a refusal `category` (`missing-declaration`, `missing-permission`,
   `needs-approval`, …), the fix in `hint` and the `manifestField` or
@@ -284,7 +306,8 @@ on every start is fine. Docs: "Sidecars".
 ```sh
 aura ps                                       # running instances (= aura get inst)
 aura run      com.example.foo                 # start it (prints the instance id)
-aura jump     com.example.foo                 # a shell inside its sandbox (no target: picker)
+aura jump     com.example.foo                 # a session inside it (no target: picker)
+aura jump     com.example.foo --home app      # ... as the app, with its App Home (also: private, ephemeral)
 aura jump     com.example.foo --sidecar <id>  # ... inside one of its sidecars
 aura get apps -o wide                         # any resource: -o wide|json|yaml|name
 aura describe app com.example.foo             # full YAML of one resource
