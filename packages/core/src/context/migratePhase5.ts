@@ -12,8 +12,10 @@
  *      `context:user:<owner>` for the consumer app (the System Terminal), the
  *      app gets the owner's raw-read grant `credential.read:<KEY>` (audited),
  *      and the system copy is set to `inject: []` for one release (rollback
- *      safety; 5-post deletes it). The Terminal declares the keys, so it
- *      keeps them (Q7);
+ *      safety; 5-post deletes it). The value and the read grant stay in
+ *      the owner's vault; since R1.1 the System Terminal manifest no longer
+ *      declares the keys (D96 RC5: installation data is not product data),
+ *      so they no longer reach its spawn env by declaration;
  *   3. test keys nobody declares get `inject: []`;
  *   4. OS-only keys stay as they are;
  *   5. every installed app's source is scanned (`sourceScan`) for reads of a
