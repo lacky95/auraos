@@ -517,6 +517,33 @@ for (const f of files.values()) {
   }
 }
 
+// ── interface-registry-readonly (R1, D98/D99; Phase 8 §5) ───────────────────
+// Consumers read the Interface Registry through InterfaceCatalog (interfaces/types.ts); the class (and with it the
+// writer) and the custom layer's key are reached only by the module, the composition root and the facade.
+Object.assign(RULES, {
+  'interface-registry-readonly': 'Outside core/src/interfaces/, the composition root (system/bootstrap.ts, system/compose.ts) and the facade (app-manager/AppManager.ts), no file imports the InterfaceRegistry class at runtime, constructs it, or names the custom layer\'s key (os/interfaces); consumers use the read-only InterfaceCatalog contract (R1, D98/D99).',
+});
+const IR_FILE = 'core/src/interfaces/InterfaceRegistry.ts';
+const IR_ALLOWED = (r) => r.startsWith('core/src/interfaces/') || COMPOSITION_ROOT.has(r) || r === 'core/src/app-manager/AppManager.ts';
+for (const e of edges) {
+  if (e.type || IR_ALLOWED(e.from)) continue;
+  if (e.to === IR_FILE) add('interface-registry-readonly', `${e.from} -> ${IR_FILE}`, { from: e.from, line: e.line, detail: 'runtime import of the InterfaceRegistry module; use the InterfaceCatalog contract (interfaces/types.ts)' });
+}
+for (const f of files.values()) {
+  if (!(f.pkg === 'core' || f.pkg === 'shell') || IR_ALLOWED(f.rel)) continue;
+  const code = stripComments(readFileSync(f.path, 'utf8'));
+  const hits = [
+    [/\bnew\s+InterfaceRegistry\s*\(/, 'constructs InterfaceRegistry'],
+    [/import\s*\{[^}]*(?<![\w$]type\s)\bInterfaceRegistry\b[^}]*\}\s*from\s*['"]@aura\/core['"]/, 'imports the InterfaceRegistry class from the barrel'],
+    [/(['"`])(\/api\/kv\/)?os\/interfaces\1/, 'names the custom layer key os/interfaces'],
+    [/ns:\s*['"]os['"]\s*,\s*key:\s*['"]interfaces['"]/, 'names the custom layer key os/interfaces'],
+  ];
+  for (const [re, what] of hits) {
+    const m = re.exec(code);
+    if (m) add('interface-registry-readonly', `${f.rel}: ${what}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: what });
+  }
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };
