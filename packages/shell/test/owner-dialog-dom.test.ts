@@ -83,10 +83,16 @@ async function until(cond: () => boolean, what: string, ms = 2000): Promise<void
   }
 }
 
-/** A key on the focused element; true when the dialog took it (default prevented). */
-function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean } = {}): boolean {
+/**
+ * A key on the focused element; true when the dialog took it (default prevented).
+ * The owner's own key by default (`isTrusted`, which happy-dom never sets);
+ * `trusted: false` is a script's or an agent's synthetic key.
+ */
+function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; trusted?: boolean } = {}): boolean {
+  const { trusted = true, ...init } = opts;
   const target = (dom.document.activeElement ?? dom.document.body) as unknown as EventTarget;
-  const ev = new dom.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...opts });
+  const ev = new dom.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+  if (trusted) Object.defineProperty(ev, 'isTrusted', { value: true });
   target.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
 }
@@ -155,15 +161,15 @@ test('the dialog is centred over the global reset, scrolls inside when short, an
 test('an approval opens focused on Deny, with Approve inert; Esc denies', async () => {
   const view = approval();
   await serve(view);
-  assert.equal(focused(), cancel, 'Deny has the first focus');
+  assert.equal(focused()?.id, cancel.id, 'Deny has the first focus');
   assert.equal(approve.disabled, true);
-  assert.notEqual(focused(), approve);
+  assert.notEqual(focused()?.id, approve.id);
   // Before the delay: neither Enter nor a click on Approve nor an arrow to it approves.
   approve.click();
   assert.equal(key('ArrowRight'), true);
-  assert.equal(focused(), cancel, 'a disabled Approve cannot take focus');
+  assert.equal(focused()?.id, cancel.id, 'a disabled Approve cannot take focus');
   approve.focus();
-  assert.equal(focused(), cancel, 'nor can a script focus it');
+  assert.equal(focused()?.id, cancel.id, 'nor can a script focus it');
   await sleep(20);
   assert.equal(decisions.length, 0, 'nothing decided before the delay');
   assert.equal(key('Escape'), true, 'Esc is taken, not left to the browser');
@@ -174,28 +180,28 @@ test('an approval opens focused on Deny, with Approve inert; Esc denies', async 
 test('Tab and Shift+Tab cycle inside the dialog; arrows move between the answers', async () => {
   const view = approval({ blockable: 'com.example.notes' });
   await serve(view);
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   key('Tab');
-  assert.equal(focused(), feedback, 'Approve is still disabled: Tab wraps to the first control (the feedback box)');
+  assert.equal(focused()?.id, feedback.id, 'Approve is still disabled: Tab wraps to the first control (the feedback box)');
   key('Tab', { shiftKey: true });
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
-  assert.equal(focused(), cancel, 'waking does not move the focus');
+  assert.equal(focused()?.id, cancel.id, 'waking does not move the focus');
   key('Tab');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Tab');
-  assert.equal(focused(), feedback, 'from the last control back to the first');
+  assert.equal(focused()?.id, feedback.id, 'from the last control back to the first');
   key('Tab', { shiftKey: true });
-  assert.equal(focused(), approve, 'and backwards');
+  assert.equal(focused()?.id, approve.id, 'and backwards');
   key('ArrowLeft');
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   key('ArrowUp');
-  assert.equal(focused(), block);
+  assert.equal(focused()?.id, block.id);
   key('ArrowLeft');
-  assert.equal(focused(), block, 'no wrap');
+  assert.equal(focused()?.id, block.id, 'no wrap');
   key('ArrowDown');
   key('ArrowRight');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Escape');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny'], 'Esc denies even with Approve focused');
@@ -209,7 +215,7 @@ test('Approve only by an explicit move to it plus Enter after the delay', async 
   await sleep(20);
   assert.equal(dlg.open, true, 'a held Enter answers nothing');
   key('ArrowRight');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Enter');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'approve']]);
@@ -226,7 +232,7 @@ test('Enter on the focused Deny denies', async () => {
 test('a fresh approval focuses the password; Enter there waits for the delay; Esc denies', async () => {
   const view = approval({ level: 'fresh' });
   await serve(view);
-  assert.equal(focused(), current);
+  assert.equal(focused()?.id, current.id);
   current.value = 'pw';
   key('Enter');
   await sleep(20);
@@ -242,7 +248,7 @@ test('an app\'s confirm answered with Esc gets back {confirmed: false} only', as
   const view = approval({ action: 'user.confirm', appId: 'com.example.notes', display: { title: 'CONFIRM', details: [], requestedBy: 'Notes' } });
   fromApp({ type: 'aura.user.confirm.request', requestId: 'r1', approvalId: view.id });
   await until(() => dlg.open, 'dialog open');
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   key('Escape');
   await closed();
   assert.deepEqual(posts.splice(0), [{ type: 'aura.user.confirm.result', requestId: 'r1', confirmed: false }]);
@@ -277,11 +283,11 @@ test('the password dialog: focus on the field, Enter submits there, Esc cancels'
     data: { type: 'aura.account.password.request', requestId: 'p1' }, origin: settingsOrigin, source: settingsWindow as never,
   }));
   await until(() => dlg.open, 'dialog open');
-  assert.equal(focused(), current);
+  assert.equal(focused()?.id, current.id);
   key('Enter');
   assert.equal($('aura-owner-password-error').textContent, 'Enter your current password.', 'Enter in a field is the primary action');
   key('Tab', { shiftKey: true });
-  assert.equal(focused(), approve, 'Shift+Tab from the first field wraps to the last button');
+  assert.equal(focused()?.id, approve.id, 'Shift+Tab from the first field wraps to the last button');
   key('Escape');
   await closed();
   assert.deepEqual(settingsPosts, [{ type: 'aura.account.password.result', requestId: 'p1', ok: false, error: 'cancelled' }]);
@@ -375,4 +381,85 @@ test('D102: Later on a credential request clears the typed secret; Review starts
   key('Escape');
   await closed();
   decisions.splice(0);
+});
+
+// ── D17: only the owner's own keys answer (sendKey self-approval hotfix) ─────
+
+test('synthetic keys (isTrusted false) neither move the focus nor answer: no Tab to Approve, no Enter, no Esc', async () => {
+  const view = approval();
+  await serve(view);
+  await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
+  assert.equal(focused()?.id, cancel.id);
+  for (const k of ['Tab', 'ArrowRight', 'ArrowDown']) {
+    assert.equal(key(k, { trusted: false }), true, `a synthetic ${k} is swallowed`);
+    assert.equal(focused()?.id, cancel.id, `a synthetic ${k} does not move the focus`);
+  }
+  key('Tab'); // the owner moves to Approve
+  assert.equal(focused()?.id, approve.id);
+  assert.equal(key('Enter', { trusted: false }), true, 'a synthetic Enter is swallowed');
+  assert.equal(key(' ', { trusted: false }), true, 'a synthetic Space is swallowed');
+  assert.equal(key('Escape', { trusted: false }), true, 'a synthetic Esc is swallowed');
+  await sleep(20);
+  assert.equal(dlg.open, true, 'nothing was answered');
+  assert.equal(decisions.length, 0);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny']);
+});
+
+const { SYNTHETIC_RECEIVER_JS } = await import('../src/lib/keyboard/receiverScript.ts');
+(0, eval)(SYNTHETIC_RECEIVER_JS);
+/** What the shell's input manager posts to itself for one key (AuraInputManager.deliver). */
+function synthetic(action: 'keydown' | 'keyup' | 'text', k: { key?: string; text?: string } = {}): void {
+  dom.dispatchEvent(new dom.MessageEvent('message', {
+    data: { type: 'aura.key.synthetic', action, key: k.key, code: k.key, keyCode: 0, text: k.text, repeat: false, ctrl: false, alt: false, shift: false, meta: false },
+    origin: 'https://aura-shell.test', source: dom as never,
+  }));
+}
+const press = (k: string) => { synthetic('keydown', { key: k }); synthetic('keyup', { key: k }); };
+
+test('the self-approval sequence through the shell receiver (wait, Tab, Enter) approves nothing', async () => {
+  const view = approval();
+  await serve(view);
+  await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
+  press('Tab');
+  assert.equal(focused()?.id, cancel.id, 'Tab did not reach the dialog');
+  key('Tab'); // even with Approve focused by the owner
+  press('Enter');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0, 'the requester cannot approve (D17)');
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+});
+
+test('a credential.store: agent-typed text never lands in the secret field and cannot submit it', async () => {
+  const view = approval({ action: 'credential.store', display: { title: 'STORE A SECRET', details: ['GITHUB_TOKEN'], requestedBy: 'Terminal agent' } });
+  await serve(view);
+  const secret = $<HTMLInputElement>('aura-owner-password-secret');
+  assert.equal(focused()?.id, secret.id);
+  await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
+  synthetic('text', { text: 'agent-chosen' });
+  for (const ch of 'xyz') press(ch);
+  assert.equal(secret.value, '', 'no synthetic text in the secret field');
+  press('Enter');
+  press('Tab'); press('Tab'); press('Enter');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.decision, d.body['secret']]), [['deny', undefined]]);
+});
+
+test('with no dialog open the shell receiver still types into a shell field', () => {
+  assert.equal(dlg.open, false);
+  const field = dom.document.createElement('input');
+  dom.document.body.appendChild(field);
+  field.focus();
+  synthetic('text', { text: 'hi' });
+  press('!');
+  assert.equal(field.value, 'hi!');
+  field.remove();
 });
