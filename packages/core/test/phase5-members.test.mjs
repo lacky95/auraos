@@ -31,7 +31,7 @@ function fake(manifests, instances = [], sessions = []) {
   };
   for (const name of ['launch', 'modulesWith']) f[name] = AppManager.prototype[name].bind(f);
   // Stream D6: the session ends live in the sessions module, over AppManager's ports (bound as AppManager binds them).
-  const sessions = createExecutionContexts({
+  const contexts = createExecutionContexts({
     lifecycle: {
       getAllInstances: () => [...f.instances.values()],
       poolHome: (id) => f.poolHomes.get(id),
@@ -40,7 +40,7 @@ function fake(manifests, instances = [], sessions = []) {
     },
     catalog: {},
   });
-  f.endUserSessions = (userId) => sessions.endUserSessions(userId);
+  f.endUserSessions = (userId) => contexts.endUserSessions(userId);
   return f;
 }
 
