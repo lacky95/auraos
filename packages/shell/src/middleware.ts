@@ -163,6 +163,14 @@ async function ensureAppManager() {
         .catch((err) => console.warn(`[middleware] approval notice cleanup failed: ${(err as Error).message}`));
     }, 0);
 
+    // D112: interface grants that expired while the shell was down are announced
+    // (event + audit) now, then every 30 s (lib/interfaceGrants.ts). Detached.
+    setTimeout(() => {
+      import('./lib/interfaceGrants.js')
+        .then((m) => { m.startInterfaceGrantSweeper(m.liveSweeperDeps()); })
+        .catch((err) => console.warn(`[middleware] interface grant sweeper failed: ${(err as Error).message}`));
+    }, 0);
+
     // Terminal session grants whose session ended while the shell was down
     // (server/terminal-embed.mjs). Detached: it asks each running Terminal.
     setTimeout(() => {

@@ -146,7 +146,7 @@ test('the dialog is centred over the global reset, scrolls inside when short, an
   assert.match(styles, /#aura-owner-password \{[^}]*\binset:\s*0;/);
   assert.match(styles, /max-height:\s*calc\(100dvh - 32px\)/);
   assert.match(styles, /width:\s*min\(460px, calc\(100vw - 32px\)\)/);
-  assert.match(styles, /:is\(button, input, textarea\):focus\s*\{\s*outline:\s*2px solid/);
+  assert.match(styles, /:is\(button, input, textarea, select\):focus\s*\{\s*outline:\s*2px solid/);
   assert.equal(dlg.getAttribute('role'), 'dialog');
   assert.equal(dlg.getAttribute('aria-modal'), 'true');
   assert.equal(dlg.getAttribute('aria-labelledby'), 'aura-owner-password-title');
@@ -375,4 +375,118 @@ test('D102: Later on a credential request clears the typed secret; Review starts
   key('Escape');
   await closed();
   decisions.splice(0);
+});
+
+// ── D112: tool checkboxes and the expiry of an interface grant ─────────────
+
+const choicesBox = $('aura-owner-password-choices');
+const items = () => [...dom.document.querySelectorAll('#aura-owner-password-items input[type="checkbox"]')] as unknown as HTMLInputElement[];
+const expirySelect = $<HTMLSelectElement>('aura-owner-password-expiry');
+const customLabel = $('aura-owner-password-custom-label');
+const customInput = $<HTMLInputElement>('aura-owner-password-custom');
+const change = (el: HTMLElement) => el.dispatchEvent(new dom.Event('change', { bubbles: true }) as unknown as Event);
+
+function grantView(over: Record<string, unknown> = {}): View {
+  return approval({
+    action: 'interface.grant', level: 'fresh', class: 'deferrable', appId: 'com.example.notes', freshVia: 'password',
+    display: {
+      title: 'Allow Notes to use Aura Shell (shell)', details: ['App: Notes'], requestedBy: 'Notes',
+      highRisk: [{ item: 'This app can control your desktop as you', why: 'Limited to the tools you tick.', added: true }],
+      choices: {
+        items: [{ id: 'list_windows', label: 'List windows', hint: 'read-only' }, { id: 'close_window', label: 'Close a window', hint: 'destructive' }],
+        expiry: { options: ['15m', '1h', '24h', '7d', '30d', '90d', 'never', 'custom'], default: '24h' },
+      },
+    },
+    ...over,
+  });
+}
+
+test('D112: every requested tool is a ticked checkbox; none ticked keeps Approve disabled; Approve sends the subset and the expiry', async () => {
+  const view = grantView();
+  await serve(view);
+  assert.equal(choicesBox.hidden, false);
+  assert.deepEqual(items().map((b) => [b.value, b.checked]), [['list_windows', true], ['close_window', true]], 'all ticked');
+  assert.equal(expirySelect.value, '24h', 'the server\'s default');
+  assert.deepEqual([...expirySelect.options].map((o) => o.textContent), ['15 minutes', '1 hour', '24 hours', '7 days', '30 days', '90 days', 'Never', 'Custom (date and time)']);
+  assert.equal(customLabel.hidden, true);
+  await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
+  for (const b of items()) { b.checked = false; change(b); }
+  assert.equal(approve.disabled, true, 'no tool left: no approve');
+  items()[0]!.checked = true;
+  change(items()[0]!);
+  assert.equal(approve.disabled, false);
+  expirySelect.value = '7d';
+  change(expirySelect);
+  current.value = PW;
+  approve.click();
+  await closed();
+  const [d] = decisions.splice(0);
+  assert.equal(d!.decision, 'approve');
+  assert.deepEqual(d!.body['choice'], { items: ['list_windows'], expiry: { option: '7d' } });
+  assert.equal(d!.body['password'], PW);
+  assert.equal(items().length, 0, 'the choices are cleared on settle');
+  assert.equal(choicesBox.hidden, true);
+});
+const PW = 'pw-for-the-grant';
+
+test('D112: Custom shows a local date and time; a time in the past is refused in the dialog too', async () => {
+  const view = grantView();
+  await serve(view);
+  await until(() => !approve.disabled, 'approve wakes', APPROVE_DELAY_MS + 500);
+  expirySelect.value = 'custom';
+  change(expirySelect);
+  assert.equal(customLabel.hidden, false);
+  assert.equal(customInput.type, 'datetime-local');
+  current.value = PW;
+  customInput.value = '2001-01-01T10:00';
+  approve.click();
+  await sleep(20);
+  assert.equal(decisions.length, 0, 'nothing sent');
+  assert.equal($('aura-owner-password-error').textContent, 'That date and time is in the past.');
+  customInput.value = '2999-06-01T08:30';
+  approve.click();
+  await closed();
+  const [d] = decisions.splice(0);
+  assert.deepEqual(d!.body['choice'], { items: ['list_windows', 'close_window'], expiry: { option: 'custom', at: new Date('2999-06-01T08:30').getTime() } });
+});
+
+test('D112: Esc denies an interface grant and sends neither a choice nor a password', async () => {
+  const view = grantView();
+  await serve(view);
+  assert.equal(focused(), current, 'fresh: the password first');
+  key('Escape');
+  await closed();
+  const [d] = decisions.splice(0);
+  assert.equal(d!.decision, 'deny');
+  assert.equal(d!.body['choice'], undefined);
+  assert.equal(d!.body['password'], undefined);
+});
+
+test('D112: Later clears the choices; Review rebuilds them from the server, all ticked again', async () => {
+  const view = grantView();
+  await serve(view);
+  items()[1]!.checked = false;
+  change(items()[1]!);
+  expirySelect.value = 'never';
+  later.click();
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((x) => [x.decision, x.body['choice']]), [['hold', undefined]], 'Later sends no choice');
+  assert.equal(items().length, 0);
+  await openApproval(view.id);
+  await until(() => dlg.open, 'reopened');
+  assert.deepEqual(items().map((b) => b.checked), [true, true], 'nothing cached between hold and resume');
+  assert.equal(expirySelect.value, '24h');
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+});
+
+test('D112: an approval without choices shows none (a credential request looks as before)', async () => {
+  const view = approval({ action: 'credential.store', class: 'deferrable', display: { title: 'STORE X', details: [], requestedBy: 'Terminal' } });
+  await serve(view);
+  assert.equal(choicesBox.hidden, true);
+  assert.equal(items().length, 0);
+  key('Escape');
+  await closed();
+  assert.equal(decisions.splice(0)[0]!.body['choice'], undefined);
 });

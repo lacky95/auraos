@@ -749,6 +749,18 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/interfaces/custom': { methods: { POST: customInterfaceWrite } },
   '/api/interfaces/custom/[name]': { methods: { PUT: customInterfaceWrite, DELETE: customInterfaceWrite } },
+  // D112 interface grants (lib/interfaceGrants.ts; added by WP4). The consumer app asks, collects and reads its own
+  // grant from its own instance (server token, or its page through the gateway), never a sidecar; the System Terminal's
+  // CLI names the consumer with `for`. The handler checks all of it; the owner approves in the shell's dialog.
+  '/api/interfaces/grants': {
+    methods: { GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }) },
+  },
+  '/api/interfaces/grants/requests': {
+    methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('An app asks the owner for one interface of another app (D112): a fresh `interface.grant` approval; it must declare it in consumes[]. Never a sidecar; never a token in the answer.') }) },
+  },
+  '/api/interfaces/grants/requests/[id]': {
+    methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The requester collects its own approved interface grant (D112): tools and expiry, never a token.') }) },
+  },
 
   // Catch-alls: `ALL` handlers, so every method is listed.
   '/api/kv/[...path]': {

@@ -49,5 +49,16 @@ export function liveRouteDeps(): ApprovalRouteDeps {
       const { liveCredentialDeps, storeApprovedCredential } = await import('../credentials.ts');
       await storeApprovedCredential(liveCredentialDeps(), userId, ask, value, record);
     },
+    // D112: the owner's tools and expiry, checked against the record, then the grant.
+    interfaceGrants: {
+      prepare: async (record, choice) => {
+        const { liveInterfaceGrantDeps, prepareInterfaceGrant } = await import('../interfaceGrants.ts');
+        return prepareInterfaceGrant(liveInterfaceGrantDeps(), record, choice);
+      },
+      write: async (prepared, record, by) => {
+        const { liveInterfaceGrantDeps, writeInterfaceGrant } = await import('../interfaceGrants.ts');
+        await writeInterfaceGrant(liveInterfaceGrantDeps(), prepared, record, by);
+      },
+    },
   };
 }
