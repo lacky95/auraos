@@ -5,7 +5,7 @@
  *        a writable workspace at /mnt/aura/work/<app>: the upstream base plus
  *        the saved series, one commit per patch
  *   aura dev patch save -m <msg>     commit work in the workspace, then save the
- *        series (patches/NNNN-*.patch + aura-patches.yaml, one commit) into the
+ *        series (patches/NNNN-*.patch + aura-patches.json, one commit) into the
  *        patch repo /data/patches/<installationId>/
  *   aura dev patch list [app]        the series, the saved and the active revision
  *   aura dev patch remote [url]      the patch repo's remote (`--push` to share)

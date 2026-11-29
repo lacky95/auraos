@@ -102,17 +102,27 @@
  * workspace` there) is refused; a declaration or re-bind of one comes back
  * read-only (runtimes/spawn/systemTreeArgs.ts `inReleaseTree`).
  */
-import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AppRegistry } from './AppRegistry.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { RuntimeMounts } from '../runtimes/ari.js';
 import { RuntimeCapabilityError } from '../runtimes/types.js';
-import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE, WORK_DIR_NAME } from './contracts.js';
+import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE, SYSTEM_WORK_TARGET, SYSTEM_WORKSPACE_SUBPATH, WORK_DIR_NAME } from './contracts.js';
 import { inReleaseTree } from '../runtimes/spawn/systemTreeArgs.js';
 
+/** Gives a tree to  (lchown, symlinks never followed, nothing outside the tree). */
+function chownOwnTree(top: string, who: { uid: number; gid: number }): void {
+  const walk = (p: string): void => {
+    const st = lstatSync(p);
+    if (st.uid !== who.uid || st.gid !== who.gid) lchownSync(p, who.uid, who.gid);
+    if (st.isDirectory() && !st.isSymbolicLink()) for (const n of readdirSync(p)) walk(join(p, n));
+  };
+  walk(top);
+}
+
 /** Canonical mount root inside a consumer container (one definition: runtimes/spawn/paths.ts, via contracts.ts). */
-export { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, WORK_DIR_NAME };
+export { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, SYSTEM_WORK_TARGET, WORK_DIR_NAME };
 /**
  * Legacy root, relative to the consumer's own `/data`. Every container has a
  * `/data` volume mount regardless of age, and docker leaves it a slave of the
@@ -489,6 +499,11 @@ export class MountManager {
   /** Shell-side path of what we'd mount FROM, for a target app. */
   private resolveSource(targetAppId: string, kind: MountKind, subpath?: string): string {
     if (kind === 'workspace') return WORKSPACE_DIR;
+    // A system patch workspace (7b): no app behind it; the caller (the owner's system-patch route) authorized it.
+    if (targetAppId === SYSTEM_WORK_TARGET) {
+      if (kind !== 'work' || !subpath || !SYSTEM_WORKSPACE_SUBPATH.test(subpath)) throw new Error(`invalid system workspace: ${JSON.stringify(subpath)}`);
+      return join(this.opts.dataDir, subpath);
+    }
     const manifest = this.opts.registry.getById(targetAppId);
     if (!manifest) throw new Error(`App not found: ${targetAppId}`);
     if (kind === 'work') {
@@ -732,6 +747,12 @@ export class MountManager {
           for (let d = srcShell; d.length >= stop.length; d = dirname(d)) chownSync(d, who.uid, who.gid);
         }
       } catch { /* mount will report */ }
+    }
+    // A system patch workspace (7b) is cloned by the kernel before it is bound: it becomes the consumer's
+    // own tree, like a fresh app workspace (D69/D80: no idmap, no Developer Mode; symlinks are not followed).
+    if (kind === 'work' && spec.targetAppId === SYSTEM_WORK_TARGET) {
+      const who = this.opts.consumerIdentity?.(parentOfConsumer(instanceId)) ?? null;
+      if (who) chownOwnTree(srcShell, who);
     }
     const dirName  = this.dirName(spec.targetAppId, kind);
     const root     = this.rootFor(instanceId, consumerDataDir);

@@ -21,7 +21,8 @@
 //   aura/overlay/apps/<appId>.json    the settings overlay of one app (stream O)
 //   aura/overlay/capabilities.yaml    the capability registry overlay (stream O)
 //   aura/workspaces/, aura/patches/   app patch workspaces and patch repositories (Track P)
-//   patches/system/aura-patches.yaml  the system patch series (Phase 7; the D68 slot)
+//   patches/system/                   the system patch store (Phase 7b, the D68 slot): a git repository with
+//                                     aura-patches.json + patches/; refs/aura/active = the running series
 //
 // packages/core/src/release/paths.ts is this module's typed twin (core cannot
 // import os/ at runtime); packages/core/test/release-contracts.test.mjs
@@ -83,7 +84,10 @@ export function layout(dataRoot) {
     overlayCapabilities: p(OVERLAY_CAPABILITIES_FILE),
     appWorkspaces: p(APP_WORKSPACES_DIR),
     appPatches: p(APP_PATCHES_DIR),
+    // Phase 7b: the store of unapproved (validate-only) builds; approved builds never read it.
+    pnpmStoreUnapproved: p(`${PNPM_STORE_DIR}-unapproved`),
     series: p(SYSTEM_SERIES_FILE),
+    seriesStore: p(SYSTEM_SERIES_DIR),
   };
 }
 

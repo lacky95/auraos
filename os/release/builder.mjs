@@ -20,7 +20,8 @@
 //   source     fetch into the bare mirror aura/release/mirror.git (D94 git config), never /workspace
 //   verify     the signed release metadata against commit and tree (D71) BEFORE anything of it runs
 //   stage      git archive → releases/.staging-<job>; its tree must equal the verified tree (no .git)
-//   series     the D68 series slot: the empty series in Phase 6 (series-slot.mjs)
+//   series     the D68 series slot (series-slot.mjs, Phase 7b): the store's active series (or the one
+//              passed) read, validated and applied whole to the staging tree; a conflict = needs-repair
 //   images     aura-shell:<fp> and aura-base:<fp> through BuildKit; reused when the fingerprint exists
 //   base-check node -v of both images against engines.node of the staged package.json
 //   deps       pnpm install --frozen-lockfile in a throwaway container (offline first, then the network)
@@ -38,6 +39,11 @@
 //                     [--channel signed|main] [--maturity M] [--ref REF] [--expect-commit SHA]
 //                     [--keys DIR]... [--key FILE]... [--pin ID]... [--composition desktop|server]
 //                     [--infra FILE] [--first-install] [--job ID]
+//                     [--series-dir DIR | --series-store DIR --series-rev REV | --no-series]
+//                     [--validate-only] [--image-change-approved] [--expect-series-digest D] [--expect-inputs FILE]
+//   builder.mjs series-plan --series-dir DIR [--commit SHA]   (Phase 7b: what an operator authorizes)
+//   builder.mjs series-import --data-root D --series-dir DIR --digest D [--source S] [--ref R] [--by TEXT]
+//   (build … --series-store S --series-rev R --mark-installed: an install-time series, approved + active on success)
 //   builder.mjs status --data-root D
 //   builder.mjs gc --data-root D [--data-volume V [--data-subpath P]] [--prune-store auto|now|never] [--held-by JOB]
 //     --held-by (also for build): the caller (stream U's switch job) holds the activation lock as JOB; it runs under it
@@ -70,13 +76,15 @@ import { ACTIVATION_BUSY, LockError, acquireLock, lockStatus } from './lock.mjs'
 import { checkMain } from './check.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
 import { PRUNE_MODES, gc, listReleases, readPointer } from './gc.mjs';
-import { imageFingerprint, satisfiesNode, targetsOf } from './images.mjs';
+import { imageFingerprint, parseDockerfile, satisfiesNode, targetsOf } from './images.mjs';
 import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
 import { readJson, removeTree, run } from './proc.mjs';
-import { seriesForBuild } from './series-slot.mjs';
+import {
+  EMPTY_SERIES_DIGEST, SeriesSlotError, applyToStaging, dependencyInputPaths, imageInputPaths, importStore, markInstalled, readSeriesInput, seriesForBuild, seriesIdentity, touchedComponents,
+} from './series-slot.mjs';
 import * as infraPropagation from '../infra/propagate.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 
@@ -93,7 +101,7 @@ export const BUILD_STEPS = Object.freeze([
   { key: 'source', label: 'Source fetched into the mirror' },
   { key: 'verify', label: 'Release verified (signature, commit, tree)' },
   { key: 'stage', label: 'Staging tree extracted and matches the verified tree' },
-  { key: 'series', label: 'System patch series recorded (empty in Phase 6)' },
+  { key: 'series', label: 'System patch series validated and applied (D68)' },
   { key: 'images', label: 'Images built or reused' },
   { key: 'base-check', label: 'Image Node versions satisfy engines.node' },
   { key: 'deps', label: 'Dependencies installed (frozen lockfile, throwaway container)' },
@@ -277,6 +285,61 @@ export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeS
   });
 }
 
+/**
+ * The resolved inputs of a build (Phase 7b binding): lockfile digest, the package manager pin, the
+ * Node versions of both images, the image ids, and, when the series changes the images, the
+ * digest of every external base image the Dockerfile names (local RepoDigests, else the registry
+ * manifest through buildx imagetools: metadata only, nothing runs).
+ */
+export async function resolveInputs({ docker, staging, images, node, rebuildsImage = false, pinBases = false }) {
+  const pkg = readJson(join(staging, 'package.json')) ?? {};
+  const imageId = async (ref) => {
+    const r = await run(docker, ['image', 'inspect', '--format', '{{.Id}}', ref]);
+    return r.code ? null : (r.out.trim().split('\n').pop() || null);
+  };
+  const from = {};
+  if (pinBases) {
+    const stages = parseDockerfile(readFileSync(join(staging, 'Dockerfile'), 'utf8'));
+    const names = new Set(stages.map((x) => x.name));
+    for (const ref of [...new Set(stages.map((x) => x.base).filter((b) => b && !names.has(b) && b !== 'scratch' && !b.includes('$')))].sort()) {
+      let digest = null;
+      if (/@sha256:[0-9a-f]{64}$/.test(ref)) digest = ref.slice(ref.indexOf('@') + 1);
+      if (!digest) {
+        const r = await run(docker, ['image', 'inspect', '--format', '{{json .RepoDigests}}', ref]);
+        try { const d = JSON.parse(r.out.trim().split('\n').pop() || '[]')[0]; if (!r.code && d) digest = d.slice(d.indexOf('@') + 1); } catch { /* not local */ }
+      }
+      if (!digest) {
+        const r = await run(docker, ['buildx', 'imagetools', 'inspect', '--raw', ref]);
+        if (!r.code && r.out.trim()) digest = `sha256:${createHash('sha256').update(r.out.trim()).digest('hex')}`;
+      }
+      from[ref] = digest;
+    }
+  }
+  return {
+    lockfileHash: existsSync(join(staging, 'pnpm-lock.yaml')) ? sha256File(join(staging, 'pnpm-lock.yaml')) : null,
+    packageManager: typeof pkg.packageManager === 'string' ? pkg.packageManager : null,
+    node: { base: node.base ?? null, shell: node.shell ?? null },
+    images: { base: await imageId(images.base), shell: await imageId(images.shell) },
+    rebuildsImage,
+    from,
+  };
+}
+
+/** What differs between approved and resolved inputs (empty: the same build). */
+export function inputsDiff(want, got) {
+  const out = [];
+  const cmp = (k, a, b) => { if ((a ?? null) !== (b ?? null)) out.push(`${k} ${a ?? 'none'} → ${b ?? 'none'}`); };
+  cmp('lockfile', want.lockfileHash, got.lockfileHash);
+  cmp('packageManager', want.packageManager, got.packageManager);
+  cmp('node(base)', want.node?.base, got.node?.base);
+  cmp('node(shell)', want.node?.shell, got.node?.shell);
+  // Reused images must be the very same; images the series rebuilds are pinned by their bases.
+  if (!want.rebuildsImage) { cmp('image(base)', want.images?.base, got.images?.base); cmp('image(shell)', want.images?.shell, got.images?.shell); }
+  for (const [ref, d] of Object.entries(want.from ?? {})) cmp(`base image ${ref}`, d, got.from?.[ref]);
+  return out;
+}
+
+const touchedNote = (series) => (series.touched?.length ? ` (system patches touch ${series.touched.map((t) => t.component).join(', ')})` : '');
 const shortHash = (o) => createHash('sha256').update(JSON.stringify(o)).digest('hex').slice(0, 8);
 
 /** Release id: `<version or "main">-<commit12>-<inputs8>`. */
@@ -413,22 +476,82 @@ export async function build(o) {
     const stagedTree = gitTreeOfDir(staging);
     if (stagedTree !== sel.gitTree) refuse('tree-mismatch', `the staged tree ${stagedTree} is not the verified tree ${sel.gitTree}`);
     const pkg = readJson(join(staging, 'package.json')) ?? {};
-    const sourceComps = sourceComponents(staging);
+    let sourceComps = sourceComponents(staging);
     done('stage', `staged tree = verified tree ${sel.gitTree}`);
 
-    // 5. series slot (D68)
+    // 5. series slot (D68, Phase 7b): the WHOLE series applied to the full source tree (D73),
+    // with the one patch library; a patch that does not apply is "needs repair" (nothing else runs).
     begin('series');
-    let series;
-    try { series = seriesForBuild({ seriesFile: L.series, requested: o.series ?? null }); } catch (e) {
-      throw new BuildError(e.code ?? 'series', e.message, { exit: 3 });
+    const imageFps = (dir) => {
+      const t = targetsOf(existsSync(join(dir, 'Dockerfile')) ? readFileSync(join(dir, 'Dockerfile'), 'utf8') : '');
+      const shellT = t.includes(SHELL_TARGET) ? SHELL_TARGET : SHELL_TARGET_PRE_L;
+      if (!t.includes(shellT) || !t.includes(BASE_TARGET)) return null;
+      return { base: imageFingerprint(dir, BASE_TARGET, { extra: infra.digest ?? '' }).fingerprint, shell: imageFingerprint(dir, shellT, { extra: infra.digest ?? '' }).fingerprint };
+    };
+    let read = null;
+    try { read = await seriesForBuild({ store: L.seriesStore, requested: o.series ?? null }); } catch (e) {
+      if (e instanceof SeriesSlotError) throw new BuildError(e.code, e.message, { exit: 3 });
+      throw e;
     }
-    done('series', `empty series ${series.digest}`);
+    const enabled = read ? read.patches.filter((p) => p.enabled) : [];
+    let series = { digest: EMPTY_SERIES_DIGEST, base: null, order: [] };
+    let rebuildsImage = false;
+    let upstreamImages = null;
+    if (read) {
+      const ident = await seriesIdentity(read, sel.commit);
+      upstreamImages = imageFps(staging);
+      if (enabled.length) {
+        const r = await applyToStaging({ staging, mirror: L.mirror, commit: sel.commit, patches: read.patches });
+        if (!r.ok) {
+          const e = new BuildError('needs-repair', `patch ${r.failed.index + 1} "${r.failed.subject}" (${r.failed.file}) does not apply to ${sel.commit.slice(0, 12)}`
+            + `${r.conflicts.length ? `: conflicts in ${r.conflicts.join(', ')}` : ''} (${r.message})`, { exit: 3 });
+          e.repair = { release: sel.meta?.version ?? null, commit: sel.commit, rev: read.rev, patch: { file: r.failed.file, subject: r.failed.subject, sha256: r.failed.sha256 ?? null },
+            index: r.failed.index, reason: 'conflict', conflicts: r.conflicts, message: r.message };
+          job.repair = e.repair;
+          throw e;
+        }
+      }
+      if (enabled.length) sourceComps = sourceComponents(staging);   // release.json describes the patched source
+      const patched = imageFps(staging);
+      rebuildsImage = Boolean(upstreamImages && patched && (upstreamImages.base !== patched.base || upstreamImages.shell !== patched.shell));
+      const touched = await touchedComponents(read.patches, sourceComps);
+      series = {
+        digest: ident.digest,
+        base: { commit: sel.commit, version: channel === 'signed' ? sel.meta.version : null },
+        order: enabled.map((p) => ({ file: p.file, sha256: p.sha256, subject: p.subject })),
+        disabled: read.patches.filter((p) => !p.enabled).map((p) => ({ file: p.file, sha256: p.sha256, subject: p.subject })),
+        target: { kind: 'system' },
+        rev: read.rev,
+        declaredBase: read.series.base,
+        rebased: read.series.base.commit !== sel.commit,
+        binding: ident.binding,
+        flags: read.flags,
+        touched,
+        rebuildsImage,
+        // Owner 2026-11-27: Dockerfile and image changes are named in the approval and the install prompt.
+        imageFiles: await imageInputPaths(read.patches),
+        touchesDependencies: touched.length > 0 && (await dependencyInputPaths(read.patches)).length > 0,
+      };
+    }
+    job.series = series.order.length || series.disabled?.length ? { digest: series.digest, rev: series.rev ?? null, patches: series.order.length, rebuildsImage } : null;
+    done('series', read ? `${series.order.length} patch(es) applied${series.disabled?.length ? `, ${series.disabled.length} disabled` : ''} (${series.digest})${rebuildsImage ? ', changes the images' : ''}` : `no series ${series.digest}`);
 
     const version = channel === 'signed' ? sel.meta.version : (pkg.version ?? null);
     const id = releaseIdOf({ version: channel === 'signed' ? version : null, commit: sel.commit, seriesDigest: series.digest, composition, infraDigest: infra.digest });
     job.input.releaseId = id;
-    if (existsSync(join(L.release(id), COMPLETE_MARKER))) {
+    if (o.expectSeriesDigest && o.expectSeriesDigest !== series.digest) {
+      refuse('series-moved', `the series is ${series.digest}, not the approved ${o.expectSeriesDigest}: approve the new revision`);
+    }
+    if (rebuildsImage && !o.validateOnly && !o.imageChangeApproved) {
+      refuse('image-change-unapproved', 'the series changes what the AuraOS images are built from: the image is built only after the activation was approved');
+    }
+    if (!o.validateOnly && existsSync(join(L.release(id), COMPLETE_MARKER))) {
       // The same inputs were built before (a rollback target, a retried install): reuse it.
+      if (o.expectInputs) {
+        // Reusing a release is reusing its build: it must have been built from the approved inputs.
+        const diff = inputsDiff(o.expectInputs, readJson(join(L.release(id), RELEASE_RECORD))?.inputs ?? {});
+        if (diff.length) refuse('build-inputs-moved', `release ${id} exists but was built from other inputs: ${diff.join('; ')}`);
+      }
       for (const k of ['images', 'base-check', 'deps', 'build', 'check', 'manifest', 'finalize']) step(k, 'skipped', `release ${id} exists`);
       removeTree(staging);
       finalized = true;
@@ -451,10 +574,13 @@ export async function build(o) {
     if (!hasBuildx && secretIds.length) refuse('legacy-builder', 'build secrets are configured (D94) but buildx (BuildKit) is missing: the legacy builder would put them at risk; install the buildx plugin');
     const images = {};
     for (const [key, target, repo] of [['base', BASE_TARGET, 'aura-base'], ['shell', shellTarget, 'aura-shell']]) {
-      const { fingerprint } = imageFingerprint(staging, target, { extra: infra.digest ?? '' });
+      // Validating an unapproved series that changes the images: its code is built and checked
+      // in the UPSTREAM images (an image build runs Dockerfile steps on the privileged side).
+      const fingerprint = o.validateOnly && rebuildsImage ? upstreamImages[key] : imageFingerprint(staging, target, { extra: infra.digest ?? '' }).fingerprint;
       const tag = `${repo}:${fingerprint}`;
       images[key] = tag;
       if ((await run(docker, ['image', 'inspect', '--format', '{{.Id}}', tag])).code === 0) { log(`images: reuse ${tag}`); continue; }
+      if (o.validateOnly && rebuildsImage) refuse('upstream-image-missing', `the upstream image ${tag} is not there to validate an image-changing series in; build the release without the series first`);
       const args = hasBuildx ? ['buildx', 'build', '--load'] : ['build'];
       args.push('--target', target, '-t', tag, '-f', join(staging, 'Dockerfile'));
       for (const [k, v] of Object.entries(infra.buildArgs)) args.push('--build-arg', `${k}=${v}`);
@@ -481,6 +607,19 @@ export async function build(o) {
     }
     done('base-check', `base ${node.base}, shell ${node.shell}, required ${required ?? 'any'}`);
 
+    // Phase 7b: the RESOLVED build inputs. A validation records them; the approved build of the same
+    // series must resolve to exactly the same (owner 2026-11-27: mutable dependencies or base images
+    // never silently change an approved build).
+    const inputs = await resolveInputs({ docker, staging, images, node, rebuildsImage, pinBases: rebuildsImage });
+    if (o.validateOnly && rebuildsImage) {
+      const loose = Object.entries(inputs.from).filter(([, d]) => !d).map(([r]) => r);
+      if (loose.length) refuse('base-image-unpinned', `cannot pin the base image(s) ${loose.join(', ')} by digest: an image-changing series is validated only with pinned bases`);
+    }
+    if (o.expectInputs) {
+      const diff = inputsDiff(o.expectInputs, inputs);
+      if (diff.length) refuse('build-inputs-moved', `the build resolved other inputs than the approved ones: ${diff.join('; ')}`);
+    }
+
     // 8.–10. throwaway container: deps, build, check
     mkdirSync(L.pnpmStore, { recursive: true });
     // dataSubpath: where dataRoot sits inside the volume ('' = its root; a scratch dir in e2e checks).
@@ -502,7 +641,10 @@ export async function build(o) {
       publicSub = sub(join(jobFiles, 'public'));
       env.NODE_EXTRA_CA_CERTS = '/etc/aura/build-infra/ca.pem';
     }
-    const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(L.pnpmStore), publicSub, renderSub, limits: o.limits };
+    // An unapproved series (validate-only) never writes the pnpm store approved builds use.
+    const store = o.validateOnly ? L.pnpmStoreUnapproved : L.pnpmStore;
+    mkdirSync(store, { recursive: true });
+    const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(store), publicSub, renderSub, limits: o.limits };
     const shName = (s) => `aura-release-${s}-${jobId.toLowerCase()}`;
 
     begin('deps');
@@ -513,20 +655,28 @@ export async function build(o) {
       // Registry access: the default bridge (never aura-net), credentials only as a 0400 file, removed after the run.
       let secretsSub = null;
       const depEnv = { ...env };
+      // Unapproved code never runs while the network or a credential is there: the fetch skips every
+      // lifecycle script (AURA_BUILD_IGNORE_SCRIPTS), then they run offline in their own container.
+      if (o.validateOnly) depEnv.AURA_BUILD_IGNORE_SCRIPTS = '1';
+      // ...and a series that changes what the install reads (package manifests, lockfile, workspace, npm or
+      // pnpm config) gets no registry credential at all (no npmrc secret, proxy or client key; the public
+      // render stays): its fetch runs anonymously or fails clearly.
+      const noCreds = o.validateOnly && series.touchesDependencies === true;
+      const creds = noCreds ? {} : infra.secrets;
       const renderNpmrc = renderSub && existsSync(join(jobFiles, 'infra-public', 'npmrc'));
-      const npmrc = [infra.secrets.infra_npmrc, infra.secrets.infra_proxy, infra.secrets.infra_mtls].filter(Boolean);
+      const npmrc = [creds.infra_npmrc, creds.infra_proxy, creds.infra_mtls].filter(Boolean);
       if (npmrc.length || renderNpmrc) {
         const sd = join(jobFiles, 'secrets');
         mkdirSync(sd, { recursive: true, mode: 0o700 });
         // The render's npmrc first (pnpm reads no global npmrc: the build's user config is all of it).
         let text = renderNpmrc ? readFileSync(join(jobFiles, 'infra-public', 'npmrc'), 'utf8') : '';
-        if (infra.secrets.infra_npmrc) text += `${text && !text.endsWith('\n') ? '\n' : ''}${readFileSync(infra.secrets.infra_npmrc, 'utf8')}`;
-        if (infra.secrets.infra_proxy) {
-          const p = readFileSync(infra.secrets.infra_proxy, 'utf8').trim();
+        if (creds.infra_npmrc) text += `${text && !text.endsWith('\n') ? '\n' : ''}${readFileSync(creds.infra_npmrc, 'utf8')}`;
+        if (creds.infra_proxy) {
+          const p = readFileSync(creds.infra_proxy, 'utf8').trim();
           text += `${text && !text.endsWith('\n') ? '\n' : ''}proxy=${p}\nhttps-proxy=${p}\n`;
         }
         // IC-8: client certificates for the registry hosts (keys in this 0400 dir, certificates in the render).
-        for (const k of mtlsKeys(infra, join(sd, 'mtls'), (n) => ({ cert: `/etc/aura/infra/mtls/${n}.crt`, key: `/run/aura-build/mtls/${n}.key` }))) {
+        for (const k of noCreds ? [] : mtlsKeys(infra, join(sd, 'mtls'), (n) => ({ cert: `/etc/aura/infra/mtls/${n}.crt`, key: `/run/aura-build/mtls/${n}.key` }))) {
           text += `${text && !text.endsWith('\n') ? '\n' : ''}//${k.host}/:certfile=${k.cert}\n//${k.host}/:keyfile=${k.key}\n`;
         }
         writeFileDurable(join(sd, 'npmrc'), text, { mode: 0o400 });
@@ -536,18 +686,26 @@ export async function build(o) {
       try {
         const online = await run(docker, [...buildContainerArgs({ ...base, secretsSub, name: shName('deps'), network: 'bridge', env: depEnv }), 'os/release/build.sh', 'deps'],
           { timeoutMs: timeouts.deps, name: shName('deps') });
-        if (online.code) throw new BuildError('deps', `pnpm install --frozen-lockfile failed: ${online.out.trim().split('\n').slice(-6).join(' / ')}`);
+        if (online.code) {
+          throw new BuildError('deps', `pnpm install --frozen-lockfile failed${noCreds && infra.secrets.infra_npmrc ? ' (an unapproved series that changes dependency inputs is fetched WITHOUT registry credentials)' : ''}: ${online.out.trim().split('\n').slice(-6).join(' / ')}`);
+        }
       } finally {
         removeTree(join(jobFiles, 'secrets'));
       }
       depsDetail = 'fetched through the registry (default bridge network)';
+      if (o.validateOnly) {
+        const sc = await run(docker, [...buildContainerArgs({ ...base, name: shName('scripts'), network: 'none', env }), 'os/release/build.sh', 'scripts'],
+          { timeoutMs: timeouts.deps, name: shName('scripts') });
+        if (sc.code) throw new BuildError('deps', `the install scripts failed (offline, no credentials): ${sc.out.trim().split('\n').slice(-6).join(' / ')}`);
+        depsDetail += '; install scripts offline, without credentials (unapproved series)';
+      }
     }
     done('deps', depsDetail);
 
     begin('build');
     const b = await run(docker, [...buildContainerArgs({ ...base, name: shName('build'), network: 'none', env }), 'os/release/build.sh', 'build'],
       { timeoutMs: timeouts.build, name: shName('build') });
-    if (b.code) throw new BuildError('build', `the release build failed: ${b.out.trim().split('\n').slice(-8).join(' / ')}`);
+    if (b.code) throw new BuildError('build', `the release build failed${touchedNote(series)}: ${b.out.trim().split('\n').slice(-8).join(' / ')}`);
     const appsLine = b.out.trim().split('\n').reverse().find((l) => l.startsWith('{"apps":'));
     const apps = appsLine ? JSON.parse(appsLine).apps : [];
     done('build', `${apps.filter((a) => a.built).length} system app build(s)`);
@@ -555,13 +713,33 @@ export async function build(o) {
     begin('check');
     const c = await run(docker, [...buildContainerArgs({ ...base, name: shName('check'), network: 'none', env }), 'os/release/build.sh', 'check'],
       { timeoutMs: timeouts.check, name: shName('check') });
-    if (c.code) throw new BuildError('check', `server.mjs --check failed: ${c.out.trim().split('\n').slice(-6).join(' / ')}`);
+    if (c.code) throw new BuildError('check', `server.mjs --check failed${touchedNote(series)}: ${c.out.trim().split('\n').slice(-6).join(' / ')}`);
     done('check', 'build loaded, servers attached');
+
+    // D73: each touched component is built and deployed in this composition, or named as not deployed.
+    const builtNames = new Set(apps.filter((a) => a.built).map((a) => a.id).concat(sourceComps.filter((x) => x.kind === 'package').map((x) => x.name)));
+    if (series.touched) {
+      for (const t of series.touched) {
+        t.built = t.kind === 'os' || t.kind === 'root' ? null : builtNames.has(t.component);
+        t.deployed = t.kind === 'os' || t.kind === 'root' ? true : builtNames.has(t.component);
+      }
+    }
+    if (o.validateOnly) {
+      // Phase 7b: an unapproved series was applied, built and checked in throwaway containers.
+      // Nothing is finalized; the approved activation builds again with the same inputs.
+      removeTree(staging);
+      job.validated = { id, commit: sel.commit, version, composition, provenance: provenanceOf({ channel, signed: channel === 'signed' && sel.signed === true, seriesLength: series.order.length }),
+        series: { ...series, binding: { ...series.binding, composition } }, images, inputs };
+      for (const k of ['manifest', 'finalize', 'gc']) step(k, 'skipped', 'validation only');
+      finalized = true;
+      return finish({ ok: true, id, reused: false, validated: job.validated });
+    }
 
     // 11. manifest
     begin('manifest');
     const signed = channel === 'signed' && sel.signed === true;
     const provenance = provenanceOf({ channel, signed, seriesLength: series.order.length });
+    if (series.binding) series.binding = { ...series.binding, composition };
     const builtComps = [
       ...sourceComps.filter((x) => x.kind === 'package').map((x) => ({ name: x.name, kind: 'package' })),
       { name: 'shell-bundle', kind: 'shell', composition, outDir: 'packages/shell/dist-prod' },
@@ -580,8 +758,12 @@ export async function build(o) {
         // main channel: unsigned, so a securityUpdate claim is never honoured (D71)
         : { signed: false, metaDigest: null, securityUpdate: false },
       provenance,
-      ...(provenance === 'locally-modified' ? { base: { commit: sel.commit, version } } : {}),
-      series: { digest: series.digest, base: series.base, order: series.order },
+      ...(provenance === 'locally-modified' ? {
+        base: { commit: sel.commit, version },
+        // D71: what this locally modified release is based on; it is never itself "signed".
+        basedOn: { version, commit: sel.commit, metaDigest: signed ? sel.metaDigest : null, signed },
+      } : {}),
+      series,
       composition,
       components: {
         source: sourceComps,
@@ -592,7 +774,8 @@ export async function build(o) {
       },
       images,
       node,
-      lockfileHash: existsSync(join(staging, 'pnpm-lock.yaml')) ? sha256File(join(staging, 'pnpm-lock.yaml')) : null,
+      lockfileHash: inputs.lockfileHash,
+      inputs,
       infraDigest: infra.digest,
       auraContract: readVersionConst(staging, 'packages/core/src/contract/appContract.ts', 'AURA_CONTRACT'),
       ari: readVersionConst(staging, 'packages/core/src/runtimes/ari.ts', 'ARI_VERSION'),
@@ -640,7 +823,8 @@ export async function build(o) {
   function finish(result) {
     if (result) job.phase = 'done';
     job.finishedAt = new Date().toISOString();
-    if (result) job.result = { id: result.id, reused: result.reused };
+    if (result) job.result = { id: result.id, reused: result.reused, ...(result.validated ? { validated: true } : {}) };
+    if (result?.validated) job.phase = 'validated';
     step('complete', 'done');
     return result ? { ...result, job: jobId } : null;
   }
@@ -662,6 +846,16 @@ export function status(dataRoot) {
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
+
+/** --series-dir DIR | --series-store DIR --series-rev REV | --no-series; none of them: the store's active series. */
+function seriesArg(a) {
+  if (a['no-series'] === true) return { none: true };
+  if (typeof a['series-dir'] === 'string') return { dir: a['series-dir'] };
+  // --series-rev alone: a revision of this data root's store.
+  const store = typeof a['series-store'] === 'string' ? a['series-store'] : (a['data-root'] ? layout(a['data-root']).seriesStore : null);
+  if (store && typeof a['series-rev'] === 'string') return { store, rev: a['series-rev'] };
+  return null;
+}
 
 const jsonOut = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
 
@@ -693,8 +887,50 @@ export async function main(argv = process.argv.slice(2)) {
           jobId: typeof a.job === 'string' ? a.job : undefined,
           // Stream U's job (Developer → Normal) holds the activation lock for the whole switch; the build runs under it.
           ...(typeof a['held-by'] === 'string' ? { lock: heldLock(layout(a['data-root']).lock, a['held-by']) } : {}),
+          series: seriesArg(a),
+          validateOnly: a['validate-only'] === true,
+          imageChangeApproved: a['image-change-approved'] === true,
+          expectSeriesDigest: typeof a['expect-series-digest'] === 'string' ? a['expect-series-digest'] : undefined,
+          expectInputs: typeof a['expect-inputs'] === 'string' ? JSON.parse(readFileSync(a['expect-inputs'], 'utf8')) : undefined,
         });
-        jsonOut({ ok: true, id: r.id, reused: r.reused, job: r.job, provenance: r.release?.provenance, images: r.release?.images });
+        // Install-time patches: the operator-authorized store revision becomes approved and active.
+        const sa = seriesArg(a);
+        if (a['mark-installed'] === true && sa?.store) markInstalled({ store: sa.store, rev: sa.rev });
+        jsonOut({
+          ok: true, id: r.id, reused: r.reused, job: r.job, provenance: r.release?.provenance ?? r.validated?.provenance, images: r.release?.images,
+          ...(r.validated ? { validated: true, series: r.validated.series } : { series: r.release?.series }),
+        });
+        return 0;
+      }
+      case 'series-plan': {
+        // What an operator authorizes before an install-time series is built (Phase 7b I):
+        // read and validated without git or any build; the digest is the one the build will have on --commit.
+        if (!a['series-dir']) return usage();
+        const read = await readSeriesInput({ dir: a['series-dir'] });
+        const commit = typeof a.commit === 'string' ? a.commit : read.series.base.commit;
+        const { digest } = await seriesIdentity(read, commit);
+        const imageFiles = await imageInputPaths(read.patches);
+        jsonOut({
+          ok: true, digest, base: read.series.base, buildsOn: commit, rebased: commit !== read.series.base.commit,
+          imageFiles, changesImages: imageFiles.length > 0,
+          patches: read.patches.map((p) => ({
+            file: p.file, subject: p.subject, sha256: p.sha256, enabled: p.enabled,
+            files: p.validation.files.map((x) => ({ path: x.path, status: x.status, added: x.addedBytes })),
+            flags: p.validation.flags.map((x) => x.message),
+          })),
+        });
+        return 0;
+      }
+      case 'series-import': {
+        // Install-time patches (Phase 7b I): the authorized series becomes the store, with its history,
+        // and a handoff for the kernel's audit at first boot (patch.saved + patch.install-authorized).
+        if (!a['data-root'] || !a['series-dir'] || typeof a.digest !== 'string') return usage();
+        const L = layout(a['data-root']);
+        const rev = importStore({ store: L.seriesStore, dir: a['series-dir'], source: String(a.source ?? a['series-dir']), by: String(a.by ?? 'the operator') });
+        const handoff = join(a['data-root'], 'aura/install/patches-authorization.json');
+        mkdirSync(dirname(handoff), { recursive: true });
+        writeJsonDurable(handoff, { v: 1, source: String(a.source ?? ''), ref: typeof a.ref === 'string' ? a.ref : null, digest: a.digest, rev, by: String(a.by ?? 'the operator'), at: new Date().toISOString() });
+        jsonOut({ ok: true, store: L.seriesStore, rev });
         return 0;
       }
       case 'status': {
@@ -727,8 +963,8 @@ export async function main(argv = process.argv.slice(2)) {
       default: return usage();
     }
   } catch (e) {
-    if (e instanceof BuildError || e instanceof LockError) {
-      jsonOut({ ok: false, code: e.code, step: e.step ?? null, error: e.message });
+    if (e instanceof BuildError || e instanceof LockError || e instanceof SeriesSlotError) {
+      jsonOut({ ok: false, code: e.code, step: e.step ?? null, error: e.message, ...(e.repair ? { repair: e.repair } : {}), ...(e.refused ? { refused: e.refused } : {}) });
       return e.exit ?? 3;
     }
     throw e;

@@ -122,6 +122,13 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      {releaseId, commit, treeDigest, metaDigest, provenance,
  *                      composition, series {digest, base, order}, infraDigest},
  *                      recomputed from the release before the switch
+ * System patches (Phase 7b, D68):
+ *   system.patch.activate  build and activate a release with a system patch
+ *                      series revision (`/api/admin/system-patches`, `aura
+ *                      system patch activate`, `enable`): always `fresh`; the
+ *                      payload binds the release, the full PatchBinding
+ *                      (base, revision, digest, order, disabled, composition)
+ *                      and the touched components (D73)
  */
 export const APPROVAL_ACTIONS = [
   'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
@@ -129,6 +136,7 @@ export const APPROVAL_ACTIONS = [
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
   'app.patch.activate', 'app.source.open', 'app.create',
   'system.release.activate',
+  'system.patch.activate',
 ] as const;
 export type ApprovalAction = (typeof APPROVAL_ACTIONS)[number];
 
@@ -143,6 +151,7 @@ export const APPROVAL_CLASS: Readonly<Record<ApprovalAction, ApprovalClass>> = {
   'nexus.install': 'forced',
   'nexus.update': 'forced',
   'app.patch.activate': 'forced',
+  'system.patch.activate': 'forced',
   'app.create': 'forced',
   'system.release.activate': 'forced',
   'user.confirm': 'forced',

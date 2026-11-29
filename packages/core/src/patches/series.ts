@@ -3,7 +3,7 @@
  * of a base commit, in a small git repository of its own (the patch repo).
  *
  *   <patch repo>/
- *     aura-patches.yaml        v: 2, target, base { repository, commit, path?, release? },
+ *     aura-patches.json        v: 2 (JSON; the old aura-patches.yaml is read until the next save migrates it), target, base { repository, commit, path?, release? },
  *                              patches[{ file, subject, sha256, enabled }]
  *     patches/0001-<slug>.patch  `git format-patch` output, applied in order
  *
@@ -32,62 +32,16 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
-import { parse, stringify } from 'yaml';
-import { z } from 'zod';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
 import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, WORK_DIR_NAME } from '../app-manager/contracts.js';
-import { APP_PATCHES_DIR, APP_WORKSPACES_DIR, SYSTEM_SERIES_DIR } from '../release/paths.js';
+import { amApply } from './apply.js';
 import { seriesDigest, sha256Hex } from './digest.js';
-import type { PatchTarget } from './types.js';
+import { formatSeriesText, LEGACY_SERIES_FILE, normalizeSeriesDoc, PATCHES_DIR, SERIES_FILE } from './seriesFile.js';
+
+export { LEGACY_SERIES_FILE, PATCHES_DIR, SERIES_FILE };
+import type { ApplyResult, PatchTarget, Series, SeriesBase, SeriesPatch } from './types.js';
 import { validatePatch, type PatchValidation } from './validate.js';
-
-export const SERIES_FILE = 'aura-patches.yaml';
-export const PATCHES_DIR = 'patches';
-
-const BaseSchema = z.object({
-  /** Clone URL of the upstream repo (absent: a base only this machine has). */
-  repository: z.string().min(1).optional(),
-  /** Upstream commit the series applies to. */
-  commit:     z.string().regex(/^[0-9a-f]{7,64}$/, 'a commit hash'),
-  /** Subdirectory of the repo that is the app (monorepo apps). */
-  path:       z.string().min(1).refine((p) => !p.startsWith('/') && !p.split('/').includes('..'), 'a relative path').optional(),
-  /** The release the base commit belongs to (system series, 7b). */
-  release:    z.string().min(1).optional(),
-});
-
-const PatchSchema = z.object({
-  file:    z.string().regex(/^patches\/[^/]+\.patch$/, 'patches/<name>.patch'),
-  subject: z.string(),
-  /** sha256 of the patch file's bytes; computed on read when absent (v1). */
-  sha256:  z.string().regex(/^[0-9a-f]{64}$/, 'a sha256').optional(),
-  /** false: kept in the series but not applied (its flag is part of the digest). */
-  enabled: z.boolean().default(true),
-});
-
-const TargetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('app'), appId: z.string().min(1), scope: z.enum(['global', 'user']).optional() }),
-  z.object({ kind: z.literal('system') }),
-]);
-
-const SeriesV2Schema = z.object({
-  v:       z.literal(2),
-  target:  TargetSchema,
-  base:    BaseSchema,
-  patches: z.array(PatchSchema).default([]),
-});
-
-/** v1 (Track P, before Phase 7): `app: <id>`, patches without sha256 or flag. Read only. */
-const SeriesV1Schema = z.object({
-  app:     z.string().min(1),
-  base:    BaseSchema,
-  patches: z.array(PatchSchema.pick({ file: true, subject: true })).default([]),
-}).transform((s) => ({ v: 2 as const, target: { kind: 'app' as const, appId: s.app }, base: s.base, patches: s.patches.map((p) => ({ ...p, enabled: true })) }));
-
-export const SeriesSchema = z.union([SeriesV2Schema, SeriesV1Schema]);
-
-export type SeriesBase  = z.infer<typeof BaseSchema>;
-export type SeriesPatch = z.infer<typeof PatchSchema>;
-export type Series      = z.infer<typeof SeriesV2Schema>;
 
 /** The app a series patches, or null for a system series. */
 export const seriesAppId = (s: Series): string | null => (s.target.kind === 'app' ? s.target.appId : null);
@@ -127,7 +81,9 @@ export function safeDirectoryArgs(dir: string): string[] {
   const override = patchesOverride();
   const roots = [
     join(MOUNT_ROOT_PATH, WORK_DIR_NAME), join(MOUNT_ROOT_PATH, PATCHES_DIR_NAME),
-    join(data, APP_WORKSPACES_DIR), join(data, APP_PATCHES_DIR), join(data, SYSTEM_SERIES_DIR),
+    // release/paths.ts APP_WORKSPACES_DIR, APP_PATCHES_DIR, SYSTEM_SERIES_DIR, spelled out: patches must not import
+    // release at runtime (release/systemPatches.ts imports patches; dep-check core-module-cycle).
+    join(data, 'aura', 'workspaces'), join(data, 'aura', 'patches'), join(data, 'patches', 'system'),
     ...(override ? [override] : []),
   ];
   return roots.some((r) => top.startsWith(`${resolve(r)}/`)) ? ['-c', `safe.directory=${top}`] : [];
@@ -162,39 +118,25 @@ function identityArgs(cwd: string): string[] {
 export function parseSeries(text: string): Series {
   let doc: unknown;
   try { doc = parse(text); } catch (err) { throw new SeriesError(`${SERIES_FILE}: ${(err as Error).message}`); }
-  const versioned = !!doc && typeof doc === 'object' && 'v' in (doc as object);
-  const r = (versioned ? SeriesV2Schema : SeriesSchema).safeParse(doc);
-  if (!r.success) {
-    throw new SeriesError(`${SERIES_FILE}: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
-  }
-  return r.data;
+  try { return normalizeSeriesDoc(doc); } catch (err) { throw new SeriesError((err as Error).message); }
 }
 
-/** The series file text: always v2. */
-export function formatSeries(s: Series): string {
-  const base: SeriesBase = {
-    ...(s.base.repository ? { repository: s.base.repository } : {}),
-    commit: s.base.commit,
-    ...(s.base.path ? { path: s.base.path } : {}),
-    ...(s.base.release ? { release: s.base.release } : {}),
-  };
-  const target = s.target.kind === 'app'
-    ? { kind: 'app', appId: s.target.appId, ...(s.target.scope ? { scope: s.target.scope } : {}) }
-    : { kind: 'system' };
-  return stringify({
-    v: 2, target, base,
-    patches: s.patches.map((p) => ({ file: p.file, subject: p.subject, ...(p.sha256 ? { sha256: p.sha256 } : {}), enabled: p.enabled !== false })),
-  });
-}
+/** The series file text: always v2, written as JSON (which is YAML): seriesFile.ts. */
+export const formatSeries = (s: Series): string => formatSeriesText(s);
 
 /** The series in a patch repo, at `rev` (a commit) or in the work tree. null: no series yet. */
 export function readSeries(repoDir: string, rev?: string): Series | null {
-  if (rev) {
-    const text = tryGitRaw(repoDir, ['show', `${rev}:${SERIES_FILE}`]);
-    return text === null ? null : parseSeries(text);
+  // aura-patches.json (7b on); before the one-time migration, the old aura-patches.yaml (full YAML parser).
+  for (const name of [SERIES_FILE, LEGACY_SERIES_FILE]) {
+    if (rev) {
+      const text = tryGitRaw(repoDir, ['show', `${rev}:${name}`]);
+      if (text !== null) return parseSeries(text);
+      continue;
+    }
+    const p = join(repoDir, name);
+    if (existsSync(p)) return parseSeries(readFileSync(p, 'utf-8'));
   }
-  const p = join(repoDir, SERIES_FILE);
-  return existsSync(p) ? parseSeries(readFileSync(p, 'utf-8')) : null;
+  return null;
 }
 
 function tryGitRaw(cwd: string, args: string[]): string | null {
@@ -370,32 +312,21 @@ export function saveSeries(repoDir: string, input: { target: PatchTarget; base: 
   }
   for (const p of input.patches) writeFileSync(join(repoDir, p.file), p.content);
   writeFileSync(join(repoDir, SERIES_FILE), formatSeries(series));
-  git(repoDir, ['add', '-A', '--', SERIES_FILE, PATCHES_DIR]);
+  // The one-time migration: the old YAML file goes in the same commit that writes the JSON one.
+  const migrated = existsSync(join(repoDir, LEGACY_SERIES_FILE));
+  if (migrated) rmSync(join(repoDir, LEGACY_SERIES_FILE));
+  git(repoDir, ['add', '-A', '--', SERIES_FILE, PATCHES_DIR, ...(migrated ? [LEGACY_SERIES_FILE] : [])]);
   const staged = tryGitRaw(repoDir, ['diff', '--cached', '--name-only']);
   if (!fresh && !staged?.trim()) {
     return { commit: git(repoDir, ['rev-parse', 'HEAD']).trim(), changed: false, series };
   }
   try {
-    git(repoDir, [...identityArgs(repoDir), 'commit', '-q', '-m', input.message]);
+    git(repoDir, [...identityArgs(repoDir), 'commit', '-q', '-m', migrated ? `${input.message}\n\nMigrated ${LEGACY_SERIES_FILE} to ${SERIES_FILE} (7b).` : input.message]);
   } catch (err) {
     throw new SeriesError(`commit in ${repoDir} failed: ${gitError(err)}`);
   }
   return { commit: git(repoDir, ['rev-parse', 'HEAD']).trim(), changed: true, series };
 }
-
-export type ApplyResult =
-  | { ok: true; applied: number; head: string }
-  | {
-      ok: false;
-      applied: number;
-      /** The first patch that does not apply, 0-based in the series. */
-      failed: SeriesPatch & { index: number };
-      /** Files with conflicts (three-way merge), when git named them. */
-      conflicts: string[];
-      message: string;
-      /** true: the work tree was left mid-`git am` for repair (`keepConflict`). */
-      inProgress: boolean;
-    };
 
 /**
  * Apply patches in order onto the work tree's HEAD with `git am --3way`, one
@@ -411,26 +342,7 @@ export function applySeries(
   // Disabled patches stay in the series but are not applied; the rest are validated first.
   const active = patches.map((p, index) => ({ p, index })).filter(({ p }) => p.enabled !== false);
   assertPatchesValid(opts.target ?? { kind: 'app', appId: '' }, active.map(({ p }) => p));
-  const dir = mkdtempSync(join(tmpdir(), 'aura-apply-'));
-  const id = identityArgs(workTree);
-  try {
-    for (let n = 0; n < active.length; n++) {
-      const { p, index: i } = active[n]!;
-      const file = join(dir, basename(p.file));
-      writeFileSync(file, p.content);
-      try {
-        git(workTree, [...id, 'am', '-q', '--3way', '--keep-cr', file]);
-      } catch (err) {
-        const conflicts = (tryGitRaw(workTree, ['diff', '--name-only', '--diff-filter=U']) ?? '').split('\n').filter(Boolean);
-        const message = gitError(err);
-        if (!opts.keepConflict) tryGit(workTree, [...id, 'am', '--abort']);
-        return { ok: false, applied: n, failed: { ...p, index: i }, conflicts, message, inProgress: !!opts.keepConflict };
-      }
-    }
-    return { ok: true, applied: active.length, head: git(workTree, ['rev-parse', 'HEAD']).trim() };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: GIT_ENV });
 }
 
 /**
