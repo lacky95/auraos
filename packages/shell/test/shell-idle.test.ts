@@ -27,3 +27,19 @@ test('the reload-pending chip stops pulsing after a few seconds', () => {
   assert.match(chip, /animation:\s*aura-reload-pending-pulse/);
   assert.doesNotMatch(chip, /infinite/);
 });
+
+test("the shell's React islands use the OS icon sprite, not @aura/ui's full Lucide map", () => {
+  for (const f of ['AboutDialog.tsx', 'ViewportSettingsDialog.tsx', 'nativeDialog.tsx', 'keyboard/AuraKeyboard.tsx']) {
+    assert.doesNotMatch(src(f), /from '@aura\/ui'/, f);
+  }
+});
+
+test('every sprite icon the islands name is in the curated sprite', () => {
+  const core = readFileSync(new URL('../../core/src/theme/IconManager.ts', import.meta.url), 'utf-8');
+  const list = core.slice(core.indexOf('CURATED_ICONS'), core.indexOf('];', core.indexOf('CURATED_ICONS')));
+  const curated = new Set([...list.matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]));
+  const names = ['AboutDialog.tsx', 'keyboard/AuraKeyboard.tsx']
+    .flatMap((f) => [...src(f).matchAll(/<Icon name=(?:"([a-z0-9-]+)"|\{[^}]*\})/g)].flatMap((m) => m[1] ? [m[1]] : [...m[0].matchAll(/[?:]\s*'([a-z0-9-]+)'/g)].map((x) => x[1])));
+  assert.ok(names.length >= 8, `found ${names.length}`);
+  for (const n of names) assert.ok(curated.has(n!), n);
+});

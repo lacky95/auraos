@@ -11,6 +11,7 @@
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
+import { SpriteIcon } from './spriteIcon';
 
 export type BtnTone = 'exec' | 'outline' | 'ghost' | 'abort';
 export const BTN_SHAPE =
@@ -136,7 +137,7 @@ export function NativeDialog({ open, onClose, title, icon, className = '', child
       >
         <div className="shrink-0 flex items-center border-b border-[var(--border)] px-4 py-3">
           <h2 id={titleId} className="flex items-center gap-2 text-[var(--color-green)] text-sm font-bold tracking-widest uppercase m-0">
-            <span aria-hidden="true"><svg className="aura-icon" aria-hidden="true"><use href={`/api/os/icons.svg#lucide-${icon}`} /></svg></span> {title}
+            <span aria-hidden="true"><SpriteIcon name={icon} /></span> {title}
           </h2>
           <span className="flex-1" />
           <button

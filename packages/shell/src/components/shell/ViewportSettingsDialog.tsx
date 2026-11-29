@@ -37,6 +37,7 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { BTN_SHAPE, BTN_TONE, Btn, CheckBox, NativeDialog } from './nativeDialog';
+import { SpriteIcon } from './spriteIcon';
 import * as viewportClient from '../../lib/viewportClient';
 import { osEvents } from '../../lib/osEvents';
 import {
@@ -638,7 +639,7 @@ export function ViewportSettingsDialog(): React.JSX.Element {
       onClick={() => setSection(sec)}
       className={RAIL_TAB}
     >
-      <span aria-hidden="true"><svg className="aura-icon" aria-hidden="true"><use href={`/api/os/icons.svg#lucide-${icon}`}/></svg></span>
+      <span aria-hidden="true"><SpriteIcon name={icon} /></span>
       <span className="truncate">{label}</span>
     </button>
   );

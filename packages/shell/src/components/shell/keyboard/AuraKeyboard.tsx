@@ -19,7 +19,7 @@ import * as React from 'react';
 // not the class, so `new` threw and React unmounted the keyboard.
 import { SimpleKeyboard } from 'simple-keyboard';
 import 'simple-keyboard/build/css/index.css';
-import { Icon } from '@aura/ui';
+import { SpriteIcon as Icon } from '../spriteIcon';
 import { kbState, type KbMode } from '../../../lib/keyboard/kbState.ts';
 import { inputManager, MODIFIER_KEYS, type InputTarget } from '../../../lib/keyboard/AuraInputManager.ts';
 import { useStore } from '../../../lib/keyboard/useStore.ts';
