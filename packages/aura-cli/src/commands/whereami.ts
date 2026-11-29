@@ -199,7 +199,7 @@ function mountsOfInterest(): Record<string, string> {
 
 function capabilitiesPresent(): Record<string, string> {
   const out: Record<string, string> = {};
-  const tools = ['bash', 'node', 'git', 'curl', 'ssh', 'rg', 'jq', 'htop', 'fzf', 'gh', 'bun', 'claude', 'aura'];
+  const tools = ['bash', 'node', 'git', 'curl', 'ssh', 'rg', 'jq', 'htop', 'fzf', 'gh', 'bun', 'aura'];
   for (const t of tools) {
     const path = safeSh(`command -v ${t} 2>/dev/null`);
     if (path) {

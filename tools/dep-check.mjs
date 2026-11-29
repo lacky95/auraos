@@ -17,7 +17,7 @@
 //   --json          machine-readable result
 //
 // Exit: 0 no new violation, 1 new violations, 2 tool error.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -42,7 +42,6 @@ const RULES = {
   'kernel-presentation': 'Kernel sectors never import presentation-contract modules (theme, layout, keymap) at runtime.',
   'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids; the contract majors, contract/types.ts; D108: config/schema.ts, types/setupManifest.ts, setup/contracts.ts) import no other core module at runtime except another declared leaf, so any module may depend on them without a cycle (D97, 5b).',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
-  'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96): AuraOS works whether or not any AI agent product exists; no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/), and no directory exemption: moving product logic into another core package, adapter or layer is no fix. Comments and the repo AGENTS.md/CLAUDE.md convention do not count. A baselined entry cites its D96 finding ID.',
   'core-deep-import': 'A cross-module import inside @aura/core targets the other module\'s declared contract: its index.ts, a leaf contract file (types.ts, contracts.ts, keys.ts, ari.ts) or a declared contract leaf; Foundation is imported directly (D97 A1, Phase 7).',
   'event-owner': 'A kernel bus event is emitted (a literal `emit(\'<event>\'`) only by its owning module, as declared in the dep-check:event-owners block of core/src/ipc/OsEventBus.ts (D97 A2, Phase 7).',
   'kv-owner': 'A Valkey key prefix a module declares in its keys.ts (`*_KV_PREFIXES`) appears as a literal only in that module; others go through the owner (D97 A3, Phase 7).',
@@ -483,19 +482,135 @@ for (const f of files.values()) {
   }
 }
 
-// ── agent-agnostic (owner decision, philosophy audit 2026-11-26) ───────────────
-// Code only (comments blanked by stripComments; strings count, they are behaviour). One entry per file and term.
-const AGENT_TERMS = /(?<![A-Za-z0-9_])(claude-code|claude|codex|anthropic|openai|CLAUDE_CONFIG_DIR|CODEX_HOME|config\.toml)(?![A-Za-z0-9_])/gi;
-const AGENT_SCOPE = (r) => /^core\/src\//.test(r) || /^shell\/(src\/lib|server)\//.test(r);
-for (const f of files.values()) {
-  if (!AGENT_SCOPE(f.rel)) continue;   // no adapters/ exemption: the distribution ships no product adapter (D96, owner 2026-11-29)
-  const code = stripComments(readFileSync(f.path, 'utf8')).replace(/CLAUDE\.md/g, '');
-  const seen = new Set();
-  for (const m of code.matchAll(AGENT_TERMS)) {
-    const term = m[1].toLowerCase();
-    if (seen.has(term)) continue;
-    seen.add(term);
-    add('agent-agnostic', `${f.rel} -> ${term}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `product name '${m[1]}' in kernel or shell infrastructure code` });
+// ── D96: agent-agnostic v2, the comment rule, product-home-path, home-via-resolver (owner 2026-11-29) ──
+// Scope: the core distribution (`git ls-files`: the packages' sources, the system apps apps/com.aura.*, os/,
+// the image and install files, the registry data, the release gates), never tests or docs. Products are found by
+// WORD (identifiers and paths split at case changes, `_`, `-`, `.`, `/`), so `claudeHooks`, `GEMINI_API_KEY` and
+// `.codex/auth.json` count like a bare name. The two name-free rules judge behaviour: what a file does with a home.
+const D96_PRODUCTS = new Set(['claude', 'codex', 'anthropic', 'openai', 'gemini', 'copilot', 'opencode', 'openclaw', 'aider', 'openhands']);
+Object.assign(RULES, {
+  'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96 §1): no product-specific agent knowledge in the code of the core distribution (the packages, the system apps apps/com.aura.*, os/, the image, install and registry files, the release gates; never tests or docs). Products are matched by word, so identifiers, env names and paths count (claudeHooks, GEMINI_API_KEY, .codex/auth.json). No directory exemption: moving product logic into another package, adapter or layer is no fix. Optional catalog data is baselined once, with its finding ID.',
+  'agent-agnostic-comment': 'The same product words in comments of the core distribution (D96 P2): a comment that explains a mechanism by one product hides product-driven behaviour. Baselined, and the count only goes down; write the generic contract instead.',
+  'vendor-package': 'No agent vendor SDK or CLI package is a dependency of a distribution package or system app, and no image or install script installs one globally (`npm i -g`), D96 P1.',
+  'product-home-path': 'Name-free (D96 P3): distribution code never names a path inside a home other than the generic entries declared in core/src/homes/types.ts (GENERIC_HOME_ENTRIES): a tool\'s dot-dir, settings file or its sub-dir of .config/.local/share belongs to that tool, whatever its name.',
+  'home-via-resolver': 'Name-free (D96 P4): kernel and shell code reach a home only through the Home Resolver (core/src/homes, scopes/home.ts): no `aura/home` path, homedir(), $HOME or literal /home/aura of their own.',
+});
+const D96_RULES = new Set(['agent-agnostic', 'agent-agnostic-comment', 'vendor-package', 'product-home-path', 'home-via-resolver']);
+
+/** Lower-case words of a text: identifiers and paths split at case changes and separators. */
+function wordsOf(text) {
+  return text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+/** The repo-relative path the rules report: packages/<pkg>/… as <pkg>/… (the other rules' form). */
+const d96Rel = (r) => (r.startsWith('packages/') ? r.slice('packages/'.length) : r);
+const D96_TEXT = /\.(ts|tsx|mts|mjs|cjs|js|astro|json|ya?ml|sh|bash|c|h|conf|toml|service|env)$|(^|\/)(Dockerfile[^/]*|Makefile|install\.sh)$/;
+function d96Scope(r) {
+  if (/(^|\/)(test|tests|__tests__|golden|fixtures)\//.test(r) || /\.test\.|\.d\.m?ts$|\.(md|mdx)$/.test(r) || /(^|\/)(pnpm-lock\.yaml|package-lock\.json)$/.test(r)) return false;
+  if (!D96_TEXT.test(r)) return false;
+  if (/^packages\/(core|app-sdk|aura-cli|kv-store)\/src\//.test(r) || /^packages\/shell\/(src|server)\//.test(r) || /^packages\/shell\/(server\.mjs|astro\.config\.mjs)$/.test(r)) return true;
+  if (/^packages\/[^/]+\/package\.json$/.test(r)) return true;
+  if (/^apps\/com\.aura\.[^/]+\//.test(r)) return !/^apps\/com\.aura\.docs\/fumadocs-site\/content\//.test(r);
+  if (/^os\//.test(r) || /^\.aura\//.test(r)) return true;
+  if (/^(Dockerfile[^/]*|install\.sh|docker-compose[^/]*\.ya?ml)$/.test(r)) return true;
+  return /^tools\/(smoke|release)\//.test(r);
+}
+/** The distribution's files: tracked and new (not ignored) files by git; without git, a walk of the tree (fail closed: more, never less). */
+function d96Files() {
+  const out = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  let all;
+  if (out.status === 0) all = out.stdout.split('\0').filter(Boolean);
+  else {
+    all = [];
+    const SKIP = new Set(['.git', 'node_modules', 'dist', '.astro', '.next', '.turbo', '.test-dist']);
+    const visit = (d) => {
+      for (const e of readdirSync(join(ROOT, d), { withFileTypes: true })) {
+        const r = d ? `${d}/${e.name}` : e.name;
+        if (e.isDirectory()) { if (!SKIP.has(e.name)) visit(r); } else if (e.isFile()) all.push(r);
+      }
+    };
+    visit('');
+  }
+  return [...new Set(all)].filter(d96Scope).filter((r) => existsSync(join(ROOT, r)));
+}
+/** Code with comments blanked (same length, same lines), by file kind. */
+function d96Code(r, src) {
+  if (/\.json$/.test(r)) return src;
+  if (/\.(ya?ml|sh|bash|conf|toml|service|env)$|(^|\/)(Dockerfile[^/]*|Makefile|install\.sh)$/.test(r)) {
+    return src.split('\n').map((l) => { const m = l.match(/(^|\s)#(?!!)/); return m ? l.slice(0, m.index + m[1].length) + ' '.repeat(l.length - m.index - m[1].length) : l; }).join('\n');
+  }
+  const noHtml = /\.astro$/.test(r) ? src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' ')) : src;
+  return stripComments(noHtml);
+}
+const lineAt = (text, i) => text.slice(0, i).split('\n').length;
+const GENERIC_HOME = (() => {
+  const t = existsSync(join(ROOT, 'packages/core/src/homes/types.ts')) ? readFileSync(join(ROOT, 'packages/core/src/homes/types.ts'), 'utf8') : '';
+  const m = stripComments(t).match(/GENERIC_HOME_ENTRIES\s*=\s*\[([^\]]*)\]/);
+  return m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
+})();
+const isGenericHome = (p) => GENERIC_HOME.some((g) => p === g || p.startsWith(`${g}/`));
+// A home-relative path in code: `~/.x`, `/home/<user>/.x`, `$HOME/.x`, or a `.x` literal joined onto a home expression.
+const HOME_PATH_RES = [
+  /(?:~|\$\{?HOME\}?|\/home\/[A-Za-z0-9_${}.-]+)\/(\.[A-Za-z0-9][\w.-]*(?:\/[\w.@-]+)*)/g,
+  /\b(?:join|resolve)\(\s*[^,()]*\b(?:home|Home|HOME)\w*\b[^,()]*,\s*((?:['"`]\.[A-Za-z0-9][\w.-]*(?:\/[\w.@-]+)*['"`])(?:\s*,\s*['"`][\w.@-]+['"`])*)/g,
+];
+/** `'.config', 'tool'` (the literal arguments of a join) → `.config/tool`; a plain path stays as it is. */
+const homeArgPath = (raw) => (/^['"`]/.test(raw) ? [...raw.matchAll(/['"`]([^'"`]+)['"`]/g)].map((x) => x[1]).join('/') : raw);
+const HOME_CODE_RES = [
+  [/['"`]aura\/home\b|['"`]aura['"`]\s*,\s*['"`]home['"`]/g, 'aura/home path'],
+  [/\b(?:os\.)?homedir\(\)/g, 'homedir()'],
+  [/process\.env(?:\.HOME\b|\[['"]HOME['"]\])/g, '$HOME'],
+  [/['"`]\/home\/aura\b/g, 'literal /home/aura'],
+];
+const RESOLVER_OWNED = (r) => /^core\/src\/homes\//.test(r) || r === 'core/src/scopes/home.ts';
+const RESOLVER_SCOPE = (r) => /^core\/src\//.test(r) || /^shell\/(src\/(lib|pages|middleware)|server)/.test(r) || /^shell\/server\.mjs$/.test(r);
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+
+for (const repoRel of d96Files()) {
+  const r = d96Rel(repoRel);
+  const src = readFileSync(join(ROOT, repoRel), 'utf8');
+  const code = d96Code(repoRel, src);
+  // vendor-package: manifests and global installs.
+  if (/(^|\/)package\.json$/.test(repoRel)) {
+    let pkg = null; try { pkg = JSON.parse(src); } catch { /* not ours to judge */ }
+    for (const field of DEP_FIELDS) for (const dep of Object.keys(pkg?.[field] ?? {})) {
+      if (wordsOf(dep).some((w) => D96_PRODUCTS.has(w))) add('vendor-package', `${r} -> ${dep}`, { from: r, line: 1, detail: `${field} names the vendor package ${dep}` });
+    }
+    continue;
+  }
+  for (const m of code.matchAll(/\bnpm\s+(?:i|install|add)\b[^\n&;|]*?\s-g\b[^\n&;|]*|\bnpm\s+(?:i|install|add)\s+(?:--global|-g)\b[^\n&;|]*/g)) {
+    for (const w of m[0].split(/\s+/).filter((x) => !x.startsWith('-') && !/^(npm|i|install|add)$/.test(x))) {
+      if (wordsOf(w).some((x) => D96_PRODUCTS.has(x))) add('vendor-package', `${r} -> ${w.replace(/["'\\]/g, '')}`, { from: r, line: lineAt(code, m.index), detail: 'a global install of a vendor package' });
+    }
+  }
+  // agent-agnostic (code) and agent-agnostic-comment (the comment text only). One entry per file and product.
+  const comment = [...src].map((c, i) => (code[i] === ' ' && c !== ' ' && c !== '\n' ? c : (c === '\n' ? '\n' : ' '))).join('');
+  for (const [rule, text] of [['agent-agnostic', code], ['agent-agnostic-comment', comment]]) {
+    const seen = new Set();
+    for (const m of text.matchAll(/[A-Za-z0-9_.\/@-]+/g)) {
+      for (const w of wordsOf(m[0])) {
+        if (!D96_PRODUCTS.has(w) || seen.has(w)) continue;
+        seen.add(w);
+        add(rule, `${r} -> ${w}`, { from: r, line: lineAt(text, m.index), detail: `product '${w}' in ${rule === 'agent-agnostic' ? 'code' : 'a comment'} of the core distribution` });
+      }
+    }
+  }
+  // product-home-path (name-free).
+  const homeSeen = new Set();
+  for (const re of HOME_PATH_RES) for (const m of code.matchAll(re)) {
+    const p = homeArgPath(m[1]).replace(/\/+$/, '');
+    if (isGenericHome(p)) continue;
+    const seg = p.split('/');
+    const top = seg.slice(0, seg[0] === '.config' || seg[0] === '.cache' ? 2 : seg[0] === '.local' ? 3 : 1).join('/');
+    if (homeSeen.has(top)) continue;
+    homeSeen.add(top);
+    add('product-home-path', `${r} -> ~/${top}`, { from: r, line: lineAt(code, m.index), detail: `names ~/${p}, which belongs to the tool that made it (GENERIC_HOME_ENTRIES)` });
+  }
+  // home-via-resolver (name-free).
+  if (RESOLVER_SCOPE(r) && !RESOLVER_OWNED(r)) {
+    for (const [re, what] of HOME_CODE_RES) {
+      const m = code.match(re);
+      if (m) add('home-via-resolver', `${r} -> ${what}`, { from: r, line: lineAt(code, code.search(re)), detail: `computes a home (${what}) without the Home Resolver` });
+    }
   }
 }
 
@@ -640,14 +755,32 @@ if (existsSync(BASELINE)) {
   try { baseline = JSON.parse(readFileSync(BASELINE, 'utf8')); } catch (err) { console.error(`dep-check: ${BASELINE}: ${err.message}`); process.exit(2); }
 }
 const known = baseline.entries ?? {};
+// D96 P8: a baselined D96 violation names its finding (D96-<category>-<nn>) and is reviewed: `--update` writes
+// UNREVIEWED for every new entry, which fails here for a D96 rule until a reviewer writes the reason (and the owner
+// approved the exception); for the other rules it is a warning.
+Object.assign(RULES, {
+  'baseline-review': 'Baseline discipline (D96 P8): a baselined violation of a D96 rule (agent-agnostic, agent-agnostic-comment, vendor-package, product-home-path, home-via-resolver) cites its D96 finding ID (D96-<category>-<nn>) and is not UNREVIEWED. `--update` writes UNREVIEWED for every new entry; a reviewer replaces it, and a new D96 entry needs the owner\'s approval. Never baselinable.',
+});
+const UNREVIEWED = 'UNREVIEWED';
+const D96_FINDING = /\bD96-\d+-\d{2}\b/;
+const reviewProblems = flag('update') ? [] : Object.entries(known)
+  .filter(([k]) => D96_RULES.has(k.split(':')[0]))
+  .filter(([, why]) => String(why).startsWith(UNREVIEWED) || !D96_FINDING.test(String(why)))
+  .map(([k, why]) => `${k} (${String(why).startsWith(UNREVIEWED) ? 'unreviewed' : 'no D96 finding ID in its reason'})`);
+const unreviewedOther = flag('update') ? [] : Object.entries(known)
+  .filter(([k, why]) => !D96_RULES.has(k.split(':')[0]) && String(why).startsWith(UNREVIEWED)).map(([k]) => k);
+for (const p of reviewProblems) violations.set(`baseline-review: ${p}`, { rule: 'baseline-review', from: 'tools/dep-baseline.json', line: 1, detail: 'write the reason with the finding ID; a new D96 exception needs the owner\'s approval' });
 const fresh = flag('update') ? [] : [...violations.keys()].filter((k) => !(k in known)).sort();
 const paid = flag('update') ? [] : Object.keys(known).filter((k) => !violations.has(k)).sort();
 const debt = [...violations.keys()].filter((k) => flag('update') || k in known);
 
 if (flag('update')) {
   const entries = {};
-  for (const k of [...violations.keys()].sort()) entries[k] = known[k] ?? 'baseline (D97 review 2026-11-26): existing coupling, tracked; remove when fixed';
+  for (const k of [...violations.keys()].sort()) {
+    entries[k] = known[k] ?? `${UNREVIEWED}: written by --update; a reviewer writes why it stays and its owner${D96_RULES.has(k.split(':')[0]) ? ' (D96: cite the finding ID, D96-<category>-<nn>; a new D96 entry needs the owner\'s approval)' : ''}`;
+  }
   const sha = spawnSync('git', ['-C', ROOT, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout?.trim();
+  mkdirSync(dirname(BASELINE), { recursive: true });
   writeFileSync(BASELINE, JSON.stringify({
     about: 'Known architecture debt (tools/dep-check.mjs, D97). The check fails only on violations not listed here; the summary prints the count, which must shrink. Remove an entry when its violation is gone (the check reports it). Never add an entry to make new coupling pass without a review; see modular-kernel-review.md.',
     generatedAt: sha || null,
@@ -701,5 +834,6 @@ if (flag('json')) {
   console.log(`DEP-CHECK ${verdict} ${fresh.length} new violation${fresh.length === 1 ? '' : 's'} (${Object.entries(counts).map(([r, n]) => `${r} ${n}`).join(', ')}) · debt ${debt.length} baselined · ${paid.length} fixed${flag('update') ? ' · baseline rewritten' : ''}`);
   for (const k of fresh) { const v = violations.get(k); console.log(`  NEW ${k}  (${v.from}:${v.line}; ${v.detail})`); }
   for (const k of paid) console.log(`  FIXED (remove from tools/dep-baseline.json, or run --update) ${k}`);
+  for (const k of unreviewedOther) console.log(`  WARN unreviewed baseline entry: ${k}`);
 }
 process.exit(fresh.length && !flag('update') ? 1 : 0);
