@@ -16,7 +16,6 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@types/ws": "^8.5.0",
     "@xterm/addon-fit": "^0.10.0",
-    "@xterm/addon-webgl": "0.18.0",
     "@xterm/xterm": "^5.5.0",
     "astro": "^7.4.13",
     "node-pty": "^1.0.0",
