@@ -11,8 +11,9 @@ import assert from 'node:assert/strict';
 
 import { AppManager } from '../dist/app-manager/AppManager.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
+import { createFlightTracker } from '../dist/flight/index.js';
 
-const BG = { id: 'io.bg.app', name: 'Bg', componentType: 'activity', activityMode: 'multi', backgroundService: true };
+const BG = { id: 'io.bg.app', name: 'Bg', componentType: 'activity', activityMode: 'multi', backgroundService: true, permissions: ['system.overlay'], flight: { maxPerApp: 2 } };
 const FG = { id: 'io.fg.app', name: 'Fg', componentType: 'activity', activityMode: 'multi', backgroundService: false };
 
 function fakeManager() {
@@ -23,13 +24,25 @@ function fakeManager() {
     registry: { getById: (id) => [BG, FG].find((m) => m.id === id) },
     runnerOf: () => ({ callOptionalLifecycle: async () => undefined, isRunning: (id) => running.has(id) }),
     async stop(id) { fake.stops.push(id); running.delete(id); },
-    assertMayFly() {},
-    emitFlight() {},
     run(id) { running.add(id); },
     open(activityId, appId, instanceId) {
       fake.activities.set(activityId, { activityId, appId, parentInstanceId: instanceId, path: '/', presentation: 'window', createdAt: new Date(), lastTransitionAt: new Date(), taskId: instanceId });
     },
   };
+  // The flight module (D2) over the fake's activity table, as the AppManager wires it.
+  fake.flight = createFlightTracker({
+    activities: {
+      getActivity: (id) => fake.activities.get(id),
+      getAllActivities: () => [...fake.activities.values()],
+      setFlight: (id, flight) => {
+        const a = fake.activities.get(id);
+        if (!a) return false;
+        if (flight) { a.presentation = 'flight'; a.flight = flight; } else { a.presentation = 'window'; delete a.flight; }
+        return true;
+      },
+    },
+    catalog: { getManifest: (id) => fake.registry.getById(id) },
+  });
   for (const name of ['closeActivity', 'getActivitiesByInstance', 'getActivity', 'takeOffActivity', 'landFlight']) {
     fake[name] = AppManager.prototype[name].bind(fake);
   }

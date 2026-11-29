@@ -48,6 +48,8 @@ import { VolumeStore } from '../context/VolumeStore.js';
 import { scanContractSources } from '../contract/sourceScan.js';
 import { loadCustomInterfaces } from '../interfaces/custom.js';
 import { ThemeManager } from '../theme/ThemeManager.js';
+import { keymapRegistry } from '../keymap/index.js';
+import { createFlightTracker } from '../flight/index.js';
 import { DEFAULT_WORKSPACE_STATE } from '../types/workspace.js';
 import { migrateUserData } from '../users/userData.js';
 import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
@@ -332,18 +334,24 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     privateHome: privateHomeForSpawn(() => getAppManager()),
     ...(state.opts.developerMode ? { developerMode: state.opts.developerMode } : {}),
     probeIdmappedMounts: true,
+    // D2 (D97): presentation only in `desktop`: the window-flight tracker and the manifest keymap hook.
+    ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
   });
   st.appManagers = 1;
   // D98 R2: the registry's built-ins come from the manifests; then the custom record.
   try { mgr.interfaces.setCustom(await loadCustomInterfaces()); }
   catch (err) { console.warn(`[boot] could not hydrate custom interfaces: ${(err as Error).message}`); }
   await mgr.init();
+  if (state.opts.composition === 'desktop') console.log(`[boot] keymap actions: ${keymapRegistry.list().length}`);
   st.kernelReadyAt = now();
   if (st.acceptingWrites) st.acceptingWritesAt ??= st.kernelReadyAt;
   delete st.error;
   refreshServices(state, mgr);
   console.log(`[boot] kernel ready (${state.opts.entry}, ${state.opts.composition})`);
 }
+
+/** The `desktop` keymap hook (D2): app keymap actions follow every manifest reload (the kernel never imports the keymap). */
+const desktopKeymap = { name: 'keymap', reload: (all: Parameters<typeof keymapRegistry.reloadFromManifests>[0]) => keymapRegistry.reloadFromManifests(all) };
 
 async function valkeyVersion(): Promise<string | null> {
   try {

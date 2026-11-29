@@ -18,9 +18,9 @@ import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
-import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState, FlightRect, FlightBadge, FlightAction, FlightEdge, FlightEdgeSize, FlightMode } from '../types/activity.js';
-import { cleanNotice, patchOpensFlight, noticeClearsOnOpen } from './flight-notice.js';
-import { ACTIVITY_STATE_MAX_BYTES, FLIGHT_MODES } from '../types/activity.js';
+import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState } from '../types/activity.js';
+import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
+import { ACTIVITY_STATE_MAX_BYTES } from '../types/activity.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { AppRegistry } from './AppRegistry.js';
 import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
@@ -105,7 +105,6 @@ import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
 import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceView } from '../interfaces/InterfaceRegistry.js';
-import { keymapRegistry } from '../keymap/KeymapRegistry.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
 import { readOriginId } from './AppIdentity.js';
@@ -328,6 +327,10 @@ export class AppManager {
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
    *  kill every instance without the reconciler respawning them. */
   private readonly uninstalling = new Set<string>();
+  /** Window flight (module `flight`, D2): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
+  private readonly flight: FlightTracker & FlightRules;
+  /** Manifest projections outside the kernel (D2: the `desktop` keymap), rebuilt by `refreshManifestDerived`. */
+  private readonly projections: ReadonlyArray<{ name: string; reload(all: AppManifest[]): void }>;
 
   constructor(opts: {
     appsDir: string;
@@ -401,6 +404,13 @@ export class AppManager {
      * Absent: an app that declares setup or profiles never starts (`setupEngineMissing`).
      */
     setup?: (mgr: AppManager) => SetupEngine;
+    /**
+     * D2 (D97): the window-flight tracker (`flight/` `createFlightTracker`), handed in by
+     * `bootSystem()` in the `desktop` composition only. Absent: `presentation-unavailable`.
+     */
+    flight?: CreateFlightTracker;
+    /** D2 (D97): manifest projections outside the kernel (the `desktop` keymap hook), after the built-in ones. */
+    projections?: ReadonlyArray<{ name: string; reload(all: AppManifest[]): void }>;
   }) {
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -638,6 +648,22 @@ export class AppManager {
         await this.appGrantBinding(appId)),
     });
     this.setup = opts.setup ? opts.setup(this) : null;
+    // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).
+    this.flight = opts.flight ? opts.flight({
+      activities: {
+        getActivity: (activityId) => this.activities.get(activityId),
+        getAllActivities: () => this.getAllActivities(),
+        setFlight: (activityId, flight) => {
+          const a = this.activities.get(activityId);
+          if (!a) return false;
+          if (flight) { a.presentation = 'flight'; a.flight = flight; } else { a.presentation = 'window'; delete a.flight; }
+          a.lastTransitionAt = new Date();
+          return true;
+        },
+      },
+      catalog: { getManifest: (appId) => this.registry.getById(appId) },
+    }) : NO_FLIGHT;
+    this.projections = opts.projections ?? [];
     // services[].prePull: fetch template images as soon as an app is
     // installed (init() covers the apps already loaded at boot).
     OsEventBus.on('app:installed', ({ appId }) => {
@@ -1914,7 +1940,7 @@ export class AppManager {
     }
     await this.registry.init();
     this.refreshManifestDerived();
-    console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}, keymap actions: ${keymapRegistry.list().length}`);
+    console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}`);
     // Adopt every sibling container that survived the last shell lifetime
     // (see adoptOrphans). One try here, so a failing Docker never holds boot
     // (and every first request) up; the reconciler retries it. Until it
@@ -3942,7 +3968,7 @@ export class AppManager {
     // after an OS restart. Flights have their own cap and don't count
     // against maxActivitiesPerInstance (an app's popup is not a window).
     const flightReq = opts?.flight ?? (opts?.restore?.presentation === 'flight' ? opts.restore.flight ?? {} : undefined);
-    if (flightReq) this.assertMayFly(inst.appId, manifest);
+    if (flightReq) this.flight.assertMayFly(inst.appId, manifest);
     if (
       !flightReq &&
       manifest.maxActivitiesPerInstance > 0 &&
@@ -4040,7 +4066,7 @@ export class AppManager {
       ...(stackParent ?               { stackParentId: stackParent } : {}),
       ...(restore?.history?.length ?  { history: restore.history.map((h) => ({ ...h })) } : {}),
       ...(restore && restore.savedState !== undefined && restore.savedState !== null ? { savedState: restore.savedState } : {}),
-      ...(flightReq ? { presentation: 'flight' as const, flight: normalizeFlight(flightReq, manifest.flight) } : {}),
+      ...(flightReq ? { presentation: 'flight' as const, flight: this.flight.normalize(flightReq, manifest.flight) } : {}),
     };
     this.activities.set(activityId, activity);
     OsEventBus.emit('activity:opened', {
@@ -4052,7 +4078,7 @@ export class AppManager {
       ...(minimizable ?         { minimizable: true } : {}),
       ...(stackParent ?         { stackParentId: stackParent } : {}),
       ...(restore ?             { restored: true } : {}),
-      ...(activity.flight ?     { presentation: 'flight' as const, flight: cloneFlight(activity.flight) } : {}),
+      ...(activity.flight ?     { presentation: 'flight' as const, flight: JSON.parse(JSON.stringify(activity.flight)) as FlightState } : {}),
     });
     return { activity, hookAnswered: result !== null && result !== undefined, ...(handled ? { result: handled } : {}) };
   }
@@ -4222,121 +4248,13 @@ export class AppManager {
     return true;
   }
 
-  // ─── Free-flight activities ───────────────────────────────────────────
+  // ─── Free-flight activities (module `flight`) ───────────────────────────
 
-  /** Throws unless the app declares `system.overlay` and is below its flight cap. */
-  private assertMayFly(appId: string, manifest: AppManifest, except?: string): void {
-    if (!manifest.permissions.includes('system.overlay')) {
-      throw new Error(`App ${appId} may not open flights (needs the system.overlay permission)`);
-    }
-    const max = manifest.flight?.maxPerApp ?? 1;
-    const live = this.getActivitiesByApp(appId).filter((a) => a.presentation === 'flight' && a.activityId !== except).length;
-    if (live >= max) throw new Error(`App ${appId} reached its flight limit (flight.maxPerApp=${max})`);
-  }
-
-  private emitFlight(a: AppActivity, change: 'update' | 'land' | 'takeoff' | 'notice', by?: string): void {
-    OsEventBus.emit('activity:flightChanged', {
-      activityId: a.activityId,
-      parentInstanceId: a.parentInstanceId,
-      appId: a.appId,
-      path: a.path,
-      presentation: a.presentation === 'flight' ? 'flight' : 'window',
-      change,
-      ...(a.flight ? { flight: cloneFlight(a.flight) } : {}),
-      ...(a.title !== undefined ? { title: a.title } : {}),
-      ...(by ? { by } : {}),
-    });
-  }
-
-  /**
-   * Move / perch / re-label a flight. Returns the new state, or null when the
-   * activity is unknown or not a flight. Throws on invalid input.
-   */
-  updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight' || !a.flight) return null;
-    const f = a.flight;
-    if (patch.rect !== undefined) f.rect = patch.rect === null ? null : cleanRect(patch.rect);
-    // `perch` is the compatibility alias of anchor + folded.
-    if (patch.perch !== undefined) {
-      if (patch.perch === null) f.folded = false;
-      else { f.anchor = cleanPerch(patch.perch); f.folded = true; }
-    }
-    if (patch.anchor !== undefined) f.anchor = cleanPerch(patch.anchor);
-    if (patch.folded !== undefined) f.folded = patch.folded === true;
-    // Opening it (from its tab, or docking/floating open) acknowledges a notice that allows it.
-    if (patchOpensFlight(patch) && noticeClearsOnOpen(f.notice)) delete f.notice;
-    if (patch.mode !== undefined) {
-      const allowed = f.modes ?? FLIGHT_MODES;
-      if (!allowed.includes(patch.mode)) throw new Error(`flight: mode '${String(patch.mode)}' is not one of ${allowed.join(', ')}`);
-      // Docking (free → edge) keeps `anchor`: the drawer opens where the
-      // badge was put last, whichever mode it was moved in.
-      f.mode = patch.mode;
-    }
-    if (f.mode === 'edge') f.edgeAnchor = { ...f.anchor };
-    if (patch.edgeSize !== undefined) f.edgeSize = cleanEdgeSize({ ...f.edgeSize, ...patch.edgeSize });
-    f.perch = f.folded ? { ...f.anchor } : null;
-    if (patch.badge !== undefined) {
-      if (patch.badge === null) delete f.badge; else f.badge = cleanBadge(patch.badge);
-    }
-    if (patch.actions !== undefined) {
-      if (patch.actions === null) delete f.actions; else f.actions = cleanActions(patch.actions);
-    }
-    if (patch.minSize !== undefined) {
-      if (patch.minSize === null) delete f.minSize; else f.minSize = cleanSize(patch.minSize);
-    }
-    if (typeof patch.title === 'string') a.title = patch.title.slice(0, 200);
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'update', by);
-    return cloneFlight(f);
-  }
-
-  /**
-   * Ask for attention on a flight's tab — flight-only, separate from the
-   * notification API. Replaces the previous notice; `null` clears. Each call
-   * stamps `at`, so the shell blinks again. Returns the new state, or null
-   * when the activity is not a flight. Throws on invalid input.
-   */
-  notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight' || !a.flight) return null;
-    if (notice === null) delete a.flight.notice; else a.flight.notice = cleanNotice(notice, Date.now());
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'notice', by);
-    return cloneFlight(a.flight);
-  }
-
-  /** Flight → normal window (the shell adds it to the active workspace). */
-  landFlight(activityId: string, by?: string): boolean {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight') return false;
-    a.presentation = 'window';
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'land', by);
-    // Geometry is the window layout's business from here on.
-    delete a.flight;
-    return true;
-  }
-
-  /** Window → flight, starting at `init.rect` (the window's current rect). */
-  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState {
-    const a = this.activities.get(activityId);
-    if (!a) throw new Error(`Activity not found: ${activityId}`);
-    if (a.presentation === 'flight' && a.flight) return cloneFlight(a.flight);
-    const manifest = this.registry.getById(a.appId);
-    if (!manifest) throw new Error(`Manifest gone for ${a.appId}`);
-    this.assertMayFly(a.appId, manifest, activityId);
-    a.presentation = 'flight';
-    // A window takes off as a free flight at its own rect (when the app allows free).
-    a.flight = normalizeFlight({ mode: 'free', ...init }, manifest.flight);
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'takeoff', by);
-    return cloneFlight(a.flight);
-  }
-
-  getFlights(): AppActivity[] {
-    return this.getAllActivities().filter((a) => a.presentation === 'flight');
-  }
+  updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null { return this.flight.updateFlight(activityId, patch, by); }
+  notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null { return this.flight.notifyFlight(activityId, notice, by); }
+  landFlight(activityId: string, by?: string): boolean { return this.flight.landFlight(activityId, by); }
+  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState { return this.flight.takeOffActivity(activityId, init, by); }
+  getFlights(): AppActivity[] { return this.flight.getFlights(); }
 
   /**
    * Close a single activity. If it was the last activity of its parent
@@ -4519,8 +4437,8 @@ export class AppManager {
   private refreshManifestDerived(): void {
     const all = this.registry.getAll();
     this.intents.reload(all);
-    keymapRegistry.reloadFromManifests(all);
     this.interfaces.reload(all);
+    for (const p of this.projections) p.reload(all);
   }
 
   getManifests(): AppManifest[] {
@@ -4973,78 +4891,14 @@ function replyResult(reply: unknown): Record<string, unknown> | null {
   return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null;
 }
 
-// ─── Flight helpers (validation; every input may come from an app) ─────────
+// ─── Window flight outside the `desktop` composition (D2) ───────────────────
 
-const FLIGHT_EDGES = new Set(['left', 'right', 'top', 'bottom']);
-const finite = (v: unknown, name: string): number => {
-  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`flight: ${name} must be a finite number`);
-  return v;
+function presentationUnavailable(): never {
+  throw Object.assign(new Error('window flight is a Web Shell presentation: unavailable in this composition'), { code: 'presentation-unavailable' });
+}
+/** The `server` composition builds no flight tracker: every member answers `presentation-unavailable` (flight/types.ts). */
+const NO_FLIGHT: FlightTracker & FlightRules = {
+  updateFlight: presentationUnavailable, notifyFlight: presentationUnavailable, landFlight: presentationUnavailable,
+  takeOffActivity: presentationUnavailable, getFlights: presentationUnavailable,
+  assertMayFly: presentationUnavailable, normalize: presentationUnavailable,
 };
-function cleanRect(r: FlightRect): FlightRect {
-  return {
-    x: Math.round(finite(r?.x, 'rect.x')), y: Math.round(finite(r?.y, 'rect.y')),
-    w: Math.max(80, Math.round(finite(r?.w, 'rect.w'))), h: Math.max(60, Math.round(finite(r?.h, 'rect.h'))),
-  };
-}
-function cleanSize(s: { w: number; h: number }): { w: number; h: number } {
-  return { w: Math.max(80, Math.round(finite(s?.w, 'w'))), h: Math.max(60, Math.round(finite(s?.h, 'h'))) };
-}
-function cleanPerch(p: { edge: string; pos: number }): { edge: FlightEdge; pos: number } {
-  if (!p || !FLIGHT_EDGES.has(p.edge)) throw new Error('flight: perch.edge must be left|right|top|bottom');
-  return { edge: p.edge as FlightEdge, pos: Math.min(1, Math.max(0, finite(p.pos, 'perch.pos'))) };
-}
-function cleanBadge(b: FlightBadge): FlightBadge {
-  const out: FlightBadge = {};
-  if (typeof b?.label === 'string' && b.label) out.label = b.label.slice(0, 12);
-  if (typeof b?.count === 'number' && Number.isFinite(b.count) && b.count > 0) out.count = Math.min(9999, Math.round(b.count));
-  if (typeof b?.progress === 'number' && Number.isFinite(b.progress)) out.progress = Math.min(1, Math.max(0, b.progress));
-  // Colour only — no url()/expressions into the shell's CSS.
-  if (typeof b?.tint === 'string' && /^(#[0-9a-fA-F]{3,8}|(rgb|hsl)a?\([\d\s.,%/-]+\)|[a-zA-Z]{3,20})$/.test(b.tint)) out.tint = b.tint;
-  return out;
-}
-function cleanActions(list: FlightAction[]): FlightAction[] {
-  if (!Array.isArray(list)) throw new Error('flight: actions must be an array');
-  return list.slice(0, 2)
-    .filter((x) => x && typeof x.id === 'string' && x.id && typeof x.label === 'string' && x.label)
-    .map((x) => ({ id: x.id.slice(0, 64), label: x.label.slice(0, 32) }));
-}
-function cleanEdgeSize(e: Partial<FlightEdgeSize> | undefined): FlightEdgeSize {
-  const length = e?.length === 'full' ? 'full' : Math.max(120, Math.round(finite(e?.length ?? 480, 'edgeSize.length')));
-  return { length, depth: Math.max(120, Math.round(finite(e?.depth ?? 360, 'edgeSize.depth'))) };
-}
-function normalizeFlight(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState {
-  const modes = cleanModes(req.modes ?? defaults?.modes);
-  const want = req.mode ?? defaults?.defaultMode ?? 'free';
-  if (req.mode !== undefined && !FLIGHT_MODES.includes(req.mode)) throw new Error(`flight: unknown mode '${String(req.mode)}'`);
-  const mode = modes.includes(want) ? want : modes[0]!;
-  // Older state (and the compat alias) has only `perch`.
-  const anchor = req.anchor ? cleanPerch(req.anchor) : req.perch ? cleanPerch(req.perch) : { edge: 'right' as FlightEdge, pos: 0.5 };
-  const folded = typeof req.folded === 'boolean' ? req.folded : !!req.perch;
-  const f: FlightState = {
-    mode,
-    rect: req.rect ? cleanRect(req.rect) : null,
-    anchor,
-    ...(req.edgeAnchor ? { edgeAnchor: cleanPerch(req.edgeAnchor) } : mode === 'edge' ? { edgeAnchor: { ...anchor } } : {}),
-    folded,
-    edgeSize: cleanEdgeSize(req.edgeSize ?? defaults?.edgeSize),
-    perch: folded ? { ...anchor } : null,
-  };
-  if (req.modes || defaults?.modes) f.modes = modes;
-  const size = req.size ?? defaults?.defaultSize;
-  if (size) f.size = cleanSize(size);
-  const min = req.minSize ?? defaults?.minSize;
-  if (min) f.minSize = cleanSize(min);
-  if (req.badge) f.badge = cleanBadge(req.badge);
-  // Restored state keeps its `at`: the shell then shows the notice without blinking again.
-  if (req.notice) f.notice = cleanNotice(req.notice, typeof req.notice.at === 'number' ? req.notice.at : Date.now());
-  if (req.actions) f.actions = cleanActions(req.actions);
-  return f;
-}
-function cleanModes(list: unknown): FlightMode[] {
-  if (!Array.isArray(list)) return [...FLIGHT_MODES];
-  const out = FLIGHT_MODES.filter((m) => list.includes(m));
-  return out.length ? out : [...FLIGHT_MODES];
-}
-function cloneFlight(f: FlightState): FlightState {
-  return JSON.parse(JSON.stringify(f)) as FlightState;
-}
