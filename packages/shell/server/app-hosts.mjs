@@ -9,6 +9,13 @@
  * a valid app cookie from the one-time handoff, and `/_aura/*` is answered
  * here, never by the app. A trusted system UI's page request on a live owner
  * session also carries the signed owner SSR claim (D45, `ownerSsrHeader`).
+ *
+ * A label the registry does not know may be a manifest host (D11,
+ * ./manifest-hosts.mjs): an extra named endpoint of an app, such as a sidecar,
+ * one label per slot. It goes to the instance that holds that slot, under the
+ * same sign-in, but never as the app: its own handoff and host-only cookie,
+ * no `/_aura/*` at all (no gateway, no runtime), no identity or owner claim
+ * for a sidecar, and only the owning app's page and the shell may frame it.
  * Every other Host goes on to the shell.
  *
  * Interception wraps the HTTP server's `emit` for `request` and `upgrade`, so
@@ -36,7 +43,7 @@ import {
   relayClaimOf, reportSurface, requestIdentity, surfaceGate,
 } from './access-bridge.mjs';
 import {
-  appHostAppEmbedCookieName, appHostAuth, appHostEmbedCookieName, appHostViewCookieName, safeReturnPath,
+  appHostAppEmbedCookieName, appHostAuth, appHostEmbedCookieName, appHostManifestCookieName, appHostViewCookieName, safeReturnPath,
 } from './app-host-auth.mjs';
 import { EMBED_PERMISSION, browserShaped, liveAppView, liveGrantFollower, viewRefusalBody } from './app-view.mjs';
 import { handleAppGateway, handleAppGatewayUpgrade, serveAppRuntime } from './app-gateway.mjs';
@@ -44,6 +51,7 @@ import { isOwnerUiInstallation, ownerUiApp, signOwnerSsrClaim } from './gateway-
 import {
   OWN_API_RE, browserBoundaryError, classifyHost, hostListed, hostParses, hostPolicy, isShellOrigin, originOf, requestEdge,
 } from './host-policy.mjs';
+import { manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
 import { stripCookies, stripShellCredentials } from './shell-credentials.mjs';
 import { EMBEDDER_PARAM, SESSION_HOST_APPS } from './terminal-embed.mjs';
 
@@ -64,8 +72,13 @@ const probeCookieName = (secure) => (secure ? '__Host-aura_host_probe' : 'aura_h
 const AURA_COOKIES = new Set([
   appHostCookieName(true), appHostCookieName(false), appHostEmbedCookieName(true), appHostEmbedCookieName(false),
   appHostViewCookieName(true), appHostViewCookieName(false), appHostAppEmbedCookieName(true), appHostAppEmbedCookieName(false),
-  probeCookieName(true), probeCookieName(false), ...SESSION_COOKIES,
+  appHostManifestCookieName(true), appHostManifestCookieName(false), probeCookieName(true), probeCookieName(false), ...SESSION_COOKIES,
 ]);
+/**
+ * The same names lowercased, for `Set-Cookie` (`setCookieName` lowercases): an
+ * upstream may not set `__Host-aura_host` or `__Host-aura_app` in any spelling.
+ */
+const AURA_COOKIES_LC = new Set([...AURA_COOKIES].map((n) => n.toLowerCase()));
 const AURA_BEARER = /(?:^|,)\s*Bearer\s+(?:aura-(?:sess1|admin1)\.|aura1\.|aura_k1_)/i;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const EXACT_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
@@ -262,14 +275,22 @@ function appRequestHeaders(req, surface, { keepUpgrade = false } = {}) {
 }
 
 const setCookieName = (value) => String(value).split('=', 1)[0].trim().toLowerCase();
+const hasDomainAttribute = (value) => String(value).split(';').slice(1).some((a) => a.split('=', 1)[0].trim().toLowerCase() === 'domain');
 
-/** Response headers for the browser: the shell decides who may frame this origin. */
-function appResponseHeaders(rawHeaders, frameAncestors) {
+/**
+ * Response headers for the browser: the shell decides who may frame this
+ * origin. `hostOnly`: a cookie with a `Domain` would reach the shell and every
+ * sibling App Host, so it is dropped (a manifest host may serve other sites'
+ * pages, such as Marklayer's page proxy).
+ */
+function appResponseHeaders(rawHeaders, frameAncestors, opts) {
+  const hostOnly = opts?.hostOnly === true;
   const out = [];
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
     const name = rawHeaders[i].toLowerCase();
     if (HOP_BY_HOP.has(name) || name === 'x-frame-options' || name.startsWith('x-aura-')) continue;
-    if (name === 'set-cookie' && AURA_COOKIES.has(setCookieName(rawHeaders[i + 1]))) continue;
+    if (name === 'set-cookie' && AURA_COOKIES_LC.has(setCookieName(rawHeaders[i + 1]))) continue;
+    if (name === 'set-cookie' && hostOnly && hasDomainAttribute(rawHeaders[i + 1])) continue;
     out.push(rawHeaders[i], rawHeaders[i + 1]);
   }
   // A second policy can only narrow the app's own.
@@ -295,16 +316,20 @@ export function activityHeaders(url, instanceId) {
  *   auth?: any,
  *   embedAncestors?: (ctx: { record: any, slot: any, session: any, url: string, edge: any, base: string, registry: any }) => string[] | Promise<string[]>,
  *   env?: Record<string, string | undefined>,
+ *   sidecarHost?: (instanceId: string, service: string) => string,
  * }} deps
  *   `appsList` = the shell's /api/apps (manifest + instances per app).
  *   `services` = the App Host registry and session check. Without it, every
  *   App Host request is refused.
  *   `embedAncestors` = extra exact origins allowed to frame an `embed=1`
  *   document (5.16): the Terminal's granted embedder (terminal-embed.mjs).
+ *   `sidecarHost` = the network name of an instance's sidecar (default: the
+ *   list's `sidecarHosts`, the runtime's own; tests point it elsewhere).
  */
 export function createAppHostRouter({
   appsList, shellPort = process.env.SHELL_PORT ?? '3000', log = () => {},
   services = async () => null, auth = null, embedAncestors = () => [], env = process.env, appView = null, grantFollower = null,
+  sidecarHost = null,
 }) {
   let apps = null;   // the last app list; null until the first load
   let loading = null;
@@ -334,7 +359,7 @@ export function createAppHostRouter({
     const up = http.request({ host: t.host, port: t.port, method: req.method, path: req.url, headers }, (ures) => {
       // An app server that answers with another app's identity is a stale port.
       const declared = ures.headers['x-aura-app-id'];
-      if (declared && declared !== t.appId) {
+      if (!t.sidecar && declared && declared !== t.appId) {
         ures.resume();
         log('identity-mismatch', name, declared);
         return reply(res, 502, `${t.appName} is restarting`, 'This page reloads by itself.', { refresh: 2 });
@@ -379,8 +404,66 @@ export function createAppHostRouter({
     if (!svc) throw new Error('app host registry unavailable');
     const found = await svc.registry.resolveLabel(host.label);
     if (found.status === 'retired') return { to: 'gone' };
-    if (found.status !== 'active') return { to: 'missing' };
-    return { to: 'host', svc, record: found.record, slot: found.slot, label: host.label, base: host.base };
+    if (found.status === 'active') return { to: 'host', svc, record: found.record, slot: found.slot, label: host.label, base: host.base };
+    // Generated names resolve first (5.7); a reserved one is no manifest host either.
+    if (found.status !== 'unknown') return { to: 'missing' };
+    return manifestRoute(svc, host);
+  }
+
+  /**
+   * A manifest host (D11): the one app that declares this label, and the
+   * active record and slot a live instance of it holds. `target` is null when
+   * no running instance holds the slot.
+   */
+  async function manifestRoute(svc, host) {
+    const reading = resolveManifestHost(await load(), host.label);
+    if (!reading) return { to: 'missing' };
+    const appId = reading.app.manifest.id;
+    const liveIds = new Set((reading.app.instances ?? []).filter((i) => !i.inPool && isLive(i)).map((i) => i.instanceId));
+    const held = await manifestHostSlot(svc.registry, appId, reading.slot, (id) => liveIds.has(id));
+    return {
+      to: 'manifest', svc, label: host.label, base: host.base, spec: reading.host,
+      appName: reading.app.manifest.name ?? appId, appId,
+      record: held?.record ?? null, slot: held?.slot ?? null,
+    };
+  }
+
+  /**
+   * Where a manifest host's request goes: the slot's instance, or its sidecar.
+   * The addresses are the runtime's own (the list's `upstreamHost` and
+   * `sidecarHosts`, AppManager), never a name guessed here. A runtime that
+   * shares the master's network (`upstreamNetwork` other than `bridge`, or
+   * unknown) serves the instance's own port only: another port there could
+   * be another app's server (core manifestHostPortProblem refuses such a
+   * manifest at install).
+   */
+  function manifestTarget(route) {
+    const app = (apps ?? []).find((a) => a.manifest?.id === route.appId);
+    const inst = (app?.instances ?? []).find((i) => i.instanceId === route.slot?.instanceId && !i.inPool && isLive(i));
+    if (!inst) return null;
+    const { spec } = route;
+    if (spec.service) {
+      const tpl = (app.manifest.services ?? []).find((s) => s.name === spec.service);
+      const port = spec.port ?? tpl?.port;
+      const host = sidecarHost ? sidecarHost(inst.instanceId, spec.service) : inst.sidecarHosts?.[spec.service] ?? null;
+      if (!tpl || !port || !host) return null;
+      return { host, port, appId: route.appId, instanceId: inst.instanceId, sidecar: true, appName: route.appName };
+    }
+    if (inst.upstreamNetwork !== 'bridge' && spec.port !== undefined && spec.port !== inst.port) return { refused: true };
+    if (!inst.upstreamHost) return null;
+    return {
+      host: inst.upstreamHost,
+      port: spec.port ?? inst.port, appId: route.appId, instanceId: inst.instanceId, sidecar: false, appName: route.appName,
+    };
+  }
+
+  /**
+   * Headers the manifest host's target gets besides the stripped request: the
+   * forwarded view always; the app's own server also its identity (as on its
+   * App Host, never an owner claim); a sidecar nothing of Aura's.
+   */
+  function manifestExtraHeaders(req, edge, t) {
+    return { ...forwardedHeaders(req, edge), ...(t.sidecar ? {} : { ...identityHeaders(t), [APP_HOST_ROUTE_HEADER]: 'host' }) };
   }
 
   /**
@@ -394,7 +477,17 @@ export function createAppHostRouter({
    */
   async function appSession(route, req, edge) {
     const secure = edge.scheme === 'https';
+    if (!route.record || !route.slot) return null;
     const expected = { aud: edge.origin, label: route.label, installationId: route.record.installationId };
+    // A manifest host reads its own cookie, for exactly the instance holding its slot; never an app or a view cookie.
+    if (route.to === 'manifest') {
+      const own = hostAuth().readCookie(req.headers.cookie, appHostManifestCookieName(secure), {
+        ...expected, host: { name: route.spec.name, instanceId: route.slot.instanceId },
+      });
+      return own ? sessionOf(own, route, req) : null;
+    }
+    // D104 apps.embed (owner decision 2): a signed app-embed cookie for this host decides alone. Live, it is the
+    // session; stale, the request is refused and never falls back to the full, embed or view cookie.
     const framed = hostAuth().readCookie(req.headers.cookie, appHostAppEmbedCookieName(secure), { ...expected, appEmbed: true });
     if (framed) {
       const live = await appEmbedSessionLive(framed, route);
@@ -404,10 +497,16 @@ export function createAppHostRouter({
         return framed;
       }
       staleEmbeds.set(req, framed);
+      return null;
     }
     const payload = hostAuth().readCookie(req.headers.cookie, appHostCookieName(secure), expected)
       ?? hostAuth().readCookie(req.headers.cookie, appHostEmbedCookieName(secure), { ...expected, embed: true })
       ?? hostAuth().readCookie(req.headers.cookie, appHostViewCookieName(secure), { ...expected, view: true });
+    return payload ? sessionOf(payload, route, req) : null;
+  }
+
+  /** A verified cookie's payload as the request's session (its liveness checked), or null. */
+  async function sessionOf(payload, route, req) {
     if (!payload) return null;
     if (payload.view) {
       // D104: no login session behind it; the grant it was issued under, re-checked on every request.
@@ -611,6 +710,17 @@ export function createAppHostRouter({
     return { ancestors, embedders };
   }
 
+  /**
+   * Whether a code's claim is for this route: the installation and slot, and
+   * a manifest host code (`host`) only on that host of the instance holding
+   * the slot. An app code never redeems on a manifest host, nor the reverse.
+   */
+  function handoffFits(route, claim) {
+    if (claim.installationId !== route.record.installationId || claim.slot !== route.slot.slot) return false;
+    if (route.to !== 'manifest') return claim.host === undefined;
+    return claim.embed === undefined && claim.view === undefined && claim.host?.name === route.spec.name && claim.host?.instanceId === route.slot.instanceId;
+  }
+
   function redeemHandoff(route, req, res, edge, pageHeaders) {
     const refuse = () => reply(res, 403, 'This link has expired', 'Open the app from the AuraOS desktop.', { headers: pageHeaders });
     if (req.method !== 'GET') return refuse();
@@ -630,7 +740,7 @@ export function createAppHostRouter({
         res.end();
       });
     }
-    if (!entry || entry.claim.installationId !== route.record.installationId || entry.claim.slot !== route.slot.slot) return refuse();
+    if (!entry || !route.record || !route.slot || !handoffFits(route, entry.claim)) return refuse();
     const location = safeReturnPath(entry.claim.returnPath);
     if (!location) return refuse();
     // D104: a view code is for an app's server, never a browser; it stands on its grant, not a login session.
@@ -645,10 +755,12 @@ export function createAppHostRouter({
       if (!live) return refuse();
       const secure = edge.scheme === 'https';
       const { value, maxAgeSeconds } = hostAuth().sealCookie(entry);
-      // An embed code signs in for its one session only, a view code for reads only, each under its own name.
-      const name = entry.claim.embed ? appHostEmbedCookieName(secure)
-        : entry.claim.view ? appHostViewCookieName(secure)
-          : entry.claim.appEmbed ? appHostAppEmbedCookieName(secure) : appHostCookieName(secure);
+      // An embed code signs in for its one session only, a view code for reads only, an app-embed code for one
+      // consumer's frame, a manifest host for one instance, each under its own name.
+      const name = route.to === 'manifest' ? appHostManifestCookieName(secure)
+        : entry.claim.embed ? appHostEmbedCookieName(secure)
+          : entry.claim.view ? appHostViewCookieName(secure)
+            : entry.claim.appEmbed ? appHostAppEmbedCookieName(secure) : appHostCookieName(secure);
       res.writeHead(303, {
         location,
         'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax`,
@@ -808,6 +920,85 @@ export function createAppHostRouter({
     if (socket.destroyed) unfollowGrant(); else socket.once('close', unfollowGrant);
   }
 
+  /** Who may frame a manifest host: itself, the shell, and the page of the app it belongs to. */
+  function manifestAncestors(route, edge) {
+    const ancestors = ["'self'", originOf(edge.scheme, route.base)];
+    const appHost = route.slot ? buildAppHost(route.slot.label, route.base) : null;
+    if (appHost) ancestors.push(originOf(edge.scheme, appHost));
+    return ancestors;
+  }
+
+  async function serveManifestRequest(route, req, res, edge) {
+    const url = String(req.url ?? '');
+    const pageHeaders = {
+      'content-security-policy': `frame-ancestors ${manifestAncestors(route, edge).join(' ')}`,
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+    };
+    const page = (status, title, body, opts = {}) => reply(res, status, title, body, { ...opts, headers: pageHeaders });
+    if (!url.startsWith('/')) return page(400, 'Bad request', 'This request can\'t be served.');
+    const path = url.split(/[?#]/, 1)[0];
+    if (path === AURA_RESERVED_PATHS.handoff) return redeemHandoff(route, req, res, edge, pageHeaders);
+    if (!route.slot) return page(503, `${route.appName} is not running`, 'Open the app again from the AuraOS desktop.');
+
+    const session = await appSession(route, req, edge);
+    if (!session) return page(401, 'Open this app from AuraOS', 'This address needs a sign-in from its app on the AuraOS desktop.');
+    // I.2 (D82): the same gate as the app's own host, so a member reaches only its own instance's hosts.
+    if (!(await hostGate(route, req, 'app-hosts', req.method))) {
+      return page(403, 'Request refused', 'This sign-in may not open this app.');
+    }
+    if (browserBoundaryError(req, { policy: 'app', origin: edge.origin, path })) {
+      return page(403, 'Request refused', 'This request came from another origin.');
+    }
+    // No gateway, runtime or lifecycle route on a manifest host: it is not the app.
+    if (isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return page(404, 'Not found', 'This path is reserved by AuraOS.');
+
+    const t = manifestTarget(route);
+    if (t?.refused) return page(404, 'No app here', 'This host names a port its app may not serve.');
+    if (!t) return page(503, `Starting ${route.appName}…`, 'This page reloads by itself when it is up.', { refresh: 2 });
+    const headers = appRequestHeaders(req, 'app-hosts-http');
+    for (const [k, v] of Object.entries(manifestExtraHeaders(req, edge, t))) headers.push(k, v);
+    const ancestors = manifestAncestors(route, edge);
+    pipeHttp(route.label, t, req, res, headers, (raw) => appResponseHeaders(raw, ancestors, { hostOnly: true }));
+  }
+
+  async function serveManifestUpgrade(route, req, socket, head, edge) {
+    let reported = false;
+    const reportUpgrade = (status) => {
+      if (reported) return;
+      reported = true;
+      reportSurface({ subject: 'app-hosts', method: 'UPGRADE', identity: hostIdentity(route, req), appId: route.appId, status });
+    };
+    const fail = (status, text) => {
+      reportUpgrade(status);
+      try { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { /* gone */ }
+    };
+    socket.on('error', () => {});
+    const url = String(req.url ?? '');
+    // Not even the gateway's mux: a manifest host has no `/_aura/*`.
+    if (!url.startsWith('/') || isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return fail(404, 'Not Found');
+    if (req.headers.origin !== edge.origin) return fail(403, 'Forbidden');
+    let t;
+    try {
+      const session = await appSession(route, req, edge);
+      if (!session) return fail(401, 'Unauthorized');
+      if (!(await hostGate(route, req, 'app-hosts', 'UPGRADE'))) {
+        return fail(403, 'Forbidden');
+      }
+      t = manifestTarget(route);
+    } catch { return fail(503, 'Service Unavailable'); }
+    if (t?.refused) return fail(404, 'Not Found');
+    if (!t) return fail(503, 'Service Unavailable');
+    const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
+    const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];
+    for (let i = 0; i + 1 < raw.length; i += 2) lines.push(`${raw[i]}: ${raw[i + 1]}`);
+    for (const [k, v] of Object.entries(manifestExtraHeaders(req, edge, t))) lines.push(`${k}: ${v}`);
+    pipeUpgrade(route.label, t, socket, head, lines, reportUpgrade, fail);
+    // The socket ends with the sign-in it opened on (M4).
+    const unfollow = followIdentity(hostIdentity(route, req), () => socket.destroy());
+    socket.once('close', unfollow);
+  }
+
   function refuse(event, target, status, title, body, opts = {}) {
     if (event === 'request') return reply(target, status, title, body, opts);
     target.on('error', () => {});
@@ -823,15 +1014,16 @@ export function createAppHostRouter({
       // An App Host name no app uses is never the desktop, nor its API.
       if (route.to === 'missing') return refuse(event, target, 404, 'Not Found', 'No app uses this address.');
       const edge = requestEdge(req, env);
+      const manifest = route.to === 'manifest';
       if (event === 'request') {
         const method = req.method;
         target.once('close', () => reportSurface({
-          subject: 'app-hosts', method, identity: hostIdentity(route, req), appId: route.record.appId,
+          subject: 'app-hosts', method, identity: hostIdentity(route, req), appId: manifest ? route.appId : route.record.appId,
           status: target.headersSent ? target.statusCode : 0,
         }));
-        await serveHostRequest(route, req, target, edge);
+        await (manifest ? serveManifestRequest : serveHostRequest)(route, req, target, edge);
       }
-      else await serveHostUpgrade(route, req, target, rest[1], edge);
+      else await (manifest ? serveManifestUpgrade : serveHostUpgrade)(route, req, target, rest[1], edge);
     } catch (err) {
       log('route-failed', err?.name ?? 'error');
       if (event === 'request' && target.headersSent) { target.destroy(); return; }

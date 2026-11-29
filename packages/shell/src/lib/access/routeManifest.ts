@@ -346,6 +346,12 @@ const routes: RouteAccessManifest['routes'] = {
     methods: { POST: rule(OWNER, 'session', { memberPermissions: [], ...why(
       'The owner\'s desktop; a member\'s (I.2, D82) only into an instance of its own whose app it holds app.use:<installationId> for, which the handler checks (the body names the instance).') }) },
   },
+  // D11: an instance's page signs the browser in to one of its own manifest hosts.
+  // The route binds the code to that host, the caller's slot and instance and its owner session.
+  '/api/app-hosts/host-handoff': {
+    methods: { POST: rule(['own-instance'], 'system', { credentials: ['gateway'], guard: 'rule', ...why(
+      'Only an app\'s own App Host page, through its gateway (a verified instance acting in the owner\'s live session): the code is for the caller\'s own declared host and slot, never another app\'s.') }) },
+  },
   // D104 `apps.view`: an app's own server (its instance token) asks for a view
   // handoff to another app; the handler checks the manifest, the target and
   // the owner's grant (202 needs-approval until then), and says what is missing.
@@ -713,6 +719,16 @@ const routes: RouteAccessManifest['routes'] = {
   // New in Phase 3, so held to its rule in every mode (L1).
   '/api/terminal/sessions/screen': {
     methods: { GET: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.screen.read'], guard: 'rule' }) },
+  },
+  // Programmatic input (5.16): both grants; forwarded to the Terminal, audited (lib/terminalInput.ts).
+  // New, so held to its rule in every mode.
+  '/api/terminal/sessions/input': {
+    methods: { POST: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.sessions.input'], guard: 'rule' }) },
+  },
+  // An agent's raw Claude Code transcript: both grants; the shell finds the file (lib/terminalTranscript.ts).
+  // New, so held to its rule in every mode.
+  '/api/terminal/sessions/transcript': {
+    methods: { GET: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.agent.transcript.read'], guard: 'rule' }) },
   },
   // TerminalX's agent watch: the sessions' agent events, which the list already shows.
   // New in Phase 3, so held to their rule in every mode (`guard: 'rule'`).

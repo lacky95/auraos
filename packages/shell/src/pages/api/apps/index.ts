@@ -28,6 +28,10 @@ export const GET: APIRoute = () => {
       // System Terminal listens only on its private network, D58). Null when
       // its runner no longer tracks it. The owner and the shell read this list.
       upstreamHost: mgr.getUpstreamUrl(inst.instanceId)?.host ?? null,
+      // D11 manifest hosts (server/app-hosts.mjs): the runtime's network model (`bridge`: its
+      // own namespace, any port in it) and where each running OS sidecar is reached.
+      upstreamNetwork: mgr.instanceCapabilities(inst.instanceId)?.network ?? null,
+      sidecarHosts: Object.fromEntries(mgr.getSidecars(inst.instanceId).filter((s) => s.managedBy === 'os').map((s) => [s.service, s.id])),
     })),
     activities: mgr.getActivitiesByApp(manifest.id),
   }));

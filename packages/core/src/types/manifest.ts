@@ -64,6 +64,20 @@ export const BUILTIN_PERMISSIONS = [
    */
   'terminal.screen.read',
   /**
+   * Programmatic input into the owner's Terminal (5.16), together with
+   * `terminal.sessions.list`: type text and send keys into a listed session
+   * (`POST /api/terminal/sessions/input`). It acts as the owner, so every
+   * call is audited. Privileged like `terminal.embed`.
+   */
+  'terminal.sessions.input',
+  /**
+   * Read the raw Claude Code transcript (JSONL) of a listed Terminal
+   * session's agent, together with `terminal.sessions.list`
+   * (`GET /api/terminal/sessions/transcript`). The shell finds the file;
+   * the app never names a path. Privileged like `terminal.embed`.
+   */
+  'terminal.agent.transcript.read',
+  /**
    * Ask the owner to confirm an action in the shell's own dialog
    * (`osClient.user.confirm`, D49). The app gets back only whether the owner
    * confirmed and a single-use approval id; never a password. ENFORCED:
@@ -1091,4 +1105,23 @@ export function resolveProxyConfig(manifest: AppManifest): ProxyConfig {
 /** The upstream path of a lifecycle hook. The machine proxy strips its prefix, so every app serves these at the root. */
 export function lifecyclePath(hook: string): string {
   return `/api/lifecycle/${hook}`;
+}
+
+/**
+ * Why a manifest host may not name its `port`, or null (D11). A manifest
+ * schema rule on its declared `sandbox` (a manifest parse has no registry):
+ * the App Host router decides on the runtime's own network model. A host without
+ * `service` reaches the app's own server: in a container app that is its own
+ * container, any port in it; a PRoot app shares the master's network, so its
+ * host serves the instance's own port only and `port` must be left out (a
+ * port there could be another app's server).
+ */
+export function manifestHostPortProblem(
+  manifest: { sandbox?: string },
+  host: { name: string; service?: string; port?: number },
+): string | null {
+  if (host.service || host.port === undefined || manifest.sandbox === 'container') return null;
+  return `hosts: '${host.name}' names port ${host.port} without a service, which only a container app may `
+    + '(a port in its own container). A PRoot app\'s host serves its own server: leave out "port", '
+    + 'or set "sandbox": "container"';
 }

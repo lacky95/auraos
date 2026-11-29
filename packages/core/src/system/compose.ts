@@ -30,6 +30,7 @@ import { installAppHostServicesFactory, type AppHostServices } from '../app-host
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../app-hosts/lifecycle.js';
 import { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
+import { manifestHostPortProblem } from '../types/manifest.js';
 import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
 
 function registry() {
@@ -140,7 +141,7 @@ export function createAuthServices(): AuthServices {
 
 /** The App Host registry, lifecycle and guard on the central Valkey. Constructing never connects. */
 export function createAppHostServices(): AppHostServices {
-  const guard = new ManifestHostGuard();
+  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
   const svc: AppHostServices = {
     guard,
     manifestHostNames: () => [],

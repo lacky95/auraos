@@ -19,10 +19,8 @@ combine both.
 
 A sidecar spawned with either option gets **its own** mount root at
 `/mnt/aura` (`aura/mounts/<instanceId>--<name>` on the app-data volume) and
-`AURA_MOUNT_ROOT=/mnt/aura` in its env. Unlike an
-[app-managed sidecar](/docs/sidecars/app-managed#differences-from-the-os-path),
-it sees every mount, including ones that existed before it started: the OS
-applies them after the container is up.
+`AURA_MOUNT_ROOT=/mnt/aura` in its env. It sees every mount, including ones
+that existed before it started: the OS applies them after the container is up.
 
 ## Own mounts
 

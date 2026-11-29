@@ -179,6 +179,8 @@ export interface AppHostHandoffClaim {
   view?: AppHostViewClaim;
   /** A restricted sign-in for this app framed in another app's page (D104, `apps.embed`). */
   appEmbed?: AppHostViewClaim;
+  /** A sign-in to one manifest host of one instance (D11), never to the app. */
+  host?: AppHostManifestClaim;
   iat: number;
   exp: number;
 }
@@ -193,6 +195,16 @@ export interface AppHostViewClaim {
   by: string;
   byInstallation: string;
   grantedAt: number;
+}
+
+/**
+ * Which manifest host (`hosts[]` name) of which instance a code or cookie is
+ * for (D11). Its cookie has its own name and signature: no gateway, no app
+ * session, no instance token, no owner claim.
+ */
+export interface AppHostManifestClaim {
+  name: string;
+  instanceId: string;
 }
 
 /**
@@ -220,6 +232,8 @@ export interface AppHostCookiePayload {
   view?: AppHostViewClaim;
   /** Present only on the restricted app-embed cookie (D104 `apps.embed`), which has its own name. */
   appEmbed?: AppHostViewClaim;
+  /** Present only on a manifest host cookie, which has its own name and signature. */
+  host?: AppHostManifestClaim;
   iat: number;
   exp: number;
 }

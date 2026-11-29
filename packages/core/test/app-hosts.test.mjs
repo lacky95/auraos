@@ -12,7 +12,7 @@ import {
   appHostUrl, hostConflicts, isRawIpHost, isValidHostName, parseAppHost,
 } from '../dist/app-hosts/appHosts.js';
 import { InterfaceRegistry } from '../dist/interfaces/InterfaceRegistry.js';
-import { AppManifestSchema } from '../dist/types/manifest.js';
+import { AppManifestSchema, manifestHostPortProblem } from '../dist/types/manifest.js';
 
 function manifest(over = {}) {
   return AppManifestSchema.parse({
@@ -135,4 +135,12 @@ test('hostConflicts: another app holding a name conflicts; the same app never do
     [{ name: 'marklayer', heldBy: 'io.lakner.marklayer' }],
   );
   assert.deepEqual(hostConflicts({ appId: 'io.acme.notes', hosts: [{ name: 'notes' }] }, installed), []);
+});
+
+test('manifestHostPortProblem: a PRoot app\'s host may not name a port without a service (D11)', () => {
+  assert.match(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'peek', port: 4004 }), /only a container app may/);
+  assert.match(manifestHostPortProblem({}, { name: 'peek', port: 4004 }), /leave out "port"/);
+  assert.equal(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'own' }), null);
+  assert.equal(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'ui', service: 'worker', port: 8787 }), null);
+  assert.equal(manifestHostPortProblem({ sandbox: 'container' }, { name: 'peek', port: 4004 }), null);
 });

@@ -21,7 +21,7 @@ Answer these about the app you want to bring in:
 | Does it need **other services** (Postgres, Redis, a worker)? | Each one is another sidecar template, so start order and the wiring between them become your job. |
 | Does it need **secrets on first run** (admin key, DB password, encryption salt)? | Then you need a setup step and must pass the values at spawn time. See [strategy D](#d-sidecar-with-a-setup-step). |
 | How long is its **first boot**? | Database migrations can take minutes. Plan for readiness polling, not one long request. |
-| Does it need **docker itself**? | Only then is the [app-managed](/docs/sidecars/app-managed) path right. |
+| Does it need **docker itself**? | Apps have no docker socket: run each image as an OS sidecar instead. |
 
 Then pick:
 
@@ -29,9 +29,8 @@ Then pick:
 |---|---|---|
 | **A. Native app** | The UI is small, or you want it to feel like AuraOS. You rebuild it as an Astro app and call the original's API or library. | [Develop an app](/docs/develop-an-app) |
 | **B. Direct process** | A single binary or package, no foreign image. It runs inside the app container behind a small lifecycle wrapper. | `com.aura.registry` |
-| **C. Sidecar, zero-config** | A Docker image that starts without first-run input. `createSidecars().listen()` does everything. | [Bring-your-own-runtime](/docs/bring-your-own-runtime), `com.aura.hermes` |
+| **C. Sidecar, zero-config** | A Docker image that starts without first-run input. `createSidecars().listen()` does everything. | [Bring-your-own-runtime](/docs/bring-your-own-runtime), `io.lakner.trilium` |
 | **D. Sidecar with a setup step** | A Docker image that needs generated secrets, a database, or a first-run form. | `io.lakner.litellm` |
-| **E. App-managed docker** | The app must run docker itself (an agent that spawns its own sandboxes). | [App-managed sidecars](/docs/sidecars/app-managed) |
 
 ## A. Native app
 

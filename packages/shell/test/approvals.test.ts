@@ -541,6 +541,11 @@ test('adapter change (audit #1): an app has the Terminal install its session hoo
   assert.match(first?.body.display.details[0], /~\/\.agent-a\/settings\.json, ~\/\.agent-b\/conf/);
   const id = first!.body.approvalId as string;
   assert.equal((await ask('install', { 'x-aura-approval': id }))?.status, 202, 'not approved yet');
+  // Owner decision 2026-11-29: deferrable (D102). Held, it is still pending: presenting it activates nothing.
+  assert.equal(first?.body.class, 'deferrable');
+  assert.equal((await decide(id, 'hold')).status, 200);
+  const held = await ask('install', { 'x-aura-approval': id });
+  assert.equal(held?.status, 202, 'held: not approved, the change does not go ahead');
   await decide(id, 'approve');
   assert.equal(await ask('install', { 'x-aura-approval': id }), null, 'goes ahead');
   assert.equal((await ask('install', { 'x-aura-approval': id }))?.status, 202, 'single use');

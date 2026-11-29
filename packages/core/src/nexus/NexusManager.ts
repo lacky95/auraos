@@ -18,15 +18,17 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
+import { refusedStoreInstallFiles } from '../scopes/scaffoldPayload.js';
 import { Resolver } from './Resolver.js';
 
 type OsEventBus = typeof OsEventBusSingleton;
 import { CatalogAggregator } from './CatalogAggregator.js';
 import { Installer, removeContained } from './Installer.js';
-import { NexusValidationError, validateStagedDir } from './Validator.js';
+import { InstallRefusedError, NexusValidationError, validateStagedDir } from './Validator.js';
 import { operationalBlock, OperationalBlockError } from '../contract/types.js';
 import { AuraError } from '../errors/auraError.js';
 import { hostConflicts, isProtectedHostName, type HostClaim } from '../app-hosts/appHosts.js';
+import { manifestHostPortProblem } from '../types/manifest.js';
 import type { AppHostLifecycle, AppIdentityFacts, AppRestoreCheck } from '../app-hosts/lifecycle.js';
 import { fetchLocal } from './Fetchers/LocalFetcher.js';
 import { fetchGit } from './Fetchers/GitFetcher.js';
@@ -109,9 +111,9 @@ export interface NexusManagerOpts {
    *  avoid a NexusManager→AppManager import cycle. */
   onAppChanged?: (appId: string) => void;
   /**
-   * Installs an app's dependencies in the throwaway builder (P5-3,
-   * `AppManager.provisionApp`). Injected by the singleton; without it the
-   * install leaves provisioning to the first start.
+   * Installs an app's dependencies — install scripts included — in the
+   * throwaway builder (P5-3, `AppManager.provisionApp`). Injected by the
+   * singleton; without it the install leaves provisioning to the first start.
    */
   provision?: (appId: string, onLine: (line: string) => void) => Promise<{ ok: boolean; ran: boolean; output: string }>;
   /**
@@ -463,6 +465,21 @@ export class NexusManager {
       let manifest = validateStagedDir(stagingDir);
       // App host names are global: `{name}--{host}` must route to ONE app.
       keys.add(manifest.id); this.installing.add(manifest.id);
+      // The OS installs the app's dependencies (the throwaway builder) from
+      // its package.json, package-lock.json and .npmrc: none of them may steer
+      // that install to another source. Refused before the owner's
+      // approval and before anything is written.
+      const refused = refusedStoreInstallFiles(stagingDir);
+      if (refused.length) {
+        throw new InstallRefusedError({
+          error: 'refused-file',
+          message: `${manifest.id} contains ${refused.length === 1 ? 'an install input' : 'install inputs'} the shell does not install from: ${refused.map((r) => r.file).join(', ')}. Nothing was installed.`,
+          category: 'invalid-request',
+          hint: 'Publish the app with registry dependencies, a registry package-lock.json and the AuraOS .npmrc only; anything else belongs to the app\'s own sandbox (its entrypoint).',
+          target: manifest.id,
+          details: { refused },
+        });
+      }
       yield { type: 'validate.done', manifest };
       // The start gate (D48, D108 A1): an app this AuraOS would never start (a newer Aura contract,
       // setup/profiles before the setup engine) is refused before anyone is asked (install, update, patch activation).
@@ -915,6 +932,10 @@ export class NexusManager {
       add(c.name, `hosts: '${c.name}' is already the app host of ${c.heldBy}`);
     }
     const own = new Set(claims.filter((c) => c.appId === manifest.id).flatMap((c) => c.hosts.map((h) => h.name)));
+    for (const host of manifest.hosts) {
+      const port = manifestHostPortProblem(manifest, host);
+      if (port) add(host.name, port);
+    }
     for (const { name } of manifest.hosts) {
       if (this.hostLifecycle) {
         for (const p of await this.hostLifecycle.manifestHostProblems(manifest.id, [name], own)) add(name, p);

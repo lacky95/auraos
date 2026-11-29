@@ -34,7 +34,7 @@ import { ProotRunner, killProcessGroup } from './ProotRunner.js';
 import { BASE_IMAGE } from './BaseImage.js';
 import { buildSpawnSpec, runnerContextOf } from '../runtimes/spawnSpec.js';
 import { ContainerRunner } from './ContainerRunner.js';
-import { appFingerprint, buildFailureReason, discardBuildStaging, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
+import { appFingerprint, buildFailureReason, clearBuildSnapshot, discardBuildStaging, sweepBuildSnapshots, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
 import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
@@ -739,7 +739,16 @@ export class AppManager {
     const settle = new Map<string, (id: string | null) => void>();
     for (const e of entries) this.respawns.set(e.formerInstanceId, new Promise((r) => settle.set(e.formerInstanceId, r)));
     this.respawnArmed = true;
-    OsEventBus.on('os:shuttingDown', () => { this.respawnFrozenUntil = Date.now() + RESPAWN_FREEZE_MS; });
+    OsEventBus.on('os:shuttingDown', (e) => {
+      // A restart without restoring (`aura restart os --no-restore`, the owner's `os/restoreSession` off) brings
+      // nothing back, PRoot instances included (M5, as the desktop restore did before 5b RS): an empty record.
+      if (e?.restore === false) {
+        const empty = { v: 1 as const, entries: [] };
+        if (writeRespawnRecord(this.dataDir, empty)) this.respawnLast = JSON.stringify(empty);
+        else console.warn('[AppManager] respawn record: cannot clear it for a restart without restoring');
+      }
+      this.respawnFrozenUntil = Date.now() + RESPAWN_FREEZE_MS;
+    });
     void (async () => {
       for (const e of entries) {
         let to: string | null = null;
@@ -1597,14 +1606,15 @@ export class AppManager {
 
   /** One app build at a time (each is a capped container, still heavy). */
   private buildChain: Promise<unknown> = Promise.resolve();
-
   /**
    * `astro build` an app (ContainerRunner.buildApp — a throwaway container)
    * and stamp the build with the fingerprint of the sources it was made from.
    * Skips apps that can't run from a build, and — unless `force` — apps whose
    * build is current. Running instances keep their mode until they restart,
-   * and keep loading their own chunks: the build is staged and merged in
-   * (installBuild), and old files are only pruned when nothing runs from them.
+   * and keep loading their own chunks: each production start runs from its
+   * own copy of the build (appBuild.ts prepareServe), and the build is staged
+   * and merged in (installBuild), old files pruned only when no instance
+   * exists (instances adopted from before the copies, D12 R2).
    */
   async buildApp(appId: string, opts: { force?: boolean } = {}): Promise<{
     appId: string; ok: boolean; built: boolean; skipped?: string; output?: string; ms: number; state: ServeState | null;
@@ -1631,7 +1641,8 @@ export class AppManager {
         prepareBuildStaging(manifest.appDir);
         res = await this.builder(DEFAULT_BUILD_LIMITS).build({ appId, appDir: manifest.appDir, limits: DEFAULT_BUILD_LIMITS });
         if (res.ok) {
-          installBuild(manifest.appDir, { prune: this.getInstancesByApp(appId).length === 0 });
+          // While the boot adoption scan is pending, survivors of the last shell are unknown: keep their files.
+          installBuild(manifest.appDir, { prune: !this.adoptionPending && this.getInstancesByApp(appId).length === 0 });
           writeBuildStamp(manifest.appDir, fingerprint);
         }
       } catch (err) {
@@ -2073,6 +2084,13 @@ export class AppManager {
     await this.osSidecars.reconcile(new Set(this.instances.keys())).catch((err: unknown) => {
       console.warn(`[AppManager] OS sidecar reconcile failed: ${(err as Error).message}`);
     });
+    // Copies of the build whose instance did not survive (appBuild.ts prepareServe).
+    try {
+      const swept = sweepBuildSnapshots(this.dataDir, new Set(this.instances.keys()));
+      if (swept.length) console.log(`[AppManager] dropped ${swept.length} build cop${swept.length === 1 ? 'y' : 'ies'} of instances that did not survive`);
+    } catch (err) {
+      console.warn(`[AppManager] build copy sweep failed: ${(err as Error).message}`);
+    }
     try {
       this.mounts.reconcile(new Set([...this.instances.keys(), ...this.osSidecars.liveConsumerKeys()]));
       this.portExpose.reconcile(new Set(this.instances.keys()));
@@ -3085,6 +3103,12 @@ export class AppManager {
         nonRoot = spawnCtx.identity;
         await this.prepareNonRootStart(appId, manifest, appDir, instanceDataDir, nonRoot, installation?.installationId ?? null, spawnCtx.home);
       }
+      if (!spawnCtx.identity?.approvedRoot && !nonRoot && needsProvisioning(appDir, manifest.runtime === 'raw' ? 'raw' : 'astro')) {
+        // A root app: dependencies (and their install scripts) come from the builder too (option C, 0.0.60),
+        // not from the sandbox's own fallback install, which runs no scripts.
+        const p = await this.provisionApp(appId, { appDir }).catch((err: Error) => ({ ok: false, ran: true, output: err.message }));
+        if (!p.ok) console.warn(`[AppManager] ${appId}: the builder could not install its dependencies; its sandbox installs them without install scripts: ${p.output.trim().split('\n').slice(-3).join(' | ')}`);
+      }
       // A user's session host runs from its current production build only (owner, 2026-11-26): built
       // here when it is not, through the one build path; never a dev server, Developer Mode or not.
       // The owner's explicit dev run of the Terminal is a Preview (its own workspace, its own caches).
@@ -3435,6 +3459,7 @@ export class AppManager {
     // Clear instance after destroy
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runnerOf(instanceId).clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.instanceHomes.delete(instanceId);
@@ -3514,6 +3539,7 @@ export class AppManager {
     }
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runnerOf(instanceId).clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.instanceHomes.delete(instanceId);
@@ -4459,6 +4485,8 @@ export class AppManager {
         // never passed a normal teardown path.
         this.interfaces.unregisterInstance(inst);
         this.releaseHostSlot(inst.appId, inst.instanceId);
+        // A crash (or a failed spawn) never passed destroy: its copy of the build goes with the record.
+        clearBuildSnapshot(this.dataDir, inst.instanceId);
         this.instances.delete(inst.instanceId);
         this.instanceHomes.delete(inst.instanceId);
         this.instanceInfra?.delete(inst.instanceId);

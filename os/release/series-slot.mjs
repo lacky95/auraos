@@ -3,7 +3,7 @@
 // into release.json and into the `system.release.activate` approval binding,
 // so the binding's shape does not change when Phase 7 fills it.
 //
-// Phase 7 (stream S, system patch engine) reads `patches/system/aura-patches.yaml`
+// Phase 7 (stream S, system patch engine) reads `patches/system/aura-patches.json`
 // with core's series library, applies it to the staging tree (`applySeries`)
 // right after the staged-tree check, and passes the same { base, order } here:
 // `seriesDigest` is the one digest function for both sides.

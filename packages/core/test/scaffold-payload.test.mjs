@@ -5,17 +5,23 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { refusedScaffoldFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS } from '../dist/scopes/scaffoldPayload.js';
+import { refusedScaffoldFiles, refusedStoreInstallFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS } from '../dist/scopes/scaffoldPayload.js';
 import { AURA_NPMRC } from '../dist/scopes/portability.js';
 import {
-  installAppDepsUnprivileged, INSTALL_GID, INSTALL_UID, unprivilegedInstallEnv, unprivilegedPnpm,
+  installAppDepsUnprivileged, INSTALL_GID, INSTALL_UID,
+  unprivilegedInstallEnv, unprivilegedPnpm,
 } from '../dist/app-manager/unprivilegedInstall.js';
 
-const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+/** Root with the capabilities an install's uid drop needs (a check container's root has none). */
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0 && (() => {
+  const probe = mkdtempSync(join(tmpdir(), 'aura-cap-'));
+  try { chownSync(probe, 65534, 65534); return true; } catch { return false; } finally { rmSync(probe, { recursive: true, force: true }); }
+})();
 
 /** What `aura dev new` renders for a user-scope app (the template package.json after portPackageJsonForScope). */
 const template = () => [
@@ -105,7 +111,7 @@ test('without pnpm for an unprivileged install it fails closed (no root fallback
   assert.equal(calls.length, 0);
 });
 
-test('the install runs as the unprivileged uid with the safe flags, and the app is root-owned afterwards', { skip: !isRoot && 'needs root (chown)' }, () => {
+test('the install runs as the unprivileged uid with the safe flags, and the app is root-owned afterwards', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'aura-af1-'));
   const dest = join(root, 'app'); mkdirSync(dest);
   writeFileSync(join(dest, 'package.json'), '{}');
@@ -134,7 +140,7 @@ test('the install runs as the unprivileged uid with the safe flags, and the app 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('real pnpm: a payload\'s lifecycle scripts do not run, and a root-only file: dependency is unreadable', { skip: !isRoot && 'needs root (setuid)' }, (t) => {
+test('real pnpm: a payload\'s lifecycle scripts do not run, and a root-only file: dependency is unreadable', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, (t) => {
   const root = mkdtempSync(join(tmpdir(), 'aura-af1-real-'));
   chmodSync(root, 0o755); // the install user must reach the tools copy and the app (production: /data/aura, 0755)
   const paths = { storeDir: join(root, 'store'), toolsDir: join(root, 'tools') };
@@ -155,3 +161,69 @@ test('real pnpm: a payload\'s lifecycle scripts do not run, and a root-only file
     assert.equal(statSync(dest).uid, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// ── Nexus store installs (L5 hotfix: no install script as root in the shell) ──────────────────────────────────
+
+/** A store app tree as live apps ship it: an older AuraOS .npmrc wording, a `pnpm` field, an npmjs lockfile. */
+function storeApp(root, { npmrc, pkg = {}, lock } = {}) {
+  const dir = join(root, 'app'); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, '.npmrc'), npmrc ?? AURA_NPMRC.replace('`aura install sdk`', '`aura sdk install`'));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({
+    name: 'io.example.store', version: '0.1.0', private: true,
+    dependencies: { astro: '^7.4.13' }, auraDependencies: { '@aura/app-sdk': '^0.0.1' },
+    pnpm: { onlyBuiltDependencies: ['esbuild'] }, ...pkg,
+  }));
+  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify(lock ?? { lockfileVersion: 3, packages: {
+    '': { name: 'io.example.store' },
+    'node_modules/astro': { version: '7.4.13', resolved: 'https://registry.npmjs.org/astro/-/astro-7.4.13.tgz' },
+    'node_modules/@aura/app-sdk': { version: '0.0.1' },
+  } }));
+  return dir;
+}
+
+test('store install inputs: the apps live ships are accepted (AuraOS .npmrc in either wording, pnpm field, npmjs lockfile)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-nis-'));
+  try { assert.deepEqual(refusedStoreInstallFiles(storeApp(root)), []); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('store install inputs: a foreign .npmrc is refused by its setting names, never its values', () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-nis-'));
+  try {
+    const r = refusedStoreInstallFiles(storeApp(root, { npmrc: `${AURA_NPMRC}ignore-scripts=false\n//npm.example/:_authToken=SECRET-VALUE\nregistry=http://127.0.0.1:9/\n` }));
+    assert.deepEqual(r.map((x) => x.file), ['.npmrc']);
+    assert.match(r[0].reason, /ignore-scripts, \/\/npm\.example\/:_authToken, registry/);
+    assert.doesNotMatch(r[0].reason, /SECRET-VALUE|127\.0\.0\.1/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('store install inputs: non-registry dependencies, malformed @aura entries, foreign or linked lockfile entries, symlinks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-nis-'));
+  try {
+    const dir = storeApp(root, {
+      pkg: { dependencies: { astro: '^7.4.13', evil: 'git+https://example.invalid/x.git', local: 'file:/root' }, auraDependencies: { '@aura/../../etc': '0.0.1' } },
+      lock: { lockfileVersion: 3, packages: {
+        'node_modules/a': { version: '1.0.0', resolved: 'http://127.0.0.1:6379/a.tgz' },
+        'node_modules/b': { link: true, resolved: '../b' },
+        'node_modules/c': { version: '1.0.0', resolved: 'https://registry.npmjs.org/c/-/c-1.0.0.tgz' },
+      } },
+    });
+    assert.deepEqual(refusedStoreInstallFiles(dir).map((x) => x.file), [
+      'package.json: dependencies.evil', 'package.json: dependencies.local', 'package.json: auraDependencies.@aura/../../etc',
+      'package-lock.json: node_modules/a', 'package-lock.json: node_modules/b',
+    ]);
+    rmSync(join(dir, '.npmrc')); symlinkSync('/etc/hostname', join(dir, '.npmrc'));
+    assert.ok(refusedStoreInstallFiles(dir).some((x) => x.file === '.npmrc' && /symlink/.test(x.reason)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** npm and aura stand-ins: log who ran them, where, with what, and whether a shell secret reached them. */
+function fakeTools(root) {
+  const bin = join(root, 'bin'); mkdirSync(bin);
+  const log = join(root, 'calls.log');
+  const tool = (name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} uid=$(id -u) cwd=$PWD secret=\${AURA_NIS_SECRET:-none} $*" >> ${log}\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+  tool('npm', 'mkdir -p node_modules/.bin node_modules/dep && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro && printf \'{"name":"dep","version":"1.0.0","scripts":{"postinstall":"id"}}\' > node_modules/dep/package.json');
+  tool('aura', 'mkdir -p node_modules/@aura/app-sdk');
+  writeFileSync(log, ''); chmodSync(log, 0o666);
+  return { bin, log };
+}

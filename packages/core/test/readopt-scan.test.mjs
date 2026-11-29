@@ -7,7 +7,7 @@
 // A fake `docker` on PATH answers the scan (no Docker needed).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -294,4 +294,36 @@ test('adopting a survivor on a port another instance holds says so (and keeps bo
   try { assert.equal(await adopt(), true); } finally { console.warn = warn; }
   assert.ok(fake.instances.has('io.ex.board') && fake.ports.isInUse(4002));
   assert.ok(warned.some((m) => /io\.ex\.board on port 4002, which com\.aura\.browser holds too/.test(m)), warned.join('\n'));
+});
+
+// Build isolation (owner decision 2A, R2): each production start runs from its own copy of the build
+// (appBuild.ts prepareServe, <data>/aura/runtime/<inst>/dist). A shell restart must leave no orphaned copies, and
+// must not take one away from a survivor.
+test('after adoption the copies of the build of instances that did not survive are dropped; survivors keep theirs', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'readopt-copies-'));
+  try {
+    for (const id of ['com.aura.terminal-1', 'com.aura.terminal-2']) {
+      mkdirSync(join(data, 'aura', 'runtime', id, 'dist', 'server'), { recursive: true });
+      writeFileSync(join(data, 'aura', 'runtime', id, 'dist', 'server', 'entry.mjs'), 'x');
+      mkdirSync(join(data, 'aura', 'runtime', id, 'tools'), { recursive: true });
+    }
+    const fake = {
+      dataDir: data,
+      instances: new Map([['com.aura.terminal-1', { instanceId: 'com.aura.terminal-1' }]]),
+      osSidecars: { reconcile: async () => {}, liveConsumerKeys: () => [] },
+      mounts: { reconcile: () => {} },
+      portExpose: { reconcile: () => {} },
+    };
+    await AppManager.prototype.reconcileSurvivors.call(fake);
+    assert.ok(existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-1', 'dist', 'server', 'entry.mjs')), 'the survivor keeps its copy');
+    assert.ok(!existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-2', 'dist')), 'the gone instance\'s copy is dropped');
+    assert.ok(existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-2', 'tools')), 'only the copy');
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
+test('build copies: dropped on both destroy paths and with a dead record; no prune while the survivors are unknown', () => {
+  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
+  assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 3);
+  const build = src.slice(src.indexOf('async buildApp('), src.indexOf('private async ensureProductionBuild('));
+  assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.adoptionPending && this\.getInstancesByApp\(appId\)\.length === 0 \}\)/);
 });

@@ -38,7 +38,7 @@ const apps = new Map([
   // Phase 6 rename: a manifest that still requests the deprecated name.
   ['com.example.legacy', { permissions: ['system.notifications', 'notifications.desktopModal'], scope: 'user' }],
   // D25: an app that requests the owner's Terminal grants.
-  ['com.example.embedder', { permissions: ['terminal.embed', 'terminal.sessions.list', 'terminal.screen.read'], scope: 'user' }],
+  ['com.example.embedder', { permissions: ['terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read'], scope: 'user' }],
   // Phase 3: an app that declares an OS-wide KV write.
   ['com.example.themer', { permissions: ['system.kv.os.theme.write'], scope: 'user' }],
 ]);
@@ -439,6 +439,17 @@ test('terminal.embed, terminal.sessions.list and terminal.screen.read: requested
   assert.equal((await authz.authorize(inst('com.example.embedder'), 'terminal.screen.read')).allow, true);
   await grants.revoke(app, 'terminal.screen.read');
   assert.equal((await authz.authorize(inst('com.example.embedder'), 'terminal.screen.read')).allow, false);
+  // 5.16 programmatic input and the agent transcript: each its own grant, revocable.
+  for (const perm of ['terminal.sessions.input', 'terminal.agent.transcript.read']) {
+    assert.ok(PRIVILEGED_PERMISSIONS.includes(perm) && ENFORCED_PERMISSIONS.includes(perm), perm);
+    assert.equal((await authz.authorize(inst('com.example.embedder'), perm)).allow, false, `${perm} before the grant`);
+    assert.equal((await authz.authorize(inst('com.example.basic'), perm)).allow, false, `${perm} not requested`);
+    await grants.grant(app, perm, { by: BY, appScope: 'user', installationId: 'inst-1' });
+    assert.equal((await authz.authorize(inst('com.example.embedder'), perm)).allow, true, perm);
+    assert.equal((await authz.authorize(inst('com.example.embedder'), 'terminal.screen.read')).allow, false, `${perm} is not screen read`);
+    await grants.revoke(app, perm);
+    assert.equal((await authz.authorize(inst('com.example.embedder'), perm)).allow, false, `${perm} revoked`);
+  }
   // A grant to an app that does not request it does nothing.
   await grants.grant({ kind: 'app', id: 'com.example.basic' }, 'terminal.embed', { by: BY, appScope: 'user', installationId: 'inst-1' });
   assert.equal((await authz.authorize(inst('com.example.basic'), 'terminal.embed')).allow, false);

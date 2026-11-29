@@ -15,6 +15,7 @@ import { KvServer, createRedis, isValidNamespace } from '@aura/kv-store';
 import { AppHostRestoreError, createAppHostRegistry, sameAppSource } from '../dist/app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
 import { ManifestHostGuard, manifestHostClaim } from '../dist/app-hosts/manifestHostGuard.js';
+import { manifestHostPortProblem } from '../dist/types/manifest.js';
 import { Installer, isTrashEntryOf, removeContained } from '../dist/nexus/Installer.js';
 import { NexusManager, SystemAppRemovalError } from '../dist/nexus/NexusManager.js';
 import { AppManager } from '../dist/app-manager/AppManager.js';
@@ -284,7 +285,7 @@ test('migration: every app gets a host, idempotent, no manifest written', async 
     putApp(user, 'com.example.notes', { originId: randomUUID() }),
   ];
   const before = files.map((f) => [readFileSync(f, 'utf8'), statSync(f).mtimeMs]);
-  const guard = new ManifestHostGuard();
+  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
   const life = new AppHostLifecycle(registry, guard);
 
   const first = await life.migrate([sys, glob, user]);
@@ -570,7 +571,7 @@ test('lifecycle: purge retires every installation in that scope only', async () 
 // ── host guard ───────────────────────────────────────────────────────────────
 
 test('guard: drops taken and protected names, keeps accepted ones', () => {
-  const guard = new ManifestHostGuard();
+  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
   const m = (id, names, scopeId = 'user') => ({ id, scopeId, hosts: names.map((name) => ({ name })) });
   const holder = m('com.a.holder', ['shared']);
   const names = (x) => x.map((h) => h.name);
@@ -1082,4 +1083,11 @@ test('S1: an app grant needs the installation it is given to; only app grants ha
   assert.equal(appGrantCounts({ appScope: 'user', installationId: null }, { scope: 'user', installationId: null }), false, 'pinned to none never counts');
   assert.equal(appGrantCounts({ appScope: 'user' }, { scope: 'user', installationId: 'i-1' }), false, 'unpinned never counts');
   assert.equal(appGrantCounts({ appScope: 'global', installationId: 'i-1' }, { scope: 'user', installationId: 'i-1' }), false, 'another scope');
+});
+
+test('ManifestHostGuard drops a PRoot app\'s host that names a port without a service (D11)', () => {
+  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
+  const hosts = [{ name: 'peek', port: 4004 }, { name: 'own' }, { name: 'ui', service: 'worker', port: 8787 }];
+  assert.deepEqual(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []).map((h) => h.name), ['own', 'ui']);
+  assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'container', hosts }, []), hosts);
 });

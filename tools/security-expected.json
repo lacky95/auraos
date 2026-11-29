@@ -55,6 +55,27 @@
       "require": ["name === 'x-frame-options'", "name.startsWith('x-aura-')", "out.push('content-security-policy', `frame-ancestors ${frameAncestors.join(' ')}`)"]
     },
     {
+      "id": "manifest-host-not-the-app",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "async function serveManifestRequest(",
+      "require": ["if (isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return page(404", "appResponseHeaders(raw, ancestors, { hostOnly: true })"],
+      "forbid": ["handleAppGateway", "serveAppRuntime", "ownerSsrHeader"]
+    },
+    {
+      "id": "manifest-host-not-the-app/upgrade",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "async function serveManifestUpgrade(",
+      "require": ["if (!url.startsWith('/') || isAuraReservedPath(url) || lifecycleRequestPath(url) !== null) return fail(404", "if (req.headers.origin !== edge.origin) return fail(403"],
+      "forbid": ["handleAppGatewayUpgrade", "ownerSsrHeader"]
+    },
+    {
+      "id": "manifest-host-not-the-app/headers",
+      "file": "packages/shell/server/app-hosts.mjs",
+      "within": "function manifestExtraHeaders(",
+      "require": ["t.sidecar ? {} :"],
+      "forbid": ["OWNER_SSR_HEADER", "GATEWAY_IDENTITY_HEADER", "ownerSsrHeader"]
+    },
+    {
       "id": "app-host-cookies",
       "file": "packages/shell/server/app-hosts.mjs",
       "require": ["HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax"]

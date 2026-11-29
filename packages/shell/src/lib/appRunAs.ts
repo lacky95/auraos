@@ -216,7 +216,7 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
     return json({ ok: true, changed: false, dryRun: true, appId, installationId: inst.installationId, from: before, runAs, running, plan });
   }
   if (digest !== plan.digest) {
-    return json({ error: 'digest-mismatch', message: `a path, owner, mode, filesystem identity, symlink or containment of ${appId}'s data changed since your dry run: review the new one (aura admin apps run-as ${appId} ${runAs}).`, digest: plan.digest, plan }, 409);
+    return json({ error: 'digest-mismatch', message: `${appId}'s data changed since your dry run: review the new one (aura admin apps run-as ${appId} ${runAs}).`, digest: plan.digest, plan }, 409);
   }
   const changes = plan.rows.reduce((n, r) => n + r.toChange, 0);
   const actor = await deps.ownerAction(ctx, {
@@ -253,6 +253,17 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
     let applied;
     try { applied = await deps.migration.apply(digest, apply, journal); }
     catch (err) {
+      if (err instanceof core.OwnershipApplyError && err.code === 'changed') {
+        // Refused before any change (D5: a security-relevant fact differs from the dry run): nothing to restore.
+        await deps.hosts.setRunAsMigration(inst.installationId, before, null);
+        await deps.audit(actor, core.RUN_AS_AUDIT_ACTIONS.changed, { target, outcome: 'failed', detail: { appId, from: before, to: runAs, digest, refused: 'changed' } });
+        deps.migration.hold(appId, false);
+        const restartFailed = await deps.migration.restart(stopped.restart);
+        return json({
+          error: 'changed', appId, runAs: before, stopped: stopped.stopped, restartFailed,
+          message: `${appId}: ${err.message}. Nothing was changed; it still runs as ${before}. Review the new dry run (aura admin apps run-as ${appId} ${runAs}).`,
+        }, 409);
+      }
       // Restored from its own journal; the app stays stopped (restart only after success).
       const path = deps.migration.journalPath(journalName);
       const back = path ? deps.migration.restore(path, apply.within) : { restored: 0, skipped: [] };

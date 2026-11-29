@@ -24,8 +24,8 @@ auto-grant most other permissions still get.
 
 Two more rules come from the template, not a permission:
 
-- `inheritDockerSocket` needs the `docker` tool in the app's own `tools[]`.
-  A sidecar never exceeds its app.
+- `inheritDockerSocket` is refused (403): no sidecar and no app gets the
+  Docker socket. A sidecar never exceeds its app.
 - `volumes[].volume` / `subpath` are refused on the OS path (400): they can
   point outside the app's data.
 - `services[].tools` and runtime tool grants are intersected with the app's

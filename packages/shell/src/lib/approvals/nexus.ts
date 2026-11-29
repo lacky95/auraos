@@ -161,6 +161,8 @@ export async function runInstall(
     if (cursor.value) { await gate.grantContext(); await gate.auditExecution(); }
     return json({ ok: true, record: cursor.value });
   } catch (err) {
+    // Refused before approval, nothing written (e.g. foreign install inputs): the D105 body, 400.
+    if (err instanceof core.InstallRefusedError) return errorResponse(400, err.body);
     // D105 Pass B (review row 29): 422 manifest-invalid, 403 registry-login, 409 scope-immutable, … instead of a 500.
     if (reader) return nexusFailure(reader, err);
     const { status, body } = nexusFailureBody(err, 'app');
