@@ -12,8 +12,10 @@
  *      `context:user:<owner>` for the consumer app (the System Terminal), the
  *      app gets the owner's raw-read grant `credential.read:<KEY>` (audited),
  *      and the system copy is set to `inject: []` for one release (rollback
- *      safety; 5-post deletes it). The Terminal declares the keys, so it
- *      keeps them (Q7);
+ *      safety; 5-post deletes it). The value and the read grant stay in
+ *      the owner's vault; since R1.1 the System Terminal manifest no longer
+ *      declares the keys (D96 RC5: installation data is not product data),
+ *      so they no longer reach its spawn env by declaration;
  *   3. test keys nobody declares get `inject: []`;
  *   4. OS-only keys stay as they are;
  *   5. every installed app's source is scanned (`sourceScan`) for reads of a
@@ -35,7 +37,21 @@ import type { ContextEntry, ContextKind, InjectTarget } from './ContextStore.js'
 import type { CredentialVault, VaultKv } from './CredentialVault.js';
 import { credentialNamespace } from './CredentialVault.js';
 
-/** This release's decisions for the live install (Q7, plan stream C "Migration"). */
+/**
+ * This release's decisions for the live install (Q7, plan stream C "Migration").
+ *
+ * RETIREMENT (D96 RC5, findings 1-11, 2-07, 4-05, 6-08): these rows are ONE
+ * installation's data (its app ids and Context key names) in kernel code, kept
+ * only for this one-shot migration. Delete the table, and with it the
+ * migration, once BOTH hold:
+ *   1. the live install's report `<data>/aura/context-migration/phase5.json`
+ *      exists and the owner has verified it (the keys reach their apps); and
+ *   2. no supported upgrade path still starts below R1 (0.0.65): the release's
+ *      minimum upgrade source (`minFrom`) is R1 or later, so no install that
+ *      still needs the switch to "declared AND granted" can be upgraded past it.
+ * On any other install the rows match nothing (each step applies only where
+ * its key and app exist). Until then: no new install-specific row here.
+ */
 export const PHASE5_CONTEXT_MIGRATION = Object.freeze({
   continuity: [{ key: 'GEMINI_API_KEY', apps: ['io.lakner.callgemini', 'io.lakner.callgemini.copy'] }],
   ownerVault: [{ keys: ['LAKNERIO_REGISTRY_USER', 'LAKNERIO_REGISTRY_PASSWORD'], consumer: 'com.aura.terminal' }],
