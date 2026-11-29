@@ -41,7 +41,12 @@ export const PRIVILEGED_PERMISSIONS = [
   // granted per session). `terminal.sessions.list`: read every session's metadata.
   // `terminal.screen.read`: programmatic screen access (5.16), with the list
   // grant: whether a listed session's screen shows an agent at work.
+  // `terminal.sessions.input`: programmatic input (5.16), with the list grant:
+  // type text and keys into a listed session, as the owner.
+  // `terminal.agent.transcript.read`: with the list grant, the raw Claude Code
+  // transcript of a listed session's agent.
   'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read',
+  'terminal.sessions.input', 'terminal.agent.transcript.read',
 ] as const;
 /**
  * Deprecated permission names → their current name. Accepted by grant /

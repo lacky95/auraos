@@ -14,6 +14,12 @@
  *   terminal.screen.read    privileged, separate (5.16 programmatic access): with
  *                           the list grant, what a listed session's screen shows,
  *                           as derived facts only (lib/terminalScreen.ts).
+ *   terminal.sessions.input privileged, separate (5.16 programmatic input): with
+ *                           the list grant, type text and keys into a listed
+ *                           session, as the owner; audited (lib/terminalInput.ts).
+ *   terminal.agent.transcript.read  privileged, separate: with the list grant,
+ *                           the raw Claude Code transcript of a listed session's
+ *                           agent, found by the shell (lib/terminalTranscript.ts).
  *
  * The System Terminal itself (system scope) keeps full control. A caller that
  * is not a verified app (the owner's desktop, the CLI, an agent, anyone who
@@ -71,11 +77,18 @@ export function createTerminalAccess(deps) {
     try { return await deps.authorize(appId, 'terminal.sessions.list'); } catch { return false; }
   }
 
-  /** Whether `appId` may read the screen state of the sessions it may list (both grants). */
-  async function mayReadScreens(appId) {
+  /** Whether `appId` holds the list grant and `permission`: programmatic access to the sessions it may list (5.16). */
+  async function holdsListAnd(appId, permission) {
     if (!(await holdsListGrant(appId))) return false;
-    try { return await deps.authorize(appId, 'terminal.screen.read'); } catch { return false; }
+    try { return await deps.authorize(appId, permission); } catch { return false; }
   }
+
+  /** Whether `appId` may read the screen state of the sessions it may list (both grants). */
+  const mayReadScreens = (appId) => holdsListAnd(appId, 'terminal.screen.read');
+  /** Whether `appId` may type into the sessions it may list (both grants). */
+  const maySendInput = (appId) => holdsListAnd(appId, 'terminal.sessions.input');
+  /** Whether `appId` may read the agent transcript of the sessions it may list (both grants). */
+  const mayReadTranscripts = (appId) => holdsListAnd(appId, 'terminal.agent.transcript.read');
 
   /**
    * Whether `appId` may show and close this one session: its app grant, plus
@@ -93,7 +106,7 @@ export function createTerminalAccess(deps) {
     }
   }
 
-  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, mayUseSession };
+  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession };
 }
 
 const core = () => import('@aura/core');
@@ -117,9 +130,18 @@ export function terminalUpstream(mgr, instanceId) {
   return { inst, base: `http://${up?.host ?? 'localhost'}:${up?.port ?? inst.port}` };
 }
 
+/** `init.headers` as a plain object, minus any identity header the caller tried to set. */
+function plainHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  for (const [k, v] of new Headers(headers)) if (!k.startsWith('x-aura-')) out[k] = v;
+  return out;
+}
+
 /**
  * A request to a running Terminal instance's own API, sent as the OS (the
- * instance's identity headers), or null when it is not running. Throws when
+ * instance's identity headers, which `init.headers` cannot replace), or null
+ * when it is not running. Throws when
  * the instance does not answer in `timeoutMs`; with `timeoutMs` null (a
  * stream) it ends only on `init.signal`.
  *
@@ -134,7 +156,7 @@ export async function fetchTerminal(mgr, instanceId, path, init = {}, timeoutMs 
   if (!up) return null;
   return fetch(`${up.base}${path}`, {
     ...init,
-    headers: { 'x-aura-app-id': up.inst.appId, 'x-aura-instance-id': up.inst.instanceId },
+    headers: { ...plainHeaders(init.headers), 'x-aura-app-id': up.inst.appId, 'x-aura-instance-id': up.inst.instanceId },
     signal: timeoutMs === null ? init.signal : AbortSignal.timeout(timeoutMs),
   });
 }
@@ -151,7 +173,9 @@ const live = createTerminalAccess({
   },
   sessionLife: (sessionId) => instanceLife(terminalSessionInstance(sessionId)),
 });
-export const { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, mayUseSession } = live;
+export const {
+  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession,
+} = live;
 
 /**
  * Record that `appId` created (or was shown) `sessionId`, so it may show and
