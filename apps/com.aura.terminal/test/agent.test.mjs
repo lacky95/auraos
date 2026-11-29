@@ -46,6 +46,36 @@ test('codex turn complete; unknown events change nothing', () => {
   assert.equal(reduce(null, claude({ hook_event_name: 'PreCompact' })), null);
 });
 
+test('claude transcript_path is kept, and never carried across agent session ids', () => {
+  const T1 = '/home/aura/.claude/projects/-w/c1.jsonl';
+  let s = reduce(null, claude({ hook_event_name: 'SessionStart', session_id: 'c1', cwd: '/w', transcript_path: T1 }, 1));
+  assert.equal(s.transcriptPath, T1);
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit', session_id: 'c1' }, 2));
+  assert.equal(s.transcriptPath, T1, 'kept while the session id stays');
+  s = reduce(s, claude({ hook_event_name: 'PreToolUse', tool_name: 'Bash' }, 3));
+  assert.equal(s.transcriptPath, T1, 'an event without an id keeps it');
+  // /clear or --resume: SessionStart with another session_id.
+  s = reduce(s, claude({ hook_event_name: 'SessionStart', session_id: 'c2' }, 4));
+  assert.equal(s.agentSessionId, 'c2');
+  assert.equal(s.transcriptPath, null, 'the old path is dropped');
+  assert.equal(s.cwd, null, 'and the old cwd');
+  assert.equal(s.tool, null);
+  assert.equal(s.since, 4);
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit', session_id: 'c2', transcript_path: '/home/aura/.claude/projects/-w/c2.jsonl' }, 5));
+  assert.equal(s.transcriptPath, '/home/aura/.claude/projects/-w/c2.jsonl');
+});
+
+test('codex: a new thread-id drops the old thread\'s values; codex has no transcript path', () => {
+  let s = reduce(null, { source: 'codex', payload: { type: 'agent-turn-complete', 'thread-id': 't1', cwd: '/a', transcript_path: '/x' }, at: 1 });
+  assert.equal(s.transcriptPath, null);
+  assert.equal(s.cwd, '/a');
+  s = reduce(s, { source: 'codex', payload: { type: 'agent-turn-complete', 'thread-id': 't2' }, at: 2 });
+  assert.deepEqual([s.agentSessionId, s.cwd, s.since], ['t2', null, 2]);
+  // Claude after Codex in the same terminal session starts fresh too.
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit' }, 3));
+  assert.deepEqual([s.source, s.agentSessionId, s.cwd], ['claude', null, null]);
+});
+
 test('parseEventBody validates', () => {
   const ok = parseEventBody({ session: 'com.aura.terminal-2#a3', source: 'claude', payload: {} }, 9);
   assert.equal(ok.session, 'com.aura.terminal-2#a3'); assert.equal(ok.event.at, 9);

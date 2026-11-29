@@ -90,6 +90,7 @@
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
+    "containerEnvFile": [],
     "proot": {
       "command": "setpriv",
       "prefix": [
@@ -210,10 +211,6 @@
       "--mount",
       "type=volume,source=golden_app-data,target=/mnt/ro,volume-subpath=context/volumes/ro,readonly",
       "-e",
-      "FOO=bar",
-      "-e",
-      "APP_ID=clobber-attempt",
-      "-e",
       "APP_ID=org.golden.user",
       "-e",
       "APP_INSTANCE_ID=org.golden.user-1",
@@ -250,14 +247,17 @@
       "-e",
       "AURA_MOUNT_ROOT=/mnt/aura",
       "-e",
-      "AURA_INSTANCE_TOKEN=tok-1",
-      "-e",
       "AURA_LIFECYCLE_TOKEN",
       "-e",
       "AURA_RELAY_STRICT=strict",
       "aura-base",
       "bash",
       "/workspace/apps/org.golden.user/entrypoint.sh"
+    ],
+    "containerEnvFile": [
+      "FOO=bar",
+      "APP_ID=clobber-attempt",
+      "AURA_INSTANCE_TOKEN=tok-1"
     ],
     "proot": {
       "command": "setpriv",
@@ -374,8 +374,6 @@
       "--mount",
       "type=volume,source=golden_app-data,target=/home/aura,volume-subpath=aura/apphomes/inst-raw/global",
       "-e",
-      "SECRET_KEY=v",
-      "-e",
       "APP_ID=org.golden.raw",
       "-e",
       "APP_INSTANCE_ID=org.golden.raw-1",
@@ -421,6 +419,9 @@
       "<sha256:c243cf65bab65c5bfa7b594537deb7b0061df76c497f8211f52418b1b2638746>",
       "aura-raw",
       "/workspace/apps/org.golden.raw/start.sh"
+    ],
+    "containerEnvFile": [
+      "SECRET_KEY=v"
     ],
     "proot": {
       "command": "setpriv",
@@ -541,8 +542,6 @@
       "--mount",
       "type=volume,source=golden_app-data,target=/home/aura,volume-subpath=aura/home/default",
       "-e",
-      "AURA_LISTEN_SUBNET=0.0.0.0/0",
-      "-e",
       "APP_ID=com.aura.terminal",
       "-e",
       "APP_INSTANCE_ID=com.aura.terminal-1",
@@ -598,6 +597,9 @@
       "bash",
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
+    ],
+    "containerEnvFile": [
+      "AURA_LISTEN_SUBNET=0.0.0.0/0"
     ],
     "proot": {
       "command": "setpriv",
@@ -809,6 +811,7 @@
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
+    "containerEnvFile": [],
     "proot": {
       "refused": "com.aura.terminal: PRoot runs an app only under its own app identity (a root process in the master reaches every home, /workspace and the secrets), and this installation runs as uid 1000: not started. Run it as its app identity (`aura admin apps run-as com.aura.terminal app`) or on the container runtime."
     },
@@ -923,6 +926,7 @@
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
+    "containerEnvFile": [],
     "proot": {
       "command": "setpriv",
       "prefix": [
@@ -1087,6 +1091,7 @@
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
+    "containerEnvFile": [],
     "proot": {
       "refused": "org.golden.rootreq: PRoot runs an app only under its own app identity (a root process in the master reaches every home, /workspace and the secrets), and this installation runs as root: not started. Run it as its app identity (`aura admin apps run-as org.golden.rootreq app`) or on the container runtime."
     },
@@ -1185,6 +1190,7 @@
       "-c",
       "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
+    "containerEnvFile": [],
     "proot": {
       "command": "setpriv",
       "prefix": [

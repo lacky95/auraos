@@ -40,6 +40,13 @@ export interface AgentState {
   /** The agent's session id (Claude `session_id`, Codex `thread-id`), when given. */
   agentSessionId: string | null;
   cwd: string | null;
+  /**
+   * Claude's `transcript_path` (the session's JSONL, as a path in the
+   * Terminal), when given; null for Codex. Never carried across agent
+   * session ids: a new `session_id` (SessionStart after /clear or --resume)
+   * or a new Codex `thread-id` starts from its own values.
+   */
+  transcriptPath: string | null;
   /** Epoch ms the current status began / the last event arrived. */
   since: number;
   updatedAt: number;
@@ -83,16 +90,21 @@ export function reduce(prev: AgentState | null, ev: AgentEvent): AgentState | nu
   const next = statusOf(ev);
   if (!next) return prev;
   const p = ev.payload;
+  const id = ev.source === 'codex' ? str(p['thread-id']) : str(p['session_id']);
+  // Another agent session (or another agent) in the same terminal session:
+  // nothing of the previous one carries over (its id, cwd, transcript).
+  const same = prev && prev.source === ev.source && (!id || !prev.agentSessionId || id === prev.agentSessionId) ? prev : null;
   const statusChanged = prev?.status !== next.status || prev?.source !== ev.source;
   return {
     source: ev.source,
     status: next.status,
-    tool: next.tool !== undefined ? next.tool : (prev?.tool ?? null),
+    tool: next.tool !== undefined ? next.tool : (same?.tool ?? null),
     message: next.message !== undefined ? next.message
-      : (next.status === 'needs_approval' || next.status === 'waiting_input' ? prev?.message ?? null : null),
-    agentSessionId: str(p['session_id']) ?? str(p['thread-id']) ?? prev?.agentSessionId ?? null,
-    cwd: str(p['cwd']) ?? prev?.cwd ?? null,
-    since: statusChanged ? ev.at : prev!.since,
+      : (next.status === 'needs_approval' || next.status === 'waiting_input' ? same?.message ?? null : null),
+    agentSessionId: id ?? same?.agentSessionId ?? null,
+    cwd: str(p['cwd']) ?? same?.cwd ?? null,
+    transcriptPath: ev.source === 'claude' ? (str(p['transcript_path']) ?? same?.transcriptPath ?? null) : null,
+    since: statusChanged || !same ? ev.at : same.since,
     updatedAt: ev.at,
   };
 }

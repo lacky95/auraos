@@ -52,7 +52,7 @@ const mgr = {
 } as unknown as ObserverManager;
 
 const declared: Record<string, string[]> = {
-  'com.acme.notes': ['apps.port', 'notifications.popup'],
+  'com.acme.notes': ['apps.port', 'notifications.popup', 'terminal.sessions.list', 'terminal.sessions.input'],
   'com.other.app': [],
   'com.aura.settings': [],
   'com.aura.terminal': ['apps.mount'],
@@ -84,6 +84,7 @@ const T: RouteAccessManifest = {
     '/api/t/perm': { methods: { POST: rule({ allow: ['app-permission'], permissions: ['apps.mount'] }) } },
     '/api/t/popup': { methods: { POST: rule({ allow: ['app-permission'], permissions: ['notifications.popup'] }) } },
     '/api/t/locked': { methods: { POST: rule({ allow: ['app-permission'], permissions: ['notifications.locked'] }) } },
+    '/api/t/input': { methods: { POST: rule({ allow: ['app-permission'], permissions: ['terminal.sessions.list', 'terminal.sessions.input'] }) } },
     '/api/t/admin': { methods: { POST: rule({ allow: ['app-permission'], permissions: ['admin.users'] }) } },
     '/api/t/owner': { methods: { POST: rule({ allow: ['owner'] }) } },
     '/api/t/fresh': { methods: { POST: rule({ allow: ['owner'], freshAuth: true }) } },
@@ -196,6 +197,11 @@ test('missing permission (the owner\'s grant): declared but not granted, with th
   assert.equal(locked?.body.category, 'missing-declaration');
   assert.match(locked!.body.hint ?? '', /Add "notifications\.locked" to permissions\[\].*then the owner grants it: aura grant notif-perms com\.acme\.notes locked/);
   assert.doesNotMatch(locked!.body.hint ?? '', /grant perms/);
+  // The owner's Terminal grants (5.16) go by their full name.
+  const input = await refusalOf(inst('com.acme.notes'), '/api/t/input', '/api/t/input');
+  assert.equal(input?.status, 403);
+  assert.equal(input?.body.holder, 'owner-grant');
+  assert.match(input!.body.hint ?? '', /aura grant notif-perms com\.acme\.notes terminal\.sessions\.(list|input)/);
 });
 
 test('non-grantable: owner-only rules and admin.* give no grant hint, and say nothing of owner agents', async () => {
