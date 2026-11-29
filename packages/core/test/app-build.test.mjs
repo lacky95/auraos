@@ -11,7 +11,10 @@ import { pathToFileURL } from 'node:url';
 import {
   appFingerprint, prodCapability, serveState, writeBuildStamp, serveLabel, sdkFingerprint, readBuildStamp,
   prepareBuildStaging, discardBuildStaging, installBuild, buildFailureReason, BUILD_STAGING_DIR,
+  prepareServe, snapshotBuild, buildSnapshotDir, clearBuildSnapshot,
 } from '../dist/app-manager/appBuild.js';
+import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 
 const roots = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
@@ -277,6 +280,147 @@ test('the stamp replaces a planted symlink instead of writing through it', () =>
   writeBuildStamp(dir, 'fp');
   assert.equal(readFileSync(join(victim, 'target.txt'), 'utf-8'), 'shell file');
   assert.equal(readBuildStamp(dir), 'fp');
+});
+
+// ── A production start runs from its own copy of the build ─────────────────
+
+/** A prod-capable app whose current build is `files` (stamped with its sources' fingerprint). */
+function prodApp(files) {
+  const dir = builtApp(files);
+  writeFileSync(join(dir, 'astro.config.mjs'), PLAIN);
+  writeBuildStamp(dir, appFingerprint(dir));
+  assert.equal(serveState(dir, manifest()).mode, 'prod');
+  return dir;
+}
+const OLD_BUILD = {
+  'server/entry.mjs': "export const load = () => import('./chunks/sessions_OLD.mjs');\n",
+  'server/chunks/sessions_OLD.mjs': "export { v } from './events_OLD.mjs';\n",
+  'server/chunks/events_OLD.mjs': "export const v = 'old';\n",
+  'client/_astro/index.OLD.js': 'old',
+};
+
+test('a running server keeps its lazy routes when dist/ is emptied and rebuilt in place (an `astro build` by hand)', async () => {
+  const dir = prodApp(OLD_BUILD);
+  const snap = join(outside(), 'runtime', 'com.test.app-1', 'dist');
+  const serve = prepareServe(dir, manifest(), snap);
+  assert.equal(serve.mode, 'prod');
+  assert.equal(serve.snapshot, snap);
+  // The sandbox sees the copy at dist/: the server starts from it, nothing lazy-loaded yet.
+  const running = await import(pathToFileURL(join(snap, 'server', 'entry.mjs')).href);
+
+  // What `astro build` does in the app dir: empty dist/, write the new build.
+  rmSync(join(dir, 'dist'), { recursive: true });
+  mkdirSync(join(dir, 'dist', 'server', 'chunks'), { recursive: true });
+  writeFileSync(join(dir, 'dist', 'server', 'entry.mjs'), "export const load = () => import('./chunks/sessions_NEW.mjs');\n");
+  writeFileSync(join(dir, 'dist', 'server', 'chunks', 'sessions_NEW.mjs'), "export const v = 'new';\n");
+
+  assert.equal((await running.load()).v, 'old', 'the route chunk still loads');
+  assert.ok(existsSync(join(snap, 'client', '_astro', 'index.OLD.js')), 'pages already open keep their client assets');
+});
+
+test('a running server keeps its chunks across a pruning install too', async () => {
+  const dir = prodApp(OLD_BUILD);
+  const snap = join(outside(), 'rt', 'dist');
+  assert.equal(prepareServe(dir, manifest(), snap).snapshot, snap);
+  const running = await import(pathToFileURL(join(snap, 'server', 'entry.mjs')).href);
+  stage(dir, { 'server/entry.mjs': 'export const load = () => null;\n' });
+  installBuild(dir, { prune: true });
+  assert.ok(!existsSync(join(dir, 'dist', 'server', 'chunks', 'events_OLD.mjs')));
+  assert.equal((await running.load()).v, 'old');
+});
+
+test('the copy holds the build without the staging tree, and a new start replaces the old copy', () => {
+  const dir = prodApp({ 'server/entry.mjs': 'one', 'server/chunks/a_ONE.mjs': 'one' });
+  const snap = join(outside(), 'rt', 'dist');
+  assert.ok(prepareServe(dir, manifest(), snap).snapshot);
+  prepareBuildStaging(dir);
+  writeFileSync(join(dir, 'dist', BUILD_STAGING_DIR, 'half.mjs'), 'half');
+  writeFileSync(join(snap, 'left-over.mjs'), 'x');
+  assert.ok(prepareServe(dir, manifest(), snap).snapshot);
+  assert.deepEqual(listing(snap), ['.aura-build', 'server', 'server/chunks', 'server/chunks/a_ONE.mjs', 'server/entry.mjs']);
+});
+
+test('no copy without a matching build: dev, or no copy where the runner cannot mount one', () => {
+  const dir = prodApp({ 'server/entry.mjs': 'x' });
+  assert.deepEqual(prepareServe(dir, manifest(), null), serveState(dir, manifest()));
+  const snap = join(outside(), 'rt', 'dist');
+  writeFileSync(join(dir, 'src.mjs'), 'edited');   // a root source file changed → dev
+  const serve = prepareServe(dir, manifest(), snap);
+  assert.equal(serve.mode, 'dev');
+  assert.equal(serve.snapshot, undefined);
+  assert.ok(!existsSync(snap));
+});
+
+test('a copy whose stamp is not the expected one is refused (an install ran while it was copied)', () => {
+  const dir = prodApp({ 'server/entry.mjs': 'x' });
+  const snap = join(outside(), 'rt', 'dist');
+  assert.equal(snapshotBuild(dir, snap, readBuildStamp(dir)), true);
+  assert.equal(snapshotBuild(dir, snap, 'another-build'), false);
+  rmSync(join(dir, 'dist', '.aura-build'));          // an install in progress removed it
+  assert.equal(snapshotBuild(dir, snap, 'x'), false);
+});
+
+test('the copy never reads through a symlink in dist/, and replaces a symlink planted at its own path', () => {
+  const secret = outside({ 'credentials.json': 'SECRET', 'keep.txt': 'shell file' });
+  const dir = prodApp({ 'server/entry.mjs': 'x' });
+  symlinkSync(join(secret, 'credentials.json'), join(dir, 'dist', 'leak.json'));
+  symlinkSync(secret, join(dir, 'dist', 'linked-dir'));
+  const rt = outside();
+  const snap = join(rt, 'dist');
+  symlinkSync(secret, snap);                          // a prooted app swapped its dist/ bind for a link
+  const before = listing(secret);
+  assert.ok(prepareServe(dir, manifest(), snap).snapshot);
+  assert.ok(!lstatSync(snap).isSymbolicLink(), 'the copy is a real directory');
+  assert.ok(lstatSync(join(snap, 'leak.json')).isSymbolicLink(), 'a link is copied as a link, not as its bytes');
+  assert.ok(lstatSync(join(snap, 'linked-dir')).isSymbolicLink());
+  assert.deepEqual(listing(secret), before);
+  assert.equal(readFileSync(join(secret, 'keep.txt'), 'utf-8'), 'shell file');
+});
+
+test('clearBuildSnapshot removes an instance\'s copy', () => {
+  const data = outside();
+  const dir = prodApp({ 'server/entry.mjs': 'x' });
+  const snap = buildSnapshotDir(data, 'com.test.app-2');
+  assert.equal(snap, join(data, 'aura', 'runtime', 'com.test.app-2', 'dist'));
+  assert.ok(prepareServe(dir, manifest(), snap).snapshot);
+  clearBuildSnapshot(data, 'com.test.app-2');
+  assert.ok(!existsSync(snap));
+});
+
+test('a production container mounts its copy read-only over dist/; a dev one does not', () => {
+  const data = outside();
+  const appDir = join(data, 'scopes', 'users', 'default', 'apps', 'com.test.app');
+  const instDir = join(appDir, 'com.test.app-1');
+  mkdirSync(join(appDir, 'dist', 'server'), { recursive: true });
+  writeFileSync(join(appDir, 'package.json'), '{}');
+  writeFileSync(join(appDir, 'astro.config.mjs'), PLAIN);
+  writeFileSync(join(appDir, 'dist', 'server', 'entry.mjs'), 'x');
+  writeBuildStamp(appDir, appFingerprint(appDir));
+  mkdirSync(instDir, { recursive: true });
+  const runner = new ContainerRunner({ baseRootfs: data, toolchainDir: join(data, 'tc'), appsDir: join(data, 'apps'), dataDir: data, osApiBase: 'http://aura-shell:3000' });
+  Object.assign(runner, { appDataVolume: 'vol', nodeModulesVolume: 'nm' });
+  const args = () => runner.buildDockerArgs('com.test.app-1', 'com.test.app', 4000, manifest(), 'aura-com.test.app-1', { appDir, instanceDataDir: instDir }, {}, []);
+  const mount = 'type=volume,source=vol,target=/workspace/apps/com.test.app/dist,volume-subpath=aura/runtime/com.test.app-1/dist,readonly';
+  const prod = args();
+  assert.ok(prod.includes('AURA_SERVE=prod'));
+  assert.ok(prod.includes(mount));
+  assert.ok(prod.indexOf(mount) > prod.findIndex((a) => a.includes('target=/workspace/apps/com.test.app,')), 'mounted over the app dir');
+  assert.ok(existsSync(join(data, 'aura', 'runtime', 'com.test.app-1', 'dist', 'server', 'entry.mjs')));
+  writeFileSync(join(appDir, 'src.mjs'), 'edited');
+  const dev = args();
+  assert.ok(dev.includes('AURA_SERVE=dev'));
+  assert.ok(!dev.some((a) => a.includes('/dist,volume-subpath=')));
+});
+
+test('a prooted production start binds its copy over dist/', () => {
+  const data = outside();
+  const runner = new ProotRunner({ baseRootfs: join(data, 'rootfs'), toolchainDir: join(data, 'tc'), appsDir: join(data, 'apps'), dataDir: data, osApiBase: 'http://127.0.0.1:3000' });
+  const appDir = join(data, 'apps', 'com.test.app');
+  const withCopy = runner.buildProotArgs('com.test.app-1', 4000, manifest(), appDir, join(data, 'inst'), true, ['node'], [], '/snap/dist');
+  assert.ok(withCopy.includes(`--bind=/snap/dist:${appDir}/dist`));
+  assert.ok(withCopy.indexOf(`--bind=/snap/dist:${appDir}/dist`) > withCopy.indexOf(`--bind=${appDir}:${appDir}`));
+  const without = runner.buildProotArgs('com.test.app-1', 4000, manifest(), appDir, join(data, 'inst'), true, ['node'], []);
+  assert.ok(!without.some((a) => a.endsWith(`${appDir}/dist`)));
 });
 
 test('the logged failure reason names the error and carries no credentials', () => {
