@@ -53,11 +53,24 @@ export function terminalSessionInstance(sessionId) {
  *                                  system app: its `system` copy or an approved overlay of
  *                                  it (core AppManager `isTrustedSystemCopy`, Track P)
  *   authorize(appId, permission)   core's Authorizer for an instance of the app
+ *   privileged(permission)         optional: whether core holds it as privileged; a
+ *                                  permission it does not is never granted here
  *   sessionGrant(appId, sessionId) the session's own `terminal.embed` record, or null
  *   sessionLife(sessionId)         the current life of the session's Terminal
  *                                  instance (`InstanceTokens.lifetimeId`), or null
  */
 export function createTerminalAccess(deps) {
+  /**
+   * Every Terminal grant is privileged (owner-granted). One core cannot say so
+   * (a shell newer than its core dist: a new grant before the restart) is
+   * never granted: core would allow a declared or unknown permission by
+   * declaration alone. Fails closed.
+   */
+  async function authorize(appId, permission) {
+    if (deps.privileged && !(await deps.privileged(permission))) return false;
+    return deps.authorize(appId, permission);
+  }
+
   /**
    * The System Terminal: its own id, in the `system` scope or as the owner's
    * approved overlay of it. A same-id copy from anywhere else is an ordinary app.
@@ -69,18 +82,18 @@ export function createTerminalAccess(deps) {
 
   /** Whether the owner granted `appId` Terminal embedding at all (requested in its manifest and granted). */
   async function holdsEmbedGrant(appId) {
-    try { return await deps.authorize(appId, 'terminal.embed'); } catch { return false; }
+    try { return await authorize(appId, 'terminal.embed'); } catch { return false; }
   }
 
   /** Whether `appId` may read every session's metadata. */
   async function holdsListGrant(appId) {
-    try { return await deps.authorize(appId, 'terminal.sessions.list'); } catch { return false; }
+    try { return await authorize(appId, 'terminal.sessions.list'); } catch { return false; }
   }
 
   /** Whether `appId` holds the list grant and `permission`: programmatic access to the sessions it may list (5.16). */
   async function holdsListAnd(appId, permission) {
     if (!(await holdsListGrant(appId))) return false;
-    try { return await deps.authorize(appId, permission); } catch { return false; }
+    try { return await authorize(appId, permission); } catch { return false; }
   }
 
   /** Whether `appId` may read the screen state of the sessions it may list (both grants). */
@@ -167,6 +180,7 @@ const live = createTerminalAccess({
     const principal = { kind: 'instance', appId, instanceId: `${appId}-grant-check`, verification: 'verified' };
     return (await (await core()).getAuthServices().authorizer.authorize(principal, permission)).allow;
   },
+  privileged: async (permission) => (await core()).isPrivilegedPermission?.(permission) === true,
   sessionGrant: async (appId, sessionId) => {
     const c = await core();
     return c.getAuthServices().grants.get({ kind: 'app', id: appId }, 'terminal.embed', c.terminalSessionScope(sessionId));
