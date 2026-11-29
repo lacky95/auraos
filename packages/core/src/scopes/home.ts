@@ -83,13 +83,3 @@ export function masterHomeDir(dataDir: string): string {
 
 /** Where the master container's own home is mounted (a symlink, see Dockerfile). */
 export const MASTER_HOME_PATH = `/home/${MASTER_HOME_ID}`;
-
-/**
- * Pre-multi-user home location: a single `aura/home/user` dir shared by every
- * app container, from before homes were keyed by user id. Kept only so
- * AppManager can migrate an existing install onto the layout above; nothing
- * should mount it.
- */
-export function legacySharedHomeDir(dataDir: string): string {
-  return join(dataDir, 'aura', 'home', 'user');
-}
