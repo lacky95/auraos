@@ -111,7 +111,7 @@ function fixture(t, opts = {}) {
       toolsDir: (k) => join(dataDir, 'aura', 'runtime', k, 'tools'),
       clearToolsDir: (k) => rmSync(join(dataDir, 'aura', 'runtime', k, 'tools'), { recursive: true, force: true }),
     },
-    registry: { getById: (id) => (id === APP ? { id: APP, services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
+    registry: { getById: (id) => (id === APP ? { id: APP, scopeId: opts.scopeId ?? 'system', services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: (_app, p) => perms.includes(p) },
     tokens,
     mounts: {

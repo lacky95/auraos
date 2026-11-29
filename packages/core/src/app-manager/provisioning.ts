@@ -24,7 +24,10 @@
  *  2. The entrypoint of a ROOT app still provisions as a fallback — an app
  *     can be sideloaded, scaffolded by `aura dev new`, or gain a dependency
  *     after install — bracketed in markers, so a runner watching the log
- *     knows the app is being prepared and holds the boot budget open.
+ *     knows the app is being prepared and holds the boot budget open. That
+ *     fallback never runs an install script, nor pnpm (option C, owner
+ *     2026-11-28: pnpm runs app-chosen code even with scripts off): npm with
+ *     `--ignore-scripts`. Install scripts run in the builder only.
  *
  *  3. A NON-ROOT app (`runAs: app`) never installs: its start shell only
  *     reports "not provisioned" and exits non-zero (fail closed, visible).
@@ -87,12 +90,42 @@ const NPM_MISSING_SHELL = {
 /**
  * The provisioning block an app's start runs first, as shell source.
  *
- * Shared by both runners so the markers can never drift from the work they
- * bracket. Written with explicit `if` blocks: under `set -e` a bare
- * `[ -x foo ] && VAR=1` exits the script when the test is false.
+ * Shared by both runners and the builder so the markers can never drift from
+ * the work they bracket. Written with explicit `if` blocks: under `set -e` a
+ * bare `[ -x foo ] && VAR=1` exits the script when the test is false.
+ *
+ * `builder` decides where install scripts may run, in the generated text
+ * itself (no env switch an app's env or a Context key could flip): only the
+ * builder's copy runs them (and pnpm); a sandbox's copy installs with npm,
+ * `--ignore-scripts`.
  */
-export function provisionShell(runtime: 'astro' | 'raw'): string {
+export function provisionShell(runtime: 'astro' | 'raw', opts: { builder?: boolean } = {}): string {
   const npmMissing = NPM_MISSING_SHELL[runtime];
+  const install = opts.builder
+    ? `    # The builder (P5-3): install with the package manager the lockfile
+    # belongs to. A pnpm project installed by npm resolves from scratch and can
+    # miss platform-specific optional deps (npm/cli#4828, e.g. rollup's native
+    # binary). pnpm isn't in the base image, so fall back to npx, pinned to
+    # package.json's "packageManager" when it names pnpm.
+    if [ -f pnpm-lock.yaml ]; then
+      PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' package.json 2>/dev/null | head -n1)
+      if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes \${PNPM_SPEC:-pnpm@latest}"; fi
+      # An app with no pnpm-workspace.yaml of its own would resolve upward to
+      # the OS workspace file mounted at /workspace and fail on its lockfile.
+      PNPM_SCOPE=""
+      if [ ! -f pnpm-workspace.yaml ]; then PNPM_SCOPE="--ignore-workspace"; fi
+      echo "[\${APP_ID:-app}] pnpm install via '\$PNPM' (dependencies not yet installed)..."
+      \$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 || \$PNPM install \$PNPM_SCOPE 2>&1 \\
+        || echo "[\${APP_ID:-app}] WARNING: pnpm install exited non-zero (often just ignored build scripts) — trying to boot anyway"
+    else
+      echo "[\${APP_ID:-app}] npm install (dependencies not yet installed)..."
+      npm install --prefer-offline 2>&1 || npm install
+    fi`
+    : `    # An app's own sandbox never runs an install script, nor pnpm (it runs
+    # app-chosen code even with --ignore-scripts): the OS builder does that
+    # (provisioning.ts). This fallback installs the tree, scripts off.
+    echo "[\${APP_ID:-app}] npm install --ignore-scripts (dependencies not yet installed; install scripts run only in the OS builder)..."
+    npm install --ignore-scripts --prefer-offline 2>&1 || npm install --ignore-scripts`;
   return `PROVISION=0
 if ${npmMissing}; then
   PROVISION=1
@@ -110,25 +143,7 @@ if [ "$PROVISION" = 1 ]; then
   # "failing to boot" and hold its health budget open. See provisioning.ts.
   echo "${PROVISION_BEGIN}"
   if ${npmMissing}; then
-    # Install with the package manager the lockfile belongs to. A pnpm
-    # project installed by npm resolves from scratch and can miss
-    # platform-specific optional deps (npm/cli#4828, e.g. rollup's native
-    # binary). pnpm isn't in the base image, so fall back to npx, pinned
-    # to package.json's "packageManager" when it names pnpm.
-    if [ -f pnpm-lock.yaml ]; then
-      PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' package.json 2>/dev/null | head -n1)
-      if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes \${PNPM_SPEC:-pnpm@latest}"; fi
-      # An app with no pnpm-workspace.yaml of its own would resolve upward to
-      # the OS workspace file mounted at /workspace and fail on its lockfile.
-      PNPM_SCOPE=""
-      if [ ! -f pnpm-workspace.yaml ]; then PNPM_SCOPE="--ignore-workspace"; fi
-      echo "[\${APP_ID:-app}] pnpm install via '\$PNPM' (dependencies not yet installed)..."
-      \$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 || \$PNPM install \$PNPM_SCOPE 2>&1 \\
-        || echo "[\${APP_ID:-app}] WARNING: pnpm install exited non-zero (often just ignored build scripts) — trying to boot anyway"
-    else
-      echo "[\${APP_ID:-app}] npm install (dependencies not yet installed)..."
-      npm install --prefer-offline 2>&1 || npm install
-    fi
+${install}
   fi
   if [ ! -d node_modules/@aura ] && grep -qE '"(aura)?[dD]ependencies"|"@aura/' package.json 2>/dev/null; then
     # Never fatal (the app may still boot), but never silent either: a
@@ -325,15 +340,18 @@ export function provisionBuilderTools(opts: { dataDir: string; appDataVolume: st
 
 /**
  * The provisioning of the throwaway builder (P5-3): the start shell's own
- * block, so the two can never drift, as root in the builder container. The
- * `aura` CLI comes from the read-only packages mount. Fails when the app
+ * block, so the two can never drift, as root in the builder container, with
+ * install scripts (the only place they run, option C). The `aura` CLI comes
+ * from the read-only packages mount. The output can't carry privilege into
+ * the app: setuid/setgid bits are cleared in the app tree. Fails when the app
  * still needs provisioning afterwards.
  */
 export function builderProvisionShell(runtime: AppRuntime): string {
   return `set -e
 mkdir -p "$HOME"
 aura() { node /workspace/packages/aura-cli/dist/aura.cjs "$@"; }
-${provisionShell(runtime)}
+${provisionShell(runtime, { builder: true })}
+find . -xdev \\( -perm -4000 -o -perm -2000 \\) -type f -exec chmod ug-s {} + 2>/dev/null || true
 if ${NPM_MISSING_SHELL[runtime]}; then
   echo "[\${APP_ID:-app}] provisioning did not install the dependencies" >&2
   exit 1

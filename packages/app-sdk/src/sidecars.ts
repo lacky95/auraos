@@ -337,8 +337,10 @@ export interface SidecarAuth {
  *                        `docker` tool). Full control, the original path.
  *   'os'               — the OS (`osSidecars()`): no docker tool needed; each
  *                        service is spawned as a `services[]` TEMPLATE
- *                        (permission `sidecars.spawn`). `onSeed` is not
- *                        available — use `services[].seed` instead.
+ *                        (permission `sidecars.spawn`). A service's `env`
+ *                        here goes with the spawn, merged over the template's
+ *                        by the OS (runtime values such as a port). `onSeed`
+ *                        is not available — use `services[].seed` instead.
  *   'auto'             — 'os' when this container has no docker socket and
  *                        the OS gave it a token, else 'docker'.
  */
@@ -920,7 +922,11 @@ export class SidecarHost {
    * Mode 'os': ask the OS to run the service as a template. The OS adopts a
    * sidecar whose spec is unchanged and recreates one whose spec changed, so
    * — unlike the docker path — an edited services[] entry takes effect on the
-   * next ensure without a manual `docker rm`.
+   * next ensure without a manual `docker rm`. The service's `env` (the
+   * manifest's, plus whatever the app set at runtime, e.g. a value derived
+   * from APP_PORT) goes with the spawn: the OS merges it over the template's,
+   * so an unchanged manifest env keeps the spec (no recreate), and a changed
+   * runtime value replaces the sidecar.
    */
   private async ensureViaOs(svc: ServiceSpec): Promise<void> {
     this.setPhase('starting', `${svc.name} (OS-managed)`);
@@ -933,6 +939,7 @@ export class SidecarHost {
       takeover: true,
       // The OS caps them at the app's tools[] and needs sidecars.tools.
       ...(svc.tools?.length ? { tools: svc.tools } : {}),
+      ...(svc.env && Object.keys(svc.env).length ? { env: svc.env } : {}),
       ...(svc.readiness ? { wait: { ready: true } } : {}),
     });
     this.setPhase(svc.readiness ? 'ready' : 'starting', `${svc.name} ${created ? 'started' : 'already running'}`);

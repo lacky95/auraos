@@ -21,6 +21,7 @@
  */
 import * as core from '@aura/core';
 import type { AccessPrincipal, ApprovalLevel, InstallBinding, InstallRecord, NexusProgressEvent, PermissionDiff } from '@aura/core';
+import { errorResponse } from '../appResponse.ts';
 import { installDisplay, installLevel } from './display.ts';
 import { actionGate, json, presentedApproval, type ApprovalServiceDeps } from './service.ts';
 
@@ -127,6 +128,8 @@ export async function runInstall(
     if (cursor.value) { await gate.grantContext(); await gate.auditExecution(); }
     return json({ ok: true, record: cursor.value });
   } catch (err) {
+    // Refused before approval, nothing written (e.g. foreign install inputs): the D105 body, 400.
+    if (err instanceof core.InstallRefusedError) return errorResponse(400, err.body);
     return json({ error: (err as Error).message }, 500);
   }
 }

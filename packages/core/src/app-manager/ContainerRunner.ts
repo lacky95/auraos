@@ -1616,8 +1616,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
     const args = [
-      'run', '--rm', '--name', name,
+      'run', '--rm', '--name', name, '--hostname', 'aura-builder',
       '--network', SHARED_NETWORK, ...rawSocketArgs(),
+      '--security-opt', 'no-new-privileges',
       '--pids-limit', '512', '--memory', '3g', '--cpus', '2',
       '--workdir', `/workspace/apps/${appId}`,
       ...this.buildAppDirMount(appDir, appId, this.appDataVolume),
