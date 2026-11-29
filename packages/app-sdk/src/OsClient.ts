@@ -178,7 +178,8 @@ export class OsClient {
    * stop having to do client-side `if (data.type === 'app:stateChanged')`
    * branching and the SSE stream stays lean.
    *
-   * Reconnects with simple linear backoff on transport drop.
+   * Reconnects on transport drop: the browser's own retry, then an
+   * exponential backoff (1 s .. 30 s) after a hard close.
    */
   subscribeOsEvents<T = Record<string, unknown>>(
     topics: readonly string[],
@@ -193,10 +194,12 @@ export class OsClient {
     let es: EventSource | null = null;
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoff = 1000;
 
     const open = () => {
       if (cancelled) return;
       es = new EventSource(url);
+      es.onopen = () => { backoff = 1000; };
       es.onmessage = (e) => {
         try {
           const parsed = JSON.parse(e.data) as { type?: unknown };
@@ -206,12 +209,15 @@ export class OsClient {
         } catch { /* malformed frame — ignore */ }
       };
       es.onerror = () => {
-        es?.close();
+        // A dropped stream is retried by the browser itself (readyState
+        // CONNECTING). Only a hard close (an HTTP error, the shell restarting)
+        // needs us: reopen with a backoff, so every app frame on the desktop
+        // doesn't redial a down shell once a second.
+        if (!es || es.readyState !== 2 /* CLOSED */) return;
         es = null;
         if (cancelled) return;
-        // Browsers do their own reconnect by default; we still guard against
-        // the rare hard-close case (close called on us, etc.).
-        reconnectTimer = setTimeout(open, 1000);
+        reconnectTimer = setTimeout(open, backoff);
+        backoff = Math.min(backoff * 2, 30_000);
       };
     };
     open();
