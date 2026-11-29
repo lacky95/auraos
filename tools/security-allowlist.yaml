@@ -35,7 +35,7 @@
 
 - check: patterns/referer-trust
   file: packages/shell/server/app-hosts.mjs
-  match: referer
+  match: const from = refererOrigin(req.headers.referer);
   reason: embedNavigationRefusal (D104 embed labels, owner decision 12) reads the Referer only to REFUSE a plain-HTTP top-level visit to an embed origin (no Fetch Metadata); a matching Referer never grants anything, the request still needs the app-embed cookie bound to that consumer and its live grant, re-checked per request.
 
 - check: headers/weakened
