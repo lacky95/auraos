@@ -507,16 +507,20 @@ export class NotificationsApi {
     if (isBrowser() && typeof EventSource !== 'undefined') {
       let es: EventSource | null = null;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let retry = 1000;
       const open = () => {
         if (closed) return;
         es = new EventSource(url());
+        es.onopen = () => { retry = 1000; };
         es.onmessage = (e) => deliver(e.data, e.lastEventId || undefined);
         es.onerror = () => {
           // Native EventSource retries by itself (sending Last-Event-ID); only
-          // a hard close needs us — then resume from the last id we saw.
+          // a hard close needs us — then resume from the last id we saw, with
+          // a backoff (1 s .. 30 s) while the shell stays away.
           if (es && es.readyState === 2 /* CLOSED */) {
             es = null;
-            if (!closed) timer = setTimeout(open, 1000);
+            if (!closed) timer = setTimeout(open, retry);
+            retry = Math.min(retry * 2, 30_000);
           }
         };
       };
