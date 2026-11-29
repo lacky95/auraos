@@ -31,6 +31,7 @@
  * separate module instances.
  */
 import { postToFrame } from '../appFrame.ts';
+import { dialogKey } from './dialogKeys.ts';
 import { focusedNestedFrame, isHostNestedSender, onAuraChannel } from '../auraChannelShell.ts';
 
 export interface AuraKeyboardInput {
@@ -201,6 +202,8 @@ function create(): AuraInputManager {
         return postToFrame(t.frame, msg);
       }
       if (document.activeElement !== t.element) t.element.focus({ preventScroll: true });
+      // In a shell dialog (scoped): straight to the dialog's own handler, never through the receiver (D17).
+      if (scope) return dialogKey(input);
       window.postMessage(msg, location.origin);
       return true;
     } catch {

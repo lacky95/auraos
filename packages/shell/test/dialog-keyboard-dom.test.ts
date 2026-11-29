@@ -118,18 +118,31 @@ function tap(el: HTMLElement): void {
 }
 
 /** Type on the virtual keyboard, as AuraKeyboard does: a keydown and a keyup per key. */
+/**
+ * A tap on a virtual key: in a browser it gives the page a live user activation (what the dialog's own key path,
+ * lib/keyboard/dialogKeys.ts, requires); happy-dom has none, so the tap sets it for its own duration.
+ */
+async function tapping<T>(fn: () => Promise<T>): Promise<T> {
+  const nav = dom.navigator as unknown as Record<string, unknown>;
+  const had = Object.getOwnPropertyDescriptor(nav, 'userActivation');
+  Object.defineProperty(nav, 'userActivation', { value: { isActive: true, hasBeenActive: true }, configurable: true });
+  try { return await fn(); } finally {
+    if (had) Object.defineProperty(nav, 'userActivation', had); else delete nav['userActivation'];
+  }
+}
+
 async function vtype(text: string): Promise<boolean[]> {
   const sent: boolean[] = [];
   for (const ch of text) {
     const spec = keyForChar(ch);
-    sent.push(await im.send({ action: 'keydown', ...spec }));
-    await im.send({ action: 'keyup', ...spec });
+    sent.push(await tapping(() => im.send({ action: 'keydown', ...spec })));
+    await tapping(() => im.send({ action: 'keyup', ...spec }));
     await settle();
   }
   return sent;
 }
 async function vkey(token: string): Promise<boolean> {
-  const ok = await im.press(KEYS[token]!);
+  const ok = await tapping(() => im.press(KEYS[token]!));
   await settle();
   return ok;
 }
@@ -318,6 +331,32 @@ test('a secret (credential.store) and the feedback box: focus moves between the 
   assert.equal(decisions[0]?.body['secret'], undefined, 'a deny carries no secret');
 });
 
+test('D17: in a dialog the virtual keyboard types only through the dialog\'s own path, and only on a live tap', async () => {
+  decisions.splice(0);
+  const selfPosts: unknown[] = [];
+  const spy = (ev: MessageEvent) => { if ((ev.data as { type?: string })?.type === 'aura.key.synthetic') selfPosts.push(ev.data); };
+  dom.addEventListener('message', spy as never);
+  try {
+    const at = await serve(approval({ level: 'fresh', freshVia: 'password' }));
+    await pointerOver(at);
+    tap(toggle);
+    await settle();
+    await guardsOver(at);
+    current.focus();
+    // No live user activation: a scripted send is not a tap, the dialog takes nothing.
+    const spec = keyForChar('z');
+    assert.equal(await im.send({ action: 'keydown', ...spec }), false, 'no gesture, no key');
+    await im.send({ action: 'keyup', ...spec });
+    assert.equal(current.value, '');
+    await vtype('ok');
+    assert.equal(current.value, 'ok', 'a tap types');
+    assert.deepEqual(selfPosts, [], 'never through the aura.key.synthetic receiver');
+    await deny();
+  } finally {
+    dom.removeEventListener('message', spy as never);
+  }
+});
+
 test('a guarded password dialog (no gesture): the same guards for virtual keys', async () => {
   gesture(undefined);
   settingsPosts.splice(0);
@@ -393,8 +432,11 @@ test('a keyboard open before the dialog moves in while it is up, then back out s
 
 test('KeyboardOverlay: hosted in dialogs; agents\' sendKey and apps\' keyboard.open are refused while one is open', () => {
   assert.match(overlay, /initDialogHost\(/);
-  assert.match(overlay, /registerUiCommand\('sendKey'[^]*?if \(dialogs\.openDialog\(\)\) throw/, 'sendKey refused');
-  assert.match(overlay, /aura\.keyboard\.close'\]?[^]*?if \(dialogs\.openDialog\(\)\) return;/, 'an app cannot open or close it over a dialog');
+  // One guard: lib/shellDialog.ts (the L5 sendKey hotfix), never a second check of the keyboard's own.
+  assert.match(overlay, /registerUiCommand\('sendKey'[^]*?refuseDuringShellDialog\('sendKey'\)/, 'sendKey refused');
+  for (const cmd of ['openKeyboard', 'closeKeyboard']) assert.match(overlay, new RegExp(`refuseDuringShellDialog\\('${cmd}'\\)`), `${cmd} refused`);
+  assert.match(overlay, /aura\.keyboard\.close'\]?[^]*?if \(openShellDialog\(\)\) return;/, 'an app cannot open or close it over a dialog');
+  assert.doesNotMatch(overlay, /dialogs\.openDialog\(\)/, 'no second dialog guard');
   assert.match(overlay, /\.aura-vkb\[data-host="dialog"\] \{/, 'its own place in the dialog');
 });
 

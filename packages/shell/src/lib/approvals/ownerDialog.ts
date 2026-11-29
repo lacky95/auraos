@@ -45,6 +45,7 @@
  *     above, so a requester can never Tab to Approve and press Enter.
  */
 import { approvalBelongsToSender, isSettingsSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
+import { setDialogKeyHandler } from '../keyboard/dialogKeys.ts';
 import {
   APPROVAL_ID_RE, EXPIRY_LABELS, KEYBOARD_GUARD_MS, POINTER_GUARD_MS, approvalReply, approveLabel, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
@@ -718,34 +719,86 @@ export function initOwnerDialog(): void {
     // Not the owner's hand: nothing moves, nothing is answered, and the default
     // (a receiver's Enter → form submit) is cancelled too.
     if (!e.isTrusted) { if (ANSWER_KEYS.has(e.key)) handled(); return; }
-    if (e.key === 'Escape') { handled(); dismiss(); return; }
-    if (e.key === 'Tab') {
-      handled();
+    if (ownerKey(e.key, { shift: e.shiftKey, repeat: e.repeat, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }, at, inside)) handled();
+  }
+
+  /**
+   * What one key of the owner does in the dialog (the real key's onKey, and the
+   * virtual keyboard's taps through lib/keyboard/dialogKeys.ts): true when the
+   * dialog acted on it (the key's default is then cancelled).
+   */
+  function ownerKey(
+    key: string, m: { shift?: boolean; repeat?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean },
+    at: HTMLElement | null, inside: boolean,
+  ): boolean {
+    if (key === 'Escape') { dismiss(); return true; }
+    if (key === 'Tab') {
       const list = controls();
-      if (!list.length) return;
+      if (!list.length) return true;
       const i = inside ? list.indexOf(at as HTMLButtonElement) : -1;
-      const step = e.shiftKey ? -1 : 1;
+      const step = m.shift ? -1 : 1;
       list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length]!.focus();
-      return;
+      return true;
     }
-    const step = ARROW_STEP[e.key];
+    const step = ARROW_STEP[key];
     if (step && at?.tagName === 'BUTTON') {
       const list = answers();
       const i = list.indexOf(at as HTMLButtonElement);
-      if (i < 0) return;
-      handled();
+      if (i < 0) return false;
       list[Math.min(list.length - 1, Math.max(0, i + step))]!.focus();
-      return;
+      return true;
     }
     // The feedback box takes Enter as a new line.
-    if (e.key === 'Enter' && at && inside && at.tagName !== 'TEXTAREA' && !e.altKey && !e.ctrlKey && !e.metaKey) {
-      handled();
+    if (key === 'Enter' && at && inside && at.tagName !== 'TEXTAREA' && !m.alt && !m.ctrl && !m.meta) {
       // A held Enter from before the dialog opened answers nothing.
-      if (e.repeat) return;
+      if (m.repeat) return true;
       if (at.tagName === 'BUTTON') { if (!(at as HTMLButtonElement).disabled) at.click(); }
       else if (at.tagName === 'INPUT') void primary();
+      return true;
     }
+    return false;
   }
+
+  /** A virtual key edits the focused field of the dialog as the owner's typing would (its text, Backspace, Delete). */
+  function editField(el: HTMLInputElement | HTMLTextAreaElement, input: { text?: string; key?: string }): boolean {
+    const s = el.selectionStart ?? el.value.length;
+    const e = el.selectionEnd ?? s;
+    let text = input.text ?? '';
+    let from = s;
+    let to = e;
+    if (!text) {
+      const k = input.key ?? '';
+      if (k === 'Backspace') { if (s === e) { if (s === 0) return true; from = s - 1; } }
+      else if (k === 'Delete') { if (s === e) { if (e >= el.value.length) return true; to = e + 1; } }
+      else if (k === 'Enter' && el.tagName === 'TEXTAREA') text = '\n';
+      else if (k.length === 1) text = k;
+      else return false;
+    }
+    el.setRangeText(text, from, to, 'end');
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: text ? 'insertText' : 'deleteContentBackward', data: text || null }));
+    return true;
+  }
+
+  // The shell's virtual keyboard, while it lives in this dialog: the same guards
+  // and the same key logic as a key of the owner's hand (lib/keyboard/dialogKeys.ts).
+  setDialogKeyHandler((input) => {
+    if (!dlg.open || keysGuarded()) return false;
+    const at = document.activeElement as HTMLElement | null;
+    const inside = !!at && dlg.contains(at);
+    if (!inside) return false;
+    if (input.action === 'keyup') return true;
+    const m = input.modifiers ?? {};
+    if (input.action === 'keydown' && ownerKey(input.key ?? '', { shift: m.shift, repeat: input.repeat, alt: m.alt, ctrl: m.ctrl, meta: m.meta }, at, inside)) return true;
+    if (m.ctrl || m.alt || m.meta) return false;
+    if ((at.tagName === 'INPUT' && (at as HTMLInputElement).type !== 'checkbox') || at.tagName === 'TEXTAREA') {
+      return editField(at as HTMLInputElement | HTMLTextAreaElement, { text: input.action === 'text' ? input.text : undefined, key: input.key });
+    }
+    if (input.action === 'keydown' && (input.key === ' ' || input.key === 'Spacebar') && at.tagName === 'BUTTON') {
+      if (!(at as HTMLButtonElement).disabled) at.click();
+      return true;
+    }
+    return false;
+  });
 
   onAuraChannel('aura.account.password.request', (ev) => { void open(ev, 'password'); });
   onAuraChannel('aura.account.policy.request', (ev) => { void open(ev, 'policy'); });
