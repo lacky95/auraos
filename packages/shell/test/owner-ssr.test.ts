@@ -19,6 +19,10 @@ import { stripShellCredentials } from '../server/shell-credentials.mjs';
 import type { GatewayOwnerDeps } from '../src/lib/access/identify.ts';
 import { authenticate, type AuthDeps } from '../src/lib/auth.ts';
 import { localSystemId } from '@aura/core/system-identity';
+
+// These tests are about the router, not the access gate (enforce is phase3a-enforce-smoke.test.ts): they run in
+// `report`, the mode they were written for, now that a new installation's default is `enforce` (Q-P8-3).
+process.env['AURA_ACCESS_ENFORCE'] = 'report';
 /** The test data dir's own system id (D47): every resolved principal carries it. */
 const SYS = localSystemId();
 

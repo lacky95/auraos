@@ -48,6 +48,8 @@ const OWN_SETTING_PLACE: Readonly<Record<string, string>> = {
   'shell-mode': '`aura shell mode dev|prod`',
   'app-run-as': '`aura admin apps run-as <app> app|root`',
   runtimes: 'Settings → Runtimes, or `aura runtime`',
+  // Q-P8-3: a host setting (the first boot writes its switch file; the host variable wins).
+  'access-enforce': 'AURA_ACCESS_ENFORCE in compose/.env on the host, then `aura restart os`',
 };
 
 const show = (v: core.SecurityOptionValue): string =>
