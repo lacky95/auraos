@@ -89,9 +89,9 @@ That is a complete bring-your-own-runtime app. `listen()` serves on
 container; no `aura install sdk` needed.
 
 Need first-run config in the runtime's volume? Use `services[].seed`
-([Seeding](/docs/sidecars/templates#seeding)). An existing app on the
-default `mode: 'docker'` path:
-[migrate it](/docs/sidecars/app-managed#migrate-to-os-managed).
+([Seeding](/docs/sidecars/templates#seeding)). An older app on the removed
+`mode: 'docker'` path:
+[migrate it](/docs/sidecars/app-managed#migrate-an-app).
 
 ### Auth injection (optional)
 
@@ -126,10 +126,8 @@ the Hermes dashboard.
 
 ## Requirements & caveats
 
-- `sandbox: "container"` and `sidecars.spawn`. The docker path instead needs
-  `tools: ["docker"]`, which is host root; see
-  [App-managed sidecars](/docs/sidecars/app-managed) for when that is still
-  the right call.
+- `sandbox: "container"` and `sidecars.spawn`. The SDK's docker mode is
+  removed ([From the SDK docker mode](/docs/sidecars/app-managed)).
 - Don't publish host ports. On the OS path `publish` needs
   `sidecars.privileged`.
 - The host docker daemon must be able to pull the image. A failed pull
@@ -141,8 +139,9 @@ the Hermes dashboard.
 - `builders/io.lakner.pocketbuilder/templates/pocketbase-react`: PocketBase
   as an OS-managed sidecar of an Astro app (`mode: 'os'`, lifecycle hooks,
   its own proxy route instead of `listen()`).
-- `com.aura.hermes`: the Nous Research Hermes Agent, app-managed
-  (`services` + `createSidecars` + auto-login + seeding + native rendering).
+- `io.lakner.trilium` and `io.lakner.steelaibrowser`: `createSidecars` on
+  the OS path, each with its own proxy around the SDK's server (migrated
+  from the docker mode in 0.0.60).
 - `com.aura.whisper` (no longer bundled; a store app): the original
   hand-rolled pattern (two sibling images).
 - `com.aura.registry`: a third-party binary behind a lifecycle/proxy shim.

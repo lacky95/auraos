@@ -33,24 +33,24 @@ Server-side only (it sends the instance token). Uses `fetch`, no
 Inside an OS sidecar spawned with `inheritIdentity`, `osSidecars()` works
 unchanged, with that sidecar's own token.
 
-## SDK: `createSidecars({ mode })`
+## SDK: `createSidecars()`
 
 `createSidecars` (from `@aura/app-sdk/sidecars`) manages all `services[]`
-entries at once and can reverse-proxy one of them as the app window. Its
-`mode` decides who runs the containers:
+entries at once and can reverse-proxy one of them as the app window. The OS
+runs the containers, through `osSidecars()`; the app needs `sidecars.spawn`.
+`mode: 'os'` is the default and the only mode: the SDK's docker mode is
+removed (Phase 6b), and `mode: 'docker'` / `'auto'` and its options
+(`onSeed`, `volumePrefix`, …) are refused with `invalid-option`
+([From the SDK docker mode](/docs/sidecars/app-managed)).
 
-| `mode` | Containers run by | App needs | Notes |
-|---|---|---|---|
-| `'docker'` (default) | the SDK, over the docker socket | the `docker` tool | [App-managed](/docs/sidecars/app-managed) |
-| `'os'` | the OS, through `osSidecars()` | `sidecars.spawn` | Each service is spawned as `{ template: service.name, takeover: true }`, plus `wait: { ready: true }` when it declares `readiness`. `onSeed` throws; use `services[].seed`. |
-| `'auto'` | `'os'` when the container has no docker socket but has a token, else `'docker'` | either | `host.mode` tells you what was picked |
-
-`host.ensureAll()`, `host.isRunning(name)`, `host.teardownAll()`,
-`host.containerName(name)` and `host.listen()` work in every mode. In
-`'os'` mode `ensureAll` sends the template name with `takeover: true` (so an
-app switching from `'docker'` replaces its own old container instead of
-getting a 409) and waits for `readiness`; other per-spawn options (`suffix`,
-`env`, `mounts`) need `osSidecars()` directly.
+`host.ensureAll()` spawns each service as `{ template: service.name,
+takeover: true }`, plus its `env` and `tools` when it declares them and
+`wait: { ready: true }` when it declares `readiness`. `takeover` replaces a
+container of that name the app ran itself before. `host.isRunning(name)`,
+`host.teardownAll()` and `host.listen()` go through the OS too, and
+`host.containerName(name)` is the host the OS reported for the sidecar
+(`<name>.not-started.invalid`, which never resolves, before that). Other
+per-spawn options (`suffix`, `mounts`) need `osSidecars()` directly.
 Full options: [SDK reference](/docs/sdk-reference) and [Bring-your-own-runtime apps](/docs/bring-your-own-runtime).
 
 ## HTTP routes
