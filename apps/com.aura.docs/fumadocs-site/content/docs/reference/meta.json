@@ -1,0 +1,8 @@
+{
+  "title": "Reference",
+  "description": "Generated from the code: every error code and every permission.",
+  "pages": [
+    "errors",
+    "permissions"
+  ]
+}

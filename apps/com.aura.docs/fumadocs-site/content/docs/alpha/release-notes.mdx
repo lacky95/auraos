@@ -1,0 +1,78 @@
+---
+title: Alpha release notes
+description: "DRAFT. The first AuraOS alpha: what is in it, how to upgrade, and its known limitations. Filled in at the alpha release gate."
+---
+
+<Callout type="warn">
+**Draft.** This page is a skeleton, filled in at the alpha release gate from
+the release's own validation report. Nothing here is a statement about a
+released version yet. Items marked *(verify at the gate)* are not confirmed.
+</Callout>
+
+## Version
+
+- **Version:** `0.1.0-alpha.1` *(verify at the gate)*, a **signed** alpha
+  release. Maturity (alpha, beta, stable) is a label on the signed release;
+  every channel is signed the same way.
+- **Released:** *(date at the gate)*
+- **Release commit:** *(the exact commit the release validation ran on)*
+
+## What is in the alpha
+
+*(One line each, from the release's train notes.)*
+
+- Apps in their own sandboxes and on their own origins, with the
+  [app contract](/docs/app-contract) and the
+  [permissions](/docs/reference/permissions) they declare.
+- Private Home and App Homes; secrets in your vault, handed to apps as
+  handles.
+- Approvals bound to the exact request, including installs and patch
+  activations ([Approvals](/docs/approvals)).
+- App setup and operating profiles ([App setup and profiles](/docs/app-setup-and-profiles)).
+- Errors that say what is missing and the fix ([Errors by code](/docs/reference/errors)).
+- Releases, updates and rollback; Normal and Developer Mode *(the release
+  pages land with their train: link them here)*.
+
+## Upgrading
+
+- **Supported starting point:** the 5-main release is the oldest one that can
+  upgrade to the alpha directly *(verify at the gate: the release metadata's
+  minimum)*. Older installations upgrade through that release first. This
+  is a transitional rule for the first alpha; from the first public alpha on
+  an explicit upgrade compatibility policy applies.
+- **Before you upgrade:** *(backup step, from the release's upgrade guide)*
+- **After you upgrade:** *(restart steps, if any; for example whether running
+  apps must be restarted to take on new container settings, verify at the
+  gate)*
+- **Rollback:** *(where and how, from the release page)*
+
+## Known limitations
+
+From the known-failures record of the release validation *(re-read at the
+gate; drop what is fixed, add what is new)*:
+
+- **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are
+  refused there with `capability-missing` (by design: PRoot can't enforce
+  them). Use the container runtime.
+- **One owner, one system.** Members, connected systems, OIDC and
+  production headless are beta ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
+- **Enforcement:** not every permission is enforced yet, and route
+  enforcement depends on the `access-enforce` option
+  ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
+- **Manifest `dependencies`** are declarations only: the installer does not
+  install or refuse by them.
+- **Interface permissions** (`provides[].permission`) are advisory.
+- **Exit code `5`** means "not approved" for most CLI commands but "invalid
+  input" for `aura app setup|config|profile`
+  ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
+- *(Each accepted `blocks: release` row of the known-failures record, in user
+  terms, with its workaround.)*
+
+## Security fixes in this release
+
+*(The resolved critical fixes the rollback target must not predate, and every
+later security hotfix, each with one line on what it closed.)*
+
+## Not in the alpha
+
+See [What the alpha does not cover](/docs/alpha/security-model#what-the-alpha-does-not-cover).

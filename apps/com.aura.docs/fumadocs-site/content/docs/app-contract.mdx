@@ -47,7 +47,8 @@ key).
   updating or activating a patch of it answers 422 `contract-unsupported`
   (the audit log records it as `app.contract-refused` with `stage: install`); an
   app already on disk is listed `incompatible` (`aura get apps`, Settings →
-  Apps) and never started; `aura dev validate` reports it as an error. An
+  Apps) and never started; `aura dev validate` reports it as an error
+  ([`contract-unsupported`](/docs/reference/errors#contract-unsupported)). An
   app without `auraContract` still installs and runs. A future break means
   contract 2 and a migration guide, never a silent change.
 - The manifest keys `setup` and `profiles` describe app setup and operating
@@ -56,8 +57,8 @@ key).
   AuraOS has the setup engine, an app that declares either is refused the
   same way, with the error `setup-unsupported` (category
   `unsupported-feature`, a `hint`, and `manifestField` naming the key): it
-  never runs unconfigured. Apps without them are not affected and start
-  directly, as before.
+  never runs unconfigured ([`setup-unsupported`](/docs/reference/errors#setup-unsupported)).
+  Apps without them are not affected and start directly, as before.
 
 **Checklist**
 
@@ -89,7 +90,8 @@ alone, for anything you persist.
 **Checklist**
 
 - [ ] No hand-rolled `process.env.APP_INSTANCE_ID` / `<meta>` reads.
-- [ ] Persisted user references are `ref` (`userId@systemId`).
+- [ ] Persisted user references are `ref` (`userId@systemId`); see
+      [References that last](#9-references-that-last).
 
 ## 3. Your data: `dataDir`
 
@@ -228,15 +230,58 @@ Undeclared use shows first in the access report (the D39 gate) and in
   answer health with your identity.
 - A raw server checks `x-aura-lifecycle` with `@aura/app-sdk/runtime/lifecycle-guard`.
 
+### Stop reasons
+
+The stop hooks (`onPause`, `onStop`, `onDestroy`) get the reason as
+`ctx.reason` (the kernel's `x-aura-stop-reason` header):
+
+| `reason` | Means | Do |
+|---|---|---|
+| `user` | a real stop | clean up |
+| `restart` | the instance comes right back | keep what should survive (`keepAcrossRestart` sidecars) |
+| `update` | the drain before an update: the new version starts next and gets `onUpdate` | finish writes, close files |
+| `null` | not a stop, or an older AuraOS | treat it as `user` |
+
+An older SDK reads `update` as `null`: refresh `@aura/app-sdk` before you rely on it.
+
+### Updates: `onUpdate`
+
+After an update (a Nexus update or a release switch) AuraOS stops the old
+version with reason `update`, switches the code and starts the **new**
+version without traffic. It calls `POST /api/lifecycle/onUpdate` with
+`{ fromVersion, toVersion }` once, before any window, intent or other app
+reaches it, and then serves as usual.
+
+```ts
+// src/pages/api/lifecycle/onUpdate.ts
+import { createUpdateHandler } from '@aura/app-sdk';
+export const POST = createUpdateHandler(async ({ fromVersion, toVersion }) => {
+  await migrateData(fromVersion, toVersion);   // idempotent: it may run again after a failed update
+});
+```
+
+- It is called only when the manifest `version` changed. The default timeout is 2 minutes.
+- It is optional: an app without the route is updated as before.
+- A throw (or a non-2xx answer) fails the update. For a Nexus update AuraOS
+  puts the previous version back and starts it again.
+- An app that must keep running (`keepRunningOnBuild`, live sessions) is not
+  drained: its code is switched, and `onUpdate` runs at its next start
+  (`aura restart app <app>` when the owner chooses).
+- An app that is not running is only switched; its next start runs `onUpdate`.
+
 **Checklist**
 
 - [ ] No hand-written `/api/lifecycle/health`.
 - [ ] Hand-written hook files sit behind the SDK middleware or the guard.
+- [ ] Data migrations between versions run in `onUpdate`, not on every start.
+- [ ] A stop hook with reason `update` leaves the data consistent for the new version.
 
 ## 8. Errors
 
 Every SDK call fails with `OsError { status, code }` (`status` 0 = no HTTP
-answer). The older classes (`StorageError`, `UserError`, `NotificationsError`,
+answer), plus the refusal's facts (`reason`, `category`, `hint`, `permission`,
+…) when AuraOS sent them: see [Handling errors](/docs/sdk-reference#handling-errors)
+and [Errors by code](/docs/reference/errors). The older classes (`StorageError`, `UserError`, `NotificationsError`,
 `OsSidecarError`, …) extend it, so existing `instanceof` checks keep working.
 
 **Checklist**
@@ -244,6 +289,151 @@ answer). The older classes (`StorageError`, `UserError`, `NotificationsError`,
 - [ ] Errors handled by `status` / `code`, not by message text.
 - [ ] The namespaced calls (`osClient.theme.*`, `osClient.data.*`,
       `osClient.intents.start`) instead of the deprecated flat ones.
+
+## 9. References that last
+
+Anything your app **stores** or **hands to someone else** (a database row, an
+export, a share link, a message to another Aura) names users, apps and
+interfaces by references that stay true, not by runtime handles:
+
+| To name | Store | Never store |
+|---|---|---|
+| a user | `user.ref` (`userId@systemId`, from `osClient.user.get()`) | the bare `userId`: it is opaque and local to this Aura |
+| an app | its app `id` (plus the `systemId` once it leaves this system) | an instance id |
+| an instance | nothing: an instance id is a runtime handle | `APP_INSTANCE_ID`: a multi-instance app's instances get a new id on every start, and no instance id means anything to another system |
+| an interface | `<appId>/<name>`, plus the provider's `systemId` once it leaves this system | its `url` or `upstream`: they change with every instance |
+| a principal (audit, grants) | `kind:id`, qualified as `kind:id@systemId` outside its system | an id with an `@` of your own making |
+
+- An id that is local to this Aura never contains `@`; the qualified form
+  `<id>@<systemId>` is what leaves it. `systemId` is the Aura's permanent
+  identity: it survives updates and restores, and a copied system is given
+  a new one.
+- Interface ids are unique on **one** system only; across systems the key is
+  `(systemId, id)` ([Interfaces](/docs/interfaces#ids-and-open-values)).
+- Instance ids are for the current conversation with AuraOS (`aura exec`,
+  `aura logs`, a sidecar call). Look the instance up again when you need it
+  later.
+
+**Checklist**
+
+- [ ] Every persisted or shared user reference is `user.ref`.
+- [ ] No instance id is persisted or sent to another system.
+- [ ] Interface references are `<appId>/<name>` (plus `systemId` when shared), not addresses.
+
+## Manifest fields by kind
+
+Every field of `app.manifest.json` is one of four kinds. The kind says what a
+field ties your app to:
+
+- **requirement**: what the app needs from AuraOS and declares. AuraOS checks
+  it, grants it or refuses the app, on any Aura the app goes to.
+- **presentation**: how the app looks and is placed on a desktop. A headless
+  Aura ignores it.
+- **environment-bound**: a fact of one host (a host port, a device, the local
+  Docker engine). The app runs only where that fact holds. `aura dev validate`
+  prints a portability note for each one it finds; it is informational and
+  never a failure (not every app has to be portable).
+- **informational**: metadata AuraOS stores or shows, but does not act on.
+
+The test `docs-manifest-classification` checks this list against the manifest
+schema (`core/src/types/manifest.ts`): every field has exactly one row, and
+every field `aura dev validate` notes is environment-bound here.
+
+{/* manifest-classification:start */}
+
+| Field | Kind | What AuraOS does with it |
+|---|---|---|
+| `id` | requirement | the app's local address (reverse-domain, unique per installation) |
+| `originId` | informational | a claim that this is the same app elsewhere (the store matches on it); not proof of publisher or code |
+| `componentType` | requirement | `activity`, or a headless `service` (started at init, restarted by the reconciler) |
+| `name` | presentation | the name in the launcher, the dock and the windows |
+| `version` | requirement | the version updates and `onUpdate` compare |
+| `description` | presentation | the launcher and store text |
+| `icon` | presentation | the letter glyph when there is no icon file |
+| `entrypoint` | requirement | the script a raw app (or an Astro app with its own) is started with |
+| `serverPort` | requirement | the port the app binds instead of `$APP_PORT` |
+| `ports` | requirement | port exposes into this app and host publishing (`apps.port`; a runtime with `portExpose`) |
+| `ports.hostPublish[].hostPort` | environment-bound | a fixed port of this host |
+| `runtime` | requirement | `astro` or `raw` serving |
+| `serve` | requirement | how an Astro app is served (its production build or `astro dev`) |
+| `build` | requirement | the release build of the app, and the globs that are not sources |
+| `proxy` | presentation | which parts of `/_aura/runtime.js` the app's pages get |
+| `proxy.exposeAllPaths` | requirement | a service's protocol paths open through the machine proxy |
+| `permissions` | requirement | what the app may do ([Permissions reference](/docs/reference/permissions)) |
+| `tools` | requirement | the capabilities granted at `/aura/my-tools` |
+| `auraContract` | requirement | the contract major; a newer one is refused |
+| `setup` | requirement | a request: the setup engine asks the owner and authorizes; never a grant by itself |
+| `profiles` | requirement | requests (overlays on an allowlist); never a grant by itself |
+| `homeEnvironments` | requirement | which homes the app supports; `private` is authorized only by the user's grant |
+| `context` | requirement | the Context keys handed to the app (each also needs the owner's grant) |
+| `rootfsMode` | informational | parsed for old manifests; nothing reads it |
+| `category` | presentation | the launcher group |
+| `instanceMode` | requirement | one backend process, or several |
+| `maxInstances` | requirement | the cap on concurrent instances |
+| `warmPool` | requirement | pre-started idle instances (a runtime with `warmPool`) |
+| `activityMode` | requirement | whether one instance hosts several activities |
+| `maxActivitiesPerInstance` | requirement | the cap on activities per instance |
+| `autoStart` | requirement | started at OS init |
+| `critical` | requirement | the app cannot be disabled (reserved for OS apps) |
+| `useProot` | informational | ignored; kept so old manifests load (the runtime is `sandbox`) |
+| `sandbox` | requirement | the runtime id; an unknown or disabled one is refused at start, never replaced |
+| `environmentScope` | requirement | one App Home for the installation, or one per user |
+| `execution` | requirement | a request to run as root; only the owner's fresh approval grants it |
+| `defaultLaunch` | presentation | what a click on a running app's icon opens |
+| `backgroundService` | requirement | the backend keeps running after its last window closes |
+| `keepRunningOnBuild` | requirement | a new build does not restart the running instances |
+| `viewConfig` | presentation | the default window size |
+| `flight` | presentation | free-flight activities: modes, sizes, the cap (needs `system.overlay`) |
+| `lifecycleBasePath` | informational | parsed, not read: the hooks are always at `/api/lifecycle` |
+| `preferredLayout` | presentation | the layout strategy the app prefers |
+| `keymapActions` | presentation | remappable shortcuts in Settings → Keyboard |
+| `theme` | presentation | OS components or a custom look, and the accent colour |
+| `themeStrategy` | presentation | how the app takes part in the OS theme |
+| `dataProvider` | requirement | the data the app provides to others, with each path's permission |
+| `intentFilters` | requirement | the intents the app handles |
+| `provides` | requirement | the interfaces the app offers ([Interfaces](/docs/interfaces)) |
+| `consumes` | requirement | the interfaces the app needs (the resolution report) |
+| `hosts` | requirement | App Hosts of the app or of a sidecar, each its own origin |
+| `repository` | informational | where the source is developed (`aura dev checkout`) |
+| `source` | requirement | the release's default source mode (a `closed` install is read-only) |
+| `publish` | informational | defaults for `aura nexus publish` |
+| `store` | informational | the store listing (publisher, licence, screenshots) |
+| `metadata` | informational | free-form; stored and returned, never interpreted |
+| `dependencies` | requirement | other apps this app needs: a declaration, not enforced at install in the alpha |
+| `services` | requirement | sidecar templates (the rows below) |
+| `services[].name` | requirement | the template name (`aura-<instanceId>--<name>`) |
+| `services[].image` | requirement | the image |
+| `services[].command` | requirement | the command after the image |
+| `services[].prePull` | requirement | pull the image when the app is installed |
+| `services[].port` | requirement | the port to proxy and health-check |
+| `services[].proxyDashboard` | presentation | this sidecar's port is what the window shows |
+| `services[].env` | requirement | env values, or setup and secret references resolved at spawn |
+| `services[].volumes` | requirement | volumes inside the app's own data |
+| `services[].envInherit` | requirement | Context names the sidecar inherits |
+| `services[].inheritIdentity` | requirement | the app's identity, and the sidecar's own token |
+| `services[].inheritPermissions` | requirement | `AURA_PERMISSIONS` = the app's permissions |
+| `services[].inheritTools` | requirement | the app's granted tools |
+| `services[].tools` | requirement | the sidecar's own tools, at most the app's |
+| `services[].inheritHome` | requirement | the alias of `home: app` |
+| `services[].home` | requirement | the sidecar's home (`none`, `app`, `owner-environment`); `owner-environment` needs `home.private.sidecar:<name>` on a private instance |
+| `services[].inheritMounts` | requirement | the app's cross-app mounts |
+| `services[].network` | requirement | the instance network or the shared one; refused where the runtime cannot isolate |
+| `services[].userNamespaces` | requirement | a nested sandbox (a runtime with `userNamespaces`) |
+| `services[].inheritDockerSocket` | environment-bound | this host's Docker engine (host root) |
+| `services[].capabilities` | requirement | added Linux capabilities (`sidecars.privileged`) |
+| `services[].devices` | environment-bound | host devices (`sidecars.privileged`) |
+| `services[].privileged` | environment-bound | privileged mode, a host privilege (`sidecars.privileged`) |
+| `services[].publish` | environment-bound | host port publishing (`sidecars.privileged`) |
+| `services[].user` | requirement | the user inside the container |
+| `services[].workdir` | requirement | the working directory |
+| `services[].limits` | requirement | memory and CPU limits: enforced, or the start is refused |
+| `services[].seed` | requirement | a one-shot init before the first start |
+| `services[].dns` | environment-bound | this network's DNS servers |
+| `services[].restart` | environment-bound | the local engine's restart policy (noted only when it is not the default) |
+| `services[].keepAcrossRestart` | requirement | the sidecar survives an instance restart |
+| `services[].readiness` | requirement | the readiness probe before the dashboard is shown |
+
+{/* manifest-classification:end */}
 
 ## Checking an app
 

@@ -1,0 +1,8 @@
+{
+  "title": "Alpha release",
+  "description": "What the alpha protects, its release checks, and the release notes.",
+  "pages": [
+    "security-model",
+    "release-notes"
+  ]
+}

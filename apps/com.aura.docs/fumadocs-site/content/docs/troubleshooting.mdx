@@ -6,6 +6,10 @@ description: Common AuraOS dev issues — port conflicts, stuck iframes, missing
 When things break, look here first. Each recipe is the actual fix, not
 a paragraph about the diagnosis.
 
+An error with a code (`access-denied`, `capability-missing`, `setup-required`,
+…) is explained, with its fix, in [Errors by code](/docs/reference/errors); a
+missing permission in the [Permissions reference](/docs/reference/permissions).
+
 ## `localhost:3000` is already in use
 
 The shell binds to `3000`. If another process owns it, `docker compose
