@@ -201,6 +201,12 @@ async function containerArgv(fx) {
   return norm(noSocket(argv));
 }
 
+/** The start's env file (L5, 0.0.61): the Context keys and the instance token, off the argv. */
+function containerEnvFile(fx) {
+  const runner = new ContainerRunner(opts);
+  return runner.buildDockerEnvFile({ contextEnv: { ...fx.contextEnv }, ...fx.ctx });
+}
+
 /** The app identity a PRoot fixture without one runs as (PRoot refuses root, R2). */
 const PROOT_APP_IDENTITY = { uid: 200099, gid: 200099, range: 'app' };
 
@@ -246,6 +252,7 @@ test('spawn args match the golden file (container argv; proot master launch and 
   for (const fx of FIXTURES) {
     actual[fx.name] = {
       container: await containerArgv(fx),
+      containerEnvFile: containerEnvFile(fx),
       // 5-main (R2 + T): PRoot runs app identities only, so a session host's user identity is a recorded refusal.
       proot: await prootLaunch(fx).catch((err) => {
         if (err?.name !== 'ProotIdentityError') throw err;
@@ -253,6 +260,12 @@ test('spawn args match the golden file (container argv; proot master launch and 
       }),
       pool: prootPool(),
     };
+  }
+  // L5 (0.0.61): no fixture's container argv carries a Context value or the instance token (the env file does),
+  // the session hosts (the System Terminal) included.
+  for (const [name, r] of Object.entries(actual)) {
+    const argv = Array.isArray(r.container) ? r.container : [];
+    assert.ok(!argv.some((a) => /^(AURA_INSTANCE_TOKEN|FOO|SECRET_KEY)=/.test(String(a)) || /tok-1|clobber-attempt/.test(String(a))), `${name}: a Context value or the token is on the docker argv`);
   }
   if (!existsSync(GOLDEN)) {
     mkdirSync(dirname(GOLDEN), { recursive: true });

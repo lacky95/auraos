@@ -103,7 +103,9 @@ test('[ARI built-ins] D89: a start with a workload token injects AURA_INSTANCE_T
   const golden = JSON.parse(readFileSync(new URL('./golden/spawn-args.json', import.meta.url), 'utf8'));
   let checked = 0;
   for (const [fixture, cols] of Object.entries(golden)) {
-    const spawns = Object.entries(cols).filter(([, v]) => v && typeof v === 'object' && !('refused' in v));
+    // The container column with its env file (L5, 0.0.61: the token is in the env file, never on the argv).
+    const spawns = Object.entries(cols).filter(([col, v]) => col !== 'containerEnvFile' && v && typeof v === 'object' && !('refused' in v))
+      .map(([col, v]) => (col === 'container' ? [col, { argv: v, envFile: cols.containerEnvFile ?? [] }] : [col, v]));
     if (!spawns.some(([, v]) => /AURA_INSTANCE_TOKEN/.test(JSON.stringify(v)))) continue;   // a fixture without a token in its context
     for (const [col, v] of spawns) { assert.match(JSON.stringify(v), /AURA_INSTANCE_TOKEN=tok-1|"AURA_INSTANCE_TOKEN":"tok-1"/, `${fixture}/${col}`); checked++; }
   }
