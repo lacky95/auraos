@@ -88,6 +88,8 @@ const auth = createAppHostAuth({ secret: Buffer.alloc(32, 7), now: () => nowMs }
 const env = { AURA_DESKTOP_HOSTS: BASE };
 const router = createAppHostRouter({ appsList: async () => apps, services: async () => svc, auth, env, appView: view, grantFollower: follower });
 const front = http.createServer((_req, res) => res.end('desktop'));
+// Without an 'upgrade' listener Node hands an Upgrade request to 'request': the router must see it as an upgrade.
+front.on('upgrade', (_req, socket) => socket.end('HTTP/1.1 418 Desktop\r\n\r\n'));
 router.attach(front);
 const port = await listen(front);
 after(() => { for (const s of [upstream, front]) { s.closeAllConnections?.(); s.close(); } });

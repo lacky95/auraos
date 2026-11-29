@@ -174,13 +174,13 @@ export function registerAdmin(program: Command): void {
     .description("Grant privileged notification features (locked | popup | read | systemModal), or a system Context key (context.read:<KEY>), to an app. The app must also request them in its manifest (a Context key: in context[]). read = other senders' notifications, scoped with --scope.")
     .option('--scope <scope>', 'read: app:<appId>, sender:<senderKey> (comma-separated) or all')
     .option('--include-secret', 'read: secret notifications too (default: not)')
-    .option('--target <app>', 'apps.view / apps.embed: the target app (D104)')
+    .option('--target <app>', 'apps.view: the app it may read (D104)')
     .action((app: string, features: string[], opts: { scope?: string; includeSecret?: boolean; target?: string }) => grantNotif('grant', app, features, opts));
 
   admin
     .command('revoke <app> <features...>')
     .description('Revoke privileged notification features (locked | popup | read | systemModal). Takes effect at once; revoking systemModal releases that app\'s blocking modals.')
-    .option('--target <app>', 'apps.view / apps.embed: only this target (default: every target)')
+    .option('--target <app>', 'apps.view: only this target (default: every target)')
     .action((app: string, features: string[], opts: { target?: string }) => grantNotif('revoke', app, features, { target: opts.target }));
 
   registerAdminDev(admin);
