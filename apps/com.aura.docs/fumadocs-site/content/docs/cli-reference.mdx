@@ -455,6 +455,29 @@ sc; table/wide only). `aura describe` prints YAML, or JSON with `-o json`.
 
 Extra positional arguments are an error, not silently ignored.
 
+## Exit codes and JSON errors
+
+A failed command prints what was refused, why and the fix:
+
+```
+POST /api/instances/com.example.notes/mounts: refused (403 access-denied · missing-target-permission)
+  The app this call acts on has to hold 'apps.mount' for this call, and does not.
+  Fix: The owner adds 'apps.mount' to that app: aura grant perms <that app> apps.mount.
+```
+
+- **Exit codes:** `1` an error, `3` refused (401/403), `4` not found, `5` the
+  owner's approval was not given, `75` on hold for the owner (a
+  non-interactive caller), `2` a usage error of `--agent`. `aura app
+  setup|config|profile` use `3` for "needs setup or blocked" and `5` for invalid
+  input. The full table, generated from the CLI's constants, is in
+  [Errors by code](/docs/reference/errors#cli-exit-codes).
+- **JSON errors:** with `-o json` or `--json`, a failure goes to stderr as one
+  JSON object: the shell's error body (`error`, `message`, `reason`,
+  `category`, `hint`, `permission`, …) plus `status`, or `error: "cli-error"`
+  for a failure that was not an AuraOS answer. Scripts and agents branch on
+  `error` and the exit code, never on the text
+  ([JSON errors](/docs/reference/errors#json-errors)).
+
 ## Completion
 
 ```bash
@@ -505,3 +528,4 @@ everywhere.
 - [Sidecars](/docs/sidecars) — what `aura get sc` lists and how apps start them.
 - [Cross-App Mounts](/docs/cross-app-mounts) — what `aura mount` does under the hood.
 - [SDK Reference](/docs/sdk-reference) — the runtime APIs the CLI drives from the outside.
+- [Errors by code](/docs/reference/errors) — every error code the CLI can print, with the fix.
