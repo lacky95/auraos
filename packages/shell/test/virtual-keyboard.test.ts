@@ -321,15 +321,15 @@ test('device keyboard: a tap with a field still focused reports it again (xterm 
   t.focus();
   await tick(20);
   const before = fields().length;
-  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(20);
   assert.equal(fields().length, before + 1);
   assert.equal(fields().pop()?.focused, true);
-  doc.getElementById('b')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('b')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(20);
   assert.equal(fields().length, before + 1);                // a button tap is not a field tap
   t.blur();
-  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(260);
   assert.equal(fields().pop()?.focused, false);             // nothing focused: only the blur report
 });
