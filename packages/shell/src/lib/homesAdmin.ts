@@ -18,6 +18,7 @@
  */
 import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
+import { failureResponse } from './appResponse.ts';
 import { json } from './approvals/service.ts';
 import { ownershipReport } from './identityReports.ts';
 import { systemModeState } from './systemMode.ts';
@@ -36,7 +37,6 @@ async function body(ctx: Ctx): Promise<Record<string, unknown> | Response> {
 }
 
 function denied(err: unknown): Response {
-  if (err instanceof core.OwnershipApplyError) return json({ error: err.code, message: err.message }, err.code === 'invalid' ? 400 : 409);
   if (err instanceof core.HomeDeniedError) return json({ error: err.reason, message: err.message }, 409);
   if (err instanceof core.RuntimeCapabilityError) return json({ error: err.code, message: err.message }, 409);
   if (err instanceof core.AppHomeAdminError) return json({ error: err.code, message: err.message }, err.code === 'not-found' ? 404 : 400);
@@ -82,6 +82,8 @@ export async function postOwnershipApply(ctx: Ctx): Promise<Response> {
     return json({ ok: true, changed: true, digest, journal: r.journal, rows: r.rows, notApplied });
   } catch (err) {
     await auditOwner(actor, core.HOME_AUDIT_ACTIONS.ownershipApplied, { target: `ownership:${digest.slice(0, 12)}`, outcome: 'failed' });
+    // D5: a row whose approved facts changed (409 `changed`), a changed digest or a bad row (400 `invalid`).
+    if (err instanceof core.OwnershipApplyError) return failureResponse(ctx, err, { status: err.code === 'invalid' ? 400 : 409, error: err.code });
     return denied(err);
   }
 }
