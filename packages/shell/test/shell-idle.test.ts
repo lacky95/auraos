@@ -50,3 +50,9 @@ test('the Process Manager loads its list code on the first open, not at boot', (
   assert.doesNotMatch(pm, /^\s*import \{[^}]*\} from '\.\/processManagerPanel\.ts'/m, 'only a type import is static');
   assert.match(pm, /claimEarlyClicks\('procman'/, 'a click before boot still opens the panel');
 });
+
+test('the notification center loads its list code on the first open, not at boot', () => {
+  const nc = scriptOf(src('notifications/NotificationCenter.astro'));
+  assert.match(nc, /import\('\.\/notificationCenter\.ts'\)/);
+  assert.doesNotMatch(nc, /^\s*import /m);
+});
