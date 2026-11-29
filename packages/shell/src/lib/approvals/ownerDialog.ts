@@ -687,7 +687,8 @@ export function initOwnerDialog(): void {
   // ── keyboard ───────────────────────────────────────────────────────────
 
   type Control = HTMLInputElement | HTMLButtonElement | HTMLSelectElement;
-  const usable = (el: Control) => !el.disabled && !el.closest('[hidden]');
+  // The virtual keyboard (its button and, open in here, its keys: lib/keyboard/dialogHost.ts) is for taps, not a Tab stop.
+  const usable = (el: Control) => !el.disabled && !el.closest('[hidden]') && !el.closest('#virtual-keyboard, [data-aura-keyboard-toggle]');
   /** What Tab cycles through: the shown, enabled fields and buttons, in order. */
   const controls = () => [...dlg.querySelectorAll<Control>('input, select, textarea, button')].filter(usable);
   /** What the arrows move between. */
