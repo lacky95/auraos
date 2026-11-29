@@ -31,7 +31,7 @@ import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvSer
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
-import { composeKernel, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
+import { composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
@@ -46,7 +46,6 @@ import { getNotificationService } from '../notifications/NotificationService.js'
 import { ContextStore } from '../context/ContextStore.js';
 import { VolumeStore } from '../context/VolumeStore.js';
 import { scanContractSources } from '../contract/sourceScan.js';
-import { loadCustomInterfaces } from '../interfaces/custom.js';
 import { ThemeManager } from '../theme/ThemeManager.js';
 import { keymapRegistry } from '../keymap/index.js';
 import { createFlightTracker } from '../flight/index.js';
@@ -311,7 +310,10 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     catch (err) { console.warn(`[boot] context volumes ensure failed: ${(err as Error).message}`); }
   }
 
-  // 5. The app manager.
+  // 5. The app manager. R1: the Interface Registry first (the manager reads it as
+  // InterfaceCatalog; the writer reaches its lifecycle calls and the custom store).
+  let built: AppManager | null = null;
+  const interfaces = createInterfaces(() => built);
   const mgr = initAppManager({
     appsDir:      process.env['AURA_APPS_DIR']      ?? '/workspace/apps',
     dataDir,
@@ -336,10 +338,13 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     probeIdmappedMounts: true,
     // D2 (D97): presentation only in `desktop`: the window-flight tracker and the manifest keymap hook.
     ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
+    interfaces: interfaces.registry,
+    customInterfaces: interfaces.custom,
   });
+  built = mgr;
   st.appManagers = 1;
   // D98 R2: the registry's built-ins come from the manifests; then the custom record.
-  try { mgr.interfaces.setCustom(await loadCustomInterfaces()); }
+  try { await interfaces.custom.hydrate(); }
   catch (err) { console.warn(`[boot] could not hydrate custom interfaces: ${(err as Error).message}`); }
   await mgr.init();
   if (state.opts.composition === 'desktop') console.log(`[boot] keymap actions: ${keymapRegistry.list().length}`);

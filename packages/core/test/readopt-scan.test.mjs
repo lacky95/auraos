@@ -107,7 +107,7 @@ function fakeManager(records, { pooled = [], running = [] } = {}) {
     tokens: { register: (id, nonce) => calls.tokens.push([id, nonce]) },
     registry: { getById: (appId) => (appId === 'io.ex.gone' ? undefined : { id: appId }) },
     providers: { registerInstance: (i) => calls.providers.push(i.instanceId) },
-    interfaces: { registerInstance: () => {} },
+    interfaceWriter: { registerInstance: () => {} },
     loadPoolIds: () => new Set(pooled),
     loadPoolHomes() {},
     handleUnexpectedExit: () => {},

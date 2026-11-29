@@ -38,7 +38,6 @@
  */
 import { localSystemId } from '../system/systemIdentity.js';
 import type { AppInstance } from '../types/instance.js';
-import type { AppLifecycleState } from '../types/lifecycle.js';
 import type {
   AppHost,
   AppManifest,
@@ -48,101 +47,13 @@ import type {
   ProvidedInterface,
 } from '../types/manifest.js';
 import { INTERFACE_PATH_KINDS, normalizeKind } from '../types/manifest.js';
+import type {
+  ConsumerView, InterfaceCatalog, InterfaceFilter, InterfaceRef, InterfaceRegisterResult, InterfaceRegistryWriter,
+  InterfaceSnapshot, InterfaceSource, InterfaceView,
+} from './types.js';
 
 /** Pseudo app id that owns every user-registered (custom) interface. */
 export const CUSTOM_INTERFACE_APP_ID = 'custom';
-
-/**
- * Where an entry came from — a manifest declaration, opened at runtime, or
- * registered by the user for an endpoint outside AuraOS.
- */
-export type InterfaceSource = 'manifest' | 'runtime' | 'custom';
-
-/**
- * `catalog` — installed and declared, nothing running.
- * `live`    — a running instance serves it; `url` is dialable.
- * `down`    — an instance holds the entry but has no port (or is dying).
- * `external` — a custom entry outside AuraOS; never probed, so neither up nor down.
- */
-export type InterfaceStatus = 'catalog' | 'live' | 'down' | 'external';
-
-/** The single wire shape shared by core, the API route, the SDK and the UI. */
-export interface InterfaceView {
-  /** Globally unique ref: `<appId>/<name>`. */
-  id: string;
-  /** The Aura that provides it (D47). Always this system in the alpha. */
-  systemId?: string;
-  appId: string;
-  name: string;
-  kind: InterfaceKind;
-  version: string;
-  /** As declared. The OS never rewrites it — see `url` for the dialable form. */
-  address: string;
-  description?: string;
-  schema?: string;
-  /** Advisory in v1: surfaced, never enforced. */
-  permission?: string;
-  source: InterfaceSource;
-  status: InterfaceStatus;
-  /** Present when status is `live` or `down`. */
-  instanceId?: string;
-  state?: AppLifecycleState;
-  /**
-   * Dialable address. Present when `live` — and always on `scope: 'app'`
-   * entries, whose bare-appId proxy URL cold-starts an instance on demand.
-   * Relative: same-origin in an app iframe.
-   */
-  url?: string;
-  /**
-   * Absent — served by one concrete instance (the default).
-   * `'app'` — stable app-scoped alias for a path-kind interface: `url` dials
-   * `/api/proxy/<appId><address>`, which the shell resolves to the best live
-   * instance (cold-starting one when none is running). One per declared
-   * interface, regardless of how many instances serve it.
-   */
-  scope?: 'app';
-  /**
-   * Direct host:port, filled in by AppManager (it owns the runners). Lets a
-   * node-side consumer skip the shell proxy entirely — the OS is out of the
-   * data path either way.
-   */
-  upstream?: { host: string; port: number } | null;
-}
-
-export interface ConsumerView {
-  appId: string;
-  need: ConsumedInterface;
-  /**
-   * `live`      — a running provider matches.
-   * `installed` — an installed app declares it, but nothing is running.
-   * `unmet`     — nothing installed provides it. This is the interesting one:
-   *               it is the answer to "why doesn't this composition work?".
-   */
-  status: 'live' | 'installed' | 'unmet';
-  /** Ids of matching providers, best-first. Empty when `unmet`. */
-  matches: string[];
-}
-
-export interface InterfaceFilter {
-  /** Canonical or legacy name (`mcp` matches `http/mcp`). */
-  kind?: InterfaceKind | string;
-  appId?: string;
-  name?: string;
-  /** Only entries currently served by a running instance. */
-  live?: boolean;
-}
-
-/** Object form of a lookup ref; `name` is required, everything else narrows. */
-export interface InterfaceRef {
-  appId?: string;
-  name: string;
-  kind?: InterfaceKind | string;
-  version?: string;
-}
-
-type RegisterResult =
-  | { ok: true }
-  | { ok: false; error: string; status: 404 | 409 };
 
 interface LiveEntry {
   iface: ProvidedInterface;
@@ -189,7 +100,8 @@ function isUp(instance: AppInstance): boolean {
     && instance.state !== 'destroyed';
 }
 
-export class InterfaceRegistry {
+/** The built-in registry: one object behind both contracts (R1, D98/D99); `bootSystem()` builds it (`system/compose.ts`). */
+export class InterfaceRegistry implements InterfaceCatalog, InterfaceRegistryWriter {
   // ── catalog layer — rebuilt wholesale from manifests (cf. IntentResolver) ──
   private provided: Array<{ appId: string; iface: ProvidedInterface }> = [];
   private consumed: Array<{ appId: string; need: ConsumedInterface }> = [];
@@ -272,7 +184,7 @@ export class InterfaceRegistry {
   }
 
   /** Register an interface an instance opened at runtime. */
-  register(instanceId: string, iface: ProvidedInterface): RegisterResult {
+  register(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult {
     const rec = this.live.get(instanceId);
     if (!rec) {
       return { ok: false, status: 404, error: `No live instance '${instanceId}' to register against` };
@@ -469,7 +381,7 @@ export class InterfaceRegistry {
   }
 
   /** Everything, in one call — what the discovery endpoint and the panel want. */
-  snapshot(): { interfaces: InterfaceView[]; consumers: ConsumerView[] } {
+  snapshot(): InterfaceSnapshot {
     return { interfaces: this.list(), consumers: this.consumers() };
   }
 }

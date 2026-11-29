@@ -46,7 +46,7 @@ function fakeManager() {
     portExpose: { reapply: async () => ({}) },
     manifestExposeSpecs: () => [],
     savePoolIds() {},
-    interfaces: { registerInstance: (i) => registered.interfaces.push(i.instanceId) },
+    interfaceWriter: { registerInstance: (i) => registered.interfaces.push(i.instanceId) },
     providers: { registerInstance: (i) => registered.providers.push(i.instanceId) },
     // Stream R: the resolved runtime (registry.ts); the preview path does not choose it.
     resolveRuntime: async () => ({

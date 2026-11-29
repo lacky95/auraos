@@ -25,6 +25,6 @@ export const DELETE: APIRoute = ({ params, locals }) => {
     return errorResponse('Could not identify the calling instance: send Authorization: Bearer $AURA_INSTANCE_TOKEN, or call through the App Host gateway.', 401);
   }
 
-  const removed = mgr.interfaces.unregister(instance.instanceId, name);
+  const removed = mgr.unregisterInterface(instance.instanceId, name);
   return jsonResponse({ ok: true, removed });
 };
