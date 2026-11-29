@@ -11,7 +11,10 @@
  *   - Enter activates the focused button; in a field it is the mode's primary
  *     action, which for an approval still waits for APPROVE_DELAY_MS;
  *   - Esc (and the browser's own close request) is Deny or Cancel, never
- *     Approve.
+ *     Approve;
+ *   - only the owner's own keys count (D17): a synthetic key (`isTrusted`
+ *     false: a script, an agent's sendKey) is swallowed and does none of the
+ *     above, so a requester can never Tab to Approve and press Enter.
  */
 import { approvalBelongsToSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import {
@@ -29,6 +32,9 @@ const RESULT: Record<Mode, string> = {
   password: 'aura.account.password.result',
   policy: 'aura.account.policy.result',
 };
+
+/** The keys the dialog acts on; a synthetic one is swallowed (D17). */
+const ANSWER_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'Escape', 'Esc', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown']);
 
 /** Arrow keys between the answer buttons: back or forward, no wrap. */
 const ARROW_STEP: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
@@ -450,6 +456,9 @@ export function initOwnerDialog(): void {
     const at = document.activeElement as HTMLElement | null;
     const inside = !!at && dlg.contains(at);
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
+    // Not the owner's hand: nothing moves, nothing is answered, and the default
+    // (a receiver's Enter → form submit) is cancelled too.
+    if (!e.isTrusted) { if (ANSWER_KEYS.has(e.key)) handled(); return; }
     if (e.key === 'Escape') { handled(); dismiss(); return; }
     if (e.key === 'Tab') {
       handled();

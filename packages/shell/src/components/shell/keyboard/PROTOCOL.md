@@ -123,6 +123,11 @@ the virtual keyboard when it does.
 - `sendKey { key, ctrl?, alt?, shift?, meta? }` or `sendKey { text }`
 - snapshot part `keyboard`: open state, mode, layout, `suppressNative`, `autoOpen`, current target.
 
+While an approval or password dialog is open (lib/shellDialog.ts, D17) all of
+these except the snapshot are refused with the D105 body `shell-dialog-open`
+(409), as is every other UI command that moves focus or injects input, and
+the shell page drops `aura.key.synthetic`: only the owner answers the dialog.
+
 ## State (OS KV `os/virtual-keyboard/*`)
 
 `mode`, `layout`, `dockBehavior`, `floatRect`, `attachedViewId`, `autoFit`,
