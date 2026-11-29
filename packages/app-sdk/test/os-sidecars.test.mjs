@@ -247,3 +247,22 @@ test("createSidecars sends a service's env with the spawn (runtime values, merge
   assert.deepEqual(bodies.find((b) => b.template === 'plain'), { template: 'plain', takeover: true }, 'an empty env sends nothing');
   assert.deepEqual(bodies.find((b) => b.template === 'bare'), { template: 'bare', takeover: true });
 });
+
+test("owner 2026-11-29: the removed docker mode's ./sidecars exports stay, deprecated, and touch no Docker", async () => {
+  const mod = await import('../dist/sidecars.js');
+  assert.equal(mod.defaultSidecarSubpath('apps/a.b', 'db', 'data'), 'apps/a.b/.sidecars/db/data', 'the pure function, as it was');
+  // "undefined when it can't be told": the SDK has no socket to ask any more, whatever the instance.
+  assert.equal(mod.discoverHomeMount('a.b-2'), undefined);
+  assert.equal(mod.discoverAppDataSubpath('a.b-2'), undefined);
+  // HelperRun is a type: present in the published typings, nothing at runtime.
+  const { readFileSync } = await import('node:fs');
+  const dts = readFileSync(new URL('../dist/sidecars.d.ts', import.meta.url), 'utf8');
+  for (const name of ['defaultSidecarSubpath', 'discoverHomeMount', 'discoverAppDataSubpath', 'HelperRun']) {
+    assert.match(dts, new RegExp(`export (declare )?(function|type) ${name}\\b`), `${name} is in the published typings`);
+    assert.match(dts, new RegExp(`@deprecated[^\\n]*\\n\\s*\\*/\\s*export (declare )?(function|type) ${name}\\b`), `${name} is marked deprecated`);
+  }
+  const js = readFileSync(new URL('../dist/sidecars.js', import.meta.url), 'utf8');
+  // The code, not its comments (which tell the docker mode's history).
+  const code = js.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(code, /child_process|docker\.sock|\bexecFile|\bspawn\(\s*['"]docker['"]/, 'no Docker mechanism in the module');
+});

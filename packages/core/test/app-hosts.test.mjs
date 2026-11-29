@@ -12,7 +12,11 @@ import {
   appHostUrl, hostConflicts, isRawIpHost, isValidHostName, parseAppHost,
 } from '../dist/app-hosts/appHosts.js';
 import { InterfaceRegistry } from '../dist/interfaces/InterfaceRegistry.js';
-import { AppManifestSchema, manifestHostPortProblem } from '../dist/types/manifest.js';
+import { AppManifestSchema } from '../dist/types/manifest.js';
+import { featuresOf } from '../dist/runtimes/ari.js';
+import { manifestHostPortProblem, manifestRuntimeIsolatesNetwork } from '../dist/runtimes/requirements.js';
+import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 
 function manifest(over = {}) {
   return AppManifestSchema.parse({
@@ -137,10 +141,17 @@ test('hostConflicts: another app holding a name conflicts; the same app never do
   assert.deepEqual(hostConflicts({ appId: 'io.acme.notes', hosts: [{ name: 'notes' }] }, installed), []);
 });
 
-test('manifestHostPortProblem: a PRoot app\'s host may not name a port without a service (D11)', () => {
-  assert.match(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'peek', port: 4004 }), /only a container app may/);
-  assert.match(manifestHostPortProblem({}, { name: 'peek', port: 4004 }), /leave out "port"/);
-  assert.equal(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'own' }), null);
-  assert.equal(manifestHostPortProblem({ sandbox: 'proot' }, { name: 'ui', service: 'worker', port: 8787 }), null);
-  assert.equal(manifestHostPortProblem({ sandbox: 'container' }, { name: 'peek', port: 4004 }), null);
+test('manifestHostPortProblem: a host names a port without a service only on a runtime that isolates the app\'s network (D11, ARI)', () => {
+  const container = featuresOf(ContainerRunner.prototype.capabilities.call({}));
+  const proot = featuresOf(ProotRunner.prototype.capabilities.call({}));
+  assert.equal(manifestRuntimeIsolatesNetwork(container), true);
+  assert.equal(manifestRuntimeIsolatesNetwork(proot), false);
+  assert.equal(manifestRuntimeIsolatesNetwork(null), false, 'unknown: fail closed');
+  assert.match(manifestHostPortProblem({ name: 'peek', port: 4004 }, proot), /only an app whose runtime isolates its network may/);
+  assert.match(manifestHostPortProblem({ name: 'peek', port: 4004 }, proot), /leave out "port"/);
+  assert.match(manifestHostPortProblem({ name: 'peek', port: 4004 }, null), /can't be told: leave out "port"/);
+  assert.equal(manifestHostPortProblem({ name: 'own' }, proot), null);
+  assert.equal(manifestHostPortProblem({ name: 'own' }, null), null, 'no port: nothing to judge');
+  assert.equal(manifestHostPortProblem({ name: 'ui', service: 'worker', port: 8787 }, proot), null);
+  assert.equal(manifestHostPortProblem({ name: 'peek', port: 4004 }, container), null);
 });

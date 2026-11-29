@@ -362,7 +362,7 @@ what may be asked live, pure and docker-free, in `sidecar-spec.ts`:
 - `resolveSidecarSpec` merges request over template and applies the gates:
   `image` ≠ template → `sidecars.anyImage`; `privileged` / `capabilities` /
   `devices` / `publish` → `sidecars.privileged`; `inheritDockerSocket` →
-  the app's own `tools[]` must grant docker; `volume` / `subpath` → 400.
+  403, always (no sidecar gets the Docker socket); `volume` / `subpath` → 400.
   Volumes resolve to `aura-<appId>-<vol>` if that legacy volume exists (only
   for the template-named sidecar), else a volume-subpath of the app-data
   volume at `<app data>/.sidecars/<sidecar or template if shared>/<vol>`.

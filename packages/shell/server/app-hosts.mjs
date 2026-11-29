@@ -52,7 +52,7 @@ import {
   OWN_API_RE, browserBoundaryError, browserDocumentRequest, classifyHost, hostListed, hostParses, hostPolicy, isShellOrigin, originOf,
   requestEdge,
 } from './host-policy.mjs';
-import { manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
+import { manifestHostSignInAllowed, manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
 import { stripCookies, stripShellCredentials } from './shell-credentials.mjs';
 import { EMBEDDER_PARAM, SESSION_HOST_APPS } from './terminal-embed.mjs';
 
@@ -480,8 +480,8 @@ export function createAppHostRouter({
    * `sidecarHosts`, AppManager), never a name guessed here. A runtime that
    * shares the master's network (`upstreamNetwork` other than `bridge`, or
    * unknown) serves the instance's own port only: another port there could
-   * be another app's server (core manifestHostPortProblem refuses such a
-   * manifest at install).
+   * be another app's server (the install refuses such a host on the app's
+   * runtime capabilities: core runtimes/requirements.ts manifestHostPortProblem).
    */
   function manifestTarget(route) {
     const app = (apps ?? []).find((a) => a.manifest?.id === route.appId);
@@ -591,14 +591,17 @@ export function createAppHostRouter({
   }
 
   /**
-   * D104: what an app-embed session keeps open (a socket, a stream) ends when
-   * its grant stops standing: a revoke, a re-grant, the consumer's uninstall.
-   * Returns the unfollow; a no-op for every other session.
+   * D104: what a delegated session (an app-embed or a view cookie) keeps open
+   * (a socket, a stream, a gateway response) ends when its grant stops
+   * standing: a revoke, a re-grant, the consumer's uninstall. Returns the
+   * unfollow; a no-op for every other session.
    */
   async function followGrant(session, route, end) {
-    if (!session?.appEmbed) return () => {};
+    const claim = session?.appEmbed ?? session?.view;
+    if (!claim) return () => {};
+    const stillLive = session.appEmbed ? () => appEmbedSessionLive(session, route) : () => viewSessionLive(session, route);
     try {
-      return (await follower()).follow(session.appEmbed.by, () => appEmbedSessionLive(session, route), end);
+      return (await follower()).follow(claim.by, stillLive, end);
     } catch {
       end();
       return () => {};
@@ -881,7 +884,14 @@ export function createAppHostRouter({
 
     if (isAuraReservedPath(url)) {
       if (path === AURA_RESERVED_PATHS.runtime) return serveAppRuntime(req, res, { record: route.record, slot: route.slot });
-      if (path.startsWith(AURA_RESERVED_PATHS.os)) return handleAppGateway(req, res, { record: route.record, slot: route.slot, session, services: route.svc });
+      if (path.startsWith(AURA_RESERVED_PATHS.os)) {
+        // M1: a gateway stream opened on a delegated session (embed, view) ends with its grant too.
+        if (session.appEmbed || session.view) {
+          const unfollowGw = await followGrant(session, route, () => res.destroy());
+          if (res.destroyed) unfollowGw(); else res.once('close', unfollowGw);
+        }
+        return handleAppGateway(req, res, { record: route.record, slot: route.slot, session, services: route.svc });
+      }
       return page(404, 'Not found', 'This path is reserved by AuraOS.');
     }
 
@@ -976,7 +986,8 @@ export function createAppHostRouter({
     if (SESSION_HOST_APPS.has(t.appId) && !(await hostGate(route, req, 'app-hosts', 'UPGRADE', t))) return fail(403, 'Forbidden');
     const extra = { ...forwardedHeaders(req, edge), ...identityHeaders(t), ...activityHeaders(req.url, t.instanceId), [APP_HOST_ROUTE_HEADER]: 'host' };
     // D89 B4: the Terminal's PTY on its App Host gets the shell's relay claim for this upgrade.
-    const relay = relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
+    // M3: never on a delegated session (embed, view): the relay claim is the owner's own authority.
+    const relay = session.view || session.appEmbed ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
     if (relay) extra[RELAY_CLAIM_HEADER] = relay;
     const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
     const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];
@@ -1014,8 +1025,9 @@ export function createAppHostRouter({
 
     const session = await appSession(route, req, edge);
     if (!session) return page(401, 'Open this app from AuraOS', 'This address needs a sign-in from its app on the AuraOS desktop.');
-    // I.2 (D82): the same gate as the app's own host, so a member reaches only its own instance's hosts.
-    if (!(await hostGate(route, req, 'app-hosts', req.method))) {
+    // I.2 (D82): the same gate as the app's own host, so a member reaches only its own instance's hosts;
+    // and the manifest host sign-in policy (owner only for the alpha, manifest-hosts.mjs).
+    if (!manifestHostSignInAllowed(verifiedSessions.get(req)?.role) || !(await hostGate(route, req, 'app-hosts', req.method))) {
       return page(403, 'Request refused', 'This sign-in may not open this app.');
     }
     if (browserBoundaryError(req, { policy: 'app', origin: edge.origin, path })) {
@@ -1053,7 +1065,7 @@ export function createAppHostRouter({
     try {
       const session = await appSession(route, req, edge);
       if (!session) return fail(401, 'Unauthorized');
-      if (!(await hostGate(route, req, 'app-hosts', 'UPGRADE'))) {
+      if (!manifestHostSignInAllowed(verifiedSessions.get(req)?.role) || !(await hostGate(route, req, 'app-hosts', 'UPGRADE'))) {
         return fail(403, 'Forbidden');
       }
       t = manifestTarget(route);

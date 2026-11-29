@@ -63,7 +63,7 @@ purpose.
 | `tools: [...]` | its **own** tools dir at `/aura/my-tools` instead: (the list ∪ spawn-time and runtime grants) ∩ the app's `tools[]`, updated live; needs `sidecars.tools` ([Tools of a sidecar](/docs/sidecars/tools)) |
 | `inheritHome` | the app's own App Home at `/home/aura` (the logins and config its tools keep there; never a user's Private Home) and `HOME=/home/aura`, set after the template's env. The sidecar never runs as more than the app: under the app's own identity (`runAs: app`) it runs as that uid, with no extra permission (a different `user` in the template is refused, 409 `sidecar-identity-conflict`). Under a root installation it is refused unless the owner granted `home.inherit.sidecar:<template>` to that installation (403 `sidecar-home-not-authorized`), its user (the template's `user`, else the image's) is a numeric non-root `uid:gid` (409 `sidecar-home-root-user`) and the runtime can mount the home nosuid (409 `sidecar-home-escalation`; the container runtime can't yet, so run the app as its own identity: `aura admin apps run-as <app> app`). A template can't also mount a volume at `/home/aura` (400). |
 | `inheritMounts` | the app's cross-app mounts at `/mnt/aura`, mirrored **live** into its own mount root ([Mounts](/docs/sidecars/mounts)) |
-| `inheritDockerSocket` | the host docker socket, only if the app itself has the `docker` tool (403 otherwise) |
+| `inheritDockerSocket` | nothing: refused (403), no sidecar and no app gets the Docker socket |
 | `envInherit: [...]` | values from OS Context, falling back to the app container's env |
 
 Missing `envInherit` names are skipped, and an explicit `env` entry wins
@@ -133,9 +133,8 @@ Writing seeds idempotently (check before you write) still costs nothing.
 `privileged`, `capabilities`, `devices` and `publish` need
 `sidecars.privileged`, **even though your own template declares them**: the
 manifest is written by the app, and the OS path must not become a route to
-privilege for an app that has no docker socket. `inheritDockerSocket`
-additionally needs the `docker` tool in the app's own `tools[]`: a sidecar
-never exceeds its app.
+privilege for an app that has no docker socket. `inheritDockerSocket` is
+refused whatever the app's `tools[]`: a sidecar never exceeds its app.
 
 ## Example: an agent runtime
 

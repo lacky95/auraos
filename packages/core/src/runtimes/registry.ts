@@ -174,6 +174,24 @@ export class RuntimeRegistry {
   }
 
   /**
+   * The features of the runtime an installation of `manifest` starts on (the
+   * D11 install check, nexus): `choose`'s answer; before the installation is
+   * recorded (a fresh install), the manifest's runtime, else the default.
+   * Null when that can't be told (unreadable settings, an open D75 decision,
+   * a runtime that is not installed or whose settings are invalid): callers
+   * fail closed. Technical feasibility only, never an authorization.
+   */
+  featuresForManifest(input: Pick<ResolveInput, 'manifest' | 'installationId' | 'record'>): RuntimeFeature[] | null {
+    let id: string;
+    if (input.record && !input.installationId) id = input.manifest.sandbox ?? input.record.default;
+    else {
+      try { id = this.choose(input).runtime; } catch { return null; }
+    }
+    if (!this.modules.has(id)) return null;
+    try { return this.featuresOf(id, input.record); } catch { return null; }
+  }
+
+  /**
    * A runtime's health under its current settings (ARI §2.3): the module's own
    * checks, or `unavailable` when its stored settings are invalid. One
    * mechanism: `resolve` refuses exactly what this reports as unavailable.

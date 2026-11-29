@@ -10,6 +10,9 @@ export interface ManifestHostReading<A extends ManifestHostApp = ManifestHostApp
 export function manifestHostReadings<A extends ManifestHostApp>(apps: readonly A[] | null | undefined, label: string): ManifestHostReading<A>[];
 export function resolveManifestHost<A extends ManifestHostApp>(apps: readonly A[] | null | undefined, label: string): ManifestHostReading<A> | null;
 export function manifestHostLabel(name: string, slot: number): string | null;
+/** The session roles that may sign in to a manifest host: the owner only for the alpha. */
+export const MANIFEST_HOST_SIGN_IN_ROLES: readonly string[];
+export function manifestHostSignInAllowed(role: unknown): boolean;
 export function manifestHostSlot(
   registry: Pick<import('@aura/core').AppHostRegistry, 'listForApp'>,
   appId: string,
