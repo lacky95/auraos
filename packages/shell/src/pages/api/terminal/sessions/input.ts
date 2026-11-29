@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
-import { terminalCaller } from '../../../../lib/terminalCaller.ts';
+import { callerOwnsTerminal, terminalCaller } from '../../../../lib/terminalCaller.ts';
 import { createInputRoute } from '../../../../lib/terminalInput.ts';
 import {
   fetchTerminal, isSystemTerminal, maySendInput, terminalSessionInstance,
@@ -17,6 +17,7 @@ const TIMEOUT_MS = 15_000;
 
 const handle = createInputRoute({
   caller: terminalCaller,
+  owns: callerOwnsTerminal,
   isSystemTerminal,
   maySendInput,
   sessionInstance: (id) => terminalSessionInstance(id) ?? null,

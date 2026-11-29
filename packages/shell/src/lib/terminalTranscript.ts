@@ -8,7 +8,7 @@
  * hooks report): `source` must be `claude` and `agentSessionId` a plain id.
  * The file is, in this order:
  *   1. `agent.transcriptPath` (Claude's own `transcript_path`), mapped from the
- *      Terminal's home onto the owner's, when it names
+ *      Terminal's home onto that home, when it names
  *      `.claude/projects/<dir>/<agentSessionId>.jsonl`;
  *   2. `.claude/projects/<cwd, every non-alphanumeric char as '-'>/<agentSessionId>.jsonl`;
  *   3. `<agentSessionId>.jsonl` in any directory of `.claude/projects` (one level).
@@ -70,8 +70,13 @@ export interface TranscriptRouteDeps {
   sessionInstance(sessionId: string | null): string | null;
   /** The rows its instance lists now ({id, agent}), or null when that instance is not running. */
   sessions(instanceId: string): Promise<Array<{ id: string; agent: SessionAgent | null }> | null>;
-  /** The owner's home as the shell sees it (the dir the Terminal mounts at `terminalHome`). */
-  ownerHome(): string;
+  /**
+   * The home that Terminal instance runs with, as the shell sees it (the dir it mounts at `terminalHome`): R1, the
+   * session user's own Private Home (kernel `appHomeOf`); null when it can't be resolved (fail closed).
+   */
+  homeOf(instanceId: string): Promise<string | null>;
+  /** D69 (R1): whether the caller acts for the instance's user (terminalCaller `callerOwnsTerminal`); another's is not running. */
+  owns?(request: Request, instanceId: string): Promise<boolean>;
   /** Where the Terminal sees that home (`/home/aura`). */
   terminalHome: string;
   audit(entry: TranscriptAudit): Promise<unknown>;
@@ -242,6 +247,9 @@ export function createTranscriptRoute(deps: TranscriptRouteDeps): (request: Requ
     if (!take(who.key)) {
       return json({ error: 'rate-limited', message: `at most ${TRANSCRIPT_READS_PER_MINUTE} transcript reads a minute` }, 429, { 'retry-after': '60' });
     }
+    if (deps.owns && !(await deps.owns(request, instanceId))) {
+      return json({ error: 'instance-not-running', message: `${instanceId} is not a running Terminal instance` }, 404);
+    }
     let rows: Awaited<ReturnType<TranscriptRouteDeps['sessions']>>;
     try {
       rows = await deps.sessions(instanceId);
@@ -258,7 +266,9 @@ export function createTranscriptRoute(deps: TranscriptRouteDeps): (request: Requ
     const agentSessionId = agent.agentSessionId;
     if (typeof agentSessionId !== 'string' || !AGENT_SESSION_ID_RE.test(agentSessionId)) return NO_TRANSCRIPT();
 
-    const f = await openTranscript(deps.ownerHome(), deps.terminalHome, agent, agentSessionId);
+    const home = await deps.homeOf(instanceId).catch(() => null);
+    if (!home) return NO_TRANSCRIPT();
+    const f = await openTranscript(home, deps.terminalHome, agent, agentSessionId);
     if (!f) return NO_TRANSCRIPT();
     try {
       const r = await readLines(f, offset, max);

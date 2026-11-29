@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
-import { terminalCaller } from '../../../../lib/terminalCaller.ts';
+import { callerOwnsTerminal, terminalCaller } from '../../../../lib/terminalCaller.ts';
 import { createTranscriptRoute, type SessionAgent } from '../../../../lib/terminalTranscript.ts';
 import {
   fetchTerminal, isSystemTerminal, mayReadTranscripts, terminalSessionInstance,
@@ -9,7 +9,7 @@ import {
 /**
  * The raw Claude Code transcript of a listed Terminal session's agent, for an
  * app holding `terminal.sessions.list` and `terminal.agent.transcript.read`.
- * The shell finds the file in the owner's home; the caller never names a
+ * The shell finds the file in that Terminal's own home (its user's); the caller never names a
  * path. The rules and the reasons: lib/terminalTranscript.ts.
  */
 
@@ -17,6 +17,7 @@ const TIMEOUT_MS = 10_000;
 
 const handle = createTranscriptRoute({
   caller: terminalCaller,
+  owns: callerOwnsTerminal,
   isSystemTerminal,
   mayReadTranscripts,
   sessionInstance: (id) => terminalSessionInstance(id) ?? null,
@@ -29,9 +30,9 @@ const handle = createTranscriptRoute({
       .filter((s): s is { id: string; agent?: unknown } => typeof s.id === 'string')
       .map((s) => ({ id: s.id, agent: s.agent && typeof s.agent === 'object' ? s.agent as SessionAgent : null }));
   },
-  // The home every app container (the Terminal too) mounts at /home/aura
-  // (ContainerRunner/ProotRunner: userHomeSubpath(), the default user).
-  ownerHome: () => core.userHomeDir(core.getAppManager().getDataDir()),
+  // R1 (stream H/T): each Terminal runs with its own user's Private Home, as the kernel resolved it for that
+  // instance; never another user's, never a shared default home.
+  homeOf: async (instanceId) => (await core.getAppManager().appHomeOf(instanceId))?.hostPath ?? null,
   terminalHome: core.SHARED_HOME_PATH,
   audit: (e) => core.getAuthServices().audit.record({
     by: { kind: 'system' },

@@ -34,6 +34,7 @@ function put(h: string, dir: string, name: string, text: string) {
 
 function route(opts: {
   home: string; agent?: SessionAgent | null; grants?: Record<string, string[]>; listed?: boolean; now?: () => number;
+  owns?: boolean; homes?: Record<string, string | null>;
 }) {
   const grants = opts.grants ?? { [TX]: ['terminal.sessions.list', 'terminal.agent.transcript.read'] };
   const access = createTerminalAccess({
@@ -54,7 +55,9 @@ function route(opts: {
     sessionInstance: (id) => terminalSessionInstance(id) ?? null,
     sessions: async (instanceId) => (instanceId !== 'com.aura.terminal-2' ? null
       : opts.listed === false ? [{ id: 'com.aura.terminal-2#a1', agent }] : [{ id: SESSION, agent }]),
-    ownerHome: () => opts.home,
+    // R1: the instance's own home (its user's Private Home), by instance; another user's Terminal is not the caller's.
+    homeOf: async (instanceId) => (opts.homes ? opts.homes[instanceId] ?? null : opts.home),
+    owns: async () => opts.owns !== false,
     terminalHome: TERM_HOME,
     audit: async (e) => { audits.push(e); },
     now: opts.now,
@@ -273,5 +276,17 @@ test('rate-limited per caller; the manifest rule needs both grants in every mode
     assert.deepEqual([...rule.allow], ['app-permission', 'owner']);
     assert.deepEqual([...(rule.permissions ?? [])], ['terminal.sessions.list', 'terminal.agent.transcript.read']);
     assert.equal(rule.guard, 'rule');
+  } finally { rmSync(h, { recursive: true, force: true }); }
+});
+
+test('R1 D69: another user\'s Terminal is not the caller\'s (404 as not running), and an unresolved home reads nothing', async () => {
+  const h = home();
+  try {
+    put(h, projectDirName('/home/aura/work'), `${AID}.jsonl`, '{"type":"user"}\n');
+    assert.deepEqual([(await route({ home: h, owns: false }).call(TX)).status, (await route({ home: h, owns: false }).call(TX)).body.error], [404, 'instance-not-running']);
+    const r = await route({ home: h, homes: { 'com.aura.terminal-2': null } }).call(TX);
+    assert.deepEqual([r.status, r.body.error], [404, 'no-transcript'], 'no home resolved for that instance: fail closed');
+    const ok = await route({ home: '/nonexistent', homes: { 'com.aura.terminal-2': h } }).call(TX);
+    assert.equal(ok.status, 200, 'the transcript comes from that instance\'s own home');
   } finally { rmSync(h, { recursive: true, force: true }); }
 });
