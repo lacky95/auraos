@@ -42,11 +42,11 @@ const RULES = {
   'kernel-presentation': 'Kernel sectors never import presentation-contract modules (theme, layout, keymap) at runtime.',
   'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids; the contract majors, contract/types.ts; D108: config/schema.ts, types/setupManifest.ts, setup/contracts.ts) import no other core module at runtime except another declared leaf, so any module may depend on them without a cycle (D97, 5b).',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
-  'agent-agnostic': 'Agent-aware but agent-agnostic (owner, philosophy audit): no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/); it belongs in apps, adapters, the home seed, docs and tests. Comments and the AGENTS.md/CLAUDE.md file convention do not count.',
+  'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96): AuraOS works whether or not any AI agent product exists; no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/), and no directory exemption: moving product logic into another core package, adapter or layer is no fix. Comments and the repo AGENTS.md/CLAUDE.md convention do not count. A baselined entry cites its D96 finding ID.',
   'core-deep-import': 'A cross-module import inside @aura/core targets the other module\'s declared contract: its index.ts, a leaf contract file (types.ts, contracts.ts, keys.ts, ari.ts) or a declared contract leaf; Foundation is imported directly (D97 A1, Phase 7).',
   'event-owner': 'A kernel bus event is emitted (a literal `emit(\'<event>\'`) only by its owning module, as declared in the dep-check:event-owners block of core/src/ipc/OsEventBus.ts (D97 A2, Phase 7).',
   'kv-owner': 'A Valkey key prefix a module declares in its keys.ts (`*_KV_PREFIXES`) appears as a literal only in that module; others go through the owner (D97 A3, Phase 7).',
-  'agents-docs': 'Every AGENTS.md has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the chain of AGENTS.md files from the root to any directory stays under 28 KiB (Codex stops adding files at project_doc_max_bytes, 32 KiB by default); the sector map in packages/core/AGENTS.md names every core module exactly once.',
+  'agents-docs': 'Every repo AGENTS.md (not the app template) has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the chain of AGENTS.md files from the root to any directory stays under 28 KiB (agent tools load a bounded instruction chain); the sector map in packages/core/AGENTS.md names every core module exactly once.',
 };
 
 const UI_PACKAGES = /^(react|react-dom|@aura\/ui|nanostores|@nanostores\/.*|simple-keyboard.*|socket\.io-client|@astrojs\/react|lucide-react)(\/|$)/;
@@ -343,7 +343,8 @@ function listAgentsDocs() {
   const all = git.status === 0 ? git.stdout.split('\0').filter(Boolean) : [];
   return all.filter((f) => /(^|\/)AGENTS\.md$/.test(f) && !f.startsWith('os/home-seed/') && existsSync(join(ROOT, f)));
 }
-for (const doc of listAgentsDocs()) {
+// The app template ships AGENTS.md only (owner D96 §9: templates and runtime seeds carry no product pointer file).
+for (const doc of listAgentsDocs().filter((d) => !d.startsWith('packages/aura-cli/src/templates/'))) {
   const sib = join(ROOT, dirname(doc), 'CLAUDE.md');
   if (!existsSync(sib)) add('agents-docs', `${doc} has no sibling CLAUDE.md`, { from: doc, line: 1, detail: 'add CLAUDE.md containing only @AGENTS.md' });
   else if (readFileSync(sib, 'utf8').trim() !== '@AGENTS.md') add('agents-docs', `${dirname(doc) === '.' ? '' : dirname(doc) + '/'}CLAUDE.md is not @AGENTS.md`, { from: doc, line: 1, detail: 'CLAUDE.md must contain only @AGENTS.md' });
@@ -358,7 +359,7 @@ for (const doc of docs.filter((d) => !d.startsWith('packages/aura-cli/src/templa
     const f = join(ROOT, ...parts.slice(0, i), 'AGENTS.md');
     if (existsSync(f)) bytes += statSync(f).size;
   }
-  if (bytes > CHAIN_BUDGET) add('agents-docs', `${doc} chain is ${bytes} bytes (budget ${CHAIN_BUDGET})`, { from: doc, line: 1, detail: 'Codex drops the most specific files first: shorten a level' });
+  if (bytes > CHAIN_BUDGET) add('agents-docs', `${doc} chain is ${bytes} bytes (budget ${CHAIN_BUDGET})`, { from: doc, line: 1, detail: 'a bounded loader drops the most specific files first: shorten a level' });
 }
 const sectorOf = new Map();
 const kernelDoc = join(ROOT, 'packages/core/AGENTS.md');
@@ -486,9 +487,8 @@ for (const f of files.values()) {
 // Code only (comments blanked by stripComments; strings count, they are behaviour). One entry per file and term.
 const AGENT_TERMS = /(?<![A-Za-z0-9_])(claude-code|claude|codex|anthropic|openai|CLAUDE_CONFIG_DIR|CODEX_HOME|config\.toml)(?![A-Za-z0-9_])/gi;
 const AGENT_SCOPE = (r) => /^core\/src\//.test(r) || /^shell\/(src\/lib|server)\//.test(r);
-const AGENT_ALLOW = (r) => /(^|\/)adapters\//.test(r);
 for (const f of files.values()) {
-  if (!AGENT_SCOPE(f.rel) || AGENT_ALLOW(f.rel)) continue;
+  if (!AGENT_SCOPE(f.rel)) continue;   // no adapters/ exemption: the distribution ships no product adapter (D96, owner 2026-11-29)
   const code = stripComments(readFileSync(f.path, 'utf8')).replace(/CLAUDE\.md/g, '');
   const seen = new Set();
   for (const m of code.matchAll(AGENT_TERMS)) {
