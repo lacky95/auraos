@@ -22,7 +22,7 @@ import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch, nextHealthDeadline,
 } from './provisioning.js';
-import { BUILD_STAGING_DIR, serveState } from './appBuild.js';
+import { BUILD_STAGING_DIR, buildSnapshotDir, buildSnapshotSubpath, prepareServe, serveState, type ServeMode } from './appBuild.js';
 import { BASE_IMAGE, whenBaseImageReady } from './BaseImage.js';
 import { rawSocketArgs } from './spawn/networkArgs.js';
 import {
@@ -634,7 +634,16 @@ export class ContainerRunner implements SandboxRunner {
     //     volume's storage dir isn't a stable host path — so we use the
     //     same volume-subpath pattern already used for /data, /aura/*-tools,
     //     /home/aura below.
-    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest));
+    // A production start runs from its own copy of the build, mounted
+    // read-only over the app's dist/: a later build, or anything else that
+    // rewrites dist/ (an `astro build` run by hand empties it), never takes a
+    // chunk away from this server. It lives beside the tool allowlist
+    // (aura/runtime/<inst>/) and is replaced on every start.
+    const serve = prepareServe(ctx.appDir, manifest, buildSnapshotDir(this.dataDir, instanceId));
+    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode));
+    const buildMount = serve.snapshot
+      ? ['--mount', `type=volume,source=${appDataVolume},target=/workspace/apps/${appId}/dist,volume-subpath=${buildSnapshotSubpath(instanceId)},readonly`]
+      : [];
     // Cap allowlist mounts. We can't bind host paths here: /os/toolchain and
     // /data/... only exist inside the aura-shell mount namespace, but
     // sibling-container binds go through the HOST docker daemon, which would
@@ -706,6 +715,7 @@ export class ContainerRunner implements SandboxRunner {
       //     daemons where /workspace doesn't exist outside the shell container.
       //   • User/global scope: volume-subpath mount of the aura-app-data volume.
       ...appDirMount,
+      ...buildMount,
       ...this.workspaceMounts(),
       // The capability registry. Without it the sandboxed `aura cap …` seeds
       // a PRIVATE copy from the CLI bundle's built-in defaults and never sees
@@ -778,7 +788,7 @@ export class ContainerRunner implements SandboxRunner {
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
       // apart. Apps with their own entrypoint ignore it.
-      '-e', `AURA_SERVE=${serveState(ctx.appDir, manifest).mode}`,
+      '-e', `AURA_SERVE=${serve.mode}`,
       // Hostname override read by bashrc.aura.sh's PS1. We also set the
       // kernel hostname via --hostname above, but a process can sethostname()
       // away from that; the env stays put across `docker exec` invocations
@@ -1578,7 +1588,9 @@ export class ContainerRunner implements SandboxRunner {
  * Known limit: the System Terminal holds the Docker socket, so read-only is
  * a guardrail for agents until Phase 5 removes the socket (D30).
  */
-export function ownSourceReadOnly(ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest): boolean {
+export function ownSourceReadOnly(
+  ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest, mode?: ServeMode,
+): boolean {
   if (ctx.sourceMode !== 'closed' || !(manifest.tools ?? []).includes('*')) return false;
-  return serveState(ctx.appDir, manifest).mode === 'prod';
+  return (mode ?? serveState(ctx.appDir, manifest).mode) === 'prod';
 }

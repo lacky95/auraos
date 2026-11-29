@@ -19,13 +19,19 @@
  * A build never writes into the live `dist/`: it goes to a staging directory
  * and installBuild() merges it in, so a running server can still lazy-load the
  * chunks it was started with.
+ *
+ * A production instance does not run from that shared `dist/` either: each
+ * start gets its own copy (prepareServe / snapshotBuild), mounted over `dist/`
+ * in its sandbox. Whatever later rewrites the app's `dist/` (a build, or an
+ * `astro build` run by hand in the app dir, which empties it) cannot take
+ * files away from a running server.
  */
 import { createHash } from 'node:crypto';
 import {
   closeSync, constants as fsc, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
-  readSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeSync,
+  readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 
 export const BUILD_STAMP_FILE = '.aura-build';
@@ -339,10 +345,10 @@ class PinnedDir {
 }
 
 /** `run(dist)` on the app's `dist/`, pinned; every fd is closed after. */
-function withDist<T>(appDir: string, run: (dist: PinnedDir) => T): T {
+function withDist<T>(appDir: string, run: (dist: PinnedDir) => T, create = true): T {
   const root = PinnedDir.root(appDir);
   try {
-    const dist = root.child('dist', true);
+    const dist = root.child('dist', create);
     try { return run(dist); } finally { dist.close(); }
   } finally { root.close(); }
 }
@@ -448,6 +454,84 @@ export function installBuild(appDir: string, opts: { prune: boolean }): void {
     } finally { next.close(); }
     dist.remove(BUILD_STAGING_DIR);
   });
+}
+
+// ── A production start runs from its own copy of the build ─────────────────
+
+/** An instance's copy of the build, below the shell's data dir, next to its tool allowlist (`aura/runtime/<inst>/tools`). */
+export function buildSnapshotSubpath(instanceId: string): string {
+  return `aura/runtime/${instanceId}/dist`;
+}
+
+export function buildSnapshotDir(dataDir: string, instanceId: string): string {
+  return join(dataDir, buildSnapshotSubpath(instanceId));
+}
+
+/** Drop an instance's copy of the build. Called on instance destroy. */
+export function clearBuildSnapshot(dataDir: string, instanceId: string): void {
+  try { rmSync(buildSnapshotDir(dataDir, instanceId), { recursive: true, force: true }); } catch { /* next start replaces it */ }
+}
+
+/** The stamp file as it is now. installBuild removes it first and the new one is written last, so any install in between changes this. */
+function stampIdentity(dist: PinnedDir): string | null {
+  const st = lstatSync(dist.at(BUILD_STAMP_FILE), { bigint: true, throwIfNoEntry: false });
+  return st?.isFile() ? `${st.ino}:${st.mtimeNs}:${st.size}` : null;
+}
+
+/**
+ * Copy the app's current build (everything in `dist/` but the staging tree) to
+ * `dest`, replacing what was there. True when the copy is one whole build with
+ * the stamp `stamp`: no install started or finished while it was copied.
+ * Files are read through pinned directories and a symlink is copied as a
+ * symlink (see PinnedDir), so nothing outside the app's `dist/` is ever read
+ * into the copy. `dest`'s parent belongs to the shell; `dest` itself is
+ * replaced, never followed.
+ */
+export function snapshotBuild(appDir: string, dest: string, stamp: string): boolean {
+  const parent = dirname(dest);
+  mkdirSync(parent, { recursive: true });
+  const home = PinnedDir.root(parent);
+  try {
+    const leaf = basename(dest);
+    home.remove(leaf);
+    const out = home.child(leaf, true);
+    try {
+      return withDist(appDir, (dist) => {
+        const before = stampIdentity(dist);
+        if (!before) return false;
+        for (const rel of listBuildFiles(dist, BUILD_STAGING_DIR)) {
+          if (rel.endsWith('.aura-tmp')) continue;
+          const parts = rel.split('/');
+          const name = parts.pop()!;
+          const from = parts.length ? dist.descend(parts) : null;
+          const to = parts.length ? out.descend(parts, true) : null;
+          try { (from ?? dist).copyTo(name, to ?? out, name); } finally { from?.close(); to?.close(); }
+        }
+        if (stampIdentity(dist) !== before) return false;
+        const copied = lstatSync(out.at(BUILD_STAMP_FILE), { throwIfNoEntry: false });
+        return !!copied?.isFile() && readFileSync(out.at(BUILD_STAMP_FILE), 'utf-8').trim() === stamp;
+      }, false);
+    } finally { out.close(); }
+  } catch {
+    return false;  // a file went away mid-copy, or dist/ is not a plain directory: not one whole build
+  } finally { home.close(); }
+}
+
+/**
+ * serveState for a start. When that is prod and the runner can mount a copy
+ * over the app's `dist/` (`snapshotDir`), the build is copied there first and
+ * `snapshot` names the copy; a build that changes while it is copied (tried
+ * twice) starts on dev instead, like any build that does not match.
+ */
+export function prepareServe(appDir: string, manifest: AppManifest, snapshotDir: string | null): ServeState & { snapshot?: string } {
+  const state = serveState(appDir, manifest);
+  if (state.mode !== 'prod' || !snapshotDir) return state;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const stamp = readBuildStamp(appDir);
+    if (stamp && snapshotBuild(appDir, snapshotDir, stamp)) return { ...state, snapshot: snapshotDir };
+  }
+  try { rmSync(snapshotDir, { recursive: true, force: true }); } catch { /* replaced next start */ }
+  return { mode: 'dev', reason: 'changed', detail: 'the build changed while it was copied for this start' };
 }
 
 const SECRET_ASSIGNMENT = /([\w.-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|credential|cookie|authorization)[\w.-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi;

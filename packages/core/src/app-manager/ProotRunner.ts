@@ -14,7 +14,7 @@ import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch, nextHealthDeadline,
 } from './provisioning.js';
-import { serveState } from './appBuild.js';
+import { buildSnapshotDir, prepareServe } from './appBuild.js';
 import {
   checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, lifecycleStatusRefusal,
   newLifecycleToken, type HealthIdentityClass, type LifecycleStatus,
@@ -145,7 +145,11 @@ export class ProotRunner implements SandboxRunner {
     // enforce read-only, so RO volumes are effectively RW here).
     await this.volumeStore.ensureAll();
     const contextVolumes = await this.volumeStore.resolveMounts();
-    const args = this.buildProotArgs(instanceId, port, manifest, appDir, dataDir, prooted, entrypointArgv, contextVolumes);
+    // A prooted production start runs from its own copy of the build, bound
+    // over the app's dist/ (see ContainerRunner). Unprooted it shares the
+    // app's dist/, which installBuild only ever merges into.
+    const serve = prepareServe(appDir, manifest, prooted ? buildSnapshotDir(this.dataDir, instanceId) : null);
+    const args = this.buildProotArgs(instanceId, port, manifest, appDir, dataDir, prooted, entrypointArgv, contextVolumes, serve.snapshot);
 
     // Prepend the per-instance allowlist to PATH so non-interactive children
     // (which don't source .bashrc) still find granted tools. Interactive
@@ -176,7 +180,7 @@ export class ProotRunner implements SandboxRunner {
       OS_API_BASE: this.osApiBase,
       // prod = start from the app's build (matches its sources), dev = astro
       // dev; read by ASTRO_START_SHELL (appBuild.ts serveState).
-      AURA_SERVE: serveState(ctx.appDir, manifest).mode,
+      AURA_SERVE: serve.mode,
       // Statically known: AppManager runs inside the Docker container and
       // every spawn we do is wrapped in PRoot. Baking the tag here means the
       // /root/.bashrc snippet that renders the prompt never has to shell out
@@ -311,6 +315,7 @@ export class ProotRunner implements SandboxRunner {
     useProot: boolean,
     entrypointArgv: string[],
     contextVolumes: VolumeEntry[] = [],
+    buildSnapshot?: string,
   ): string[] {
     if (!useProot) return entrypointArgv;
 
@@ -359,6 +364,7 @@ export class ProotRunner implements SandboxRunner {
       // under /workspace) this is a no-op — the path already maps to the same
       // host dir via the /workspace bind.
       `--bind=${appDir}:${appDir}`,
+      ...(buildSnapshot ? [`--bind=${buildSnapshot}:${appDir}/dist`] : []),
       `--cwd=${appDir}`,
     ];
 

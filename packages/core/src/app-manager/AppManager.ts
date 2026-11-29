@@ -33,7 +33,7 @@ import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
 import { ContainerRunner } from './ContainerRunner.js';
-import { appFingerprint, discardBuildStaging, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
+import { appFingerprint, clearBuildSnapshot, discardBuildStaging, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
 import { refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
@@ -875,8 +875,10 @@ export class AppManager {
    * and stamp the build with the fingerprint of the sources it was made from.
    * Skips apps that can't run from a build, and — unless `force` — apps whose
    * build is current. Running instances keep their mode until they restart,
-   * and keep loading their own chunks: the build is staged and merged in
-   * (installBuild), and old files are only pruned when nothing runs from them.
+   * and keep loading their own chunks: each production start runs from its
+   * own copy of the build (prepareServe), and the build is staged and merged
+   * in (installBuild), old files pruned only when no instance exists — for
+   * instances started before copies existed, and unprooted PRoot ones.
    */
   async buildApp(appId: string, opts: { force?: boolean } = {}): Promise<{
     appId: string; ok: boolean; built: boolean; skipped?: string; output?: string; ms: number; state: ServeState | null;
@@ -1823,6 +1825,7 @@ export class AppManager {
     // Clear instance after destroy
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runners.container.clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.fsm.delete(instanceId);
@@ -1889,6 +1892,7 @@ export class AppManager {
     }
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runners.container.clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.fsm.delete(instanceId);
