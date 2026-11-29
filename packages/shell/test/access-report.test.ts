@@ -1005,7 +1005,11 @@ test('dropServiceWorkerScope handles mutable and immutable responses', async () 
 
 const listen = (s: http.Server) => new Promise<number>((res) => s.listen(0, '127.0.0.1', () => res((s.address() as net.AddressInfo).port)));
 
-test('WS proxy strips shell credentials and keeps app cookies', { timeout: 10_000 }, async () => {
+test('WS proxy strips shell credentials and keeps app cookies', { timeout: 10_000 }, async (t) => {
+  // The proxy's own stripping, in `report` (the surface gate in enforce is the kill-switch test's and enforce smoke's).
+  const prevMode = process.env['AURA_ACCESS_ENFORCE'];
+  process.env['AURA_ACCESS_ENFORCE'] = 'report';
+  t.after(() => { if (prevMode === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prevMode; });
   let seen: http.IncomingHttpHeaders = {};
   const upstream = http.createServer();
   const wss = new WebSocketServer({ server: upstream });

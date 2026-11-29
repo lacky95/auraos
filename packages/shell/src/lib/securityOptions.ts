@@ -61,7 +61,8 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     return json({ error: 'own-setting', message: `${option.title} keeps its own record (${option.record}) and is changed where it always was.` }, 409);
   }
   if (option.source === 'file') {
-    return json({ error: 'own-setting', message: `${option.title} keeps its own switch (/data/${option.file}) and is changed where it always was.` }, 409);
+    const host = option.env ? `; ${option.env} on the host wins` : '';
+    return json({ error: 'own-setting', message: `${option.title} keeps its own switch (/data/${option.file}${host}) and is changed where it always was.` }, 409);
   }
   if (option.source === 'reserved') return json({ error: 'not-yet-available' }, 409);
   if (option.env && (deps.env[option.env] ?? '').trim() !== '') {
