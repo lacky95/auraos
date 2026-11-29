@@ -20,10 +20,17 @@
  * the request again from the server and shows it here, with the Approve
  * delay re-armed and the password and secret fields empty. Deny may carry
  * the owner's optional feedback for the requester.
+ *
+ * D112: a view with `display.choices` (an `interface.grant`) shows one
+ * checkbox per requested tool, all ticked, and the expiry dropdown (Custom
+ * shows a local date and time). Unticking narrows; nothing can be added.
+ * Approve stays disabled while no box is ticked, and sends `choice`. The
+ * choices are rebuilt from the server's view each time the request is shown
+ * and cleared on Deny, Later, settle and every hide: nothing is cached.
  */
 import { approvalBelongsToSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import {
-  APPROVAL_ID_RE, APPROVE_DELAY_MS, approvalReply, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
+  APPROVAL_ID_RE, APPROVE_DELAY_MS, EXPIRY_LABELS, approvalReply, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
   type ApprovalDialogView, type ApprovalOutcome, type ApprovalWaiterKind,
 } from './dialogClient.ts';
@@ -124,6 +131,12 @@ export function initOwnerDialog(): void {
   const feedbackLabel = $('aura-owner-password-feedback-label');
   const feedback = $<HTMLTextAreaElement>('aura-owner-password-feedback');
   const submit = $<HTMLButtonElement>('aura-owner-password-submit');
+  const choicesBox = $('aura-owner-password-choices');
+  const itemsBox = $('aura-owner-password-items');
+  const expiryLabel = $('aura-owner-password-expiry-label');
+  const expiry = $<HTMLSelectElement>('aura-owner-password-expiry');
+  const customLabel = $('aura-owner-password-custom-label');
+  const custom = $<HTMLInputElement>('aura-owner-password-custom');
   if (!dlg || !form || !current || !next || !confirm || !cancel || !submit) return;
 
   let pending: { ev: AuraChannelEvent; mode: Mode; policy?: Policy } | null = null;
@@ -140,6 +153,66 @@ export function initOwnerDialog(): void {
 
   function clearFields(): void {
     for (const input of [current, next, confirm, secret, feedback]) if (input) input.value = '';
+    clearChoices();
+  }
+
+  // ── D112 choices ───────────────────────────────────────────────────────
+
+  /** Empty the tools and the expiry: shown again only from the server's view. */
+  function clearChoices(): void {
+    itemsBox?.replaceChildren();
+    expiry?.replaceChildren();
+    if (custom) custom.value = '';
+    if (customLabel) customLabel.hidden = true;
+    if (choicesBox) choicesBox.hidden = true;
+  }
+
+  const tickedItems = (): string[] =>
+    [...(itemsBox?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])].filter((b) => b.checked).map((b) => b.value);
+
+  function renderChoices(view: ApprovalDialogView): void {
+    const c = view.display.choices;
+    if (!c || !choicesBox || !itemsBox) return;
+    itemsBox.replaceChildren(...(c.items ?? []).map((item) => {
+      const label = document.createElement('label');
+      label.className = 'aura-owner-password-item';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = item.id;
+      box.checked = true;
+      box.addEventListener('change', updateApprove);
+      const text = document.createElement('span');
+      text.textContent = item.label;
+      label.append(box, text);
+      if (item.hint) {
+        const hint = document.createElement('span');
+        hint.className = 'aura-owner-password-item-hint';
+        hint.textContent = item.hint;
+        label.append(hint);
+      }
+      return label;
+    }));
+    itemsBox.hidden = !c.items?.length;
+    if (expiry && expiryLabel) {
+      expiry.replaceChildren(...(c.expiry?.options ?? []).map((o) => {
+        const opt = document.createElement('option');
+        opt.value = o;
+        opt.textContent = EXPIRY_LABELS[o] ?? o;
+        return opt;
+      }));
+      if (c.expiry) expiry.value = c.expiry.default;
+      expiryLabel.hidden = !c.expiry;
+    }
+    if (customLabel) customLabel.hidden = expiry?.value !== 'custom';
+    choicesBox.hidden = false;
+  }
+
+  /** Approve: after the delay, not host-only, and with at least one tool ticked when tools are offered. */
+  function updateApprove(): void {
+    if (!shown || !submit) return;
+    const view = queue.get(shown.id)?.view;
+    const needsItem = !!view?.display.choices?.items;
+    submit.disabled = !shown.ready || shown.hostOnly || (needsItem && tickedItems().length === 0);
   }
 
   function finish(result: { ok: true } | { ok: false; error?: string }): void {
@@ -172,7 +245,10 @@ export function initOwnerDialog(): void {
   /** Open approvals by id, oldest first, with the app windows waiting on each. */
   const queue = new Map<string, { view: ApprovalDialogView; waiters: Waiter[] }>();
   /** The approval in the dialog now. */
-  let shown: { id: string; readyAt: number; expiry: ReturnType<typeof setTimeout>; wake: ReturnType<typeof setTimeout> } | null = null;
+  let shown: {
+    id: string; readyAt: number; ready: boolean; hostOnly: boolean;
+    expiry: ReturnType<typeof setTimeout>; wake: ReturnType<typeof setTimeout>;
+  } | null = null;
   let busy = false;
   /** D102: the held request the owner asked to review (Review in its notification); shown next. */
   let reopenId: string | null = null;
@@ -306,6 +382,8 @@ export function initOwnerDialog(): void {
     // D56: allowed over HTTP, but said plainly; nothing on HTTPS.
     const notice = secretTransportNotice(view.action, location.protocol);
     if (secretNotice) { secretNotice.textContent = notice ?? ''; secretNotice.hidden = !notice; }
+    // D112: the tools and the expiry, from the server's view only.
+    renderChoices(view);
     if (blockBtn) blockBtn.hidden = !view.blockable;
     // D102: Later only for a deferrable request; feedback goes with a Deny.
     if (laterBtn) { laterBtn.hidden = view.class !== 'deferrable'; laterBtn.disabled = false; }
@@ -316,8 +394,8 @@ export function initOwnerDialog(): void {
     submit.disabled = true;
     const readyAt = Date.now() + APPROVE_DELAY_MS;
     shown = {
-      id: view.id, readyAt,
-      wake: setTimeout(() => { if (shown?.id === view.id && !hostOnly) submit.disabled = false; }, APPROVE_DELAY_MS),
+      id: view.id, readyAt, ready: false, hostOnly,
+      wake: setTimeout(() => { if (shown?.id === view.id) { shown.ready = true; updateApprove(); } }, APPROVE_DELAY_MS),
       expiry: setTimeout(() => settle(view.id, 'expired'), Math.max(0, view.expiresAt - Date.now())),
     };
     dlg.showModal();
@@ -381,6 +459,12 @@ export function initOwnerDialog(): void {
       if (!secret?.value) { error.textContent = 'Enter the secret to approve this.'; error.hidden = false; secret?.focus(); return; }
       body['secret'] = secret.value;
     }
+    const choices = view.display.choices;
+    if (decision === 'approve' && choices) {
+      const picked = choiceOf(choices, tickedItems(), expiry?.value ?? '', custom?.value ?? '');
+      if ('error' in picked) { error.textContent = picked.error; error.hidden = false; return; }
+      body['choice'] = picked.choice;
+    }
     if (block) body['block'] = true;
     const words = decision === 'deny' ? feedback?.value.trim() || undefined : undefined;
     if (words) body['feedback'] = words;
@@ -398,12 +482,13 @@ export function initOwnerDialog(): void {
     busy = false;
     if (shown?.id !== now.id) return;
     if (r?.ok) { settle(now.id, decision === 'approve' ? 'approved' : 'denied', words); return; }
+    delete body['choice'];
     const data = (r ? await r.json().catch(() => ({})) : {}) as { error?: string };
     if (data.error === 'expired' || data.error === 'wrong-state' || data.error === 'not-found') {
       settle(now.id, outcomeOf((await readApproval(now.id))?.state) ?? 'unavailable');
       return;
     }
-    submit.disabled = false;
+    updateApprove();
     error.textContent = r ? decisionErrorText(data.error, now.id) : 'Could not reach AuraOS.';
     error.hidden = false;
     if (dlg && !dlg.open) dlg.showModal();
@@ -534,11 +619,13 @@ export function initOwnerDialog(): void {
 
   // ── keyboard ───────────────────────────────────────────────────────────
 
-  const usable = (el: HTMLInputElement | HTMLButtonElement) => !el.disabled && !el.closest('[hidden]');
+  type Control = HTMLInputElement | HTMLButtonElement | HTMLSelectElement;
+  const usable = (el: Control) => !el.disabled && !el.closest('[hidden]');
   /** What Tab cycles through: the shown, enabled fields and buttons, in order. */
-  const controls = () => [...dlg.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, textarea, button')].filter(usable);
+  const controls = () => [...dlg.querySelectorAll<Control>('input, select, textarea, button')].filter(usable);
   /** What the arrows move between. */
   const answers = () => [blockBtn, cancel, laterBtn, submit].filter((b): b is HTMLButtonElement => !!b && usable(b));
+  expiry?.addEventListener('change', () => { if (customLabel) customLabel.hidden = expiry.value !== 'custom'; });
 
   /** Esc or a close request: Deny an approval, cancel a password dialog. Never Approve. */
   function dismiss(): void {
