@@ -17,6 +17,7 @@ import { rawSocketArgs } from './spawn/networkArgs.js';
 import { sidecarIdentityArgs } from './spawn/identityArgs.js';
 import { BASE_IMAGE } from './BaseImage.js';
 import type { SpawnIdentity } from '../identity/types.js';
+import { envFileLines, withEnvFile } from './envFile.js';
 import {
   MY_TOOLS_PATH, SHARED_HOME_PATH, listToolchainBinaries, provisionAllowlist, readSidecarMap, toolchainMirrorBin,
 } from './tool-provision.js';
@@ -191,8 +192,16 @@ const UP_CHECK_EVERY = 4;
 
 interface DockerResult { code: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean }
 
-/** Run docker; never rejects — the caller decides what a non-zero exit means. */
-function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number } = {}): Promise<DockerResult> {
+/**
+ * Run docker; never rejects — the caller decides what a non-zero exit means
+ * (only an env file that can't be written does). `envFile`: the call's env
+ * lines (envFileLines), handed over as `--env-file` (envFile.ts, L5), never as argv.
+ */
+function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number; envFile?: readonly string[] } = {}): Promise<DockerResult> {
+  return withEnvFile(args, opts.envFile ?? [], (argv) => dockerRun(argv, opts));
+}
+
+function dockerRun(args: string[], opts: { timeoutMs?: number; input?: string; maxBuffer?: number }): Promise<DockerResult> {
   return new Promise((resolve) => {
     // Own timer instead of execFile's `timeout`: the docker CLI forwards the
     // SIGTERM to the exec'd process and then exits CLEANLY, so execFile
@@ -223,8 +232,8 @@ function docker(args: string[], opts: { timeoutMs?: number; input?: string; maxB
   });
 }
 
-async function dockerOk(args: string[], what: string, timeoutMs?: number): Promise<string> {
-  const r = await docker(args, { timeoutMs });
+async function dockerOk(args: string[], what: string, timeoutMs?: number, envFile?: readonly string[]): Promise<string> {
+  const r = await docker(args, { timeoutMs, ...(envFile ? { envFile } : {}) });
   if (r.code !== 0) throw new Error(`${what}: ${r.stderr.trim() || `docker exited ${r.code}`}`);
   return r.stdout;
 }
@@ -458,8 +467,8 @@ export class SidecarManager {
         ...(spec.ownTools ? { ownTools: true as const } : {}),
         createdAt: new Date().toISOString(),
       };
-      const args = await this.createArgs(instanceId, inst.appId, container, spec, record, env, token?.token ?? null);
-      const id = (await dockerOk(args, `docker create ${container}`)).trim();
+      const { args, envFile } = await this.createArgs(instanceId, inst.appId, container, spec, record, env, token?.token ?? null);
+      const id = (await dockerOk(args, `docker create ${container}`, undefined, envFile)).trim();
       const started = await docker(['start', id]);
       if (started.code !== 0) {
         await docker(['rm', '-f', id]);
@@ -610,11 +619,10 @@ export class SidecarManager {
     // lets the reaper remove it if the instance dies mid-seed.
     const args = ['run', '--rm', '--network', rt.network, ...rawSocketArgs(spec), '--label', 'aura.mount=1', '--label', `aura.parent=${instanceId}`,
       ...this.volumeArgs(spec),
-      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       ...(spec.user ? ['--user', spec.user] : []),
       ...(spec.workdir ? ['--workdir', spec.workdir] : []),
       spec.image, ...spec.seed!.command];
-    const r = await docker(args, { timeoutMs: 10 * 60_000 });
+    const r = await docker(args, { timeoutMs: 10 * 60_000, envFile: envFileLines(env) });
     if (r.code !== 0) throw new Error(`seed for ${spec.name} failed: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
     mkdirSync(dirname(marker), { recursive: true });
     writeFileSync(marker, new Date().toISOString());
@@ -639,7 +647,7 @@ export class SidecarManager {
   private async createArgs(
     instanceId: string, appId: string, container: string, spec: ResolvedSidecarSpec,
     record: SpecRecord, env: Record<string, string>, token: string | null,
-  ): Promise<string[]> {
+  ): Promise<{ args: string[]; envFile: string[] }> {
     const rt = this.opts.runner.sidecarRuntime();
     const consumer = `${instanceId}--${spec.name}`;
     const identity: Record<string, string> = spec.inheritIdentity ? {
@@ -675,11 +683,7 @@ export class SidecarManager {
       ...this.volumeArgs(spec),
       // inheritHome: the app's own App Home (spawn/homeArgs.ts): the sidecar doesn't exceed its app.
       ...homeMount,
-      // HOME after the template env (a template can't point it elsewhere while
-      // the mount is there); identity last: a template env key can't replace
-      // the OS's own values.
-      ...Object.entries({ ...env, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity })
-        .flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+      // The env (template env, HOME, identity with the token) is in the env file, below.
       ...spec.capabilities.flatMap((c) => ['--cap-add', c]),
       ...spec.devices.flatMap((d) => ['--device', d]),
       ...(spec.privileged ? ['--privileged'] : []),
@@ -699,7 +703,10 @@ export class SidecarManager {
         '-e', `AURA_MOUNT_ROOT=${MOUNT_ROOT_PATH}`);
     }
     a.push(spec.image, ...spec.command);
-    return a;
+    // HOME after the template env (a template can't point it elsewhere while
+    // the mount is there); identity last: a template env key can't replace
+    // the OS's own values. Docker reads the file before every `-e` above.
+    return { args: a, envFile: envFileLines({ ...env, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity }) };
   }
 
   /**
@@ -921,8 +928,7 @@ export class SidecarManager {
       ...(req.stdin !== undefined ? ['-i'] : []),
       ...(req.user ? ['--user', req.user] : []),
       ...(req.workdir ? ['--workdir', req.workdir] : []),
-      ...Object.entries(req.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
-      sc.containerName, ...req.cmd], { timeoutMs, input: req.stdin });
+      sc.containerName, ...req.cmd], { timeoutMs, input: req.stdin, envFile: envFileLines(req.env) });
     return { exitCode: r.timedOut ? null : r.code, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, timedOut: r.timedOut };
   }
 
