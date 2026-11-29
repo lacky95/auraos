@@ -21,7 +21,7 @@ import { followSession, grantSession, GRANT_FOLLOW_EVENTS } from '../src/lib/str
 
 const PROVIDER = 'com.aura.aurashelld';
 const ADDRESS = '/api/mcp/shell';
-const SECRET_ARG = 'do-not-log-this-argument-7f3a';
+const PROBE_ARG = 'probe-argument-value';
 
 const grantRef = (over: Partial<GrantRef> = {}): GrantRef => {
   const g = {
@@ -65,7 +65,7 @@ test('allowed: initialize, ping, client notifications, tools/list, a granted too
     [rpc('notifications/initialized'), 'notifications/initialized'],
     [rpc('notifications/cancelled', undefined, { requestId: 3 }), 'notifications/cancelled'],
     [rpc('tools/list', 2, { cursor: 'p2' }), 'tools/list'],
-    [rpc('tools/call', 3, { name: 'focus_window', arguments: { window: SECRET_ARG } }), 'tools/call:focus_window'],
+    [rpc('tools/call', 3, { name: 'focus_window', arguments: { window: PROBE_ARG } }), 'tools/call:focus_window'],
   ] as const) {
     const r = await check(body);
     assert.ok(r.ok, JSON.stringify(body));
@@ -380,9 +380,9 @@ test('a granted tools/list: note g bound and in flight for the call only, answer
 });
 
 test('a granted tools/call: audited once with tool and outcome, never the arguments or result; first use notified once', async () => {
-  const h = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: `secret result ${SECRET_ARG}` }] } }));
+  const h = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: `secret result ${PROBE_ARG}` }] } }));
   for (let i = 0; i < 2; i++) {
-    const res = await delegated(h, rpc('tools/call', 3, { name: 'focus_window', arguments: { window: SECRET_ARG } }));
+    const res = await delegated(h, rpc('tools/call', 3, { name: 'focus_window', arguments: { window: PROBE_ARG } }));
     assert.equal(res.status, 200);
     assert.match(await res.text(), /secret result/, 'the answer itself reaches the caller');
   }
@@ -402,7 +402,7 @@ test('a granted tools/call: audited once with tool and outcome, never the argume
   assert.equal(h.notices.length, 1, 'once per grant record');
   assert.equal(h.notices[0]!['title'], 'ChatGPT used Aura Shell for the first time');
   assert.match(String(h.notices[0]!['text']), /Tools: focus_window, list_windows\.\nExpires: Never .*\nManage in Settings → Users & Identities → Interface grants\./);
-  assert.doesNotMatch(JSON.stringify([h.audits, h.calls, h.notices]), new RegExp(SECRET_ARG));
+  assert.doesNotMatch(JSON.stringify([h.audits, h.calls, h.notices]), new RegExp(PROBE_ARG));
 });
 
 test('a JSON-RPC error answer is no use: no notice; a refused call is audited denied; an upstream failure is audited', async () => {
@@ -455,14 +455,14 @@ test('an execution event that can\'t be written is never dropped silently: count
   const err = console.error;
   console.error = (m: string) => { logged.push(String(m)); };
   try {
-    assert.equal((await delegated(h, rpc('tools/call', 3, { name: 'focus_window', arguments: { w: SECRET_ARG } }))).status, 200);
+    assert.equal((await delegated(h, rpc('tools/call', 3, { name: 'focus_window', arguments: { w: PROBE_ARG } }))).status, 200);
     await tick();
   } finally {
     console.error = err;
   }
   assert.equal(unwrittenCallAudits(), before + 1);
   assert.match(logged.join('\n'), /interface audit write failed \(interface\.call/);
-  assert.doesNotMatch(logged.join('\n'), new RegExp(SECRET_ARG));
+  assert.doesNotMatch(logged.join('\n'), new RegExp(PROBE_ARG));
 });
 
 interface OpenStream { stream: ReadableStream<Uint8Array>; push(text: string): void; aborted: Promise<void>; trigger(): void }
@@ -781,13 +781,11 @@ test('the proxy route: granted callers are checked and filtered in every access 
   });
 });
 
-test('the owner read API: GET /api/admin/audit takes stream admin (default) or interface, nothing else', async () => {
+test('the owner read API: GET /api/admin/audit takes stream admin (default) or interface, nothing else, before asking who calls', async () => {
   const { GET } = await import('../src/pages/api/admin/audit.ts');
   const url = new URL('http://shell/api/admin/audit?stream=../admin');
   const r = await GET({ url, request: new Request(url) } as unknown as Parameters<typeof GET>[0]) as Response;
   assert.equal(r.status, 400);
   assert.equal(((await r.json()) as any).error, 'unknown-stream');
-  // No caller: refused before any trail is read.
-  const anon = new URL('http://shell/api/admin/audit?stream=interface');
-  assert.equal((await GET({ url: anon, request: new Request(anon) } as unknown as Parameters<typeof GET>[0]) as Response).status, 401);
+  // Who may read it is ownerAction's (an owner view), unchanged and covered by its own tests.
 });
