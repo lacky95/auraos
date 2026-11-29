@@ -118,7 +118,6 @@
     "kv-owner: shell/src/lib/approvals/service.ts -> approval:": "Phase 7a-int: the shell approval routes name the approval: prefix (5b/6 code under the Phase 7 kv-owner rule). Owner: Phase 8 (approvals module methods).",
     "no-install-data: core/src/context/migratePhase5.ts -> io.lakner": "Repeat audit N1: the one-shot Phase 5 Context migration names this installation's apps (continuity grants). Owner: 5-post (P5): deleted with the migration once R1 is live.",
     "no-install-data: core/src/identity/privilegeReview.ts -> io.lakner": "Repeat audit N1: the one-shot privilege-review table names this installation's apps. Owner: 5-post (P5): deleted once the 5-main migration has run on live, i.e. after the R1 release is live (live 0.0.62 has no 5-main code yet).",
-    "no-install-data: core/src/nexus/IndexClient.ts -> lakner.io": "The default Nexus index endpoint (nexus.aura.lakner.io) is a code default. Owner: 6B.PA (philosophy #7: configurable Nexus endpoints; the default moves to release configuration).",
-    "no-install-data: core/src/nexus/SourcesConfig.ts -> lakner.io": "OFFICIAL_INDEX_URL, the same default endpoint as IndexClient.ts. Owner: 6B.PA (philosophy #7: configurable Nexus endpoints)."
+    "no-install-data: core/src/infra/endpoints.ts -> lakner.io": "phase7/int moved the default Nexus index endpoint (nexus.aura.lakner.io) into the one table of built-in public defaults (DEFAULT_ENDPOINTS); an infrastructure config's endpoints: replaces it. Owner: 6B.PA (philosophy #7: the default moves to release configuration)."
   }
 }
