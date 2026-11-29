@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { defaultSetupTicketDir, FileSetupTickets, operatorRequestSubject } from '@aura/core/setup-tickets';
 import { installWithChoices } from '../src/commands/nexus.js';
-import { registerApprove } from '../src/commands/approve.js';
+import { choiceOf, registerApprove } from '../src/commands/approve.js';
 import { shellFetch } from '../src/lib/identity.js';
 
 const ENV = ['AURA_SHELL_URL', 'OS_API_BASE', 'AURA_OS_URL', 'AURA_INSTANCE_TOKEN', 'APP_INSTANCE_ID', 'AURA_INSTANCE_ID', 'AURA_ADMIN_SESSION', 'AURA_ADMIN_CREDENTIAL'];
@@ -130,6 +130,37 @@ test('aura approve <id>: preview, then the decision with the same operator code'
   assert.equal(seen[0]!.body['operatorCode'], seen[1]!.body['operatorCode']);
   assert.equal(seen[1]!.body['preview'], undefined);
   assert.ok(ticketSubjects().includes(`approve:${ID}`));
+});
+
+test('aura approve <id> --tools --expires: the choice goes only with the decision (D112)', async () => {
+  const choices = { items: [{ id: 'focus_window', label: 'Focus' }, { id: 'start_app', label: 'Start' }], expiry: { options: ['15m', '1h', '24h', '7d', '30d', '90d', 'never', 'custom'], default: '24h' } };
+  const seen = await fakeShell((r) => (r.body['preview'] === true
+    ? [200, { id: ID, action: 'interface.grant', level: 'fresh', state: 'pending', expiresAt: 0, display: { ...DISPLAY, choices } }]
+    : [200, { ok: true, state: 'approved' }]));
+  const program = new Command();
+  program.exitOverride();
+  registerApprove(program);
+  await quiet(() => program.parseAsync(['node', 'aura', 'approve', ID, '-y', '--tools', 'start_app', '--expires', '7d']));
+  assert.equal(seen[0]!.body['choice'], undefined, 'not with the preview');
+  assert.deepEqual(seen[1]!.body['choice'], { items: ['start_app'], expiry: { option: '7d' } });
+});
+
+test('aura approve: a request without choices refuses --tools; a bad --expires never reaches the shell', async () => {
+  const seen = await fakeShell((r) => (r.body['preview'] === true
+    ? [200, { id: ID, action: 'nexus.install', level: 'fresh', state: 'pending', expiresAt: 0, display: DISPLAY }]
+    : [200, { ok: true, state: 'approved' }]));
+  const program = new Command();
+  program.exitOverride();
+  registerApprove(program);
+  await assert.rejects(quiet(() => program.parseAsync(['node', 'aura', 'approve', ID, '-y', '--tools', 'x'])), /exit 1/);
+  assert.equal(seen.filter((r) => r.body['preview'] !== true).length, 0, 'no decision sent');
+  const now = Date.UTC(2026, 10, 29);
+  assert.deepEqual(choiceOf({ expires: 'never' }, now), { expiry: { option: 'never' } });
+  assert.deepEqual(choiceOf({ expires: '2026-12-31T18:00Z' }, now), { expiry: { option: 'custom', at: Date.UTC(2026, 11, 31, 18) } });
+  assert.equal(choiceOf({}, now), undefined);
+  assert.throws(() => choiceOf({ expires: 'custom' }, now), /exit 1/);
+  assert.throws(() => choiceOf({ expires: '2020-01-01T00:00Z' }, now), /exit 1/);
+  assert.throws(() => choiceOf({ tools: ' , ' }, now), /exit 1/);
 });
 
 test('aura approve is a host command: refused in a sandbox before any request', async () => {

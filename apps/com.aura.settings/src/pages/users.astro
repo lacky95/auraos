@@ -34,6 +34,16 @@ import Icon from '../components/Icon.astro';
  * approval. Secrets are added only by an app or the CLI asking
  * (`osClient.credentials.request`, `aura secret ask`): the value is typed
  * into the shell's dialog, never into this page.
+ *
+ * Interface grants (D112): `GET /api/admin/grants` `interfaceGrants` lists
+ * every app's grant of another app's protected interface (e.g. the Aura
+ * Shell MCP), with the tools, the expiry and the kernel's status (active,
+ * suspended, expired, undeclared, …; expired and suspended ones stay listed).
+ * Revoke (`DELETE /api/admin/grants`) and removing one tool (the same DELETE
+ * with `tools`) go through AuraOS's approval like any revoke. A grant is
+ * created or extended only by the app or `aura grant iface` asking, approved
+ * in the shell's dialog with the owner's password; never from this page.
+ * The `interface-grants` switch (Global) suspends them all at once.
  */
 const MIN = 4;
 const MAX = 128;
@@ -139,6 +149,27 @@ const MAX = 128;
 
       <section class="acc-section">
         <div class="acc-head">
+          <span class="acc-title"><Icon name="key" /> Interface grants</span>
+        </div>
+        <p class="acc-note" id="ifg-suspended" hidden>
+          <span class="pill off">SUSPENDED</span> Interface grants are turned off (Global → Interface grants): none of
+          these counts until you turn them on again. Only grants that are still valid then apply again.
+        </p>
+        <table class="acc-table">
+          <thead><tr><th>APP</th><th>INTERFACE</th><th>TOOLS</th><th>EXPIRES</th><th>STATUS</th><th>LAST USE</th><th></th></tr></thead>
+          <tbody id="ifg-body"><tr><td colspan="7" class="acc-note">Loading…</td></tr></tbody>
+        </table>
+        <p class="acc-note">
+          Apps you allowed to use another app's protected interface, such as the Aura Shell MCP, with the tools you
+          ticked and the expiry you chose. An app asks (or <code>aura grant iface</code>), and you approve in AuraOS's
+          own dialog with your password; more tools or a later expiry is a new request. Here you can remove a tool
+          (<b>×</b>) or revoke the grant; open connections end at once. Terminal sessions and shell commands are never
+          part of a grant.
+        </p>
+      </section>
+
+      <section class="acc-section">
+        <div class="acc-head">
           <span class="acc-title"><Icon name="log-in" /> Signed-in sessions</span>
           <button class="btn" id="btn-revoke-others" type="button">SIGN OUT OTHER SESSIONS</button>
         </div>
@@ -200,10 +231,26 @@ const MAX = 128;
           (<code>aura admin security set fresh-auth-require-https off</code>).
         </p>
       </section>
+
+      <section class="acc-section">
+        <div class="acc-head">
+          <span class="acc-title"><Icon name="key" /> Interface grants</span>
+        </div>
+        <div class="row-inline">
+          <label><input id="sec-iface-grants" type="checkbox" disabled /> Allow interface grants for protected app interfaces</label>
+          <span class="acc-note" id="sec-iface-grants-source"></span>
+        </div>
+        <p class="acc-note">
+          On (default): an app can ask to use one protected interface of another app, and you decide in AuraOS's dialog
+          with your password; turning it on grants nothing by itself. Off: every interface grant is suspended at once,
+          including open connections; the grants are kept (My account → Interface grants), and turning it on again
+          restores only those that are still valid. Changing it asks for your password.
+        </p>
+      </section>
     </div>
   </main>
 
-  <footer class="settings-foot">PROVIDER · /api/auth/account · /api/admin/credentials · /api/user/me · /api/user/me/profile · /api/auth/password-policy · /api/admin/security-options · /api/auth/sessions/revoke-others</footer>
+  <footer class="settings-foot">PROVIDER · /api/auth/account · /api/admin/credentials · /api/admin/grants · /api/user/me · /api/user/me/profile · /api/auth/password-policy · /api/admin/security-options · /api/auth/sessions/revoke-others</footer>
 
   <script is:inline define:vars={{ MIN, MAX }}>
     (() => {
@@ -352,6 +399,76 @@ const MAX = 128;
         await loadSecrets();
       });
 
+      // ── interface grants (D112) ──────────────────────────────────────
+      const IFG_STATUS = {
+        active: ['on', 'ACTIVE'], suspended: ['off', 'SUSPENDED'], expired: ['off', 'EXPIRED'],
+        'consumer-changed': ['off', 'APP REINSTALLED'], 'provider-changed': ['off', 'PROVIDER CHANGED'],
+        'not-delegable': ['off', 'NOT DELEGABLE'], undeclared: ['off', 'UNDECLARED'], 'no-tools': ['off', 'NO TOOLS'],
+      };
+      function relTime(ms) {
+        const d = ms - Date.now();
+        const abs = Math.abs(d), m = Math.round(abs / 60000);
+        const t = m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+        return d >= 0 ? `in ${t}` : `${t} ago`;
+      }
+      /* Rows are built with DOM nodes and textContent: no app-supplied string is parsed as HTML. */
+      function el(tag, attrs, ...kids) {
+        const n = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs || {})) {
+          if (k === 'class') n.className = v; else if (k.startsWith('data-')) n.dataset[k.slice(5)] = v; else n.setAttribute(k, v);
+        }
+        for (const c of kids) if (c !== null && c !== undefined) n.append(c instanceof Node ? c : String(c));
+        return n;
+      }
+      const note = (...kids) => el('div', { class: 'acc-note' }, ...kids);
+      function renderIfaceGrants(rows, enabled) {
+        $('ifg-suspended').hidden = enabled !== false;
+        const body = $('ifg-body');
+        body.replaceChildren();
+        if (!rows.length) { body.append(el('tr', {}, el('td', { colspan: '7', class: 'acc-note' }, 'No interface grants.'))); return; }
+        for (const g of rows) {
+          const [tone, label] = IFG_STATUS[g.status] || ['off', String(g.status).toUpperCase()];
+          const key = { 'data-app': g.appId, 'data-perm': g.permission, 'data-user': g.userId };
+          const live = new Set(g.effectiveTools || []);
+          const canNarrow = g.status !== 'expired' && g.tools.length > 1;
+          const tools = el('div', { class: 'row-inline' }, ...g.tools.map((t) => el('span', { class: `pill ${live.has(t) ? 'on' : 'off'}` }, t,
+            canNarrow ? ' ' : null,
+            canNarrow ? el('button', { class: 'btn', type: 'button', ...key, 'data-tool': t, title: `Remove ${t}`, 'aria-label': `Remove ${t}` }, '×') : null)));
+          const expiry = g.expiresAt === null || g.expiresAt === undefined ? 'Never' : [fmt(g.expiresAt), note(relTime(g.expiresAt))];
+          body.append(el('tr', {},
+            el('td', {}, el('span', { title: g.appId }, g.appName || g.appId), note(el('code', {}, g.appId))),
+            el('td', {}, `${g.providerName || g.provider} / `, el('code', {}, g.interface)),
+            el('td', {}, tools),
+            el('td', { class: 'acc-note' }, ...[].concat(expiry)),
+            el('td', {}, el('span', { class: `pill ${tone}` }, label)),
+            el('td', { class: 'acc-note' }, fmt(g.lastUsedAt), el('div', {}, `since ${fmt(g.grantedAt)}`)),
+            el('td', {}, el('button', { class: 'btn', type: 'button', ...key }, 'REVOKE'))));
+        }
+      }
+      async function loadIfaceGrants() {
+        try {
+          const d = await owner('GET', '/api/admin/grants');
+          renderIfaceGrants(d.interfaceGrants || [], d.interfaceGrantsEnabled);
+        } catch (err) {
+          $('ifg-body').innerHTML = '<tr><td colspan="7" class="acc-note">Unavailable.</td></tr>';
+          setStatus(`ERROR — interface grants: ${err.message}`, 'error');
+        }
+      }
+      $('ifg-body').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-perm]');
+        if (!btn) return;
+        const { app, perm, user, tool } = btn.dataset;
+        const q = new URLSearchParams({ subjectKind: 'app', subjectId: app, permission: perm, userId: user, ...(tool ? { tools: tool } : {}) });
+        btn.disabled = true;
+        try {
+          await owner('DELETE', `/api/admin/grants?${q}`);
+          setStatus(tool ? `${app} can no longer use ${tool}.` : `${app} no longer has ${perm.replace(/^interface\.use:/, '')}.`);
+        } catch (err) {
+          if (err.message !== 'cancelled') setStatus(`ERROR — ${err.message}`, 'error');
+        }
+        await loadIfaceGrants();
+      });
+
       // ── asking the shell ─────────────────────────────────────────────
       const ERRORS = {
         cancelled: '',
@@ -423,32 +540,41 @@ const MAX = 128;
       });
 
       // ── global: security options (D63, D64) ──────────────────────────
-      const FRESH_HTTPS = 'fresh-auth-require-https';
+      /* Boolean security options shown here: option id → its checkbox, and the line after a change. */
+      const SWITCHES = [
+        { id: 'fresh-auth-require-https', box: 'sec-fresh-https',
+          said: (v) => (v ? 'Password confirmations now need HTTPS (or the host).' : 'Password confirmations work over HTTP too.') },
+        { id: 'interface-grants', box: 'sec-iface-grants',
+          said: (v) => (v ? 'Interface grants are on: the ones still valid apply again.' : 'Interface grants are suspended; open connections ended.') },
+      ];
       async function loadSecurity() {
-        const box = $('sec-fresh-https');
-        try {
-          const o = ((await owner('GET', '/api/admin/security-options')).options || []).find((x) => x.id === FRESH_HTTPS);
-          if (!o) throw new Error('unavailable');
+        let options = [];
+        try { options = (await owner('GET', '/api/admin/security-options')).options || []; }
+        catch (err) { setStatus(`ERROR — security options: ${err.message}`, 'error'); }
+        for (const sw of SWITCHES) {
+          const box = $(sw.box);
+          const o = options.find((x) => x.id === sw.id);
+          if (!o) { box.disabled = true; continue; }
           box.checked = o.value === true;
           box.disabled = !o.writable || o.effectiveSource.startsWith('env ');
-          $('sec-fresh-https-source').textContent = o.effectiveSource === 'default' ? '(default)' : `(${o.effectiveSource})`;
-        } catch (err) {
-          box.disabled = true;
-          setStatus(`ERROR — security options: ${err.message}`, 'error');
+          $(`${sw.box}-source`).textContent = o.effectiveSource === 'default' ? '(default)' : `(${o.effectiveSource})`;
         }
       }
-      $('sec-fresh-https').addEventListener('change', async () => {
-        const box = $('sec-fresh-https');
-        const value = box.checked;
-        box.disabled = true;
-        try {
-          await owner('PUT', '/api/admin/security-options', { id: FRESH_HTTPS, value });
-          setStatus(value ? 'Password confirmations now need HTTPS (or the host).' : 'Password confirmations work over HTTP too.');
-        } catch (err) {
-          if (err.message !== 'cancelled') setStatus(`ERROR — ${err.message}`, 'error');
-        }
-        await loadSecurity();
-      });
+      for (const sw of SWITCHES) {
+        $(sw.box).addEventListener('change', async () => {
+          const box = $(sw.box);
+          const value = box.checked;
+          box.disabled = true;
+          try {
+            await owner('PUT', '/api/admin/security-options', { id: sw.id, value });
+            setStatus(sw.said(value));
+          } catch (err) {
+            if (err.message !== 'cancelled') setStatus(`ERROR — ${err.message}`, 'error');
+          }
+          await loadSecurity();
+          if (sw.id === 'interface-grants') await loadIfaceGrants();
+        });
+      }
 
       // ── tabs ──────────────────────────────────────────────────────────
       document.querySelectorAll('.usr-tab').forEach((btn) => {
@@ -468,14 +594,14 @@ const MAX = 128;
         if (window.auraOs) return fn();
         setTimeout(() => whenReady(fn), 10);
       }
-      whenReady(() => { void loadAccount(); void loadProfile(); void loadSecrets(); void loadPolicy(); void loadSecurity(); });
+      whenReady(() => { void loadAccount(); void loadProfile(); void loadSecrets(); void loadIfaceGrants(); void loadPolicy(); void loadSecurity(); });
     })();
   </script>
   <script>
     import { OsClient } from '@aura/app-sdk';
     import '../scripts/os.ts';
     new OsClient().nav.installGridNav({
-      selector: '.usr-tab, #btn-password, #btn-revoke-others, #pol-min, #pol-classes, #pol-username, #btn-policy, #sec-fresh-https',
+      selector: '.usr-tab, #btn-password, #btn-revoke-others, #pol-min, #pol-classes, #pol-username, #btn-policy, #sec-fresh-https, #sec-iface-grants',
     });
   </script>
 </body>
