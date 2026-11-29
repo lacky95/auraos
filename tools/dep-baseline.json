@@ -15,7 +15,7 @@
     "agents-docs": "Every repo AGENTS.md (not the app template) has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the sector map in packages/core/AGENTS.md names every core module exactly once. (Primer length is a warning, not a rule: keep the chain of AGENTS.md files from the root to any directory short, under 28 KiB; D96: no gate tracks one tool's limit.)"
   },
   "entries": {
-    "agent-agnostic: core/src/identity/privilegeReview.ts -> claude": "D96-6-08 (RC5): install-specific app table in the kernel privilege review; owner D96: removed after the migration ran (R1.1).",
+    "agent-agnostic: core/src/identity/privilegeReview.ts -> claude": "D96-6-08 (RC5): install-specific app table (APP_MIGRATION) in the kernel privilege review. Retirement condition (file comment): deleted once live's 5-main migration is verified and the release minFrom is R1 or later; the Terminal session-host row moves to homes/plan.ts first.",
     "agent-agnostic: shell/src/lib/onboarding/steps.ts -> claude": "D96-1-05 (RC4): onboarding probes name agent products; owner D96: generic tool onboarding (R2/R3).",
     "agent-agnostic: shell/src/lib/onboarding/steps.ts -> codex": "D96-1-05 (RC4): onboarding probes name agent products; owner D96: generic tool onboarding (R2/R3).",
     "agent-agnostic: shell/src/lib/onboarding/welcome.ts -> claude": "D96-1-05 (RC4): onboarding probes name agent products; owner D96: generic tool onboarding (R2/R3).",

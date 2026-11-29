@@ -28,6 +28,17 @@ export interface AppMigrationEntry {
 }
 
 /**
+ * RETIREMENT (D96 RC5, finding 6-08): install-specific rows (this
+ * installation's app ids) in kernel code, kept only for the 5-main privilege
+ * migration. Delete the table once BOTH hold: (1) the 5-main migration has run
+ * on live and the owner has verified its privilege review (every listed
+ * installation converted, or its review decided), and (2) no supported
+ * upgrade path still starts below R1 (the release's `minFrom` is R1 or
+ * later). Before deleting it, the one functional row (`com.aura.terminal`:
+ * `session-host`) moves to homes/plan.ts TERMINAL_SESSION_APPS, so the
+ * review keeps treating the Terminal as a session host. Until then: no new
+ * install-specific row here.
+ *
  * The 23 apps of the plan's migration list (stream A, 2026-11-26), from
  * their code. `convert`: nothing in the app needs root, flip after the VM
  * check. `review`: something in the app needs a change first. `blocked`: it

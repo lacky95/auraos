@@ -99,7 +99,7 @@ Each module creates its own lazily today. Add no new one; Phase 6 K moves their 
 | `nexus/removeApp.ts → AppManager` | Phase 7 (removal contract) |
 | `types/manifest.ts → app-hosts/appHosts` (Foundation not a leaf) | Phase 7 (host-name rules into Foundation) |
 | `AppManager → keymap/KeymapRegistry` (kernel uses presentation) | Phase 8 (AppManager decomposition) |
-| `agent-agnostic`: the privilege table (N1: one-shot install data) | 5-post (deleted after the migration) |
+| Install data (D96 RC5): `APP_MIGRATION`, `PHASE5_CONTEXT_MIGRATION` | retirement condition in their files |
 | `agent-agnostic`: onboarding probes, screen scraping (#4, #6) | Phase 6 |
 
 **Phase 8 (committed):** AppManager is decomposed behind a compatibility facade into real modules. Each gets its own responsibility, state, contract and tests: activities and navigation, the service supervisor, previews, build and tools.
