@@ -11,6 +11,7 @@
  */
 import type { Redis } from '@aura/kv-store';
 import { SealedPolicyRecord } from './SealedPolicyRecord.js';
+import { OsEventBus } from '../ipc/OsEventBus.js';
 import {
   parseOptionValue, parseSecurityPolicy, securityOption, type SecurityPolicy,
 } from './options.js';
@@ -79,6 +80,8 @@ export class SecurityPolicyStore {
     if (previous === value) return { ok: true, changed: false, previous, value };
     const next = { ...current, [id]: value };
     if (!(await this.record.compareAndSet(bytes, next))) return { ok: false, reason: 'conflict' };
+    // D112 P5: decisions that depend on an option (open delegated streams) check it again at once.
+    try { OsEventBus.emit('security:optionChanged', { id, value }); } catch { /* the bus must never break a change */ }
     return { ok: true, changed: true, previous, value };
   }
 }

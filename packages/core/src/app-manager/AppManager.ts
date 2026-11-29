@@ -92,7 +92,7 @@ import {
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
-import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
+import { RELAY_CLAIM_HEADER, signRelayClaim, type RelayGrant } from '../app-hosts/relayClaim.js';
 import type { InterfaceView } from '../interfaces/InterfaceRegistry.js';
 import { keymapRegistry } from '../keymap/KeymapRegistry.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
@@ -3380,15 +3380,28 @@ export class AppManager {
     return claim ? { [RELAY_CLAIM_HEADER]: claim } : {};
   }
 
-  relayClaim(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string }): string | null {
+  relayClaim(
+    instanceId: string,
+    call: { method: string; path: string; userId?: string; sid?: string; caller?: string; grant?: RelayGrant },
+  ): string | null {
     if (!this.instances.get(instanceId)?.sandbox) return null;
-    let key: Buffer | null = null;
-    try { key = this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { key = null; }
+    const key = this.relayKey(instanceId);
     if (!key) return null;
     return signRelayClaim(key, {
       i: instanceId, m: call.method, p: call.path,
       ...(call.userId ? { u: call.userId } : {}), ...(call.sid ? { sid: call.sid } : {}), ...(call.caller ? { c: call.caller } : {}),
+      ...(call.grant ? { g: call.grant } : {}),
     });
+  }
+
+  /**
+   * D112: the relay key of an instance's current start, for the shell to
+   * verify a note the instance sends back (app-hosts/relayClaim.ts
+   * `verifyRelayNote`). Null when it is not running or has no lifecycle token.
+   */
+  relayKey(instanceId: string): Buffer | null {
+    if (!this.instances.get(instanceId)?.sandbox) return null;
+    try { return this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { return null; }
   }
 
   /**

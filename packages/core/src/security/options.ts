@@ -58,11 +58,29 @@ export interface SecurityOption {
 
 /** The writable option behind D63: fresh confirmations over plain HTTP. */
 export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
+/**
+ * D112 P5: the switch of the per-app interface grant mechanism. On (default)
+ * turns on the mechanism, never a permission. Off suspends every
+ * `interface.use` grant at once (new requests refused, delegated operations
+ * and open sessions end) without deleting any; on again restores only grants
+ * that are still valid (approved, unexpired, not revoked, bindings current).
+ */
+export const INTERFACE_GRANTS_OPTION = 'interface-grants';
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
 
 export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
+  {
+    id: INTERFACE_GRANTS_OPTION,
+    title: 'Interface grants for protected app interfaces',
+    description: 'On (default): an app can ask for one protected interface of another app (e.g. the Aura Shell MCP), and you '
+      + 'approve it with your password, choosing the tools and the expiry. Turning it on grants nothing by itself. Off: every '
+      + 'such grant is suspended at once (new requests are refused, delegated calls and open connections end); the grants are '
+      + 'kept, and turning it on again restores only those that are still valid. Settings → Users & Identities → Interface grants.',
+    type: 'boolean', default: true, source: 'policy', restartRequired: false, change: 'fresh',
+    since: '2026-11-29', phase: '5 (D112)',
+  },
   {
     id: FRESH_AUTH_REQUIRE_HTTPS,
     title: 'Require HTTPS for password confirmations',
