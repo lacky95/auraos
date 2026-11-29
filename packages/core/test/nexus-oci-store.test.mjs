@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  publishFileList, withheldReason, runtimeDataIgnoreLines, trackedRuntimeData, refuseTrackedRuntimeData, RuntimeDataTrackedError,
+  publishFileList, withheldReason, hasCredentialContent, runtimeDataIgnoreLines, trackedRuntimeData, refuseTrackedRuntimeData, RuntimeDataTrackedError,
 } from '../dist/nexus/PublishFiles.js';
 import { publishGit } from '../dist/nexus/Publisher.js';
 import { parseCatalog, catalogRepo } from '../dist/nexus/OciCatalog.js';
@@ -106,6 +106,22 @@ test('withheldReason: every instance data dir (<appId>-<n> too) and secrets.json
   assert.equal(withheldReason('io.x.y-docs/a.md', 'io.x.y'), null, 'only <appId>-<digits> is an instance dir');
   assert.equal(withheldReason('secrets.json', 'a'), 'secret or runtime data');
   assert.equal(withheldReason('.claude.json', 'a'), 'secret or runtime data');
+});
+
+test('D96 RC6: a config-shaped file with credential content is withheld whatever wrote it; plain config ships', () => {
+  const dir = appDir({
+    'app.manifest.json': '{"id":"a","context":["GITHUB_TOKEN"]}',
+    '.acme-agent/session.json': '{"oauth":{"accessToken":"opaque-abcdefghijklmnop"}}',  // an unknown tool's login, unknown name
+    'conf/app.toml': '[upstream]\nurl = "https://bot:hunter2pass@git.example/x"\n',
+    'deploy/key.yaml': 'tls:\n  cert: |\n    -----BEGIN EC PRIVATE KEY-----\n',
+    '.eslintrc.json': '{"rules":{}}', 'src/tokens.css': ':root{--token-a: 1px}', 'package.json': '{"dependencies":{"js-tokens":"^4.0.0"}}',
+  });
+  const { files, withheld } = publishFileList(dir, { appId: 'a' });
+  assert.deepEqual(withheld.sort(), ['.acme-agent/session.json', 'conf/app.toml', 'deploy/key.yaml']);
+  for (const f of ['.eslintrc.json', 'app.manifest.json', 'package.json', 'src/tokens.css']) assert.ok(files.includes(f), f);
+  assert.equal(hasCredentialContent('password = "short"'), false, 'a value shorter than a credential');
+  assert.equal(withheldReason('conf/app.toml', 'a', () => 'api_key = "AIzaSyD-abcdefghijklmnopq"'), 'contains a credential');
+  assert.equal(withheldReason('src/app.ts', 'a', () => 'const apiKey = "AIzaSyD-abcdefghijklmnopq"'), null, 'source code is not config-shaped');
 });
 
 // ─── tracked runtime data (security finding 0.0.52: instance data in the source repo) ───

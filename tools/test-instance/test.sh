@@ -68,7 +68,8 @@ make_fixture() {
     "$s"/aura/boot "$s"/aura/update "$s"/aura/state "$s"/dev/wt \
     "$s"/aura/home/default/.ssh "$s"/aura/home/default/.docker "$s"/aura/home/default/.claude/x \
     "$s"/aura/home/default/.codex "$s"/aura/home/default/.config/gh "$s"/aura/home/default/work \
-    "$s"/aura/home/master/.ssh "$s"/aura/home/default/work/nested/.ssh
+    "$s"/aura/home/master/.ssh "$s"/aura/home/default/work/nested/.ssh \
+    "$s"/aura/apphomes/inst-1/users/default/.agentx "$s"/aura/apphomes/inst-1/users/default/notes
   echo app > "$s/scopes/users/default/apps/com.ex.a/index.txt"
   echo app > "$s/apps/com.ex.b/data.txt"
   echo nx > "$s/nexus/cache/catalog.json"
@@ -86,6 +87,11 @@ make_fixture() {
   done
   echo FIXTURE_SECRET > "$s/aura/home/master/.ssh/id"
   echo note > "$s/aura/home/default/work/notes.txt"
+  echo note > "$s/aura/home/default/plain.txt"
+  # An unknown tool's login in an App Home and in a home dir: personal by default (D96 RC6).
+  echo FIXTURE_SECRET > "$s/aura/apphomes/inst-1/users/default/.agentx/session"
+  echo FIXTURE_SECRET > "$s/aura/home/default/work/.unknown-tool-login"
+  echo note > "$s/aura/apphomes/inst-1/users/default/notes/n.txt"
   # Symlinks: safe, then every escape or leak shape.
   local a="$s/scopes/users/default/apps/com.ex.a"
   ln -s index.txt "$a/safe-link"
@@ -186,7 +192,7 @@ A="$D/scopes/users/default/apps/com.ex.a"
 present "copies scopes" "$A/index.txt"
 present "copies apps" "$D/apps/com.ex.b/data.txt"
 present "copies nexus" "$D/nexus/cache/catalog.json"
-for e in context kv kv-migration.json kv-redis-backup.orig dev aura/secrets aura/home; do absent "excluded: $e" "$D/$e"; done
+for e in context kv kv-migration.json kv-redis-backup.orig dev aura/secrets aura/home aura/apphomes; do absent "excluded: $e" "$D/$e"; done
 [ "$(cd "$D/aura" && find . -mindepth 1 | sort | tr '\n' ' ')" = "./system.json " ] && ok "aura/ holds only the new identity" || bad "aura/ holds only the new identity"
 grep -qx "system reidentify --yes data=$D" "$AURA_STUB_LOG" && ok "copy gets a new system identity" || bad "copy gets a new system identity"
 if grep -rqs FIXTURE_SECRET "$D"; then bad "no secret content in copy"; else ok "no secret content in copy"; fi
@@ -203,16 +209,25 @@ absent "FIFO not copied" "$D/apps/com.ex.b/a-fifo"
 if [ -z "$(find "$D" -type l -lname '/*' -print -quit)" ]; then ok "no absolute symlinks"; else bad "no absolute symlinks"; fi
 [ "$BEFORE" = "$(snapshot "$SRC")" ] && ok "source unchanged" || bad "source unchanged"
 
-# Include options
+# Include options. Homes (Private and App Homes) only by an explicit allowlist (D96 RC6).
+expect_rc "the old all-homes flag is refused" 2 "$COPY" --source "$SRC" --dest "$T/h-old" --include-homes
+for badinc in aura/home aura/apphomes /aura/home/default aura/home/default/../master aura/home/default/.ssh aura/home/default/work/.x scopes/x; do
+  expect_rc "include-home refused: $badinc" 2 "$COPY" --source "$SRC" --dest "$T/h-bad" --include-home "$badinc"
+done
 H="$T/homes"
-expect_rc "apply with homes" 0 "$COPY" --source "$SRC" --dest "$H" --apply --include-homes
-present "home work file copied" "$H/aura/home/default/work/notes.txt"
+expect_rc "apply with a named home tree" 0 "$COPY" --source "$SRC" --dest "$H" --apply \
+  --include-home aura/home/default/work --include-home aura/apphomes/inst-1/users/default
+present "named home tree copied" "$H/aura/home/default/work/notes.txt"
+present "named App Home copied" "$H/aura/apphomes/inst-1/users/default/notes/n.txt"
+absent "home file outside the named tree not copied" "$H/aura/home/default/plain.txt"
 present "safe home symlink kept" "$H/aura/home/default/work/home-safe"
 absent "home symlink to ssh dropped" "$H/aura/home/default/work/home-to-ssh"
+absent "unknown tool's dotfile in a named tree excluded" "$H/aura/home/default/work/.unknown-tool-login"
+absent "unknown tool's dot-dir in a named App Home excluded" "$H/aura/apphomes/inst-1/users/default/.agentx"
 for e in .ssh .docker .claude .claude.json .codex .config .gitconfig .bash_history .netrc .git-credentials work/nested/.ssh; do
   absent "home excluded: $e" "$H/aura/home/default/$e"
 done
-absent "other user's .ssh excluded" "$H/aura/home/master/.ssh"
+absent "other user's home excluded" "$H/aura/home/master"
 if grep -rqs FIXTURE_SECRET "$H"; then bad "no secret content with homes"; else ok "no secret content with homes"; fi
 K="$T/withkv"
 expect_rc "apply with kv" 0 "$COPY" --source "$SRC" --dest "$K" --apply --include-kv
@@ -231,7 +246,7 @@ present "real root still copied" "$T/rootlink-out/apps/a/f"
 R2="$T/homelink"; mkdir -p "$R2/elsewhere/default" "$R2/aura"; echo FIXTURE_SECRET > "$R2/elsewhere/default/f"
 ln -s ../elsewhere "$R2/aura/home"
 find "$R2" -exec touch -h -d '2020-01-01 00:00:00' {} +
-expect_rc "symlinked aura/home handled" 0 "$COPY" --source "$R2" --dest "$T/homelink-out" --apply --include-homes
+expect_rc "symlinked aura/home handled" 0 "$COPY" --source "$R2" --dest "$T/homelink-out" --apply --include-home aura/home/default
 absent "symlinked aura/home skipped" "$T/homelink-out/aura/home"
 
 # One credential denylist, at any depth, in every root.
@@ -251,11 +266,11 @@ ln "$C/apps/com.x/.env" "$C/apps/com.x/hl-env"
 echo FIXTURE_SECRET > "$T/outside-source"; ln "$T/outside-source" "$C/apps/com.x/hl-outside"
 echo same > "$C/apps/com.x/hl-a"; ln "$C/apps/com.x/hl-a" "$C/apps/com.x/hl-b"
 find "$C" -exec touch -h -d '2020-01-01 00:00:00' {} +
-expect_rc "credential fixture dry run" 0 "$COPY" --source "$C" --dest "$T/creds-dry" --include-homes
+expect_rc "credential fixture dry run" 0 "$COPY" --source "$C" --dest "$T/creds-dry" --include-home aura/home/user
 case "$OUT" in *FIXTURE_SECRET*) bad "credential report prints no contents" ;; *) ok "credential report prints no contents" ;; esac
 case "$OUT" in *"credential name: apps/com.x/.env"*) ok "credential report names paths" ;; *) bad "credential report names paths" ;; esac
 CO="$T/creds-out"
-expect_rc "credential fixture apply" 0 "$COPY" --source "$C" --dest "$CO" --apply --include-homes
+expect_rc "credential fixture apply" 0 "$COPY" --source "$C" --dest "$CO" --apply --include-home aura/home/user
 for f in "${CRED_FILES[@]}"; do absent "credential excluded: $f" "$CO/$f"; done
 for f in hl-context hl-env hl-outside; do absent "poisoned hardlink dropped: $f" "$CO/apps/com.x/$f"; done
 present "plain file kept" "$CO/apps/com.x/keep.txt"

@@ -118,7 +118,7 @@ tools/test-instance/copy-data.sh --source /mnt/aura-snapshot --dest /srv/aura-co
 **Optional:**
 
 - `--include-kv` copies `kv/`.
-- `--include-homes` copies `aura/home/*`, minus the credential names below.
+- Homes are personal (D96 RC6): no Private Home (`aura/home`) or App Home (`aura/apphomes`) content is copied unless a tree inside one is named with `--include-home PATH` (repeatable, e.g. `aura/home/default/work`). Inside a named tree no hidden entry (dotfiles, dot-dirs; `.git` excepted) and none of the credential names below is copied, so an unknown tool's login stays behind too.
 
 **Credential names are excluded at any depth in every copied root**, case-insensitively: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*credential*`, `*secret*`, `*token*`, `auth.json`, Git configs, `.ssh`, `.docker`, `.claude*`, `.codex`, `.config`, `.gitconfig`, shell histories, `.netrc`, `.gnupg`, `.aws`, `.kube`, `.azure`, `.gemini`, `.npmrc`, `.pypirc`, and `.pgpass`. The match is deliberately broad, so harmless names such as `node_modules/js-tokens` are left out too. Reinstall dependencies on the test instance. The summary lists excluded names, never contents.
 

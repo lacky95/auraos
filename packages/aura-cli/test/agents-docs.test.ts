@@ -36,10 +36,10 @@ function systemApps(): string[] {
   return manifests.map((f) => dirname(f)).sort();
 }
 
-test('the app template has AGENTS.md, CLAUDE.md is exactly @AGENTS.md, and AGENTS.md fits the budget', () => {
+test('the app template has AGENTS.md only (D96 §9: no product pointer file), and AGENTS.md fits the budget', () => {
   const dir = join(ROOT, TEMPLATE_REL);
   assert.ok(existsSync(join(dir, 'AGENTS.md')), 'template AGENTS.md');
-  assert.equal(readFileSync(join(dir, 'CLAUDE.md'), 'utf8'), POINTER);
+  assert.equal(existsSync(join(dir, 'CLAUDE.md')), false, 'no CLAUDE.md in the template');
   const size = statSync(join(dir, 'AGENTS.md')).size;
   assert.ok(size <= BUDGET, `template AGENTS.md is ${size} bytes (budget ${BUDGET}): move reference material to the Aura Docs`);
   const placeholders = new Set(readFileSync(join(dir, 'AGENTS.md'), 'utf8').match(/\{\{[A-Z_]+\}\}/g) ?? []);
