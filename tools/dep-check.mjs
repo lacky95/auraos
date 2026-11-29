@@ -423,6 +423,24 @@ for (const f of files.values()) {
   }
 }
 
+// ── no-install-data (Phase 8 Stage 0, philosophy audit N1) ─────────────────────
+// Code only (comments blanked; strings count, they are behaviour): this installation's own ids and domains never
+// ship in kernel or shell server code. One entry per file and term; the remaining hits are baselined with owners.
+Object.assign(RULES, {
+  'no-install-data': 'No installation-specific data (the owner\'s app ids io.lakner.*, at.oebb.*, the lakner.io domains) in the code of @aura/core src or the shell server layer; it belongs in configuration, the install, docs and tests (philosophy audit N1, Phase 8). Comments do not count.',
+});
+const INSTALL_TERMS = /(?<![A-Za-z0-9_-])(io\.lakner|at\.oebb|lakner\.io)(?![A-Za-z0-9_])/g;
+for (const f of files.values()) {
+  if (!(/^core\/src\//.test(f.rel) || (f.pkg === 'shell' && (f.layer === 'server' || f.layer === 'shared')))) continue;
+  const code = stripComments(readFileSync(f.path, 'utf8'));
+  const seen = new Set();
+  for (const m of code.matchAll(INSTALL_TERMS)) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    add('no-install-data', `${f.rel} -> ${m[1]}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `installation data '${m[1]}' in kernel or shell server code` });
+  }
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };
