@@ -336,6 +336,7 @@ test('the password dialog: focus on the field, Enter submits there, Esc cancels'
     fromSettings({ type: 'aura.account.password.request', requestId: 'p1' });
     await until(() => dlg.open, 'dialog open');
     assert.equal(focused()?.id, current.id, 'human-initiated: the field, unguarded');
+    assert.equal(dlg.hasAttribute('data-guarded'), false);
     key('Enter');
     assert.equal($('aura-owner-password-error').textContent, 'Enter your current password.', 'Enter in a field is the primary action');
     key('Tab', { shiftKey: true });
@@ -356,6 +357,7 @@ test('owner: a password or policy dialog without a user gesture the shell saw ge
       await until(() => dlg.open, 'dialog open');
       const at = Date.now();
       assert.equal(focused()?.id, dlg.id, `${type} ${g}: guarded, focus on the dialog`);
+      assert.equal(dlg.hasAttribute('data-guarded'), true);
       typeInto(current, 'x');
       assert.equal(current.value, '', `${type} ${g}: no typing in the first 3 s`);
       assert.equal(key('Enter'), true);
@@ -409,6 +411,7 @@ test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); f
   assert.equal(focused()?.id, dlg.id, 'no default-focused button');
   assert.equal(approve.disabled, true);
   assert.equal(approve.textContent, 'APPROVE (3)', 'visibly disabled, counting down');
+  assert.equal(dlg.hasAttribute('data-guarded'), true, 'marked while the keyboard guard runs');
   // Keys, from the dialog and from a field.
   for (const k of ['Enter', ' ', 'Spacebar', 'a', 'Tab', 'ArrowRight', 'Escape']) assert.equal(key(k), true, `keydown ${k} taken`);
   assert.equal(key(' ', { type: 'keyup' }), true, 'keyup Space too (a button acts on it)');
@@ -451,6 +454,7 @@ test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); f
   await guardsOver(at);
   assert.equal(approve.textContent, 'APPROVE');
   assert.equal(approve.disabled, false);
+  assert.equal(dlg.hasAttribute('data-guarded'), false, 'unmarked once it ends');
   assert.equal(focused()?.id, approve.id, 'the end of the guard moves no focus (Approve, where the test put it)');
   typeInto(current, 'p');
   assert.equal(current.value, 'p', 'typing works now');

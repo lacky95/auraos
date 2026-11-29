@@ -160,6 +160,7 @@ export function initOwnerDialog(): void {
   let closedByUs = false;
   function hide(): void {
     guard = null;
+    markGuarded(false);
     if (!dlg?.open) return;
     closedByUs = true;
     dlg.close();
@@ -238,7 +239,16 @@ export function initOwnerDialog(): void {
    * or policy dialog unless the shell saw it as human-initiated). Null: none.
    */
   let guard: { keysUntil: number; pointerUntil: number } | null = null;
-  const armGuards = (at: number) => { guard = { keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS }; };
+  let guardEnd: ReturnType<typeof setTimeout> | null = null;
+  /** `data-guarded` on the dialog while the keyboard guard runs (styling, and what tests and e2e wait on). */
+  const markGuarded = (on: boolean) => { dlg?.toggleAttribute('data-guarded', on); };
+  const armGuards = (at: number) => {
+    guard = { keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS };
+    markGuarded(true);
+    if (guardEnd) clearTimeout(guardEnd);
+    const mine = guard;
+    guardEnd = setTimeout(() => { if (guard === mine) markGuarded(false); }, KEYBOARD_GUARD_MS);
+  };
   const keysGuarded = (): boolean => !!guard && Date.now() < guard.keysUntil;
   const pointerGuarded = (): boolean => !!guard && Date.now() < guard.pointerUntil;
   /** A pointer click or tap on the submit button after the pointer guard: its form submit may answer during the keyboard guard. */
@@ -632,6 +642,7 @@ export function initOwnerDialog(): void {
     // Unguarded only when the shell saw a human start it (verified Settings + a live gesture).
     if (humanInitiated(ev)) {
       guard = null;
+      markGuarded(false);
       dlg.showModal();
       current?.focus();
     } else {
