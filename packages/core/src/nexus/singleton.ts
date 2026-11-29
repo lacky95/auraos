@@ -66,6 +66,12 @@ export function getNexusManager(): NexusManager {
     // the fs-watch on scope dirs is unreliable (see AppManager.reloadScopedApp).
     onAppChanged:  (id) => { try { getAppManager().reloadScopedApp(id); } catch { /* pre-init */ } },
     hostLifecycle: getAppHostServices().lifecycle,
+    // D11: a manifest host's port is judged on the capabilities of the runtime the app starts on (ARI).
+    runtimeFeatures: async (manifest, scope) => {
+      const m = getAppManager();
+      const installationId = (await getAppHostServices().lifecycle.installationOf(manifest.id, scope))?.installationId ?? null;
+      return m.runtimes.featuresForManifest({ manifest, installationId, record: await m.runtimeSettings.get() });
+    },
     // Dependencies install in the throwaway builder, never in the shell (P5-3).
     provision:     (id, onLine) => getAppManager().provisionApp(id, { onLine }),
     // Phase 6 stream M: an update drains, switches, runs onUpdate in a maintenance start, then serves.

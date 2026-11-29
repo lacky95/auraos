@@ -51,7 +51,7 @@ import { isOwnerUiInstallation, ownerUiApp, signOwnerSsrClaim } from './gateway-
 import {
   OWN_API_RE, browserBoundaryError, classifyHost, hostListed, hostParses, hostPolicy, isShellOrigin, originOf, requestEdge,
 } from './host-policy.mjs';
-import { manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
+import { manifestHostSignInAllowed, manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
 import { stripCookies, stripShellCredentials } from './shell-credentials.mjs';
 import { EMBEDDER_PARAM, SESSION_HOST_APPS } from './terminal-embed.mjs';
 
@@ -434,8 +434,8 @@ export function createAppHostRouter({
    * `sidecarHosts`, AppManager), never a name guessed here. A runtime that
    * shares the master's network (`upstreamNetwork` other than `bridge`, or
    * unknown) serves the instance's own port only: another port there could
-   * be another app's server (core manifestHostPortProblem refuses such a
-   * manifest at install).
+   * be another app's server (the install refuses such a host on the app's
+   * runtime capabilities: core runtimes/requirements.ts manifestHostPortProblem).
    */
   function manifestTarget(route) {
     const app = (apps ?? []).find((a) => a.manifest?.id === route.appId);
@@ -943,8 +943,9 @@ export function createAppHostRouter({
 
     const session = await appSession(route, req, edge);
     if (!session) return page(401, 'Open this app from AuraOS', 'This address needs a sign-in from its app on the AuraOS desktop.');
-    // I.2 (D82): the same gate as the app's own host, so a member reaches only its own instance's hosts.
-    if (!(await hostGate(route, req, 'app-hosts', req.method))) {
+    // I.2 (D82): the same gate as the app's own host, so a member reaches only its own instance's hosts;
+    // and the manifest host sign-in policy (owner only for the alpha, manifest-hosts.mjs).
+    if (!manifestHostSignInAllowed(verifiedSessions.get(req)?.role) || !(await hostGate(route, req, 'app-hosts', req.method))) {
       return page(403, 'Request refused', 'This sign-in may not open this app.');
     }
     if (browserBoundaryError(req, { policy: 'app', origin: edge.origin, path })) {
@@ -982,7 +983,7 @@ export function createAppHostRouter({
     try {
       const session = await appSession(route, req, edge);
       if (!session) return fail(401, 'Unauthorized');
-      if (!(await hostGate(route, req, 'app-hosts', 'UPGRADE'))) {
+      if (!manifestHostSignInAllowed(verifiedSessions.get(req)?.role) || !(await hostGate(route, req, 'app-hosts', 'UPGRADE'))) {
         return fail(403, 'Forbidden');
       }
       t = manifestTarget(route);

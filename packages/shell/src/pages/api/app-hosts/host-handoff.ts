@@ -6,7 +6,7 @@ import { gatewayInstance } from '../../../lib/access/identify.ts';
 import { appHostAuth, loadAppHostServices, safeReturnPath } from '../../../../server/app-host-auth.mjs';
 import { gatewayClaimOf } from '../../../../server/gateway-identity.mjs';
 import { originOf } from '../../../../server/host-policy.mjs';
-import { manifestHostLabel, resolveManifestHost } from '../../../../server/manifest-hosts.mjs';
+import { manifestHostLabel, manifestHostSignInAllowed, resolveManifestHost } from '../../../../server/manifest-hosts.mjs';
 
 const MAX_BODY_BYTES = 4 * 1024;
 
@@ -15,7 +15,9 @@ const MAX_BODY_BYTES = 4 * 1024;
  * (D11, server/manifest-hosts.mjs), such as the page of its sidecar. App Host
  * gateway only: the code is bound to that host's label for the caller's slot
  * (D19), to the caller's instance, and to the owner session of the caller's
- * own host cookie, and works once, on that exact origin.
+ * own host cookie, and works once, on that exact origin. Owner only for the
+ * alpha: the session's role (its record, never a claim field) must pass
+ * `manifestHostSignInAllowed`, else 403 `manifest-host-owner-only`.
  *
  *   POST {name, path?} → {url, origin}
  *
@@ -43,7 +45,11 @@ export const POST: APIRoute = async ({ request }) => {
   try {
     const services = await loadAppHostServices();
     if (!services) return jsonResponse({ error: 'unavailable' }, 503);
-    if (!(await services.sessionLive(claim.sid, claim.userId))) return jsonResponse({ error: 'session-ended' }, 401);
+    const live = await services.sessionLive(claim.sid, claim.userId);
+    if (!live) return jsonResponse({ error: 'session-ended' }, 401);
+    if (!manifestHostSignInAllowed(live.role)) {
+      return jsonResponse({ error: 'manifest-host-owner-only', message: 'Only the owner can sign in to an app\'s extra hosts for now.' }, 403);
+    }
     // The caller's own slot, as the registry holds it now.
     const own = await services.registry.resolveLabel(claim.label);
     if (own.status !== 'active' || own.record.installationId !== claim.installationId || own.slot.instanceId !== inst.instanceId) {
