@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 // D104 `apps.embed` with one embed origin per consumer × target installation (owner decision 12): the App
 // Host router over real sockets with a fake registry (two consumers, each with its own embed label resolving
 // to the target's slot-1 instance), the app-embed cookie bound to exactly its consumer, never a full sign-in on
@@ -420,6 +421,33 @@ test('uninstall: the consumer\'s grants revoked on uninstall (permissions:change
     await Promise.all(sweeps);
     assert.equal(sweeps.length, 1, 'only an apps.embed change sweeps');
     assert.deepEqual(retired, [A_LABEL], 'A\'s origin retired; B\'s untouched');
+  } finally { off(); }
+});
+
+test('review recheck: a sweep whose label listing fails is retried later (fail closed meanwhile)', async () => {
+  const listed: Record<string, Array<{ label: string; binding: any }>> = { [A_INSTALL]: [{ label: A_LABEL, binding: bindingOf(A, A_INSTALL) }] };
+  const retired: string[] = [];
+  const sweeps: Array<Promise<string[]>> = [];
+  let fail = true;
+  const bus = new EventEmitter();
+  const off = await watchEmbedLabels({
+    bus: bus as never, view, retryMs: 20,
+    registry: () => ({
+      listEmbedLabels: async (id: string) => { if (fail) throw new Error('registry down'); return listed[id] ?? []; },
+      retireEmbedLabel: async (l: string) => { retired.push(l); return true; },
+    }),
+    swept: (d: Promise<string[]>) => sweeps.push(d),
+  } as never);
+  try {
+    delete grants[A];
+    bus.emit('permissions:changed', { subjectKind: 'app', subjectId: A, permission: 'apps.embed', change: 'revoked' });
+    await Promise.all(sweeps);
+    assert.equal(retired.length, 0, 'nothing retired while the listing fails');
+    fail = false;
+    for (let i = 0; i < 50 && sweeps.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sweeps.length, 2, 'the failed sweep ran again by itself');
+    await Promise.all(sweeps);
+    assert.equal(retired.join(','), A_LABEL, 'the retry retires the lapsed label');
   } finally { off(); }
 });
 

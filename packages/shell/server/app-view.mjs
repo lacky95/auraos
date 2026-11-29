@@ -296,19 +296,26 @@ export async function watchEmbedLabels(deps = null) {
   const registry = deps?.registry ?? (() => c.getAppHostServices().registry);
   const retryMs = deps?.retryMs ?? EMBED_SWEEP_RETRY_MS;
   const pending = new Set();
+  // A failed lookup: once more later (and again on the consumer's next apps.embed change). Fail closed meanwhile:
+  // the router re-checks every request against the grant.
+  const retryLater = (c) => {
+    if (pending.has(c)) return;
+    pending.add(c);
+    const timer = setTimeout(() => { pending.delete(c); sweep(c); }, retryMs);
+    timer.unref?.();
+  };
   const sweep = (consumer) => {
     const done = sweepEmbedLabels(consumer, {
       view,
       listEmbedLabels: (id) => registry().listEmbedLabels(id),
       retireEmbedLabel: (label) => registry().retireEmbedLabel(label),
-      // A failed lookup: once more later (and again on the consumer's next apps.embed change).
-      retryLater: (c) => {
-        if (pending.has(c)) return;
-        pending.add(c);
-        const timer = setTimeout(() => { pending.delete(c); sweep(c); }, retryMs);
-        timer.unref?.();
-      },
-    }).catch((err) => { console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}`); return []; });
+      retryLater,
+    }).catch((err) => {
+      // binding() or listEmbedLabels() failed before the per-label loop (review recheck): retry the whole sweep.
+      console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}; retried later`);
+      retryLater(consumer);
+      return [];
+    });
     deps?.swept?.(done);
     return done;
   };
