@@ -588,18 +588,30 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     // invisible instead of a visible jump from a wrong guess.
     term.open(document.getElementById('terminal'));
     perfMark('xterm-open');
-    // GPU renderer. The DOM renderer rebuilds every row's spans on each scroll
-    // step, and on iPad that style/layout work shares one main thread with the
-    // shell and every other app frame, so a drag dropped to a few frames a
-    // second. WebGL draws the grid on the GPU instead. Safari drops contexts
-    // under memory pressure or past its per-page limit (many Terminal windows):
-    // a lost context disposes the addon and xterm falls back to the DOM renderer.
+    // Renderer: WebGL by default, xterm's DOM renderer as the alternative.
+    // WebGL draws the grid on the GPU, so a scroll step costs the main thread
+    // (shared on iPad with the shell and every app frame) almost nothing; the
+    // DOM renderer rebuilds every row's spans instead. Per browser, in
+    // localStorage RENDERER_KEY; ?renderer=dom or ?renderer=webgl on the URL sets it.
+    // Safari drops WebGL contexts under memory pressure or past its per-page
+    // limit (many Terminal windows): a lost context disposes the addon and
+    // xterm falls back to the DOM renderer.
+    const RENDERER_KEY = 'aura.terminal.renderer';
+    function pickRenderer(): 'webgl' | 'dom' {
+      try {
+        const asked = new URLSearchParams(location.search).get('renderer');
+        if (asked === 'dom' || asked === 'webgl') localStorage.setItem(RENDERER_KEY, asked);
+        return localStorage.getItem(RENDERER_KEY) === 'dom' ? 'dom' : 'webgl';
+      } catch { return 'webgl'; }
+    }
     let webgl: WebglAddon | null = null;
-    try {
-      webgl = new WebglAddon();
-      webgl.onContextLoss(() => { webgl?.dispose(); webgl = null; });
-      term.loadAddon(webgl);
-    } catch { webgl = null; /* no WebGL2: DOM renderer */ }
+    if (pickRenderer() === 'webgl') {
+      try {
+        webgl = new WebglAddon();
+        webgl.onContextLoss(() => { webgl?.dispose(); webgl = null; });
+        term.loadAddon(webgl);
+      } catch { webgl = null; /* no WebGL2: DOM renderer */ }
+    }
     // One- and two-finger drags scroll the scrollback (see touch-scroll.ts).
     // cellH is the live row height applyFit measures; 17 covers the boot gap.
     // While the program has mouse tracking on, a drag becomes one line-wheel
