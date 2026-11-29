@@ -78,8 +78,9 @@ function runCatalogContract(factory, fakes, { gaps = {}, onEvent } = {}) {
       setup: null,
       appHosts: () => { throw new Error('no App Host services in this case'); },
       projections: ['intents', 'keymap', 'interfaces'].map((name) => ({ name, reload: (all) => reloads.push([name, all.map((m) => m.id).sort()]) })),
-      ...over,
     };
+    // Descriptors, not a spread: a late-bound `setup` getter stays a getter.
+    Object.defineProperties(ports, Object.getOwnPropertyDescriptors(over));
     return { f, ports, reloads, catalog: factory(ports, f.scopes) };
   };
 
