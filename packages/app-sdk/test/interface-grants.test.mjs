@@ -96,7 +96,7 @@ test('request and grantStatus refuse a malformed reference before any call', asy
 test('grantStatus: the kernel\'s state, tools only while active', async () => {
   answers.push({ body: { state: 'active', tools: ['focus_window'], expiresAt: 1_900_000_000_000 } });
   assert.deepEqual(await api().grantStatus({ appId: 'com.aura.aurashelld', name: 'shell' }), { state: 'active', tools: ['focus_window'], expiresAt: 1_900_000_000_000 });
-  assert.equal(calls[0].url, 'http://os:3000/api/interfaces/grants?provider=com.aura.aurashelld&name=shell');
+  assert.equal(calls[0].url, 'http://os:3000/api/interfaces/grants?appId=com.aura.aurashelld&name=shell');
   assert.equal(calls[0].headers.Authorization, 'Bearer consumer-token');
   answers.push({ body: { state: 'suspended', tools: ['focus_window'], expiresAt: null, reason: 'interface grants are off' } });
   assert.deepEqual(await api().grantStatus({ appId: 'com.aura.aurashelld', name: 'shell' }), { state: 'suspended', tools: [], expiresAt: null, reason: 'interface grants are off' });

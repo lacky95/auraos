@@ -29,9 +29,10 @@
 import * as core from '@aura/core';
 import type {
   AccessPrincipal, ApprovalRecord, GrantRecord, GrantScope, GrantSubject, InstancePrincipal, InterfaceGrantAsk,
-  InterfaceGrantFacts, InterfaceGrantState,
+  InterfaceGrantFacts,
 } from '@aura/core';
-import { OWNER_AGENT_APPS, isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
+import { isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
+import { providerQualifies } from './access/interfaceGrants.ts';
 import { countContractSignal } from './access/contractSignals.ts';
 import { interfaceGrantDisplay, expiryText, requesterReason, DEFAULT_GRANT_EXPIRY, type ProviderTool } from './approvals/display.ts';
 import {
@@ -45,7 +46,7 @@ export const SWEEP_INTERVAL_MS = 30_000;
 /** The parts of a manifest this reads. */
 export interface GrantManifest {
   consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
-  provides?: ReadonlyArray<{ name: string; kind: string; description?: string; delegation?: { never?: readonly string[] } }>;
+  provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; delegation?: { never?: readonly string[] } }>;
 }
 
 export interface InterfaceGrantDeps extends ApprovalServiceDeps {
@@ -60,7 +61,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
   manifest(appId: string): GrantManifest | null;
   /**
    * Whether `appId` is a provider whose delegable interfaces may be granted in
-   * v1 (D112 B): the active trusted system copy of an OWNER_AGENT_APPS app.
+   * v1 (D112 B): the kernel resolver's own `providerQualifies` (the active
+   * trusted system copy of an owner-agent app that is not a session host).
    */
   grantableProvider(appId: string): boolean;
   /** A trusted owner agent (the System Terminal's CLI): it may ask for another app (`for`). */
@@ -69,8 +71,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
   enabled(): Promise<boolean>;
   /**
    * The provider's live `tools/list` for one interface, or null when it can't
-   * be read. WP3 `listProviderTools` (lib/access/mcpDelegation.ts); until it
-   * is wired in, the live binding answers null and a request fails closed.
+   * be read (lib/access/mcpDelegation.ts `listProviderTools`); null fails the
+   * request and the approval closed.
    */
   providerTools(provider: string, name: string): Promise<ProviderTool[] | null>;
   /** The `interface-undeclared` contract signal (report only). */
@@ -81,6 +83,9 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
 export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
   const svc = core.getAuthServices();
   const mgr = () => core.getAppManager();
+  const manifest = (appId: string): GrantManifest | null => {
+    try { return (mgr().getManifest(appId) as GrantManifest | undefined) ?? null; } catch { return null; }
+  };
   return {
     ...liveApprovalDeps(),
     resolve: async (request) => (await import('./auth.ts')).resolveCaller(request),
@@ -88,11 +93,9 @@ export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
     appBinding: async (appId) => {
       try { return await mgr().appGrantBinding(appId); } catch { return { scope: undefined, installationId: null }; }
     },
-    manifest: (appId) => {
-      try { return (mgr().getManifest(appId) as GrantManifest | undefined) ?? null; } catch { return null; }
-    },
+    manifest,
     grantableProvider: (appId) => {
-      try { return OWNER_AGENT_APPS.has(appId) && mgr().isTrustedSystemCopy(appId) === true; } catch { return false; }
+      try { return providerQualifies(appId, mgr()); } catch { return false; }
     },
     isOwnerAgent: (p) => {
       try { return isTrustedOwnerAgent(p, mgr()); } catch { return false; }
@@ -100,8 +103,14 @@ export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
     enabled: async () => {
       try { return core.securityPolicyValue(await svc.securityPolicy.get(), core.INTERFACE_GRANTS_OPTION) === true; } catch { return false; }
     },
-    // WP8 wires WP3's `listProviderTools` here. Until then: no list, so no request (fail closed).
-    providerTools: async () => null,
+    // WP3's `listProviderTools` on the interface's declared address. Any failure
+    // (not installed, not running, unreadable answer) is null: no request (fail closed).
+    providerTools: async (provider, name) => {
+      const address = providedEntry({ manifest }, provider, name)?.address;
+      if (typeof address !== 'string' || !address.startsWith('/')) return null;
+      const { listProviderTools } = await import('./access/mcpDelegation.ts');
+      return listProviderTools(provider, address).catch(() => null);
+    },
     countUndeclared: (appId) => countContractSignal('interface-undeclared', appId),
     now: () => Date.now(),
   };
@@ -327,18 +336,6 @@ export async function collectInterfaceGrant(request: Request, id: string | undef
 
 // ── status ──────────────────────────────────────────────────────────────────
 
-/** The consumer-facing word for a verdict. */
-export type InterfaceGrantStatus = 'none' | 'active' | 'expired' | 'disabled';
-
-export function statusOf(state: InterfaceGrantState): InterfaceGrantStatus {
-  switch (state) {
-    case 'none': return 'none';
-    case 'active': return 'active';
-    case 'expired': return 'expired';
-    default: return 'disabled';
-  }
-}
-
 /** GET /api/interfaces/grants?appId=&name=[&for=]: the caller's own grant, as core judges it now. */
 export async function interfaceGrantStatus(request: Request, deps: InterfaceGrantDeps): Promise<Response> {
   const r = await deps.resolve(request);
@@ -351,13 +348,12 @@ export async function interfaceGrantStatus(request: Request, deps: InterfaceGran
   if (!APP_ID_RE.test(provider) || !IFACE_RE.test(name)) return json({ error: 'invalid-interface' }, 400);
   const record = await deps.grants.get(appSubject(who.consumer), core.interfaceUsePermission(provider, name), core.userScope(who.userId), { includeExpired: true })
     .catch(() => null);
+  // The kernel's own state (none, active, expired, suspended, consumer-changed, …), as the SDK documents it.
   const verdict = core.interfaceGrantState(record, await grantFacts(deps, who.consumer, provider, name));
-  const status = statusOf(verdict.state);
   return json({
-    state: status,
-    ...(status === 'disabled' ? { reason: verdict.state } : {}),
+    state: verdict.state,
     tools: verdict.tools,
-    expiresAt: record && status !== 'none' ? record.expiresAt ?? null : null,
+    expiresAt: record && verdict.state !== 'none' ? record.expiresAt ?? null : null,
   });
 }
 

@@ -403,7 +403,7 @@ const MAX = 128;
       const IFG_STATUS = {
         active: ['on', 'ACTIVE'], suspended: ['off', 'SUSPENDED'], expired: ['off', 'EXPIRED'],
         'consumer-changed': ['off', 'APP REINSTALLED'], 'provider-changed': ['off', 'PROVIDER CHANGED'],
-        'not-delegable': ['off', 'NOT DELEGABLE'], undeclared: ['off', 'UNDECLARED'], 'no-tools': ['off', 'NO TOOLS'],
+        'not-delegable': ['off', 'NOT DELEGABLE'], undeclared: ['off', 'UNDECLARED'], 'no-tools': ['off', 'NO TOOLS'], unavailable: ['off', 'UNAVAILABLE'],
       };
       function relTime(ms) {
         const d = ms - Date.now();

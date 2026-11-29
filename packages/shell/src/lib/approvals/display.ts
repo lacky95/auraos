@@ -335,7 +335,8 @@ export function credentialReadDisplay(read: CredentialRead, appName: string, req
 export interface ProviderTool {
   name: string;
   title?: string;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  /** MCP tool annotations as the provider sent them; only `=== true` hints are read. */
+  annotations?: Readonly<Record<string, unknown>>;
 }
 
 /** The expiry the dialog preselects, and the one `aura approve` uses without `--expires`. */

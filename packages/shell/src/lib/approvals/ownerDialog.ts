@@ -4,21 +4,29 @@
  * styles and what each mode is for. A module so DOM tests can run it.
  *
  * Keyboard (the same in every mode):
- *   - on open, focus goes to the first password field if one is shown,
- *     otherwise to Deny/Cancel; never to Approve;
+ *   - an approval opens with the focus on the dialog itself, never on a
+ *     button or a field; the password dialog on its first field;
+ *   - the guards (dialogClient.ts, owner 2026-11-29), for every approval
+ *     (forced and deferrable, credential requests, interface grants), from
+ *     the moment it is shown and again for each new request: for
+ *     KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into a
+ *     field, Tab, Esc), and for POINTER_GUARD_MS clicks and taps on its
+ *     buttons; Approve stays disabled with a countdown until the keyboard
+ *     guard ends;
  *   - Tab and Shift+Tab cycle through the dialog's own controls only;
  *   - ←/→ and ↑/↓ move between the answer buttons;
  *   - Enter activates the focused button; in a field it is the mode's primary
- *     action, which for an approval still waits for APPROVE_DELAY_MS;
+ *     action, which for an approval still needs an enabled Approve;
  *   - Esc (and the browser's own close request) is Deny or Cancel, never
- *     Approve (D102: for forced and deferrable requests alike).
+ *     Approve (D102: for forced and deferrable requests alike); during the
+ *     keyboard guard it does nothing.
  *
  * D102: a `deferrable` request also shows Later, which puts it on hold
  * (`POST /api/approvals/<id>/hold`): the dialog closes, the request stays
  * pending and never pops up again by itself, and AuraOS posts one important
  * notification. Its Review calls `window.auraOpenApproval(id)`, which reads
- * the request again from the server and shows it here, with the Approve
- * delay re-armed and the password and secret fields empty. Deny may carry
+ * the request again from the server and shows it here, with the guards
+ * re-armed and the password and secret fields empty. Deny may carry
  * the owner's optional feedback for the requester.
  *
  * D112: a view with `display.choices` (an `interface.grant`) shows one
@@ -30,7 +38,7 @@
  */
 import { approvalBelongsToSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import {
-  APPROVAL_ID_RE, APPROVE_DELAY_MS, EXPIRY_LABELS, approvalReply, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
+  APPROVAL_ID_RE, EXPIRY_LABELS, KEYBOARD_GUARD_MS, POINTER_GUARD_MS, approvalReply, approveLabel, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
   type ApprovalDialogView, type ApprovalOutcome, type ApprovalWaiterKind,
 } from './dialogClient.ts';
@@ -207,13 +215,18 @@ export function initOwnerDialog(): void {
     choicesBox.hidden = false;
   }
 
-  /** Approve: after the delay, not host-only, and with at least one tool ticked when tools are offered. */
+  /** Approve: after the keyboard guard (counting down until then), not host-only, and with a tool ticked when tools are offered. */
   function updateApprove(): void {
     if (!shown || !submit) return;
     const view = queue.get(shown.id)?.view;
     const needsItem = !!view?.display.choices?.items;
+    submit.textContent = approveLabel(shown.ready ? 0 : shown.keysUntil - Date.now());
     submit.disabled = !shown.ready || shown.hostOnly || (needsItem && tickedItems().length === 0);
   }
+
+  /** The guards of the shown request (no request shown: none). */
+  const keysGuarded = (): boolean => !!shown && Date.now() < shown.keysUntil;
+  const pointerGuarded = (): boolean => !!shown && Date.now() < shown.pointerUntil;
 
   function finish(result: { ok: true } | { ok: false; error?: string }): void {
     const req = pending;
@@ -246,8 +259,10 @@ export function initOwnerDialog(): void {
   const queue = new Map<string, { view: ApprovalDialogView; waiters: Waiter[] }>();
   /** The approval in the dialog now. */
   let shown: {
-    id: string; readyAt: number; ready: boolean; hostOnly: boolean;
-    expiry: ReturnType<typeof setTimeout>; wake: ReturnType<typeof setTimeout>;
+    id: string; ready: boolean; hostOnly: boolean;
+    /** Until when every key is ignored, and clicks and taps on the buttons. */
+    keysUntil: number; pointerUntil: number;
+    expiry: ReturnType<typeof setTimeout>; wake: ReturnType<typeof setTimeout>; tick: ReturnType<typeof setInterval>;
   } | null = null;
   let busy = false;
   /** D102: the held request the owner asked to review (Review in its notification); shown next. */
@@ -266,6 +281,7 @@ export function initOwnerDialog(): void {
     if (shown?.id !== id) return;
     clearTimeout(shown.expiry);
     clearTimeout(shown.wake);
+    clearInterval(shown.tick);
     shown = null;
     clearFields();
     hide();
@@ -390,16 +406,25 @@ export function initOwnerDialog(): void {
     if (feedbackLabel) feedbackLabel.hidden = false;
     cancel.textContent = 'DENY';
     submit.textContent = 'APPROVE';
-    // Nothing under a click or an Enter can approve it (5.10).
+    // The guards (5.10): nothing under a keystroke or a click can answer it. A new request starts them again.
     submit.disabled = true;
-    const readyAt = Date.now() + APPROVE_DELAY_MS;
+    const at = Date.now();
+    const id = view.id;
     shown = {
-      id: view.id, readyAt, ready: false, hostOnly,
-      wake: setTimeout(() => { if (shown?.id === view.id) { shown.ready = true; updateApprove(); } }, APPROVE_DELAY_MS),
-      expiry: setTimeout(() => settle(view.id, 'expired'), Math.max(0, view.expiresAt - Date.now())),
+      id, ready: false, hostOnly, keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS,
+      wake: setTimeout(() => {
+        if (shown?.id !== id) return;
+        shown.ready = true;
+        clearInterval(shown.tick);
+        updateApprove();
+      }, KEYBOARD_GUARD_MS),
+      tick: setInterval(() => { if (shown?.id === id) updateApprove(); }, 250),
+      expiry: setTimeout(() => settle(id, 'expired'), Math.max(0, view.expiresAt - at)),
     };
+    updateApprove();
     dlg.showModal();
-    (asksSecret && !hostOnly ? secret : view.level === 'fresh' && !hostOnly ? current : cancel)?.focus();
+    // The dialog itself, never a button (nor a field typing could reach once the guard ends).
+    dlg.focus();
   }
 
   /** Step aside while the screen locks; come back on unlock. */
@@ -447,7 +472,7 @@ export function initOwnerDialog(): void {
   async function decide(decision: 'approve' | 'deny', block = false): Promise<void> {
     const now = shown;
     if (!now || busy || !error || !submit) return;
-    if (decision === 'approve' && (submit.disabled || Date.now() < now.readyAt)) return;
+    if (decision === 'approve' && (submit.disabled || !now.ready || Date.now() < now.keysUntil)) return;
     const view = queue.get(now.id)?.view;
     if (!view) return;
     const body: Record<string, unknown> = {};
@@ -634,7 +659,10 @@ export function initOwnerDialog(): void {
   }
 
   function onKey(e: KeyboardEvent): void {
-    if (!dlg?.open || e.isComposing) return;
+    if (!dlg?.open) return;
+    // The keyboard guard: every key, Esc and composition included, does nothing.
+    if (keysGuarded()) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.isComposing) return;
     const at = document.activeElement as HTMLElement | null;
     const inside = !!at && dlg.contains(at);
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
@@ -678,9 +706,30 @@ export function initOwnerDialog(): void {
   (window as unknown as { auraOpenApproval?: (id: unknown) => Promise<string> }).auraOpenApproval = openApproval;
   // Before the shell's own shortcuts; the open modal makes everything else inert.
   window.addEventListener('keydown', onKey, { capture: true });
-  // The browser's close request (Android back, a CloseWatcher) is Esc too. If it
-  // closes the dialog without asking, the open request still ends as a no.
-  dlg.addEventListener('cancel', (e) => { e.preventDefault(); dismiss(); });
+  // The keyboard guard also holds keyup (a button's Space acts on it) and keypress.
+  const swallowKey = (e: KeyboardEvent) => { if (dlg.open && keysGuarded()) { e.preventDefault(); e.stopPropagation(); } };
+  window.addEventListener('keyup', swallowKey, { capture: true });
+  window.addEventListener('keypress', swallowKey, { capture: true });
+  // No text reaches a field during it (an IME, a paste, a drop, a virtual keyboard)…
+  for (const type of ['beforeinput', 'paste', 'drop', 'compositionstart']) {
+    dlg.addEventListener(type, (e) => { if (keysGuarded()) { e.preventDefault(); e.stopPropagation(); } }, { capture: true });
+  }
+  // …and should any get through, it is wiped (the fields are empty when a request is shown).
+  dlg.addEventListener('input', (e) => {
+    if (!keysGuarded()) return;
+    const el = e.target as HTMLInputElement | HTMLTextAreaElement | null;
+    if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))) el.value = '';
+  }, { capture: true });
+  // The pointer guard: a click or tap on a button does nothing; during the keyboard
+  // guard neither does a keyboard-made one (no pointer: `detail` 0).
+  dlg.addEventListener('click', (e) => {
+    if (!(e.target as Element | null)?.closest?.('button')) return;
+    if (pointerGuarded() || (keysGuarded() && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, { capture: true });
+  // The browser's close request (Android back, a CloseWatcher) is Esc too, so not
+  // during the keyboard guard. If it closes the dialog without asking, the open
+  // request still ends as a no.
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!keysGuarded()) dismiss(); });
   dlg.addEventListener('close', () => {
     if (closedByUs) { closedByUs = false; return; }
     if (!dlg.open) dismiss();
@@ -688,5 +737,5 @@ export function initOwnerDialog(): void {
   clientSession()?.onChange?.(() => { if (locked()) hideForLock(); else pump(); });
   window.addEventListener('focus', () => pump());
   void pollApprovals();
-  form.addEventListener('submit', (e) => { e.preventDefault(); void primary(); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (!keysGuarded()) void primary(); });
 }

@@ -4,6 +4,7 @@ import { jsonResponse } from '../../../lib/appResponse.js';
 import { readJson } from '../../../lib/notificationCaller.js';
 import { auditOwner, grantLevel, ownerAction } from '../../../lib/approvals/admin.ts';
 import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
+import { interfaceGrantFacts, liveInterfaceGrantDeps } from '../../../lib/access/interfaceGrants.ts';
 
 /**
  * The owner's grants of privileged permissions (core auth `GrantStore`).
@@ -97,7 +98,8 @@ export interface InterfaceGrantRow {
   /** What the owner approved, and what counts now (`status` active only: approved minus `delegation.never`). */
   tools: string[];
   effectiveTools: string[];
-  status: core.InterfaceGrantState;
+  /** The kernel's verdict; `unavailable` when its facts can't be read. */
+  status: core.InterfaceGrantState | 'unavailable';
   expiresAt: number | null;
   grantedAt: number;
   grantedBy: unknown;
@@ -106,40 +108,31 @@ export interface InterfaceGrantRow {
   lastUsedAt?: number;
 }
 
-/** The live facts `interfaceGrantRows` judges a record against (display only). */
+/** What `interfaceGrantRows` reads (display only). */
 export interface InterfaceGrantRowDeps {
-  now: number;
-  /** The `interface-grants` security option. */
-  enabled: boolean;
-  manifest(appId: string): { name?: string; consumes?: readonly core.ConsumedRef[]; provides?: readonly { name: string; kind: string; delegation?: { never?: readonly string[] } }[] } | null;
-  appBinding(appId: string): Promise<core.AppGrantBinding>;
+  /** An app's manifest, for its display name. */
+  manifest(appId: string): { name?: string } | null;
+  /** The kernel's facts for one grant (lib/access/interfaceGrants.ts `interfaceGrantFacts`); null: unreadable. */
+  facts(consumer: string, provider: string, name: string): Promise<core.InterfaceGrantFacts | null>;
 }
 
 /**
  * D112: the owner's view of the interface grants, with the kernel's own
- * verdict (core `interfaceGrantState`) on today's facts. It decides nothing:
- * the proxy gate and the onward-call resolver (lib/access/interfaceGrants.ts)
- * judge every request on their own.
+ * verdict (core `interfaceGrantState`) on the same facts the gate reads
+ * (`interfaceGrantFacts`). It decides nothing: the proxy gate and the
+ * onward-call resolver (lib/access/interfaceGrants.ts) judge every request
+ * on their own.
  */
 export async function interfaceGrantRows(records: readonly core.GrantRecord[], deps: InterfaceGrantRowDeps): Promise<InterfaceGrantRow[]> {
   const rows: InterfaceGrantRow[] = [];
   for (const rec of records) {
     const ref = core.parseInterfaceUsePermission(rec.permission);
     if (!ref || rec.subject.kind !== 'app' || rec.scope?.kind !== 'user') continue;
-    const consumer = deps.manifest(rec.subject.id);
-    const provider = deps.manifest(ref.provider);
-    const entry = provider?.provides?.find((p) => p.name === ref.name && p.kind === 'http/mcp');
-    const providerBinding = provider ? await deps.appBinding(ref.provider) : { scope: undefined, installationId: null };
-    const verdict = core.interfaceGrantState(rec, {
-      now: deps.now,
-      enabled: deps.enabled,
-      consumer: consumer ? await deps.appBinding(rec.subject.id) : { scope: undefined, installationId: null },
-      declared: core.consumesInterface(consumer?.consumes, ref.provider, ref.name),
-      provider: { installationId: providerBinding.installationId, delegable: !!entry?.delegation, never: entry?.delegation?.never ?? [] },
-    });
+    const facts = await deps.facts(rec.subject.id, ref.provider, ref.name).catch(() => null);
+    const verdict = facts ? core.interfaceGrantState(rec, facts) : { state: 'unavailable' as const, tools: [] };
     rows.push({
-      appId: rec.subject.id, appName: consumer?.name ?? null,
-      provider: ref.provider, providerName: provider?.name ?? null, interface: ref.name,
+      appId: rec.subject.id, appName: deps.manifest(rec.subject.id)?.name ?? null,
+      provider: ref.provider, providerName: deps.manifest(ref.provider)?.name ?? null, interface: ref.name,
       permission: rec.permission, userId: rec.scope.id,
       tools: [...(rec.tools ?? [])], effectiveTools: verdict.tools, status: verdict.state,
       expiresAt: rec.expiresAt ?? null, grantedAt: rec.grantedAt, grantedBy: rec.grantedBy,
@@ -173,24 +166,12 @@ function toolList(v: unknown): string[] | undefined {
   return [...new Set(list.map((t) => String(t).trim()).filter(Boolean))];
 }
 
-async function interfaceGrantsEnabled(): Promise<boolean> {
-  try {
-    const store = core.getAuthServices().securityPolicy;
-    return core.securityPolicyValue(await store.get(), core.INTERFACE_GRANTS_OPTION) === true;
-  } catch {
-    return false;
-  }
-}
-
-function liveRowDeps(enabled: boolean): InterfaceGrantRowDeps {
+function liveRowDeps(): InterfaceGrantRowDeps {
   const mgr = core.getAppManager();
+  const kernel = liveInterfaceGrantDeps();
   return {
-    now: Date.now(),
-    enabled,
     manifest: (appId) => mgr.registry.getById(appId) ?? null,
-    appBinding: async (appId) => {
-      try { return await mgr.appGrantBinding(appId); } catch { return { scope: undefined, installationId: null }; }
-    },
+    facts: (consumer, provider, name) => interfaceGrantFacts(consumer, provider, name, kernel),
   };
 }
 
@@ -230,8 +211,8 @@ export const GET: APIRoute = async (ctx) => {
     });
   }
   apps.sort((a, b) => a.appId.localeCompare(b.appId));
-  const enabled = await interfaceGrantsEnabled();
-  const interfaceGrants = await interfaceGrantRows(await grants.listAll({ includeExpired: true }), liveRowDeps(enabled));
+  const enabled = await liveInterfaceGrantDeps().enabled();
+  const interfaceGrants = await interfaceGrantRows(await grants.listAll({ includeExpired: true }), liveRowDeps());
   return jsonResponse({ privileged: core.PRIVILEGED_PERMISSIONS, grants: all, apps, interfaceGrants, interfaceGrantsEnabled: enabled });
 };
 

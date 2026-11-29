@@ -55,8 +55,22 @@ export interface DialogChoices {
 export type ApprovalWaiterKind = 'approval' | 'confirm';
 export type ApprovalOutcome = 'approved' | 'denied' | 'expired' | 'cancelled' | 'unavailable';
 
-/** Approve stays disabled this long after the dialog appears (5.10 "No accidental approval"). */
-export const APPROVE_DELAY_MS = 1500;
+/**
+ * The dialog guards (5.10 "No accidental approval"; owner, 2026-11-29), from
+ * the moment a request is shown and again for every new request: for
+ * KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into its
+ * fields, Esc), and for POINTER_GUARD_MS clicks and taps on its buttons.
+ * Approve stays disabled, with a countdown, until the keyboard guard ends.
+ * Someone still typing elsewhere can't answer a dialog that pops up under
+ * their keystrokes.
+ */
+export const KEYBOARD_GUARD_MS = 3000;
+export const POINTER_GUARD_MS = 1000;
+
+/** Approve's label: `APPROVE (3)` … `APPROVE (1)` while the keyboard guard runs, then `APPROVE`. */
+export function approveLabel(leftMs: number): string {
+  return leftMs > 0 ? `APPROVE (${Math.ceil(leftMs / 1000)})` : 'APPROVE';
+}
 
 export const APPROVAL_ID_RE = /^apr_[A-Za-z0-9_-]{22}$/;
 

@@ -429,7 +429,7 @@ test('D102 revalidation: a removed consumer or provider cancels the request', as
 
 // ── status ──────────────────────────────────────────────────────────────────
 
-test('status: none, active (effective tools), expired, and disabled with core\'s reason', async () => {
+test('status: core\'s own state (none, active with the effective tools, suspended, undeclared, expired)', async () => {
   assert.deepEqual((await status()).body, { state: 'none', tools: [], expiresAt: null });
   const r = await ask();
   await approveWith(r.body.id, { items: DELEGABLE, expiry: { option: '15m' } });
@@ -437,10 +437,10 @@ test('status: none, active (effective tools), expired, and disabled with core\'s
   manifests[PROVIDER] = { provides: [{ name: IFACE, kind: 'http/mcp', delegation: { never: ['stop_process', 'close_window'] } }] };
   assert.deepEqual((await status()).body.tools, ['focus_window', 'list_windows'], 'a newly never-delegable tool stops counting');
   enabled = false;
-  assert.deepEqual((await status()).body, { state: 'disabled', reason: 'suspended', tools: [], expiresAt: store.now + 15 * 60_000 });
+  assert.deepEqual((await status()).body, { state: 'suspended', tools: [], expiresAt: store.now + 15 * 60_000 });
   enabled = true;
   manifests[CONSUMER] = { consumes: [] };
-  assert.equal((await status()).body.reason, 'undeclared');
+  assert.equal((await status()).body.state, 'undeclared');
   manifests[CONSUMER] = { consumes: [{ name: IFACE, kind: 'http/mcp', appId: PROVIDER }] };
   store.now += 15 * 60_000;
   assert.equal((await status()).body.state, 'expired');

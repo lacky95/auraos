@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '@aura/core';
 import { interfaceGrantRows, narrowedTools, type InterfaceGrantRowDeps } from '../src/pages/api/admin/grants.ts';
+import { interfaceGrantFacts, type InterfaceGrantDeps } from '../src/lib/access/interfaceGrants.ts';
 
 const NOW = 1_900_000_000_000;
 const PERM = core.interfaceUsePermission('com.aura.aurashelld', 'shell');
@@ -28,21 +29,29 @@ function rec(over: Partial<core.GrantRecord> = {}): core.GrantRecord {
   };
 }
 
-function deps(over: Partial<InterfaceGrantRowDeps> & { consumes?: boolean; never?: string[]; delegable?: boolean; providerIns?: string | null } = {}): InterfaceGrantRowDeps {
-  const { consumes = true, never = ['stop_process'], delegable = true, providerIns = 'ins-provider', ...rest } = over;
-  return {
-    now: NOW,
-    enabled: true,
-    manifest: (id) => id === 'io.example.chat'
-      ? { name: 'Chat', consumes: consumes ? [{ name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld' }] : [] }
-      : id === 'com.aura.aurashelld'
-        ? { name: 'Aura Shell', provides: [{ name: 'shell', kind: 'http/mcp', ...(delegable ? { delegation: { never } } : {}) }] }
-        : null,
-    appBinding: async (id) => (id === 'io.example.chat'
-      ? { scope: 'user', installationId: 'ins-consumer' }
-      : { scope: 'system', installationId: providerIns }),
-    ...rest,
+type Over = { enabled?: boolean; consumes?: boolean; never?: string[]; delegable?: boolean; providerIns?: string | null; trusted?: boolean };
+
+/** The rows read the kernel's own facts builder; only the app manager underneath is faked. */
+function deps(over: Over = {}): InterfaceGrantRowDeps {
+  const { enabled = true, consumes = true, never = ['stop_process'], delegable = true, providerIns = 'ins-provider', trusted = true } = over;
+  const manifest = (id: string) => id === 'io.example.chat'
+    ? { name: 'Chat', consumes: consumes ? [{ name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld' }] : [] }
+    : id === 'com.aura.aurashelld'
+      ? { name: 'Aura Shell', provides: [{ name: 'shell', kind: 'http/mcp', address: '/api/mcp/shell', ...(delegable ? { delegation: { never } } : {}) }] }
+      : null;
+  const kernel: InterfaceGrantDeps = {
+    now: () => NOW,
+    enabled: async () => enabled,
+    grants: null,
+    mgr: {
+      getManifest: manifest,
+      isTrustedSystemCopy: (id) => trusted && id === 'com.aura.aurashelld',
+      appGrantBinding: async (id) => (id === 'io.example.chat' ? { scope: 'user', installationId: 'ins-consumer' } : { scope: 'system', installationId: providerIns }),
+      installationIdOf: async (id) => (id === 'io.example.chat' ? 'ins-consumer' : providerIns),
+      getInstance: () => undefined,
+    },
   };
+  return { manifest, facts: (c, p, n) => interfaceGrantFacts(c, p, n, kernel) };
 }
 
 test('an active grant: effective tools leave out the provider\'s never-delegable ones', async () => {
@@ -65,6 +74,7 @@ test('each inactive state is reported, never as active, with no effective tools'
     ['provider-changed', rec(), deps({ providerIns: 'ins-new' })],
     ['provider-changed', rec(), deps({ providerIns: null })],
     ['not-delegable', rec(), deps({ delegable: false })],
+    ['not-delegable', rec(), deps({ trusted: false })],
     ['undeclared', rec(), deps({ consumes: false })],
     ['no-tools', rec({ tools: ['stop_process'] }), deps()],
   ];
@@ -73,6 +83,14 @@ test('each inactive state is reported, never as active, with no effective tools'
     assert.equal(row!.status, want, want);
     assert.deepEqual(row!.effectiveTools, [], want);
   }
+});
+
+test('unreadable facts are reported as unavailable, never as active', async () => {
+  const [row] = await interfaceGrantRows([rec()], { manifest: () => null, facts: async () => null });
+  assert.equal(row!.status, 'unavailable');
+  assert.deepEqual(row!.effectiveTools, []);
+  const [thrown] = await interfaceGrantRows([rec()], { manifest: () => null, facts: async () => { throw new Error('down'); } });
+  assert.equal(thrown!.status, 'unavailable');
 });
 
 test('Never is expiresAt null; other permissions and non-user scopes are not rows', async () => {

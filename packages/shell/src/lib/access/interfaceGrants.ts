@@ -94,8 +94,11 @@ export function declaresDelegation(manifest: ManifestLike | null | undefined): b
 /** The stable key of one grant record: what WP3's session map and stream follower drop on a revoke or expiry. */
 export const grantKey = (consumer: string, permission: string, userId: string): string => `${consumer}|${permission}|user:${userId}`;
 
-/** A provider whose interfaces a grant can name at all (before any record is read). */
-function providerQualifies(providerAppId: string, mgr: NonNullable<InterfaceGrantDeps['mgr']>): boolean {
+/**
+ * A provider whose interfaces a grant can name at all (before any record is
+ * read). The approval side (lib/interfaceGrants.ts) asks the same.
+ */
+export function providerQualifies(providerAppId: string, mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'>): boolean {
   return OWNER_AGENT_APPS.has(providerAppId) && !SESSION_HOST_APPS.has(providerAppId) && mgr.isTrustedSystemCopy(providerAppId) === true;
 }
 
@@ -128,17 +131,10 @@ export async function interfaceGrantCheck(
     if (!inst || inst.appId !== consumer || inst.inPool) return no('none');
     const permission = core.interfaceUsePermission(providerAppId, entry.name);
     const record = await deps.grants.get({ kind: 'app', id: consumer }, permission, core.userScope(p.userId), { includeExpired: true });
-    const [enabled, binding, providerInstallation] = await Promise.all([
-      deps.enabled(), mgr.appGrantBinding(consumer), mgr.installationIdOf(providerAppId),
-    ]);
-    const never = entry.delegation.never ?? [];
-    const verdict = core.interfaceGrantState(record, {
-      now: deps.now(),
-      enabled,
-      consumer: binding,
-      declared: core.consumesInterface(mgr.getManifest(consumer)?.consumes, providerAppId, entry.name),
-      provider: { installationId: providerInstallation, delegable: true, never },
-    });
+    const facts = await interfaceGrantFacts(consumer, providerAppId, entry.name, deps);
+    if (!facts) return no('unavailable');
+    const never = facts.provider.never;
+    const verdict = core.interfaceGrantState(record, facts);
     if (verdict.state !== 'active' || !record?.interface || !record.installationId) {
       return no(verdict.state === 'active' ? 'none' : verdict.state);
     }
@@ -163,6 +159,37 @@ export async function interfaceGrantCheck(
   } catch {
     return no('unavailable');
   }
+}
+
+/**
+ * THE facts builder: the live facts core's `interfaceGrantState` judges a
+ * grant of `consumer` on `providerAppId`'s interface `name` against (the
+ * switch, both installations, the consumer's `consumes[]`, the provider's
+ * delegation and never-delegable tools). The resolver above and the owner's
+ * views (Settings, `aura get grants`) read the same, so a row can't say
+ * active where the gate refuses. Null when the facts can't be read.
+ */
+export async function interfaceGrantFacts(
+  consumer: string, providerAppId: string, name: string,
+  deps: InterfaceGrantDeps = liveInterfaceGrantDeps(),
+): Promise<core.InterfaceGrantFacts | null> {
+  const mgr = deps.mgr;
+  if (!mgr) return null;
+  const entry = mgr.getManifest(providerAppId)?.provides?.find((x) => x.name === name && x.kind === 'http/mcp') ?? null;
+  const [enabled, binding, providerInstallation] = await Promise.all([
+    deps.enabled(), mgr.appGrantBinding(consumer), mgr.installationIdOf(providerAppId),
+  ]);
+  return {
+    now: deps.now(),
+    enabled,
+    consumer: binding,
+    declared: core.consumesInterface(mgr.getManifest(consumer)?.consumes, providerAppId, name),
+    provider: {
+      installationId: providerInstallation,
+      delegable: !!entry && entry.delegation !== undefined && providerQualifies(providerAppId, mgr),
+      never: [...(entry?.delegation?.never ?? [])],
+    },
+  };
 }
 
 /** The grant, or null (fail closed): `interfaceGrantCheck` without the reason. */

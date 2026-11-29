@@ -209,7 +209,7 @@ export class InterfacesApi {
   async grantStatus(ref: { appId: string; name: string }, opts: { token?: string } = {}): Promise<InterfaceGrantStatus> {
     checkRef('grantStatus', ref.appId, ref.name);
     const base = osBase({ mode: isBrowser() ? 'relative' : 'server' });
-    const url = `${base}/api/interfaces/grants?${new URLSearchParams({ provider: ref.appId, name: ref.name })}`;
+    const url = `${base}/api/interfaces/grants?${new URLSearchParams({ appId: ref.appId, name: ref.name })}`;
     const res = await fetch(url, { headers: { accept: 'application/json', ...osAuthHeaders(url, opts.token !== undefined ? { token: opts.token } : {}) } });
     if (!res.ok) throw await osErrorFrom(res, 'interfaces.grantStatus');
     const body = await res.json().catch(() => ({})) as { state?: unknown; tools?: unknown; expiresAt?: unknown; reason?: unknown };
