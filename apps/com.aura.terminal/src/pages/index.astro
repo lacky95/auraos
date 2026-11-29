@@ -1505,13 +1505,23 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
         setPasteLook(false);
         dlgText.value = '';
         closeDialogEl();
-        if (action === 'insert' && text) term.paste(text);
+        if (action === 'insert') {
+          if (text) term.paste(text);
+          focusTermAfterInsert();
+        }
         return;
       }
       if (!dlgId) return;
       flushDialogEdit();
       dlgSend({ type: 'dialog-action', id: dlgId, action });
       hideInputDialog();
+      if (action === 'insert') focusTermAfterInsert();
+    }
+    // After Insert the human keeps typing in the terminal. closeDialogEl only
+    // returns focus when the dialog held it, and a tapped button doesn't take
+    // focus on iOS, so focus explicitly (a user action: the keyboard may open).
+    function focusTermAfterInsert() {
+      try { term.focus(); } catch { /* not ready */ }
     }
     async function copyDialogText() {
       const text = clipboardSafeText(dlgText.value, IS_IOS);   // same iOS URL-promotion guard as the selection copy
