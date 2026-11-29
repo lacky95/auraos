@@ -51,6 +51,8 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   'credentials.request',
   // Read another app (D104): declaring it only requests it; the owner grants it per target app.
   'apps.view',
+  // Show another app framed in this app's page (D104): requested here, granted per target app; the target opts in.
+  'apps.embed',
 ];
 const ENFORCED = new Set<string>(ENFORCED_PERMISSIONS);
 

@@ -30,10 +30,12 @@ import { liveAppView } from '../../../../server/app-view.mjs';
  *            plus `includeSecret` (default false). Re-granting replaces the scope.
  *   DELETE {subjectKind, subjectId, permission} (body or query) → revoke
  *
- * App access (D104, `apps.view`): POST and DELETE also take `target` (the
- * target app id); a grant needs it, a revoke without it drops every target.
- * Granting it is one click (owner decision; D102 class deferrable). GET lists
- * them in `appAccess` with whether each still counts (both installations).
+ * App access (D104, `apps.view` and `apps.embed`): POST and DELETE also take
+ * `target` (the target app id); a grant needs it, a revoke without it drops
+ * every target. Granting it is one click (owner decision; D102 class
+ * deferrable). GET lists them in `appAccess` with whether each still counts
+ * (both installations; for embed also the target's opt-in). Settings →
+ * Apps → Access lists and revokes them from there.
  *
  * Takes effect on the very next request (no restart); emits
  * `permissions:changed`; the record and the audit name the owner (or the
@@ -126,7 +128,13 @@ export const GET: APIRoute = async (ctx) => {
   for (const g of all) {
     if (g.subject.kind !== 'app' || g.scope?.kind !== 'app') continue;
     const counts = core.appAccessCounts(g, await view.binding(g.subject.id), (await view.binding(g.scope.id)).installationId);
-    appAccess.push({ consumer: g.subject.id, permission: g.permission, target: g.scope.id, grantedAt: g.grantedAt, state: counts ? 'active' : 'stale' });
+    // A grant that still counts but whose target no longer takes this level (embed: no opt-in) does nothing.
+    const refused = counts ? view.targetRefusal(g.subject.id, g.scope.id, { permission: g.permission }) : null;
+    appAccess.push({
+      consumer: g.subject.id, permission: g.permission, target: g.scope.id, grantedAt: g.grantedAt,
+      state: !counts ? 'stale' : refused ? 'refused' : 'active',
+      ...(refused ? { refusal: refused.details.refusal, hint: refused.hint } : {}),
+    });
   }
   return jsonResponse({ privileged: core.PRIVILEGED_PERMISSIONS, grants: all, apps, appAccess });
 };
@@ -225,7 +233,7 @@ type RouteCtx = Parameters<APIRoute>[0];
 
 const refuse = (e: core.AppAccessError) => jsonResponse(core.appAccessErrorBody(e), e.status);
 
-/** POST {subjectId, permission:'apps.view', target}: the owner grants one app read access to one target (D104). */
+/** POST {subjectId, permission:'apps.view'|'apps.embed', target}: the owner grants one app that access to one target (D104). */
 async function grantAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> {
   const target = typeof a.src['target'] === 'string' ? a.src['target'] : '';
   const mgr = core.getAppManager();
@@ -233,7 +241,7 @@ async function grantAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> 
   const base = { consumer: a.id, consumerName, permission: a.permission, ...(target ? { target } : {}) };
   if (!core.isAppAccessPermission(a.permission)) {
     if ((core.RESERVED_APP_ACCESS_PERMISSIONS as readonly string[]).includes(a.permission)) return refuse(core.appAccessError('level-not-available', base));
-    return jsonResponse({ error: 'invalid-request', message: `--target applies to app access (apps.view) only, not '${a.permission}'.` }, 400);
+    return jsonResponse({ error: 'invalid-request', message: `--target applies to app access (${core.APP_ACCESS_PERMISSIONS.join(', ')}) only, not '${a.permission}'.` }, 400);
   }
   if (a.kind !== 'app') return jsonResponse({ error: 'invalid-request', message: `${a.permission} is granted to an app.` }, 400);
   if (!mgr.registry.getById(a.id)) return jsonResponse({ error: 'not-found', message: `No app ${a.id} is installed.` }, 404);
@@ -243,7 +251,8 @@ async function grantAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> 
   const view = await liveAppView();
   const blocked = view.targetRefusal(a.id, target, { consumerName, permission: a.permission });
   if (blocked) return refuse(blocked);
-  const warnings = view.declares(a.id) ? [] : [core.appAccessError('not-declared', base).hint!];
+  const embed = a.permission === core.APP_EMBED_PERMISSION;
+  const warnings = view.declares(a.id, a.permission as 'apps.view' | 'apps.embed') ? [] : [core.appAccessError('not-declared', base).hint!];
   const consumer = await view.binding(a.id);
   const targetInstallation = (await view.binding(target)).installationId;
   if (!consumer.installationId || !targetInstallation) {
@@ -252,8 +261,14 @@ async function grantAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> 
   const actor = await ownerAction(ctx, {
     action: 'admin.grant', level: 'session',
     payload: { subjectKind: 'app', subjectId: a.id, permission: a.permission, target, consumerInstallation: consumer.installationId, targetInstallation },
-    title: `Let ${consumerName} read ${mgr.registry.getById(target)?.name ?? target}`,
-    details: [
+    title: embed
+      ? `Let ${consumerName} show ${mgr.registry.getById(target)?.name ?? target} inside it`
+      : `Let ${consumerName} read ${mgr.registry.getById(target)?.name ?? target}`,
+    details: embed ? [
+      `Shows: ${target}, framed inside ${a.id}'s window; you use it there as in its own window, signed in as you.`,
+      `${a.id} can't read or change what the frame shows, its data or your sign-in (separate sites). ${target} allowed being embedded itself (composition.embed).`,
+      ...warnings,
+    ] : [
       `Reader: ${a.id}, on its server. AuraOS lets only reads through (GET and HEAD; no forms, no sockets); a read page of ${target} that changes data by itself would still run.`,
       `Reads: ${target}, everything you can see there: its pages and its read-only API. This can be sensitive content.`,
       ...warnings,
@@ -273,7 +288,11 @@ async function grantAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> 
   }
 }
 
-/** DELETE {subjectId, permission:'apps.view', target?}: revoke one target, or every target. Ends outstanding credentials at once. */
+/**
+ * DELETE {subjectId, permission:'apps.view'|'apps.embed', target?}: revoke one
+ * target, or every target. Ends outstanding credentials at once; an embedded
+ * frame's sockets close (app-hosts.mjs follows `permissions:changed`).
+ */
 async function revokeAppAccess(ctx: RouteCtx, a: SubjectArgs): Promise<Response> {
   const target = typeof a.src['target'] === 'string' && a.src['target'] ? a.src['target'] : null;
   const actor = await ownerAction(ctx, {

@@ -77,6 +77,15 @@ apps.sort((a, b) => {
     .ar-no { color: var(--aura-color-warning); }
     .app-runtime .btn { font: inherit; font-size: 0.58rem; letter-spacing: 0.08em; padding: 2px 7px; background: var(--aura-color-surface); color: var(--aura-color-text); border: var(--aura-border); cursor: pointer; }
     .app-runtime .btn:disabled { opacity: 0.4; cursor: default; }
+    /* Settings → Apps → Access (D104): built at runtime (components/appAccessView.ts). */
+    .app-access { margin-top: 4px; font-size: 0.62rem; color: var(--aura-color-text-dim); }
+    .aa-panel { display: flex; flex-direction: column; gap: 3px; }
+    .aa-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .aa-label { min-width: 3.6em; }
+    .aa-what { color: var(--aura-color-text); }
+    .aa-warn { color: var(--aura-color-warning); }
+    .app-access .btn { font: inherit; font-size: 0.58rem; letter-spacing: 0.08em; padding: 2px 7px; background: var(--aura-color-surface); color: var(--aura-color-danger); border: 1px solid var(--aura-color-danger); cursor: pointer; }
+    .app-access .btn:disabled { opacity: 0.4; cursor: default; }
     .app-runtime .sf-select { font: inherit; font-size: 0.62rem; background: var(--aura-color-surface); color: var(--aura-color-text); border: var(--aura-border); padding: 2px 4px; }
   </style>
   <style>
@@ -391,6 +400,7 @@ apps.sort((a, b) => {
                 {m.category && <span class="app-tag">{m.category}</span>}
               </div>
               <div class="app-runtime" data-app-runtime></div>
+              <div class="app-access" data-app-access></div>
             </div>
             <button
               class="toggle"
@@ -434,7 +444,7 @@ apps.sort((a, b) => {
       <button class="cd-btn" type="submit" value="confirm" data-variant="danger">Delete app data</button>
     </form>
   </dialog>
-  <footer class="settings-foot">PROVIDER · /api/admin/apps/enabled + /api/kv/os/lastWindow (yours)</footer>
+  <footer class="settings-foot">PROVIDER · /api/admin/apps/enabled + /api/admin/grants (access) + /api/kv/os/lastWindow (yours)</footer>
 
   <script is:inline>
     const statusEl = document.getElementById('status');
@@ -591,6 +601,7 @@ apps.sort((a, b) => {
     import { ownerFetch } from '../scripts/os.ts';
     import { initActivitiesProcesses } from '../scripts/activitiesProcesses.ts';
     import { renderAppRuntime, type RuntimeCheck } from '../components/appRuntimeView';
+    import { renderAppAccess, type AppAccessEntry } from '../components/appAccessView';
     import type { RuntimesState } from '../components/runtimesView';
 
     // Settings → Apps → Runtime (ARI-3): each row's effective runtime, its source and the owner override.
@@ -607,14 +618,14 @@ apps.sort((a, b) => {
         if (appId && runtimes) renderAppRuntime(slot, appId, runtimes, runtimeActions);
       }
     }
-    async function runtimeChange(label: string, method: string, path: `/${string}`, body?: unknown): Promise<void> {
+    async function runtimeChange(label: string, method: string, path: `/${string}`, body?: unknown, done = 'Applies at its next start.'): Promise<void> {
       runtimeStatus.textContent = `${label}…`;
       try {
         const r = await ownerFetch(path, method, body);
         const data = await r.json().catch(() => ({})) as Record<string, unknown>;
         if (r.status === 403 && data['error'] === 'cancelled') { runtimeStatus.textContent = 'Not approved: nothing changed.'; return; }
         if (!r.ok) throw new Error(String(data['message'] || data['error'] || `HTTP ${r.status}`));
-        runtimeStatus.textContent = `${label}: done. Applies at its next start.`;
+        runtimeStatus.textContent = `${label}: done. ${done}`;
       } catch (err) {
         runtimeStatus.textContent = (err as Error).message;
         runtimeStatus.dataset['tone'] = 'error';
@@ -639,6 +650,32 @@ apps.sort((a, b) => {
       },
     };
     void loadRuntimes().catch(() => {});
+
+    // Settings → Apps → <app> → Access (D104): the apps.view / apps.embed grants between apps, revocable here.
+    const accessNames: Record<string, string> = {};
+    for (const row of document.querySelectorAll<HTMLElement>('.app-row')) {
+      const id = row.dataset['appId'];
+      const name = row.querySelector('.app-name')?.textContent;
+      if (id && name) accessNames[id] = name;
+    }
+    async function loadAccess(): Promise<void> {
+      const r = await ownerFetch('/api/admin/grants', 'GET');
+      if (!r.ok) return;
+      const entries = ((await r.json()) as { appAccess?: AppAccessEntry[] }).appAccess ?? [];
+      for (const slot of document.querySelectorAll<HTMLElement>('[data-app-access]')) {
+        const appId = slot.closest<HTMLElement>('.app-row')?.dataset['appId'];
+        if (appId) renderAppAccess(slot, appId, entries, accessActions, accessNames);
+      }
+    }
+    const accessActions = {
+      revoke(e: AppAccessEntry) {
+        const q = `subjectKind=app&subjectId=${enc(e.consumer)}&permission=${enc(e.permission)}&target=${enc(e.target)}`;
+        void runtimeChange(`Revoking ${e.permission} of ${e.consumer} for ${e.target}`, 'DELETE', `/api/admin/grants?${q}`, undefined,
+          'It ends now: open reads stop, embedded frames close their connections.')
+          .finally(() => { void loadAccess().catch(() => {}); });
+      },
+    };
+    void loadAccess().catch(() => {});
     // getElements (not `selector`) because it is re-resolved on every
     // keypress: a row hidden by the filter must drop out of the arrow-walk,
     // and a static selector would keep walking onto invisible rows.

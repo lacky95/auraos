@@ -12,6 +12,8 @@ export interface AppHostRouterOptions {
   env?: Record<string, string | undefined>;
   /** D104 `apps.view` decisions (app-view.mjs); default the live ones. */
   appView?: import('./app-view.mjs').AppView | Promise<import('./app-view.mjs').AppView> | null;
+  /** D104 `apps.embed`: ends an embedded frame's sockets on a revoke (app-view.mjs); default the live one. */
+  grantFollower?: import('./app-view.mjs').GrantFollower | Promise<import('./app-view.mjs').GrantFollower> | null;
   /** The network name of an instance's sidecar (default: the apps list's `sidecarHosts`). */
   sidecarHost?: ((instanceId: string, service: string) => string) | null;
 }

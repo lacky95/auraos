@@ -118,6 +118,15 @@ export const BUILTIN_PERMISSIONS = [
    */
   'apps.view',
   /**
+   * Show ANOTHER app's UI framed in this app's page, where the user works in
+   * it as in its own window (D104, app composition): `osClient.apps.embed(...)`
+   * from the page. Declaring it only REQUESTS it: the owner grants it per
+   * target app (one click). The target must opt in (`composition.embed:
+   * "allow"`); never a system app, an owner agent or an app that shows
+   * Terminal sessions. This app never reaches the frame's DOM or credentials.
+   */
+  'apps.embed',
+  /**
    * Have the OS start sidecar containers for this app from its `services[]`
    * templates (`POST /api/instances/:id/sidecars`, `osSidecars()` in the
    * SDK), plus list / delete / exec / logs on them. No docker tool needed.
@@ -397,9 +406,15 @@ const appRelativePath = z.string().min(1).refine(
  * API for the user (`allow`, the default) or not (`deny`). Requests that do
  * come carry `x-aura-access: view` (and `x-aura-access-by: <app id>`), so the
  * app's own server can refuse single routes.
+ *
+ * `embed`: whether an app granted `apps.embed` may show this app's UI framed
+ * in its page (`allow`) or not (`deny`, the default: an app is never framed
+ * by another app unless it opts in, because a frame exposes its UI to
+ * clickjacking). Framed requests carry `x-aura-access: embed`.
  */
 export const CompositionSchema = z.object({
   view: z.enum(['allow', 'deny']).optional(),
+  embed: z.enum(['allow', 'deny']).optional(),
 });
 
 export const AppManifestSchema = z.object({

@@ -373,3 +373,23 @@ export function appViewDisplay(ask: AppViewAsk, consumerName: string, targetName
     requestedBy,
   };
 }
+
+/**
+ * What the dialog says for `apps.embed` (D104): the consequence of framing in
+ * plain words. Same ask shape as `apps.view` (one consumer installation, one
+ * target installation).
+ */
+export function appEmbedDisplay(ask: AppViewAsk, consumerName: string, targetName: string, requestedBy: string): ApprovalDisplay {
+  const named = (name: string, id: string) => (name === id ? id : `${name} (${id})`);
+  return {
+    title: `Let ${consumerName} show ${targetName} inside it`,
+    details: [
+      `Shows: ${named(targetName, ask.target)}, framed inside ${named(consumerName, ask.consumer)}'s window. You use it there as in its own window, signed in as you.`,
+      `${consumerName} can't read or change what the frame shows, its data or your sign-in: the two stay separate sites. It decides where the frame sits and how big it is.`,
+      `${targetName} allowed this itself (composition.embed in its manifest). AuraOS never shows its own dialogs inside the frame.`,
+      'It lasts until you revoke it (Settings → Apps → Access, or):',
+      `aura revoke perms ${ask.consumer} apps.embed --target ${ask.target}`,
+    ],
+    requestedBy,
+  };
+}

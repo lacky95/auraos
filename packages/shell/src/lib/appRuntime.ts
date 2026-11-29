@@ -16,7 +16,9 @@ import { syntheticReceiverJs } from './keyboard/receiverScript.js';
  * derived from this page's own `location` (`{label}--{desktop}` → `{desktop}`),
  * never from a request header. There is no relay. A nested frame reports to the
  * Shell itself and the Shell posts straight back to it, so an embedding parent
- * app is never on the path and cannot inject keys (5.16 safeguard 1).
+ * app is never on the path and cannot inject keys (5.16 safeguard 1). That
+ * holds for every App Host, so for every `apps.embed` target too (D104), not
+ * only the Terminal: a consuming app frames a target, it never types into it.
  */
 
 const SHELL_ONLY = 'ev.origin!==SHELL||ev.source!==window.top';

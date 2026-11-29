@@ -361,6 +361,16 @@ const routes: RouteAccessManifest['routes'] = {
         'An app\'s own server asks to read another app for its user (D104, lib/appView.ts): the handler admits only an instance token (never a page, the gateway or the owner\'s login) and checks the declared apps.view, a normal target app and the owner\'s per-target grant, refusing with a hint for each.') }),
     },
   },
+  // D104 `apps.embed`: an app's PAGE (its App Host gateway) asks for an embed
+  // handoff to another app; the handler checks the gateway claim and the live
+  // login session, the manifest, the target's opt-in and the owner's grant
+  // (202 needs-approval until then), and says what is missing.
+  '/api/app-hosts/embed': {
+    methods: {
+      POST: rule(APP_PERMISSION, 'app', { guard: 'rule', ...why(
+        'An app\'s page asks to show another app framed for its user (D104, lib/appView.ts): the handler admits only the App Host gateway (never a server token or the owner\'s login) and checks the declared apps.embed, a normal target app that opts in (composition.embed) and the owner\'s per-target grant, refusing with a hint for each.') }),
+    },
+  },
   '/api/auth/status': { methods: { GET: rule(['public'], 'system') } },
   '/api/auth/setup': { methods: { POST: rule(['public'], 'system') } },
   '/api/auth/login': { methods: { POST: rule(['public'], 'session') } },
