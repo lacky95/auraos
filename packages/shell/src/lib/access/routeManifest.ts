@@ -404,7 +404,7 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/os/layouts': { methods: { GET: rule(OWNER, 'system', { ...SYSTEM_APP_CALLER, ...DELEGABLE }) } },
   '/api/os/keymap': { methods: { GET: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
   '/api/os/ui/command': {
-    methods: { POST: rule(OWNER, 'system', { ...DELEGABLE, ...why('Drives the browser UI: the owner, and agents through a trusted owner agent (the Terminal, the shell MCP, D29). Other apps none. D112: a provider acting for an app under an interface grant runs only the delegable actions, never on a protected app\'s window (the route, the broker\'s constraint and the desktop\'s needView), and gets protected windows redacted.') }) },
+    methods: { POST: rule(OWNER, 'system', { ...DELEGABLE, ...why('Drives the browser UI: the owner, and agents through a trusted owner agent (the Terminal, the shell MCP, D29). Other apps none. D112: a provider acting for an app under an interface grant runs only the delegable actions, never on a protected app\'s window (the route, the broker\'s constraint and the desktop\'s needView); it sees protected windows\' names and titles, marked protected (discovery is not authorization).') }) },
   },
   '/api/os/lock': { methods: { POST: rule(OWNER, 'system', { ...SYSTEM_APP_CALLER, ...DELEGABLE }) } },
   '/api/os/unlock': {
@@ -620,7 +620,7 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/apps': {
     methods: {
       GET: rule(OWNER, 'app', { ...DELEGABLE, ...why(
-        'The owner (the CLI through the trusted Terminal). The WS proxy\'s and App Host router\'s loopback lookups carry the internal label (observer.ts INTERNAL_CALLS), which the gate lets through as the shell. D112: a provider acting for an app under an interface grant gets the list with protected apps\' instances and windows redacted.') }),
+        'The owner (the CLI through the trusted Terminal). The WS proxy\'s and App Host router\'s loopback lookups carry the internal label (observer.ts INTERNAL_CALLS), which the gate lets through as the shell. D112: a provider acting for an app under an interface grant gets the list without the shell\'s wiring, protected apps\' instances and windows marked protected (names and titles visible).') }),
     },
   },
   '/api/apps/[id]/instances': {

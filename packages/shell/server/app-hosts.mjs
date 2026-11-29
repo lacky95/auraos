@@ -40,7 +40,7 @@ import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { TERMINAL_APP_ID } from './session-hosts.mjs';
 import {
   SESSION_COOKIES, countSurfaceEvent, followIdentity, gatedHttpSurface, internalServiceHeaders, observeHttpSurface,
-  relayClaimOf, reportSurface, requestIdentity, surfaceGate,
+  relayClaimOf, releaseRelayOf, reportSurface, requestIdentity, surfaceGate,
 } from './access-bridge.mjs';
 import { appHostAuth, appHostEmbedCookieName, appHostManifestCookieName, safeReturnPath } from './app-host-auth.mjs';
 import { handleAppGateway, handleAppGatewayUpgrade, serveAppRuntime } from './app-gateway.mjs';
@@ -658,7 +658,11 @@ export function createAppHostRouter({
     if (ownerSsr) headers.push(OWNER_SSR_HEADER, ownerSsr);
     // D89 B4: to an owner-agent app, the shell's relay claim (the session's user), bound to this call.
     const relay = relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
-    if (relay) headers.push(RELAY_CLAIM_HEADER, relay);
+    if (relay) {
+      headers.push(RELAY_CLAIM_HEADER, relay);
+      // P2: the note lives exactly as long as this call (the response finished, or the connection went).
+      res.once('close', () => releaseRelayOf(relay));
+    }
     const { ancestors, embedders } = await frameAncestors(route, edge, session, url);
     // The embed document still needs the grant its code was issued under.
     if (session.embed && path === '/' && embedders === 0) return page(403, 'Request refused', 'This embedded session is no longer granted.');
@@ -714,7 +718,11 @@ export function createAppHostRouter({
     const extra = { ...forwardedHeaders(req, edge), ...identityHeaders(t), ...activityHeaders(req.url, t.instanceId), [APP_HOST_ROUTE_HEADER]: 'host' };
     // D89 B4: the Terminal's PTY on its App Host gets the shell's relay claim for this upgrade.
     const relay = relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
-    if (relay) extra[RELAY_CLAIM_HEADER] = relay;
+    if (relay) {
+      extra[RELAY_CLAIM_HEADER] = relay;
+      // P2: the note lives as long as this socket.
+      socket.once('close', () => releaseRelayOf(relay));
+    }
     const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
     const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];
     for (let i = 0; i + 1 < raw.length; i += 2) lines.push(`${raw[i]}: ${raw[i + 1]}`);

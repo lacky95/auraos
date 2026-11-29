@@ -501,9 +501,7 @@ export function delegatedUiCommand(action: string, params: Record<string, unknow
 export interface UiConstraint { protectedApps: string[] }
 export const uiConstraint = (): UiConstraint => ({ protectedApps: [...PROTECTED_APPS] });
 
-// ── redaction in discovery and listing (P3/P4) ──────────────────────────────
-
-export const PROTECTED_TITLE = 'protected window';
+// ── discovery and listing (P3/P4, owner amendment: visible, not controllable) ─
 
 /** The snapshot parts a delegated principal sees; any other (and any future one) is left out. */
 const SNAPSHOT_PARTS = new Set(['desktop', 'lockScreen', 'statusBar', 'viewport', 'launcher', 'processManager']);
@@ -518,115 +516,42 @@ function protectedEntry(o: Record<string, unknown>): boolean {
 }
 
 /**
- * A `snapshot` result for a delegated principal: only the known parts; every
- * protected window (by app, instance or parent instance) reduced to its
- * state as "protected window", and every reference to it (focused,
- * maximized) cleared. Generic: it walks the whole result.
+ * Owner amendment to P3/P4 (2026-11-29): discovery is not authorization.
+ * Window names and titles stay visible to every caller, protected apps'
+ * included; what a protected window refuses is control (focus, rename,
+ * close, reload, input, its contents), enforced by the route rules, the
+ * broker's constraint and the desktop's `needView`. A listed protected entry
+ * (by app, instance or parent instance) is only marked `protected: true`, so
+ * a caller can tell it will be refused. Generic: it walks the whole value.
  */
-/**
- * Every protected entry (by app, instance or parent instance) in `v`,
- * reduced to its state as "protected window"; the view and activity ids it
- * had are collected in `hidden`. Generic: it walks the whole value.
- */
-function reduceProtected(v: unknown, hidden: Set<string>): unknown {
-  if (Array.isArray(v)) return v.map((x) => reduceProtected(x, hidden));
+function markProtected(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(markProtected);
   if (!isRecord(v)) return v;
-  if (protectedEntry(v)) {
-    if (typeof v['viewId'] === 'string') hidden.add(v['viewId']);
-    if (typeof v['activityId'] === 'string') hidden.add(v['activityId']);
-    return {
-      protected: true, title: PROTECTED_TITLE,
-      ...(typeof v['state'] === 'string' ? { state: v['state'] } : {}),
-      ...(typeof v['workspaceId'] === 'string' ? { workspaceId: v['workspaceId'] } : {}),
-    };
-  }
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, reduceProtected(x, hidden)]));
+  const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, markProtected(x)]));
+  return protectedEntry(v) ? { ...out, protected: true } : out;
 }
 
-/** Every string that names a hidden view, as null. */
-function unreference(v: unknown, hidden: ReadonlySet<string>): unknown {
-  if (typeof v === 'string' && hidden.has(v)) return null;
-  if (Array.isArray(v)) return v.map((x) => unreference(x, hidden));
-  if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unreference(x, hidden)]));
-  return v;
-}
-
-export function redactSnapshot(result: unknown): unknown {
+/** A `snapshot` result for a delegated principal: only the known parts, every protected entry marked (nothing hidden). */
+export function delegatedSnapshot(result: unknown): unknown {
   if (!isRecord(result)) return result;
-  const hidden = new Set<string>();
-  const parts = Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, reduceProtected(x, hidden)]));
-  return unreference(parts, hidden);
+  return Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, markProtected(x)]));
 }
 
 /**
- * An `os` KV value for a delegated principal (GET /api/kv/os/<key>):
- *   workspaces  each workspace's `activities[viewId]` (the user's window
- *               names) keeps only its layout flag for a view the kernel
- *               places on a protected app, or can't place at all (fail
- *               closed); members and layout geometry are ids and numbers
- *   any other   (the desktop `session`, with titles and history) every
- *               protected entry reduced as in the snapshot
- * `viewApp` is the kernel's own record of a view id (an activity's app, or
- * an activity-less instance's), null when it has none.
- */
-/**
- * Whether a caller reads `os` values with protected windows' metadata redacted (P3/P4: hidden in every
- * listing): a delegated principal, and every other app caller that is not a trusted system copy (the
- * consumer reading the store itself, any ordinary app, any sidecar). The owner's own session, the
- * operator and the system apps (the desktop's own readers, owner agents) read them unchanged.
- */
-export function readsOsRedacted(p: AccessPrincipal | null | undefined, mgr: { isTrustedSystemCopy(appId: string): boolean } | null): boolean {
-  if (!p || p.kind !== 'instance') return false;
-  const i = p as InstancePrincipal;
-  if (isDelegated(i) || i.sidecar) return true;
-  try { return mgr?.isTrustedSystemCopy(i.appId) !== true; } catch { return true; }
-}
-
-export function redactOsValue(key: string, value: unknown, viewApp: (viewId: string) => string | null): unknown {
-  const hidden = new Set<string>();
-  const reduced = reduceProtected(value, hidden);
-  if (key !== 'workspaces' || !isRecord(reduced) || !Array.isArray(reduced['workspaces'])) return reduced;
-  const shown = (viewId: string): boolean => {
-    if (hidden.has(viewId) || isProtectedInstanceId(viewId)) return false;
-    const app = viewApp(viewId);
-    return app !== null && !isProtectedApp(app);
-  };
-  return {
-    ...reduced,
-    workspaces: reduced['workspaces'].map((w) => {
-      if (!isRecord(w) || !isRecord(w['activities'])) return w;
-      const activities = Object.fromEntries(Object.entries(w['activities']).map(([viewId, st]) => {
-        if (shown(viewId) || !isRecord(st)) return [viewId, st];
-        return [viewId, typeof st['maximized'] === 'string' ? { maximized: st['maximized'] } : {}];
-      }));
-      return { ...w, activities };
-    }),
-  };
-}
-
-/**
- * GET /api/apps for a delegated principal: a protected app's instances and
- * windows keep only their ids and state, titles read "protected window";
+ * GET /api/apps for a delegated principal: names, titles and states as for
+ * anyone, a protected app's instances and windows marked `protected: true`;
  * the shell's own wiring (upstream and sidecar hosts) is left out for every
  * app (it is the WS proxy's and App Host router's, never a consumer's).
  */
-export function redactAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(apps: T[]): T[] {
+export function delegatedAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(apps: T[]): T[] {
   return apps.map((a) => {
     const prot = isProtectedApp(a.manifest.id);
     const instances = a.instances.map((i) => {
       if (!isRecord(i)) return i;
       const { upstreamHost: _u, sidecarHosts: _s, ...rest } = i;
-      if (!prot) return rest;
-      return {
-        instanceId: rest['instanceId'], appId: rest['appId'] ?? a.manifest.id,
-        ...(typeof rest['state'] === 'string' ? { state: rest['state'] } : {}), protected: true,
-      };
+      return prot ? { ...rest, protected: true } : rest;
     });
-    const activities = prot
-      ? a.activities.map((x) => (isRecord(x)
-        ? { activityId: x['activityId'], appId: x['appId'] ?? a.manifest.id, parentInstanceId: x['parentInstanceId'], title: PROTECTED_TITLE, protected: true }
-        : x))
-      : a.activities;
+    const activities = prot ? a.activities.map((x) => (isRecord(x) ? { ...x, protected: true } : x)) : a.activities;
     return { ...a, instances, activities };
   });
 }

@@ -54,7 +54,7 @@ const hasGrant = (relay) => {
 const apps = (relay) => [
   { manifest: { id: 'com.aura.terminal', name: 'Terminal' }, enabled: true,
     instances: [{ instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', state: 'resumed', pid: 10, port: 4002 }],
-    // The shell redacts a protected window for a delegated caller (WP2); the fake does the same, by the note it got.
+    // The fake answers each caller differently (by the note it got), so a cache shared across callers would show.
     activities: [{ activityId: 'com.aura.terminal-2#a1', parentInstanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', path: '/',
       title: hasGrant(relay) ? 'protected window' : SECRET }] },
   { manifest: { id: 'io.x.notes', name: 'Notes' }, enabled: true, instances: [], activities: [] },

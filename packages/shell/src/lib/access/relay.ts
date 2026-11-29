@@ -152,7 +152,7 @@ export function relayGrantNoteFor(
   }
 }
 
-/** The relayed call of an owner-level claim ended (the proxy route, when its response or stream ends; App Host and WS relays rely on the window). Idempotent. */
+/** The relayed call of an owner-level claim ended (the proxy route, the App Host and WS relays: when the response, stream or socket ends). Idempotent. */
 export { releaseRelayNote };
 
 /** How the shell's plain `.mjs` servers (WS proxy, App Hosts, terminal-embed) reach `relayClaimFor`: the one key, owned by server/access-bridge.mjs (`relayClaimOf`). */
@@ -177,7 +177,7 @@ export interface RelayRequest {
  * claim is not part of the report. Idempotent; a rebuilt shell replaces it.
  */
 export function installRelaySigner(mgr: () => RelaySigner | null): void {
-  (globalThis as Record<symbol, unknown>)[RELAY_SIGNER_KEY] = (req: RelayRequest): string | null => {
+  const sign = (req: RelayRequest): string | null => {
     let who: { userId?: string; sid?: string; caller: string };
     if (req.system) who = { caller: 'system' };
     else if (req.session?.userId) who = { userId: req.session.userId, ...(req.session.sid ? { sid: req.session.sid } : {}), caller: 'user' };
@@ -186,4 +186,6 @@ export function installRelaySigner(mgr: () => RelaySigner | null): void {
     try { m = mgr(); } catch { m = null; }
     return relayClaimFor(m, req, who);
   };
+  // P2: the App Host and WS relays end the note with their response or socket (access-bridge.mjs `releaseRelayOf`).
+  (globalThis as Record<symbol, unknown>)[RELAY_SIGNER_KEY] = Object.assign(sign, { release: (note: string) => releaseRelayNote(note) });
 }

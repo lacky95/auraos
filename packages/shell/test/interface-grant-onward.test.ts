@@ -12,10 +12,11 @@ import { OsEventBus, RELAY_CLAIM_HEADER, signRelayClaim, type AccessPrincipal, t
 import { accessGate } from '../src/lib/access/enforce.ts';
 import { resolvePrincipal, type PrincipalDeps, type ResolvedPrincipal } from '../src/lib/access/identify.ts';
 import {
-  DELEGABLE_UI_ACTIONS, MAX_GRANT_IN_FLIGHT, MAX_IN_FLIGHT_PER_GRANT, PROTECTED_TITLE, delegatedUiCommand, dropGrantNotes, interfaceGrantCheck,
-  isDelegated, readsOsRedacted, redactAppsListing, redactOsValue, redactSnapshot, registerRelayNote, relayNotesInFlight,
+  DELEGABLE_UI_ACTIONS, MAX_GRANT_IN_FLIGHT, MAX_IN_FLIGHT_PER_GRANT, delegatedAppsListing, delegatedSnapshot, delegatedUiCommand, dropGrantNotes,
+  interfaceGrantCheck, isDelegated, registerRelayNote, relayNotesInFlight,
 } from '../src/lib/access/interfaceGrants.ts';
-import { relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../src/lib/access/relay.ts';
+import { installRelaySigner, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../src/lib/access/relay.ts';
+import { relayClaimOf, releaseRelayOf } from '../server/access-bridge.mjs';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 import type { InterfaceGrantRef } from '../src/lib/access/types.ts';
 import { uiCommandBroker } from '../src/lib/uiCommandBroker.ts';
@@ -322,38 +323,40 @@ test('the broker: only the server sets a constraint; a caller-sent one is droppe
   assert.equal(seen[2], undefined);
 });
 
-test('snapshot redaction: protected windows reduced, references cleared, unknown parts left out', () => {
+// Owner amendment to P3/P4 (2026-11-29): discovery is not authorization. Names and titles of every window,
+// protected ones included, stay visible; every control and content path on a protected window stays refused.
+
+test('snapshot for a delegated caller: names and titles visible, protected entries marked, unknown parts left out', () => {
   const raw = {
     desktop: {
       activeWorkspaceId: 'ws-1', focusedViewId: 'term-view', maximizedViewId: 'term-view',
       windows: [
-        { viewId: 'term-view', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', activityId: 'term-view', title: 'ssh prod', name: 'secret', sessionLabel: 'deploy', state: 'normal', workspaceId: 'ws-1' },
+        { viewId: 'term-view', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', activityId: 'term-view', title: 'ssh prod', name: 'mine', sessionLabel: 'deploy', state: 'normal', workspaceId: 'ws-1' },
         { viewId: 'notes-view', appId: 'com.other.app', instanceId: 'com.other.app-1', title: 'Notes', state: 'normal', workspaceId: 'ws-1' },
         { viewId: 'x', instanceId: 'com.aura.aurashelld-1', title: 'daemon' },
       ],
     },
     keyboard: { target: { kind: 'window', label: 'ssh prod' } },
     lockScreen: { active: false },
-    futurePart: { anything: 'ssh prod' },
+    futurePart: { anything: 'x' },
   };
-  const out = redactSnapshot(raw) as typeof raw;
-  const text = JSON.stringify(out);
-  for (const leak of ['ssh prod', 'secret', 'deploy', 'daemon', 'term-view', 'com.aura.terminal-1']) assert.ok(!text.includes(leak), leak);
-  assert.equal(out.desktop.focusedViewId, null);
-  assert.equal(out.desktop.maximizedViewId, null);
-  assert.deepEqual(out.desktop.windows[0], { protected: true, title: PROTECTED_TITLE, state: 'normal', workspaceId: 'ws-1' });
-  assert.equal(out.desktop.windows[1]!.title, 'Notes');
-  assert.equal('keyboard' in out, false);
+  const out = delegatedSnapshot(raw) as typeof raw;
+  assert.deepEqual(out.desktop.windows[0], { ...raw.desktop.windows[0], protected: true }, 'every field visible, marked protected');
+  assert.equal(out.desktop.windows[2]!.title, 'daemon');
+  assert.equal((out.desktop.windows[2] as { protected?: boolean }).protected, true);
+  assert.equal((out.desktop.windows[1] as { protected?: boolean }).protected, undefined, 'an ordinary window is not marked');
+  assert.equal(out.desktop.focusedViewId, 'term-view', 'references stay');
+  assert.equal('keyboard' in out, false, 'only the known snapshot parts');
   assert.equal('futurePart' in out, false);
   assert.deepEqual(out.lockScreen, { active: false });
 });
 
-test('GET /api/apps redaction: protected apps\' instances and windows keep ids and state only; no shell wiring', () => {
+test('GET /api/apps for a delegated caller: names and titles visible, protected marked; no shell wiring', () => {
   const apps = [
     {
       manifest: { id: 'com.aura.terminal' }, enabled: true,
       instances: [{ instanceId: 'com.aura.terminal-1', appId: 'com.aura.terminal', state: 'running', sessionLabel: 'deploy', upstreamHost: 'aura-x', sidecarHosts: {} }],
-      activities: [{ activityId: 'a1', appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1', title: 'ssh prod', breadcrumb: ['x'] }],
+      activities: [{ activityId: 'a1', appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1', title: 'ssh prod' }],
     },
     {
       manifest: { id: 'com.other.app' }, enabled: true,
@@ -361,62 +364,47 @@ test('GET /api/apps redaction: protected apps\' instances and windows keep ids a
       activities: [{ activityId: 'a2', appId: 'com.other.app', title: 'Notes' }],
     },
   ];
-  const out = redactAppsListing(apps);
+  const out = delegatedAppsListing(apps);
   const text = JSON.stringify(out);
-  for (const leak of ['deploy', 'ssh prod', 'aura-x', 'aura-y', 'breadcrumb', 'sidecarHosts']) assert.ok(!text.includes(leak), leak);
-  assert.deepEqual(out[0]!.instances[0], { instanceId: 'com.aura.terminal-1', appId: 'com.aura.terminal', state: 'running', protected: true });
-  assert.deepEqual(out[0]!.activities[0], { activityId: 'a1', appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1', title: PROTECTED_TITLE, protected: true });
+  for (const wiring of ['aura-x', 'aura-y', 'sidecarHosts', 'upstreamHost']) assert.ok(!text.includes(wiring), wiring);
+  assert.deepEqual(out[0]!.instances[0], { instanceId: 'com.aura.terminal-1', appId: 'com.aura.terminal', state: 'running', sessionLabel: 'deploy', protected: true });
+  assert.deepEqual(out[0]!.activities[0], { activityId: 'a1', appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1', title: 'ssh prod', protected: true });
   assert.equal((out[1]!.activities[0] as { title: string }).title, 'Notes');
   assert.equal(apps[0]!.instances[0]!.upstreamHost, 'aura-x', 'the input is not changed');
 });
 
-test('os KV for a delegated read: no protected window names in workspaces, no titles in session; the owner\'s read is unchanged', async () => {
-  const workspaces = {
-    activeWorkspaceId: 'ws-1',
-    workspaces: [{
-      id: 'ws-1', name: 'Main', layoutId: 'free', members: ['term-act', 'notes-act', 'com.aura.aurashelld-1', 'gone-act'],
-      layoutState: { rects: { 'term-act': { x: 1, y: 2, w: 3, h: 4 } } },
-      activities: {
-        'term-act': { name: 'prod ssh', maximized: 'area' },
-        'notes-act': { name: 'My notes' },
-        'com.aura.aurashelld-1': { name: 'daemon' },
-        'gone-act': { name: 'old secret' },
-      },
-    }],
-  };
-  const viewApp = (id: string) => (id === 'term-act' ? 'com.aura.terminal' : id === 'notes-act' ? 'com.other.app' : null);
-  const out = redactOsValue('workspaces', workspaces, viewApp) as typeof workspaces;
-  const text = JSON.stringify(out);
-  for (const leak of ['prod ssh', 'daemon', 'old secret']) assert.ok(!text.includes(leak), leak);
-  const acts = out.workspaces[0]!.activities as Record<string, Record<string, unknown>>;
-  assert.deepEqual(acts['term-act'], { maximized: 'area' }, 'a protected window keeps only its layout flag');
-  assert.deepEqual(acts['com.aura.aurashelld-1'], {});
-  assert.deepEqual(acts['gone-act'], {}, 'a view the kernel cannot place: fail closed');
-  assert.deepEqual(acts['notes-act'], { name: 'My notes' }, 'an ordinary window keeps its name');
-  assert.deepEqual(out.workspaces[0]!.members, workspaces.workspaces[0]!.members);
-  assert.equal(out.workspaces[0]!.name, 'Main');
-  assert.equal(workspaces.workspaces[0]!.activities['term-act']!.name, 'prod ssh', 'the stored value is not changed');
-
-  const session = { activities: [
-    { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', activityId: 'term-act', title: 'prod ssh', history: [{ path: '/x', title: 'deploy' }] },
-    { appId: 'com.other.app', instanceId: 'com.other.app-1', activityId: 'notes-act', title: 'My notes' },
-  ] };
-  const s2 = JSON.stringify(redactOsValue('session', session, viewApp));
-  for (const leak of ['prod ssh', 'deploy', 'term-act', 'com.aura.terminal-1']) assert.ok(!s2.includes(leak), leak);
-  assert.ok(s2.includes('My notes'));
-  assert.deepEqual(redactOsValue('theme', { colorMode: 'dark' }, viewApp), { colorMode: 'dark' });
-
-  // Only a delegated principal is redacted: the owner, an owner agent and an ordinary app read the stored value.
+test('os KV workspaces and session: names and titles read unchanged by a delegated caller and an ordinary app (no redaction)', async () => {
+  const route = readFileSync(new URL('../src/pages/api/kv/[...path].ts', import.meta.url), 'utf-8');
+  assert.doesNotMatch(route, /redact|interfaceGrants/, 'the os KV read hands every allowed caller the stored value');
   const env = live();
   const who = await delegated(env);
   assert.equal(isDelegated(who.principal as AccessPrincipal), true);
-  for (const p of [{ kind: 'user', userId: 'default', role: 'owner', sessionId: 's', verification: 'verified' }, consumer(), instancePrincipal('com.aura.terminal', 'com.aura.terminal-1')]) {
-    assert.equal(isDelegated(p as AccessPrincipal), false);
+  for (const key of ['workspaces', 'session']) {
+    assert.equal(await refusedAs(env.w, who, `/api/kv/os/${key}`, '/api/kv/[...path]', { path: `os/${key}` }, 'GET'), null, `delegated read of os/${key}`);
+    assert.equal(await refusedAs(env.w, { principal: consumer(), via: 'instance-token' } as ResolvedPrincipal, `/api/kv/os/${key}`, '/api/kv/[...path]', { path: `os/${key}` }, 'GET'), null, `the consumer's own read of os/${key}`);
   }
-  const route = readFileSync(new URL('../src/pages/api/kv/[...path].ts', import.meta.url), 'utf-8');
-  assert.match(route, /if \(namespace === 'os' && readsOsRedacted\(locals\?\.access\?\.principal, osReaderManager\(\)\)\) entry = \{ \.\.\.entry, value: redactOsValue\(key, entry\.value, viewAppOf\) \};/);
-  // And the redacted read is what the delegable rule hands out: a delegated os read passes the gate.
-  assert.equal(await refusedAs(env.w, who, '/api/kv/os/workspaces', '/api/kv/[...path]', { path: 'os/workspaces' }, 'GET'), null);
+});
+
+test('visible, never controllable: every control and content path on a protected window stays refused for a delegated caller', async () => {
+  const env = live();
+  const who = await delegated(env);
+  const no = async (path: string, route: string, params: Record<string, string> = {}, method = 'POST') =>
+    assert.equal(await refusedAs(env.w, who, path, route, params, method), 403, `${method} ${path}`);
+  // Writing the workspace store (a rename, a layout change), input, the Terminal's sessions and transcripts.
+  await no('/api/kv/os/workspaces', '/api/kv/[...path]', { path: 'os/workspaces' }, 'PUT');
+  await no('/api/kv/os/session', '/api/kv/[...path]', { path: 'os/session' }, 'PUT');
+  await no('/api/terminal/share', '/api/terminal/share');
+  await no('/api/os/unlock', '/api/os/unlock');
+  await no('/api/activities/act-term/close', '/api/activities/[activityId]/close', { activityId: 'act-term' });
+  await no('/api/instances/com.aura.terminal-1/stop', '/api/instances/[instanceId]/stop', { instanceId: 'com.aura.terminal-1' });
+  // ui/command: focus, close, reload and rename of a protected window go out constrained (the desktop refuses them),
+  // input and keys and lockScreen off are refused before they go out.
+  for (const action of ['focusWindow', 'closeWindow', 'reloadWindow', 'renameWindow']) {
+    assert.equal(delegatedUiCommand(action, { viewId: 'term-view' }), null, `${action}: allowed only under the server constraint`);
+  }
+  for (const [action, params] of [['sendKey', { key: 'Enter' }], ['typeText', { text: 'rm -rf' }], ['lockScreen', { mode: 'off' }]] as const) {
+    assert.notEqual(delegatedUiCommand(action, params), null, `${action} refused`);
+  }
 });
 
 test('the audit trails (both streams) refuse a delegated principal at the gate', async () => {
@@ -425,18 +413,6 @@ test('the audit trails (both streams) refuse a delegated principal at the gate',
   for (const q of ['', '?stream=interface', '?stream=admin']) {
     assert.equal(await refusedAs(env.w, who, `/api/admin/audit${q}`, '/api/admin/audit', {}, 'GET'), 403, `GET /api/admin/audit${q}`);
   }
-});
-
-test('os KV: every app caller but a trusted system copy reads protected metadata redacted (the consumer itself too)', () => {
-  const mgr = { isTrustedSystemCopy: (id: string) => id === SHELL || id === 'com.aura.settings' };
-  assert.equal(readsOsRedacted(consumer(), mgr), true, 'the consumer reading the store itself');
-  assert.equal(readsOsRedacted(instancePrincipal('com.other.app', 'com.other.app-1'), mgr), true, 'any ordinary app');
-  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1', { sidecar: 'x' } as never), mgr), true, 'a sidecar');
-  assert.equal(readsOsRedacted(instancePrincipal(CONSUMER, `${CONSUMER}-1`, { delegation: { provider: SHELL } } as never), mgr), true, 'a delegated principal');
-  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1'), mgr), false, 'a trusted system copy');
-  assert.equal(readsOsRedacted({ kind: 'user', userId: 'default', role: 'owner', verification: 'verified' } as never, mgr), false, 'the owner');
-  assert.equal(readsOsRedacted(consumer(), null), true, 'no trust record: redacted');
-  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1'), { isTrustedSystemCopy: () => { throw new Error('x'); } }), true);
 });
 
 test('a preview instance of the consumer never holds the installed app\'s grant', async () => {
@@ -461,4 +437,43 @@ test('in-flight budgets: one grant holds at most its share; granted callers neve
   dropGrantNotes();
   releaseRelayNote('agr1.owner.note');
   assert.equal(relayNotesInFlight(), 0);
+});
+
+test('F4: App Host and WS relays: a note is single-use for its call, bound to caller, provider and operation, and dead once the socket or response ends', async () => {
+  const env = live();
+  installRelaySigner(() => env.signer);
+  // The App Host router (an owner session) and the WS proxy (a verified principal) sign through the bridge.
+  const host = relayClaimOf({ ...call, session: { userId: 'default', sid: 's-1' } });
+  const ws = relayClaimOf({ ...call, method: 'POST', principal: { kind: 'user', userId: 'default', role: 'owner', sessionId: 's-2', verification: 'verified' } });
+  assert.ok(host && ws);
+  for (const note of [host, ws]) {
+    assert.equal((await resolve(env, onward(note))).relayedFor, 'owner', 'while its call runs');
+    assert.equal((await resolve(env, onward(note, 'aura1.shell2.mac'))).rejected?.reason, 'delegation-invalid', 'another provider instance');
+    assert.equal((await resolve(env, onward(note, 'aura1.consumer.mac'))).rejected?.reason, 'delegation-invalid', 'another caller');
+  }
+  // An App Host session of a member, or an app's principal, never makes an owner-level note.
+  const member = relayClaimOf({ ...call, session: { userId: 'member1' } });
+  assert.equal((await resolve(env, onward(member))).rejected?.reason, 'delegation-invalid');
+  // Another operation (not the delegated interface's call): no owner authority.
+  const other = relayClaimOf({ ...call, path: '/', session: { userId: 'default' } });
+  assert.equal((await resolve(env, onward(other))).rejected?.reason, 'delegation-invalid');
+  // The socket closed / the response finished: dead at once, no reuse.
+  releaseRelayOf(host);
+  releaseRelayOf(ws);
+  assert.equal((await resolve(env, onward(host))).rejected?.reason, 'delegation-invalid', 'App Host note after its response');
+  assert.equal((await resolve(env, onward(ws))).rejected?.reason, 'delegation-invalid', 'WS note after its socket');
+  releaseRelayOf(null);
+  releaseRelayOf('not-a-note');
+  for (const n of [member, other]) releaseRelayNote(n);
+});
+
+test('F4: both relay servers end the note with their call (source pin), and no interface grant ever rides them', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf-8');
+  const hosts = read('../server/app-hosts.mjs');
+  assert.match(hosts, /headers\.push\(RELAY_CLAIM_HEADER, relay\);\s*\/\/[^\n]*\n\s*res\.once\('close', \(\) => releaseRelayOf\(relay\)\);/, 'App Host HTTP: on the response close');
+  assert.match(hosts, /extra\[RELAY_CLAIM_HEADER\] = relay;\s*\/\/[^\n]*\n\s*socket\.once\('close', \(\) => releaseRelayOf\(relay\)\);/, 'App Host upgrade: on the socket close');
+  assert.match(read('../server/attach.mjs'), /upstreamHeaders\[RELAY_CLAIM_HEADER\] = relay;\s*\/\/[^\n]*\n\s*socket\.once\('close', \(\) => releaseRelayOf\(relay\)\);/, 'WS proxy: on the socket close');
+  // A grant note is signed only by the proxy route (relayGrantNoteFor); the App Host and WS servers sign owner-level
+  // claims only, so a revoke, an expiry or the switch going off has no open App Host / WS session to end there.
+  for (const src of [hosts, read('../server/attach.mjs')]) assert.doesNotMatch(src, /relayGrantNoteFor|grant:/);
 });
