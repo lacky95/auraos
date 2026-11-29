@@ -34,8 +34,18 @@ export interface FlightTracker {
 export interface FlightRules {
   /** Throws `flight-not-permitted` (no `system.overlay`) or `flight-limit` (`flight.maxPerApp`). */
   assertMayFly(appId: string, manifest: AppManifest): void;
-  /** Validates and fills a flight request (`flight-invalid` on a bad rect, edge, mode or action list). */
-  normalize(req: Partial<FlightState>, defaults?: Partial<FlightState>): FlightState;
+  /**
+   * Validates and fills a flight request (`flight-invalid` on a bad rect, edge, mode or action list).
+   * Phase 8 D2, 2026-11-29: `defaults` is the manifest's `flight` block (`defaultMode`, `defaultSize`,
+   * `maxPerApp`, …), not a `FlightState`: added because every caller passes `manifest.flight`.
+   */
+  normalize(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState;
+  /**
+   * A deep copy of a flight state (what events and results carry, never the live record).
+   * Phase 8 D2, 2026-11-29: added because activities (`activity:opened`) copies a flight and cannot
+   * import flight at runtime (`kernel-presentation`).
+   */
+  clone(flight: FlightState): FlightState;
 }
 
 export interface FlightPorts {

@@ -8,6 +8,9 @@
 //   node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { AppManager } from '../dist/app-manager/AppManager.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
@@ -40,6 +43,7 @@ function fakeManager() {
         if (flight) { a.presentation = 'flight'; a.flight = flight; } else { a.presentation = 'window'; delete a.flight; }
         return true;
       },
+      setTitle: (id, title) => { const a = fake.activities.get(id); if (a) a.title = title; return !!a; },
     },
     catalog: { getManifest: (id) => fake.registry.getById(id) },
   });
@@ -118,4 +122,25 @@ test('closing an activity that is already gone reports nothing closed', async ()
   assert.equal(r.closed, false);
   assert.equal(r.lastOfInstance, false);
   assert.deepEqual(m.stops, []);
+});
+
+// D2: an AppManager built directly gets flights only when a tracker is handed
+// in (bootSystem() does so in `desktop`); without one every flight member
+// answers `presentation-unavailable`.
+test('the facade delegates flights to the handed-in tracker; without one they are presentation-unavailable', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'aura-flight-facade-'));
+  try {
+    const dirs = { appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') };
+    const desktop = new AppManager({ ...dirs, flight: createFlightTracker });
+    assert.deepEqual(desktop.getFlights(), []);
+    assert.equal(desktop.landFlight('io.bg.app-1#a1'), false, 'an unknown activity does not land');
+    assert.equal(desktop.updateFlight('io.bg.app-1#a1', { folded: true }), null);
+    assert.throws(() => desktop.takeOffActivity('io.bg.app-1#a1'), (e) => e.code === 'activity-not-found');
+    const server = new AppManager(dirs);
+    for (const call of [() => server.getFlights(), () => server.landFlight('x#a1'), () => server.takeOffActivity('x#a1'), () => server.notifyFlight('x#a1', null)]) {
+      assert.throws(call, (e) => e.code === 'presentation-unavailable');
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });

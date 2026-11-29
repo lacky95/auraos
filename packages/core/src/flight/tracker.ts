@@ -57,7 +57,8 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
 
   return {
     assertMayFly,
-    normalize: (req, defaults) => normalizeFlight(req, defaults as AppManifest['flight']),
+    normalize: normalizeFlight,
+    clone: cloneFlight,
 
     /**
      * Move / perch / re-label a flight. Returns the new state, or null when the
@@ -98,8 +99,7 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
       if (patch.minSize !== undefined) {
         if (patch.minSize === null) delete f.minSize; else f.minSize = cleanSize(patch.minSize);
       }
-      // The title is the activity's (ActivityFlightPort has no title writer: the live record, as before).
-      if (typeof patch.title === 'string') a.title = patch.title.slice(0, 200);
+      if (typeof patch.title === 'string') activities.setTitle(activityId, patch.title.slice(0, 200));
       if (!activities.setFlight(activityId, f)) return null;
       emitFlight(a, 'update', by);
       return cloneFlight(f);

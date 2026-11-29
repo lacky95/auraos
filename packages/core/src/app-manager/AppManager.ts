@@ -660,6 +660,12 @@ export class AppManager {
           a.lastTransitionAt = new Date();
           return true;
         },
+        setTitle: (activityId, title) => {
+          const a = this.activities.get(activityId);
+          if (!a) return false;
+          a.title = title;
+          return true;
+        },
       },
       catalog: { getManifest: (appId) => this.registry.getById(appId) },
     }) : NO_FLIGHT;
@@ -4078,7 +4084,7 @@ export class AppManager {
       ...(minimizable ?         { minimizable: true } : {}),
       ...(stackParent ?         { stackParentId: stackParent } : {}),
       ...(restore ?             { restored: true } : {}),
-      ...(activity.flight ?     { presentation: 'flight' as const, flight: JSON.parse(JSON.stringify(activity.flight)) as FlightState } : {}),
+      ...(activity.flight ?     { presentation: 'flight' as const, flight: this.flight.clone(activity.flight) } : {}),
     });
     return { activity, hookAnswered: result !== null && result !== undefined, ...(handled ? { result: handled } : {}) };
   }
@@ -4900,5 +4906,5 @@ function presentationUnavailable(): never {
 const NO_FLIGHT: FlightTracker & FlightRules = {
   updateFlight: presentationUnavailable, notifyFlight: presentationUnavailable, landFlight: presentationUnavailable,
   takeOffActivity: presentationUnavailable, getFlights: presentationUnavailable,
-  assertMayFly: presentationUnavailable, normalize: presentationUnavailable,
+  assertMayFly: presentationUnavailable, normalize: presentationUnavailable, clone: presentationUnavailable,
 };

@@ -70,6 +70,11 @@ export interface ActivityFlightPort {
   getAllActivities(): AppActivity[];
   /** Replace the activity's flight state (null: landed, a window again). False when the activity is gone. */
   setFlight(activityId: string, flight: FlightState | null): boolean;
+  /**
+   * Set the activity's title (a flight re-labels itself through `updateFlight({ title })`). False when the activity is gone.
+   * Phase 8 D2, 2026-11-29: added because flight wrote `title` on the live record; the table keeps one writer.
+   */
+  setTitle(activityId: string, title: string): boolean;
 }
 
 /** What `bootSystem()` hands the activities module. */
@@ -78,6 +83,14 @@ export interface ActivityPorts {
   catalog: { getManifest(appId: string): AppManifest | undefined; getManifests(): AppManifest[] };
   /** A4: startIntent's `setup-required` variant asks the setup boundary. */
   setup: SetupBoundary | null;
-  /** The flight rules (limits, normalization) for `openActivity({ flight })`; null in the `server` composition. */
-  flight: { assertMayFly(appId: string, manifest: AppManifest): void; normalize(req: Partial<FlightState>, defaults?: Partial<FlightState>): FlightState } | null;
+  /**
+   * The flight rules (limits, normalization, copy) for `openActivity({ flight })`; null in the `server` composition.
+   * Phase 8 D2, 2026-11-29: `normalize` takes the manifest's `flight` defaults, and `clone` was added (the
+   * `activity:opened` copy), both as in `flight/types.ts` `FlightRules`.
+   */
+  flight: {
+    assertMayFly(appId: string, manifest: AppManifest): void;
+    normalize(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState;
+    clone(flight: FlightState): FlightState;
+  } | null;
 }
