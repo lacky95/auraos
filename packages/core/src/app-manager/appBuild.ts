@@ -479,9 +479,26 @@ export function buildSnapshotTarget(appDir: string, dataDir: string, instanceId:
   return inReleaseTree(appDir, dataDir) ? null : buildSnapshotDir(dataDir, instanceId);
 }
 
-/** Drop an instance's copy of the build. Called on instance destroy. */
+/** Drop an instance's copy of the build. Called on instance destroy and when a dead instance's record goes. */
 export function clearBuildSnapshot(dataDir: string, instanceId: string): void {
   try { rmSync(buildSnapshotDir(dataDir, instanceId), { recursive: true, force: true }); } catch { /* next start replaces it */ }
+}
+
+/**
+ * Drop the copies of instances not in `live` (after the boot adoption scan:
+ * the instances of the last shell that did not survive). Returns their ids.
+ */
+export function sweepBuildSnapshots(dataDir: string, live: ReadonlySet<string>): string[] {
+  const runtime = join(dataDir, 'aura', 'runtime');
+  let ids: string[];
+  try { ids = readdirSync(runtime); } catch { return []; }
+  const swept: string[] = [];
+  for (const id of ids) {
+    if (live.has(id) || !existsSync(buildSnapshotDir(dataDir, id))) continue;
+    clearBuildSnapshot(dataDir, id);
+    swept.push(id);
+  }
+  return swept;
 }
 
 /** The stamp file as it is now. installBuild removes it first and the new one is written last, so any install in between changes this. */

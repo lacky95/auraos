@@ -34,7 +34,7 @@ import { ProotRunner, killProcessGroup } from './ProotRunner.js';
 import { BASE_IMAGE } from './BaseImage.js';
 import { buildSpawnSpec, runnerContextOf } from '../runtimes/spawnSpec.js';
 import { ContainerRunner } from './ContainerRunner.js';
-import { appFingerprint, buildFailureReason, discardBuildStaging, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
+import { appFingerprint, buildFailureReason, clearBuildSnapshot, discardBuildStaging, sweepBuildSnapshots, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
 import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
@@ -1603,8 +1603,10 @@ export class AppManager {
    * and stamp the build with the fingerprint of the sources it was made from.
    * Skips apps that can't run from a build, and — unless `force` — apps whose
    * build is current. Running instances keep their mode until they restart,
-   * and keep loading their own chunks: the build is staged and merged in
-   * (installBuild), and old files are only pruned when nothing runs from them.
+   * and keep loading their own chunks: each production start runs from its
+   * own copy of the build (appBuild.ts prepareServe), and the build is staged
+   * and merged in (installBuild), old files pruned only when no instance
+   * exists (instances adopted from before the copies, D12 R2).
    */
   async buildApp(appId: string, opts: { force?: boolean } = {}): Promise<{
     appId: string; ok: boolean; built: boolean; skipped?: string; output?: string; ms: number; state: ServeState | null;
@@ -1631,7 +1633,8 @@ export class AppManager {
         prepareBuildStaging(manifest.appDir);
         res = await this.builder(DEFAULT_BUILD_LIMITS).build({ appId, appDir: manifest.appDir, limits: DEFAULT_BUILD_LIMITS });
         if (res.ok) {
-          installBuild(manifest.appDir, { prune: this.getInstancesByApp(appId).length === 0 });
+          // While the boot adoption scan is pending, survivors of the last shell are unknown: keep their files.
+          installBuild(manifest.appDir, { prune: !this.adoptionPending && this.getInstancesByApp(appId).length === 0 });
           writeBuildStamp(manifest.appDir, fingerprint);
         }
       } catch (err) {
@@ -2073,6 +2076,13 @@ export class AppManager {
     await this.osSidecars.reconcile(new Set(this.instances.keys())).catch((err: unknown) => {
       console.warn(`[AppManager] OS sidecar reconcile failed: ${(err as Error).message}`);
     });
+    // Copies of the build whose instance did not survive (appBuild.ts prepareServe).
+    try {
+      const swept = sweepBuildSnapshots(this.dataDir, new Set(this.instances.keys()));
+      if (swept.length) console.log(`[AppManager] dropped ${swept.length} build cop${swept.length === 1 ? 'y' : 'ies'} of instances that did not survive`);
+    } catch (err) {
+      console.warn(`[AppManager] build copy sweep failed: ${(err as Error).message}`);
+    }
     try {
       this.mounts.reconcile(new Set([...this.instances.keys(), ...this.osSidecars.liveConsumerKeys()]));
       this.portExpose.reconcile(new Set(this.instances.keys()));
@@ -3435,6 +3445,7 @@ export class AppManager {
     // Clear instance after destroy
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runnerOf(instanceId).clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.instanceHomes.delete(instanceId);
@@ -3514,6 +3525,7 @@ export class AppManager {
     }
     this.runnerOf(instanceId).clearToolsDir(instanceId);
     this.runnerOf(instanceId).clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
     this.releaseHostSlot(appId, instanceId);
     this.instances.delete(instanceId);
     this.instanceHomes.delete(instanceId);
@@ -4459,6 +4471,8 @@ export class AppManager {
         // never passed a normal teardown path.
         this.interfaces.unregisterInstance(inst);
         this.releaseHostSlot(inst.appId, inst.instanceId);
+        // A crash (or a failed spawn) never passed destroy: its copy of the build goes with the record.
+        clearBuildSnapshot(this.dataDir, inst.instanceId);
         this.instances.delete(inst.instanceId);
         this.instanceHomes.delete(inst.instanceId);
         this.instanceInfra?.delete(inst.instanceId);
