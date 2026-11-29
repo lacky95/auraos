@@ -8,6 +8,9 @@
  * and identity, the tools dir, the mount root), the readiness of the image,
  * the boot check and the throwaway seed container.
  *
+ * Setup secrets (D108 `secretEnv`, owner decision 3) travel like every other
+ * variable: in the call's env file (envFile.ts), never on an argv.
+ *
  * Labels (the actual state, re-learned by `docker ps` after a restart):
  *
  *   aura.parent=<instanceId>  aura.app=<appId>  aura.service=<name>
@@ -120,6 +123,33 @@ async function pullImage(image: string, cred: RuntimePullCredential | null): Pro
   }
 }
 
+/**
+ * The env of one sidecar create, in two parts that never share a key: `argv`
+ * (the request's env, HOME, the identity: the variables that stood on the
+ * command line before the env file) and `file` (the setup secrets none of
+ * those replaces). Both go into the one env file (envFile.ts).
+ */
+export function sidecarCreateEnv(req: RuntimeWorkloadCreate, rt: SidecarRuntimeFacts): { argv: Record<string, string>; file: Record<string, string> } {
+  const { instanceId, appId, spec } = req;
+  const identity: Record<string, string> = spec.inheritIdentity ? {
+    AURA_APP_ID: appId,
+    AURA_INSTANCE_ID: instanceId,
+    AURA_SIDECAR_NAME: spec.name,
+    AURA_OS_URL: rt.osApiBase,
+    OS_API_BASE: rt.osApiBase,
+    AURA_SHELL_HOSTNAME: rt.shellHostname,
+    ...(req.token ? { AURA_INSTANCE_TOKEN: req.token } : {}),
+  } : {};
+  const secret = req.secretEnv ?? {};
+  const plain = Object.fromEntries(Object.entries(req.env).filter(([k]) => !Object.prototype.hasOwnProperty.call(secret, k)));
+  // HOME after the template env (a template can't point it elsewhere while
+  // the mount is there); identity last: a template env key can't replace
+  // the OS's own values.
+  const argv = { ...plain, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity };
+  const file = Object.fromEntries(Object.entries(secret).filter(([k]) => !Object.prototype.hasOwnProperty.call(argv, k)));
+  return { argv, file };
+}
+
 function volumeArgs(spec: ResolvedSidecarSpec): string[] {
   return spec.volumes.flatMap((v) => ['--mount',
     `type=volume,source=${v.source},target=${v.target}${v.subpath ? `,volume-subpath=${v.subpath}` : ''}`]);
@@ -193,15 +223,6 @@ export async function sidecarCreateArgs(
   }
   const container = sidecarContainerName(instanceId, spec.name);
   const consumer = `${instanceId}--${spec.name}`;
-  const identity: Record<string, string> = spec.inheritIdentity ? {
-    AURA_APP_ID: appId,
-    AURA_INSTANCE_ID: instanceId,
-    AURA_SIDECAR_NAME: spec.name,
-    AURA_OS_URL: rt.osApiBase,
-    OS_API_BASE: rt.osApiBase,
-    AURA_SHELL_HOSTNAME: rt.shellHostname,
-    ...(req.token ? { AURA_INSTANCE_TOKEN: req.token } : {}),
-  } : {};
   // inheritHome: the parent's App Home (D65) the kernel resolved; never a Private Home.
   const homeMount = spec.inheritHome && req.home ? containerHomeMount({ appDataVolume: rt.appDataVolume, home: req.home }) : [];
   const a: string[] = [
@@ -221,7 +242,7 @@ export async function sidecarCreateArgs(
     ...volumeArgs(spec),
     // inheritHome: the app's own App Home (spawn/homeArgs.ts): the sidecar doesn't exceed its app.
     ...homeMount,
-    // The env (template env, HOME, identity with the token) is in the env file, below.
+    // The env (template env, HOME, identity with the token, setup secrets: sidecarCreateEnv) is in the env file, below.
     ...spec.capabilities.flatMap((c) => ['--cap-add', c]),
     ...spec.devices.flatMap((d) => ['--device', d]),
     ...(spec.privileged ? ['--privileged'] : []),
@@ -241,10 +262,9 @@ export async function sidecarCreateArgs(
       '-e', `AURA_MOUNT_ROOT=${MOUNT_ROOT_PATH}`);
   }
   a.push(spec.image, ...spec.command);
-  // HOME after the template env (a template can't point it elsewhere while
-  // the mount is there); identity last: a template env key can't replace
-  // the OS's own values. Docker reads the file before every `-e` above.
-  return { args: a, envFile: envFileLines({ ...req.env, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity }) };
+  // The order and precedence: sidecarCreateEnv. Docker reads the file before every `-e` above.
+  const env = sidecarCreateEnv(req, rt);
+  return { args: a, envFile: envFileLines({ ...env.argv, ...env.file }) };
 }
 
 async function inspect(ref: string): Promise<RuntimeWorkloadState | null> {
@@ -313,7 +333,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       }
       return env;
     },
-    async seed({ instanceId, spec, env }) {
+    async seed({ instanceId, spec, env, secretEnv }) {
       const rt = { ...runner.sidecarRuntime(), ...(spec.network === 'instance' ? { network: runner.isolatedNetwork(instanceId) } : {}) };
       // aura.mount=1 keeps the throwaway out of sidecar listings; aura.parent
       // lets the reaper remove it if the instance dies mid-seed.
@@ -322,7 +342,8 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
         ...(spec.user ? ['--user', spec.user] : []),
         ...(spec.workdir ? ['--workdir', spec.workdir] : []),
         spec.image, ...spec.seed!.command];
-      const r = await docker(args, { timeoutMs: 10 * 60_000, envFile: envFileLines(env) });
+      // The env and the setup secrets (D108, owner decision 3) in the one env file; a secret replaces its env key.
+      const r = await docker(args, { timeoutMs: 10 * 60_000, envFile: envFileLines({ ...env, ...(secretEnv ?? {}) }) });
       if (r.code !== 0) throw new Error(`seed for ${spec.name} failed: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
     },
     async create(req) {

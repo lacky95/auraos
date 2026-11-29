@@ -22,9 +22,10 @@ import type { ResolvedHome } from '../homes/types.js';
 import { authFailureReason, isAuthFailure, parseImageRef } from '../types/imageRefs.js';
 import type { PullCredential } from '../nexus/types.js';
 import {
-  SidecarIdentityError, SpecError, resolveSidecarSpec, sidecarPermissionError, specHash,
-  type ResolvedSidecarSpec, type SidecarSpawnRequest,
+  PrivateHomeSidecarError, SidecarIdentityError, SpecError, resolveSidecarSpec, sidecarPermissionError, specHash,
+  type ResolvedSidecarSpec, type SidecarSetupValues, type SidecarSpawnRequest,
 } from './sidecar-spec.js';
+import { isEnvValueRef } from '../types/setupManifest.js';
 
 /**
  * OS-managed sidecars: the official way for an app to run a foreign image
@@ -150,6 +151,12 @@ interface SidecarManagerOpts {
    */
   appHome(instanceId: string): Promise<ResolvedHome | null>;
   /**
+   * D107-a (D108 P9): does `owner-environment` template `template` of this
+   * instance hold its own `home.private.sidecar:<template>` grant now? Asked
+   * only for a parent that runs with a Private Home. Absent: never.
+   */
+  ownerEnvironment?(instanceId: string, template: string): Promise<boolean>;
+  /**
    * Stream C: the Context keys the parent's app holds now (declared AND
    * granted) and every Context key name (`known`), for `envInherit`.
    */
@@ -173,6 +180,19 @@ interface SidecarManagerOpts {
    * registry). Asked before anything is created for an isolated sidecar.
    */
   requireNetwork?(level: 'instance'): void;
+  /**
+   * D108: the setup values of the instance's app (its effective
+   * configuration), or null when it has none (not `ready`). Asked only for a
+   * template whose env references a setup value; absent or null, such a
+   * template is refused (fail closed).
+   */
+  setupValues?(instanceId: string): Promise<SidecarSetupValues | null>;
+  /**
+   * D108: the app's manifest as its gate-validated setup configuration shapes
+   * it (the profile's service env, home, network, limits, readiness), for the
+   * template a spawn resolves. Absent: the registry's manifest.
+   */
+  effectiveManifest?(appId: string, base: AppManifest, instanceId?: string): AppManifest;
   /**
    * B12b: whether the app's current installation holds
    * `home.inherit.sidecar:<template>` (GrantStore, pinned). Absent or failing:
@@ -323,8 +343,9 @@ export class SidecarManager {
   async spawn(instanceId: string, req: SidecarSpawnRequest, caller: Caller): Promise<{ created: boolean; sidecar: OsSidecar; tools?: { effective: string[]; ignored: string[] } }> {
     const inst = this.opts.instance(instanceId);
     if (!inst) throw new SpecError(404, `Instance not found: ${instanceId}`);
-    const manifest = this.opts.registry.getById(inst.appId);
-    if (!manifest) throw new SpecError(404, `App not found: ${inst.appId}`);
+    const registered = this.opts.registry.getById(inst.appId);
+    if (!registered) throw new SpecError(404, `App not found: ${inst.appId}`);
+    const manifest = this.opts.effectiveManifest?.(inst.appId, registered, instanceId) ?? registered;
     const rt = this.opts.runner.sidecarRuntime();
     const appDataSubpath = dirname(inst.instanceDataDir).slice(rt.dataDir.length).replace(/^\/+/, '');
 
@@ -334,6 +355,9 @@ export class SidecarManager {
       const name = `aura-${inst.appId}-${v.name}`;
       if (await this.wl().storageExists(name)) legacy.add(name);
     }
+    // D108: setup values only for a template that references one (every other spawn is unchanged).
+    const refs = Object.values((manifest.services ?? []).find((s) => s.name === req.template)?.env ?? {}).some(isEnvValueRef);
+    const setupValues = refs ? (await this.opts.setupValues?.(instanceId)) ?? null : null;
     const spec = resolveSidecarSpec(req, {
       appId: inst.appId,
       instanceId,
@@ -342,6 +366,7 @@ export class SidecarManager {
       appDataSubpath,
       appDataVolume: rt.appDataVolume,
       legacyVolumeExists: (n) => legacy.has(n),
+      ...(setupValues ? { setupEnv: setupValues } : {}),
     });
     // B12: an inheritHome sidecar runs as its app's identity; a conflicting template user is refused (D105).
     const appUser = spec.inheritHome ? inheritHomeUser(inst.identity) : null;
@@ -362,6 +387,9 @@ export class SidecarManager {
     if (inst.privateHome) {
       const refusal = privateHomeSidecarRefusal(inst.runtime ?? 'unknown', inst.appId, spec.name, spec.network ?? 'shared');
       if (refusal) throw refusal;
+      // D107-a §4: a home sidecar of a Private Home instance gets that home and identity only as
+      // `owner-environment` with its own grant; anything else is refused, never given another home.
+      if (spec.inheritHome) await this.requireOwnerEnvironment(instanceId, inst.appId, spec);
     }
     // D94 IC-5: the parent's infrastructure defaults (a foreign image gets the proxy env only, and
     // its image through the configured OCI mirror); none without a config. Part of the spec hash,
@@ -453,8 +481,11 @@ export class SidecarManager {
       const undoTools = spec.ownTools ? grantSpawnTools() : () => undefined;
       const tools = spec.ownTools ? this.provisionTools(instanceId, spec.name, inst.appId, spec.template) : null;
 
-      const env = await this.environment(instanceId, inst.appId, spec);
-      if (spec.seed) await this.seed(instanceId, spec, appDataSubpath, env);
+      let env: Record<string, string>;
+      let secretEnv: Record<string, string>;
+      try { ({ env, secretEnv } = await this.environment(instanceId, inst.appId, spec, setupValues)); } catch (err) { undoTools(); throw err; }
+      const secrets = Object.keys(secretEnv).length ? { secretEnv } : {};
+      if (spec.seed) await this.seed(instanceId, spec, appDataSubpath, env, secrets);
 
       // The sidecar acts for the instance's owner (5.8).
       const token = spec.inheritIdentity ? this.opts.tokens.mint(instanceId, spec.name, inst.owner) : null;
@@ -468,18 +499,22 @@ export class SidecarManager {
         ...(spec.network ? { network: spec.network } : {}),
         createdAt: new Date().toISOString(),
       };
-      // inheritHome: the parent's App Home (D65), the one its app process has; never a Private Home.
+      // inheritHome: the parent's App Home (D65), the one its app process has. A Private Home only for an
+      // authorized owner-environment sidecar of a Private Home instance (checked above, D107-a).
       let home: ResolvedHome | null = null;
       if (spec.inheritHome) {
         home = await this.opts.appHome(instanceId);
-        if (!home || home.kind === 'private') throw new Error(`sidecar ${spec.name}: the app's home can't be resolved, so inheritHome has nothing to mount; not created`);
+        if (!home) throw new Error(`sidecar ${spec.name}: the app's home can't be resolved, so inheritHome has nothing to mount; not created`);
+        if (home.kind === 'private' && !(inst.privateHome && spec.ownerEnvironment)) {
+          throw new Error(`sidecar ${spec.name}: the app runs with a Private Home, which only an authorized owner-environment sidecar shares; not created`);
+        }
       }
       const permissions = this.opts.registry.getById(inst.appId)?.permissions;
       const parentIdentity = this.opts.instance(instanceId)?.identity;
       // A refused create (B12b: the runtime's identity checks) leaves no token or tool grant behind.
       const id = await this.wl().create({
         instanceId, appId: inst.appId, spec, record: JSON.stringify(record), ...(record.owner ? { owner: record.owner } : {}),
-        env, token: token?.token ?? null, home,
+        env, ...secrets, token: token?.token ?? null, home,
         ...(parentIdentity ? { parentIdentity } : {}),
         ...(permissions ? { permissions } : {}),
       }).catch((err: unknown) => {
@@ -559,11 +594,18 @@ export class SidecarManager {
   }
 
   /**
-   * Env from envInherit, then the spec's own. A Context key comes only from
-   * the parent's granted keys (stream C: a sidecar never sees more than its
-   * app); any other name from the app container's env.
+   * Env from envInherit, then the spec's own, then the setup secrets. A
+   * Context key comes only from the parent's granted keys (stream C: a
+   * sidecar never sees more than its app); any other name from the app
+   * container's env. A setup secret (D108 `secretEnv`) is read here, at
+   * create, through the app's own handle; one that can't be read refuses the
+   * sidecar (the error names the variable and field, never a value). The
+   * secrets come back apart from `env` (they win over it): the runtime keeps
+   * them off every process argument line (owner decision 3).
    */
-  private async environment(instanceId: string, appId: string, spec: ResolvedSidecarSpec): Promise<Record<string, string>> {
+  private async environment(
+    instanceId: string, appId: string, spec: ResolvedSidecarSpec, setupValues: SidecarSetupValues | null = null,
+  ): Promise<{ env: Record<string, string>; secretEnv: Record<string, string> }> {
     const env: Record<string, string> = {};
     if (spec.envInherit.length) {
       const ctx = await this.opts.context(instanceId).catch(() => ({ env: {} as Record<string, string>, known: null }));
@@ -576,8 +618,17 @@ export class SidecarManager {
         if (parentEnv[name] !== undefined) env[name] = parentEnv[name];
       }
     }
-    void appId;
-    return { ...env, ...spec.env };
+    const secrets: Record<string, string> = {};
+    for (const [k, ref] of Object.entries(spec.secretEnv ?? {})) {
+      const value = setupValues ? await setupValues.readSecret(ref) : null;
+      if (value === null) {
+        throw new SpecError(409, `template '${spec.template}' env ${k}: the secret of setup field ${ref.field} can't be read for ${appId} (unknown or revoked handle, or no credential.read grant)`);
+      }
+      secrets[k] = value;
+    }
+    const plain: Record<string, string> = { ...env, ...spec.env };
+    for (const k of Object.keys(secrets)) delete plain[k];
+    return { env: plain, secretEnv: secrets };
   }
 
   /**
@@ -601,7 +652,9 @@ export class SidecarManager {
    * One-shot init run before the first start, through the image's own
    * entrypoint (like `command`); see seedMarker for when it counts as done.
    */
-  private async seed(instanceId: string, spec: ResolvedSidecarSpec, appDataSubpath: string, env: Record<string, string>): Promise<void> {
+  private async seed(
+    instanceId: string, spec: ResolvedSidecarSpec, appDataSubpath: string, env: Record<string, string>, secrets: { secretEnv?: Record<string, string> },
+  ): Promise<void> {
     const rt = this.opts.runner.sidecarRuntime();
     const marker = SidecarManager.seedMarker(rt.dataDir, appDataSubpath, spec);
     if (marker === null) return;
@@ -610,7 +663,7 @@ export class SidecarManager {
     // Serialised per marker: two sidecars on the same shared data seed once.
     return this.locked(`seed:${marker}`, async () => {
     if (existsSync(marker) || existsSync(before)) return;
-    await this.wl().seed({ instanceId, spec, env });
+    await this.wl().seed({ instanceId, spec, env, ...secrets });
     mkdirSync(dirname(marker), { recursive: true });
     writeFileSync(marker, new Date().toISOString());
     });
@@ -921,6 +974,29 @@ export class SidecarManager {
   }
 
   /** The workload as its runtime reports it: its name, state, tags (labels) and restarts. */
+  /**
+   * D107-a (D108 P9): a home sidecar of a Private Home instance. Only
+   * `home: owner-environment`, without privileges, capabilities, devices or
+   * its own user, and only while the template holds its own
+   * `home.private.sidecar:<template>` grant. Refused otherwise (D105 body),
+   * so it never gets a home and never runs as root.
+   */
+  private async requireOwnerEnvironment(instanceId: string, appId: string, spec: ResolvedSidecarSpec): Promise<void> {
+    const refuse = (message: string, code: 'requirement-unauthorized' | 'requirement-unsupported'): never => {
+      throw new PrivateHomeSidecarError(code, spec.template, message);
+    };
+    if (!spec.ownerEnvironment) {
+      refuse(`sidecar ${spec.name}: ${appId} runs with your Private Home, and template ${spec.template} asks for the app's home: `
+        + 'only a home: owner-environment sidecar with its own grant shares it; not created', 'requirement-unsupported');
+    }
+    if (spec.privileged || spec.capabilities.length || spec.devices.length || spec.user !== undefined) {
+      refuse(`sidecar ${spec.name}: template ${spec.template} sets privileges, capabilities, devices or its own user, so it can't get your Private Home; not created`, 'requirement-unsupported');
+    }
+    if (!(await this.opts.ownerEnvironment?.(instanceId, spec.template).catch(() => false))) {
+      refuse(`sidecar ${spec.name}: template ${spec.template} holds no home.private.sidecar:${spec.template} grant, so it gets no home; not created`, 'requirement-unauthorized');
+    }
+  }
+
   private async inspect(container: string): Promise<{ name: string; state: string; labels: Record<string, string>; restarts: number } | null> {
     const w = await this.wl().inspect(container);
     return w ? { name: w.ref, state: w.state, labels: w.tags, restarts: w.restarts } : null;

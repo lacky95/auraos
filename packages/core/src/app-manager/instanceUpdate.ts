@@ -35,6 +35,12 @@ export interface InstanceUpdateDeps {
   /** Stop every instance of the app (pool members too) with reason `update`. */
   drain(appId: string): Promise<void>;
   startMaintenance(appId: string, opts: MaintenanceStartOptions): Promise<MaintenanceStartResult>;
+  /**
+   * D108 (P8): after the code switch, before any new code runs: the app's setup re-resolved against the new
+   * manifest. An outcome holds the update there (the new code stays, nothing is served or rolled back: the
+   * setup needs repair, or is blocked); null goes on. Absent: no setup engine.
+   */
+  afterSwitch?(appId: string): Promise<UpdateInstanceOutcome | null>;
   /** A direct start (rollback, the other users' instances after the update). */
   start(appId: string, userId?: string): Promise<string>;
   /** Run `onUpdate` at the app's next start (it was not drained now). */
@@ -55,6 +61,8 @@ export async function runInstanceUpdate(deps: InstanceUpdateDeps, appId: string,
   if (!running.length || deps.keepsRunning(appId)) {
     try { await opts.switchCode(); }
     catch (err) { return { ok: false, error: failed(`${appId}: the new code could not be put in place: ${(err as Error).message}`), rolledBack: true }; }
+    const held = await deps.afterSwitch?.(appId);
+    if (held) return held;
     if (versionsDiffer) deps.markPending(appId, opts.fromVersion, opts.toVersion);
     if (running.length) log(`${appId}: updated on disk; it keeps running (live sessions) and runs onUpdate at its next start (aura restart app ${appId})`);
     return { ok: true, instanceId: running[0]?.instanceId ?? null, hookCalled: false };
@@ -85,6 +93,9 @@ export async function runInstanceUpdate(deps: InstanceUpdateDeps, appId: string,
     for (const owner of owners) await deps.start(appId, owner).catch(() => undefined);
     return { ok: false, error: failed(`${appId}: the new code could not be put in place: ${(err as Error).message}`), rolledBack: true };
   }
+  // 2b. D108: the setup re-resolved against the new manifest; a held update serves nothing (no rollback).
+  const held = await deps.afterSwitch?.(appId);
+  if (held) { log(`${appId}: updated on disk; held: ${held.ok ? '' : held.error.message}`); return held; }
   // 3. The new code, with no traffic routed.
   const started = await deps.startMaintenance(appId, {
     reason: 'update', fromVersion: opts.fromVersion, toVersion: opts.toVersion, ...(firstUser ? { userId: firstUser } : {}),

@@ -44,6 +44,11 @@ export type AuraErrorHolder =
  * policy is asked:
  *   missing-input        a required input is absent; `missing[]` names each one (`MissingInput`)
  *   invalid-input        an input is present but not acceptable; `missing[]` may name it, `details` says why
+ *
+ * D108 (app setup): the app is installed but not configured, or its setup
+ * is blocked or needs repair; completing the setup (wizard, `aura app setup`)
+ * is the fix:
+ *   needs-setup          see `setup/contracts.ts` (`SETUP_ERROR_CODES`)
  */
 export type ErrorCategory =
   // D100 §17 (runtime refusals)
@@ -54,7 +59,9 @@ export type ErrorCategory =
   | 'not-authenticated' | 'missing-declaration' | 'missing-permission' | 'needs-approval' | 'not-grantable'
   | 'invalid-request' | 'not-found' | 'unavailable'
   // inputs (D109 AF4)
-  | 'missing-input' | 'invalid-input';
+  | 'missing-input' | 'invalid-input'
+  // app setup (D108)
+  | 'needs-setup';
 
 /**
  * One input of a `missing-input` / `invalid-input` error (D109 AF4): what the

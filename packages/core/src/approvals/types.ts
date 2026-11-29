@@ -20,6 +20,7 @@
  */
 import type { AccessPrincipal } from '../auth/types.js';
 import type { AuraApprovalLevel } from '../app-hosts/auraChannel.js';
+import { setupApplyClass } from '../setup/contracts.js';
 
 /**
  * How long an open request waits for the owner, and how long an approval can
@@ -129,12 +130,19 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      payload binds the release, the full PatchBinding
  *                      (base, revision, digest, order, disabled, composition)
  *                      and the touched components (D73)
+ * App setup (D108, decision 9):
+ *   app.setup.apply    apply an app's setup or profile change: bound to its
+ *                      `grantDigest` and `configDigest` (setup/contracts.ts);
+ *                      its class is the strictest contained part
+ *                      (`setupApplyClass`): forced with the Private Home, a
+ *                      home sidecar or root, else deferrable. A change of
+ *                      plain values only needs no approval at all
  */
 export const APPROVAL_ACTIONS = [
   'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
   'credential.store', 'credential.read', 'apps.view',
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
-  'app.patch.activate', 'app.source.open', 'app.create',
+  'app.patch.activate', 'app.source.open', 'app.create', 'app.setup.apply',
   'system.release.activate',
   'system.patch.activate',
 ] as const;
@@ -167,6 +175,8 @@ export const APPROVAL_CLASS: Readonly<Record<ApprovalAction, ApprovalClass>> = {
   'admin.read': 'deferrable',
   'app.source.open': 'deferrable',
   'apps.view': 'deferrable',
+  // Per request (approvalClassOf → setupApplyClass); forced is the fallback.
+  'app.setup.apply': 'forced',
 };
 
 /**
@@ -184,6 +194,7 @@ export const DEFERRABLE_ADMIN_CHANGES: ReadonlySet<string> = new Set([
 /** The class of one request: the action's, and for `admin.change` its operation's. */
 export function approvalClassOf(action: ApprovalAction, payload: unknown): ApprovalClass {
   const base = APPROVAL_CLASS[action] ?? 'forced';
+  if (action === 'app.setup.apply') return setupApplyClass(payload);
   if (action !== 'admin.change') return base;
   const op = payload && typeof payload === 'object' ? (payload as Record<string, unknown>)['op'] : undefined;
   return typeof op === 'string' && DEFERRABLE_ADMIN_CHANGES.has(op) ? 'deferrable' : 'forced';

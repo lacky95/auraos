@@ -52,6 +52,7 @@ import { ContextApi } from './aura-context.js';
 import { ApprovalsApi } from './approvals.js';
 import { CredentialsApi } from './credentials.js';
 import { AppsApi } from './apps.js';
+import { SetupApi } from './setup.js';
 import { PermissionsApi } from './permissions.js';
 import { ThemeApi } from './theme.js';
 import { DataApi } from './data.js';
@@ -139,6 +140,8 @@ export class OsClient {
    * read-only API for the user, on the server, with the owner's grant. See ./apps.ts.
    */
   readonly apps: AppsApi;
+  /** This app's own setup values, on its server (D108). See ./setup.ts. */
+  readonly setup: SetupApi;
   /** What this app may do now, to hide what it may not. See ./permissions.ts. */
   readonly permissions: PermissionsApi;
   /** The OS theme: selection, inventory, palette, changes. See ./theme.ts. */
@@ -166,6 +169,7 @@ export class OsClient {
     this.approvals = new ApprovalsApi();
     this.credentials = new CredentialsApi();
     this.apps = new AppsApi();
+    this.setup = new SetupApi();
     this.permissions = new PermissionsApi();
     const base = () => this.base;
     this.theme = new ThemeApi(base);

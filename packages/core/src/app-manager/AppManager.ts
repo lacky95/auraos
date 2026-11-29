@@ -55,14 +55,18 @@ import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } 
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
 import { defaultRedis } from '@aura/kv-store';
 import { AdminAudit } from '../auth/AdminAudit.js';
-import { CONTRACT_AUDIT_ACTIONS, operationalBlock, OperationalBlockError, operationalBlockOf, type OperationalBlock } from '../contract/types.js';
+import {
+  CONTRACT_AUDIT_ACTIONS, declaredSetupKeys, operationalBlock, OperationalBlockError, operationalBlockOf, setupEngineMissing, setupGateBlock, type OperationalBlock,
+} from '../contract/types.js';
 import { AuraError } from '../errors/auraError.js';
+import type { SetupEngine, SetupGateDecision } from '../setup/ports.js';
 import type { AuthServices } from '../auth/services.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
 import { kernelHomeResolver } from '../homes/HomeResolver.js';
 import { isUserEnvironment, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { requirePrivateHomeIsolation } from './privateHomeNetwork.js';
+import type { PrivateHomeSpawnPort } from '../setup/homeEnvironment.js';
 import { appGrantCounts, appJumpPermission, homeInheritSidecarPermission } from '../auth/GrantStore.js';
 import {
   APP_ROOT_EXECUTION_OPTION, RootExecutionError, executionConfigOf, executionDecision, type AppRootExecutionPolicy, type ExecutionApproval,
@@ -237,6 +241,8 @@ export class AppManager {
   /** Phase 5 spawn seams, used only by `spawnContext`. */
   private readonly homes: HomeResolver;
   private readonly identities: SpawnIdentityProvider;
+  /** D107-a (D108 P9): the effective home environment of a start (setup/homeEnvironment.ts); absent: every app `app`. */
+  private readonly privateHome: PrivateHomeSpawnPort | null;
   /**
    * The identity, user, grant and audit services, handed in by the
    * composition point (the shell's kernel init; Phase 6 `bootSystem()`), so
@@ -278,6 +284,8 @@ export class AppManager {
   readonly tokens:      InstanceTokens;
   /** Sidecars the OS starts on an app's request (the official sidecar path). */
   readonly osSidecars:  SidecarManager;
+  /** D108: the setup engine (its start gate and `SetupServiceContract`), handed in by the composition root; null without one. */
+  readonly setup: SetupEngine | null;
   /** Phase 5 stream X: jump, exec and logs through the shell (ExecBridge.ts). */
   readonly execBridge: ExecBridge;
   /** Stream J.6: the single-use grants behind `aura root` tabs (rootTabs.ts). */
@@ -332,6 +340,13 @@ export class AppManager {
     /** Spawn seams (Phase 5): see `spawnContext`. Defaults reproduce today. */
     homes?: HomeResolver;
     identities?: SpawnIdentityProvider;
+    /**
+     * D107-a (D108 P9): which starts run with their user's Private Home (the
+     * setup's effective `homeEnvironment: private`, re-authorized at each
+     * start), and which owner-environment sidecars share it. From the
+     * composition root (`privateHomeSpawnPort`); absent: none does.
+     */
+    privateHome?: PrivateHomeSpawnPort;
     /** Stream C: the granted-Context lookups; default GrantStore, the system Context and the vault. */
     context?: GrantedContextDeps;
     /**
@@ -381,6 +396,11 @@ export class AppManager {
     runtimes?: RuntimeModule[];
     /** The Runtime Settings store; default: the sealed record in Valkey. */
     runtimeSettings?: RuntimeSettingsStore;
+    /**
+     * D108: builds the setup engine over this manager (`system/compose.ts` `createSetupEngine`).
+     * Absent: an app that declares setup or profiles never starts (`setupEngineMissing`).
+     */
+    setup?: (mgr: AppManager) => SetupEngine;
   }) {
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -480,6 +500,7 @@ export class AppManager {
       },
     );
     this.infraView = opts.infraView ?? (() => infraSpawnView(this.dataDir));
+    this.privateHome = opts.privateHome ?? null;
     this.rootExecutionPolicy = opts.rootExecutionPolicy ?? (async () => {
       const store = this.auth().securityPolicy;
       return securityPolicyValue(await store.get(), APP_ROOT_EXECUTION_OPTION) === 'refuse' ? 'refuse' : 'approve';
@@ -499,7 +520,8 @@ export class AppManager {
         audit: (entry) => new AdminAudit(() => defaultRedis()).record(entry),
       });
     })();
-    this.permissions = new PermissionManager(this.registry);
+    // D108: a profile's approved permissions count like declared ones (the effective view).
+    this.permissions = new PermissionManager({ getById: (id: string) => this.effectiveManifest(id) });
     this.tokens      = new InstanceTokens(join(opts.dataDir, 'aura', 'secrets', 'instance-token.key'));
     this.providers   = new ContentProviderRegistry();
     this.intents     = new IntentResolver();
@@ -577,11 +599,17 @@ export class AppManager {
         const manifest = inst ? this.registry.getById(inst.appId) : undefined;
         if (!inst || !manifest) return null;
         const scope = this.scopeRegistry.getById(manifest.scopeId);
+        // D107-a (D108 P9): an app instance running as its user (identity A) has that user's Private Home.
+        const userApp = inst.runAs === 'user' && !isUserEnvironment({ appId: inst.appId }) && !!inst.uid && !!inst.gid && !!inst.owner;
         return {
           appId: inst.appId, instanceDataDir: join(scope.dataDir, 'apps', inst.appId, instanceId),
           ...(inst.owner ? { owner: inst.owner } : {}),
           // D107 / D9: an instance with a Private Home gets no sidecar on the shared network.
-          ...(this.instanceHomes.get(instanceId)?.kind === 'private' ? { privateHome: true, runtime: inst.sandbox } : {}),
+          ...(this.instanceHomes.get(instanceId)?.kind === 'private' || userApp ? { privateHome: true, runtime: inst.sandbox } : {}),
+          // Its authorized owner-environment sidecars run as that user (B12 base: as the app process).
+          ...(userApp ? {
+            identity: { uid: inst.uid!, gid: inst.gid!, range: inst.owner === DEFAULT_OWNER_ID ? 'owner' as const : 'user' as const, userId: inst.owner!, userApp: true as const },
+          } : {}),
           // P5-3: its latched identity, for the aura-base inheritHome sidecar policy.
           ...(inst.runAs === 'app' && inst.uid && inst.gid ? { identity: { uid: inst.uid, gid: inst.gid, range: 'app' as const } } : {}),
           // An approved root request: uid 0 without capabilities, the same for its aura-base inheritHome sidecar.
@@ -589,15 +617,27 @@ export class AppManager {
         };
       },
       appHome: (instanceId) => this.appHomeOf(instanceId),
+      // D107-a: an owner-environment sidecar shares a Private Home only with its own grant, checked now.
+      ownerEnvironment: async (instanceId, template) => {
+        const inst = this.instances.get(instanceId);
+        return !!inst?.owner && !!this.privateHome && this.privateHome.sidecarAuthorized(inst.appId, inst.owner, template);
+      },
       context: (instanceId) => this.instanceContext(instanceId),
       changed: () => { void this.syncSidecars(2).catch(() => undefined); },
       // Private images: only the login of the app's own install source (pullCredentialFor).
       pullCredential: (appId, image) => this.pullCredentialFor(appId, image),
+      // D108 (P4): setup values of the gate-validated effective configuration; the templates as its profile shapes them.
+      setupValues: async (instanceId) => {
+        const appId = this.instances.get(instanceId)?.appId;
+        return appId && this.setup ? this.setup.sidecarValues(appId, instanceId) : null;
+      },
+      effectiveManifest: (appId, base, instanceId) => (this.setup ? this.setup.manifestView(appId, base, null, instanceId) : base),
       // B12b: a root installation's home sidecar only with the owner's grant, pinned to this installation (S1).
       homeInheritGranted: async (appId, template) => appGrantCounts(
         await this.auth().grants.get({ kind: 'app', id: appId }, homeInheritSidecarPermission(template)),
         await this.appGrantBinding(appId)),
     });
+    this.setup = opts.setup ? opts.setup(this) : null;
     // services[].prePull: fetch template images as soon as an app is
     // installed (init() covers the apps already loaded at boot).
     OsEventBus.on('app:installed', ({ appId }) => {
@@ -1536,7 +1576,8 @@ export class AppManager {
    * or `unsupported`. `aura cap grant|revoke` prints it.
    */
   applyInstanceTools(appId: string): RuntimeOperationResult[] {
-    const manifest = this.registry.getById(appId);
+    // D108: the tools a ready setup approved (the effective view) are provisioned like declared ones.
+    const manifest = this.effectiveManifest(appId);
     if (!manifest) return [];
     const results: RuntimeOperationResult[] = [];
     for (const inst of this.getInstancesByApp(appId)) {
@@ -1953,6 +1994,8 @@ export class AppManager {
         for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(m.id);
       }
     }
+    // D108: the setup engine resumes runs a restart interrupted and watches for revoked authorizations.
+    this.setup?.start();
     // Auto-start every Service component. Independent of the warm-pool path —
     // services aren't pre-staged copies of a user-facing app, they ARE the
     // running backend. The reconciler crash-recovers them on the same loop it
@@ -2224,9 +2267,10 @@ export class AppManager {
    */
   async startMaintenance(appId: string, opts: MaintenanceStartOptions): Promise<MaintenanceStartResult> {
     const refuse = (error: AuraErrorBody): MaintenanceRefusal => ({ ok: false, error });
-    if (opts.reason !== 'update') {
+    // `update` (stream M) and `setup` (the D108 engine's onSetup/onValidate; its gate admits this start while initializing).
+    if (opts.reason !== 'update' && opts.reason !== 'setup') {
       return refuse({ error: 'maintenance-unavailable', category: 'unsupported-operation',
-        message: `a '${String(opts.reason)}' maintenance start arrives with the setup engine (D108, Phase 7c); only 'update' runs now` });
+        message: `a '${String(opts.reason)}' maintenance start is reserved and not built (only 'update' and 'setup' run)` });
     }
     const manifest = this.registry.getById(appId);
     if (!manifest) return refuse({ error: 'not-found', category: 'not-found', message: `App not found: ${appId}` });
@@ -2279,6 +2323,14 @@ export class AppManager {
       keepsRunning: (id) => this.registry.getById(id)?.keepRunningOnBuild === true || isUserEnvironment({ appId: id }),
       drain: (id) => this.stopAll(id, { reason: 'update' }),
       startMaintenance: (id, o) => this.startMaintenance(id, o),
+      // D108 P8: the new manifest re-resolves the app's setup before any new code runs; a setup that now needs
+      // repair (or is blocked, or was never ready) holds the update: the new code stays, nothing is served.
+      afterSwitch: async (id) => {
+        if (!this.setup) return null;
+        const change = await this.setup.onManifestChanged(id);
+        if (change.status === 'unchanged' || change.status === 'migrated') return null;
+        return { ok: false, rolledBack: false, error: change.error ?? { error: 'setup-required', category: 'needs-setup', message: `${id}: its setup has to be completed for the new version`, hint: `aura app setup ${id} --resume` } };
+      },
       start: (id, userId) => this.startDirect(id, userId ? { userId } : {}),
       markPending: (id, fromVersion, toVersion) => { this.pendingUpdates.set(id, { fromVersion, toVersion }); },
       log: (line) => console.log(`[AppManager] update: ${line}`),
@@ -2418,7 +2470,8 @@ export class AppManager {
     // the ~3s spawn cost. Only meaningful for multi-instance apps — for single
     // mode, a pool member would BE the singleton, and refills would race the
     // user's claim. Guarded explicitly.
-    if (manifest.warmPool > 0 && manifest.instanceMode === 'multi') {
+    // D107-a: never a pool member for an app that runs with its user's Private Home.
+    if (manifest.warmPool > 0 && manifest.instanceMode === 'multi' && this.setup?.effectiveHome?.(appId) !== 'private') {
       const claimed = this.claimFromPool(appId, userId);
       if (claimed) {
         this.scheduleRefill(appId);
@@ -2502,7 +2555,8 @@ export class AppManager {
     const manifest = this.registry.getById(chosen.appId);
     if (!manifest) return { kind: 'noHandler' };
     // D108 A2: an app that may not start is an answer (show its setup or why), not a failed spawn.
-    const blocked = operationalBlock(manifest);
+    // Only an app that declares setup/profiles reads anything more (the engine's gate).
+    const blocked = operationalBlock(manifest) ?? (declaredSetupKeys(manifest).length ? await this.setupRefusal(chosen.appId, manifest) : null);
     if (blocked) return { kind: 'setup-required', appId: chosen.appId, state: blocked.details.state, error: blocked };
 
     // Snapshot the app's instances first so the handler can tell a cold
@@ -2683,6 +2737,10 @@ export class AppManager {
     opts: {
       manifest: AppManifest; runtime: ResolvedRuntime; owner?: string; inPool?: boolean; preview?: boolean;
       installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration } | null;
+      /** D108: the configDigest the spawn's manifest view was built from (null: the base); the gate must validate the same. */
+      setupDigest?: string | null;
+      /** D108 A3: a maintenance start (the setup engine's own, reason `setup`, passes its gate while initializing). */
+      maintenance?: MaintenanceReason;
     },
   ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv' | 'infra'>> {
     // instanceId: a runtime handle only, for the log line below and the vault audit row; never a durable reference (D85 A7).
@@ -2694,10 +2752,22 @@ export class AppManager {
     if (migrating) throw new HomeDeniedError('ownership-pending', migrating);
     // The start gate (D108 A2, D48): every spawn passes here (start, intents, services, autostart, the pool,
     // respawn, previews). A blocked app never starts; its D105 body travels with the error.
+    // Only an app that declares setup/profiles reaches the setup engine; every other app: the static predicate, as before.
     const blocked = operationalBlock(opts.manifest);
     if (blocked) throw new OperationalBlockError(blocked);
+    const gate: SetupGateDecision = declaredSetupKeys(opts.manifest).length
+      ? await this.startGate(appId, opts.manifest, { installationId: opts.installation.installationId, ...(opts.maintenance ? { maintenance: opts.maintenance } : {}) })
+      : { ok: true, effective: null };
+    if (!gate.ok) throw new OperationalBlockError(gate.block);
+    // D108: the configuration this spawn was built with is the one the gate validates now (never a stale or base view).
+    if (opts.setupDigest !== undefined && (gate.effective?.configDigest ?? null) !== opts.setupDigest) {
+      throw new OperationalBlockError(setupGateBlock(appId, 'setup-required', 'ready', `${appId}'s configuration changed while it started; start it again`, `start ${appId} again`));
+    }
     // The user it is for: its owner, or the user a pool member is warmed for (D78; stream T keys the pool per user).
     const user = opts.owner ?? (opts.inPool ? this.poolHomeUser(appId, opts.manifest) : undefined);
+    // D107-a (D108 P9): the effective home environment, re-authorized now (a refusal throws, never `app`).
+    // `private`: identity (A), the user's uid with their Private Home; only for its own user, never a pool member.
+    const homeEnvironment = this.privateHome ? await this.privateHome.homeEnvironmentFor(appId, opts.inPool ? undefined : user) : 'app';
     // Owner decision 5-main item 3 (identity/execution.ts): a root request runs only with the owner's
     // approval of exactly its config; otherwise the app does not start. Never a silent escalation.
     const requested = executionConfigOf(opts.manifest);
@@ -2714,6 +2784,7 @@ export class AppManager {
     let identity = await this.identities.identityFor({
       appId, installationId: opts.installation.installationId, runAs: opts.installation.runAs ?? 'root',
       ...(user ? { userId: user } : {}),
+      ...(homeEnvironment === 'private' ? { homeEnvironment } : {}),
     });
     if (execution.kind === 'approved-root' && identity.range === 'root' && identity.uid === 0) {
       // Runtime root only: no capability, no-new-privileges, no socket (spawn/identityArgs.ts).
@@ -2723,7 +2794,13 @@ export class AppManager {
       throw new RuntimeCapabilityError(opts.runtime.runtime, ['identity'],
         `${appId} runs as its app identity, and runtime ${opts.runtime.runtime} can't enforce one: not started (no root fallback)`);
     }
-    const home = await this.homes.resolve(this.homeRequest(appId, opts.manifest, opts.installation.installationId, identity, opts.runtime.capabilities, user, !!opts.preview));
+    const home = await this.homes.resolve(this.homeRequest(appId, opts.manifest, opts.installation.installationId, identity, opts.runtime.capabilities, user, !!opts.preview,
+      isUserEnvironment({ appId, homeEnvironment })));
+    if (homeEnvironment === 'private' && ownerHomeAwaitsOwnership(home, identity.userId)) {
+      // No deploy window for an app: as the user it could read none of a root-owned home, and it never runs as root.
+      throw new HomeDeniedError('ownership-pending', `${appId}: your Private Home still belongs to root, so the app can't run with it: `
+        + 'run `aura admin homes ownership --dry-run`, then `--apply <digest>`. No root fallback.');
+    }
     if (isUserEnvironment({ appId }) && isNonRootIdentity(identity)
       && ownerHomeAwaitsOwnership(home, identity.userId)) {
       // The owner's Private Home is still root's (D70: only the owner-approved
@@ -2763,7 +2840,7 @@ export class AppManager {
    */
   async instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }> {
     const inst = this.instances.get(instanceId);
-    const manifest = inst ? this.registry.getById(inst.appId) : undefined;
+    const manifest = inst ? this.effectiveManifest(inst.appId) : undefined;
     const known = new Set<string>(manifest?.context ?? []);
     try { for (const e of await new ContextStore(this.dataDir).list()) known.add(e.key); } catch { /* names only; best effort */ }
     if (!inst || !manifest) return { env: {}, known };
@@ -2778,8 +2855,8 @@ export class AppManager {
   private homeRequest(
     appId: string, manifest: AppManifest, installationId: string, identity: { uid: number; gid: number } | undefined,
     runtime: ResolvedRuntime['capabilities'], user: string | undefined, preview = false,
+    userEnv = isUserEnvironment({ appId }),
   ): Parameters<HomeResolver['resolve']>[0] {
-    const userEnv = isUserEnvironment({ appId });
     return {
       installationId, environmentScope: manifest.environmentScope ?? 'global',
       executionContext: userEnv ? 'user-environment' : 'application',
@@ -2943,8 +3020,8 @@ export class AppManager {
     return this.modulesWith('sessions').flatMap((m) => m.sessions.list());
   }
 
-  /** Ends one open session through the runtime that holds it. */
-  private async endSession(sessionId: string): Promise<boolean> {
+  /** Ends one open session through the runtime that holds it (also the D107-a teardown of a revoked Private Home). */
+  async endSession(sessionId: string): Promise<boolean> {
     for (const m of this.modulesWith('sessions')) {
       if (!m.sessions.list().some((r) => r.sessionId === sessionId)) continue;
       return m.sessions.end(sessionId).catch(() => false);
@@ -2987,7 +3064,9 @@ export class AppManager {
       const runtime = await this.resolveRuntime(inst.appId, manifest, { sourceMode: this.sourceModeOf(inst.appId)?.mode ?? 'closed' });
       const identity = { uid: inst.uid ?? 0, gid: inst.gid ?? 0 };
       const user = inst.owner ?? (inst.inPool ? this.poolHomes.get(instanceId) || undefined : undefined);
-      const home = await this.homes.resolve(this.homeRequest(inst.appId, manifest, installation.installationId, identity, runtime.capabilities, user, !!inst.preview));
+      // D107-a: an adopted instance that runs as its user (`runAs: user`) is a user environment (its Private Home).
+      const home = await this.homes.resolve(this.homeRequest(inst.appId, manifest, installation.installationId, identity, runtime.capabilities, user, !!inst.preview,
+        isUserEnvironment({ appId: inst.appId }) || inst.runAs === 'user'));
       this.instanceHomes.set(instanceId, home);
       return home;
     } catch (err) {
@@ -3104,8 +3183,15 @@ export class AppManager {
       maintenance?: MaintenanceReason;
     },
   ): Promise<string> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
+    const base = this.registry.getById(appId);
+    if (!base) throw new Error(`App not found: ${appId}`);
+    // D108: an app with setup/profiles starts with the configuration its gate validated (the effective
+    // manifest view); spawnContext re-checks gate and digest. Every other app: its manifest, unchanged.
+    const setupView = this.setup && declaredSetupKeys(base).length
+      ? await this.setupView(appId, base, opts.maintenance) : { manifest: base, digest: null, declares: false };
+    const manifest = setupView.manifest;
+    // D107-a: an app that runs with its user's Private Home is never warmed (a pool member is for nobody).
+    if (opts.inPool && setupView.home === 'private') throw new PrivateHomePoolSkip(appId);
     // Survivors unknown (the boot scan failed): adopt them first, so this
     // spawn's port and instance name are not a survivor's.
     if (this.adoptionPending) {
@@ -3145,7 +3231,10 @@ export class AppManager {
     try {
       const runner = runtime.module.runner;
       const installation = await this.installationRunAs(appId);
-      const spawnCtx = await this.spawnContext(appId, instanceId, { manifest, runtime, owner, inPool: opts.inPool, preview: !!opts.preview, installation });
+      const spawnCtx = await this.spawnContext(appId, instanceId, {
+        manifest, runtime, owner, inPool: opts.inPool, preview: !!opts.preview, installation,
+        ...(setupView.declares ? { setupDigest: setupView.digest } : {}), ...(opts.maintenance ? { maintenance: opts.maintenance } : {}),
+      });
       if (spawnCtx.home) this.instanceHomes.set(instanceId, spawnCtx.home);
       if (spawnCtx.infra) this.instanceInfra?.set(instanceId, spawnCtx.infra); else this.instanceInfra?.delete(instanceId);
       if (spawnCtx.home?.kind === 'private' && spawnCtx.home.hostPath) this.seedPrivateHome(spawnCtx.home.hostPath);
@@ -3351,11 +3440,42 @@ export class AppManager {
    * Fire-and-forget — never blocks the caller.
    */
   /**
+   * D108: the start gate of one app: a newer contract major, then (only for an app that declares
+   * setup or profiles) the setup engine's gate, or `setupEngineMissing` without an engine.
+   */
+  private async startGate(appId: string, manifest: AppManifest, opts: { installationId: string | null; maintenance?: MaintenanceReason }): Promise<SetupGateDecision> {
+    const blocked = operationalBlock(manifest);
+    if (blocked) return { ok: false, block: blocked };
+    if (declaredSetupKeys(manifest).length === 0) return { ok: true, effective: null };
+    if (!this.setup) return { ok: false, block: setupEngineMissing(manifest)! };
+    if (!opts.installationId) {
+      return { ok: false, block: setupGateBlock(appId, 'setup-required', 'setup-required', `${appId}: its installation record is unavailable, so its setup can't be checked; not started`, `try again in a moment`) };
+    }
+    return this.setup.check(appId, manifest, { installationId: opts.installationId, ...(opts.maintenance ? { maintenance: opts.maintenance } : {}) });
+  }
+
+  /** The setup gate's refusal of a declaring app (startIntent), or null. */
+  private async setupRefusal(appId: string, manifest: AppManifest): Promise<OperationalBlock | null> {
+    const d = await this.startGate(appId, manifest, { installationId: await this.installationIdOf(appId) });
+    return d.ok ? null : d.block;
+  }
+
+  /** The manifest a spawn uses (D108): the gate-validated effective view of a declaring app, else the base. */
+  private async setupView<M extends AppManifest>(appId: string, base: M, maintenance?: MaintenanceReason): Promise<{ manifest: M; digest: string | null; declares: boolean; home?: 'app' | 'private' }> {
+    if (!this.setup || declaredSetupKeys(base).length === 0) return { manifest: base, digest: null, declares: false };
+    const installationId = await this.installationIdOf(appId);
+    const d = installationId ? await this.setup.check(appId, base, { installationId, ...(maintenance ? { maintenance } : {}) }).catch(() => null) : null;
+    return d?.ok && d.effective
+      ? { manifest: this.setup.manifestView(appId, base, d.effective), digest: d.effective.configDigest, declares: true, home: d.effective.homeEnvironment }
+      : { manifest: base, digest: null, declares: true };
+  }
+
+  /**
    * The supervisor loops (boot services, autoStart, warm pools, enable, respawn) skip an app the
    * start gate refuses, instead of spawning it to fail (D108 A2). The gate itself is in `spawnContext`.
    */
   private skipBlocked(manifest: AppManifest, loop: string): boolean {
-    const blocked = operationalBlock(manifest);
+    const blocked = operationalBlock(manifest) ?? (this.setup ? this.setup.knownBlock(manifest.id) : setupEngineMissing(manifest));
     if (blocked) console.log(`[AppManager] ${loop}: skipping ${manifest.id} (${blocked.error}): ${blocked.message}`);
     return blocked !== null;
   }
@@ -3365,7 +3485,9 @@ export class AppManager {
     // the reconciler respawns instances after we've killed them all.
     if (this.uninstalling.has(appId) || this.maintenanceBusy.has(appId)) return;
     const manifest = this.registry.getById(appId);
-    if (!manifest || manifest.warmPool <= 0 || manifest.instanceMode !== 'multi' || this.skipBlocked(manifest, 'pool refill')) return;
+    if (!manifest || manifest.warmPool <= 0 || manifest.instanceMode !== 'multi'
+      // D107-a: an app with its user's Private Home has no pool (known once its gate validated it).
+      || this.setup?.effectiveHome?.(appId) === 'private' || this.skipBlocked(manifest, 'pool refill')) return;
     const target   = manifest.warmPool;
     const inPool   = this.countPool(appId);
     const inFlight = this.refillInFlight.get(appId) ?? 0;
@@ -3377,6 +3499,7 @@ export class AppManager {
         console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
       })
       .catch((err) => {
+        if (err instanceof PrivateHomePoolSkip) return;   // not a failure: such an app has no pool
         console.warn(`[AppManager] pool: refill spawn for ${appId} failed: ${(err as Error).message}`);
       })
       .finally(() => {
@@ -4446,6 +4569,19 @@ export class AppManager {
   }
 
   /**
+   * D108: the manifest the app's authorization reads (permissions, tools,
+   * context): its gate-validated effective configuration when it declares
+   * setup/profiles and is `ready`, else the manifest itself. A profile's added
+   * requests count here only after the setup that approved them is ready
+   * (requests never grant before `app.setup.apply`); a blocked app falls back
+   * to nothing more than its base declarations, and it does not run.
+   */
+  effectiveManifest(appId: string): ReturnType<AppRegistry['getById']> {
+    const base = this.registry.getById(appId);
+    return base && this.setup ? this.setup.manifestView(appId, base) : base;
+  }
+
+  /**
    * Whether the copy of `appId` that runs now is the active system-scope
    * installation (D29, D45). Never by the id alone: a same-id copy in another
    * scope (a store install or `aura dev`) is a normal app (Q6, D68).
@@ -4836,6 +4972,11 @@ const NO_ENDPOINTS: RuntimeEndpoints = {
   expose: async () => { throw new Error('capability-missing: portExpose (no installed runtime exposes ports)'); },
   remove: () => { throw new Error('capability-missing: portExpose (no installed runtime exposes ports)'); },
 };
+
+/** A warm-pool spawn of an app that runs with its user's Private Home: skipped, not failed (D107-a). */
+class PrivateHomePoolSkip extends Error {
+  constructor(appId: string) { super(`${appId} runs with its user's Private Home: no warm pool`); this.name = 'PrivateHomePoolSkip'; }
+}
 
 /**
  * Singleton stored on globalThis so it survives Vite 7's Environments API,

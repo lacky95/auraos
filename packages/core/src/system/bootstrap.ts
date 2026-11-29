@@ -29,7 +29,7 @@ import { kvServer, defaultKv, defaultRedis, closeSharedRedis } from '@aura/kv-st
 import { ensureSystemIdentity } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
-import { composeKernel } from './compose.js';
+import { composeKernel, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
@@ -305,6 +305,10 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     installRecovery: () => getNexusManager().reconcileInstalls(),
     // The registry credentials of an app's images (nexus), handed in (D97: no app-manager -> nexus import).
     pullCredential: (origin, image, secret) => resolvePullCredential(origin, image, { sources: loadSourcesConfig, secret }),
+    // D108: the setup engine (its start gate, the setup API's service).
+    setup: (m) => createSetupEngine(m, { home: homeEnvironmentPort(m) }),
+    // D107-a (D108 P9): the Private Home of a start, from the setup's effective configuration.
+    privateHome: privateHomeForSpawn(() => getAppManager()),
     ...(state.opts.developerMode ? { developerMode: state.opts.developerMode } : {}),
     probeIdmappedMounts: true,
   });

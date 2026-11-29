@@ -84,6 +84,19 @@ test('update: a refused maintenance start (the D108 gate) → rollback, the refu
   assert.deepEqual(p.log.slice(-2), ['rollback', 'start org.a u1']);
 });
 
+test('update (D108 P8): a setup that needs repair after the switch holds the update: no maintenance start, no rollback, nothing served', async () => {
+  for (const running of [[{ instanceId: 'a-1', owner: 'u1' }], []]) {
+    const p = ports({ running });
+    const held = { ok: false, rolledBack: false, error: { error: 'repair-required', category: 'needs-setup', message: 'a new required field' } };
+    const out = await runInstanceUpdate({ ...p.deps, afterSwitch: async () => held }, 'org.a', p.opts());
+    assert.deepEqual(out, held);
+    assert.deepEqual(p.log.filter((l) => !l.startsWith('drain')), ['switch'], 'no maintenance start, no onUpdate, no rollback, no restart, no pending onUpdate');
+  }
+  const p = ports();
+  const out = await runInstanceUpdate({ ...p.deps, afterSwitch: async () => null }, 'org.a', p.opts());
+  assert.equal(out.ok, true, 'a setup that still validates goes on as before');
+});
+
 test('update: the switch fails → nothing changed, the old code starts again (no rollback needed)', async () => {
   const p = ports({ switchFails: true });
   const out = await runInstanceUpdate(p.deps, 'org.a', p.opts());
@@ -205,11 +218,13 @@ test('fixture, container: the maintenance hook goes to the address bound at spaw
 
 // ── AppManager.startMaintenance refusals ─────────────────────────────────────
 
-test('startMaintenance: reason setup is refused until the setup engine (7c P3); an unknown app is not-found (D105 bodies)', async () => {
+test('startMaintenance: setup runs with the engine (7c INT; an unknown app is not-found), a reserved reason is refused (D105 bodies)', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mt-mgr-'));
   const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
   const setup = await mgr.startMaintenance('org.mt.app', { reason: 'setup' });
-  assert.deepEqual([setup.ok, setup.error.error, setup.error.category], [false, 'maintenance-unavailable', 'unsupported-operation']);
+  assert.deepEqual([setup.ok, setup.error.error], [false, 'not-found'], 'setup passes the reason check; the app does not exist');
+  const reserved = await mgr.startMaintenance('org.mt.app', { reason: 'migrate' });
+  assert.deepEqual([reserved.ok, reserved.error.error, reserved.error.category], [false, 'maintenance-unavailable', 'unsupported-operation']);
   const unknown = await mgr.startMaintenance('org.mt.none', { reason: 'update' });
   assert.deepEqual([unknown.ok, unknown.error.error, unknown.error.category], [false, 'not-found', 'not-found']);
 });

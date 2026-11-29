@@ -10,7 +10,7 @@ import { RESOURCES, findResource, resourcesFor, shortName, sidecarId, sidecarMat
 import { renderObjects, parseOutput } from '../src/lib/output.js';
 import { table, visibleWidth } from '../src/lib/format.js';
 import { matchInstance, ownersOf } from '../src/lib/resolve.js';
-import { LEGACY_GROUPS, LEGACY_HINTS } from '../src/lib/deprecate.js';
+import { CURRENT_SUBCOMMANDS, LEGACY_GROUPS, LEGACY_HINTS } from '../src/lib/deprecate.js';
 import { buildProgram, completions, HELP_SECTIONS, isVersionRequest, RESOURCE_VERBS } from '../src/program.js';
 
 const hidden = (c: Command) => Boolean((c as unknown as { _hidden?: boolean })._hidden);
@@ -133,6 +133,7 @@ test('legacy groups stay registered but hidden; every legacy subcommand has a hi
     assert.ok(hidden(cmd!), `${g} not hidden`);
     if (g === 'sdk') continue; // silent on purpose: runs on every app boot
     const walk = (c: Command, path: string[]): void => {
+      if (path.length === 2 && CURRENT_SUBCOMMANDS[path[0]!]?.includes(path[1]!)) return; // current, no hint (D108)
       if (c.commands.length === 0) {
         const key = path.length > 2 ? path.slice(-2).join(' ') : path.join(' ');
         assert.ok(LEGACY_HINTS[key], `no deprecation hint for 'aura ${path.join(' ')}'`);
@@ -159,6 +160,14 @@ test('every command in the main help exists in exactly that constellation', () =
       for (const verb of verbTok!.split('|')) {
         const cmd = find(program, verb);
         assert.ok(cmd, `${usage}: no command '${verb}'`);
+        // A current subcommand of a hidden legacy group (D108 owner decision 4: aura app setup|config|profile) is listed.
+        const current = CURRENT_SUBCOMMANDS[verb]?.includes(rest[0] ?? '');
+        if (current) {
+          const sub = find(cmd!, rest[0]!);
+          assert.ok(sub && !hidden(sub), `${usage}: '${verb} ${rest[0]}' is not a visible subcommand`);
+          for (const s2 of (rest[1] ?? '').split('|').filter((x) => /^[a-z]/.test(x))) assert.ok(find(sub!, s2), `${usage}: no '${verb} ${rest[0]} ${s2}'`);
+          continue;
+        }
         assert.ok(!hidden(cmd!), `${usage}: '${verb}' is hidden`);
         for (const t of rest.filter((x) => x.startsWith('-') && x !== '--')) {
           assert.ok(hasFlag(cmd!, t), `${usage}: '${verb}' has no flag ${t}`);
@@ -191,7 +200,12 @@ test('main help: every visible command is listed, plus every resource short name
     assert.ok(names.some((n) => listed.has(n)), `visible command '${c.name()}' is missing from the main help`);
   }
   assert.match(help, new RegExp(`Short names: ${RESOURCES.map((r) => shortName(r)).join(' ')}`));
-  for (const g of LEGACY_GROUPS.filter((x) => x !== 'whereami')) assert.doesNotMatch(help, new RegExp(`^  aura ${g} `, 'm'));
+  for (const g of LEGACY_GROUPS.filter((x) => x !== 'whereami')) {
+    // Only its current subcommands (D108: aura app setup|config|profile), never a deprecated one.
+    const current = CURRENT_SUBCOMMANDS[g] ?? [];
+    const lines = help.split('\n').filter((l) => l.startsWith(`  aura ${g} `));
+    assert.deepEqual(lines.filter((l) => !current.some((c) => l.startsWith(`  aura ${g} ${c} `))), [], `legacy group ${g} in the main help`);
+  }
   assert.match(help, /^Usage: aura <command> \[resource\] \[name\.\.\.\] \[flags\]$/m);
 });
 
