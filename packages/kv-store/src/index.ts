@@ -1,4 +1,4 @@
-export { KvServer, kvServer } from './server.js';
+export { KvServer, kvServer, kvServerHolding } from './server.js';
 export type { KvServerOpts } from './server.js';
 export { KvClient } from './client.js';
 export {

@@ -25,9 +25,9 @@
  * copy of core and the `dist` copy are two module instances, and both must
  * find the one boot (the AppManager pin it replaces as the init signal).
  */
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer } from '@aura/kv-store';
+import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer, kvServerHolding } from '@aura/kv-store';
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
@@ -462,22 +462,6 @@ function installSignalHandlers(): void {
  */
 const RECREATED_SECRETS = ['app-host.key', 'admin.key'] as const;
 
-/** A Valkey (or Redis) process serving `kvDir` (it runs with its `--dir` as cwd), or null. Linux `/proc` only. */
-function kvHolder(kvDir: string): number | null {
-  let want: string;
-  try { want = realpathSync(kvDir); } catch { return null; }
-  let pids: string[];
-  try { pids = readdirSync('/proc').filter((p) => /^\d+$/.test(p)); } catch { return null; }
-  for (const pid of pids) {
-    if (Number(pid) === process.pid) continue;
-    try {
-      if (!/^(valkey|redis)-server/.test(readFileSync(`/proc/${pid}/comm`, 'utf-8'))) continue;
-      if (readlinkSync(`/proc/${pid}/cwd`) === want) return Number(pid);
-    } catch { /* gone, or not ours to inspect */ }
-  }
-  return null;
-}
-
 const parkedKvDirs = (dataDir: string): string[] => {
   try { return readdirSync(dataDir).filter((n) => n.startsWith('kv.redis-')); } catch { return []; }
 };
@@ -513,7 +497,7 @@ export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DI
     throw new Error('AURA_CONTEXT_KEY is set: the Context master key is the operator\'s and reidentify cannot rotate it. Nothing was changed. Run it without AURA_CONTEXT_KEY (the copy then uses its own key file).');
   }
   const kvDir = join(dataDir, 'kv');
-  const holder = kvHolder(kvDir);
+  const holder = kvServerHolding(kvDir);
   if (holder !== null) throw new Error(`a Valkey (pid ${holder}) serves ${kvDir}: stop the shell first. Nothing was changed.`);
 
   const notes: string[] = [];
