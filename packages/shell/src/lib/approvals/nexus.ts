@@ -35,7 +35,11 @@ type InstallGenerator = AsyncGenerator<NexusProgressEvent, InstallRecord | null,
  */
 export function installGate(
   deps: ApprovalServiceDeps, principal: AccessPrincipal, request: Request, operatorCode: unknown,
-  override?: { level: (binding: InstallBinding) => ApprovalLevel; diff: PermissionDiff },
+  override?: {
+    level: (binding: InstallBinding) => ApprovalLevel; diff: PermissionDiff;
+    /** A patch activation's series lines and exact diff (lib/patchActivation.ts), added to the dialog. */
+    details?: string[]; exactDiff?: string;
+  },
   /** Where the approved Context keys are granted: GrantStore, the admin audit, the installation the app landed as. */
   contextGrants: () => Pick<core.AuthServices, 'grants' | 'audit'> & { installationOf(appId: string, scope: string): Promise<string | null> } = () => {
     const svc = core.getAuthServices();
@@ -108,11 +112,18 @@ export function installGate(
         console.warn(`[nexus] audit of the refused install of ${body.target ?? 'an app'} failed: ${(err as Error).message}`);
       }
     },
+    /** The approval consumed for this install, and who gave it (null before, or without one). */
+    consumed: (): { id: string | undefined; by: core.GrantedBy } | null => (approved ? { id: gate.consumed()?.id, by: approved.by } : null),
     needsApproval: (binding: InstallBinding, coreDiff: PermissionDiff) => {
       const diff = override?.diff ?? coreDiff;
       return gate.needsApproval({
         action: binding.action, payload: binding, level: override ? override.level(binding) : installLevel(binding, diff),
-        display: (by) => installDisplay(binding, diff, by),
+        display: (by) => {
+          const d = installDisplay(binding, diff, by);
+          return override?.details || override?.exactDiff
+            ? { ...d, details: [...d.details, ...(override.details ?? [])], ...(override.exactDiff ? { diff: override.exactDiff } : {}) }
+            : d;
+        },
       }, { diff });
     },
   };
@@ -163,6 +174,14 @@ export async function runInstall(
   } catch (err) {
     // Refused before approval, nothing written (e.g. foreign install inputs): the D105 body, 400.
     if (err instanceof core.InstallRefusedError) return errorResponse(400, err.body);
+    // Phase 7a: an activation that is busy, failed before the swap, or cannot switch atomically says so.
+    const e = err as Error & { code?: string; heldBy?: unknown; step?: string };
+    const activation = e.code === core.ACTIVATION_BUSY ? 409 : e.code === 'install-prepare-failed' ? 422 : e.code === core.INSTALL_NOT_ATOMIC ? 503 : 0;
+    if (activation) {
+      return json({
+        error: e.message, code: e.code, ...(e.heldBy ? { heldBy: e.heldBy } : {}), ...(e.step ? { step: e.step } : {}),
+      }, activation);
+    }
     // D105 Pass B (review row 29): 422 manifest-invalid, 403 registry-login, 409 scope-immutable, … instead of a 500.
     if (reader) return nexusFailure(reader, err);
     const { status, body } = nexusFailureBody(err, 'app');

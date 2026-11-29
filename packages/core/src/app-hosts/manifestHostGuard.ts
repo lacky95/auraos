@@ -10,7 +10,7 @@
  * in by the composition root, so this module never imports the schema).
  * System-scope manifests are trusted as shipped.
  */
-import { isProtectedHostName } from './hostRules.js';
+import { isProtectedHostName } from '../types/hostRules.js';
 
 interface HostHolder { id: string; hosts: ReadonlyArray<{ name: string }> }
 
