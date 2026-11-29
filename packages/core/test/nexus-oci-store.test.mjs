@@ -112,7 +112,7 @@ test('D96 RC6: a config-shaped file with credential content is withheld whatever
   const dir = appDir({
     'app.manifest.json': '{"id":"a","context":["GITHUB_TOKEN"]}',
     '.acme-agent/session.json': '{"oauth":{"accessToken":"opaque-abcdefghijklmnop"}}',  // an unknown tool's login, unknown name
-    'conf/app.toml': '[upstream]\nurl = "https://bot:hunter2pass@git.example/x"\n',
+    'conf/app.toml': '[upstream]\nurl = "https://bot:placeholder-pass@git.example/x"\n',  // a placeholder value (security-check PLACEHOLDER)
     'deploy/key.yaml': 'tls:\n  cert: |\n    -----BEGIN EC PRIVATE KEY-----\n',
     '.eslintrc.json': '{"rules":{}}', 'src/tokens.css': ':root{--token-a: 1px}', 'package.json': '{"dependencies":{"js-tokens":"^4.0.0"}}',
   });
