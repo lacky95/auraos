@@ -541,6 +541,16 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/terminal/sessions/screen': {
     methods: { GET: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.screen.read'], guard: 'rule' }) },
   },
+  // Programmatic input (5.16): both grants; forwarded to the Terminal, audited (lib/terminalInput.ts).
+  // New, so held to its rule in every mode.
+  '/api/terminal/sessions/input': {
+    methods: { POST: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.sessions.input'], guard: 'rule' }) },
+  },
+  // An agent's raw Claude Code transcript: both grants; the shell finds the file (lib/terminalTranscript.ts).
+  // New, so held to its rule in every mode.
+  '/api/terminal/sessions/transcript': {
+    methods: { GET: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.agent.transcript.read'], guard: 'rule' }) },
+  },
   // TerminalX's agent watch: the sessions' agent events, which the list already shows.
   // New in Phase 3, so held to their rule in every mode (`guard: 'rule'`).
   '/api/terminal/sessions/events': { methods: { GET: TERMINAL_AGENTS } },

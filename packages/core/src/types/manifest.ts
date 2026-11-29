@@ -64,6 +64,20 @@ export const BUILTIN_PERMISSIONS = [
    */
   'terminal.screen.read',
   /**
+   * Programmatic input into the owner's Terminal (5.16), together with
+   * `terminal.sessions.list`: type text and send keys into a listed session
+   * (`POST /api/terminal/sessions/input`). It acts as the owner, so every
+   * call is audited. Privileged like `terminal.embed`.
+   */
+  'terminal.sessions.input',
+  /**
+   * Read the raw Claude Code transcript (JSONL) of a listed Terminal
+   * session's agent, together with `terminal.sessions.list`
+   * (`GET /api/terminal/sessions/transcript`). The shell finds the file;
+   * the app never names a path. Privileged like `terminal.embed`.
+   */
+  'terminal.agent.transcript.read',
+  /**
    * Ask the owner to confirm an action in the shell's own dialog
    * (`osClient.user.confirm`, D49). The app gets back only whether the owner
    * confirmed and a single-use approval id; never a password. ENFORCED:
