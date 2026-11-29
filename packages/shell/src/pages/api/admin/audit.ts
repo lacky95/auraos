@@ -34,7 +34,8 @@ export const GET: APIRoute = async (ctx) => {
     return jsonResponse({ error: 'unknown-stream', message: 'stream is admin (default) or interface' }, 400);
   }
   const actor = await ownerAction(ctx, {
-    action: 'admin.read', payload: { view: 'audit', stream, limit }, level: 'session', title: 'Show the audit trail',
+    action: 'admin.read', payload: { view: 'audit', stream, limit }, level: 'session',
+    title: stream === 'interface' ? 'Show the interface call trail (calls through interface grants)' : 'Show the audit trail',
   });
   if (actor instanceof Response) return actor;
   const svc = core.getAuthServices();

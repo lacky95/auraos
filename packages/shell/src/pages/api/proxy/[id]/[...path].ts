@@ -4,7 +4,7 @@ import { browserDocumentRequest, plainProxyPath } from '../../../../../server/ho
 import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../server/shell-credentials.mjs';
 import { getAppManager, resolveProxyConfig, INTERFACE_PATH_KINDS, RELAY_CLAIM_HEADER } from '@aura/core';
 import type { AccessPrincipal } from '@aura/core';
-import { relayCaller, relayClaimFor, relayGrantNoteFor, type RelaySigner } from '../../../../lib/access/relay.ts';
+import { relayCaller, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../../../../lib/access/relay.ts';
 import { actingUser } from '../../../../lib/access/decide.ts';
 import { OWNER_AGENT_APPS, SESSION_HOST_APPS, bearerToken } from '../../../../lib/access/identify.ts';
 import { dropGrantNotes, interfaceGrantFor, recheckInterfaceGrant } from '../../../../lib/access/interfaceGrants.ts';
@@ -270,6 +270,7 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
   // path comes from `reqUrl.pathname` (above), which keeps it.
   const targetUrl = `http://${upHost}:${upPort}/${forwardPath}${reqUrl.search}`;
 
+  let relayOut: string | null = null;
   try {
     const headers = stripShellCredentials(new Headers(request.headers), 'proxy-http');
     headers.delete(APP_HOST_ROUTE_HEADER);
@@ -281,6 +282,7 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       appId: instance.appId, instanceId: instance.instanceId, method: request.method, path: `/${forwardPath}${reqUrl.search}`,
     }, relayCaller(locals?.access?.principal));
     if (relay) headers.set(RELAY_CLAIM_HEADER, relay);
+    relayOut = relay;
 
     // Tell the app which origin the caller used, before we drop the Host
     // header, so absolute URLs it builds don't name `aura-<instance>:<port>`,
@@ -318,8 +320,10 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       duplex: 'half',
     });
 
+    // P2: an owner-level note to a deputy lives exactly as long as this call (its response or stream, or an abort).
+    const ended = () => releaseRelayNote(relayOut);
     const gated = gate(upstream);
-    if (gated) return gated;
+    if (gated) { ended(); await upstream.body?.cancel().catch(() => {}); return gated; }
 
     // Node's fetch() decodes the body but keeps Content-Encoding; the length
     // no longer matches either.
@@ -346,11 +350,13 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       if (next !== null) outHeaders.set('location', next);
     }
 
-    return new Response(upstream.body ? wrapSafeStream(upstream.body) : null, {
+    if (!upstream.body) ended();
+    return new Response(upstream.body ? wrapSafeStream(upstream.body, ended) : null, {
       status:  upstream.status,
       headers: outHeaders,
     });
   } catch (err) {
+    releaseRelayNote(relayOut);
     if (isExpectedAbort(err)) return new Response(null, { status: 499 });
     console.error(`[proxy] fetch failed routing ${id} → ${targetUrl}: ${(err as Error).message}`);
     return jsonError(502, { error: 'upstream-failed', id });
@@ -397,20 +403,21 @@ function identityGate(upstream: Response, instance: { appId: string; instanceId:
  * and the read throws `TypeError: terminated` or a `UND_ERR_SOCKET`. We close
  * the stream cleanly instead so the response pipeline doesn't log noise.
  */
-function wrapSafeStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+function wrapSafeStream(body: ReadableStream<Uint8Array>, onEnd: () => void = () => {}): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
-        if (done) { controller.close(); return; }
+        if (done) { onEnd(); controller.close(); return; }
         controller.enqueue(value);
       } catch (err) {
+        onEnd();
         if (isExpectedAbort(err)) { controller.close(); return; }
         controller.error(err);
       }
     },
-    cancel(reason) { reader.cancel(reason).catch(() => { /* ignore */ }); },
+    cancel(reason) { onEnd(); reader.cancel(reason).catch(() => { /* ignore */ }); },
   });
 }
 

@@ -46,6 +46,16 @@ export const GRANT_INDEX_KEY = 'grant:idx';
 export const grantKey = (s: GrantSubject) => `grant:${s.kind}:${s.id}`;
 
 /**
+ * HSET `field` to `next` only while it still holds `expected`, in ONE step (Lua): a revoke
+ * (HDEL, or DEL of the emptied hash) or a re-grant between read and write is never undone,
+ * and an emptied hash is never recreated outside the index. True when written.
+ */
+const CAS_FIELD = "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then redis.call('HSET', KEYS[1], ARGV[1], ARGV[3]) return 1 end return 0";
+async function casField(r: Redis, key: string, f: string, expected: string, next: string): Promise<boolean> {
+  return (await r.eval(CAS_FIELD, 1, key, f, expected, next)) === 1;
+}
+
+/**
  * Permissions that only take effect when the owner grants them.
  * `notifications.read` (phase 5) additionally carries a read scope
  * (`GrantRecord.read`): which senders, and whether secret items count.
@@ -485,9 +495,8 @@ export class GrantStore {
     const first = rec.firstUsedAt === undefined;
     if (!first && rec.lastUsedAt !== undefined && at - rec.lastUsedAt < TOUCH_INTERVAL_MS) return { first, record: rec };
     const next: GrantRecord = { ...rec, ...(first ? { firstUsedAt: at } : {}), lastUsedAt: at };
-    // Compare-and-set by value: a re-grant or revoke meanwhile wins (its record is newer).
-    if ((await r.hget(key, f)) !== raw) return first ? null : { first: false, record: rec };
-    await r.hset(key, f, JSON.stringify(next));
+    // Compare-and-set by value, atomically: a re-grant or revoke meanwhile wins (its record is newer, or gone).
+    if (!(await casField(r, key, f, raw, JSON.stringify(next)))) return first ? null : { first: false, record: rec };
     return { first, record: next };
   }
 
@@ -507,9 +516,8 @@ export class GrantStore {
         let rec: GrantRecord;
         try { rec = JSON.parse(raw) as GrantRecord; } catch { continue; }
         if (!isGrantExpired(rec, now) || rec.expiredNotified) continue;
-        if ((await r.hget(key, f)) !== raw) continue;
         const next: GrantRecord = { ...rec, expiredNotified: true };
-        await r.hset(key, f, JSON.stringify(next));
+        if (!(await casField(r, key, f, raw, JSON.stringify(next)))) continue;
         out.push(next);
         this.emit({ subjectKind: rec.subject.kind, subjectId: rec.subject.id, permission: rec.permission, change: 'expired' });
       }

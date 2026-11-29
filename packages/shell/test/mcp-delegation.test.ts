@@ -789,3 +789,17 @@ test('the owner read API: GET /api/admin/audit takes stream admin (default) or i
   assert.equal(((await r.json()) as any).error, 'unknown-stream');
   // Who may read it is ownerAction's (an owner view), unchanged and covered by its own tests.
 });
+
+test('a grant that ended between the gate and the forward is never forwarded (re-checked once the follower listens)', async () => {
+  const h = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 1, result: { content: [] } }));
+  const res = await delegated(h, rpc('tools/call', 1, { name: 'list_windows', arguments: {} }), { live: async () => false });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json() as any).error, 'grant-ended');
+  assert.equal(h.fetched.length, 0, 'nothing reached the provider');
+  assert.equal(h.notes.size, 0, 'its note is released');
+  assert.ok(h.calls.some((c) => c.action === 'interface.call' && c.detail?.result === 'grant-ended'), 'the unanswered call is audited as grant-ended');
+  const throwing = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 1, result: {} }));
+  const r2 = await delegated(throwing, rpc('tools/list', 1), { live: async () => { throw new Error('facts unreadable'); } });
+  assert.equal(r2.status, 403, 'an unreadable re-check fails closed');
+  assert.equal(throwing.fetched.length, 0);
+});

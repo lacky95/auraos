@@ -57,12 +57,21 @@ export function chosenSubset(requested: readonly string[], chosen: unknown): str
  * The owner's whole choice for an approval whose display offered `offered`:
  * the kept items (when items were offered) and the expiry (when one was).
  */
+/** An expiry the dialog offered (never one it left out), resolved on the server. */
+function offeredExpiry(options: readonly string[], choice: unknown, now: number): number | null {
+  const option = choice && typeof choice === 'object' ? (choice as Partial<ExpiryChoice>).option : undefined;
+  if (typeof option !== 'string' || !options.includes(option)) {
+    throw new ApprovalChoiceError('invalid-expiry', `expiry must be one of the offered ${options.join(', ')}`);
+  }
+  return resolveExpiry(choice, now);
+}
+
 export function validateChoice(
   offered: ApprovalChoices, requestedItems: readonly string[], choice: unknown, now: number,
 ): { items?: string[]; expiresAt?: number | null } {
   const c = (choice && typeof choice === 'object' ? choice : {}) as ApprovalChoice;
   return {
     ...(offered.items ? { items: chosenSubset(requestedItems, c.items) } : {}),
-    ...(offered.expiry ? { expiresAt: resolveExpiry(c.expiry, now) } : {}),
+    ...(offered.expiry ? { expiresAt: offeredExpiry(offered.expiry.options, c.expiry, now) } : {}),
   };
 }

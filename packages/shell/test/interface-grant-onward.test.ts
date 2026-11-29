@@ -12,8 +12,8 @@ import { OsEventBus, RELAY_CLAIM_HEADER, signRelayClaim, type AccessPrincipal, t
 import { accessGate } from '../src/lib/access/enforce.ts';
 import { resolvePrincipal, type PrincipalDeps, type ResolvedPrincipal } from '../src/lib/access/identify.ts';
 import {
-  DELEGABLE_UI_ACTIONS, PROTECTED_TITLE, delegatedUiCommand, dropGrantNotes, interfaceGrantCheck, isDelegated, redactAppsListing,
-  redactOsValue, redactSnapshot, relayNotesInFlight,
+  DELEGABLE_UI_ACTIONS, MAX_GRANT_IN_FLIGHT, MAX_IN_FLIGHT_PER_GRANT, PROTECTED_TITLE, delegatedUiCommand, dropGrantNotes, interfaceGrantCheck,
+  isDelegated, readsOsRedacted, redactAppsListing, redactOsValue, redactSnapshot, registerRelayNote, relayNotesInFlight,
 } from '../src/lib/access/interfaceGrants.ts';
 import { relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../src/lib/access/relay.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
@@ -414,7 +414,7 @@ test('os KV for a delegated read: no protected window names in workspaces, no ti
     assert.equal(isDelegated(p as AccessPrincipal), false);
   }
   const route = readFileSync(new URL('../src/pages/api/kv/[...path].ts', import.meta.url), 'utf-8');
-  assert.match(route, /if \(namespace === 'os' && isDelegated\(locals\?\.access\?\.principal\)\) entry = \{ \.\.\.entry, value: redactOsValue\(key, entry\.value, viewAppOf\) \};/);
+  assert.match(route, /if \(namespace === 'os' && readsOsRedacted\(locals\?\.access\?\.principal, osReaderManager\(\)\)\) entry = \{ \.\.\.entry, value: redactOsValue\(key, entry\.value, viewAppOf\) \};/);
   // And the redacted read is what the delegable rule hands out: a delegated os read passes the gate.
   assert.equal(await refusedAs(env.w, who, '/api/kv/os/workspaces', '/api/kv/[...path]', { path: 'os/workspaces' }, 'GET'), null);
 });
@@ -425,4 +425,40 @@ test('the audit trails (both streams) refuse a delegated principal at the gate',
   for (const q of ['', '?stream=interface', '?stream=admin']) {
     assert.equal(await refusedAs(env.w, who, `/api/admin/audit${q}`, '/api/admin/audit', {}, 'GET'), 403, `GET /api/admin/audit${q}`);
   }
+});
+
+test('os KV: every app caller but a trusted system copy reads protected metadata redacted (the consumer itself too)', () => {
+  const mgr = { isTrustedSystemCopy: (id: string) => id === SHELL || id === 'com.aura.settings' };
+  assert.equal(readsOsRedacted(consumer(), mgr), true, 'the consumer reading the store itself');
+  assert.equal(readsOsRedacted(instancePrincipal('com.other.app', 'com.other.app-1'), mgr), true, 'any ordinary app');
+  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1', { sidecar: 'x' } as never), mgr), true, 'a sidecar');
+  assert.equal(readsOsRedacted(instancePrincipal(CONSUMER, `${CONSUMER}-1`, { delegation: { provider: SHELL } } as never), mgr), true, 'a delegated principal');
+  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1'), mgr), false, 'a trusted system copy');
+  assert.equal(readsOsRedacted({ kind: 'user', userId: 'default', role: 'owner', verification: 'verified' } as never, mgr), false, 'the owner');
+  assert.equal(readsOsRedacted(consumer(), null), true, 'no trust record: redacted');
+  assert.equal(readsOsRedacted(instancePrincipal('com.aura.settings', 'com.aura.settings-1'), { isTrustedSystemCopy: () => { throw new Error('x'); } }), true);
+});
+
+test('a preview instance of the consumer never holds the installed app\'s grant', async () => {
+  const env = live();
+  env.w.grant();
+  env.w.instances[`${CONSUMER}-1`] = { ...env.w.instances[`${CONSUMER}-1`]!, preview: { workspace: 'w1', startedAt: 'now' } } as never;
+  assert.equal((await interfaceGrantCheck(consumer(), 'instance-token', SHELL, ADDRESS, env.w.grantDeps)).ref, null);
+});
+
+test('in-flight budgets: one grant holds at most its share; granted callers never crowd out owner-level notes', () => {
+  dropGrantNotes();
+  const g = (a: string, n: string) => ({ p: PERMISSION, a, ci: `${a}-1`, ins: 'i', pins: 'p', op: 'tools/call:x', n });
+  const c = { instanceId: SHELL_1, method: 'POST', path: ADDRESS };
+  for (let i = 0; i < MAX_IN_FLIGHT_PER_GRANT; i++) assert.equal(registerRelayNote(`h${i}`, c, { grant: g(CONSUMER, `a${i}`), userId: 'default' }), true);
+  assert.equal(registerRelayNote('hx', c, { grant: g(CONSUMER, 'ax'), userId: 'default' }), false, 'one grant: no more than its share');
+  assert.equal(registerRelayNote('hy', c, { grant: g('com.other.app', 'b0'), userId: 'default' }), true, 'another grant still can');
+  // Fill the grant budget with many grants: an owner-level note still gets its place.
+  let k = 0;
+  for (let a = 0; registerRelayNote(`f${k}`, c, { grant: g(`io.flood${a}.app`, `f${k}`), userId: 'default' }); k++) if ((k + 1) % MAX_IN_FLIGHT_PER_GRANT === 0) a++;
+  assert.ok(relayNotesInFlight() >= MAX_GRANT_IN_FLIGHT, 'the grant budget is full');
+  assert.equal(registerRelayNote('agr1.owner.note', c), true, 'the owner\'s own call to the deputy is not refused');
+  dropGrantNotes();
+  releaseRelayNote('agr1.owner.note');
+  assert.equal(relayNotesInFlight(), 0);
 });

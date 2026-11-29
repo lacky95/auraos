@@ -152,7 +152,7 @@ export function relayGrantNoteFor(
   }
 }
 
-/** The relayed call of an owner-level claim ended (WP3's proxy, once its response or stream is done). Idempotent. */
+/** The relayed call of an owner-level claim ended (the proxy route, when its response or stream ends; App Host and WS relays rely on the window). Idempotent. */
 export { releaseRelayNote };
 
 /** How the shell's plain `.mjs` servers (WS proxy, App Hosts, terminal-embed) reach `relayClaimFor`: the one key, owned by server/access-bridge.mjs (`relayClaimOf`). */

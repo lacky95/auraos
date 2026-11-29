@@ -595,6 +595,21 @@ export async function forwardDelegated(call: DelegatedCall, deps: DelegationDeps
     finish();
   }, { events: GRANT_FOLLOW_EVENTS, deadline: grant.expiresAt, heartbeatMs: deps.heartbeatMs });
 
+  // The gate decided before the body was read: now that the follower listens, check the grant once more,
+  // so a revoke, an expiry or the switch going off in between is never forwarded.
+  let live = false;
+  try { live = await call.stillLive(); } catch { live = false; }
+  if (!live || ended) {
+    if (!ended) {
+      ended = true;
+      deps.sessions.dropGrant(grant);
+      try { deps.dropNotes?.(grant.key); } catch { /* the notes' TTL is the backstop */ }
+      void auditRefusal(deps, grant, 'grant-ended');
+    }
+    finish();
+    return json(403, { error: 'grant-ended', message: 'The interface grant was revoked, expired or suspended.' });
+  }
+
   let upstream: Response;
   try {
     upstream = await deps.fetch(call.targetUrl, {

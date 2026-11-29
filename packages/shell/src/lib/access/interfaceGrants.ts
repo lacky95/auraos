@@ -46,7 +46,7 @@ export interface InterfaceGrantDeps {
     isTrustedSystemCopy(appId: string): boolean;
     appGrantBinding(appId: string): Promise<AppGrantBinding>;
     installationIdOf(appId: string): Promise<string | null>;
-    getInstance(instanceId: string): { appId: string; instanceId: string; inPool?: boolean; owner?: string } | undefined;
+    getInstance(instanceId: string): { appId: string; instanceId: string; inPool?: boolean; preview?: unknown; owner?: string } | undefined;
     /** The relay key of an instance's current start (AppManager `relayKey`), for its notes. */
     relayKey?(instanceId: string): Buffer | null;
   } | null;
@@ -126,9 +126,10 @@ export async function interfaceGrantCheck(
     const entry = providedAt(mgr.getManifest(providerAppId), path);
     if (!entry) return no('not-applicable');
     if (entry.kind !== 'http/mcp' || entry.delegation === undefined) return no('not-delegable');
-    // The consumer instance is running, as that app, and is a user's (not an unclaimed pool member).
+    // The consumer instance is running, as that app, and is a user's (not an unclaimed pool member), and is the
+    // installed app (a Track P preview runs workspace code under the same id: never the installed app's grant).
     const inst = mgr.getInstance(p.instanceId);
-    if (!inst || inst.appId !== consumer || inst.inPool) return no('none');
+    if (!inst || inst.appId !== consumer || inst.inPool || inst.preview) return no('none');
     const permission = core.interfaceUsePermission(providerAppId, entry.name);
     const record = await deps.grants.get({ kind: 'app', id: consumer }, permission, core.userScope(p.userId), { includeExpired: true });
     const facts = await interfaceGrantFacts(consumer, providerAppId, entry.name, deps);
@@ -253,15 +254,44 @@ interface InFlight {
 }
 
 const inFlight = new Map<string, InFlight>();
-/** Never more than this many at once: a flood of relayed calls fails closed rather than grows the table. */
+/**
+ * Never more than this many at once: a flood of relayed calls fails closed rather than grows the table.
+ * Two budgets, so granted consumers can never crowd out the owner's own calls to a deputy: owner-level
+ * notes have MAX_IN_FLIGHT of their own; grant notes share MAX_GRANT_IN_FLIGHT, and one grant (one
+ * consumer app for one user) holds at most MAX_IN_FLIGHT_PER_GRANT of them.
+ */
 export const MAX_IN_FLIGHT = 10_000;
+export const MAX_GRANT_IN_FLIGHT = 2_000;
+export const MAX_IN_FLIGHT_PER_GRANT = 32;
+const counts = { owner: 0, grant: 0 };
+const perGrant = new Map<string, number>();
+const grantKeyOf = (e: InFlight): string | null => (e.kind === 'grant' && e.grant ? grantKey(e.grant.a, e.grant.p, e.userId ?? '') : null);
+
+function add(k: string, e: InFlight): void {
+  inFlight.set(k, e);
+  counts[e.kind]++;
+  const gk = grantKeyOf(e);
+  if (gk) perGrant.set(gk, (perGrant.get(gk) ?? 0) + 1);
+}
+
+function remove(k: string): void {
+  const e = inFlight.get(k);
+  if (!e) return;
+  inFlight.delete(k);
+  counts[e.kind]--;
+  const gk = grantKeyOf(e);
+  if (gk) {
+    const n = (perGrant.get(gk) ?? 1) - 1;
+    if (n > 0) perGrant.set(gk, n); else perGrant.delete(gk);
+  }
+}
 /** The longest a relayed call may keep its note: the relay's onward window (core RELAY_GRANT_TTL_S). */
 const NOTE_WINDOW_MS = core.RELAY_GRANT_TTL_S * 1000;
 
 const digest = (note: string): string => `o:${createHash('sha256').update(note).digest('base64url')}`;
 
 function sweep(now: number): void {
-  for (const [k, e] of inFlight) if (e.until <= now) inFlight.delete(k);
+  for (const [k, e] of inFlight) if (e.until <= now) remove(k);
 }
 
 /** The claim's payload, unverified (to find its kind); null if it isn't one. */
@@ -285,7 +315,7 @@ export function registerRelayNote(
   now = Date.now(),
 ): boolean {
   sweep(now);
-  if (inFlight.size >= MAX_IN_FLIGHT) return false;
+  if (extra.grant ? counts.grant >= MAX_GRANT_IN_FLIGHT : counts.owner >= MAX_IN_FLIGHT) return false;
   const entry: InFlight = {
     kind: extra.grant ? 'grant' : 'owner',
     providerInstanceId: call.instanceId,
@@ -295,7 +325,11 @@ export function registerRelayNote(
     ...(extra.grant ? { grant: { ...extra.grant } } : {}),
     ...(extra.userId ? { userId: extra.userId } : {}),
   };
-  inFlight.set(extra.grant ? extra.grant.n : digest(note), entry);
+  const gk = grantKeyOf(entry);
+  if (gk && (perGrant.get(gk) ?? 0) >= MAX_IN_FLIGHT_PER_GRANT) return false;
+  const k = extra.grant ? extra.grant.n : digest(note);
+  remove(k);
+  add(k, entry);
   return true;
 }
 
@@ -304,7 +338,7 @@ export function releaseRelayNote(note: string | null | undefined): void {
   if (!note) return;
   const c = claimPayload(note);
   const n = c?.g && typeof (c.g as RelayGrant).n === 'string' ? (c.g as RelayGrant).n : null;
-  inFlight.delete(n ?? digest(note));
+  remove(n ?? digest(note));
 }
 
 /**
@@ -316,7 +350,7 @@ export function releaseRelayNote(note: string | null | undefined): void {
 export function dropGrantNotes(key?: string): void {
   for (const [k, e] of inFlight) {
     if (e.kind !== 'grant' || !e.grant) continue;
-    if (key === undefined || grantKey(e.grant.a, e.grant.p, e.userId ?? '') === key) inFlight.delete(k);
+    if (key === undefined || grantKey(e.grant.a, e.grant.p, e.userId ?? '') === key) remove(k);
   }
 }
 
@@ -535,6 +569,19 @@ export function redactSnapshot(result: unknown): unknown {
  * `viewApp` is the kernel's own record of a view id (an activity's app, or
  * an activity-less instance's), null when it has none.
  */
+/**
+ * Whether a caller reads `os` values with protected windows' metadata redacted (P3/P4: hidden in every
+ * listing): a delegated principal, and every other app caller that is not a trusted system copy (the
+ * consumer reading the store itself, any ordinary app, any sidecar). The owner's own session, the
+ * operator and the system apps (the desktop's own readers, owner agents) read them unchanged.
+ */
+export function readsOsRedacted(p: AccessPrincipal | null | undefined, mgr: { isTrustedSystemCopy(appId: string): boolean } | null): boolean {
+  if (!p || p.kind !== 'instance') return false;
+  const i = p as InstancePrincipal;
+  if (isDelegated(i) || i.sidecar) return true;
+  try { return mgr?.isTrustedSystemCopy(i.appId) !== true; } catch { return true; }
+}
+
 export function redactOsValue(key: string, value: unknown, viewApp: (viewId: string) => string | null): unknown {
   const hidden = new Set<string>();
   const reduced = reduceProtected(value, hidden);

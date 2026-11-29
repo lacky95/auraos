@@ -182,6 +182,29 @@ test('touch: first use exactly once, last use at most once a minute, never on an
   clock = start;
 });
 
+test('touch and expireDue never undo a revoke that lands between their read and their write (atomic CAS)', async () => {
+  // A store whose write step first lets the owner revoke: the revoke must win, the key must stay gone.
+  let race = null;
+  const racing = new Proxy(redis, { get(target, prop) {
+    if (prop === 'eval') return async (...a) => { if (race) { const r = race; race = null; await r(); } return target.eval(...a); };
+    const v = target[prop];
+    return typeof v === 'function' ? v.bind(target) : v;
+  } });
+  const store = new GrantStore(() => racing, now);
+  await give({ expiresAt: clock + 3_600_000 });
+  race = () => grants.revoke(APP, PERM, SCOPE);
+  assert.equal(await store.touch(APP, PERM, SCOPE), null, 'the revoked record is not touched back');
+  assert.equal(await grants.get(APP, PERM, SCOPE, { includeExpired: true }), null, 'still revoked');
+  assert.equal(await redis.exists(`grant:app:${APP.id}`), 0, 'the emptied hash is not recreated outside the index');
+  // expireDue: a revoke between its scan and its write wins too.
+  await give({ expiresAt: clock + 1000 });
+  clock += 2000;
+  race = () => grants.revoke(APP, PERM, SCOPE);
+  assert.deepEqual(await store.expireDue(), [], 'nothing announced for a record revoked meanwhile');
+  assert.equal(await grants.get(APP, PERM, SCOPE, { includeExpired: true }), null);
+  assert.equal(await redis.exists(`grant:app:${APP.id}`), 0);
+});
+
 test('revokeMatching drops every grant of a provider (provider deleted)', async () => {
   await give();
   const other = { kind: 'app', id: 'com.example.other' };
@@ -286,6 +309,9 @@ test('the owner keeps a non-empty subset of what was requested, never more', () 
   const offered = { items: req.map((id) => ({ id, label: id })), expiry: { options: EXPIRY_OPTIONS, default: '24h' } };
   assert.deepEqual(validateChoice(offered, req, { items: ['zoom'], expiry: { option: '1h' } }, t), { items: ['zoom'], expiresAt: t + 3_600_000 });
   assert.deepEqual(validateChoice({}, [], { items: ['x'] }, t), {}, 'an approval without choices takes none');
+  const short = { ...offered, expiry: { options: ['15m', '1h'], default: '15m' } };
+  assert.throws(() => validateChoice(short, req, { items: ['zoom'], expiry: { option: 'never' } }, t), (e) => e.code === 'invalid-expiry', 'an expiry the dialog did not offer');
+  assert.deepEqual(validateChoice(short, req, { items: ['zoom'], expiry: { option: '1h' } }, t), { items: ['zoom'], expiresAt: t + 3_600_000 });
 });
 
 // ── manifest and switch ──────────────────────────────────────────────────────
