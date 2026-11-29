@@ -49,7 +49,8 @@ import { EMBED_PERMISSION, browserShaped, liveAppView, liveGrantFollower, viewRe
 import { handleAppGateway, handleAppGatewayUpgrade, serveAppRuntime } from './app-gateway.mjs';
 import { isOwnerUiInstallation, ownerUiApp, signOwnerSsrClaim } from './gateway-identity.mjs';
 import {
-  OWN_API_RE, browserBoundaryError, classifyHost, hostListed, hostParses, hostPolicy, isShellOrigin, originOf, requestEdge,
+  OWN_API_RE, browserBoundaryError, browserDocumentRequest, classifyHost, hostListed, hostParses, hostPolicy, isShellOrigin, originOf,
+  requestEdge,
 } from './host-policy.mjs';
 import { manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
 import { stripCookies, stripShellCredentials } from './shell-credentials.mjs';
@@ -285,17 +286,54 @@ const hasDomainAttribute = (value) => String(value).split(';').slice(1).some((a)
  */
 function appResponseHeaders(rawHeaders, frameAncestors, opts) {
   const hostOnly = opts?.hostOnly === true;
+  const referrerPolicy = opts?.referrerPolicy ?? null;
   const out = [];
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
     const name = rawHeaders[i].toLowerCase();
     if (HOP_BY_HOP.has(name) || name === 'x-frame-options' || name.startsWith('x-aura-')) continue;
+    if (referrerPolicy && name === 'referrer-policy') continue;
     if (name === 'set-cookie' && AURA_COOKIES_LC.has(setCookieName(rawHeaders[i + 1]))) continue;
     if (name === 'set-cookie' && hostOnly && hasDomainAttribute(rawHeaders[i + 1])) continue;
     out.push(rawHeaders[i], rawHeaders[i + 1]);
   }
   // A second policy can only narrow the app's own.
   out.push('content-security-policy', `frame-ancestors ${frameAncestors.join(' ')}`);
+  if (referrerPolicy) out.push('referrer-policy', referrerPolicy);
   return out;
+}
+
+/**
+ * D104 apps.embed (owner decision 12): the Referrer-Policy of every response
+ * on an embed origin. It keeps the frame's own navigations' Referer (the
+ * embed origin) and the consumer's origin on the handoff redirect, which the
+ * plain-HTTP document check below needs; nothing beyond an origin leaves.
+ */
+const EMBED_REFERRER_POLICY = 'strict-origin-when-cross-origin';
+
+/** The origin of a Referer header, or null. */
+function refererOrigin(value) {
+  try { return value ? new URL(String(value)).origin : null; } catch { return null; }
+}
+
+/**
+ * Why a request on an embed origin is no frame's document (a top-level visit),
+ * or null (owner decision 12, fail-closed). With Fetch Metadata (HTTPS,
+ * localhost) only an `iframe`/`frame` destination is a document here. Without
+ * it (plain HTTP) a document request is served only when its Referer is this
+ * embed origin itself (the frame's own navigation) or one of the consumer's
+ * App Host origins (the frame being loaded): a typed URL, a bookmark or a
+ * foreign link (no Referer, or another) is refused. A consumer page that
+ * strips its referrer on plain HTTP therefore gets no frame.
+ */
+export function embedNavigationRefusal(req, embedOrigin, consumerOrigins) {
+  const dest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase();
+  if (dest) return dest === 'document' ? 'top-level' : null;
+  const header = (n) => req.headers[n];
+  const html = /text\/html/i.test(String(req.headers.accept ?? '')) && (req.method === 'GET' || req.method === 'HEAD');
+  if (!browserDocumentRequest(req.method, header) && !html) return null;
+  const from = refererOrigin(req.headers.referer);
+  if (from && (from === embedOrigin || consumerOrigins.includes(from))) return null;
+  return 'no-frame-referer';
 }
 
 // ── the router ──────────────────────────────────────────────────────────────
@@ -751,7 +789,7 @@ export function createAppHostRouter({
     if (!entry && next) {
       return appSession(route, req, edge).then((session) => {
         if (!session) return refuse();
-        res.writeHead(303, { location: next, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        res.writeHead(303, { location: next, 'cache-control': 'no-store', 'referrer-policy': route.to === 'embed' ? EMBED_REFERRER_POLICY : 'no-referrer' });
         res.end();
       });
     }
@@ -783,7 +821,8 @@ export function createAppHostRouter({
         location,
         'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=${sameSite}`,
         'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
+        // On an embed origin the redirected document keeps the consumer's origin as its Referer (the HTTP frame check).
+        'referrer-policy': route.to === 'embed' ? EMBED_REFERRER_POLICY : 'no-referrer',
       });
       res.end();
     });
@@ -802,10 +841,17 @@ export function createAppHostRouter({
     const path = url.split(/[?#]/, 1)[0];
     if (path === AURA_RESERVED_PATHS.handoff) return redeemHandoff(route, req, res, edge, pageHeaders);
 
-    // D104 (decision 12): an embed origin is a frame's only. A top-level navigation to it (where the browser says
-    // so, Fetch Metadata) gets a safe page, never the target with the frame's authority.
-    if (route.to === 'embed' && String(req.headers['sec-fetch-dest'] ?? '') === 'document') {
-      return page(403, 'Shown only inside another app', 'This address shows an app inside the app that embeds it. Open the app from the AuraOS desktop instead.');
+    // D104 (decision 12): an embed origin is a frame's only. A top-level visit (Fetch Metadata says `document`; on
+    // plain HTTP a document without a frame Referer) gets a safe page, never the target with the frame's authority.
+    if (route.to === 'embed') {
+      let consumers = [];
+      try {
+        consumers = (await (await viewDecisions()).consumerLabels(route.embed, { appId: route.record.appId, installationId: route.record.installationId }))
+          .map((l) => { const h = buildAppHost(l, route.base); return h ? originOf(edge.scheme, h) : null; }).filter(Boolean);
+      } catch { consumers = []; }
+      if (embedNavigationRefusal(req, edge.origin, consumers)) {
+        return page(403, 'Shown only inside another app', 'This address shows an app inside the app that embeds it. Open the app from the AuraOS desktop instead.');
+      }
     }
     const session = await appSession(route, req, edge);
     const stale = session ? null : staleViews.get(req);
@@ -872,7 +918,10 @@ export function createAppHostRouter({
     const { ancestors, embedders } = await frameAncestors(route, edge, session, url, req.headers['sec-fetch-dest']);
     // The embed document still needs the grant its code was issued under.
     if (session.embed && path === '/' && embedders === 0) return page(403, 'Request refused', 'This embedded session is no longer granted.');
-    pipeHttp(route.label, t, req, res, headers, (raw) => appResponseHeaders(raw, ancestors));
+    // An embed origin: the app's own Set-Cookie stays host-only there (no Domain spill to its label or siblings),
+    // and the Referrer-Policy keeps the frame's navigations recognisable (embedNavigationRefusal).
+    const embedOpts = route.to === 'embed' ? { hostOnly: true, referrerPolicy: EMBED_REFERRER_POLICY } : undefined;
+    pipeHttp(route.label, t, req, res, headers, (raw) => appResponseHeaders(raw, ancestors, embedOpts));
   }
 
   async function serveHostUpgrade(route, req, socket, head, edge) {

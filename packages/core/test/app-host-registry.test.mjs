@@ -1173,7 +1173,10 @@ test('embed labels: never a manifest host or a taken label, never a slot-label s
 
 test('embed labels: the hostname matrix: every supported desktop host carries them within 63, and xN slots of the longest names too', () => {
   const label = proposeEmbedHostName(randomUUID(), randomUUID());
-  for (const desk of ['os.aura.localhost', 'aura.localhost', '10-201-1-2.nip.io:3000', '127-0-0-1.nip.io:3000', '10-100-0-2.nip.io',
+  // Bare aura.localhost carries no App Hosts at all (D44: the desktop moves to os.aura.localhost): the same answer as a generated name.
+  assert.equal(buildAppHost(label, 'aura.localhost'), null);
+  assert.equal(buildAppHost('notes1a2b3c4d', 'aura.localhost'), null);
+  for (const desk of ['os.aura.localhost', 'os.aura.localhost:3000', '10-201-1-2.nip.io:3000', '127-0-0-1.nip.io:3000', '10-100-0-2.nip.io',
     'lukas-01.aura.int.lakner.io', 'aura.example.com:8443']) {
     const host = buildAppHost(label, desk);
     assert.ok(host, desk);

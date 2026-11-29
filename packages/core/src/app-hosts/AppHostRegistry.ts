@@ -606,14 +606,14 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       const field = instanceScopeKey(instanceScope);
       return retry('mintEmbedLabel', async () => {
         const pair = embedKey(tid, cid);
+        const [t, c] = await Promise.all([readInstallation(tid), readInstallation(cid)]);
+        if (t?.value.state !== 'active' || t.value.appId !== binding.targetAppId) throw new Error(`target installation ${tid} is not active`);
+        if (c?.value.state !== 'active' || c.value.appId !== binding.consumerAppId) throw new Error(`consumer installation ${cid} is not active`);
         const have = await redis().get(pair);
         if (have) {
           const raw = await redis().get(labelKey(have));
           if (raw && !('tombstone' in (JSON.parse(raw) as StoredLabel))) return have;
         }
-        const [t, c] = await Promise.all([readInstallation(tid), readInstallation(cid)]);
-        if (t?.value.state !== 'active' || t.value.appId !== binding.targetAppId) throw new Error(`target installation ${tid} is not active`);
-        if (c?.value.state !== 'active' || c.value.appId !== binding.consumerAppId) throw new Error(`consumer installation ${cid} is not active`);
         const tRaw = await redis().hget(hostsKey(tid), field);
         if (!tRaw || (JSON.parse(tRaw) as AppHostRecord).state !== 'active') throw new Error(`target installation ${tid} has no active host in ${field}`);
         const reserved = reservedNameSet();

@@ -22,4 +22,5 @@ export interface AppHostRouter {
 }
 export function createAppHostRouter(opts: AppHostRouterOptions): AppHostRouter;
 export function activityHeaders(url: string | undefined, instanceId: string): Record<string, string>;
+export function embedNavigationRefusal(req: { method?: string; headers: Record<string, unknown> }, embedOrigin: string, consumerOrigins: string[]): 'top-level' | 'no-frame-referer' | null;
 export function viewRequestRefusal(req: { method?: string; headers: Record<string, unknown> }, url: string, path: string): 'read-only' | 'not-through-target' | null;

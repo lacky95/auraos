@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import * as core from '@aura/core';
 import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
-import { createAppView, createGrantFollower, sweepEmbedLabels } from '../server/app-view.mjs';
+import { createAppView, createGrantFollower, sweepEmbedLabels, watchEmbedLabels } from '../server/app-view.mjs';
 import { requestAppEmbed, requestAppView, type AppViewRouteDeps } from '../src/lib/appView.ts';
 
 const listen = (s: http.Server) =>
@@ -44,6 +44,10 @@ const seen: Array<{ method: string; url: string; host: string; headers: http.Inc
 const upstream = http.createServer((req, res) => {
   seen.push({ method: req.method ?? '', url: req.url ?? '', host: String(req.headers['x-forwarded-host'] ?? ''), headers: req.headers });
   if (req.url === '/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: 1\n\n'); return; }
+  if (req.url === '/spill') {
+    res.writeHead(200, { 'content-type': 'text/html', 'referrer-policy': 'no-referrer', 'set-cookie': ['wide=1; Path=/; Domain=desk.example', 'own=1; Path=/'] });
+    return res.end('spill');
+  }
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end('board');
 });
@@ -243,6 +247,35 @@ test('a top-level navigation to an embed origin gets a safe page, never the targ
   assert.equal(seen.length, 0);
 });
 
+test('plain HTTP (no Fetch Metadata), fail-closed: a document is served only with the frame\'s own or its consumer\'s Referer', async () => {
+  const cookie = await embedCookie();
+  const nav = { cookie, 'upgrade-insecure-requests': '1', accept: 'text/html,application/xhtml+xml' };
+  const typed = await req(A_HOST, '/b/1', nav);
+  assert.equal(typed.status, 403, 'no Referer: a typed URL or a bookmark');
+  assert.match(typed.body, /Shown only inside another app/);
+  assert.equal((await req(A_HOST, '/b/1', { ...nav, referer: 'http://evil.example/x' })).status, 403, 'a foreign link');
+  assert.equal((await req(A_HOST, '/b/1', { ...nav, referer: `${B_ORIGIN}/` })).status, 403, 'another consumer is no referer for A');
+  assert.equal((await req(A_HOST, '/b/1', { ...nav, referer: `${ORIGIN}/` })).status, 403, 'nor the target\'s own window');
+  assert.equal(seen.length, 0);
+  const fromConsumer = await req(A_HOST, '/b/1', { ...nav, referer: `${A_ORIGIN2}/page` });
+  assert.equal(fromConsumer.status, 200, 'the consumer loading the frame');
+  assert.equal(fromConsumer.headers['referrer-policy'], 'strict-origin-when-cross-origin');
+  assert.equal((await req(A_HOST, '/b/2', { ...nav, referer: `${A_EMBED}/b/1` })).status, 200, 'the frame\'s own navigation');
+  // A sub-resource or an API call needs no Referer (it is no document).
+  assert.equal((await req(A_HOST, '/api/cards', { cookie, accept: 'application/json' })).status, 200);
+  // The handoff redirect keeps the consumer's origin as the next request's Referer.
+  const r = await req(A_HOST, `/_aura/handoff?code=${issueEmbed(A, A_INSTALL, A_LABEL)}&next=%2Fb%2F1`, { referer: `${A_ORIGIN}/` });
+  assert.equal(r.headers['referrer-policy'], 'strict-origin-when-cross-origin');
+});
+
+test('an app\'s Domain cookie or Referrer-Policy never leaves its embed origin unchanged', async () => {
+  const cookie = await embedCookie();
+  const r = await req(A_HOST, '/spill', { cookie });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['referrer-policy'], 'strict-origin-when-cross-origin', 'the app\'s no-referrer is replaced');
+  assert.deepEqual(r.headers['set-cookie'], ['own=1; Path=/'], 'a Domain cookie would reach the target\'s label and siblings');
+});
+
 test('two consumers: revoking one ends only its frame, sockets and streams; the other and the owner\'s own window keep working', async () => {
   const a = await embedCookie();
   const b = await embedCookie(B, B_INSTALL, B_LABEL);
@@ -363,6 +396,30 @@ test('sweep: a revoke retires exactly that consumer\'s embed labels whose grant 
   assert.deepEqual(retired, [A_LABEL], 'B\'s label untouched');
   manifests[TARGET] = { ...manifests[TARGET], composition: {} };
   assert.deepEqual(await sweepEmbedLabels(B, deps), [B_LABEL], 'the target withdrew its opt-in');
+});
+
+test('uninstall: the consumer\'s grants revoked on uninstall (permissions:changed) retire its embed origin through the shell subscription', async () => {
+  // GrantStore.revokeAppScope (the uninstall path, core app-host-registry tests) emits exactly this event per revoked
+  // grant on core's OsEventBus; the shell's subscription sweeps, never an AppManager hook.
+  const listed: Record<string, Array<{ label: string; binding: any }>> = {
+    [A_INSTALL]: [{ label: A_LABEL, binding: bindingOf(A, A_INSTALL) }],
+    [B_INSTALL]: [{ label: B_LABEL, binding: bindingOf(B, B_INSTALL) }],
+  };
+  const retired: string[] = [];
+  const sweeps: Array<Promise<string[]>> = [];
+  const off = await watchEmbedLabels({
+    bus: core.OsEventBus as never, view,
+    registry: () => ({ listEmbedLabels: async (id) => listed[id] ?? [], retireEmbedLabel: async (l) => { retired.push(l); return true; } }),
+    swept: (d) => sweeps.push(d),
+  });
+  try {
+    delete grants[A];   // revokeAppScope dropped A's grants
+    core.OsEventBus.emit('permissions:changed' as never, { subjectKind: 'app', subjectId: A, permission: 'apps.embed', change: 'revoked' } as never);
+    core.OsEventBus.emit('permissions:changed' as never, { subjectKind: 'app', subjectId: A, permission: 'notifications.popup', change: 'revoked' } as never);
+    await Promise.all(sweeps);
+    assert.equal(sweeps.length, 1, 'only an apps.embed change sweeps');
+    assert.deepEqual(retired, [A_LABEL], 'A\'s origin retired; B\'s untouched');
+  } finally { off(); }
 });
 
 // ── the handoff route ──────────────────────────────────────────────────────

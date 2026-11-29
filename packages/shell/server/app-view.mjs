@@ -262,18 +262,24 @@ const EMBED_WATCH = Symbol.for('aura.appEmbed.watch');
  * `permissions:changed`), and the registry's retire of either installation
  * tombstones its embed labels itself.
  */
-export async function watchEmbedLabels() {
-  if (globalThis[EMBED_WATCH]) return;
-  globalThis[EMBED_WATCH] = true;
-  const c = await core();
-  const view = await liveAppView();
-  const registry = () => c.getAppHostServices().registry;
-  c.OsEventBus.on('permissions:changed', (ev) => {
+export async function watchEmbedLabels(deps = null) {
+  if (!deps) {
+    if (globalThis[EMBED_WATCH]) return () => {};
+    globalThis[EMBED_WATCH] = true;
+  }
+  const c = deps ? null : await core();
+  const bus = deps?.bus ?? c.OsEventBus;
+  const view = deps?.view ?? await liveAppView();
+  const registry = deps?.registry ?? (() => c.getAppHostServices().registry);
+  const onChange = (ev) => {
     if (ev?.subjectKind !== 'app' || ev.permission !== EMBED_PERMISSION) return;
-    void sweepEmbedLabels(ev.subjectId, {
+    const done = sweepEmbedLabels(ev.subjectId, {
       view,
       listEmbedLabels: (id) => registry().listEmbedLabels(id),
       retireEmbedLabel: (label) => registry().retireEmbedLabel(label),
-    }).catch((err) => console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}`));
-  });
+    }).catch((err) => { console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}`); return []; });
+    deps?.swept?.(done);
+  };
+  bus.on('permissions:changed', onChange);
+  return () => bus.off('permissions:changed', onChange);
 }

@@ -47,4 +47,9 @@ export function sweepEmbedLabels(consumer: string, deps: {
   listEmbedLabels(installationId: string): Promise<Array<{ label: string; binding: import('@aura/core').AppHostEmbedBinding }>>;
   retireEmbedLabel(label: string): Promise<boolean>;
 }): Promise<string[]>;
-export function watchEmbedLabels(): Promise<void>;
+export function watchEmbedLabels(deps?: {
+  bus: { on(ev: 'permissions:changed', fn: (e: any) => void): unknown; off(ev: 'permissions:changed', fn: (e: any) => void): unknown };
+  view: AppView;
+  registry: () => { listEmbedLabels(id: string): Promise<Array<{ label: string; binding: import('@aura/core').AppHostEmbedBinding }>>; retireEmbedLabel(label: string): Promise<boolean> };
+  swept?: (done: Promise<string[]>) => void;
+} | null): Promise<() => void>;
