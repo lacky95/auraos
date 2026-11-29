@@ -184,6 +184,9 @@ const { apps, enabledMap = {} } = Astro.props;
     background: transparent;
     animation: aura-chip-active-pulse 1.4s ease-in-out infinite;
   }
+  @media (prefers-reduced-motion: reduce) {
+    .nav-entry-btn[data-mode="active"] { animation: none; box-shadow: 0 0 10px var(--aura-color-primary); }
+  }
   @keyframes aura-chip-active-pulse {
     0%, 100% { box-shadow: 0 0  4px var(--aura-color-primary); }
     50%      { box-shadow: 0 0 18px var(--aura-color-primary); }

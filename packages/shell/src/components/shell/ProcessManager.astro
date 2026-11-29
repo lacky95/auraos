@@ -88,7 +88,10 @@ import Icon from '../ui/Icon.astro';
     background: var(--aura-color-primary);
     box-shadow: var(--aura-glow-primary);
     border-radius: 50%;
-    animation: pm-pulse 1.6s ease-in-out infinite;
+    /* A few pulses when the first process appears, then a static dot: an
+       infinite pulse here restyled the page ~60x a second for as long as
+       anything ran, on the main thread every app frame shares (iPad). */
+    animation: pm-pulse 1.6s ease-in-out 3;
   }
   .pm-toggle-icon { line-height: 1; }
 
@@ -126,6 +129,14 @@ import Icon from '../ui/Icon.astro';
   /* "Show" flashes the panel see-through for ~1.5s so the revealed window
      is visible behind it; pointer-events off so clicks reach the window. */
   .pm-panel.pm-see-through { opacity: 0.4; }
+  /* The status dots and placeholders below pulse forever; `visibility:
+     hidden` does not stop a CSS animation, so the closed panel would keep
+     restyling the page. Animate only while it is open. */
+  .pm-panel[aria-hidden="true"] * { animation: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    .pm-toggle[data-has-instances="true"]::after,
+    .pm-panel * { animation: none !important; }
+  }
   /* Feedback when a "Show" target has no live window to reveal. */
   @keyframes pm-noshow-shake { 0%,100%{transform:translateX(0);} 25%{transform:translateX(-3px);} 75%{transform:translateX(3px);} }
   .pm-action-btn.pm-noshow {

@@ -2475,9 +2475,12 @@ let initialTimeZone: string = '';
     background: var(--aura-color-warning, #d8a657);
     border: 1px solid var(--aura-color-warning, #d8a657);
     cursor: pointer;
-    animation: aura-reload-pending-pulse 1.6s ease-in-out infinite;
+    /* Pulses for ~10 s when it appears, then stays lit: a pending reload can
+       wait for hours, and an infinite pulse restyles the page every frame. */
+    animation: aura-reload-pending-pulse 1.6s ease-in-out 6;
   }
   .reload-pending-chip[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) { .reload-pending-chip { animation: none; opacity: 1; } }
   .reload-pending-chip:hover,
   .reload-pending-chip:focus-visible { box-shadow: var(--aura-glow-primary); outline: none; }
   @keyframes aura-reload-pending-pulse {
