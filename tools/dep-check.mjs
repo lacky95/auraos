@@ -599,6 +599,40 @@ for (const r of CONTRACT_DATA_ONLY) {
   }
 }
 
+// ── facade-thin (D97 §3.3; Phase 8, enforced from D7) ─────────────────────────
+// AppManager.ts becomes coordination only: it imports module contracts (index.ts, types.ts, the contract leaves) and
+// Foundation, no fs, child_process, kv-store, Docker or runtime files; it holds no private state (only the public
+// module handles the facade-surface golden keeps); it stays under FACADE_MAX_LINES. Defined now so wave 1 can watch
+// the number fall; REPORT-ONLY until D7 lands the facade (today every line of the class is a finding, so it can
+// neither fail nor be baselined meaningfully). D7 sets FACADE_THIN_ENFORCED = true in the same commit.
+const FACADE_THIN_ENFORCED = false;
+const FACADE_MAX_LINES = 700;
+Object.assign(RULES, {
+  'facade-thin': `core/src/app-manager/AppManager.ts is a facade: runtime imports only of module index.ts/types.ts/contract leaves and Foundation (no node:fs, node:child_process, @aura/kv-store, Docker or runtime files), no private fields, at most ${FACADE_MAX_LINES} lines (D97 §3.3). Report-only until D7.`,
+});
+const facadeFindings = [];
+{
+  const FACADE = 'core/src/app-manager/AppManager.ts';
+  const ff = files.get(FACADE);
+  const note = (key, line, detail) => (FACADE_THIN_ENFORCED ? add('facade-thin', key, { from: FACADE, line, detail }) : facadeFindings.push({ key: `facade-thin: ${key}`, line, detail }));
+  if (ff) {
+    const FOUNDATION_MODS = new Set([...sectorOf].filter(([, sec]) => sec === 'foundation').map(([m]) => m));
+    const isContract = (t) => /\/(index|types|[\w-]+-types|contracts)\.ts$/.test(t) || (typeof CONTRACT_DATA_ONLY !== 'undefined' && CONTRACT_DATA_ONLY.has(t));
+    for (const e of edges) {
+      if (e.from !== FACADE || e.type) continue;
+      if (e.ext ? /^(node:)?(fs|child_process)(\/|$)|^@aura\/kv-store|^dockerode/.test(e.spec) : e.res.kind === 'workspace' && e.res.pkg === 'kv-store') note(`imports ${e.spec}`, e.line, 'no fs, child_process, kv-store or Docker in the facade');
+      else if (e.to?.startsWith('core/') && !isContract(e.to) && !FOUNDATION_MODS.has(files.get(e.to)?.module)) note(`imports ${e.to}`, e.line, 'import the module contract (index.ts / types.ts), not an implementation file');
+    }
+    const { parseClassSurface } = await import('./arch/class-surface.mjs');
+    const surface = parseClassSurface(readFileSync(ff.path, 'utf8'), 'AppManager');
+    for (const m of surface.members) if (m.kind === 'field' && m.visibility !== 'public') note(`private field ${m.name}`, m.line, 'the facade holds module handles only');
+    if (ff.lines > FACADE_MAX_LINES) note(`${ff.lines} lines`, 1, `over ${FACADE_MAX_LINES}`);
+  }
+}
+if (!FACADE_THIN_ENFORCED && flag('report') && !flag('json')) {
+  console.log(`facade-thin (report-only until D7): ${facadeFindings.length} finding(s): imports ${facadeFindings.filter((x) => x.key.includes(': imports ')).length}, private fields ${facadeFindings.filter((x) => x.key.includes('private field')).length}, size ${facadeFindings.filter((x) => / lines$/.test(x.key)).map((x) => x.key.split(': ')[1]).join('') || 'ok'}`);
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };
