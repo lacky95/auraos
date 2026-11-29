@@ -679,5 +679,5 @@ test('fresh install: a link where a home or a parent belongs is refused, never f
   symlinkSync(elsewhere, join(d2, 'aura/apphomes/inst-1'));
   await assert.rejects(resolver(d2).resolve(req({})), (e) => e.reason === 'home-unsafe');
   assert.deepEqual(readdirSync(elsewhere), []);
-  assert.throws(() => ensureHomeDir(d2, join(d2, 'aura/home/../apphomes/x'), APP), (e) => e.reason === 'home-unsafe');
+  assert.throws(() => ensureHomeDir(d2, `${d2}/aura/home/../apphomes/x`, APP), (e) => e.reason === 'home-unsafe', 'an unnormalized path is refused');
 });
