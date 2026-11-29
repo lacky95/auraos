@@ -279,9 +279,13 @@ test('route: the System Terminal asks too; the host operator acts directly', asy
 
 test('route: env, record and reserved options are not written here; bad input is refused before asking', async () => {
   caller = OPERATOR;
-  const env409 = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'enforce' }), deps()));
+  const env409 = await read(await putSecurityOption(req('PUT', { id: 'lifecycle-strict', value: 'strict' }), deps()));
   assert.deepEqual([env409.status, env409.body.error], [409, 'set-on-host']);
-  assert.match(env409.body.message, /AURA_ACCESS_ENFORCE in compose\/\.env, then restart/);
+  assert.match(env409.body.message, /AURA_LIFECYCLE_STRICT in compose\/\.env, then restart/);
+  // Q-P8-3: the access mode is a switch file the first boot writes; the host variable wins over it.
+  const file409 = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'enforce' }), deps()));
+  assert.deepEqual([file409.status, file409.body.error], [409, 'own-setting']);
+  assert.match(file409.body.message, /\/data\/aura\/access-enforce; AURA_ACCESS_ENFORCE on the host wins/);
   assert.equal((await putSecurityOption(req('PUT', { id: 'password-policy', value: true }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'access-profile', value: 'zero-trust' }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'nope', value: true }), deps())).status, 404);

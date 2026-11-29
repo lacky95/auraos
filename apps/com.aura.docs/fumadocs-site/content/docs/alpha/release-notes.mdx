@@ -56,8 +56,9 @@ gate; drop what is fixed, add what is new)*:
   them). Use the container runtime.
 - **One owner, one system.** Members, connected systems, OIDC and
   production headless are beta ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
-- **Enforcement:** not every permission is enforced yet, and route
-  enforcement depends on the `access-enforce` option
+- **Enforcement:** not every permission is enforced yet. Route enforcement
+  (`access-enforce`) is `enforce` on a new installation; an installation
+  upgraded from before keeps its mode (`report` unless you set it)
   ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
 - **Manifest `dependencies`** are declarations only: the installer does not
   install or refuse by them.

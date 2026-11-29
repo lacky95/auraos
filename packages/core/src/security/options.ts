@@ -83,11 +83,13 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
     id: 'access-enforce',
     title: 'Access enforcement',
-    description: 'What the route access manifest does. off: no access report. report (default): every decision is counted in '
-      + '`aura admin access-report`, nothing is refused because of it. enforce: what the manifest denies is refused. '
-      + 'App Host gateway calls are enforced in every mode.',
-    type: 'enum', values: ['off', 'report', 'enforce'], default: 'report', source: 'env', env: 'AURA_ACCESS_ENFORCE',
-    restartRequired: true, change: 'fresh', since: '2026-11-24', phase: '3a',
+    description: 'What the route access manifest does. off: no access report. report: every decision is counted in '
+      + '`aura admin access-report`, nothing is refused because of it. enforce (default for new installations): what the '
+      + 'manifest denies is refused. App Host gateway calls are enforced in every mode. The first boot writes the switch '
+      + 'file: enforce on a new installation, report on one that ran before (its old default, so an upgrade keeps its mode). '
+      + 'Changed on the host: AURA_ACCESS_ENFORCE in compose/.env (wins) or the switch file, then `aura restart os`.',
+    type: 'enum', values: ['off', 'report', 'enforce'], default: 'enforce', source: 'file', file: 'aura/access-enforce',
+    env: 'AURA_ACCESS_ENFORCE', restartRequired: true, change: 'fresh', since: '2026-11-24', phase: '3a; enforce for new installations in Phase 8 (Q-P8-3)',
   },
   {
     id: 'lifecycle-strict',
