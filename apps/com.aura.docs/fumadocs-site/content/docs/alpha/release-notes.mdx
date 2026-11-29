@@ -48,8 +48,9 @@ released version yet. Items marked *(verify at the gate)* are not confirmed.
 
 ## Known limitations
 
-From the known-failures record of the release validation *(re-read at the
-gate; drop what is fixed, add what is new)*:
+From the known-failures record of the release validation and the trains'
+acknowledged limits *(each train updates this list: drop what is fixed, add
+what is new; re-read at the gate)*:
 
 - **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are
   refused there with `capability-missing` (by design: PRoot can't enforce
@@ -66,6 +67,17 @@ gate; drop what is fixed, add what is new)*:
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
+- **`apps.embed` (D104), known limits until R3** (owner-acknowledged limits, not
+  waivers):
+  1. When two apps embed the same target, the most recent one's grant applies.
+     Revoking one breaks the other's open frame until it asks again.
+  2. After a revoke, your own window of the target is refused for up to 12 h,
+     or until you sign out.
+
+  Both are fixed by the R3 embed label: one origin per consumer and target.
+- **Fresh install before R1.1:** a fresh install needs
+  `aura admin homes ownership --dry-run`, then `--apply <digest>`, before your
+  Terminal starts. R1.1 provisions fresh homes correctly.
 - *(Each accepted `blocks: release` row of the known-failures record, in user
   terms, with its workaround.)*
 
