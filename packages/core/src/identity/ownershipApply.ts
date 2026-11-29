@@ -4,8 +4,13 @@
  * owner approved, and nothing else.
  *
  *   - The report is rebuilt from the same candidate rows right before the
- *     apply; if its digest differs from the approved one (the tree or the
- *     rows changed), nothing is changed and the caller shows the new report.
+ *     apply; if its digest differs from the approved one (a row's path,
+ *     owner, mode, type, filesystem identity or planned change differs; not
+ *     its counts, D5), nothing is changed and the caller shows the new report.
+ *   - The worker checks each row's approved facts once more right before its
+ *     first change (`checkApplyRows`): after the owner's approval, and after
+ *     the run-as migration stopped the app. One that differs refuses the
+ *     whole apply with its reason (`changed`); nothing is changed.
  *   - Only `planned` (Private Homes, user workspaces) and `plannedUserPaths`
  *     (the Developer Mode tree, patch repositories, own app source) rows
  *     apply, and only those whose `only` condition the caller says holds.
@@ -16,7 +21,7 @@
  *     JSON line each, 0600 under `/data/aura/state/ownership-journal/`), so
  *     `revertOwnershipJournal` restores the exact previous state.
  *
- * The walk is `chownTree` (appOwnership.ts): directory descriptors, no symlink
+ * The walk is `chownTreeAt` (appOwnership.ts) on the checked descriptor: directory descriptors, no symlink
  * followed, one filesystem, hard-linked files left alone. It runs in a child
  * process (`runOwnershipApply`), so a multi-gigabyte home never blocks the
  * shell's event loop.
@@ -27,12 +32,12 @@
  */
 import { execFile } from 'node:child_process';
 import {
-  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync,
+  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, writeSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { coreWorkerPath } from '../system/workerPath.js';
-import { chownTree, type OwnershipJournalEntry } from './appOwnership.js';
-import type { OwnershipReport, OwnershipRow } from './ownershipReport.js';
+import { chownTreeAt, type OwnershipJournalEntry } from './appOwnership.js';
+import { rootFactsOf, type OwnershipReport, type OwnershipRootFacts, type OwnershipRow } from './ownershipReport.js';
 
 export type ApplySection = 'planned' | 'plannedUserPaths';
 
@@ -47,6 +52,8 @@ export interface ApplyRow {
   mode?: string;
   /** Only entries owned by this uid change (the run-as migration). */
   onlyFrom?: { uid: number; gid: number };
+  /** The row's facts the owner approved (its report row's `from` and `root`), checked right before the apply. */
+  expect: { from: string; root: OwnershipRootFacts };
 }
 
 /**
@@ -80,7 +87,7 @@ export interface OwnershipApplyResult {
 }
 
 export class OwnershipApplyError extends Error {
-  constructor(readonly code: 'digest-mismatch' | 'invalid', message: string) {
+  constructor(readonly code: 'digest-mismatch' | 'invalid' | 'changed', message: string) {
     super(message);
     this.name = 'OwnershipApplyError';
   }
@@ -112,17 +119,46 @@ export function selectApplyRows(
       if (refused.has(r.path)) { skip('refused: no blanket chown (D70)'); continue; }
       if (!to) { skip('its identity is not allocated'); continue; }
       if (to.uid === 0) { skip('never to root'); continue; }
-      if (!r.exists) { skip('does not exist'); continue; }
+      if (!r.exists || !r.from || !r.root) { skip('does not exist'); continue; }
       if (r.only && !opts.holds(r.only)) { skip(`only ${r.only}`); continue; }
       if (r.toChange === 0 && !(r.mode && /^0[0-7]{3}$/.test(r.mode))) { skip('nothing to change'); continue; }
       const onlyFrom = parseTo(r.onlyFrom ?? null);
       rows.push({
         path: r.path, kind: r.kind, to, recursive: r.recursive, ...(r.exclude ? { exclude: r.exclude } : {}), ...(r.mode ? { mode: r.mode } : {}),
         ...(onlyFrom ? { onlyFrom } : {}),
+        expect: { from: r.from, root: r.root },
       });
     }
   }
   return { rows, notApplied };
+}
+
+/**
+ * The security-relevant facts of each row compared with the approved ones
+ * (D5): its path still there, of the same type, filesystem identity, owner
+ * and mode, not a symbolic link, and resolving where it did. A reason per row
+ * that differs; empty when every row holds. Counts are never compared: data
+ * an app wrote since the dry run does not block the apply. Read-only.
+ */
+export function checkApplyRows(rows: readonly ApplyRow[]): string[] {
+  const out: string[] = [];
+  for (const row of rows) {
+    const want = row.expect;
+    if (!want?.root || typeof want.from !== 'string') { out.push(`${row.path}: no approved facts to check`); continue; }
+    let st;
+    try { st = lstatSync(row.path, { bigint: true }); } catch { out.push(`${row.path}: gone`); continue; }
+    let real = row.path;
+    try { real = realpathSync(row.path); } catch { out.push(`${row.path}: can't be resolved`); continue; }
+    const now = rootFactsOf(st, row.path, real);
+    const from = `${st.uid}:${st.gid}`;
+    if (now.type === 'symlink') out.push(`${row.path}: became a symbolic link`);
+    else if (now.type !== want.root.type) out.push(`${row.path}: was a ${want.root.type}, is a ${now.type}`);
+    else if (now.fsid !== want.root.fsid) out.push(`${row.path}: replaced or moved to another filesystem (${want.root.fsid} → ${now.fsid})`);
+    else if ((now.real ?? row.path) !== (want.root.real ?? row.path)) out.push(`${row.path}: now resolves to ${now.real ?? row.path}, not ${want.root.real ?? row.path}`);
+    else if (from !== want.from) out.push(`${row.path}: its owner changed (${want.from} → ${from})`);
+    else if (now.mode !== want.root.mode) out.push(`${row.path}: its mode changed (${want.root.mode} → ${now.mode})`);
+  }
+  return out;
 }
 
 /** Applies `rows` in this process, journaling to `journal` (created 0600, never overwritten). */
@@ -132,10 +168,34 @@ export function applyOwnershipRows(rows: readonly ApplyRow[], journal: string): 
 
 /**
  * `applyOwnershipRows`, with `req.restore` first: that earlier journal's
- * entries, journaled too, so the whole apply reverts exactly.
+ * entries, journaled too, so the whole apply reverts exactly. Every row's
+ * approved facts are checked first (`checkApplyRows`); one that differs
+ * throws `changed` before anything (the journal too) is created or changed.
  */
-export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<OwnershipApplyResult, 'rows' | 'restored'> {
-  const fd = openSync(journal, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+export function applyOwnershipRequest(
+  req: ApplyRequest, journal: string,
+  /** Test seam only (in-process): runs after every row's descriptor was opened and checked, before any change. */
+  hooks: { afterCheck?: () => void } = {},
+): Pick<OwnershipApplyResult, 'rows' | 'restored'> {
+  const refuse = (changed: string[]): never => {
+    throw new OwnershipApplyError('changed', `changed since the dry run, so nothing was applied: ${changed.slice(0, 5).join('; ')}${changed.length > 5 ? ` (and ${changed.length - 5} more)` : ''}`);
+  };
+  const changed = checkApplyRows(req.rows);
+  if (changed.length) refuse(changed);
+  // D5 (owner 2026-11-29, TOCTOU): every row's top directory is opened once (O_DIRECTORY | O_NOFOLLOW) and THAT
+  // descriptor is checked against the approved facts (dev:ino, type, owner, mode, where it really is); the change
+  // then goes through it only (chownTreeAt), so a swap, a link or a moved directory after the check changes nothing.
+  const opened: Array<{ row: ApplyRow; fd: number }> = [];
+  const reasons: string[] = [];
+  for (const row of req.rows) {
+    const r = openApprovedRow(row);
+    if (typeof r === 'string') reasons.push(r); else opened.push({ row, fd: r });
+  }
+  if (reasons.length) { for (const o of opened) closeSync(o.fd); refuse(reasons); }
+  const fd = (() => {
+    try { hooks.afterCheck?.(); return openSync(journal, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+    catch (err) { for (const o of opened) closeSync(o.fd); throw err; }
+  })();
   const out: OwnershipApplyResult['rows'] = [];
   let restored: OwnershipApplyResult['restored'];
   try {
@@ -144,12 +204,9 @@ export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<
       const r = restoreJournalEntries(req.restore, write);
       restored = { restored: r.restored, skipped: r.skipped.length, skippedSample: r.skipped.slice(0, 20) };
     }
-    for (const row of req.rows) {
-      let st;
-      try { st = lstatSync(row.path); } catch { out.push({ path: row.path, kind: row.kind, changed: 0, skipped: 1, skippedSample: ['missing'] }); continue; }
-      if (st.isSymbolicLink() || !st.isDirectory()) { out.push({ path: row.path, kind: row.kind, changed: 0, skipped: 1, skippedSample: ['not a real directory'] }); continue; }
+    for (const { row, fd: rowFd } of opened) {
       const octal = row.mode && /^0[0-7]{3}$/.test(row.mode) ? parseInt(row.mode, 8) : undefined;
-      const r = chownTree(row.path, { uid: row.to.uid, gid: row.to.gid }, {
+      const r = chownTreeAt(rowFd, row.path, { uid: row.to.uid, gid: row.to.gid }, {
         recursive: row.recursive,
         ...(row.exclude?.length ? { exclude: new Set(row.exclude) } : {}),
         journal: write,
@@ -159,8 +216,42 @@ export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<
       });
       out.push({ path: row.path, kind: row.kind, changed: r.changed, skipped: r.skipped.length, skippedSample: r.skipped.slice(0, 20) });
     }
-  } finally { closeSync(fd); }
+  } finally {
+    closeSync(fd);
+    for (const o of opened) closeSync(o.fd);
+  }
   return { rows: out, ...(restored ? { restored } : {}) };
+}
+
+/**
+ * Open a row's top directory (O_DIRECTORY | O_NOFOLLOW) and check the
+ * descriptor itself against the facts the owner approved: its dev:ino, type,
+ * owner and mode, and where it really is (/proc/self/fd, so a component
+ * swapped for a link shows). The descriptor, or why not (it is closed then).
+ */
+export function openApprovedRow(row: ApplyRow): number | string {
+  const want = row.expect;
+  if (!want?.root || typeof want.from !== 'string') return `${row.path}: no approved facts to check`;
+  let fd: number;
+  try { fd = openSync(row.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+  catch (err) { return `${row.path}: not a real directory any more (${(err as NodeJS.ErrnoException).code ?? 'error'})`; }
+  let why: string | null = null;
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    let real = row.path;
+    try { real = readlinkSync(`/proc/self/fd/${fd}`); } catch { why = `${row.path}: where it is can't be read`; }
+    if (!why) {
+      const now = rootFactsOf(st, row.path, real);
+      const from = `${st.uid}:${st.gid}`;
+      if (now.type !== want.root.type) why = `${row.path}: was a ${want.root.type}, is a ${now.type}`;
+      else if (now.fsid !== want.root.fsid) why = `${row.path}: replaced or moved (${want.root.fsid} → ${now.fsid})`;
+      else if ((now.real ?? row.path) !== (want.root.real ?? row.path)) why = `${row.path}: now resolves to ${now.real ?? row.path}, not ${want.root.real ?? row.path}`;
+      else if (from !== want.from) why = `${row.path}: its owner changed (${want.from} → ${from})`;
+      else if (now.mode !== want.root.mode) why = `${row.path}: its mode changed (${want.root.mode} → ${now.mode})`;
+    }
+  } catch (err) { why = `${row.path}: can't be checked (${(err as Error).message})`; }
+  if (why) { closeSync(fd); return why; }
+  return fd;
 }
 
 /**
@@ -284,6 +375,7 @@ export async function runOwnershipApply(
     });
     child.stdin?.end(JSON.stringify(opts.restore ? { rows: [...rows], restore: opts.restore } satisfies ApplyRequest : rows));
   });
-  const out = JSON.parse(stdout) as { rows: OwnershipApplyResult['rows']; restored?: OwnershipApplyResult['restored'] } | OwnershipApplyResult['rows'];
+  const out = JSON.parse(stdout) as { rows: OwnershipApplyResult['rows']; restored?: OwnershipApplyResult['restored']; refused?: { code: string; message: string } } | OwnershipApplyResult['rows'];
+  if (!Array.isArray(out) && out.refused) throw new OwnershipApplyError(out.refused.code === 'changed' ? 'changed' : 'invalid', String(out.refused.message));
   return Array.isArray(out) ? { journal, rows: out } : { journal, rows: out.rows, ...(out.restored ? { restored: out.restored } : {}) };
 }

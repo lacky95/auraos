@@ -287,6 +287,18 @@ test('device keyboard: pointerdown mutes the field before focus lands (iOS picks
   assert.equal(b.hasAttribute('inputmode'), false);       // only text fields
 });
 
+test('device keyboard: a tap inside a rich-text editor mutes the editing host, not the paragraph', async () => {
+  const { doc, win, policy } = setupNative('<div id="ed" contenteditable="true"><p id="p">hi <b id="w">there</b></p></div>');
+  await policy(true);
+  const ed = doc.getElementById('ed')!;
+  doc.getElementById('w')!.dispatchEvent(new win.Event('pointerdown', { bubbles: true, composed: true }));
+  assert.equal(ed.getAttribute('inputmode'), 'none');
+  assert.equal(doc.getElementById('p')!.hasAttribute('inputmode'), false);   // the editor's own nodes stay untouched
+  assert.equal(doc.getElementById('w')!.hasAttribute('inputmode'), false);
+  await policy(false);
+  assert.equal(ed.hasAttribute('inputmode'), false);
+});
+
 test('device keyboard: hello on load, field focus/blur reports on touch screens, other senders ignored', async () => {
   const { doc, sent, policy, tick, fields } = setupNative('<input id="i" type="text">');
   await tick();
@@ -309,15 +321,15 @@ test('device keyboard: a tap with a field still focused reports it again (xterm 
   t.focus();
   await tick(20);
   const before = fields().length;
-  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(20);
   assert.equal(fields().length, before + 1);
   assert.equal(fields().pop()?.focused, true);
-  doc.getElementById('b')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('b')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(20);
   assert.equal(fields().length, before + 1);                // a button tap is not a field tap
   t.blur();
-  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }) as unknown as Event);
+  doc.getElementById('screen')!.dispatchEvent(new win.Event('pointerup', { bubbles: true, composed: true }));
   await tick(260);
   assert.equal(fields().pop()?.focused, false);             // nothing focused: only the blur report
 });

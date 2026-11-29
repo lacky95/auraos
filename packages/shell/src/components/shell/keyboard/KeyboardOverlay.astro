@@ -109,6 +109,20 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   }
   .aura-kb-icon:disabled { opacity: 0.35; cursor: not-allowed; }
   .aura-kb-keys { flex: 1; min-height: 0; }
+  /* Docked on a narrow screen (phones): the chips stay on one row that
+     scrolls sideways. Wrapped onto several rows they made the keyboard taller
+     than its 48vh cap, so the keys spilled out of its box over the Dock, below
+     the space push mode reserves. */
+  @container (max-width: 520px) {
+    .aura-vkb[data-mode="docked"] .aura-kb-head {
+      flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+      touch-action: pan-x; padding-right: 36px; /* clear of the close button */
+    }
+    .aura-vkb[data-mode="docked"] .aura-kb-head::-webkit-scrollbar { display: none; }
+    .aura-vkb[data-mode="docked"] .aura-kb-head > * { flex-shrink: 0; }
+    .aura-vkb[data-mode="docked"] .aura-kb-group { flex-wrap: nowrap; }
+    .aura-vkb[data-mode="docked"] .aura-kb-target { flex: 0 1 auto; max-width: 45cqi; }
+  }
   /* Floating resize: one grip in the bottom-right corner. */
   .aura-kb-handle[data-edge="se"] {
     position: absolute; z-index: 3; right: -6px; bottom: -6px;
@@ -417,7 +431,33 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       suppressNative: st.$suppressNative.get(), autoOpen: st.$autoOpen.get(),
       target: (() => { const t = im.resolveTarget(); return t ? { kind: t.kind, label: t.label } : null; })(),
       layouts: LAYOUTS.map((l) => l.id),
+      geometry: geometry(),
     });
+    // Where the keyboard, Dock and desktop really are (body-local px), for
+    // agents diagnosing placement on a device they can't see.
+    function geometry() {
+      const r = (id: string) => {
+        const n = document.getElementById(id);
+        if (!n) return null;
+        const b = rectToLocal(n.getBoundingClientRect());
+        return { top: Math.round(b.top), height: Math.round(b.height), bottom: Math.round(b.top + b.height), width: Math.round(b.width) };
+      };
+      const vv = window.visualViewport;
+      return {
+        ua: navigator.userAgent, coarse: matchMedia('(pointer: coarse)').matches,
+        inner: { w: window.innerWidth, h: window.innerHeight },
+        visualViewport: vv ? { w: Math.round(vv.width), h: Math.round(vv.height), offsetTop: Math.round(vv.offsetTop), scale: vv.scale } : null,
+        body: { clientH: document.body.clientHeight, style: document.body.getAttribute('style'), autohide: document.body.dataset['autohideBars'] ?? null, showBottom: document.body.dataset['showBottom'] ?? null, keepBottom: document.body.dataset['keepBottom'] ?? null },
+        localViewport: localViewport(),
+        keyboard: r('virtual-keyboard'), dock: r('dock'),
+        kbContent: (() => {
+          const q = (sel: string) => { const n = el!.querySelector(sel); if (!n) return null; const b = rectToLocal(n.getBoundingClientRect()); return { top: Math.round(b.top), height: Math.round(b.height), bottom: Math.round(b.top + b.height) }; };
+          return { scrollH: el!.scrollHeight, clientH: el!.clientHeight, maxH: getComputedStyle(el!).maxHeight, head: q('.aura-kb-head'), keys: q('.aura-kb-keys'), rows: q('.hg-rows') };
+        })(), desktop: r('desktop-content'),
+        regionBottom: r('layout-region-bottom'), spacer: document.getElementById(SPACER_ID)?.style.height ?? null,
+        dynamicInset: document.getElementById('dynamic-layout')?.style.inset ?? null,
+      };
+    }
     registerSnapshotPart('keyboard', snapshot);
     registerUiCommand('openKeyboard', ({ layout, mode, dockBehavior }) => {
       if (typeof layout === 'string' && LAYOUTS.some((l) => l.id === layout)) st.$layout.set(layout);

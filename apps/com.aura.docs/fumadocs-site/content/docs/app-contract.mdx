@@ -174,7 +174,7 @@ a notice that the connection is not encrypted: use HTTPS for sensitive ones.
 | a Context key | `context[]` |
 | sidecars and their images | `services[]` (and `sidecars.spawn` for OS sidecars) |
 | a privileged sidecar (`privileged`, `capabilities`, `devices`, `publish`) | `sidecars.privileged` |
-| the docker CLI or socket | `"docker"` in `tools[]` |
+| the docker CLI (never the socket: no app gets it) | `"docker"` in `tools[]` |
 | another app's interface (MCP, REST, WS) | `consumes[]` |
 | what you offer others | `provides[]` ([Interfaces](/docs/interfaces)) |
 | configuration the owner chooses (fields, secrets, requirements, an init hook) | `setup` ([App setup and profiles](/docs/app-setup-and-profiles)) |

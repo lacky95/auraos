@@ -3,7 +3,9 @@
  *
  *   POST /api/admin/identity/ownership-apply {digest}
  *        the targeted chown of the dry-run ownership report, for the digest
- *        the owner reviewed; a changed report applies nothing (409 + digest)
+ *        the owner reviewed; a changed report applies nothing (409 + digest),
+ *        and neither does a row whose path, owner, mode or filesystem identity
+ *        changed after the approval (409 `changed`); counts never block (D5)
  *   POST /api/admin/homes/import {appId, paths[], userId?, includePersonal?, apply?}
  *        the selective copy from the owner's Private Home into an App Home;
  *        without `apply` a dry run (an owner view); with it an owner action
@@ -16,6 +18,7 @@
  */
 import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
+import { failureResponse } from './appResponse.ts';
 import { json } from './approvals/service.ts';
 import { ownershipReport } from './identityReports.ts';
 import { systemModeState } from './systemMode.ts';
@@ -56,7 +59,7 @@ export async function postOwnershipApply(ctx: Ctx): Promise<Response> {
   }
   const report = await ownershipReport();
   if (report.digest !== digest) {
-    return json({ error: 'digest-mismatch', message: 'A path, owner, mode, filesystem identity, symlink or containment in the ownership report changed since you reviewed it (content and size changes do not count): review the new one (aura admin homes ownership --dry-run).', digest: report.digest }, 409);
+    return json({ error: 'digest-mismatch', message: 'The ownership report changed since you reviewed it: review the new one (aura admin homes ownership --dry-run).', digest: report.digest }, 409);
   }
   const { rows, notApplied } = core.selectApplyRows(report, { holds });
   if (!rows.length) return json({ ok: true, changed: false, digest, rows: [], notApplied });
@@ -79,6 +82,8 @@ export async function postOwnershipApply(ctx: Ctx): Promise<Response> {
     return json({ ok: true, changed: true, digest, journal: r.journal, rows: r.rows, notApplied });
   } catch (err) {
     await auditOwner(actor, core.HOME_AUDIT_ACTIONS.ownershipApplied, { target: `ownership:${digest.slice(0, 12)}`, outcome: 'failed' });
+    // D5: a row whose approved facts changed (409 `changed`), a changed digest or a bad row (400 `invalid`).
+    if (err instanceof core.OwnershipApplyError) return failureResponse(ctx, err, { status: err.code === 'invalid' ? 400 : 409, error: err.code });
     return denied(err);
   }
 }

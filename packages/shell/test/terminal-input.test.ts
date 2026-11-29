@@ -13,7 +13,7 @@ const TX = 'io.lakner.terminalx';
 const COUNTER = 'io.example.counter';
 const SESSION = 'com.aura.terminal-2#a3';
 
-function route(opts: { grants?: Record<string, string[]>; listed?: string[] | null; now?: () => number; answer?: { status: number; body: string } } = {}) {
+function route(opts: { grants?: Record<string, string[]>; listed?: string[] | null; now?: () => number; answer?: { status: number; body: string }; owns?: boolean } = {}) {
   const grants = opts.grants ?? { [TX]: ['terminal.sessions.list', 'terminal.sessions.input'] };
   const access = createTerminalAccess({
     systemCopy: async (appId: string) => appId === TERMINAL,
@@ -38,6 +38,7 @@ function route(opts: { grants?: Record<string, string[]>; listed?: string[] | nu
       return { ...a, contentType: 'application/json' };
     },
     audit: async (e) => { audits.push(e); },
+    owns: async () => opts.owns !== false,
     now: opts.now,
   });
   const call = async (app: string | null, body: unknown = { text: 'ls', keys: ['Enter'] }, id: string | null = SESSION) => {
@@ -147,4 +148,12 @@ test('fails closed while core does not hold the grant as privileged (a shell new
   assert.equal(await access.maySendInput(TX), false);
   assert.equal(await access.mayReadTranscripts(TX), false);
   assert.equal(await access.mayReadScreens(TX), true, 'grants core knows keep working');
+});
+
+test('R1 D69: another user\'s Terminal is not the caller\'s: 404 as not running, nothing typed, the refusal audited', async () => {
+  const r = route({ owns: false });
+  const res = await r.call(TX);
+  assert.deepEqual([res.status, res.body.error], [404, 'instance-not-running']);
+  assert.equal(r.sent.length, 0, 'nothing reached that Terminal');
+  assert.equal(r.audits.at(-1)?.outcome, 'denied');
 });

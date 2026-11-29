@@ -60,6 +60,8 @@ export interface InputRouteDeps {
   /** POST the body to the instance's `/api/sessions/input?id=`; null when it is not running. */
   forward(instanceId: string, sessionId: string, body: string): Promise<{ status: number; body: string; contentType: string } | null>;
   audit(entry: InputAudit): Promise<unknown>;
+  /** D69 (R1): whether the caller acts for the instance's user (terminalCaller `callerOwnsTerminal`); another's is not running. */
+  owns?(request: Request, instanceId: string): Promise<boolean>;
   now?: () => number;
 }
 
@@ -129,6 +131,12 @@ export function createInputRoute(deps: InputRouteDeps): (request: Request) => Pr
     const parsed = parseInputBody(await request.text().catch(() => ''));
     if ('error' in parsed) return json({ error: parsed.error, message: parsed.message }, parsed.status);
     const facts = { bytes: parsed.text ? bytesOf(parsed.text) : 0, keys: parsed.keys ?? [], paste: parsed.paste === true };
+    // D69: only a session host of the user the caller acts for (an owner-granted app: the owner's own Terminal;
+    // a user's own Terminal: its user's). Another user's Terminal answers as if it were not running.
+    if (deps.owns && !(await deps.owns(request, instanceId))) {
+      await record({ ...facts, outcome: 'denied', status: 404 });
+      return json({ error: 'instance-not-running', message: `${instanceId} is not a running Terminal instance` }, 404);
+    }
     try {
       const ids = await deps.listed(instanceId);
       if (!ids) return json({ error: 'instance-not-running', message: `${instanceId} is not a running Terminal instance` }, 404);

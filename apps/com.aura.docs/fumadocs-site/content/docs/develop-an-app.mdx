@@ -46,8 +46,9 @@ never prompts (`aura dev new --help` lists every flag). Apps land in the
 
 The scaffold writes a minimal manifest (only the fields you actually
 chose differ from defaults), the Astro config wired to
-`auraAppIntegration()`, lifecycle stubs that call SDK factories, and a
-`CLAUDE.md` primer for the new app.
+`auraAppIntegration()`, lifecycle stubs that call SDK factories, and an
+`AGENTS.md` primer for agents working on the new app (with a one-line
+`CLAUDE.md` that points to it), all in a git repository.
 
 ## What the scaffold ships
 
@@ -56,7 +57,9 @@ chose differ from defaults), the Astro config wired to
 ├── app.manifest.json
 ├── astro.config.mjs
 ├── package.json
-├── CLAUDE.md
+├── AGENTS.md         (the agent primer)
+├── CLAUDE.md         (only `@AGENTS.md`)
+├── .gitignore
 └── src/
     ├── pages/
     │   ├── index.astro
