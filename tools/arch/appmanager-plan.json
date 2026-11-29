@@ -126,7 +126,7 @@
     "reloadManifest": { "module": "catalog", "basis": "plan", "via": "delegate" },
     "getManifests": { "module": "catalog", "basis": "plan", "via": "delegate" },
     "getManifest": { "module": "catalog", "basis": "plan", "via": "delegate" },
-    "effectiveManifest": { "module": "catalog", "basis": "inferred", "via": "coordination", "note": "catalog.getManifest -> setup.manifestView (D108); facade coordination" },
+    "effectiveManifest": { "module": "catalog", "basis": "inferred", "via": "delegate", "note": "the catalog asks the setup boundary (CatalogPorts.setup, manifestView), D108" },
     "isTrustedSystemCopy": { "module": "catalog", "basis": "plan", "via": "delegate" },
     "getRecord": { "module": "app-manager", "basis": "inferred", "via": "delegate", "note": "@deprecated instance lookup" },
     "getState": { "module": "app-manager", "basis": "inferred", "via": "delegate", "note": "@deprecated" },

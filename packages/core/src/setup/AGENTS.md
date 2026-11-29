@@ -13,6 +13,7 @@ The sector rules are in `packages/core/AGENTS.md`. Design: D108 (`app-profiles-s
 - **`state.ts`** (P2): `SetupStateMachine` over `AppHostStore.setSetup`: `state`, `begin`, `transition`, `progress`, `markReady` (the only way into `ready`), `desired` (tamper → `resetTampered`, once). Errors carry `code`.
 - **`values.ts`** (P4): values by reference only: `setupConfigView`; `sidecarSetupValues` (`fromSetup` → literal, `map` must hold it, arrays refused; `fromSecret` → `{field, handle}`, read at create by `vaultSecretReader`); `secretReadableWithoutGrant`; `generateSetupSecrets`.
 - **`service.ts`** (P3): `SetupService`, the engine and its gate. Resolve before writing; added privileges → one `app.setup.apply` bound to both digests; init in the maintenance start; `ready` only by `markReady`.
+- **`boundary.ts`** (A4, leaf): `SetupBoundary`, the `SetupGate` subset other modules consume.
 - **`ports.ts`** (P3, types only): `SetupEngineDeps`, the P9 `HomeEnvironmentPort`, `SetupGate`/`SetupEngine`. Wired by `system/compose.ts` `createSetupEngine` into AppManager `opts.setup`; the shell uses `getAppManager().setup`.
 - **`approval.ts`**, **`hooks.ts`**, **`blocking.ts`** (P3): the approval payload and display (wording = @aura/ui `approvalSummary.ts`); `onSetup`/`onValidate` through the frozen `MaintenanceStarter` (none → fail closed); `blocked` on a lost grant, policy or feature, back to `ready` with the same digests.
 - **`change.ts`** (P8): change plan, `setup.renames`, applied snapshot, `SetupChangeContract`.

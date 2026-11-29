@@ -23,25 +23,25 @@ Sectors are logical groups over the existing directories; there is no sector dir
 
 ```text dep-check:sectors
 foundation: types logger ipc system errors index config
-execution: app-manager scopes runtimes
+execution: app-manager scopes runtimes activities supervisor previews sessions
 identity-security: auth permissions approvals security identity
 resource: context users homes
 communication: interfaces app-hosts content
-system-management: nexus patches updater contract capabilities setup
+system-management: nexus patches updater contract capabilities setup catalog builds
 platform-services: notifications
-presentation-contracts: theme layout keymap
+presentation-contracts: theme layout keymap flight
 ```
 
 | Sector | Responsibility | Not here |
 |---|---|---|
 | **Foundation** (`types`, `logger`, `ipc`, `system`, `errors`, `index`) | the manifest schema and shared types, logging, error codes (D105), the event-bus primitive (`OsEventBus`), system identity (D47); the composition root `system/bootstrap.ts` (`bootSystem()`) and `system/compose.ts` (Phase 6 K, `system/AGENTS.md`); `index.ts` is the public barrel | any domain logic. **Foundation is leaf-only:** apart from the composition root and the barrel, it imports no other sector |
-| **Execution** (`app-manager`, `scopes`, `runtimes`) | the app, instance and activity lifecycle; supervision, services and pools; intents; sidecars, ports and mounts as runtime capabilities; the ARI and the runtime providers (`ContainerRunner`, `ProotRunner`); the spawn context | window flight and other presentation (debt); install and build policy |
+| **Execution** (`app-manager`, `scopes`, `runtimes`, `activities`, `supervisor`, `previews`, `sessions`) | the app, instance and activity lifecycle; supervision, services and pools; intents; sidecars, ports and mounts as runtime capabilities; the ARI and the runtime providers (`ContainerRunner`, `ProotRunner`); the spawn context | window flight and other presentation (debt); install and build policy |
 | **Identity & Security** (`auth`, `permissions`, `approvals`, `security`, `identity`) | users, sessions, principals; grants; the authorizer; the approval state machine; the D64 security options and policy records; the credential vault lives in `context/CredentialVault.ts` | transport-side enforcement, which is `packages/shell/src/lib/access` |
 | **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
-| **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; `AppRegistry.ts`, `appBuild.ts`, `BaseImage.ts` and `tool-provision.ts` sit in `app-manager` (they move in the Phase 8 decomposition) | grants (Identity & Security) |
+| **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; app setup (D108); installed apps and builds (Phase 8) | grants (Identity & Security) |
 | **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
-| **Presentation contracts** (`theme`, `layout`, `keymap`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`) | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
 
 ## Dependency direction
 
@@ -101,7 +101,7 @@ The composition root constructs them (`system/AGENTS.md`); `auth/services.ts` an
 | `agent-agnostic`: the privilege table (N1: one-shot install data) | 5-post (deleted after the migration) |
 | `agent-agnostic`: the `claude-code` alias, onboarding probes, screen scraping (#4–#6) | Phase 6 |
 
-**Phase 8 (committed):** AppManager is decomposed behind a compatibility facade into real modules. Each gets its own responsibility, state, contract and tests: activities and navigation, the service supervisor, previews, build and tools.
+**Phase 8 (committed):** AppManager becomes a facade over the modules above (contracts in their `types.ts`; plan `tools/arch/appmanager-plan.json`).
 
 ## Tests
 
