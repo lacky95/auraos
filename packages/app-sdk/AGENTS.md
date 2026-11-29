@@ -8,7 +8,7 @@ Apps (in any sandbox) build on this package. It is a **client** of the kernel's 
 - **The exports in `package.json` are the app contract.** Changing or removing one is a breaking change: version it (`auraContract`, Phase 6 G), document it, and keep old apps working or refuse them clearly.
 - **Talk to the OS only through its API.**
   - No Docker access.
-  - The direct-Docker sidecar mode in `src/sidecars.ts` is removed in 5b (owner decision); use the `mode: 'os'` path.
+  - `src/sidecars.ts` runs sidecars through the OS only (`osSidecars()`): its direct-Docker mode is removed (Phase 6b, 6B.SDK), and the ARI coverage scan (`packages/core/test/ari-coverage.test.mjs`) keeps the SDK free of any runtime use.
 - **Stay agent-agnostic (D96):** no product-specific config formats.
 
 ## Tests

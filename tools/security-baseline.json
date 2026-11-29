@@ -226,48 +226,6 @@
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
     },
     {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "const out = execFileSync('docker',",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "const out = execFileSync('docker',",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "execFile('docker', args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "execFileSync('docker', ['volume', 'inspect', source],",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "const p = spawn('docker', ['run', '--rm', '-i', ...mountArgs, this.opts.helperImage, ...args],",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
-      "check": "patterns/docker-spawn",
-      "file": "packages/app-sdk/src/sidecars.ts",
-      "source": "mountpoint = execFileSync('docker', ['volume', 'inspect', '-f', '{{.Mountpoint}}', source], {",
-      "reason": "The SDK's legacy docker sidecar mode (apps that start their own sidecars); the shell-API sidecars replace it.",
-      "owner": "Phase 5 (D55: sidecar lifecycle moves behind the shell API)"
-    },
-    {
       "check": "patterns/html-sink",
       "file": "packages/shell/src/components/shell/LauncherOverlay.astro",
       "source": "ctxSubmenu.innerHTML = rows;",

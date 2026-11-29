@@ -94,8 +94,7 @@ r.tools;   // { effective: ['git', 'jq'], ignored: ['rg'] }  (the app lacks rg)
   the same sidecar again with other `tools` adopts it and merges them in
   (nothing is recreated). Names the template already grants are not copied,
   so revoking them from the template still works.
-- `createSidecars({ mode: 'os' | 'auto' })` sends each service's `tools` this
-  way. The docker path ignores them.
+- `createSidecars()` sends each service's `tools` this way.
 
 ## At runtime, for one sidecar
 
@@ -134,8 +133,3 @@ aura describe sc worker-job7 -i com.example.app-2     # tools: { template, runti
   subtree, like every other sidecar call
   ([What a sidecar may manage](/docs/sidecars/permissions#what-a-sidecar-may-manage)).
 
-## App-managed sidecars
-
-The SDK's docker path (`createSidecars`, `mode: 'docker'`) has no tool dirs
-of its own: it ignores `tools` (with a log line). Use `inheritTools` there,
-or move the sidecar to the OS path.

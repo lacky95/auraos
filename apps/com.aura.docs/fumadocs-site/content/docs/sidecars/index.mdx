@@ -22,28 +22,25 @@ host root.
 - Cleanup for free: stop, kill or crash of your instance removes its
   sidecars, their mounts and their tokens.
 
-## Choose a path
+## One path: the OS runs it
 
-There are two ways to run a sidecar. Use the **OS-managed** one unless you
-have a reason not to.
+The OS runs every sidecar, on your app's request:
 
-| | OS-managed (recommended) | App-managed |
-|---|---|---|
-| Who runs `docker run` | the OS, on your request | your app (SDK `mode: 'docker'`, or raw docker) |
-| Your app needs | the `sidecars.spawn` permission | the `docker` tool, i.e. host root |
-| What can run | your `services[]` templates (any image with `sidecars.anyImage`) | anything |
-| An edited template | recreates the sidecar on the next spawn | does nothing until you `docker rm` the container |
-| Mounts of its own | yes, at runtime (`sidecars.mounts`) | no; `inheritMounts` shares the app's root |
-| Tools of its own | yes, a subset of the app's (`services[].tools`, runtime grants with `sidecars.tools`) | no; `inheritTools` shares the app's set |
-| exec / logs | OS API (`sc.exec`, `sc.logs`) | your own `docker exec` |
-| Seeding | `services[].seed` | SDK `onSeed` callback |
-| `aura get sc` shows | `MANAGED os` | `MANAGED app` |
+| | |
+|---|---|
+| Your app needs | the `sidecars.spawn` permission (no docker tool, no socket) |
+| What can run | your `services[]` templates (any image with `sidecars.anyImage`) |
+| An edited template | recreates the sidecar on the next spawn |
+| Mounts of its own | yes, at runtime (`sidecars.mounts`) |
+| Tools of its own | yes, a subset of the app's (`services[].tools`, runtime grants with `sidecars.tools`) |
+| exec / logs | OS API (`sc.exec`, `sc.logs`) |
+| Seeding | `services[].seed` |
+| `aura get sc` shows | `MANAGED os` |
 
-Stay on the app-managed path only if the sidecar needs things the OS path
-won't grant: volumes outside your app's data (`volume` / `subpath`), or an
-app that has to run docker anyway (for example an agent that spawns its own
-sandboxes). Moving an existing app over is a small change:
-[Migrate to OS-managed](/docs/sidecars/app-managed#migrate-to-os-managed).
+Apps no longer run docker themselves: app containers have no docker socket,
+and the SDK's docker mode is removed (Phase 6b). Trilium and Steel, the
+apps that used it, are migrated. An older app still on it:
+[From the SDK docker mode](/docs/sidecars/app-managed).
 
 ## The short version
 
@@ -110,7 +107,7 @@ An OS sidecar can get cross-app mounts at `/mnt/aura`, in two ways:
 | [Exec, logs & lifecycle](/docs/sidecars/operate) | You run commands in it, debug it, or wonder what happens on stop and restart. Includes the CLI. |
 | [Permissions & tokens](/docs/sidecars/permissions) | You get a 401, 403 or 409, or want to know what an app can and cannot do. |
 | [HTTP API & SDK](/docs/sidecars/api) | You need exact routes, request fields and return shapes. |
-| [App-managed sidecars](/docs/sidecars/app-managed) | You maintain an app that runs docker itself, or want to migrate it. |
+| [From the SDK docker mode](/docs/sidecars/app-managed) | You maintain an app that used `createSidecars` in `mode: 'docker'`, and migrate it. |
 
 Related: [Bring-your-own-runtime apps](/docs/bring-your-own-runtime) (an app
 whose window is a foreign image's UI), [Cross-App Mounts](/docs/cross-app-mounts).
