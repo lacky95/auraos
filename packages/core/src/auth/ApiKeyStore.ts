@@ -145,6 +145,27 @@ export class ApiKeyStore {
     });
   }
 
+  /**
+   * D47 reidentify: revoke every key still active, by its record (SCAN, so
+   * a record missing from the index is not missed). The records stay, as
+   * after a revoke. How many.
+   */
+  async revokeAll(): Promise<number> {
+    const r = this.redis();
+    let revoked = 0;
+    let cursor = '0';
+    do {
+      const [next, keys] = await r.scan(cursor, 'MATCH', apiKeyRecordKey('*'), 'COUNT', 500);
+      cursor = next;
+      for (const key of keys) {
+        const id = key.slice(apiKeyRecordKey('').length);
+        const before = await this.get(id);
+        if (before && before.revokedAt === undefined && await this.revoke(id)) revoked++;
+      }
+    } while (cursor !== '0');
+    return revoked;
+  }
+
   /** Revoke: the key stops verifying at once. Returns the record, or null if unknown. */
   async revoke(id: string): Promise<ApiKeyRecord | null> {
     if (!/^[0-9a-f]{16}$/.test(id)) return null;

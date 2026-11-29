@@ -32,7 +32,7 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'no
 import type { Redis } from '@aura/kv-store';
 import { consumeClaimedTicket, isClaimedTicket } from './claimedTickets.js';
 import { IDENTITY_AUDIT_ACTIONS, userAttribution, type AuditInput } from './AdminAudit.js';
-import { deriveIdentitySubkey, IdentityKeyError, identityKeyStatus, type IdentityKeyStatus } from './identityKey.js';
+import { deriveIdentitySubkey, IdentityKeyError, identityKeyStatus, type IdentityKeyStatus, type RekeyCounts } from './identityKey.js';
 import {
   DEFAULT_OWNER_ID,
   type LoginSessions, type PasswordCheck, type SetupTicket, type UserAccount, type UserProfiles, type UserStore,
@@ -546,6 +546,39 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       else if ((await r.get(key)) !== u.id) out.conflicts++;
     }
     return out;
+  }
+
+  /**
+   * D47 reidentify: every account record and the password policy re-sealed
+   * under the next identity.key (compare-and-set). A v1 owner record is
+   * re-sealed as v2, as the boot migration does. A record that verifies with
+   * neither key keeps its stored MAC and stays untrusted.
+   */
+  async rekey(nextIdentityKeyFile: string): Promise<RekeyCounts> {
+    const counts: RekeyCounts = { rekeyed: 0, unverified: 0 };
+    const r = this.redis();
+    const next = new ValkeyUserStore({ identityKeyFile: nextIdentityKeyFile, redis: this.redis, now: this.now });
+    const swap = async (key: string, raw: string, sealed: string): Promise<void> => {
+      if ((await r.eval(SET_IF_UNCHANGED, 1, key, raw, sealed)) !== 1) throw new Error(`${key} changed during the rekey`);
+      counts.rekeyed++;
+    };
+    for (const key of await this.scanKeys('user:*')) {
+      if (!userIdOfKey(key)) continue;
+      const raw = await r.get(key);
+      if (!raw) continue;
+      const found = this.unsealVersioned(key, raw, false);
+      if (found) await swap(key, raw, next.seal(found.user));
+      else if (next.unsealVersioned(key, raw, false)) counts.rekeyed++;
+      else counts.unverified++;
+    }
+    const policy = await r.get(PASSWORD_POLICY_KEY);
+    if (policy) {
+      const found = this.unsealPolicy(policy);
+      if (found) await swap(PASSWORD_POLICY_KEY, policy, next.sealPolicy(found));
+      else if (next.unsealPolicy(policy)) counts.rekeyed++;
+      else counts.unverified++;
+    }
+    return counts;
   }
 
   /**

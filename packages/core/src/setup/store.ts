@@ -35,6 +35,7 @@
  */
 import type { Redis } from '@aura/kv-store';
 import { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
+import type { RekeyCounts } from '../auth/identityKey.js';
 import { CREDENTIAL_HANDLE_RE } from '../context/CredentialVault.js';
 import type { CredentialVault } from '../context/CredentialVault.js';
 import { FIELD_NAME_RE, type ConfigValue, type ConfigValues } from '../config/schema.js';
@@ -308,6 +309,44 @@ export class SetupConfigStore {
     if (cur.value && canon(cur.value) === canon(next)) return { ok: true, value: cur.value, changed: false };
     if (!(await this.compareAndSet(ref, cur.stored, next))) return { ok: false, reason: 'conflict' };
     return { ok: true, value: next, changed: true };
+  }
+
+  /**
+   * D47 reidentify: every desired and applied record re-sealed under the
+   * next identity.key (SealedPolicyRecord.rekey). A key outside the record
+   * layout is no record of this store: counted unverified, left alone.
+   */
+  async rekey(nextIdentityKeyFile: string): Promise<RekeyCounts> {
+    const counts: RekeyCounts = { rekeyed: 0, unverified: 0 };
+    const keys: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, batch] = await this.opts.redis().scan(cursor, 'MATCH', 'app:config:*', 'COUNT', 200);
+      cursor = next;
+      keys.push(...batch);
+    } while (cursor !== '0');
+    for (const key of [...new Set(keys)].sort()) {
+      const record = this.recordAt(key);
+      const outcome = record ? await record.rekey(nextIdentityKeyFile) : 'unverified';
+      if (outcome !== 'missing') counts[outcome]++;
+    }
+    return counts;
+  }
+
+  /** The sealed record a stored key belongs to, or null when the key is outside the layout. */
+  private recordAt(key: string): SealedPolicyRecord<DesiredConfig> | SealedPolicyRecord<AppliedSnapshot> | null {
+    const rest = key.slice('app:config:'.length);
+    try {
+      if (rest.endsWith(':applied')) {
+        const installationId = rest.slice(0, -':applied'.length);
+        return appliedRecordKey(installationId) === key ? this.appliedRecord(installationId) : null;
+      }
+      const [installationId = '', userId] = rest.split(':u:');
+      const ref = userId === undefined ? { installationId } : { installationId, userId };
+      return configRecordKey(ref.installationId, ref.userId) === key ? this.record(ref) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The user ids that hold a record for this installation (SCAN; the id has no glob character). */

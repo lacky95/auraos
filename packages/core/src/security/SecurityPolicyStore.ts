@@ -55,6 +55,11 @@ export class SecurityPolicyStore {
     });
   }
 
+  /** D47 reidentify: the record re-sealed under the next identity.key (SealedPolicyRecord.rekey). */
+  rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
+    return this.record.rekey(nextIdentityKeyFile);
+  }
+
   /** The stored values; missing or tampered means `{}` (every default). */
   async get(): Promise<SecurityPolicy> {
     return (await this.record.read()).value ?? {};

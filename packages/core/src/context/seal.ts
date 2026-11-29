@@ -15,7 +15,7 @@
  * Sealed format: base64( iv[12] | tag[16] | ciphertext ).
  */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const ALGO = 'aes-256-gcm';
@@ -42,7 +42,7 @@ export function resolveMasterKey(dataDir: string): Buffer {
     return buf;
   }
 
-  const keyPath = join(dataDir, 'context', '.masterkey');
+  const keyPath = masterKeyFile(dataDir);
   if (existsSync(keyPath)) {
     const buf = Buffer.from(readFileSync(keyPath, 'utf-8').trim(), 'base64');
     if (buf.length === 32) {
@@ -61,6 +61,53 @@ export function resolveMasterKey(dataDir: string): Buffer {
   );
   cachedKey = key;
   return key;
+}
+
+/** The dev key file, `<dataDir>/context/.masterkey`. */
+export function masterKeyFile(dataDir: string): string {
+  return join(dataDir, 'context', '.masterkey');
+}
+
+/** The master key comes from `AURA_CONTEXT_KEY`: the operator's, not a file this system can rotate. */
+export function masterKeyFromEnv(): boolean {
+  return !!process.env['AURA_CONTEXT_KEY'];
+}
+
+/** The key in `file`, or null when it is missing or malformed. Never creates one. */
+export function readMasterKeyFile(file: string): Buffer | null {
+  try {
+    const buf = Buffer.from(readFileSync(file, 'utf-8').trim(), 'base64');
+    return buf.length === 32 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * D47 `aura system reidentify` (Q-P8-5): the next master key, staged beside
+ * the key file (`.masterkey.next`, 0600) until every sealed value is re-sealed
+ * with it; an interrupted run finds and reuses it.
+ */
+export function ensureNextMasterKey(file: string): Buffer {
+  const next = `${file}.next`;
+  const staged = readMasterKeyFile(next);
+  if (staged) return staged;
+  const key = randomBytes(32);
+  mkdirSync(dirname(next), { recursive: true });
+  const tmp = `${next}.tmp-${process.pid}`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, key.toString('base64'), { mode: 0o600, flag: 'wx' });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, next);
+  return key;
+}
+
+/** Replace the key file with the staged next key. Throws (nothing changed) when none is staged. */
+export function commitMasterKey(file: string): void {
+  const next = `${file}.next`;
+  if (!readMasterKeyFile(next)) throw new Error('[context] no staged master key');
+  renameSync(next, file);
+  cachedKey = null;
 }
 
 export function seal(plaintext: string, key: Buffer): string {

@@ -6,6 +6,7 @@ Principles: root `AGENTS.md`; sectors and direction: `packages/core/AGENTS.md`.
 - `bootSystem(opts): SystemHandle` (`bootstrap.ts`): boots the kernel once per process; idempotent across module copies (the handle is pinned as `aura.system`). `getSystem()`, `restartKernel()` (soft restart), `shutdownSystem(reason)`.
 - `types.ts` (leaf): `SystemHandle`, `BootStatus` (`status.json` v1), `BootHook` (`layer: server|webshell`, `phase: beforeApps|ready`), `Composition`.
 - `systemIdentity.ts` (D47), `systemApps.ts` (leaf), `status.ts`, `kvBootstrap.ts` (the KV seed; its defaults are handed in).
+- `reidentifyData(dataDir)` (`bootstrap.ts`, D47, Q-P8-5): `aura system reidentify` on a copied `/data` with the shell stopped. It runs its own Valkey on `/data/kv` (refused while one serves it), re-seals what identity.key and the Context master key seal (each store's own `rekey`), invalidates the inherited credentials (`revokeAll`, `endAll`, `cancelOpen`, the lifecycle tokens), then replaces the staged keys, instance-token.key and the system id and key. Counts only.
 
 ## The composition root (D97)
 - `compose.ts` constructs the service singletons (`AuthServices`, `AppHostServices`) and hands the notification service its collaborators; it runs when the barrel loads. `bootstrap.ts` is the order. Only these two files and the barrel may import other sectors, and only the barrel imports them (`pnpm arch`).

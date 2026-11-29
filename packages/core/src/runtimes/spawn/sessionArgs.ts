@@ -35,7 +35,7 @@
  * is handed over (the deploy window, a root identity) the Terminal runs as
  * root without the launcher, as before.
  */
-import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TERMINAL_SERVICE_GID, TERMINAL_SERVICE_UID, type SpawnIdentity } from '../../identity/types.js';
 import { isSessionIdentity } from './identityArgs.js';
@@ -162,6 +162,30 @@ export function writeSessionSecret(dataDir: string, instanceId: string, token: s
   };
   write(join(dir, 'lifecycle-token'), 0o400, id.uid, id.gid);
   write(join(base, 'lifecycle-token.kernel'), 0o600, 0, 0);
+}
+
+/**
+ * D47 reidentify: remove every session host's persisted lifecycle token (the
+ * server's file and the kernel's copy). The relay keys of those starts derive
+ * from them (app-hosts/relayClaim.ts), so a copied `/data` keeps no relay key
+ * of the original; the next start writes a new random token. How many
+ * instances had one.
+ */
+export function removeSessionSecrets(dataDir: string): number {
+  const runtime = join(dataDir, 'aura', 'runtime');
+  let removed = 0;
+  let instances: string[];
+  try { instances = readdirSync(runtime); } catch { return 0; }
+  for (const instanceId of instances) {
+    let had = false;
+    for (const path of [join(dataDir, sessionSecretSubpath(instanceId)), join(runtime, instanceId, 'lifecycle-token.kernel')]) {
+      try { lstatSync(path); } catch { continue; }
+      rmSync(path, { recursive: true, force: true });
+      had = true;
+    }
+    if (had) removed++;
+  }
+  return removed;
 }
 
 /** The kernel's copy of a session host's lifecycle token (adoption after a shell restart), or undefined. */

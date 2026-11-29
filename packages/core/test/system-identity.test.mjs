@@ -71,3 +71,236 @@ test('localSystemId is cached per data dir; qualifiedRef is userId@systemId', ()
   assert.equal(qualifiedRef('default', id), `default@${id}`);
   resetSystemIdCache();
 });
+
+// ── Q-P8-5: `aura system reidentify` rotates the inherited keys (real valkey-server per data dir) ──
+
+const core = await import('../dist/index.js');
+const { KvServer, createRedis } = await import('@aura/kv-store');
+const { signRelayClaim } = await import('../dist/app-hosts/relayClaim.js');
+const { masterKeyFile } = await import('../dist/context/seal.js');
+const { nextIdentityKeyFile } = await import('../dist/auth/identityKey.js');
+const {
+  reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
+  POLICY_OPTION_IDS, securityOption, InstanceTokens, instanceTokenKeyFile, relayKey, verifyRelayClaim, newLifecycleToken,
+  seal, open, createSetupTicket, defaultSetupTicketDir, defaultIdentityKeyFile, payloadHash, userRecordKey,
+  CapabilityRegistryStore, SetupConfigStore,
+} = core;
+const { cpSync, existsSync, mkdirSync, readdirSync, renameSync } = await import('node:fs');
+const { randomBytes } = await import('node:crypto');
+
+const INST = 'com.aura.terminal-1';
+const SETUP_REF = { installationId: 'inst-1' };
+const SETUP_USER_REF = { installationId: 'inst-1', userId: 'default' };
+const PASSWORD = 'correct horse battery';
+
+/** One data dir with its own Valkey, like one Aura. */
+async function kvOn(dir) {
+  const server = new KvServer();
+  const redis = createRedis(await server.start({ dataDir: join(dir, 'kv') }));
+  return {
+    redis, r: () => redis,
+    async close() { await redis.save().catch(() => undefined); redis.disconnect(); await server.stop(); },
+  };
+}
+
+/** The stores of one data dir, as its shell builds them. */
+function storesOf(dir, kv, identityKeyFile = defaultIdentityKeyFile(dir)) {
+  return {
+    users: new ValkeyUserStore({ identityKeyFile, redis: kv.r }),
+    sessions: new LoginSessionStore({ identityKeyFile, redis: kv.r }),
+    clients: new ClientSessionStore({ redis: kv.r }),
+    apiKeys: new ApiKeyStore(kv.r),
+    approvals: new ValkeyApprovalStore({ redis: kv.r }),
+    policy: new SecurityPolicyStore({ identityKeyFile, redis: kv.r }),
+    caps: new CapabilityRegistryStore({ identityKeyFile, redis: kv.r }),
+    setup: new SetupConfigStore({ identityKeyFile, redis: kv.r }),
+  };
+}
+
+const boolPolicy = () => POLICY_OPTION_IDS.map(securityOption).find((o) => o.type === 'boolean');
+const masterOf = (dir) => Buffer.from(readFileSync(masterKeyFile(dir), 'utf-8').trim(), 'base64');
+const opensWith = (sealed, key) => { try { return open(sealed, key); } catch { return null; } };
+
+/** An "original" Aura with one of each credential and record, saved and stopped. */
+async function makeOriginal() {
+  const dir = fresh();
+  ensureSystemIdentity(dir);
+  mkdirSync(join(dir, 'context'), { recursive: true });
+  writeFileSync(masterKeyFile(dir), randomBytes(32).toString('base64'), { mode: 0o600 });
+  const kv = await kvOn(dir);
+  const s = storesOf(dir, kv);
+  const out = { dir };
+  await s.users.createOwner({ username: 'owner', password: PASSWORD });
+  const opt = boolPolicy();
+  await s.policy.set(opt.id, !opt.default);
+  out.policy = { id: opt.id, value: !opt.default };
+  assert.equal((await s.caps.put('mynano', { source: 'apt', package: 'nano', binary: 'nano' })).ok, true);
+  const desired = { v: 1, setupVersion: 1, profile: null, values: { smtpHost: 'mail.example' }, secrets: {}, overrides: {}, updatedAt: new Date(1000).toISOString(), updatedBy: 'user:default' };
+  assert.equal(await s.setup.compareAndSet(SETUP_REF, null, desired), true);
+  assert.equal(await s.setup.compareAndSet(SETUP_USER_REF, null, desired), true);
+  // A record that does not verify: reidentify must keep it as it is (never launder it).
+  out.tampered = JSON.stringify({ v: 2, id: 'u-bogus', username: 'bogus', passwordHash: null, role: 'member', createdAt: 1, disabled: false, externalIdentities: [], mac: 'AAAA' });
+  await kv.redis.set(userRecordKey('u-bogus'), out.tampered);
+  out.session = (await s.sessions.issue({ method: 'password', userId: 'default' })).token;
+  out.client = (await s.clients.register({ userId: 'default' })).sid;
+  out.apiKey = (await s.apiKeys.create({ name: 'ci', scopes: ['system.notifications'], by: { kind: 'system' } })).key;
+  const requester = { kind: 'instance', appId: 'com.aura.terminal', instanceId: INST, userId: 'default' };
+  const hash = payloadHash({ digest: 'sha256:abc' });
+  out.approval = (await s.approvals.create({ requester, action: 'nexus.install', payloadHash: hash, display: { title: 't', details: [], requestedBy: 'Terminal' }, level: 'session' })).record.id;
+  const master = masterOf(dir);
+  await kv.redis.set('context:system:API_TOKEN', JSON.stringify({ value: { kind: 'secret', sealed: seal('system-secret', master), inject: ['env'] }, updatedAt: 1 }));
+  await kv.redis.set('context:user:default:GH_TOKEN', JSON.stringify({ value: { kind: 'secret', sealed: seal('vault-secret', master), inject: [], credential: { createdAt: 1, updatedAt: 1, consumers: {} } }, updatedAt: 1 }));
+  await kv.close();
+  const tokens = new InstanceTokens(instanceTokenKeyFile(dir));
+  out.instance = tokens.mint(INST);
+  // A session host's lifecycle token, as ContainerRunner persists it (the relay key derives from it).
+  out.lifecycle = newLifecycleToken();
+  mkdirSync(join(dir, 'aura', 'runtime', INST, 'secret'), { recursive: true });
+  writeFileSync(join(dir, 'aura', 'runtime', INST, 'secret', 'lifecycle-token'), out.lifecycle, { mode: 0o400 });
+  writeFileSync(join(dir, 'aura', 'runtime', INST, 'lifecycle-token.kernel'), out.lifecycle, { mode: 0o600 });
+  writeFileSync(join(dir, 'aura', 'secrets', 'app-host.key'), randomBytes(32).toString('hex'), { mode: 0o600 });
+  createSetupTicket(dir, { purpose: 'setup' });
+  return out;
+}
+
+const copyOf = (dir) => { const to = fresh(); cpSync(dir, to, { recursive: true }); return to; };
+const file = (dir, ...p) => readFileSync(join(dir, ...p));
+
+test('reidentify: the original and the copy cannot authenticate as each other', async () => {
+  const orig = await makeOriginal();
+  const copy = copyOf(orig.dir);
+  const report = await reidentifyData(copy);
+
+  // Report: counts and categories only.
+  assert.equal(report.identityKeyBefore, 'ok');
+  assert.deepEqual(report.remac['user-records'], { rekeyed: 1, unverified: 1 });
+  assert.deepEqual(report.remac['security-policy'], { rekeyed: 1, unverified: 0 });
+  assert.deepEqual(report.remac['capability-registry'], { rekeyed: 1, unverified: 0 });
+  assert.deepEqual(report.remac['app-config'], { rekeyed: 2, unverified: 0 });
+  assert.deepEqual(report.remac['runtime-policy'], { rekeyed: 0, unverified: 0 }, 'none stored');
+  assert.deepEqual(report.context, { resealed: 2, unopened: 0 });
+  assert.deepEqual(report.invalidated, {
+    'login-sessions': 1, 'client-sessions': 1, 'api-keys': 1, 'approvals-in-flight': 1, 'setup-tickets': 1, 'lifecycle-tokens': 1,
+  });
+  assert.equal(JSON.stringify(report).includes(orig.session), false);
+  assert.equal(JSON.stringify(report).includes(orig.apiKey), false);
+  // Keys: every one differs from the original's; nothing is left staged.
+  assert.notEqual(report.systemId.current, report.systemId.previous);
+  for (const p of [['aura', 'secrets', 'identity.key'], ['aura', 'secrets', 'instance-token.key'], ['context', '.masterkey'], ['aura', 'secrets', 'system.key']]) {
+    assert.notDeepEqual(file(copy, ...p), file(orig.dir, ...p), p.join('/'));
+  }
+  assert.equal(existsSync(nextIdentityKeyFile(defaultIdentityKeyFile(copy))), false);
+  assert.equal(existsSync(`${masterKeyFile(copy)}.next`), false);
+  assert.equal(existsSync(join(copy, 'aura', 'secrets', 'app-host.key')), false, 're-made by the shell at start');
+  assert.deepEqual(readdirSync(defaultSetupTicketDir(copy)).filter((n) => n.endsWith('.json')), []);
+
+  const a = await kvOn(orig.dir);
+  const b = await kvOn(copy);
+  try {
+    const A = storesOf(orig.dir, a);
+    const B = storesOf(copy, b);
+
+    // Login sessions, both directions.
+    assert.ok(await A.sessions.verify(orig.session), 'the original still accepts its own session');
+    assert.equal(await B.sessions.verify(orig.session), null, 'the copy refuses the original\'s session');
+    const copySession = (await B.sessions.issue({ method: 'password', userId: 'default' })).token;
+    assert.equal(await A.sessions.verify(copySession), null, 'the original refuses the copy\'s session');
+    // Even with its nonce planted on the other side, the MAC (identity.key) refuses it.
+    for (const k of await b.redis.keys('usersess:*')) await a.redis.set(k, await b.redis.get(k));
+    assert.equal(await A.sessions.verify(copySession), null, 'the original\'s identity.key refuses the copy\'s session MAC');
+
+    // Client sessions, API keys.
+    assert.ok(await A.clients.get(orig.client));
+    assert.equal(await B.clients.get(orig.client), null);
+    assert.ok(await A.apiKeys.verify(orig.apiKey));
+    assert.equal(await B.apiKeys.verify(orig.apiKey), null);
+    assert.equal((await B.approvals.get(orig.approval)).state, 'cancelled', 'kept as history, final');
+
+    // Instance tokens, both directions: the same nonce adopted on the other side does not help.
+    const tokA = new InstanceTokens(instanceTokenKeyFile(orig.dir));
+    tokA.register(INST, orig.instance.nonce);
+    const tokB = new InstanceTokens(instanceTokenKeyFile(copy));
+    tokB.register(INST, orig.instance.nonce);
+    assert.ok(tokA.verify(orig.instance.token));
+    assert.equal(tokB.verify(orig.instance.token), null, 'the copy refuses the original\'s instance token');
+    const mintedB = tokB.mint(INST);
+    tokA.register(INST, mintedB.nonce);
+    assert.equal(tokA.verify(mintedB.token), null, 'the original refuses the copy\'s instance token');
+
+    // Relay claims: the copy has no lifecycle token of the original; its next start has its own.
+    assert.equal(existsSync(join(copy, 'aura', 'runtime', INST, 'lifecycle-token.kernel')), false);
+    assert.equal(existsSync(join(copy, 'aura', 'runtime', INST, 'secret')), false);
+    const call = { instanceId: INST, method: 'POST', path: '/mcp/terminal' };
+    const keyA = relayKey(orig.lifecycle);
+    const keyB = relayKey(newLifecycleToken());
+    const claimA = signRelayClaim(keyA, { i: INST, m: 'POST', p: '/mcp/terminal', u: 'default', c: 'user' });
+    const claimB = signRelayClaim(keyB, { i: INST, m: 'POST', p: '/mcp/terminal', u: 'default', c: 'user' });
+    assert.ok(verifyRelayClaim(claimA, { ...call, key: keyA }));
+    assert.equal(verifyRelayClaim(claimA, { ...call, key: keyB }), null, 'the copy refuses the original\'s relay claim');
+    assert.equal(verifyRelayClaim(claimB, { ...call, key: keyA }), null, 'the original refuses the copy\'s relay claim');
+
+    // Context: opens with the copy's new key, not the original's.
+    const sealedOf = async (k) => JSON.parse(await b.redis.get(k)).value.sealed;
+    for (const [k, plain] of [['context:system:API_TOKEN', 'system-secret'], ['context:user:default:GH_TOKEN', 'vault-secret']]) {
+      assert.equal(opensWith(await sealedOf(k), masterOf(copy)), plain, k);
+      assert.equal(opensWith(await sealedOf(k), masterOf(orig.dir)), null, `${k}: not with the original's key`);
+    }
+    assert.ok(JSON.parse(await b.redis.get('context:user:default:GH_TOKEN')).value.credential, 'the vault metadata is kept');
+
+    // MAC'd records verify with the copy's key, and not with the original's.
+    assert.equal((await B.users.getUser('default'))?.username, 'owner');
+    assert.deepEqual(await B.policy.get(), { [orig.policy.id]: orig.policy.value });
+    const withOrigKey = storesOf(copy, b, defaultIdentityKeyFile(orig.dir));
+    assert.equal(await withOrigKey.users.getUser('default'), null);
+    assert.deepEqual(await withOrigKey.policy.get(), {});
+    assert.deepEqual(Object.keys(await B.caps.list()), ['mynano']);
+    assert.deepEqual(Object.keys(await withOrigKey.caps.list()), []);
+    for (const ref of [SETUP_REF, SETUP_USER_REF]) {
+      assert.ok((await B.setup.read(ref)).value, `app:config ${ref.userId ?? 'installation'}`);
+      assert.equal((await withOrigKey.setup.read(ref)).value, null);
+    }
+    assert.equal(await b.redis.get(userRecordKey('u-bogus')), orig.tampered, 'an unverified record keeps its stored bytes');
+    // The password stays: the copy's owner signs in as before.
+    assert.equal((await B.users.verifyPassword('owner', PASSWORD)).ok, true);
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});
+
+test('reidentify: a run that stopped after the KV work (keys staged, files not replaced) converges when run again', async () => {
+  const orig = await makeOriginal();
+  const copy = copyOf(orig.dir);
+  await reidentifyData(copy);
+  // The crash window: the KV is sealed under the staged keys, the old key files are still in place.
+  const idFile = defaultIdentityKeyFile(copy);
+  renameSync(idFile, nextIdentityKeyFile(idFile));
+  cpSync(defaultIdentityKeyFile(orig.dir), idFile);
+  renameSync(masterKeyFile(copy), `${masterKeyFile(copy)}.next`);
+  cpSync(masterKeyFile(orig.dir), masterKeyFile(copy));
+  const again = await reidentifyData(copy);
+  assert.deepEqual(again.remac['user-records'], { rekeyed: 1, unverified: 1 });
+  assert.deepEqual(again.remac['security-policy'], { rekeyed: 1, unverified: 0 });
+  assert.deepEqual(again.context, { resealed: 2, unopened: 0 });
+  const b = await kvOn(copy);
+  try {
+    const B = storesOf(copy, b);
+    assert.equal((await B.users.getUser('default'))?.username, 'owner');
+    assert.equal(opensWith(JSON.parse(await b.redis.get('context:system:API_TOKEN')).value.sealed, masterOf(copy)), 'system-secret');
+  } finally { await b.close(); }
+});
+
+test('reidentify refuses, changing nothing, while a Valkey serves the data dir or the master key is AURA_CONTEXT_KEY', async () => {
+  const orig = await makeOriginal();
+  const before = file(orig.dir, 'aura', 'secrets', 'identity.key');
+  process.env['AURA_CONTEXT_KEY'] = randomBytes(32).toString('base64');
+  try {
+    await assert.rejects(reidentifyData(orig.dir), /AURA_CONTEXT_KEY is set/);
+  } finally { delete process.env['AURA_CONTEXT_KEY']; }
+  const kv = await kvOn(orig.dir);
+  try {
+    await assert.rejects(reidentifyData(orig.dir), /stop the shell first/);
+  } finally { await kv.close(); }
+  assert.deepEqual(file(orig.dir, 'aura', 'secrets', 'identity.key'), before);
+  assert.equal(existsSync(nextIdentityKeyFile(defaultIdentityKeyFile(orig.dir))), false);
+});

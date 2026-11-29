@@ -104,6 +104,7 @@ export class ClientSessionStore {
   private verifier: UnlockVerifier;
   private secret: Buffer | undefined;
   private secretLoad: Promise<Buffer> | null = null;
+  private readonly fixedSecret: boolean;
 
   constructor(opts: ClientSessionStoreOptions) {
     this.redis = opts.redis;
@@ -111,6 +112,7 @@ export class ClientSessionStore {
     this.ttlMs = opts.ttlMs ?? DEFAULT_CLIENT_SESSION_TTL_MS;
     this.verifier = opts.verifier ?? ALLOW_CLIENT_UNLOCK;
     this.secret = opts.secret;
+    this.fixedSecret = opts.secret !== undefined;
   }
 
   /** Plug in an authenticated unlock (PIN / user auth) later. */
@@ -258,6 +260,18 @@ export class ClientSessionStore {
    */
   async endBy(sel: { userId: string } | { loginSessionId: string }): Promise<number> {
     return this.endWhere((rec) => ('userId' in sel ? rec.userId === sel.userId : rec.loginSessionId === sel.loginSessionId));
+  }
+
+  /**
+   * D47 reidentify: end every screen and drop the sid key (`client:secret`),
+   * so no sid issued before verifies again; the next one is made on first
+   * use. How many screens.
+   */
+  async endAll(): Promise<number> {
+    const ended = await this.endWhere(() => true);
+    await this.redis().del(CLIENT_SESSION_SECRET_KEY);
+    if (!this.fixedSecret) this.secret = undefined;
+    return ended;
   }
 
   /** D87 B1: end the screens whose login session is no longer live (after a revoke). How many. */

@@ -12,7 +12,7 @@
  * closed until the operator moves it aside and runs a password reset.
  */
 import { createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, linkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { ensurePrivateDir } from '../system/privateDir.js';
 import { dirname, join } from 'node:path';
 
@@ -75,4 +75,27 @@ export function ensureIdentityKey(keyFile: string): string {
 /** A purpose-bound subkey, so a session MAC can never pass as a record MAC. */
 export function deriveIdentitySubkey(keyFile: string, purpose: 'login-session' | 'user-record' | 'password-policy' | 'security-policy' | 'runtime-policy' | 'capability-registry' | 'app-config'): Buffer {
   return createHmac('sha256', ensureIdentityKey(keyFile)).update(`aura-identity/v1/${purpose}`).digest();
+}
+
+/**
+ * D47 `aura system reidentify` (Q-P8-5): the next identity.key is made beside
+ * the current one (`identity.key.next`, by `ensureIdentityKey`, so an
+ * interrupted run finds and reuses it), the records the key MACs are
+ * re-sealed under it, and only then does it replace the current file.
+ */
+export const nextIdentityKeyFile = (keyFile: string): string => `${keyFile}.next`;
+
+/** Replace identity.key with the staged next key. Throws (nothing changed) when the staged key is missing or malformed. */
+export function commitIdentityKey(keyFile: string): void {
+  const next = nextIdentityKeyFile(keyFile);
+  if (!readIdentityKey(next)) throw new IdentityKeyError('unreadable');
+  renameSync(next, keyFile);
+}
+
+/** What re-sealing one kind of record under the next identity.key did. Counts only. */
+export interface RekeyCounts {
+  /** Verified with the current key (or already sealed with the next one) and sealed with the next one. */
+  rekeyed: number;
+  /** Did not verify: the stored MAC is kept, the record stays untrusted (never laundered). */
+  unverified: number;
 }

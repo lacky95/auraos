@@ -140,6 +140,11 @@ export class LoginSessionStore implements LoginSessions {
     return this.revokeWhere((n) => n.m === method);
   }
 
+  /** D47 reidentify: every session, of every method. How many. */
+  revokeAll(): Promise<number> {
+    return this.revokeWhere(() => true);
+  }
+
   /** Delete what is left of the retired shared-admin sessions (D50, once on boot). How many. */
   revokeLegacySharedKey(): Promise<number> {
     return this.revokeWhere((n) => n.m === LEGACY_SHARED_KEY_METHOD);

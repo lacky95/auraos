@@ -170,6 +170,27 @@ export class ValkeyApprovalStore implements ApprovalStore {
     return this.apply(id, { type: 'cancel', by });
   }
 
+  /**
+   * D47 reidentify: cancel every open request (pending, held or approved and
+   * not yet used) as `system:<reason>`. The records stay, final. How many.
+   */
+  async cancelOpen(reason: string): Promise<number> {
+    const r = this.redis();
+    const ids: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, keys] = await r.scan(cursor, 'MATCH', `${RECORD_PREFIX}*`, 'COUNT', 500);
+      cursor = next;
+      for (const key of keys) if (isApprovalId(key.slice(RECORD_PREFIX.length))) ids.push(key.slice(RECORD_PREFIX.length));
+    } while (cursor !== '0');
+    let cancelled = 0;
+    for (const id of ids) {
+      const record = await this.get(id);
+      if (record && (record.state === 'pending' || record.state === 'approved') && (await this.cancel(id, { kind: 'system', reason })).ok) cancelled++;
+    }
+    return cancelled;
+  }
+
   setNotice(id: string, notice: string | null): Promise<ApprovalResult> {
     return this.apply(id, { type: 'notice', notice });
   }
