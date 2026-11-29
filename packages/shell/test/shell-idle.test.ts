@@ -43,3 +43,10 @@ test('every sprite icon the islands name is in the curated sprite', () => {
   assert.ok(names.length >= 8, `found ${names.length}`);
   for (const n of names) assert.ok(curated.has(n!), n);
 });
+
+test('the Process Manager loads its list code on the first open, not at boot', () => {
+  const pm = scriptOf(src('ProcessManager.astro'));
+  assert.match(pm, /import\('\.\/processManagerPanel\.ts'\)/);
+  assert.doesNotMatch(pm, /^\s*import \{[^}]*\} from '\.\/processManagerPanel\.ts'/m, 'only a type import is static');
+  assert.match(pm, /claimEarlyClicks\('procman'/, 'a click before boot still opens the panel');
+});

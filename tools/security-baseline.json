@@ -276,14 +276,14 @@
     },
     {
       "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/ProcessManager.astro",
+      "file": "packages/shell/src/components/shell/processManagerPanel.ts",
       "source": "list.innerHTML = `",
       "reason": "Proven safe (review fixes, 2026-11-25): emptyText and emptyHint are each one of three string constants.",
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
     },
     {
       "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/ProcessManager.astro",
+      "file": "packages/shell/src/components/shell/processManagerPanel.ts",
       "source": "el.outerHTML = inspectBlock(inst);",
       "reason": "Proven safe (review fixes, 2026-11-25): inspectBlock() escapes every instance and sidecar field with escapeHtml(); numbers go through formatBytes()/formatCpu(); the DOM id is reduced to [A-Za-z0-9_-].",
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
