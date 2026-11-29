@@ -416,7 +416,7 @@ for (const e of coreRuntime) {
 
 // ── runtime-no-bus (D93 G1; 5b-2 D, the import half of the ARI boundary) ─────────
 const RUNTIME_FILE = (r) => /^core\/src\/runtimes\//.test(r)
-  || /^core\/src\/app-manager\/(ContainerRunner|ProotRunner|SessionBroker|DockerApi)\.ts$/.test(r) || /^core\/src\/app-manager\/spawn\//.test(r);
+  || /^core\/src\/app-manager\/(ContainerRunner|ProotRunner|DockerApi)\.ts$/.test(r) || /^core\/src\/sessions\/SessionBroker\.ts$/.test(r) || /^core\/src\/app-manager\/spawn\//.test(r);
 for (const e of coreRuntime) {
   if (RUNTIME_FILE(e.from) && e.to === 'core/src/ipc/OsEventBus.ts') {
     add('runtime-no-bus', `${e.from} -> ${e.to}`, { from: e.from, line: e.line, detail: `${e.from} is runtime provider code; it imports the event bus` });
