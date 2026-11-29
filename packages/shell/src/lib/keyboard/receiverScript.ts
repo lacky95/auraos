@@ -37,6 +37,8 @@
  * Kept as ES5-style source in a string because it is injected verbatim as a
  * <script>; do not reference anything outside the IIFE.
  */
+import { SHELL_DIALOG_SELECTOR } from '../shellDialog.ts';
+
 /** `reject` is a JS condition on `ev` that refuses the sender. */
 export const syntheticReceiverJs = (reject: string): string => String.raw`(function(){try{
 if(window.__auraSynthRx)return;window.__auraSynthRx=true;
@@ -158,4 +160,6 @@ window.addEventListener('message',function(ev){
 }catch(_){}})();`;
 
 // The shell's own document (KeyboardOverlay): it is the top window, so its parent is itself.
-export const SYNTHETIC_RECEIVER_JS = syntheticReceiverJs('ev.source!==window.parent');
+// No synthetic key reaches an open approval or password dialog: only the owner answers it (D17, lib/shellDialog.ts).
+export const SYNTHETIC_RECEIVER_JS = syntheticReceiverJs(
+  `ev.source!==window.parent||!!document.querySelector(${JSON.stringify(SHELL_DIALOG_SELECTOR)})`);
