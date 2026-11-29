@@ -28,9 +28,11 @@
  *             bound to provider, caller, both installations, the operation
  *             and a one-time id `n` registered in the kernel's in-flight
  *             table for exactly the life of the call (P2).
- *   audit     `interface.call` per tools/call (tool and outcome), `interface.refused`
- *             per refused request (reason code), `interface.grant.first-use`
- *             once per grant record. Never a payload, argument or result.
+ *   audit     `interface.call` per tools/call (tool and outcome) and `interface.refused`
+ *             per refused request (reason code) in the execution trail
+ *             `audit:interface`; `interface.grant.first-use` once per grant
+ *             record in the admin trail (owner decision 9 A). Never a payload,
+ *             argument or result.
  *
  * Pure apart from `liveDelegationDeps`: no Astro, every effect injected.
  */
@@ -440,7 +442,10 @@ export interface DelegationDeps {
   /** End every note of one grant (`ref.key`) in flight, or all (interfaceGrants.ts `dropGrantNotes`). */
   dropNotes?(key?: string): void;
   sessions: McpSessionTable;
+  /** The admin trail (`audit:admin`): the first use of a grant (owner decision 9 A). */
   audit(entry: AuditInput): Promise<unknown>;
+  /** The execution trail (`audit:interface`): every `interface.call` and `interface.refused` (owner decision 9 A). */
+  callAudit(entry: AuditInput): Promise<unknown>;
   /** GrantStore.touch for the grant; `first` once per record. */
   touch(grant: GrantRef, at: number): Promise<{ first: boolean } | null>;
   /** Create a notification as AuraOS (SYSTEM_CALLER). */
@@ -480,14 +485,33 @@ async function safeAudit(deps: Pick<DelegationDeps, 'audit'>, entry: AuditInput)
   try { await deps.audit(entry); } catch { /* the audit trail must not fail the call */ }
 }
 
+let unwritten = 0;
+
+/**
+ * Execution events that could not be written since this shell started
+ * (owner decision 9 A: never dropped silently). Shown with the stream's
+ * retention by `GET /api/admin/audit?stream=interface`.
+ */
+export const unwrittenCallAudits = (): number => unwritten;
+
+/** One execution event. A failed write never fails the call, but it is counted and logged (no detail beyond the action). */
+async function callAudit(deps: Pick<DelegationDeps, 'callAudit'>, entry: AuditInput): Promise<void> {
+  try {
+    await deps.callAudit(entry);
+  } catch (err) {
+    unwritten += 1;
+    console.error(`[proxy] interface audit write failed (${entry.action}, ${unwritten} unwritten since start): ${(err as Error).message}`);
+  }
+}
+
 /** `interface.refused` (or `interface.call` denied, for a tool that is not granted). Never the body. */
-export async function auditRefusal(deps: Pick<DelegationDeps, 'audit'>, grant: GrantRef, reason: McpRefusalReason, tool?: string): Promise<void> {
+export async function auditRefusal(deps: Pick<DelegationDeps, 'callAudit'>, grant: GrantRef, reason: McpRefusalReason, tool?: string): Promise<void> {
   const base = auditBase(grant);
   if (reason === 'tool-not-granted') {
-    await safeAudit(deps, { ...base, action: 'interface.call', outcome: 'denied', detail: { ...base.detail, tool: tool ?? null, result: 'refused' } });
+    await callAudit(deps, { ...base, action: 'interface.call', outcome: 'denied', detail: { ...base.detail, tool: tool ?? null, result: 'refused' } });
     return;
   }
-  await safeAudit(deps, { ...base, action: 'interface.refused', outcome: 'denied', detail: { ...base.detail, reason } });
+  await callAudit(deps, { ...base, action: 'interface.refused', outcome: 'denied', detail: { ...base.detail, reason } });
 }
 
 function whenText(at: number | null): string {
@@ -543,7 +567,7 @@ export async function forwardDelegated(call: DelegatedCall, deps: DelegationDeps
   const unanswered = new Map(plan.calls);
   const used = (tool: string, ok: boolean) => {
     for (const [k, t] of unanswered) if (t === tool) { unanswered.delete(k); break; }
-    void safeAudit(deps, { ...auditBase(grant), action: 'interface.call', outcome: ok ? 'ok' : 'failed',
+    void callAudit(deps, { ...auditBase(grant), action: 'interface.call', outcome: ok ? 'ok' : 'failed',
       detail: { ...auditBase(grant).detail, tool, result: ok ? 'allowed' : 'rpc-error' } });
     if (ok) void recordUse(deps, grant, tool);
   };
@@ -557,7 +581,7 @@ export async function forwardDelegated(call: DelegatedCall, deps: DelegationDeps
     call.request.signal.removeEventListener('abort', onCallerAbort);
     release();
     for (const tool of unanswered.values()) {
-      void safeAudit(deps, { ...auditBase(grant), action: 'interface.call', outcome: 'failed',
+      void callAudit(deps, { ...auditBase(grant), action: 'interface.call', outcome: 'failed',
         detail: { ...auditBase(grant).detail, tool, result: ended ? 'grant-ended' : 'no-answer', ...(status ? { status } : {}) } });
     }
     unanswered.clear();
@@ -818,6 +842,7 @@ export function liveDelegationDeps(note: GrantNoteSigner, dropNotes?: (key?: str
     ...(dropNotes ? { dropNotes } : {}),
     sessions: delegatedSessions,
     audit: (entry) => core.getAuthServices().audit.record(entry),
+    callAudit: (entry) => core.getAuthServices().interfaceAudit.record(entry),
     touch: async (g, at) => core.getAuthServices().grants.touch({ kind: 'app', id: g.consumer }, g.permission, core.userScope(g.userId), at),
     notify: (input) => core.getNotificationService().create(input as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0], core.SYSTEM_CALLER),
     appName: (appId) => { try { return liveManager().registry.getById(appId)?.name ?? null; } catch { return null; } },

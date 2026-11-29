@@ -300,7 +300,9 @@ test('tools/list in SSE: filtered event by event, split at every byte, LF / CRLF
 
 interface Harness {
   deps: DelegationDeps;
+  /** The admin trail (first use) and the execution trail (calls, refusals): owner decision 9 A. */
   audits: Array<Record<string, any>>;
+  calls: Array<Record<string, any>>;
   notices: Array<Record<string, unknown>>;
   notes: Map<string, unknown>;
   signed: Array<{ ref: GrantRef; op: string; n: string; method: string; path: string }>;
@@ -309,7 +311,7 @@ interface Harness {
 }
 
 function harness(answer: (init: RequestInit) => Response | Promise<Response>, over: Partial<DelegationDeps> = {}): Harness {
-  const h: Harness = { audits: [], notices: [], notes: new Map(), signed: [], fetched: [], touched: 0, deps: undefined as unknown as DelegationDeps };
+  const h: Harness = { audits: [], calls: [], notices: [], notes: new Map(), signed: [], fetched: [], touched: 0, deps: undefined as unknown as DelegationDeps };
   let first = true;
   h.deps = {
     fetch: (async (url: string, init: RequestInit) => { h.fetched.push({ url, init }); return answer(init); }) as unknown as typeof fetch,
@@ -321,6 +323,7 @@ function harness(answer: (init: RequestInit) => Response | Promise<Response>, ov
     },
     sessions: new McpSessionTable(),
     audit: async (e) => { h.audits.push(JSON.parse(JSON.stringify(e))); },
+    callAudit: async (e) => { h.calls.push(JSON.parse(JSON.stringify(e))); },
     touch: async () => { h.touched += 1; const f = first; first = false; return { first: f }; },
     notify: async (input) => { h.notices.push(input); },
     appName: (id) => ({ 'io.lakner.chatgpt': 'ChatGPT', [PROVIDER]: 'Aura Shell' } as Record<string, string>)[id] ?? null,
@@ -373,7 +376,7 @@ test('a granted tools/list: note g bound and in flight for the call only, answer
     ref: `io.lakner.chatgpt|interface.use:${PROVIDER}/shell|user:default`, op: 'tools/list', n: 'n1', method: 'POST', path: ADDRESS,
   });
   assert.ok(h.deps.sessions.owns('sess-A', grantRef()), 'the provider\'s session id is bound to this grant');
-  assert.equal(h.audits.length, 0, 'no tools/call, no call audit');
+  assert.equal(h.calls.length + h.audits.length, 0, 'no tools/call, no call audit');
 });
 
 test('a granted tools/call: audited once with tool and outcome, never the arguments or result; first use notified once', async () => {
@@ -385,19 +388,21 @@ test('a granted tools/call: audited once with tool and outcome, never the argume
   }
   await tick();
   assert.equal(h.signed[0]!.op, 'tools/call:focus_window');
-  const calls = h.audits.filter((a) => a.action === 'interface.call');
+  const calls = h.calls.filter((a) => a.action === 'interface.call');
+  assert.ok(!h.audits.some((a) => a.action === 'interface.call'), 'execution events never in the admin trail');
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], {
     by: { kind: 'system' }, target: 'app:io.lakner.chatgpt', action: 'interface.call', outcome: 'ok',
     detail: { consumer: 'io.lakner.chatgpt', consumerInstance: 'io.lakner.chatgpt-1', provider: PROVIDER, interface: 'shell', user: 'default', tool: 'focus_window', result: 'allowed' },
   });
   const firstUse = h.audits.filter((a) => a.action === 'interface.grant.first-use');
+  assert.ok(!h.calls.some((a) => a.action === 'interface.grant.first-use'), 'first use stays in the admin trail');
   assert.equal(firstUse.length, 1);
   assert.equal(firstUse[0]!.detail.tool, 'focus_window');
   assert.equal(h.notices.length, 1, 'once per grant record');
   assert.equal(h.notices[0]!['title'], 'ChatGPT used Aura Shell for the first time');
   assert.match(String(h.notices[0]!['text']), /Tools: focus_window, list_windows\.\nExpires: Never .*\nManage in Settings → Users & Identities → Interface grants\./);
-  assert.doesNotMatch(JSON.stringify([h.audits, h.notices]), new RegExp(SECRET_ARG));
+  assert.doesNotMatch(JSON.stringify([h.audits, h.calls, h.notices]), new RegExp(SECRET_ARG));
 });
 
 test('a JSON-RPC error answer is no use: no notice; a refused call is audited denied; an upstream failure is audited', async () => {
@@ -406,11 +411,11 @@ test('a JSON-RPC error answer is no use: no notice; a refused call is audited de
   await tick();
   assert.equal(h.notices.length, 0);
   assert.equal(h.touched, 0);
-  assert.equal(h.audits[0]!.detail.result, 'rpc-error');
+  assert.equal(h.calls[0]!.detail.result, 'rpc-error');
   const down = harness(() => { throw new Error('ECONNREFUSED'); });
   assert.equal((await delegated(down, rpc('tools/call', 3, { name: 'focus_window' }))).status, 502);
   await tick();
-  assert.equal(down.audits[0]!.detail.result, 'no-answer');
+  assert.equal(down.calls[0]!.detail.result, 'no-answer');
   assert.equal(down.notes.size, 0);
 });
 
@@ -438,6 +443,26 @@ test('answers that can\'t be checked fail closed: a redirect, HTML, a JSON answe
   // Notifications only: 202, no body.
   const accepted = harness(() => new Response(null, { status: 202 }));
   assert.equal((await delegated(accepted, rpc('notifications/initialized'))).status, 202);
+});
+
+test('an execution event that can\'t be written is never dropped silently: counted and logged, the call still answered', async () => {
+  const { unwrittenCallAudits } = await import('../src/lib/access/mcpDelegation.ts');
+  const before = unwrittenCallAudits();
+  const h = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 3, result: { content: [] } }), {
+    callAudit: async () => { throw new Error('valkey down'); },
+  });
+  const logged: string[] = [];
+  const err = console.error;
+  console.error = (m: string) => { logged.push(String(m)); };
+  try {
+    assert.equal((await delegated(h, rpc('tools/call', 3, { name: 'focus_window', arguments: { w: SECRET_ARG } }))).status, 200);
+    await tick();
+  } finally {
+    console.error = err;
+  }
+  assert.equal(unwrittenCallAudits(), before + 1);
+  assert.match(logged.join('\n'), /interface audit write failed \(interface\.call/);
+  assert.doesNotMatch(logged.join('\n'), new RegExp(SECRET_ARG));
 });
 
 interface OpenStream { stream: ReadableStream<Uint8Array>; push(text: string): void; aborted: Promise<void>; trigger(): void }
@@ -485,7 +510,7 @@ test('streamable HTTP: a POST answered with SSE is filtered as it streams', asyn
   await reader.cancel();
   await tick();
   assert.equal(h.notes.size, 0, 'released when the caller goes');
-  assert.equal(h.audits.filter((a) => a.action === 'interface.call').length, 1, 'the call audited once, with its answer');
+  assert.equal(h.calls.filter((a) => a.action === 'interface.call').length, 1, 'the call audited once, with its answer');
 });
 
 test('GET stream: notifications pass, answers and server requests are dropped', async () => {
@@ -535,7 +560,7 @@ test('a revoke mid-stream ends the session: the stream closes, the upstream is a
     assert.equal(end.done, true, `${event}: the caller's stream ends`);
     assert.equal(h.notes.size, 0);
     assert.equal(h.deps.sessions.owns('sess-A', grantRef()), false, 'its session ids are dropped');
-    assert.ok(h.audits.some((a) => a.action === 'interface.refused' && a.detail.reason === 'grant-ended'));
+    assert.ok(h.calls.some((a) => a.action === 'interface.refused' && a.detail.reason === 'grant-ended'));
   }
 });
 
@@ -554,7 +579,7 @@ test('a revoke during a JSON long-poll (wait_for_answer) ends it with 403; the c
   assert.equal(((await res.json()) as any).error, 'grant-ended');
   await tick();
   assert.equal(h.notes.size, 0);
-  assert.ok(h.audits.some((a) => a.action === 'interface.call' && a.detail.result === 'grant-ended'));
+  assert.ok(h.calls.some((a) => a.action === 'interface.call' && a.detail.result === 'grant-ended'));
 });
 
 test('expiry ends an open call at expiresAt, with no event and no request', async () => {
@@ -692,11 +717,13 @@ test('the proxy route: granted callers are checked and filtered in every access 
       },
     };
     const audits: unknown[] = [];
+    const execAudits: unknown[] = [];
     const saved = [G[MANAGER], G[AUTH_SERVICES]];
     G[MANAGER] = mgr;
     G[AUTH_SERVICES] = {
       version: Number.MAX_SAFE_INTEGER, grants: w.grantDeps.grants, securityPolicy: { get: async () => ({}) },
       audit: { record: async (e: unknown) => { audits.push(e); return ''; } },
+      interfaceAudit: { record: async (e: unknown) => { execAudits.push(e); return ''; } },
     };
     try {
       const consumer = instancePrincipal(CONSUMER, `${CONSUMER}-1`);
@@ -746,9 +773,21 @@ test('the proxy route: granted callers are checked and filtered in every access 
       const raw = await call(rpc('tools/list', 1), { access: { principal: owner, via: 'login-session' } });
       assert.equal(((await raw.json()) as any).result.tools.length, PROVIDER_TOOLS.length);
       assert.equal(received.at(-1)!.relay?.startsWith('agr1.plain.'), true);
-      assert.ok(audits.some((a: any) => a.action === 'interface.refused' || a.action === 'interface.call'), 'refusals audited');
+      assert.ok(execAudits.some((a: any) => a.action === 'interface.refused' || a.action === 'interface.call'), 'refusals audited, in the execution trail');
+      assert.ok(!audits.some((a: any) => a.action === 'interface.refused' || a.action === 'interface.call'), 'never in the admin trail');
     } finally {
       for (const [k, v] of [[MANAGER, saved[0]], [AUTH_SERVICES, saved[1]]] as const) { if (v === undefined) delete G[k]; else G[k] = v; }
     }
   });
+});
+
+test('the owner read API: GET /api/admin/audit takes stream admin (default) or interface, nothing else', async () => {
+  const { GET } = await import('../src/pages/api/admin/audit.ts');
+  const url = new URL('http://shell/api/admin/audit?stream=../admin');
+  const r = await GET({ url, request: new Request(url) } as unknown as Parameters<typeof GET>[0]) as Response;
+  assert.equal(r.status, 400);
+  assert.equal(((await r.json()) as any).error, 'unknown-stream');
+  // No caller: refused before any trail is read.
+  const anon = new URL('http://shell/api/admin/audit?stream=interface');
+  assert.equal((await GET({ url: anon, request: new Request(anon) } as unknown as Parameters<typeof GET>[0]) as Response).status, 401);
 });
