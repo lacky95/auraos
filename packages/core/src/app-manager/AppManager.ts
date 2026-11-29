@@ -903,7 +903,8 @@ export class AppManager {
         prepareBuildStaging(manifest.appDir);
         res = await (this.runners.container as ContainerRunner).buildApp(appId, manifest.appDir);
         if (res.ok) {
-          installBuild(manifest.appDir, { prune: this.getInstancesByApp(appId).length === 0 });
+          // While the boot adoption scan is pending, survivors of the last shell are unknown: keep their files.
+          installBuild(manifest.appDir, { prune: !this.adoptionPending && this.getInstancesByApp(appId).length === 0 });
           writeBuildStamp(manifest.appDir, fingerprint);
         }
       } catch (err) {
