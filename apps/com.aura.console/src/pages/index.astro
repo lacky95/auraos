@@ -377,12 +377,6 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`;
     }
 
-    function escape(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-      })[c]);
-    }
-
     function matches(e, q) {
       if (!activeLevels.has(e.level)) return false;
       if (!q) return true;
@@ -395,15 +389,30 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       return entries.filter((e) => matches(e, q));
     }
 
-    function rowHtml(e) {
-      return `
-        <div class="entry">
-          <span class="entry-time">${formatTime(e.timestamp)}</span>
-          <span class="entry-level"  data-level="${escape(e.level)}">${escape(e.level)}</span>
-          <span class="entry-source" data-source="${escape(e.source || '?')}" title="${escape(e.source || '?')}">${escape(e.source || '?')}</span>
-          <span class="entry-args"   data-level="${escape(e.level)}">${e.args.map((a) => escape(a)).join(' ')}</span>
-        </div>
-      `;
+    // A row from DOM nodes and text (no HTML parsing of log content).
+    function span(cls, text, attrs) {
+      const el = document.createElement('span');
+      el.className = cls;
+      el.textContent = text;
+      if (attrs) for (const k in attrs) el.setAttribute(k, attrs[k]);
+      return el;
+    }
+    function rowEl(e) {
+      const row = document.createElement('div');
+      row.className = 'entry';
+      const source = e.source || '?';
+      row.append(
+        span('entry-time', formatTime(e.timestamp)),
+        span('entry-level', e.level, { 'data-level': e.level }),
+        span('entry-source', source, { 'data-source': source, title: source }),
+        span('entry-args', e.args.join(' '), { 'data-level': e.level }),
+      );
+      return row;
+    }
+    function rowsOf(list) {
+      const frag = document.createDocumentFragment();
+      for (const e of list) frag.appendChild(rowEl(e));
+      return frag;
     }
 
     /* Rendering follows the frame. Entries land in `entries` at once; the DOM
@@ -433,7 +442,7 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
         dropped = 0;
         const list = filtered();
         rows = list.length;
-        output.innerHTML = list.map(rowHtml).join('');
+        output.replaceChildren(rowsOf(list));
       } else {
         const q = query.trim().toLowerCase();
         const add = pending.filter((e) => matches(e, q));
@@ -441,7 +450,7 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
         if (rows === 0 && add.length) output.textContent = '';
         for (; dropped > 0 && rows > 0; dropped--, rows--) output.firstElementChild?.remove();
         dropped = 0;
-        if (add.length) { output.insertAdjacentHTML('beforeend', add.map(rowHtml).join('')); rows += add.length; }
+        if (add.length) { output.appendChild(rowsOf(add)); rows += add.length; }
       }
       visibleCount.textContent = rows;
       totalCount.textContent   = entries.length;
