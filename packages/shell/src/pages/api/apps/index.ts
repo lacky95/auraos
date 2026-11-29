@@ -1,13 +1,19 @@
 import type { APIRoute } from 'astro';
 import { getAppManager } from '@aura/core';
 import { jsonResponse, publicInstance } from '../../../lib/appResponse.js';
+import { isDelegated, redactAppsListing } from '../../../lib/access/interfaceGrants.ts';
 
 /**
  * Returns every installed app with its manifest, running instances and
  * any open activities (flat lists; the UI does the nesting).
  * No health probe — frequent endpoint.
+ *
+ * D112 (P3/P4): for a provider acting for an app under an interface grant,
+ * protected apps' instances and windows are redacted and the shell's own
+ * wiring (upstream and sidecar hosts) is left out (interfaceGrants.ts
+ * `redactAppsListing`).
  */
-export const GET: APIRoute = () => {
+export const GET: APIRoute = ({ locals }) => {
   const mgr = getAppManager();
   const apps = mgr.getManifests().map((manifest) => ({
     manifest,
@@ -31,5 +37,5 @@ export const GET: APIRoute = () => {
     })),
     activities: mgr.getActivitiesByApp(manifest.id),
   }));
-  return jsonResponse(apps);
+  return jsonResponse(isDelegated(locals?.access?.principal) ? redactAppsListing(apps) : apps);
 };

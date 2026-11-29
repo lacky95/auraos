@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { uiCommandBroker } from '../../../../lib/uiCommandBroker';
 import { jsonResponse, errorResponse } from '../../../../lib/appResponse.js';
+import { delegatedUiCommand, isDelegated, redactSnapshot, uiConstraint } from '../../../../lib/access/interfaceGrants.ts';
 
 /**
  * Run a command in the shell's browser UI and return its answer.
@@ -10,9 +11,15 @@ import { jsonResponse, errorResponse } from '../../../../lib/appResponse.js';
  * the claimant never answered; 500 `{ error: 'ui-error', message }` when
  * the handler threw — the message is the browser's own, relayed verbatim so
  * an agent reads "the browser refused fullscreen…" rather than a status.
- * Callers are trusted like the KV route's header-less 'system' callers.
+ * Who may call it is the access rule's (the owner, a trusted owner agent).
+ *
+ * D112 (P3/P4): a provider acting for an app under an interface grant
+ * (`locals.access.principal.delegation`) runs only the delegable actions
+ * (lib/access/interfaceGrants.ts `delegatedUiCommand`: 403 otherwise), with
+ * the server-set constraint so the desktop refuses a protected app's window,
+ * and gets a `snapshot` with protected windows redacted.
  */
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, locals }) => {
   let body: { action?: unknown; params?: unknown; timeoutMs?: unknown };
   try { body = await request.json() as typeof body; }
   catch { return errorResponse('Invalid JSON', 400); }
@@ -22,10 +29,15 @@ export const POST: APIRoute = async ({ request }) => {
   if (params !== undefined && (typeof params !== 'object' || params === null || Array.isArray(params))) {
     return errorResponse('params must be an object', 400);
   }
+  const delegated = isDelegated(locals?.access?.principal);
+  if (delegated) {
+    const why = delegatedUiCommand(action, params as Record<string, unknown> | undefined);
+    if (why) return jsonResponse({ error: 'not-delegable', message: why }, 403);
+  }
   const out = await uiCommandBroker.dispatch(
     action, params as Record<string, unknown> | undefined,
-    { timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined },
+    { timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined, ...(delegated ? { constraint: uiConstraint() } : {}) },
   );
-  if (out.ok) return jsonResponse({ ok: true, result: out.result });
+  if (out.ok) return jsonResponse({ ok: true, result: delegated && action === 'snapshot' ? redactSnapshot(out.result) : out.result });
   return jsonResponse({ error: out.error, message: out.message }, out.error === 'ui-error' ? 500 : 504);
 };

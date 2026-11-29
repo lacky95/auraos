@@ -1,8 +1,9 @@
 import * as core from '@aura/core';
 import type { AccessPrincipal, AuthzMissing, InstancePrincipal, Principal } from '@aura/core';
 import { OWNER_AGENT_APPS, OWNER_AGENT_EXCLUDED_TARGETS, SESSION_HOST_APPS, isOwnerPrincipal } from './identify.ts';
+import { interfaceGrantForInput } from './interfaceGrants.ts';
 import type {
-  AccessReason, AccessRule, Decide, DecideInput, DecideResult, PolicyResource, PolicyTransport, RefusalFacts,
+  AccessReason, AccessRule, AccessTarget, Decide, DecideInput, DecideResult, InterfaceGrantRef, PolicyResource, PolicyTransport, RefusalFacts,
 } from './types.ts';
 
 /**
@@ -32,6 +33,23 @@ import type {
  * `memberPermissions` grant to its own session host (I.2 + D69): its
  * Terminal, whose owner `sessionHostReachable` checks next.
  *
+ * D112 (per-app interface grants), two narrow exceptions, both fail closed:
+ *   (a) an app instance by its own token that holds an interface grant
+ *       (interfaceGrants.ts `interfaceGrantFor`, asked through
+ *       `deps.interfaceGrant`) reaches that one interface of a protected
+ *       provider through /api/proxy: its exact address, an Astro route
+ *       (never a WS upgrade or an App Host), GET, POST or DELETE. The result
+ *       carries the grant for the proxy's MCP filter.
+ *   (b) a provider's onward call that identify.ts resolved, from a verified
+ *       relay note, to the CONSUMER (`delegation`, via `relay-delegation`)
+ *       takes a rule's `owner` level only where the rule is `delegable`, its
+ *       target is not an excluded or upstream target and not a protected app
+ *       (OWNER_AGENT_APPS), and the provider is still a trusted copy; never
+ *       `own-instance`; `app-permission` as the consumer, strict.
+ * P2 (fail-closed deputy mode, updates D29): an app that offers delegation
+ * has the owner-agent level only on a call carrying an owner-level relay
+ * note (`auth.relayedFor`), never by its bare token.
+ *
  * D69 (stream T): a System Terminal instance is ONE user's session host.
  * Whoever reaches its upstream (its PTY, MCP, session API: `proxy-upstream`)
  * must act for that user (`actingUser`, the user an instance acts for,
@@ -43,8 +61,16 @@ import type {
 
 export interface DecideDeps {
   authorizer: { authorize(principal: Principal, action: string): Promise<{ allow: boolean; reason: string; missing?: AuthzMissing }> };
-  /** D29: whether this instance acts for the owner (identify.ts `isTrustedOwnerAgent`). Never asked at the gateway. */
-  ownerAgent?(principal: InstancePrincipal): boolean;
+  /**
+   * D29: whether this instance acts for the owner (identify.ts
+   * `isTrustedOwnerAgent`). Never asked at the gateway. `relayedForOwner`
+   * (P2): the call carries a verified owner-level relay note.
+   */
+  ownerAgent?(principal: InstancePrincipal, opts?: { relayedForOwner?: boolean }): boolean;
+  /** D112 (a): the interface grant this proxy-upstream call holds (interfaceGrants.ts `interfaceGrantForInput`). Absent: none counts. */
+  interfaceGrant?(input: DecideInput): Promise<InterfaceGrantRef | null>;
+  /** D112 (b): whether a delegating provider app is still the trusted system copy. Absent: a delegated call takes no owner level. */
+  trustedProvider?(appId: string): boolean;
   /** D63: the owner's switch (`freshAuthRequiresHttps`). Absent: its default, off. */
   freshAuthRequiresHttps?(): Promise<boolean>;
   /**
@@ -263,10 +289,14 @@ async function matchLevel(
   let failure: AccessReason = p.kind === 'anonymous' ? 'unauthenticated' : 'wrong-principal';
   let facts: RefusalFacts | undefined = failure === 'wrong-principal' && ownerOnly(rule) ? { ownerOnly: true } : undefined;
 
+  // D112 (b): a provider acting for a consumer under an interface grant.
+  if (p.kind === 'instance' && p.delegation) return matchDelegated(input, rule, deps);
+
   if (rule.allow.includes('owner')) {
     if (isOwner(p)) return { granted: 'owner', failure };
     if (p.kind === 'instance' && input.auth.via === 'instance-token'
-      && !OWNER_AGENT_EXCLUDED_TARGETS.has(rule.target) && deps.ownerAgent?.(p)) {
+      && !OWNER_AGENT_EXCLUDED_TARGETS.has(rule.target)
+      && deps.ownerAgent?.(p, { relayedForOwner: input.auth.relayedFor === 'owner' })) {
       return { granted: 'owner', failure };
     }
   }
@@ -311,6 +341,48 @@ async function matchLevel(
   return { granted: null, failure, ...(facts ? { facts } : {}) };
 }
 
+/** Targets a delegated principal never takes the owner level on (decide (b)): the excluded ones, and every app's upstream. */
+const NOT_DELEGABLE_TARGETS: ReadonlySet<AccessTarget> = new Set([...OWNER_AGENT_EXCLUDED_TARGETS, 'proxy-upstream']);
+
+/**
+ * Whether the operation's effective target is a protected app (P3/P4): the
+ * kernel's own records name it (observer.ts `resourceFor`: the instance's,
+ * the activity's or the app id's app), never the request's words. A named
+ * instance or activity the kernel can't place is refused too.
+ */
+function protectedTarget(rule: AccessRule, resource: PolicyResource): boolean {
+  if (resource.appId && OWNER_AGENT_APPS.has(resource.appId)) return true;
+  if (resource.instanceId !== undefined && !resource.appId) return true;
+  return (rule.target === 'instance' || rule.target === 'activity' || rule.target === 'sidecar') && !resource.instanceId;
+}
+
+/**
+ * D112 (b), P2: the levels a delegated principal (identify.ts: the consumer,
+ * from a verified relay note; `via` `relay-delegation`) can match.
+ */
+async function matchDelegated(
+  input: DecideInput, rule: AccessRule, deps: DecideDeps,
+): Promise<{ granted: AccessReason | null; failure: AccessReason; facts?: RefusalFacts }> {
+  const p = input.principal as InstancePrincipal;
+  const refused = { granted: null, failure: 'not-delegable' as AccessReason };
+  if (input.auth.via !== 'relay-delegation' || p.sidecar || !p.delegation) return refused;
+  if (rule.allow.includes('owner') && rule.delegable === true && !NOT_DELEGABLE_TARGETS.has(rule.target)
+    && !protectedTarget(rule, input.resource) && deps.trustedProvider?.(p.delegation.provider) === true) {
+    return { granted: 'delegated', failure: 'not-delegable' };
+  }
+  // The consumer's own declared and granted permissions, strict: what it could do directly anyway
+  // (a rule without permissions: any verified app, the consumer included; its handler acts on the caller's own).
+  if (rule.allow.includes('app-permission') && !protectedTarget(rule, input.resource)) {
+    const held = await checkPermissions(deps, p, rule.permissions ?? [], true);
+    if (held.ok) return { granted: 'app-permission', failure: 'not-delegable' };
+    return { granted: null, failure: 'missing-permission', ...(held.refused ? { facts: { ...held.refused, holder: 'caller' as const } } : {}) };
+  }
+  return refused;
+}
+
+/** D112 (a): the methods an MCP client uses (Streamable HTTP: POST, GET for the stream, DELETE to end a session). */
+const GRANT_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'DELETE']);
+
 async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideResult> {
   const { principal, resource, action: { rule } } = input;
   if (core.isSystemPrincipal(principal)) return allow('system');
@@ -338,7 +410,15 @@ async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideRes
   // Terminal: memberHolds checked a named instance, sessionHostReachable checks it again).
   if (rule.target === 'proxy-upstream' && resource.appId && OWNER_AGENT_APPS.has(resource.appId) && granted !== 'owner') {
     if (ownSessionHost(principal, resource)) granted = 'own-session';
-    else if (!(matched.member && SESSION_HOST_APPS.has(resource.appId))) return deny(granted ? 'wrong-target' : matched.failure, granted ? undefined : matched.facts);
+    else if (!(matched.member && SESSION_HOST_APPS.has(resource.appId))) {
+      // D112 (a): an app instance by its own token holding an interface grant for exactly this address.
+      if (principal.kind === 'instance' && !principal.sidecar && !principal.delegation && input.auth.via === 'instance-token'
+        && input.action.surface === 'api' && GRANT_METHODS.has(input.action.method) && deps.interfaceGrant) {
+        const grant = await deps.interfaceGrant(input);
+        if (grant) return { outcome: 'allow', reason: 'interface-grant', grant };
+      }
+      return deny(granted ? 'wrong-target' : matched.failure, granted ? undefined : matched.facts);
+    }
   }
   if (!granted) return deny(matched.failure, matched.facts);
   if (!sessionHostReachable(principal, rule, resource, deps)) return deny('not-session-owner');
@@ -370,10 +450,17 @@ export function createDecide(deps: DecideDeps): Decide {
 /** The live decision, on the shell's `Authorizer`. */
 export const decide: Decide = (input) => createDecide({
   authorizer: core.getAuthServices().authorizer,
+  interfaceGrant: (i) => interfaceGrantForInput(i),
+  trustedProvider: (appId) => liveTrustedProvider(appId),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(),
   instanceOwner: (id) => liveInstanceOwner(id),
   installationOf: (appId) => liveInstallationOf(appId),
 })(input);
+
+/** D112 (b): a delegating provider is the trusted system copy of an owner-agent app (fail closed on any error). */
+export function liveTrustedProvider(appId: string): boolean {
+  try { return OWNER_AGENT_APPS.has(appId) && core.getAppManager().isTrustedSystemCopy(appId) === true; } catch { return false; }
+}
 
 /** The live owner of an instance: null for an unknown one or an unclaimed pool member. */
 export function liveInstanceOwner(instanceId: string): string | null {
