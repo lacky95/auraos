@@ -1,12 +1,13 @@
 import type { APIRoute } from 'astro';
 import {
-  OsEventBus, ThemeManager, appStorageNamespace, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
+  OsEventBus, ThemeManager, appStorageNamespace, getAppManager, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
   type ColorMode,
 } from '@aura/core';
 import { isValidKey, isValidNamespace, type KvNamespace } from '@aura/kv-store';
 import { requestUserId } from '../../../lib/userContext.js';
 import { sharedKv } from '../../../lib/sharedKv.js';
 import { withEtag } from '../../../lib/etag.js';
+import { isDelegated, redactOsValue } from '../../../lib/access/interfaceGrants.ts';
 
 /**
  * OS-wide key-value store proxy.
@@ -42,8 +43,14 @@ import { withEtag } from '../../../lib/etag.js';
  *   • `app/<id>.*`    only app `<id>`, and the owner
  * An app is the verified caller (instance token or gateway claim), never a
  * Referer; that rule applies to app callers in every access mode.
+ *
+ * D112 (P3/P4): a provider acting for an app under an interface grant
+ * (`locals.access.principal.delegation`, the `os` read rule is delegable)
+ * reads `os` values with protected windows' metadata redacted: window names
+ * in `workspaces`, titles and history in `session` (lib/access/interfaceGrants.ts
+ * `redactOsValue`). Everyone else reads them unchanged.
  */
-export const ALL: APIRoute = async ({ params, request }) => {
+export const ALL: APIRoute = async ({ params, request, locals }) => {
   const segments = (params['path'] ?? '').split('/').filter(Boolean);
   if (segments.length < 2) {
     return jsonError('Path must be `<namespace>/<key>` — e.g. `/api/kv/os/theme`', 400);
@@ -102,8 +109,9 @@ export const ALL: APIRoute = async ({ params, request }) => {
     const read = async () => (await kv.get(store, key)) ?? (fallback ? await kv.get(fallback, key) : null);
 
     if (method === 'GET' || method === 'HEAD') {
-      const entry = await read();
+      let entry = await read();
       if (entry === null) return jsonError(`No value at ${namespace}:${key}`, 404);
+      if (namespace === 'os' && isDelegated(locals?.access?.principal)) entry = { ...entry, value: redactOsValue(key, entry.value, viewAppOf) };
       // ETag: unchanged values (polled config, keymap, workspaces) answer 304.
       return withEtag(request, JSON.stringify(entry), 'application/json');
     }
@@ -180,6 +188,19 @@ function serialized<T>(id: string, fn: () => Promise<T>): Promise<T> {
   putQueue.set(id, tail);
   void tail.then(() => { if (putQueue.get(id) === tail) putQueue.delete(id); });
   return run;
+}
+
+/** The kernel's own record of a desktop view id (an activity's app, else an activity-less instance's); null when it has none. */
+function viewAppOf(viewId: string): string | null {
+  try {
+    const mgr = getAppManager() as unknown as {
+      getActivity?(id: string): { appId?: string } | undefined;
+      getInstance(id: string): { appId: string } | undefined;
+    };
+    return mgr.getActivity?.(viewId)?.appId ?? mgr.getInstance(viewId)?.appId ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
