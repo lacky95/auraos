@@ -423,6 +423,140 @@ for (const f of files.values()) {
   }
 }
 
+// ── no-install-data (Phase 8 Stage 0, philosophy audit N1) ─────────────────────
+// Code only (comments blanked; strings count, they are behaviour): this installation's own ids and domains never
+// ship in kernel or shell server code. One entry per file and term; the remaining hits are baselined with owners.
+Object.assign(RULES, {
+  'no-install-data': 'No installation-specific data (the owner\'s app ids io.lakner.*, at.oebb.*, the lakner.io domains) in the code of @aura/core src or the shell server layer; it belongs in configuration, the install, docs and tests (philosophy audit N1, Phase 8). Comments do not count.',
+});
+const INSTALL_TERMS = /(?<![A-Za-z0-9_-])(io\.lakner|at\.oebb|lakner\.io)(?![A-Za-z0-9_])/g;
+for (const f of files.values()) {
+  if (!(/^core\/src\//.test(f.rel) || (f.pkg === 'shell' && (f.layer === 'server' || f.layer === 'shared')))) continue;
+  const code = stripComments(readFileSync(f.path, 'utf8'));
+  const seen = new Set();
+  for (const m of code.matchAll(INSTALL_TERMS)) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    add('no-install-data', `${f.rel} -> ${m[1]}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `installation data '${m[1]}' in kernel or shell server code` });
+  }
+}
+
+// ── interface-registry-readonly (R1, D98/D99; Phase 8 §5) ───────────────────
+// Consumers read the Interface Registry through InterfaceCatalog (interfaces/types.ts); the class (and with it the
+// writer) and the custom layer's key are reached only by the module, the composition root and the facade.
+Object.assign(RULES, {
+  'interface-registry-readonly': 'Outside core/src/interfaces/, the composition root (system/bootstrap.ts, system/compose.ts) and the facade (app-manager/AppManager.ts), no file imports the InterfaceRegistry class at runtime, constructs it, or names the custom layer\'s key (os/interfaces); consumers use the read-only InterfaceCatalog contract (R1, D98/D99).',
+});
+const IR_FILE = 'core/src/interfaces/InterfaceRegistry.ts';
+const IR_ALLOWED = (r) => r.startsWith('core/src/interfaces/') || COMPOSITION_ROOT.has(r) || r === 'core/src/app-manager/AppManager.ts';
+for (const e of edges) {
+  if (e.type || IR_ALLOWED(e.from)) continue;
+  if (e.to === IR_FILE) add('interface-registry-readonly', `${e.from} -> ${IR_FILE}`, { from: e.from, line: e.line, detail: 'runtime import of the InterfaceRegistry module; use the InterfaceCatalog contract (interfaces/types.ts)' });
+}
+for (const f of files.values()) {
+  if (!(f.pkg === 'core' || f.pkg === 'shell') || IR_ALLOWED(f.rel)) continue;
+  const code = stripComments(readFileSync(f.path, 'utf8'));
+  const hits = [
+    [/\bnew\s+InterfaceRegistry\s*\(/, 'constructs InterfaceRegistry'],
+    [/import\s*\{[^}]*(?<![\w$]type\s)\bInterfaceRegistry\b[^}]*\}\s*from\s*['"]@aura\/core['"]/, 'imports the InterfaceRegistry class from the barrel'],
+    [/(['"`])(\/api\/kv\/)?os\/interfaces\1/, 'names the custom layer key os/interfaces'],
+    [/ns:\s*['"]os['"]\s*,\s*key:\s*['"]interfaces['"]/, 'names the custom layer key os/interfaces'],
+  ];
+  for (const [re, what] of hits) {
+    const m = re.exec(code);
+    if (m) add('interface-registry-readonly', `${f.rel}: ${what}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: what });
+  }
+}
+
+// ── contract-data-only (D97 §3.1 principle 4; Phase 8 Stage 0) ──────────────
+// The Phase 8 contract leaves: data records, error-code strings and declared port interfaces only. A file names its
+// ports in a `dep-check:ports <Name> ...` line; every other interface or type alias is data: no method, no function
+// type, no Map/Set/Promise. No runtime import of another core file (type-only imports are free), no class, function
+// or enum export, and an exported const is literal data (`[...] as const`, a number, a string).
+Object.assign(RULES, {
+  'contract-data-only': 'The Phase 8 contract leaves (the module types.ts files, app-manager/lifecycle-types.ts and desired-state-types.ts, interfaces/types.ts, setup/boundary.ts, types/kvPort.ts) import no core file at runtime, export no class, function or enum, export only literal data as constants, and keep functions, Map, Set and Promise out of their data records: only the interfaces named on their dep-check:ports line carry methods (D97 §3.1 principle 4, Phase 8).',
+});
+const CONTRACT_DATA_ONLY = new Set([
+  ...['activities', 'flight', 'supervisor', 'previews', 'builds', 'catalog', 'sessions'].map((m) => `core/src/${m}/types.ts`),
+  'core/src/app-manager/lifecycle-types.ts', 'core/src/app-manager/desired-state-types.ts',
+  'core/src/interfaces/types.ts', 'core/src/setup/boundary.ts', 'core/src/types/kvPort.ts',
+]);
+function closeOf(text, open) {
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    const c = text[k];
+    if (c === '{' || c === '(' || c === '[') depth++;
+    else if (c === '}' || c === ')' || c === ']') { depth--; if (depth === 0) return k; }
+  }
+  return text.length - 1;
+}
+for (const r of CONTRACT_DATA_ONLY) {
+  const f = files.get(r);
+  if (!f) continue;
+  const raw = readFileSync(f.path, 'utf8');
+  const code = stripComments(raw).replace(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+  const lineAt = (i) => code.slice(0, i).split('\n').length;
+  const ports = new Set((raw.match(/dep-check:ports ([^\n*]+)/)?.[1] ?? '').split(/\s+/).filter(Boolean));
+  const bad = (key, i, detail) => add('contract-data-only', `${r}: ${key}`, { from: r, line: lineAt(i), detail });
+  for (const e of edges) if (e.from === r && !e.type && e.to?.startsWith('core/') && !CONTRACT_DATA_ONLY.has(e.to)) add('contract-data-only', `${r}: imports ${e.to}`, { from: r, line: e.line, detail: `runtime import of ${e.spec}; use import type` });
+  for (const m of code.matchAll(/(^|\n)\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(function|class|abstract\s+class|enum|let|var)\b\s*([\w$]*)/g)) bad(`exports ${m[2]} ${m[3]}`, m.index + m[1].length, `a contract leaf exports no ${m[2]}`);
+  for (const m of code.matchAll(/(^|\n)\s*export\s+const\s+([\w$]+)[^=]*=([^;]*);/g)) {
+    const init = m[3].replace(/\bas\s+const\b/g, '');
+    if (/=>|\(|\bnew\b|\bfunction\b/.test(init)) bad(`const ${m[2]} is not literal data`, m.index + m[1].length, 'an exported const of a contract leaf is literal data');
+  }
+  for (const m of code.matchAll(/(^|\n)\s*(?:export\s+)?(interface|type)\s+([\w$]+)/g)) {
+    const name = m[3];
+    if (ports.has(name)) continue;
+    const at = m.index + m[0].length;
+    let body;
+    if (m[2] === 'interface') { const open = code.indexOf('{', at); body = code.slice(open, closeOf(code, open) + 1); }
+    else {
+      let k = code.indexOf('=', at), depth = 0;
+      for (k = k + 1; k < code.length; k++) { const c = code[k]; if ('{([<'.includes(c)) depth++; else if ('})]'.includes(c) || (c === '>' && code[k - 1] !== '=')) depth--; else if (c === ';' && depth <= 0) break; }
+      body = code.slice(code.indexOf('=', at) + 1, k);
+    }
+    const why = /=>/.test(body) ? 'a function type'
+      : /(^|[{;,\n])\s*(readonly\s+)?[A-Za-z_$][\w$]*\??\s*(<[^>]*>)?\s*\(/.test(body) ? 'a method'
+      : /\b(Map|Set|WeakMap|WeakSet|ReadonlyMap|ReadonlySet|Promise)\s*</.test(body) ? 'a Map, Set or Promise'
+      : null;
+    if (why) bad(`${name} has ${why}`, m.index + m[1].length, `${name} is data (not on the dep-check:ports line) but has ${why}`);
+  }
+}
+
+// ── facade-thin (D97 §3.3; Phase 8, enforced from D7) ─────────────────────────
+// AppManager.ts becomes coordination only: it imports module contracts (index.ts, types.ts, the contract leaves) and
+// Foundation, no fs, child_process, kv-store, Docker or runtime files; it holds no private state (only the public
+// module handles the facade-surface golden keeps); it stays under FACADE_MAX_LINES. Defined now so wave 1 can watch
+// the number fall; REPORT-ONLY until D7 lands the facade (today every line of the class is a finding, so it can
+// neither fail nor be baselined meaningfully). D7 sets FACADE_THIN_ENFORCED = true in the same commit.
+const FACADE_THIN_ENFORCED = false;
+const FACADE_MAX_LINES = 700;
+Object.assign(RULES, {
+  'facade-thin': `core/src/app-manager/AppManager.ts is a facade: runtime imports only of module index.ts/types.ts/contract leaves and Foundation (no node:fs, node:child_process, @aura/kv-store, Docker or runtime files), no private fields, at most ${FACADE_MAX_LINES} lines (D97 §3.3). Report-only until D7.`,
+});
+const facadeFindings = [];
+{
+  const FACADE = 'core/src/app-manager/AppManager.ts';
+  const ff = files.get(FACADE);
+  const note = (key, line, detail) => (FACADE_THIN_ENFORCED ? add('facade-thin', key, { from: FACADE, line, detail }) : facadeFindings.push({ key: `facade-thin: ${key}`, line, detail }));
+  if (ff) {
+    const FOUNDATION_MODS = new Set([...sectorOf].filter(([, sec]) => sec === 'foundation').map(([m]) => m));
+    const isContract = (t) => /\/(index|types|[\w-]+-types|contracts)\.ts$/.test(t) || (typeof CONTRACT_DATA_ONLY !== 'undefined' && CONTRACT_DATA_ONLY.has(t));
+    for (const e of edges) {
+      if (e.from !== FACADE || e.type) continue;
+      if (e.ext ? /^(node:)?(fs|child_process)(\/|$)|^@aura\/kv-store|^dockerode/.test(e.spec) : e.res.kind === 'workspace' && e.res.pkg === 'kv-store') note(`imports ${e.spec}`, e.line, 'no fs, child_process, kv-store or Docker in the facade');
+      else if (e.to?.startsWith('core/') && !isContract(e.to) && !FOUNDATION_MODS.has(files.get(e.to)?.module)) note(`imports ${e.to}`, e.line, 'import the module contract (index.ts / types.ts), not an implementation file');
+    }
+    const { parseClassSurface } = await import('./arch/class-surface.mjs');
+    const surface = parseClassSurface(readFileSync(ff.path, 'utf8'), 'AppManager');
+    for (const m of surface.members) if (m.kind === 'field' && m.visibility !== 'public') note(`private field ${m.name}`, m.line, 'the facade holds module handles only');
+    if (ff.lines > FACADE_MAX_LINES) note(`${ff.lines} lines`, 1, `over ${FACADE_MAX_LINES}`);
+  }
+}
+if (!FACADE_THIN_ENFORCED && flag('report') && !flag('json')) {
+  console.log(`facade-thin (report-only until D7): ${facadeFindings.length} finding(s): imports ${facadeFindings.filter((x) => x.key.includes(': imports ')).length}, private fields ${facadeFindings.filter((x) => x.key.includes('private field')).length}, size ${facadeFindings.filter((x) => / lines$/.test(x.key)).map((x) => x.key.split(': ')[1]).join('') || 'ok'}`);
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };
