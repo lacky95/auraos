@@ -468,6 +468,61 @@ for (const f of files.values()) {
   }
 }
 
+// ── contract-data-only (D97 §3.1 principle 4; Phase 8 Stage 0) ──────────────
+// The Phase 8 contract leaves: data records, error-code strings and declared port interfaces only. A file names its
+// ports in a `dep-check:ports <Name> ...` line; every other interface or type alias is data: no method, no function
+// type, no Map/Set/Promise. No runtime import of another core file (type-only imports are free), no class, function
+// or enum export, and an exported const is literal data (`[...] as const`, a number, a string).
+Object.assign(RULES, {
+  'contract-data-only': 'The Phase 8 contract leaves (the module types.ts files, app-manager/lifecycle-types.ts and desired-state-types.ts, interfaces/types.ts, setup/boundary.ts, types/kvPort.ts) import no core file at runtime, export no class, function or enum, export only literal data as constants, and keep functions, Map, Set and Promise out of their data records: only the interfaces named on their dep-check:ports line carry methods (D97 §3.1 principle 4, Phase 8).',
+});
+const CONTRACT_DATA_ONLY = new Set([
+  ...['activities', 'flight', 'supervisor', 'previews', 'builds', 'catalog', 'sessions'].map((m) => `core/src/${m}/types.ts`),
+  'core/src/app-manager/lifecycle-types.ts', 'core/src/app-manager/desired-state-types.ts',
+  'core/src/interfaces/types.ts', 'core/src/setup/boundary.ts', 'core/src/types/kvPort.ts',
+]);
+function closeOf(text, open) {
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    const c = text[k];
+    if (c === '{' || c === '(' || c === '[') depth++;
+    else if (c === '}' || c === ')' || c === ']') { depth--; if (depth === 0) return k; }
+  }
+  return text.length - 1;
+}
+for (const r of CONTRACT_DATA_ONLY) {
+  const f = files.get(r);
+  if (!f) continue;
+  const raw = readFileSync(f.path, 'utf8');
+  const code = stripComments(raw).replace(/(['"])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+  const lineAt = (i) => code.slice(0, i).split('\n').length;
+  const ports = new Set((raw.match(/dep-check:ports ([^\n*]+)/)?.[1] ?? '').split(/\s+/).filter(Boolean));
+  const bad = (key, i, detail) => add('contract-data-only', `${r}: ${key}`, { from: r, line: lineAt(i), detail });
+  for (const e of edges) if (e.from === r && !e.type && e.to?.startsWith('core/') && !CONTRACT_DATA_ONLY.has(e.to)) add('contract-data-only', `${r}: imports ${e.to}`, { from: r, line: e.line, detail: `runtime import of ${e.spec}; use import type` });
+  for (const m of code.matchAll(/(^|\n)\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(function|class|abstract\s+class|enum|let|var)\b\s*([\w$]*)/g)) bad(`exports ${m[2]} ${m[3]}`, m.index + m[1].length, `a contract leaf exports no ${m[2]}`);
+  for (const m of code.matchAll(/(^|\n)\s*export\s+const\s+([\w$]+)[^=]*=([^;]*);/g)) {
+    const init = m[3].replace(/\bas\s+const\b/g, '');
+    if (/=>|\(|\bnew\b|\bfunction\b/.test(init)) bad(`const ${m[2]} is not literal data`, m.index + m[1].length, 'an exported const of a contract leaf is literal data');
+  }
+  for (const m of code.matchAll(/(^|\n)\s*(?:export\s+)?(interface|type)\s+([\w$]+)/g)) {
+    const name = m[3];
+    if (ports.has(name)) continue;
+    const at = m.index + m[0].length;
+    let body;
+    if (m[2] === 'interface') { const open = code.indexOf('{', at); body = code.slice(open, closeOf(code, open) + 1); }
+    else {
+      let k = code.indexOf('=', at), depth = 0;
+      for (k = k + 1; k < code.length; k++) { const c = code[k]; if ('{([<'.includes(c)) depth++; else if ('})]'.includes(c) || (c === '>' && code[k - 1] !== '=')) depth--; else if (c === ';' && depth <= 0) break; }
+      body = code.slice(code.indexOf('=', at) + 1, k);
+    }
+    const why = /=>/.test(body) ? 'a function type'
+      : /(^|[{;,\n])\s*(readonly\s+)?[A-Za-z_$][\w$]*\??\s*(<[^>]*>)?\s*\(/.test(body) ? 'a method'
+      : /\b(Map|Set|WeakMap|WeakSet|ReadonlyMap|ReadonlySet|Promise)\s*</.test(body) ? 'a Map, Set or Promise'
+      : null;
+    if (why) bad(`${name} has ${why}`, m.index + m[1].length, `${name} is data (not on the dep-check:ports line) but has ${why}`);
+  }
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };
