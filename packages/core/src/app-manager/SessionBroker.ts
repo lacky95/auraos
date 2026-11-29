@@ -216,12 +216,16 @@ export class SessionBroker {
     await this.brokerCommand([helper, 'reap', ...[...this.open.values()].map((r) => String(r.launcherPid))]);
   }
 
-  /** Ends one open session (its launcher hangs it up). False when it is not open here. */
+  /**
+   * Ends one open session on an explicit request (user end, revocation, deactivation, root-tab end): the
+   * launcher hangs it up and ends every process in its mount namespace (D116 session contract). A client
+   * disconnect is not this: it only hangs up (`end`, below in openSession). False when it is not open here.
+   */
   async end(sessionId: string): Promise<boolean> {
     const r = this.open.get(sessionId);
     if (!r || !this.ready) return false;
     const helper = await this.ready;
-    await this.brokerCommand([helper, 'end', String(r.launcherPid)]);
+    await this.brokerCommand([helper, 'terminate', String(r.launcherPid)]);
     return true;
   }
 
@@ -238,7 +242,8 @@ export class SessionBroker {
     // The session takes the stream at once, before the launcher's pid is read: a command that writes nothing
     // ends its stream right away, and an `end`/`close` nobody listened to is lost (the session never ended).
     const session = engineSession(engine, id, sock, spec, onOutput, {
-      // The caller went away (disconnect, End, timeout): end the launcher, so the session hangs up.
+      // The caller went away (disconnect, timeout): the session hangs up; a detached background process
+      // keeps running (owner part 4.3; reattach/persistence is plan Q11). An explicit end is `terminate` (end()).
       onEnd: () => { if (launcherPid) void this.brokerCommand([helper, 'end', String(launcherPid)]).catch(() => undefined); },
     });
     for (let i = 0; i < 20 && !launcherPid; i++) {

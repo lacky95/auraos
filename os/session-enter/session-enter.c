@@ -12,8 +12,9 @@
  * user or the CLI.
  *
  *   aura-session-enter enter '<spec>'   open one session (stdio = the exec's)
- *   aura-session-enter end <pid>        end the session whose launcher is <pid>
- *   aura-session-enter reap [<pid>...]  end every launcher except the listed ones
+ *   aura-session-enter end <pid>        the client went away: hang the session up (detached processes stay)
+ *   aura-session-enter terminate <pid>  end the session and every process in its mount namespace (D116)
+ *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
  *   aura-session-enter idmap-bind <src> <dst> <from> <to>   D80: an idmapped writable bind
@@ -846,21 +847,26 @@ out:;
 /* ─── session teardown (D116 session contract) ──────────────────────────── */
 
 /*
- * The launcher's end of a session: a SIGTERM (`end`, `reap`, the bridge going
- * away) no longer kills the launcher outright. It closes the liveness pipe (the
- * relay hangs the session up) and, once the session's first process is gone,
- * sweeps every process still in the session's mount namespace: a process that
+ * The launcher's end of a session. A request no longer kills the launcher
+ * outright: it closes the liveness pipe (the relay hangs the session up).
+ *   SIGTERM (`end`: the client went away)  only the hang-up, as before: a
+ *       detached background process keeps running (owner part 4.3: losing a
+ *       client never ends a background workload; persistence is plan Q11).
+ *   SIGUSR1 (`terminate`, `reap`: an explicit end, revocation, deactivation,
+ *       orphan reconcile), and the session's own exit: once the session's
+ *       first process is gone, every process still in the session's mount
+ *       namespace is swept: a process that
  * left the session's process group (setsid, nohup, a daemon) would otherwise
  * keep running as the user inside the app and keep the session's Private Home
  * mount alive. Processes of the app and of other sessions (also the same
  * user's) are in other mount namespaces and are never touched. Each process is
  * signalled through its /proc directory fd (a pidfd, no PID reuse race).
  */
-static volatile sig_atomic_t ending = 0;
+static volatile sig_atomic_t ending = 0, terminating = 0;
 static int alive_w = -1;
 static void on_term(int sig) {
-  (void)sig;
   ending = 1;
+  if (sig == SIGUSR1) terminating = 1;
   if (alive_w >= 0) { close(alive_w); alive_w = -1; }
 }
 
@@ -911,6 +917,7 @@ static int cmd_enter(const char *json) {
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_term;
     sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
     /* The session's mount namespace, as the child sees it in the app's procfs (none: the child failed early). */
     struct { dev_t dev; ino_t ino; } ns;
     ssize_t got;
@@ -922,7 +929,8 @@ static int cmd_enter(const char *json) {
       /* A command without a terminal has no relay to hang up: it ends with the launcher's request. */
       if (ending && (!sp.tty || ++waited > 1)) kill(child, SIGKILL);
     }
-    if (got == (ssize_t)sizeof ns) sweep_session(ns.dev, ns.ino);
+    /* A client disconnect (SIGTERM alone) leaves detached processes running (plan Q11). */
+    if (got == (ssize_t)sizeof ns && (!ending || terminating)) sweep_session(ns.dev, ns.ino);
     return status_code(st);
   }
   close(alive[1]);
@@ -1003,11 +1011,11 @@ static int is_launcher(pid_t pid, const char *own_cgroup) {
 static int cmd_end(int argc, char **argv, int reap) {
   char *own = cgroup_of(getpid());
   if (!own) die("own cgroup");
-  if (!reap) {
-    if (argc != 1) { errno = 0; die("usage: end <pid>"); }
+  if (reap != 1) {
+    if (argc != 1) { errno = 0; die("usage: end|terminate <pid>"); }
     pid_t pid = (pid_t)atoi(argv[0]);
     if (pid <= 1 || !is_launcher(pid, own)) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
-    return kill(pid, SIGTERM) == 0 ? 0 : 1;
+    return kill(pid, reap == 2 ? SIGUSR1 : SIGTERM) == 0 ? 0 : 1;
   }
   char procs[4200];
   snprintf(procs, sizeof procs, "/sys/fs/cgroup%s/cgroup.procs", own);
@@ -1018,7 +1026,7 @@ static int cmd_end(int argc, char **argv, int reap) {
     if (pid == getpid() || pid <= 1) continue;
     int keep = 0;
     for (int i = 0; i < argc; i++) if (atoi(argv[i]) == pid) keep = 1;
-    if (!keep && is_launcher(pid, own) && kill(pid, SIGTERM) == 0) { printf("%d\n", pid); ended++; }
+    if (!keep && is_launcher(pid, own) && kill(pid, SIGUSR1) == 0) { printf("%d\n", pid); ended++; }
   }
   fclose(f);
   return 0;
@@ -1148,7 +1156,8 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
+  if (argc >= 2 && !strcmp(argv[1], "terminate")) return cmd_end(argc - 2, argv + 2, 2);
   if (argc >= 2 && !strcmp(argv[1], "reap")) return cmd_end(argc - 2, argv + 2, 1);
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | check '<spec>' | reap [<pid>...] | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }

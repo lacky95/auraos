@@ -136,8 +136,10 @@ export function registerAdminUsers(admin: Command): void {
       .action(async (ref: string, access: string, appId: string) => {
         hostOnly();
         if (access !== 'use' && access !== 'jump') fail('access is use or jump');
-        const r = await call<{ permission: string; changed: boolean; user: { username: string } }>('post', `${userPath(ref)}/grants`, { change, access, appId });
+        const r = await call<{ permission: string; changed: boolean; user: { username: string }; jumpSessionsEnded?: { ended: number; failed: number } }>('post', `${userPath(ref)}/grants`, { change, access, appId });
         ok(`${r.user.username}: ${change === 'grant' ? 'granted' : 'revoked'} ${r.permission}${r.changed ? '' : ' (no change)'}`);
+        // D116: a jump revoke ends the member's open sessions in that app.
+        if (r.jumpSessionsEnded) info(`jump sessions ended: ${r.jumpSessionsEnded.ended}`);
       });
   }
 }
