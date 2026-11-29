@@ -123,6 +123,13 @@ export function ownerHomeAwaitsOwnership(
   return stat(home.hostPath)?.uid === 0;
 }
 
+/** Stream T: why the owner's Terminal does not start while its existing Private Home is root's, and what to run. */
+export function ownershipPendingMessage(appId: string): string {
+  return `${appId}: the owner's Private Home still belongs to root, so the owner's `
+    + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
+    + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).';
+}
+
 /**
  * Stream T: a System Terminal instance's data dir (scrollback, saved
  * directories, launch commands) belongs to the one user whose sessions it
@@ -1172,7 +1179,11 @@ export class AppManager {
 
     // Pre-create the master's home (the OS's own, see scopes/home.ts). Private
     // Homes and App Homes are created lazily by the Home Resolver, owned by
-    // their identity (D65): never pre-created here as root.
+    // their identity (D65, D70): never pre-created here or by os/boot.sh as
+    // root. On a fresh install the owner's Private Home is therefore born at
+    // the owner's first Terminal start, 1000:1000 0700, and seeded as uid 1000
+    // there (startInstance → seedPrivateHome); the seed below only reaches a
+    // home that already exists.
     try {
       mkdirSync(masterHomeDir(this.dataDir), { recursive: true });
     } catch (err) {
@@ -1223,6 +1234,14 @@ export class AppManager {
     if (!existsSync(legacy)) return;
     let entries: string[];
     try { entries = readdirSync(legacy); } catch { return; }
+    // Existing data of an old install: its home is made as before (root's) and handed
+    // over only by the owner-approved ownership apply (D70), like any existing home.
+    if (entries.length && !existsSync(target)) {
+      try { mkdirSync(target, { mode: 0o700 }); } catch (err) {
+        console.warn(`[AppManager] home migration: could not create ${target}: ${(err as Error).message}`);
+        return;
+      }
+    }
     const moved: string[] = [];
     const kept:  string[] = [];
     for (const name of entries) {
@@ -2415,9 +2434,7 @@ export class AppManager {
       // `terminal-root-transition` switch file, root-owned, < 6 h old), where
       // the owner's Terminal still starts as root. Never a member's.
       if (!terminalRootTransitionOpen(this.dataDir)) {
-        throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `
-          + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
-          + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).');
+        throw new HomeDeniedError('ownership-pending', ownershipPendingMessage(appId));
       }
       console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
         + 'so this Terminal starts as root until the ownership apply (terminal-root-transition, stream T)');
