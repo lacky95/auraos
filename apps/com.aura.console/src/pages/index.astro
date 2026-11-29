@@ -247,6 +247,11 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
     .entry-args[data-level="info"]  { color: var(--aura-color-info); }
     .entry-args[data-level="debug"] { color: var(--aura-color-text-dim); }
 
+    /* Rows off screen skip style, layout and paint (the buffer holds up to
+       5000). Wrapped mode only: single-line mode sizes every row to the
+       widest one (min-width: max-content), which needs them all laid out. */
+    #output[data-wrap="true"] .entry { content-visibility: auto; contain-intrinsic-size: auto 18px; }
+
     /* Single-line mode: long log lines stay on one row, and the WHOLE pane
        scrolls horizontally (one shared scrollbar at the bottom of #output),
        not each entry. Flipped by the WRAP toggle in the header; persisted
