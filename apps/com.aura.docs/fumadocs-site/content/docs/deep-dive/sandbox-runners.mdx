@@ -255,9 +255,9 @@ user's session host:
   `/run/aura-term/<uid>/tmux.sock`, in a tmpfs owned by that uid (0700). The
   tmux server and every tmux client run as the user; the server never talks to
   tmux as itself.
-- **Each session has its own agent-hook token** (`AURA_TERM_HOOK_TOKEN`, in
-  that session's env only). The hook script sends it; the Terminal refuses an
-  agent event without it.
+- **Each session has its own hook token** (`AURA_TERM_HOOK_TOKEN`, in that
+  session's env only). A program in the session sends it with a session event;
+  the Terminal refuses an event without it and relays the rest unread.
 - **Ownership is checked everywhere a session is reached:** the shell's proxy,
   WebSocket proxy, App Host and `/api/terminal/*` routes reach a Terminal
   instance only for a caller acting for its user (the owner's login never

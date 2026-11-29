@@ -14,7 +14,7 @@ import {
   type ApprovalRouteDeps, type RouteCtx,
 } from '../src/lib/approvals/routes.ts';
 import { installGate, runInstall } from '../src/lib/approvals/nexus.ts';
-import { adapterChangeDisplay, adapterFiles, contextWrite, installDisplay, installLevel, installRisks, requesterReason } from '../src/lib/approvals/display.ts';
+import { contextDisplay, contextWrite, installDisplay, installLevel, installRisks, requesterReason } from '../src/lib/approvals/display.ts';
 import { approvedOrAsk, presentsApproval } from '../src/lib/approvals/service.ts';
 import {
   approvalReply, freshViaOf, outcomeOf, parseApprovalView, passwordTransportNote, PASSWORD_OVER_HTTP_NOTE,
@@ -523,32 +523,27 @@ test('docker or privileged sidecars make an install fresh; the host operator con
   assert.equal((await install(ANON, {}, BINDING, 'OP')).body.ok, true);
 });
 
-test('adapter change (audit #1): an app has the Terminal install its session hooks once per owner approval; the files come from the adapter', async () => {
-  const TX: Principal = { kind: 'instance', appId: 'io.lakner.terminalx', instanceId: 'io.lakner.terminalx-1', userId: 'default', verification: 'verified' };
-  const files = adapterFiles({ a: '/home/aura/.agent-a/settings.json', b: '/home/aura/.agent-b/conf', junk: 3 });
-  assert.deepEqual(files, ['~/.agent-a/settings.json', '~/.agent-b/conf']);
-  const ask = async (op: 'install' | 'remove', headers: Record<string, string> = {}) => {
-    const change = { what: 'the Terminal\'s session hooks', op, files };
-    const r = await approvedOrAsk(deps(), TX, ctx('POST', '/api/terminal/agent-hooks', undefined, headers).request, {
-      action: 'app.adapter-change', payload: change, level: 'session', display: (by) => adapterChangeDisplay(change, by),
+test('a deferrable app request (D102): asked once, held is still pending, approved once, single use', async () => {
+  const APP: Principal = { kind: 'instance', appId: 'com.example.watcher', instanceId: 'com.example.watcher-1', userId: 'default', verification: 'verified' };
+  const write = contextWrite({ op: 'set', key: 'EXAMPLE_KEY', kind: 'variable', inject: ['env'] })!;
+  const ask = async (headers: Record<string, string> = {}) => {
+    const r = await approvedOrAsk(deps(), APP, ctx('POST', '/api/os/context', undefined, headers).request, {
+      action: 'os.context.write', payload: write, level: 'session', display: (by) => contextDisplay(write, by),
     });
     return r ? read(r) : null;
   };
-  const first = await ask('install');
+  const first = await ask();
   assert.equal(first?.status, 202);
-  assert.equal(first?.body.action, 'app.adapter-change');
-  assert.equal(first?.body.display.title, 'Install the Terminal\'s session hooks');
-  assert.match(first?.body.display.details[0], /~\/\.agent-a\/settings\.json, ~\/\.agent-b\/conf/);
+  assert.equal(first?.body.action, 'os.context.write');
   const id = first!.body.approvalId as string;
-  assert.equal((await ask('install', { 'x-aura-approval': id }))?.status, 202, 'not approved yet');
-  // Owner decision 2026-11-29: deferrable (D102). Held, it is still pending: presenting it activates nothing.
+  assert.equal((await ask({ 'x-aura-approval': id }))?.status, 202, 'not approved yet');
   assert.equal(first?.body.class, 'deferrable');
   assert.equal((await decide(id, 'hold')).status, 200);
-  const held = await ask('install', { 'x-aura-approval': id });
+  const held = await ask({ 'x-aura-approval': id });
   assert.equal(held?.status, 202, 'held: not approved, the change does not go ahead');
   await decide(id, 'approve');
-  assert.equal(await ask('install', { 'x-aura-approval': id }), null, 'goes ahead');
-  assert.equal((await ask('install', { 'x-aura-approval': id }))?.status, 202, 'single use');
+  assert.equal(await ask({ 'x-aura-approval': id }), null, 'goes ahead');
+  assert.equal((await ask({ 'x-aura-approval': id }))?.status, 202, 'single use');
 });
 
 test('Aura Context writes: the payload is the normalised write, never the value', () => {

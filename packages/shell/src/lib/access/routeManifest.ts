@@ -132,8 +132,8 @@ const SETUP_READ = rule(INSTANCE, 'app', { systemApp: TERMINAL_APP_ID, guard: 'r
 /** D108 setup changes: the same callers; the handler asks the owner's approval where privileges grow. */
 const SETUP_CHANGE = rule(INSTANCE, 'app', { systemApp: TERMINAL_APP_ID, guard: 'rule' });
 
-/** TerminalX's agent watch (D29): the owner, the System Terminal, an app holding the list grant. */
-const TERMINAL_AGENTS = rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list'], guard: 'rule' });
+/** A Terminal's session events (D29): the owner, the System Terminal, an app holding the list grant. */
+const TERMINAL_EVENTS = rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list'], guard: 'rule' });
 
 const staticAsset = { methods: on(['GET'], rule(['public', 'owner'], 'system', STATIC_CANDIDATE)) };
 
@@ -731,17 +731,9 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/terminal/sessions/input': {
     methods: { POST: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.sessions.input'], guard: 'rule' }) },
   },
-  // An agent's raw Claude Code transcript: both grants; the shell finds the file (lib/terminalTranscript.ts).
-  // New, so held to its rule in every mode.
-  '/api/terminal/sessions/transcript': {
-    methods: { GET: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.agent.transcript.read'], guard: 'rule' }) },
-  },
-  // TerminalX's agent watch: the sessions' agent events, which the list already shows.
-  // New in Phase 3, so held to their rule in every mode (`guard: 'rule'`).
-  '/api/terminal/sessions/events': { methods: { GET: TERMINAL_AGENTS } },
-  // The agent hooks in the owner's home: an app installs or removes them only
-  // with the owner's approval, which the route asks for and consumes (lib/terminalAgents.ts).
-  '/api/terminal/agent-hooks': { methods: on(['GET', 'POST', 'DELETE'], TERMINAL_AGENTS) },
+  // The sessions' events (an opaque relay from programs in them, lib/terminalEvents.ts).
+  // New in Phase 3, so held to its rule in every mode (`guard: 'rule'`).
+  '/api/terminal/sessions/events': { methods: { GET: TERMINAL_EVENTS } },
   // M2: in every mode, since the route lists and closes any session for a caller with no app identity.
   '/api/terminal/sessions': {
     methods: {

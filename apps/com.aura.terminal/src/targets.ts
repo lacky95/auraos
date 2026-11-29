@@ -3,8 +3,8 @@
  *
  * A session's canonical id is `<instanceId>#a<n>` (`com.aura.terminal-16#a1`),
  * but agents relay what people SAY: "16A1", "14 a3", "terminal 16 a1", "a1".
- * And agent frameworks mask tool arguments whose name looks secret — OpenClaw
- * turns every `session` argument into `***` in the transcript, so the model
+ * And agent frameworks mask tool arguments whose name looks secret — some
+ * turn every `session` argument into `***` in the transcript, so the model
  * re-sends `***`. This module turns all of that into one canonical id, or into
  * a structured error that lists the live candidates.
  *
@@ -23,7 +23,7 @@ export const TERMINAL_APP_ID = 'com.aura.terminal';
 export interface Candidate {
   id: string;
   inUse: boolean;
-  /** Foreground command (`bash`, `claude`, …) when known. */
+  /** Foreground command (`bash`, `vim`, …) when known. */
   command?: string | null;
 }
 
@@ -87,7 +87,7 @@ export function parseSpoken(v: string): { instance: string | null; label: string
 const instanceOf = (id: string) => id.split('#')[0]!;
 const labelOf = (id: string) => id.split('#').slice(1).join('#');
 
-/** "16a1 (claude, in use)" — what an error shows so the agent can pick. */
+/** "16a1 (vim, in use)" — what an error shows so the agent can pick. */
 export function describeCandidates(cands: Candidate[], max = 12): string[] {
   return cands.slice(0, max).map((c) =>
     `${aliasOf(c.id)} = ${c.id}${c.command || c.inUse ? ` (${[c.command, c.inUse ? 'in use' : ''].filter(Boolean).join(', ')})` : ''}`);

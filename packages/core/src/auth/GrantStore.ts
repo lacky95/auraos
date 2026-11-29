@@ -60,13 +60,11 @@ export const PRIVILEGED_PERMISSIONS = [
   // Terminal sessions and show and close the ones it created (each is also
   // granted per session). `terminal.sessions.list`: read every session's metadata.
   // `terminal.screen.read`: programmatic screen access (5.16), with the list
-  // grant: whether a listed session's screen shows an agent at work.
+  // grant: whether a listed session's program says it is busy.
   // `terminal.sessions.input`: programmatic input (5.16), with the list grant:
   // type text and keys into a listed session, as the owner.
-  // `terminal.agent.transcript.read`: with the list grant, the raw Claude Code
-  // transcript of a listed session's agent.
   'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read',
-  'terminal.sessions.input', 'terminal.agent.transcript.read',
+  'terminal.sessions.input',
 ] as const;
 /**
  * Deprecated permission names → their current name. Accepted by grant /
@@ -75,6 +73,14 @@ export const PRIVILEGED_PERMISSIONS = [
  */
 export const LEGACY_PERMISSION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   'notifications.desktopModal': 'notifications.systemModal',
+});
+/**
+ * Retired permission names: the feature they granted is gone, so a stored
+ * grant of one grants nothing and `migrateLegacy()` removes it once (with an
+ * audit entry). The value says why.
+ */
+export const RETIRED_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
+  'terminal.agent.transcript.read': 'D96 RC1: the Terminal transcript route is removed',
 });
 /** The current name of a (possibly deprecated) permission. */
 export function canonicalPermission(p: string): string {
@@ -449,17 +455,24 @@ export class GrantStore {
    * One-time migration (idempotent): stored grants of a deprecated permission
    * name (`notifications.desktopModal`) become the current name
    * (`notifications.systemModal`) — same subject, scope, appScope pinning,
-   * attribution and grant time. Returns what was migrated (for the audit).
-   * No `permissions:changed` event: the effective rights do not change.
+   * attribution and grant time; stored grants of a retired permission
+   * (`RETIRED_PERMISSIONS`) are removed (`to: null`). Returns what was
+   * migrated (for the audit). No `permissions:changed` event: the effective
+   * rights do not change (a retired permission grants nothing).
    */
-  async migrateLegacy(): Promise<Array<{ subject: GrantSubject; from: string; to: string }>> {
+  async migrateLegacy(): Promise<Array<{ subject: GrantSubject; from: string; to: string | null }>> {
     const r = this.redis();
-    const out: Array<{ subject: GrantSubject; from: string; to: string }> = [];
+    const out: Array<{ subject: GrantSubject; from: string; to: string | null }> = [];
     for (const key of await r.smembers(GRANT_INDEX_KEY)) {
       const all = await r.hgetall(key);
       for (const [f, raw] of Object.entries(all)) {
         let rec: GrantRecord;
         try { rec = JSON.parse(raw) as GrantRecord; } catch { continue; }
+        if (Object.prototype.hasOwnProperty.call(RETIRED_PERMISSIONS, rec.permission)) {
+          await r.hdel(key, f);
+          out.push({ subject: rec.subject, from: rec.permission, to: null });
+          continue;
+        }
         const to = LEGACY_PERMISSION_ALIASES[rec.permission];
         if (!to) continue;
         const next: GrantRecord = { ...rec, permission: to };

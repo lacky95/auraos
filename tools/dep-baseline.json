@@ -25,7 +25,6 @@
   "entries": {
     "agent-agnostic: core/src/identity/privilegeReview.ts -> claude": "D96-6-08 (RC5): install-specific app table in the kernel privilege review; owner D96: removed after the migration ran (R1.1).",
     "agent-agnostic: core/src/nexus/PublishFiles.ts -> claude": "D96-2-05 (RC6): a product-named credential deny entry; owner D96: generic default-deny, deny lists only strengthen (R2/R3).",
-    "agent-agnostic: shell/src/lib/terminalTranscript.ts -> claude": "D96-1-02 (RC1): the shell reads one product's transcripts; owner D96: route and permission removed with RC1 (R2/R3).",
     "core-deep-import: core/app-hosts -> core/src/app-manager/AppIdentity.ts": "Phase 7 baseline (D97 A1): a cross-module import of an implementation file with no contract yet. Owner: Phase 8 (module contracts, A1 remainder).",
     "core-deep-import: core/app-manager -> core/src/app-hosts/services.ts": "Phase 7 baseline (D97 A1): AppManager wires its collaborators from their implementation files. Owner: Phase 8 (AppManager decomposition; collaborators handed in through contracts).",
     "core-deep-import: core/app-manager -> core/src/app-hosts/sourceFingerprint.ts": "Phase 7a-int (D97 A1): Phase 5b/6 code under the Phase 7 core-deep-import rule (runtimes, nexus registry auth/sources, spawn helpers). Owner: Phase 8 (module contracts, A1 rest).",
