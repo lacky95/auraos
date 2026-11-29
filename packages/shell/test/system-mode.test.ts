@@ -16,7 +16,9 @@ import {
   systemModeFile, systemModeState, workspaceTree, writeSystemMode,
 } from '../src/lib/systemMode.ts';
 import * as core from '@aura/core';
-import { noteShellModeChange, shellModeFile, shellModeState, writeShellMode } from '../src/lib/shellMode.ts';
+import {
+  noteShellModeChange, requestShellRollback, shellBuildFailedFile, shellModeFile, shellModeState, shellRollbackFile, writeShellMode,
+} from '../src/lib/shellMode.ts';
 import { PUT as systemModePut } from '../src/pages/api/admin/system-mode.ts';
 import { POST as devRestartPost } from '../src/pages/api/admin/dev/restart.ts';
 
@@ -123,6 +125,25 @@ test('the shell mode: the system mode\'s default (Normal → prod, Developer →
   assert.deepEqual(pick(), ['dev', 'env AURA_SHELL_MODE', null], 'the env var wins in Normal Mode too');
   process.env['AURA_SHELL_RUNTIME'] = 'prod';
   assert.equal(shellModeState().running, 'prod');
+});
+
+test('the shell builds: previous kept, a failed build recorded, a rollback only to a kept previous build in prod', () => {
+  const build = (dir: string) => { mkdirSync(join(ws, 'packages', 'shell', dir, 'server'), { recursive: true }); writeFileSync(join(ws, 'packages', 'shell', dir, 'server', 'entry.mjs'), ''); };
+  assert.deepEqual(shellModeState().build, { current: false, previous: false, failed: null, rollbackPending: false });
+  assert.match(String((requestShellRollback() as { error?: string }).error), /next boot runs dev/);
+  writeShellMode('prod');
+  assert.match(String((requestShellRollback() as { error?: string }).error), /no previous prod build/);
+  build('dist-prod');
+  build('dist-prod-prev');
+  mkdirSync(join(process.env['AURA_DATA_DIR']!, 'aura', 'boot'), { recursive: true });
+  writeFileSync(shellBuildFailedFile(), '2026-11-29T12:00:00Z the shell build failed; serving the previous build (dist-prod)\n');
+  const r = requestShellRollback();
+  assert.equal(r.ok, true);
+  assert.equal(existsSync(shellRollbackFile()), true);
+  assert.deepEqual(shellModeState().build, {
+    current: true, previous: true, rollbackPending: true,
+    failed: '2026-11-29T12:00:00Z the shell build failed; serving the previous build (dist-prod)',
+  });
 });
 
 test('workspaceTree: clean at the release; lists uncommitted, untracked and local commits, never ignored files', () => {

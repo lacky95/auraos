@@ -125,6 +125,15 @@ BUILD_REQUEST="$BOOT_DIR/build-requested"
 # usual `pnpm --filter ./packages/* build` (it writes packages/shell/dist) can
 # no longer delete the build the running/booting server serves.
 SHELL_PROD_DIST=dist-prod
+# A new prod build goes to dist-prod-next first and replaces dist-prod only
+# when it succeeded; the build it replaces is kept as dist-prod-prev. A failed
+# build leaves the last good one in place, and the boot serves that (or, with
+# no build at all, runs dev) instead of failing — recorded in SHELL_BUILD_FAILED.
+# `aura shell rollback` (SHELL_ROLLBACK) swaps dist-prod and dist-prod-prev on
+# the next prod boot; a second rollback swaps them back.
+SHELL_DIR=/workspace/packages/shell
+SHELL_BUILD_FAILED="$BOOT_DIR/shell-build-failed"
+SHELL_ROLLBACK="$BOOT_DIR/shell-rollback-requested"
 # Packages the shell bundle is built from (it aliases them to their sources).
 SHELL_INPUTS=" shell core kv-store ui "
 
@@ -189,6 +198,8 @@ else
     [ "$p" = shell ] || LIB_FILTERS="$LIB_FILTERS --filter ...{./packages/$p}"
     case "$SHELL_INPUTS" in *" $p "*) BUILD_SHELL=1 ;; esac
   done
+  # A rollback serves the previous build: nothing new is built for the shell.
+  [ -f "$SHELL_ROLLBACK" ] && [ "$SHELL_MODE" = prod ] && BUILD_SHELL=0
   if [ -n "$LIB_FILTERS" ]; then
     # Unquoted on purpose: each "--filter ...{dir}" pair splits into two words.
     # shellcheck disable=SC2086
@@ -196,15 +207,54 @@ else
     # @aura/core) — only packages/ is the boot's to build.
     run pnpm $LIB_FILTERS --filter '!@aura/shell' --filter '!./apps/**' build || fail building
   fi
+  SHELL_FAILED=0
   if [ "$SHELL_MODE" = prod ] && [ "$BUILD_SHELL" = 1 ]; then
     # The container runs with NODE_ENV=development (dev tooling, app sandboxes);
     # the shell's own bundle must be a production build — without this Vite
     # bundles React's development code into the desktop.
-    run env NODE_ENV=production pnpm --filter @aura/shell exec astro build --outDir "$SHELL_PROD_DIST" || fail building
+    rm -rf "$SHELL_DIR/$SHELL_PROD_DIST-next"
+    if run env NODE_ENV=production pnpm --filter @aura/shell exec astro build --outDir "$SHELL_PROD_DIST-next" \
+       && [ -f "$SHELL_DIR/$SHELL_PROD_DIST-next/server/entry.mjs" ]; then
+      rm -rf "$SHELL_DIR/$SHELL_PROD_DIST-prev"
+      [ -d "$SHELL_DIR/$SHELL_PROD_DIST" ] && mv "$SHELL_DIR/$SHELL_PROD_DIST" "$SHELL_DIR/$SHELL_PROD_DIST-prev"
+      mv "$SHELL_DIR/$SHELL_PROD_DIST-next" "$SHELL_DIR/$SHELL_PROD_DIST"
+      rm -f "$SHELL_BUILD_FAILED"
+    else
+      SHELL_FAILED=1
+      rm -rf "$SHELL_DIR/$SHELL_PROD_DIST-next"
+      if output_ok shell; then serving="the previous build (dist-prod)"
+      else serving="dev for this boot (no prod build yet)"; SHELL_MODE=dev; fi
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) the shell build failed; serving $serving" > "$SHELL_BUILD_FAILED"
+      echo "[aura] boot: the shell build FAILED (output above) — serving $serving. Fix the source, then Settings → About → Rebuild (aura restart os --rebuild); back to dev: aura shell mode dev + aura restart os" | tee -a "$LOG"
+    fi
   fi
-  # Everything built (or unchanged): this state is the new baseline.
-  cp "$FPS_FILE" "$BUILD_STAMP"
+  # Everything built (or unchanged): this state is the new baseline. A failed
+  # shell build keeps the shell's old line, so the next requested build retries it.
+  if [ "$SHELL_FAILED" = 1 ]; then
+    { grep -v '^shell ' "$FPS_FILE"; grep '^shell ' "$BUILD_STAMP" 2>/dev/null; } > "$FPS_FILE.new"
+    mv "$FPS_FILE.new" "$BUILD_STAMP"
+  else
+    cp "$FPS_FILE" "$BUILD_STAMP"
+  fi
   rm -f "$BUILD_REQUEST"
+fi
+
+# The rollback (`aura shell rollback`): swap the served build and the previous one.
+if [ -f "$SHELL_ROLLBACK" ]; then
+  if [ "$SHELL_MODE" != prod ]; then
+    echo "[aura] boot: shell rollback requested, but the shell runs dev — nothing to roll back" | tee -a "$LOG"
+  elif [ -f "$SHELL_DIR/$SHELL_PROD_DIST-prev/server/entry.mjs" ]; then
+    mv "$SHELL_DIR/$SHELL_PROD_DIST" "$SHELL_DIR/$SHELL_PROD_DIST-swap" 2>/dev/null
+    mv "$SHELL_DIR/$SHELL_PROD_DIST-prev" "$SHELL_DIR/$SHELL_PROD_DIST"
+    [ -d "$SHELL_DIR/$SHELL_PROD_DIST-swap" ] && mv "$SHELL_DIR/$SHELL_PROD_DIST-swap" "$SHELL_DIR/$SHELL_PROD_DIST-prev"
+    # The served build no longer matches the sources: the next requested build rebuilds the shell.
+    grep -v '^shell ' "$BUILD_STAMP" > "$BUILD_STAMP.new" 2>/dev/null; mv "$BUILD_STAMP.new" "$BUILD_STAMP"
+    rm -f "$SHELL_BUILD_FAILED"
+    echo "[aura] boot: shell rollback — serving the previous build (the replaced one is kept: aura shell rollback again swaps back)" | tee -a "$LOG"
+  else
+    echo "[aura] boot: shell rollback requested, but there is no previous build — nothing changed" | tee -a "$LOG"
+  fi
+  rm -f "$SHELL_ROLLBACK"
 fi
 
 install -D -m 0755 /workspace/os/aura-cli-shim.sh /usr/local/bin/aura \

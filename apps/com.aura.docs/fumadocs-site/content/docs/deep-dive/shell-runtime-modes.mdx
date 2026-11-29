@@ -105,6 +105,32 @@ that only touches apps or docs builds nothing; a changed lockfile or root
 config builds everything. A plain restart with changed sources builds nothing
 and says so in the boot log (`/data/aura/boot/boot.log`).
 
+### A failed build, and rolling back
+
+A prod build goes to `packages/shell/dist-prod-next` first and replaces
+`dist-prod` only when it succeeded; the build it replaced stays as
+`dist-prod-prev`. So:
+
+- **A shell build fails** (for example a syntax error in the source): the boot
+  does not fail. It serves the last good build (`dist-prod`), or, when there
+  is none yet, runs `dev` for that boot. The boot log says so, and `aura shell
+  mode` shows `last build: … the shell build failed; serving …`. Fix the
+  source and rebuild (Settings → About → Rebuild, `aura restart os
+  --rebuild`, or in Developer Mode `aura dev rebuild`); or go back to dev:
+  `aura shell mode dev` + `aura restart os`.
+- **Roll back to the previous build** (the new one builds, but misbehaves):
+
+  ```sh
+  aura shell rollback     # one click; refused without a kept previous build
+  aura restart os         # serves dist-prod-prev; the replaced build is kept
+  ```
+
+  Rolling back again swaps back. The next requested build builds the shell
+  from its sources again.
+
+A failing build of the other packages (`core`, `ui`, …) still stops the boot
+as before (the splash shows the error).
+
 **Prod, on save.** With `AURA_SHELL_WATCH=1` (or `1` in `/data/aura/shell-watch`) and the shell in `prod`
 `server/watchRebuild.mjs` watches `packages/{shell,core,ui,kv-store,app-sdk}/src`:
 

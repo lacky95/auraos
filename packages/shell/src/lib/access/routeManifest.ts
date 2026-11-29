@@ -224,6 +224,7 @@ const routes: RouteAccessManifest['routes'] = {
     methods: {
       GET: rule(OWNER, 'system', { guard: 'rule' }),
       PUT: ownerManages('How the shell runs (dev or prod) from the next boot: the owner decides.'),
+      POST: ownerManages('Serving the previous prod shell build from the next boot (rollback): the owner decides.'),
     },
   },
   // D60: the system mode. Turning Developer Mode on needs the password (or the host operator);

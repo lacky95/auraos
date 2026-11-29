@@ -10,6 +10,8 @@ export interface ShellModeState {
   /** The next boot's mode and where it comes from (older shells: absent). */
   next?: 'dev' | 'prod';
   source?: string;
+  /** The prod builds os/boot.sh keeps (older shells: absent). */
+  build?: { current: boolean; previous: boolean; failed: string | null; rollbackPending: boolean };
 }
 
 const SYSTEM_MODE_NAME: Record<string, string> = { normal: 'Normal Mode', developer: 'Developer Mode' };
@@ -62,6 +64,11 @@ export function registerShellMode(program: Command): void {
           const next = s.next ?? (s.env === 'dev' || s.env === 'prod' ? s.env : (s.configured ?? '?'));
           console.log(`running:    ${color.green(s.running)}`);
           console.log(`next boot:  ${next}${color.dim(` (${shellModeSource(s)})`)}`);
+          if (s.build) {
+            const b = s.build;
+            console.log(`prod build: ${b.current ? 'yes' : 'none'}${b.previous ? ', previous kept (aura shell rollback)' : ''}${b.rollbackPending ? color.yellow(', rollback on the next boot') : ''}`);
+            if (b.failed) console.log(color.yellow(`  last build: ${b.failed} (see /data/aura/boot/boot.log)`));
+          }
           return;
         }
         if (mode !== 'dev' && mode !== 'prod' && mode !== 'auto') fail(`mode must be dev, prod or auto (got '${mode}')`);
@@ -72,6 +79,21 @@ export function registerShellMode(program: Command): void {
         else if (s.running !== next) console.log(color.dim('  Apply now: aura restart os'));
       } catch (err) {
         fail(`shell mode: ${(err as Error).message}`);
+      }
+    });
+  shell
+    .command('rollback')
+    .description('Serve the previous prod shell build from the next `aura restart os` (boot keeps the one before the current; rolling back again swaps back).')
+    .action(async () => {
+      try {
+        const s = await api.post<ShellModeState & { ok: boolean }>('/api/admin/shell-mode', { action: 'rollback' });
+        console.log(`${color.green('✓')} the next boot serves the previous prod build (running: ${s.running}).`);
+        console.log(color.dim('  Apply now: aura restart os'));
+      } catch (err) {
+        const body = (err as { body?: string }).body;
+        let msg = (err as Error).message;
+        try { const j = body ? JSON.parse(body) as { message?: string } : null; if (j?.message) msg = j.message; } catch { /* not JSON */ }
+        fail(`shell rollback: ${msg}`);
       }
     });
 }
