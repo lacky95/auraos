@@ -712,8 +712,6 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
         setTimeout(() => whenFormsReady(fn), 10);
       }
       whenFormsReady(() => { void loadNotifSettings(); });
-
-      render();
     })();
   </script>
   <script>
