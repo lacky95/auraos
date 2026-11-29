@@ -50,7 +50,7 @@ export interface ScreenStateDeps {
 /**
  * A fixed one-minute window per caller key: `take(key)` is false once the key
  * used up `perMinute` calls in its window. Shared by the Terminal's
- * programmatic routes (screen, input, transcript).
+ * programmatic routes (screen, input).
  */
 export function perCallerLimit(perMinute: number, now: () => number = Date.now): (key: string) => boolean {
   const windows = new Map<string, { start: number; count: number }>();

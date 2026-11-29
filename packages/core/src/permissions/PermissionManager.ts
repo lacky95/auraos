@@ -39,12 +39,11 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   // Deprecated alias of systemModal (phase 6 rename) — same gate.
   'notifications.desktopModal',
   // The owner's System Terminal (D25, D29, 5.16): embed its sessions, list them, read their screen state,
-  // send input, read an agent's transcript.
+  // send input.
   'terminal.embed',
   'terminal.sessions.list',
   'terminal.screen.read',
   'terminal.sessions.input',
-  'terminal.agent.transcript.read',
   // Owner confirmation through the shell's dialog (D49). Declaring it is enough.
   'user.confirm',
   // Ask the owner for a credential through the shell's dialog (D56). Declaring it is enough.

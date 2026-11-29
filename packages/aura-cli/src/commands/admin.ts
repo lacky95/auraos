@@ -37,7 +37,7 @@ const DEPRECATED_FEATURES: Record<string, string> = {
 
 /** The owner's Terminal grants (D25, 5.16), by their full name. */
 const TERMINAL_GRANTS: readonly string[] = [
-  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read',
+  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input',
 ];
 
 export function notifPermission(name: string): string {

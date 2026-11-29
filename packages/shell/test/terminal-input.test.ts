@@ -145,6 +145,5 @@ test('fails closed while core does not hold the grant as privileged (a shell new
     sessionLife: async () => null,
   });
   assert.equal(await access.maySendInput(TX), false);
-  assert.equal(await access.mayReadTranscripts(TX), false);
   assert.equal(await access.mayReadScreens(TX), true, 'grants core knows keep working');
 });
