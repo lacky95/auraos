@@ -19,26 +19,32 @@
  * desktop has changed, re-reading is exactly right.
  *
  * Module scope, like the challenge table: MCP servers here are per-request.
+ *
+ * D112: every entry is kept per caller (`caller`, src/caller.ts: the relay
+ * note's caller and, on a delegated call, the consumer app and instance).
+ * An answer computed for one caller (the owner's unredacted view, say) is
+ * never handed to another, a concurrent duplicate is shared only within one
+ * caller, and the brake counts and repeats back only that caller's reads.
  */
 export const DEDUPE_WINDOW_MS = 3_000;
 
 interface Entry { at: number; result: Promise<unknown> }
 const recent = new Map<string, Entry>();
 
-/** A stable key: argument order must not defeat the match. */
-export function callKey(tool: string, args: Record<string, unknown>): string {
+/** A stable key: argument order must not defeat the match; the caller is part of it. */
+export function callKey(caller: string, tool: string, args: Record<string, unknown>): string {
   const sorted = Object.keys(args).sort().map((k) => [k, args[k]]);
-  return `${tool}:${JSON.stringify(sorted)}`;
+  return `${JSON.stringify(caller)}:${tool}:${JSON.stringify(sorted)}`;
 }
 
 /**
  * Run `exec` unless the same call ran within the window; then hand back that
  * run's promise. `duplicate` tells the caller which case it was.
  */
-export function dedupe<T>(tool: string, args: Record<string, unknown>, exec: () => Promise<T>, now = Date.now())
+export function dedupe<T>(caller: string, tool: string, args: Record<string, unknown>, exec: () => Promise<T>, now = Date.now())
   : { duplicate: boolean; result: Promise<T> } {
   for (const [k, e] of recent) if (now - e.at > DEDUPE_WINDOW_MS) recent.delete(k);
-  const key = callKey(tool, args);
+  const key = callKey(caller, tool, args);
   const hit = recent.get(key);
   if (hit) return { duplicate: true, result: hit.result as Promise<T> };
   const result = exec();
@@ -59,33 +65,35 @@ export const LOOP_LIMIT = 3;
 
 interface ReadState { times: number[]; lastAnswer?: string }
 const reads = new Map<string, ReadState>();
+const readKey = (caller: string, tool: string) => `${JSON.stringify(caller)}:${tool}`;
 
 /**
  * Note a read-only call. `tripped` means this one is over the limit: answer
  * with `stopMessage` rather than more data.
  */
-export function recordRead(tool: string, now = Date.now()): { count: number; tripped: boolean } {
-  const st = reads.get(tool) ?? { times: [] };
+export function recordRead(caller: string, tool: string, now = Date.now()): { count: number; tripped: boolean } {
+  const key = readKey(caller, tool);
+  const st = reads.get(key) ?? { times: [] };
   st.times = st.times.filter((t) => now - t < LOOP_WINDOW_MS);
   st.times.push(now);
-  reads.set(tool, st);
+  reads.set(key, st);
   return { count: st.times.length, tripped: st.times.length > LOOP_LIMIT };
 }
 
 /** Keep the headline of a tool's answer, so the brake can repeat it back. */
-export function rememberAnswer(tool: string, firstLine: string): void {
-  const st = reads.get(tool);
+export function rememberAnswer(caller: string, tool: string, firstLine: string): void {
+  const st = reads.get(readKey(caller, tool));
   if (st) st.lastAnswer = firstLine.slice(0, 400);
 }
 
-/** The desktop changed: reading again is legitimate, so forget the counts. */
+/** The desktop changed: reading again is legitimate, so forget the counts (every caller's: the change is for all). */
 export function noteMutation(): void {
   reads.clear();
 }
 
 /** What the brake says. Short on purpose — a wall of data is what it is replacing. */
-export function stopMessage(tool: string, count: number, seconds: number): string {
-  const st = reads.get(tool);
+export function stopMessage(caller: string, tool: string, count: number, seconds: number): string {
+  const st = reads.get(readKey(caller, tool));
   return (
     `You have called ${tool} ${count} times in the last ${seconds} seconds and nothing has changed in between.`
     + (st?.lastAnswer ? `\nThe answer is still: ${st.lastAnswer}` : '')
