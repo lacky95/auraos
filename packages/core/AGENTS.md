@@ -51,7 +51,7 @@ presentation-contracts: theme layout keymap flight
 - **Platform services** may use kernel contracts; kernel sectors reach them only through a contract that is handed in.
 - **Core never imports** `@aura/shell`, `@aura/ui`, `@aura/app-sdk`, `@aura/cli`, Astro, React or socket.io.
 
-**Enforced by `pnpm arch`:** `core-cycle`, `core-module-cycle`, `core-forbidden`, `foundation-leaf`, `kernel-presentation`, `contract-leaf` (5b), `runtime-no-bus` (5b-2), `agent-agnostic`, and from Phase 7 `core-deep-import`, `event-owner` and `kv-owner` (keys of auth, approvals, app-hosts, nexus).
+**`pnpm arch` enforces** `core-cycle`, `core-module-cycle`, `core-forbidden`, `foundation-leaf`, `kernel-presentation`, `contract-leaf`, `runtime-no-bus`, `agent-agnostic`, `core-deep-import`, `event-owner`, `kv-owner` (keys of auth, approvals, app-hosts, nexus), `no-install-data`, `interface-registry-readonly`, `contract-data-only`; `facade-thin` reports until D7.
 
 ## Public contract
 
