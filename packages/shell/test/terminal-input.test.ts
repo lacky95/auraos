@@ -135,3 +135,16 @@ test('rate-limited per caller, and the window resets', async () => {
   t += 60_000;
   assert.equal((await r.call(TX)).status, 200);
 });
+
+test('fails closed while core does not hold the grant as privileged (a shell newer than its core, before the restart)', async () => {
+  const access = createTerminalAccess({
+    systemCopy: async () => false,
+    authorize: async () => true, // core's MVP auto-grant for a permission it does not know
+    privileged: async (p: string) => ['terminal.sessions.list', 'terminal.screen.read', 'terminal.embed'].includes(p),
+    sessionGrant: async () => null,
+    sessionLife: async () => null,
+  });
+  assert.equal(await access.maySendInput(TX), false);
+  assert.equal(await access.mayReadTranscripts(TX), false);
+  assert.equal(await access.mayReadScreens(TX), true, 'grants core knows keep working');
+});
