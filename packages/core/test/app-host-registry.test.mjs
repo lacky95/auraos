@@ -1083,3 +1083,10 @@ test('S1: an app grant needs the installation it is given to; only app grants ha
   assert.equal(appGrantCounts({ appScope: 'user' }, { scope: 'user', installationId: 'i-1' }), false, 'unpinned never counts');
   assert.equal(appGrantCounts({ appScope: 'global', installationId: 'i-1' }, { scope: 'user', installationId: 'i-1' }), false, 'another scope');
 });
+
+test('ManifestHostGuard drops a PRoot app\'s host that names a port without a service (D11)', () => {
+  const guard = new ManifestHostGuard();
+  const hosts = [{ name: 'peek', port: 4004 }, { name: 'own' }, { name: 'ui', service: 'worker', port: 8787 }];
+  assert.deepEqual(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []).map((h) => h.name), ['own', 'ui']);
+  assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'container', hosts }, []), hosts);
+});

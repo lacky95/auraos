@@ -5,8 +5,10 @@
  *
  * A name is dropped when another app already holds it, when it names the OS or
  * a system app and was not accepted before (`known`), or when it is an
- * allocated App Host label. System-scope manifests are trusted as shipped.
+ * allocated App Host label, or when a PRoot app's host names a port without a
+ * service (`manifestHostPortProblem`). System-scope manifests are trusted as shipped.
  */
+import { manifestHostPortProblem } from './appHosts.js';
 import { isProtectedHostName } from './hostRules.js';
 
 interface HostHolder { id: string; hosts: ReadonlyArray<{ name: string }> }
@@ -32,7 +34,9 @@ export class ManifestHostGuard {
   }
 
   /** The hosts `m` may use. Returns `m.hosts` itself when nothing was dropped. */
-  filter<H extends { name: string }>(m: { id: string; scopeId: string; hosts: H[] }, others: Iterable<HostHolder>): H[] {
+  filter<H extends { name: string; service?: string; port?: number }>(
+    m: { id: string; scopeId: string; sandbox?: string; hosts: H[] }, others: Iterable<HostHolder>,
+  ): H[] {
     if (m.scopeId === 'system' || m.hosts.length === 0) return m.hosts;
     const held = new Map<string, string>();
     for (const o of others) {
@@ -45,6 +49,7 @@ export class ManifestHostGuard {
       if (held.has(h.name)) why = `already held by ${held.get(h.name)}`;
       else if (this.blocked.has(claim)) why = 'it is an allocated app host';
       else if (this.known && isProtectedHostName(h.name) && !this.known.has(claim)) why = 'it is reserved for the OS';
+      else if (manifestHostPortProblem(m, h)) why = 'a PRoot app\'s host may not name a port without a service';
       if (why) console.warn(`[AppRegistry] ${m.id}: ignoring host '${h.name}': ${why}`);
       return !why;
     });

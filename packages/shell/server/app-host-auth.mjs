@@ -2,7 +2,10 @@
  * App Host sign-in: the one-time handoff code and the host-only app cookie.
  *
  * The shell issues a code for one label, slot and session. `/_aura/handoff` on
- * that exact origin redeems it once and sets the cookie. Codes live in this
+ * that exact origin redeems it once and sets the cookie. A code with a `host`
+ * claim signs in to a manifest host (D11, ./manifest-hosts.mjs) instead: its
+ * own cookie name and signing context, bound to the one instance, so it never
+ * reads as an app cookie and an app cookie never reads as it. Codes live in this
  * process, because a code outlives no restart that matters. The cookie is
  * signed with a key kept in the master container, so open windows survive a
  * shell restart, and every request rechecks the session it came from.
@@ -32,6 +35,9 @@ const SERVICES = Symbol.for('aura.appHosts.services');
  */
 export const appHostEmbedCookieName = (secure) => `${appHostCookieName(secure)}_embed`;
 
+/** The cookie of a manifest host (D11): never the app's, see ./manifest-hosts.mjs. */
+export const appHostManifestCookieName = (secure) => (secure ? '__Host-aura_host' : 'aura_host');
+
 const EMBED_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}#[A-Za-z0-9._-]{1,64}$/;
 const EMBED_LABEL_RE = /^[a-z0-9]{1,63}$/;
 
@@ -44,7 +50,21 @@ function embedClaim(value) {
   return { sessionId, embedder };
 }
 
-const sign = (secret, body) => createHmac('sha256', secret).update(`aura-app-cookie\0${body}`).digest();
+const HOST_NAME_RE = /^[a-z][a-z0-9]{0,30}$/;
+const INSTANCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+/** A well-formed manifest host claim `{ name, instanceId }`, copied, or null. */
+function hostClaim(value) {
+  if (!value || typeof value !== 'object') return null;
+  const { name, instanceId } = value;
+  if (typeof name !== 'string' || !HOST_NAME_RE.test(name)) return null;
+  if (typeof instanceId !== 'string' || !INSTANCE_ID_RE.test(instanceId)) return null;
+  return { name, instanceId };
+}
+
+/** App and manifest host cookies are signed apart, so one can never be read as the other. */
+const sign = (secret, body, host = false) => createHmac('sha256', secret)
+  .update(`${host ? 'aura-host-cookie' : 'aura-app-cookie'}\0${body}`).digest();
 
 /**
  * A same-origin path to continue to, normalized, or null. The check runs on
@@ -80,17 +100,23 @@ export function createAppHostAuth({ secret, now = Date.now }) {
   }
 
   /** @returns {{ code: string, expiresAt: number }} */
-  /** `embed` makes it a restricted embed code (see appHostEmbedCookieName). */
-  function issueCode({ aud, label, installationId, appId, slot, userId, sid, returnPath, sessionExpiresAt = null, embed = null }) {
+  /**
+   * `embed` makes it a restricted embed code (see appHostEmbedCookieName);
+   * `host` a manifest host code for one instance (appHostManifestCookieName).
+   */
+  function issueCode({ aud, label, installationId, appId, slot, userId, sid, returnPath, sessionExpiresAt = null, embed = null, host = null }) {
     const restricted = embed === null ? null : embedClaim(embed);
     if (embed !== null && !restricted) throw new TypeError('malformed embed claim');
+    const manifestHost = host === null ? null : hostClaim(host);
+    if (host !== null && !manifestHost) throw new TypeError('malformed host claim');
+    if (restricted && manifestHost) throw new TypeError('a code is an embed or a host code, not both');
     sweep();
     const code = randomBytes(32).toString('base64url');
     const iat = now();
     const exp = iat + HANDOFF_TTL_MS;
     const claim = {
       v: 1, jti: code, aud, label, installationId, appId, slot, userId, sid, returnPath,
-      ...(restricted ? { embed: restricted } : {}), iat, exp,
+      ...(restricted ? { embed: restricted } : {}), ...(manifestHost ? { host: manifestHost } : {}), iat, exp,
     };
     pending.set(code, { claim, sessionExpiresAt });
     return { code, expiresAt: exp };
@@ -116,21 +142,26 @@ export function createAppHostAuth({ secret, now = Date.now }) {
     const exp = Math.min(iat + APP_COOKIE_TTL_MS, sessionExpiresAt ?? Infinity);
     const embed = claim.embed === undefined ? null : embedClaim(claim.embed);
     if (claim.embed !== undefined && !embed) throw new TypeError('malformed embed claim');
+    const host = claim.host === undefined ? null : hostClaim(claim.host);
+    if (claim.host !== undefined && !host) throw new TypeError('malformed host claim');
     const payload = {
       v: 1, aud: claim.aud, label: claim.label, installationId: claim.installationId,
-      userId: claim.userId, sid: claim.sid, ...(embed ? { embed } : {}), iat, exp,
+      userId: claim.userId, sid: claim.sid, ...(embed ? { embed } : {}), ...(host ? { host } : {}), iat, exp,
     };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    return { value: `${body}.${sign(secret, body).toString('base64url')}`, maxAgeSeconds: Math.max(0, Math.floor((exp - iat) / 1000)), payload };
+    return { value: `${body}.${sign(secret, body, !!host).toString('base64url')}`, maxAgeSeconds: Math.max(0, Math.floor((exp - iat) / 1000)), payload };
   }
 
-  /** `embed`: read the restricted embed cookie, else only a full one passes. */
-  function openCookie(value, { aud, label, installationId, embed = false }) {
+  /**
+   * `embed`: read the restricted embed cookie, else only a full one passes.
+   * `host`: read a manifest host cookie of exactly this `{ name, instanceId }`.
+   */
+  function openCookie(value, { aud, label, installationId, embed = false, host = null }) {
     const dot = String(value).indexOf('.');
     if (dot <= 0) return null;
     const body = value.slice(0, dot);
     const mac = Buffer.from(value.slice(dot + 1), 'base64url');
-    const expected = sign(secret, body);
+    const expected = sign(secret, body, host !== null);
     if (mac.length !== expected.length || !timingSafeEqual(mac, expected)) return null;
     try {
       const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
@@ -138,7 +169,9 @@ export function createAppHostAuth({ secret, now = Date.now }) {
       if (typeof p.sid !== 'string' || typeof p.userId !== 'string' || !(p.exp > now())) return null;
       // A restricted cookie never reads as a full one, under any name.
       if (embed ? !embedClaim(p.embed) : p.embed !== undefined) return null;
-      return p;
+      if (host === null) return p.host === undefined ? p : null;
+      const bound = hostClaim(p.host);
+      return !embed && bound && bound.name === host.name && bound.instanceId === host.instanceId ? p : null;
     } catch {
       return null;
     }

@@ -10,6 +10,7 @@ export interface AppHostRouterOptions {
   auth?: AppHostAuth | null;
   embedAncestors?: (ctx: never) => string[] | Promise<string[]>;
   env?: Record<string, string | undefined>;
+  /** The network name of an instance's sidecar (default: core SidecarManager's container name). */
 }
 export interface AppHostRouter {
   attach(server: Server): void;

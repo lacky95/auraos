@@ -174,3 +174,16 @@ export function instanceCapabilities(runtime: RuntimeCapabilities, facts: Instan
   if (facts.runAs === 'app' || facts.runAs === 'user') return { ...runtime };
   return { ...runtime, identity: 'none', privateHomeSession: false };
 }
+
+/**
+ * D11 (0.0.59, manifest hosts): whether the runtime a manifest names runs each
+ * workload in a network namespace of its own (the `network.isolation`
+ * feature), so a manifest host may name any port in it. Of the built-ins only
+ * `container` does; PRoot shares the shell's network (master) or the pool's;
+ * an omitted or unknown id: no (fail closed). The install-time check has no
+ * runtime settings, so it asks this; the App Host router decides per instance
+ * from the instance's runtime capabilities.
+ */
+export function manifestRuntimeIsolatesNetwork(m: { sandbox?: string }): boolean {
+  return m.sandbox === 'container';
+}

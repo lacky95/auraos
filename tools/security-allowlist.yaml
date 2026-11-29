@@ -13,6 +13,11 @@
   match: searchParams.set('code'
   reason: Same single-use handoff code as appFrame.ts (consumeCode in app-host-auth.mjs), issued for the one embed session.
 
+- check: patterns/credential-in-url
+  file: packages/shell/src/pages/api/app-hosts/host-handoff.ts
+  match: searchParams.set('code'
+  reason: Same single-use handoff code as appFrame.ts (consumeCode in app-host-auth.mjs deletes it on first read, checks exp, aud and label), issued for one manifest host of the calling instance (D11) and redeemed only with a matching host claim; the router answers with a 303 and referrer-policy no-referrer.
+
 - check: patterns/referer-trust
   file: packages/shell/src/lib/access/guard.ts
   match: referer

@@ -313,6 +313,12 @@ const routes: RouteAccessManifest['routes'] = {
     methods: { POST: rule(OWNER, 'session', { memberPermissions: [], ...why(
       'The owner\'s desktop; a member\'s (I.2, D82) only into an instance of its own whose app it holds app.use:<installationId> for, which the handler checks (the body names the instance).') }) },
   },
+  // D11: an instance's page signs the browser in to one of its own manifest hosts.
+  // The route binds the code to that host, the caller's slot and instance and its owner session.
+  '/api/app-hosts/host-handoff': {
+    methods: { POST: rule(['own-instance'], 'system', { credentials: ['gateway'], guard: 'rule', ...why(
+      'Only an app\'s own App Host page, through its gateway (a verified instance acting in the owner\'s live session): the code is for the caller\'s own declared host and slot, never another app\'s.') }) },
+  },
   '/api/auth/status': { methods: { GET: rule(['public'], 'system') } },
   '/api/auth/setup': { methods: { POST: rule(['public'], 'system') } },
   '/api/auth/login': { methods: { POST: rule(['public'], 'session') } },

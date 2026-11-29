@@ -39,7 +39,7 @@ import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
 import { InstanceTokens } from './InstanceTokens.js';
-import { SidecarManager } from './SidecarManager.js';
+import { SidecarManager, sidecarContainerName } from './SidecarManager.js';
 import { isSidecarConsumer, parentOfConsumer } from './MountManager.js';
 import { instanceCapabilities as effectiveCapabilities } from '../runtimes/requirements.js';
 import type { InstanceSpawnContext, SandboxExecOpts, SandboxRunner } from './SandboxRunner.js';
@@ -3331,6 +3331,17 @@ export class AppManager {
    * Used by the WS proxy + HTTP proxy. Returns null if the instance has
    * already exited or never existed.
    */
+  /**
+   * Where the shell dials each of an instance's template sidecars (D11 manifest
+   * hosts): the network name the container module gives it, by service name.
+   * The kernel's answer, so no caller builds a container name (ARI coverage).
+   */
+  sidecarHostsOf(instanceId: string): Record<string, string> {
+    const inst = this.instances.get(instanceId);
+    const services = inst ? this.registry.getById(inst.appId)?.services ?? [] : [];
+    return Object.fromEntries(services.map((s) => [s.name, sidecarContainerName(instanceId, s.name)]));
+  }
+
   getUpstreamUrl(instanceId: string): { host: string; port: number } | null {
     if (!this.instances.get(instanceId)?.sandbox) return null;
     const runner = this.runnerOf(instanceId);

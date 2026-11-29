@@ -631,12 +631,13 @@ answers at these URLs.
 
 | Symbol | Signature | Note |
 |---|---|---|
-| `appHostUrl` | `(name: string, desktop?: { protocol: string; host: string }) => string \| null` | **(B)** Defaults to `location`; inside an app iframe that is the desktop's origin. |
+| `appHostHandoffUrl` | `(name: string, path?: string) => Promise<string>` | **(B)** A one-time sign-in URL for this instance's manifest host `name`, continuing to `path`. App Host pages only; ask again for each load. |
+| `appHostUrl` | `(name: string, desktop?: { protocol: string; host: string }) => string \| null` | **(B)** The slot-1 address only, without a sign-in. Defaults to `location`. |
 | `appHostUrlFromRequest` | `(request: Request, name: string) => string \| null` | **(S)** Reads `X-Forwarded-Proto` / `-Host` the shell sets. |
 
 ```ts
-import { appHostUrl } from '@aura/app-sdk';
-frame.src = (appHostUrl('marklayer') ?? 'about:blank') + '/s/' + room;
+import { appHostHandoffUrl } from '@aura/app-sdk';
+frame.src = await appHostHandoffUrl('marklayer', '/s/' + room);
 ```
 
 ### OS-managed sidecars (`packages/app-sdk/src/os-sidecars.ts`)

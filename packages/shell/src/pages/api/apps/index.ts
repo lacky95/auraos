@@ -26,6 +26,8 @@ export const GET: APIRoute = () => {
       // System Terminal listens only on its private network, D58). Null when
       // its runner no longer tracks it. The owner and the shell read this list.
       upstreamHost: mgr.getUpstreamUrl(inst.instanceId)?.host ?? null,
+      // Where its template sidecars are dialled (a manifest host with a service, D11): the kernel's names.
+      sidecarHosts: mgr.sidecarHostsOf(inst.instanceId),
     })),
     activities: mgr.getActivitiesByApp(manifest.id),
   }));

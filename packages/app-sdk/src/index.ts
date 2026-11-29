@@ -38,7 +38,7 @@ export type {
 } from './flight.js';
 // Interface Registry — `osClient.interfaces`. Discovery + runtime registration.
 export { InterfacesApi } from './interfaces.js';
-export { appHostUrl, appHostUrlFromRequest } from './hosts.js';
+export { appHostHandoffUrl, appHostUrl, appHostUrlFromRequest } from './hosts.js';
 // The one App Host name rule, for pages that must tell this desktop's apps apart from websites.
 export { parseAppHost } from './hostRules.js';
 export type { ParsedAppHost } from './hostRules.js';
