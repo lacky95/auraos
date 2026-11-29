@@ -335,6 +335,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
 
   <script>
     import { Terminal } from '@xterm/xterm';
+    import { WebglAddon } from '@xterm/addon-webgl';
     import '@xterm/xterm/css/xterm.css';
     import { createLaunchGate } from '../launch-gate';
     import { attachTouchScroll } from '../touch-scroll';
@@ -587,6 +588,18 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     // invisible instead of a visible jump from a wrong guess.
     term.open(document.getElementById('terminal'));
     perfMark('xterm-open');
+    // GPU renderer. The DOM renderer rebuilds every row's spans on each scroll
+    // step, and on iPad that style/layout work shares one main thread with the
+    // shell and every other app frame, so a drag dropped to a few frames a
+    // second. WebGL draws the grid on the GPU instead. Safari drops contexts
+    // under memory pressure or past its per-page limit (many Terminal windows):
+    // a lost context disposes the addon and xterm falls back to the DOM renderer.
+    let webgl: WebglAddon | null = null;
+    try {
+      webgl = new WebglAddon();
+      webgl.onContextLoss(() => { webgl?.dispose(); webgl = null; });
+      term.loadAddon(webgl);
+    } catch { webgl = null; /* no WebGL2: DOM renderer */ }
     // One- and two-finger drags scroll the scrollback (see touch-scroll.ts).
     // cellH is the live row height applyFit measures; 17 covers the boot gap.
     // While the program has mouse tracking on, a drag becomes one line-wheel
@@ -846,7 +859,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     // immediately for cached fonts, so it's safe on every reload; if it lands
     // before the first box it just primes the metrics for the first real fit.
     if (document.fonts && typeof document.fonts.ready?.then === 'function') {
-      document.fonts.ready.then(() => { cellW = 0; cellH = 0; applyFit(); });
+      document.fonts.ready.then(() => { webgl && term.clearTextureAtlas(); cellW = 0; cellH = 0; applyFit(); });
     }
 
     const statusEl = document.getElementById('conn-status');
