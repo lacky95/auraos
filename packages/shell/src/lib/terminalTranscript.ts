@@ -246,7 +246,9 @@ export function createTranscriptRoute(deps: TranscriptRouteDeps): (request: Requ
     try {
       rows = await deps.sessions(instanceId);
     } catch (err) {
-      return json({ error: 'instance-unreachable', message: `${instanceId}: ${(err as Error).message}` }, 502);
+      // D105: the answer never carries the raw error text (only its name is logged).
+      console.warn(`[terminal] ${instanceId} unreachable: ${(err as Error)?.name ?? 'error'}`);
+      return json({ error: 'instance-unreachable', message: `${instanceId} did not answer` }, 502);
     }
     if (!rows) return json({ error: 'instance-not-running', message: `${instanceId} is not a running Terminal instance` }, 404);
     const row = rows.find((r) => r.id === id);

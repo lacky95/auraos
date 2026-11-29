@@ -88,7 +88,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "command": "setpriv",
@@ -125,7 +125,7 @@
       "entrypointArgv": [
         "bash",
         "-c",
-        "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+        "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
       ],
       "env": {
         "APP_ID": "org.golden.system",
@@ -420,7 +420,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:05937f43d881fb41238121ae4f1aac28a4935537af8f7b64ed917ce2164c9cf0>",
+      "<sha256:c243cf65bab65c5bfa7b594537deb7b0061df76c497f8211f52418b1b2638746>",
       "aura-raw",
       "/workspace/apps/org.golden.raw/start.sh"
     ],
@@ -459,7 +459,7 @@
       "entrypointArgv": [
         "bash",
         "-c",
-        "<sha256:05937f43d881fb41238121ae4f1aac28a4935537af8f7b64ed917ce2164c9cf0>",
+        "<sha256:c243cf65bab65c5bfa7b594537deb7b0061df76c497f8211f52418b1b2638746>",
         "aura-raw",
         "<TMP>/data/scopes/users/default/apps/org.golden.raw/start.sh"
       ],
@@ -601,7 +601,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "command": "setpriv",
@@ -638,7 +638,7 @@
       "entrypointArgv": [
         "bash",
         "-c",
-        "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+        "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
       ],
       "env": {
         "APP_ID": "com.aura.terminal",
@@ -811,7 +811,7 @@
       "--",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "refused": "com.aura.terminal: PRoot runs an app only under its own app identity (a root process in the master reaches every home, /workspace and the secrets), and this installation runs as uid 1000: not started. Run it as its app identity (`aura admin apps run-as com.aura.terminal app`) or on the container runtime."
@@ -925,7 +925,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "command": "setpriv",
@@ -962,7 +962,7 @@
       "entrypointArgv": [
         "bash",
         "-c",
-        "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+        "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
       ],
       "env": {
         "APP_ID": "org.golden.appid",
@@ -1089,7 +1089,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "refused": "org.golden.rootreq: PRoot runs an app only under its own app identity (a root process in the master reaches every home, /workspace and the secrets), and this installation runs as root: not started. Run it as its app identity (`aura admin apps run-as org.golden.rootreq app`) or on the container runtime."
@@ -1187,7 +1187,7 @@
       "aura-base",
       "bash",
       "-c",
-      "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+      "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
     ],
     "proot": {
       "command": "setpriv",
@@ -1224,7 +1224,7 @@
       "entrypointArgv": [
         "bash",
         "-c",
-        "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+        "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
       ],
       "env": {
         "APP_ID": "org.golden.docker",

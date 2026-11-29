@@ -84,10 +84,14 @@
     "--rm",
     "--name",
     "aura-provision-io.golden.build",
+    "--hostname",
+    "aura-builder",
     "--network",
     "golden-net",
     "--cap-drop",
     "NET_RAW",
+    "--security-opt",
+    "no-new-privileges",
     "--cpus=2",
     "--memory=3221225472",
     "--memory-swap=3221225472",
@@ -127,17 +131,21 @@
     "aura-base",
     "bash",
     "-c",
-    "<sha256:1df54457ac2ccd2c59829cb59938973fe567d248f7f3803ae4228bf9d130dfd3>"
+    "<sha256:4efdf15016505a36146d9822947aed471ebbb6fc34705eb77711c8741382833c>"
   ],
   "provision:limits:raw": [
     "run",
     "--rm",
     "--name",
     "aura-provision-io.golden.build",
+    "--hostname",
+    "aura-builder",
     "--network",
     "golden-net",
     "--cap-drop",
     "NET_RAW",
+    "--security-opt",
+    "no-new-privileges",
     "--memory=1073741824",
     "--memory-swap=1073741824",
     "--workdir",
@@ -175,6 +183,6 @@
     "aura-base",
     "bash",
     "-c",
-    "<sha256:241d3094be7e45f736b8c45b96dbf77bfdc29fb7e79556a11ab5f907934bf707>"
+    "<sha256:f9226c40e099e3fc30a7a6458c73f75f05e49f36e548bbda5f4e632cf5f160ca>"
   ]
 }

@@ -87,7 +87,7 @@
     "aura-base",
     "bash",
     "-c",
-    "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+    "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
   ],
   "user-tools-token-owner-preview": [
     "run",
@@ -337,7 +337,7 @@
     "--",
     "bash",
     "-c",
-    "<sha256:329673c447090dbeb3c1cc94975fd9eac309d4668c026cf11d8cb85127210fd8>"
+    "<sha256:9bfe52d4672a03d6376495881dec437fd8067d632ae385210c8077c4dd94d64d>"
   ],
   "build:default": [
     "run",
@@ -424,10 +424,14 @@
     "--rm",
     "--name",
     "aura-provision-io.golden.build",
+    "--hostname",
+    "aura-builder",
     "--network",
     "golden-net",
     "--cap-drop",
     "NET_RAW",
+    "--security-opt",
+    "no-new-privileges",
     "--cpus=2",
     "--memory=3221225472",
     "--memory-swap=3221225472",
@@ -467,7 +471,7 @@
     "aura-base",
     "bash",
     "-c",
-    "<sha256:1df54457ac2ccd2c59829cb59938973fe567d248f7f3803ae4228bf9d130dfd3>"
+    "<sha256:4efdf15016505a36146d9822947aed471ebbb6fc34705eb77711c8741382833c>"
   ],
   "sidecarRuntime.systemTree": {
     "kind": "release",

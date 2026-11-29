@@ -139,7 +139,9 @@ export function createInputRoute(deps: InputRouteDeps): (request: Request) => Pr
       return new Response(res.body, { status: res.status, headers: { 'content-type': res.contentType, 'cache-control': 'no-store' } });
     } catch (err) {
       await record({ ...facts, outcome: 'failed', status: 502 });
-      return json({ error: 'instance-unreachable', message: `${instanceId}: ${(err as Error).message}` }, 502);
+      // D105: the answer never carries the raw error text (only its name is logged).
+      console.warn(`[terminal] ${instanceId} unreachable: ${(err as Error)?.name ?? 'error'}`);
+      return json({ error: 'instance-unreachable', message: `${instanceId} did not answer` }, 502);
     }
   };
 }
