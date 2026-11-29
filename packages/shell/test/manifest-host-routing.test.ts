@@ -11,6 +11,10 @@ import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
 import { manifestHostLabel, manifestHostReadings, resolveManifestHost } from '../server/manifest-hosts.mjs';
 
+// These tests are about the router, not the access gate (enforce is phase3a-enforce-smoke.test.ts): they run in
+// `report`, the mode they were written for, now that a new installation's default is `enforce` (Q-P8-3).
+process.env['AURA_ACCESS_ENFORCE'] = 'report';
+
 const listen = (s: http.Server) =>
   new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
 
