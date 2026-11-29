@@ -323,7 +323,9 @@ let initialTimeZone: string = '';
     }
   }
   tick();
-  setInterval(tick, 1000);
+  // A hidden tab skips the ticks and catches up the moment it shows again.
+  setInterval(() => { if (!document.hidden) tick(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   // Tap / click the clock: a month calendar drops down under it.
   installClockCalendar();
 
@@ -1551,7 +1553,18 @@ let initialTimeZone: string = '';
     }
   })();
 
+  // What the bar shows of the workspace state. Most notifications are layout
+  // changes (window focus, tiling) that leave all of it alone; those must not
+  // re-render the pills and re-run the fit (a forced layout per tier). Resize
+  // and the other fit triggers go through queueFit() and always run.
+  let barKey = '';
   workspaceClient.subscribe((state) => {
+    const key = JSON.stringify([
+      state.activeWorkspaceId, workspaceClient.canCompact(state),
+      state.workspaces.map((w) => [w.id, w.name, w.layoutId, w.members.length]),
+    ]);
+    if (key === barKey) return;
+    barKey = key;
     // Render the fixed-width neighbours (name field + layout chip) first so the
     // pill fit measures against their final widths, then fit/render the pills.
     renderNameField(state);
@@ -2475,9 +2488,12 @@ let initialTimeZone: string = '';
     background: var(--aura-color-warning, #d8a657);
     border: 1px solid var(--aura-color-warning, #d8a657);
     cursor: pointer;
-    animation: aura-reload-pending-pulse 1.6s ease-in-out infinite;
+    /* Pulses for ~10 s when it appears, then stays lit: a pending reload can
+       wait for hours, and an infinite pulse restyles the page every frame. */
+    animation: aura-reload-pending-pulse 1.6s ease-in-out 6;
   }
   .reload-pending-chip[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) { .reload-pending-chip { animation: none; opacity: 1; } }
   .reload-pending-chip:hover,
   .reload-pending-chip:focus-visible { box-shadow: var(--aura-glow-primary); outline: none; }
   @keyframes aura-reload-pending-pulse {

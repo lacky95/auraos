@@ -183,6 +183,7 @@ import Icon from '../ui/Icon.astro';
   .lo-reload[data-busy="true"] .lo-reload-icon {
     animation: lo-reload-spin 0.6s linear infinite;
   }
+  @media (prefers-reduced-motion: reduce) { .lo-reload[data-busy="true"] .lo-reload-icon { animation-duration: 2s; } }
   .lo-reload[data-error="true"] {
     color: var(--aura-color-danger);
     border-color: var(--aura-color-danger);

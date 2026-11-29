@@ -12,7 +12,7 @@
  * can surface a compact "update available" chip when a newer commit exists.
  */
 import * as React from 'react';
-import { Icon } from '@aura/ui';
+import { SpriteIcon as Icon } from './spriteIcon';
 import { onOpenRequest } from '../../lib/openRequest';
 import { Btn, CheckBox, NativeDialog } from './nativeDialog';
 

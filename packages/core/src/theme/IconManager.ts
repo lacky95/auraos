@@ -50,6 +50,8 @@ export const CURATED_ICONS: readonly string[] = [
   'chevron-down', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down',
   'panel-left', 'ellipsis', 'circle-dot', 'circle', 'menu', 'x',
   'corner-down-right', 'circle-x', 'layout-template', 'rows-3',
+  // on-screen keyboard bar
+  'app-window', 'text-cursor-input', 'circle-off', 'panel-bottom', 'move', 'pin',
   // common vocabulary
   'check', 'plus', 'minus', 'trash-2', 'search', 'info', 'alert-triangle',
   'alert-circle', 'octagon-alert', 'mic', 'mic-off', 'volume-2', 'volume-x',
