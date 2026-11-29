@@ -135,7 +135,7 @@ async function savedChange(w: ReturnType<typeof world>) {
 
 // ─── tests ──────────────────────────────────────────────────────────────────
 
-test('dev new: a git repo with an initial commit of the files, AGENTS.md + one-line CLAUDE.md, closed by default', async () => {
+test('dev new: a git repo with an initial commit of the files, AGENTS.md only (no product pointer file), closed by default', async () => {
   // No shell, on the host (not a sandbox): the local-write fallback runs the same git step as scaffold.ts.
   for (const k of ['AURA_INSTANCE_TOKEN', 'APP_INSTANCE_ID', 'AURA_INSTANCE_ID']) delete process.env[k];
   process.env['AURA_SHELL_URL'] = 'http://127.0.0.1:1';
@@ -148,10 +148,10 @@ test('dev new: a git repo with an initial commit of the files, AGENTS.md + one-l
   assert.equal(git(dest, 'rev-list', '--count', 'HEAD'), '1');
   assert.equal(git(dest, 'status', '--porcelain'), '', 'everything is committed');
   const files = git(dest, 'ls-files').split('\n');
-  for (const f of ['AGENTS.md', 'CLAUDE.md', '.gitignore', 'app.manifest.json', 'package.json', 'src/pages/index.astro']) {
+  for (const f of ['AGENTS.md', '.gitignore', 'app.manifest.json', 'package.json', 'src/pages/index.astro']) {
     assert.ok(files.includes(f), `${f} is committed`);
   }
-  assert.equal(readFileSync(join(dest, 'CLAUDE.md'), 'utf-8'), '@AGENTS.md\n');
+  assert.ok(!files.includes('CLAUDE.md'), 'the template ships AGENTS.md only (owner D96 §9)');
   const agents = readFileSync(join(dest, 'AGENTS.md'), 'utf-8');
   assert.match(agents, /^# Hello — AuraOS app/);
   assert.match(agents, /## Source changes/);
@@ -177,7 +177,7 @@ test('dev new in a sandbox: its own /data never decides — an old local dir doe
   assert.equal(existsSync(join(process.env['AURA_DATA_DIR']!, 'scopes', 'users', 'default', 'apps', 'com.example.sbx2')), false, 'nothing written in the sandbox');
 });
 
-test('dev new via the shell: the payload carries AGENTS.md, CLAUDE.md, .gitignore and source.defaultMode', async () => {
+test('dev new via the shell: the payload carries AGENTS.md (no CLAUDE.md), .gitignore and source.defaultMode', async () => {
   let files: Array<{ relPath: string; content: string }> = [];
   await fakeShell((r) => {
     if (r.url !== '/api/admin/scaffold') return undefined;
@@ -189,7 +189,7 @@ test('dev new via the shell: the payload carries AGENTS.md, CLAUDE.md, .gitignor
   registerDev(program);
   await quiet(() => program.parseAsync(['node', 'aura', 'dev', 'new', 'com.example.open', '--non-interactive', '--source-mode', 'open']));
   const by = new Map(files.map((f) => [f.relPath, f.content]));
-  assert.equal(by.get('CLAUDE.md'), '@AGENTS.md\n');
+  assert.ok(!by.has('CLAUDE.md'), 'the template ships AGENTS.md only (owner D96 §9)');
   assert.ok(by.get('AGENTS.md')?.includes('## Source changes'));
   assert.ok(by.has('.gitignore'));
   assert.deepEqual(JSON.parse(by.get('app.manifest.json')!).source, { defaultMode: 'open' });
