@@ -35,7 +35,7 @@ test('golden boot order: identity first (A2), then KV, seeds, before-apps hooks,
     '.materializeAll()',
     '.ensureAll()',
     'initAppManager(',
-    'mgr.interfaces.setCustom(',
+    'await interfaces.custom.hydrate()',
     'await mgr.init()',
     'st.kernelReadyAt = now()',
   ];

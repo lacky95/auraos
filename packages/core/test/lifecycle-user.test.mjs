@@ -33,7 +33,7 @@ function fake(manifests, instances = []) {
     recycling: new Set(),
     scheduleRefill() {},
     providers: { registerInstance() {} },
-    interfaces: { registerInstance() {} },
+    interfaceWriter: { registerInstance() {} },
     getInstancesByApp: (appId) => [...f.instances.values()].filter((i) => i.appId === appId),
     getActivitiesByInstance: () => [],
     async start(appId, opts) { f.starts.push([appId, opts]); return f.getInstancesByApp(appId)[0].instanceId; },

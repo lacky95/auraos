@@ -103,8 +103,10 @@ import {
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
+import { createCustomInterfaceStore, type CustomInterfaceStore } from '../interfaces/custom.js';
 import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
-import type { InterfaceView } from '../interfaces/InterfaceRegistry.js';
+import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceRegistryWriter, InterfaceView } from '../interfaces/types.js';
+import type { CustomInterface, ProvidedInterface } from '../types/manifest.js';
 import { keymapRegistry } from '../keymap/KeymapRegistry.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
@@ -275,8 +277,12 @@ export class AppManager {
   readonly permissions: PermissionManager;
   readonly providers:   ContentProviderRegistry;
   readonly intents:     IntentResolver;
-  /** Who provides/consumes which interfaces — catalog + live (see InterfaceRegistry). */
-  readonly interfaces:  InterfaceRegistry;
+  /** Who provides/consumes which interfaces — catalog + live (see InterfaceRegistry). Read-only (R1). */
+  readonly interfaces:  InterfaceCatalog;
+  /** R1: the same registry's writer, for the lifecycle calls (spawn/stop/reconcile), the reload projection and the facade's mutators. */
+  private readonly interfaceWriter: InterfaceRegistryWriter;
+  /** R1: the custom-interface store (`interfaces/custom.ts`), built over the writer by `bootSystem()`. */
+  private readonly customInterfaces: CustomInterfaceStore;
   /** Cross-app filesystem mounts (container sandboxes only). */
   readonly mounts:      MountManager;
   readonly portExpose:  PortManager;
@@ -401,6 +407,10 @@ export class AppManager {
      * Absent: an app that declares setup or profiles never starts (`setupEngineMissing`).
      */
     setup?: (mgr: AppManager) => SetupEngine;
+    /** R1: the Interface Registry (`system/compose.ts` `createInterfaces`); default: one over this manager's table. */
+    interfaces?: InterfaceCatalog & InterfaceRegistryWriter;
+    /** R1: its custom-interface store; default: one over `interfaces`. */
+    customInterfaces?: CustomInterfaceStore;
   }) {
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -528,7 +538,10 @@ export class AppManager {
     // Reads liveness through the CURRENT instance record: upsertInstance
     // replaces instance objects on every transition, so a held reference
     // would go stale immediately.
-    this.interfaces  = new InterfaceRegistry((id) => this.instances.get(id));
+    const interfaces = opts.interfaces ?? new InterfaceRegistry((id) => this.instances.get(id));
+    this.interfaces  = interfaces;
+    this.interfaceWriter = interfaces;
+    this.customInterfaces = opts.customInterfaces ?? createCustomInterfaceStore(interfaces);
     const liveMounts = this.runtimes.list().find((m) => m.mounts)?.mounts;
     this.mounts      = new MountManager({
       dataDir:       opts.dataDir,
@@ -2078,7 +2091,7 @@ export class AppManager {
           module.runner.onExit(o.instanceId, (code) => this.handleUnexpectedExit(o.instanceId, o.appId, code));
           if (!inst.preview && o.tokenNonce) {
             this.providers.registerInstance(inst, manifest);
-            this.interfaces.registerInstance(inst, manifest);
+            this.interfaceWriter.registerInstance(inst, manifest);
           }
         } else {
           // Manifest gone (app uninstalled mid-restart). Skip adoption — without
@@ -3313,7 +3326,7 @@ export class AppManager {
     // Called unconditionally: InterfaceRegistry applies the warm-pool rule
     // itself, so it is stated once instead of repeated at all four of its
     // register call sites.
-    if (spawned && !opts.preview) this.interfaces.registerInstance(spawned, manifest);
+    if (spawned && !opts.preview) this.interfaceWriter.registerInstance(spawned, manifest);
     // Register content providers ONLY for user-owned instances. If pool
     // members claimed /api/data/<authority>/* routes, multiple pool entries
     // would compete and the route would point at an instance the user
@@ -3383,7 +3396,7 @@ export class AppManager {
       const manifest = this.registry.getById(appId);
       if (manifest) {
         this.providers.registerInstance(inst, manifest);
-        this.interfaces.registerInstance(inst, manifest);
+        this.interfaceWriter.registerInstance(inst, manifest);
       }
       // Informational state-changed event so the Process Manager picks up the
       // newly visible instance (it filters by !inPool, so this is effectively
@@ -3577,7 +3590,7 @@ export class AppManager {
 
     // Deregister content providers (so /api/data/<authority> stops resolving)
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
-    this.interfaces.unregisterInstance(inst);
+    this.interfaceWriter.unregisterInstance(inst);
 
     // Close all activities first (purely OS-side cleanup — app's onDestroy will run anyway)
     this.purgeActivitiesOfInstance(instanceId);
@@ -3671,7 +3684,7 @@ export class AppManager {
     const appId = inst.appId;
     const port = this.runnerOf(instanceId).getPort(instanceId);
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
-    this.interfaces.unregisterInstance(inst);
+    this.interfaceWriter.unregisterInstance(inst);
     this.purgeActivitiesOfInstance(instanceId);
     // A force-kill runs no lifecycle hooks, so this is the only chance to
     // detach mounts before the instance record is dropped.
@@ -3841,15 +3854,24 @@ export class AppManager {
    * registry because only AppManager knows the runners — the registry stays a
    * pure projection with no transport knowledge.
    */
-  listInterfaces(filter?: Parameters<InterfaceRegistry['list']>[0]): InterfaceView[] {
+  listInterfaces(filter?: Parameters<InterfaceCatalog['list']>[0]): InterfaceView[] {
     return this.interfaces.list(filter).map((v) => this.withUpstream(v));
   }
 
   /** Single best provider for a ref, `upstream` included. */
-  resolveInterface(ref: Parameters<InterfaceRegistry['resolve']>[0]): InterfaceView | null {
+  resolveInterface(ref: Parameters<InterfaceCatalog['resolve']>[0]): InterfaceView | null {
     const view = this.interfaces.resolve(ref);
     return view ? this.withUpstream(view) : null;
   }
+
+  /** R1 (§5): an interface an instance opened at runtime (`POST /api/interfaces`); the shell never holds the writer. */
+  registerInterface(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult { return this.interfaceWriter.register(instanceId, iface); }
+
+  /** R1 (§5): drop a runtime registration (`DELETE /api/interfaces/<name>`). */
+  unregisterInterface(instanceId: string, name: string): boolean { return this.interfaceWriter.unregister(instanceId, name); }
+
+  /** R1 (§5): persist the custom interfaces and refresh the registry's custom layer (the custom store). */
+  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> { return this.customInterfaces.save(entries); }
 
   private withUpstream(view: InterfaceView): InterfaceView {
     if (view.status !== 'live' || !view.instanceId) return view;
@@ -3931,7 +3953,7 @@ export class AppManager {
       inst.owner = opts?.userId ?? DEFAULT_OWNER_ID;
       this.savePoolIds();
       this.providers.registerInstance(inst, manifest);
-      this.interfaces.registerInstance(inst, manifest);
+      this.interfaceWriter.registerInstance(inst, manifest);
       OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: inst.state, port: inst.port });
       this.noteRespawn();
       console.log(`[AppManager] pool: auto-claimed ${inst.instanceId} (activity open on pool member)`);
@@ -4520,7 +4542,7 @@ export class AppManager {
     const all = this.registry.getAll();
     this.intents.reload(all);
     keymapRegistry.reloadFromManifests(all);
-    this.interfaces.reload(all);
+    this.interfaceWriter.reload(all);
   }
 
   getManifests(): AppManifest[] {
@@ -4661,7 +4683,7 @@ export class AppManager {
           this.fsm.set(inst.instanceId, 'error');
           if (releasedPort) this.releasePort(releasedPort, inst.instanceId);
           this.providers.unregisterInstance(inst, this.registry.getById(inst.appId));
-          this.interfaces.unregisterInstance(inst);
+          this.interfaceWriter.unregisterInstance(inst);
           this.purgeActivitiesOfInstance(inst.instanceId);
           // Also drop the runner-side entry so the ProotRunner doesn't keep a
           // stale ChildProcess reference. If the OS process is somehow still
@@ -4678,7 +4700,7 @@ export class AppManager {
       if ((inst.state === 'error' || inst.state === 'destroyed') && age > ERROR_GRACE_MS) {
         // Covers instances that reached 'error' via the spawn catch and so
         // never passed a normal teardown path.
-        this.interfaces.unregisterInstance(inst);
+        this.interfaceWriter.unregisterInstance(inst);
         this.releaseHostSlot(inst.appId, inst.instanceId);
         // A crash (or a failed spawn) never passed destroy: its copy of the build goes with the record.
         clearBuildSnapshot(this.dataDir, inst.instanceId);
@@ -4697,7 +4719,7 @@ export class AppManager {
     const liveForIfaces = new Map(
       [...this.instances].map(([id, inst]) => [id, { instance: inst, manifest: this.registry.getById(inst.appId) }]),
     );
-    const ifaceDelta = this.interfaces.reconcile(liveForIfaces);
+    const ifaceDelta = this.interfaceWriter.reconcile(liveForIfaces);
     if (ifaceDelta.dropped > 0 || ifaceDelta.restored > 0) {
       console.warn(
         `[AppManager] reconcile: interfaces dropped=${ifaceDelta.dropped} restored=${ifaceDelta.restored}`,
@@ -4900,7 +4922,7 @@ export class AppManager {
     const inst = this.instances.get(instanceId);
     if (inst) {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));
-      this.interfaces.unregisterInstance(inst);
+      this.interfaceWriter.unregisterInstance(inst);
     }
     this.purgeActivitiesOfInstance(instanceId);
     // A crashed app never runs its onDestroy, so any sibling runtime containers
