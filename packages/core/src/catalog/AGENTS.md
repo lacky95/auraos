@@ -15,7 +15,7 @@ Ports (`CatalogPorts`, read at call time so they can be bound late): the setup b
 `app:installed`, `app:removed`, `app:enabledChanged`.
 
 ## Tests
-`core/test/contracts/catalog/`: enable state persisted only through the catalog, reload order of the projections, the trusted system copy never by id alone (D29, D45, D68).
+`core/test/contracts/catalog.contract.test.mjs`: enable state persisted only through the catalog, reload order of the projections, the trusted system copy never by id alone (D29, D45, D68).
 
 ## Decisions
 D97; D29/D45/D68 (trusted system copy); D108 A4.
