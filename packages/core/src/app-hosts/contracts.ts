@@ -101,11 +101,25 @@ export interface AppHostLabelTombstone {
 
 /** What the router learns from an exact label. */
 export type AppHostResolution =
-  | { status: 'active'; record: AppHostRecord; slot: AppHostSlotAssignment }
+  /** `embed`: an embed label (D104 apps.embed): the target's slot, framed for exactly this consumer. */
+  | { status: 'active'; record: AppHostRecord; slot: AppHostSlotAssignment; embed?: AppHostEmbedBinding }
   /** Keep-data uninstall: the route is inactive and the label stays held. */
   | { status: 'reserved'; record: AppHostRecord; slot: AppHostSlotAssignment }
   | { status: 'retired'; tombstone: AppHostLabelTombstone }
   | { status: 'unknown' };
+
+/**
+ * What an embed label (D104 `apps.embed`, owner decision 12) stands for: one
+ * consumer installation framing one target installation. The label is its own
+ * origin, so the consumer's frame has its own cookie jar and authorization
+ * context; it resolves to the target's existing slot-1 instance.
+ */
+export interface AppHostEmbedBinding {
+  targetAppId: string;
+  targetInstallationId: string;
+  consumerAppId: string;
+  consumerInstallationId: string;
+}
 
 export interface AllocateAppHostInput {
   installation: AppInstallation;

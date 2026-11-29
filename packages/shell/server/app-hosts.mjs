@@ -404,6 +404,14 @@ export function createAppHostRouter({
     if (!svc) throw new Error('app host registry unavailable');
     const found = await svc.registry.resolveLabel(host.label);
     if (found.status === 'retired') return { to: 'gone' };
+    // D104 apps.embed (owner decision 12): an embed label is the target's slot-1 instance on its own origin, for one
+    // consumer; the route's slot carries the embed label, so every cookie, code and gateway claim is bound to it.
+    if (found.status === 'active' && found.embed) {
+      return {
+        to: 'embed', svc, record: found.record, slot: { ...found.slot, label: host.label }, label: host.label, base: host.base,
+        embed: found.embed,
+      };
+    }
     if (found.status === 'active') return { to: 'host', svc, record: found.record, slot: found.slot, label: host.label, base: host.base };
     // Generated names resolve first (5.7); a reserved one is no manifest host either.
     if (found.status !== 'unknown') return { to: 'missing' };
@@ -486,19 +494,19 @@ export function createAppHostRouter({
       });
       return own ? sessionOf(own, route, req) : null;
     }
-    // D104 apps.embed (owner decision 2): a signed app-embed cookie for this host decides alone. Live, it is the
-    // session; stale, the request is refused and never falls back to the full, embed or view cookie.
-    const framed = hostAuth().readCookie(req.headers.cookie, appHostAppEmbedCookieName(secure), { ...expected, appEmbed: true });
-    if (framed) {
+    // D104 apps.embed (owner decisions 2 and 12): an embed origin reads ONLY the app-embed cookie of exactly its
+    // consumer installation; a full, embed, view or manifest-host cookie never counts there. A stale one is refused.
+    if (route.to === 'embed') {
+      const framed = hostAuth().readCookie(req.headers.cookie, appHostAppEmbedCookieName(secure), { ...expected, appEmbed: true });
+      if (!framed) return null;
+      if (framed.appEmbed.by !== route.embed.consumerAppId || framed.appEmbed.byInstallation !== route.embed.consumerInstallationId) return null;
       const live = await appEmbedSessionLive(framed, route);
-      if (live) {
-        // The role the record has now (C2); accessLive admits only the live owner.
-        verifiedSessions.set(req, { ...framed, role: live.role });
-        return framed;
-      }
-      staleEmbeds.set(req, framed);
-      return null;
+      if (!live) { staleEmbeds.set(req, framed); return null; }
+      // The role the record has now (C2); accessLive admits only the live owner.
+      verifiedSessions.set(req, { ...framed, role: live.role });
+      return framed;
     }
+    // Anywhere else an app-embed cookie is never a session (it is host-only on its embed origin anyway).
     const payload = hostAuth().readCookie(req.headers.cookie, appHostCookieName(secure), expected)
       ?? hostAuth().readCookie(req.headers.cookie, appHostEmbedCookieName(secure), { ...expected, embed: true })
       ?? hostAuth().readCookie(req.headers.cookie, appHostViewCookieName(secure), { ...expected, view: true });
@@ -673,10 +681,11 @@ export function createAppHostRouter({
 
   /**
    * `{ ancestors, embedders }`: the frame-ancestors list, and how many of
-   * them a Terminal embed grant added. D104 `apps.embed`: plus the App Host
-   * origins of every app whose embed grant for this target installation
-   * stands while the target opts in (app-view.mjs `embedderLabels`), for any
-   * document of the target and any sign-in but a view (a server's read).
+   * them a Terminal embed grant added. D104 `apps.embed` (decision 12): on an
+   * embed origin, exactly the shell, the frame itself and its ONE consumer's
+   * App Host origins while that consumer's grant stands and the target opts in
+   * (app-view.mjs `consumerLabels`); no other app ever frames it. A target's
+   * own origin lists no consumer.
    */
   async function frameAncestors(route, edge, session, url, dest = undefined) {
     // 'self': an app may frame its own pages (Steel's Live view embeds its ui/).
@@ -696,10 +705,10 @@ export function createAppHostRouter({
       }
     }
     const embedders = ancestors.length - own;
-    if (session && !session.view && !NOT_A_DOCUMENT_DEST.has(String(dest ?? ''))) {
+    if (route.to === 'embed' && session?.appEmbed && !NOT_A_DOCUMENT_DEST.has(String(dest ?? ''))) {
       let labels = [];
       try {
-        labels = await (await viewDecisions()).embedderLabels({ appId: route.record.appId, installationId: route.record.installationId });
+        labels = await (await viewDecisions()).consumerLabels(route.embed, { appId: route.record.appId, installationId: route.record.installationId });
       } catch { labels = []; }
       for (const label of labels) {
         const host = buildAppHost(label, route.base);
@@ -717,6 +726,12 @@ export function createAppHostRouter({
    */
   function handoffFits(route, claim) {
     if (claim.installationId !== route.record.installationId || claim.slot !== route.slot.slot) return false;
+    // D104: an app-embed code only on the embed origin of exactly its consumer, and nothing else there.
+    if (route.to === 'embed') {
+      return claim.host === undefined && claim.embed === undefined && claim.view === undefined && !!claim.appEmbed
+        && claim.appEmbed.by === route.embed.consumerAppId && claim.appEmbed.byInstallation === route.embed.consumerInstallationId;
+    }
+    if (claim.appEmbed !== undefined) return false;
     if (route.to !== 'manifest') return claim.host === undefined;
     return claim.embed === undefined && claim.view === undefined && claim.host?.name === route.spec.name && claim.host?.instanceId === route.slot.instanceId;
   }
@@ -761,9 +776,12 @@ export function createAppHostRouter({
         : entry.claim.embed ? appHostEmbedCookieName(secure)
           : entry.claim.view ? appHostViewCookieName(secure)
             : entry.claim.appEmbed ? appHostAppEmbedCookieName(secure) : appHostCookieName(secure);
+      // Host-only (no Domain): it never spills to the target's own label or a sibling. The app-embed cookie is
+      // Strict: a top-level navigation from another site never carries the frame's authority (decision 12).
+      const sameSite = route.to === 'embed' ? 'Strict' : 'Lax';
       res.writeHead(303, {
         location,
-        'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax`,
+        'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=${sameSite}`,
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
       });
@@ -784,6 +802,11 @@ export function createAppHostRouter({
     const path = url.split(/[?#]/, 1)[0];
     if (path === AURA_RESERVED_PATHS.handoff) return redeemHandoff(route, req, res, edge, pageHeaders);
 
+    // D104 (decision 12): an embed origin is a frame's only. A top-level navigation to it (where the browser says
+    // so, Fetch Metadata) gets a safe page, never the target with the frame's authority.
+    if (route.to === 'embed' && String(req.headers['sec-fetch-dest'] ?? '') === 'document') {
+      return page(403, 'Shown only inside another app', 'This address shows an app inside the app that embeds it. Open the app from the AuraOS desktop instead.');
+    }
     const session = await appSession(route, req, edge);
     const stale = session ? null : staleViews.get(req);
     // D104: the reader of a revoked view is a server; it gets the reason, not the sign-in page.

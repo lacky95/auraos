@@ -8,6 +8,9 @@
  *   apphost:label:<label>                      STRING JSON owner, or a permanent tombstone
  *   apphost:frame:<appId>                      STRING `host` (absent means `proxy`)
  *   apphost:manifest-hosts                     SET    `<appId>|<name>` accepted manifest hosts
+ *   apphost:embed:<targetInst>:<consumerInst>  STRING the embed label of that pair (D104 apps.embed)
+ *   apphost:embeds:<installationId>            SET    every embed label the installation is part of
+ *                                              (as target or consumer), retired with it
  *
  * `apphost:` is not a KvClient namespace, so `/api/kv` can't read or write it
  * (the same protection as `grant:` and `apikey:`).
@@ -17,11 +20,11 @@
  * label key is only ever created or turned into a tombstone, never deleted, so
  * a retired name can't be allocated again.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ExecutionApproval } from '../identity/execution.js';
 import type { Redis } from '@aura/kv-store';
 import type {
-  AllocateAppHostInput, AppHostLabelTombstone, AppHostRecord, AppHostRegistry, AppHostResolution,
+  AllocateAppHostInput, AppHostEmbedBinding, AppHostLabelTombstone, AppHostRecord, AppHostRegistry, AppHostResolution,
   AppHostSlotAssignment, AppInstallation, AppInstanceScope, AppRunAsMigration, AppSourceFingerprint, ReactivateAppHostInput,
 } from './contracts.js';
 import {
@@ -38,6 +41,23 @@ const appKey = (appId: string) => `apphost:app:${appId}`;
 const hostsKey = (id: string) => `apphost:hosts:${id}`;
 const labelKey = (label: string) => `apphost:label:${label}`;
 const MANIFEST_HOSTS_KEY = 'apphost:manifest-hosts';
+const embedKey = (target: string, consumer: string) => `apphost:embed:${target}:${consumer}`;
+const embedsKey = (id: string) => `apphost:embeds:${id}`;
+
+/** Hex characters of an embed label after its `e`: 21 characters, well inside the 31 of a host name. */
+const EMBED_HASH_LENGTH = 20;
+
+/**
+ * The embed label proposed for a pair (D104 apps.embed): `e` + 20 hex of a
+ * hash of both installation ids and the attempt. Bounded (21 characters, so
+ * `{label}--{first desktop label}` stays within 63 wherever a generated name
+ * does), letters and digits only (nip.io), never `x<digits>` at the end (no
+ * slot label shape), and unguessable from the app ids alone.
+ */
+export function proposeEmbedHostName(targetInstallationId: string, consumerInstallationId: string, attempt = 0): string {
+  const h = createHash('sha256').update(`aura-embed-label\0${targetInstallationId}\0${consumerInstallationId}\0${attempt}`).digest('hex');
+  return `e${h.slice(0, EMBED_HASH_LENGTH)}`;
+}
 
 const MAX_COMMIT_ATTEMPTS = 256;
 /** Proposal retries: the installation id supplies at most 25 suffixes. */
@@ -102,6 +122,8 @@ return 1
 
 type StoredLabel =
   | { installationId: string; scopeKey: string; slot: number }
+  /** An embed label: the target's slot-1 record in `scopeKey`, framed for one consumer. */
+  | { embed: AppHostEmbedBinding; scopeKey: string }
   | { tombstone: AppHostLabelTombstone };
 
 export interface AppHostRegistryOpts {
@@ -151,6 +173,18 @@ export interface AppHostStore extends AppHostRegistry {
   /** `null` until the first boot migration recorded them. */
   getKnownManifestHosts(): Promise<Set<string> | null>;
   addKnownManifestHosts(claims: readonly string[]): Promise<void>;
+  /**
+   * D104 apps.embed: the embed label of this consumer installation framing
+   * this target installation's record in `instanceScope`, minted once
+   * (idempotent per pair). Both installations must be active. The label is a
+   * new origin for the target's existing slot-1 instance; no instance or
+   * container is made.
+   */
+  mintEmbedLabel(input: { binding: AppHostEmbedBinding; instanceScope: AppInstanceScope }): Promise<string>;
+  /** The embed labels an installation is part of (as target or consumer), with their binding; retired ones left out. */
+  listEmbedLabels(installationId: string): Promise<Array<{ label: string; binding: AppHostEmbedBinding }>>;
+  /** Tombstone one embed label, permanently (a revoke; idempotent). */
+  retireEmbedLabel(label: string): Promise<boolean>;
 }
 
 export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRegistryOpts = {}): AppHostStore {
@@ -374,6 +408,19 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       if (!raw) return { status: 'unknown' };
       const stored = JSON.parse(raw) as StoredLabel;
       if ('tombstone' in stored) return { status: 'retired', tombstone: stored.tombstone };
+      if ('embed' in stored) {
+        // The target's slot 1, while both installations are active; the label stays this pair's.
+        const [t, c] = await Promise.all([
+          readInstallation(stored.embed.targetInstallationId), readInstallation(stored.embed.consumerInstallationId),
+        ]);
+        if (t?.value.state !== 'active' || c?.value.state !== 'active') return { status: 'unknown' };
+        const tRaw = await redis().hget(hostsKey(stored.embed.targetInstallationId), stored.scopeKey);
+        if (!tRaw) return { status: 'unknown' };
+        const record = JSON.parse(tRaw) as AppHostRecord;
+        const slot = record.slots.find((s) => s.slot === 1);
+        if (record.state !== 'active' || !slot) return { status: 'unknown' };
+        return { status: 'active', record, slot, embed: { ...stored.embed } };
+      }
       const recRaw = await redis().hget(hostsKey(stored.installationId), stored.scopeKey);
       if (!recRaw) return { status: 'unknown' };
       const record = JSON.parse(recRaw) as AppHostRecord;
@@ -455,6 +502,11 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
         const tombstones = records.flatMap((r) => r.value.slots.map((s): AppHostLabelTombstone => ({
           label: s.label, installationId: id, appId: cur.value.appId, retiredAt: at,
         })));
+        // D104: every embed label this installation is part of, as target or consumer, goes with it.
+        const embeds = await store.listEmbedLabels(id);
+        for (const e of embeds) {
+          tombstones.push({ label: e.label, installationId: e.binding.targetInstallationId, appId: e.binding.targetAppId, retiredAt: at });
+        }
         const bind = bindKey(cur.value.appId, cur.value.scope, cur.value.userId);
         const bound = await redis().get(bind);
         const next: AppInstallation = { ...cur.value, state: 'retired', updatedAt: at };
@@ -467,6 +519,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
             { op: 'set', key: installKey(id), value: JSON.stringify(next) },
             ...(bound === id ? [{ op: 'del', key: bind } as Write] : []),
             ...tombstones.map((t): Write => ({ op: 'set', key: labelKey(t.label), value: JSON.stringify({ tombstone: t } satisfies StoredLabel) })),
+            ...embeds.map((e): Write => ({ op: 'del', key: embedKey(e.binding.targetInstallationId, e.binding.consumerInstallationId) })),
             { op: 'del', key: hostsKey(id) },
           ],
         );
@@ -545,6 +598,77 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
     async addKnownManifestHosts(claims) {
       // The empty member marks "recorded" for an install with no manifest hosts.
       await redis().sadd(MANIFEST_HOSTS_KEY, '', ...claims);
+    },
+
+    async mintEmbedLabel({ binding, instanceScope }) {
+      const { targetInstallationId: tid, consumerInstallationId: cid } = binding;
+      if (tid === cid) throw new Error('an installation does not embed itself');
+      const field = instanceScopeKey(instanceScope);
+      return retry('mintEmbedLabel', async () => {
+        const pair = embedKey(tid, cid);
+        const have = await redis().get(pair);
+        if (have) {
+          const raw = await redis().get(labelKey(have));
+          if (raw && !('tombstone' in (JSON.parse(raw) as StoredLabel))) return have;
+        }
+        const [t, c] = await Promise.all([readInstallation(tid), readInstallation(cid)]);
+        if (t?.value.state !== 'active' || t.value.appId !== binding.targetAppId) throw new Error(`target installation ${tid} is not active`);
+        if (c?.value.state !== 'active' || c.value.appId !== binding.consumerAppId) throw new Error(`consumer installation ${cid} is not active`);
+        const tRaw = await redis().hget(hostsKey(tid), field);
+        if (!tRaw || (JSON.parse(tRaw) as AppHostRecord).state !== 'active') throw new Error(`target installation ${tid} has no active host in ${field}`);
+        const reserved = reservedNameSet();
+        for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
+          const name = proposeEmbedHostName(tid, cid, attempt);
+          if (!isValidHostName(name) || clashesWithManifest(name, reserved)) continue;
+          if (await redis().exists(labelKey(name))) continue;
+          const ok = await commit(
+            [
+              { key: pair, expect: have ?? null }, { key: labelKey(name), expect: null },
+              { key: installKey(tid), expect: t.raw }, { key: installKey(cid), expect: c.raw },
+            ],
+            [
+              { op: 'set', key: pair, value: name },
+              { op: 'set', key: labelKey(name), value: JSON.stringify({ embed: { ...binding }, scopeKey: field } satisfies StoredLabel) },
+              { op: 'sadd', key: embedsKey(tid), value: name },
+              { op: 'sadd', key: embedsKey(cid), value: name },
+            ],
+          );
+          return ok ? name : undefined;
+        }
+        throw new Error('no free embed label');
+      });
+    },
+
+    async listEmbedLabels(id) {
+      const out: Array<{ label: string; binding: AppHostEmbedBinding }> = [];
+      for (const label of (await redis().smembers(embedsKey(id))).sort()) {
+        const raw = await redis().get(labelKey(label));
+        if (!raw) continue;
+        const stored = JSON.parse(raw) as StoredLabel;
+        if ('embed' in stored) out.push({ label, binding: { ...stored.embed } });
+      }
+      return out;
+    },
+
+    async retireEmbedLabel(rawLabel) {
+      const label = rawLabel.trim().toLowerCase();
+      return retry('retireEmbedLabel', async () => {
+        const raw = await redis().get(labelKey(label));
+        if (!raw) return false;
+        const stored = JSON.parse(raw) as StoredLabel;
+        if (!('embed' in stored)) return false;
+        const b = stored.embed;
+        const pair = embedKey(b.targetInstallationId, b.consumerInstallationId);
+        const tomb: AppHostLabelTombstone = { label, installationId: b.targetInstallationId, appId: b.targetAppId, retiredAt: now() };
+        const ok = await commit(
+          [{ key: labelKey(label), expect: raw }],
+          [
+            { op: 'set', key: labelKey(label), value: JSON.stringify({ tombstone: tomb } satisfies StoredLabel) },
+            ...((await redis().get(pair)) === label ? [{ op: 'del', key: pair } as Write] : []),
+          ],
+        );
+        return ok ? true : undefined;
+      });
     },
   };
   return store;

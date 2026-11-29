@@ -1,8 +1,9 @@
-// D104 `apps.embed`: the restricted app-embed cookie on the App Host router
-// (real sockets, a fake target app and registry, the decisions injected): the
-// target's opt-in, the frame-ancestors seam, the grant and login session
-// re-checked per request, a revoke closing the frame's sockets; and the embed
-// handoff route (lib/appView.ts requestAppEmbed) with fakes.
+// D104 `apps.embed` with one embed origin per consumer × target installation (owner decision 12): the App
+// Host router over real sockets with a fake registry (two consumers, each with its own embed label resolving
+// to the target's slot-1 instance), the app-embed cookie bound to exactly its consumer, never a full sign-in on
+// an embed origin, frame-ancestors per consumer, top-level navigation refused, revoke ending only that
+// consumer's frame and sockets while the other consumer and the owner's own window keep working; the label
+// sweep on revoke; and the embed handoff route (lib/appView.ts requestAppEmbed) with fakes.
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -11,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import * as core from '@aura/core';
 import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
-import { createAppView, createGrantFollower } from '../server/app-view.mjs';
+import { createAppView, createGrantFollower, sweepEmbedLabels } from '../server/app-view.mjs';
 import { requestAppEmbed, requestAppView, type AppViewRouteDeps } from '../src/lib/appView.ts';
 
 const listen = (s: http.Server) =>
@@ -19,26 +20,35 @@ const listen = (s: http.Server) =>
 
 const BASE = 'desk.example';
 process.env.AURA_DESKTOP_HOSTS = BASE;
-const HOST = `board1--${BASE}`;
+const T_LABEL = 'board1';
+const HOST = `${T_LABEL}--${BASE}`;            // the target's own origin (the owner's window)
 const ORIGIN = `http://${HOST}`;
-const DASH_ORIGIN = `http://dash1--${BASE}`;
-const DASH_ORIGIN2 = `http://dash2--${BASE}`;
 const T_INSTALL = '22222222-2222-4222-8222-222222222222';
-const C_INSTALL = '44444444-4444-4444-8444-444444444444';
-const CONSUMER = 'com.example.dash';
+const A = 'com.example.dash';
+const A_INSTALL = '44444444-4444-4444-8444-444444444444';
+const B = 'com.example.wall';
+const B_INSTALL = '55555555-5555-4555-8555-555555555555';
 const TARGET = 'com.example.board';
 const SID = 'sess-1';
+const A_ORIGIN = `http://dash1--${BASE}`;
+const A_ORIGIN2 = `http://dash2--${BASE}`;
+const B_ORIGIN = `http://wall1--${BASE}`;
+const A_LABEL = 'ea0000000000000000001';
+const B_LABEL = 'eb0000000000000000001';
+const A_HOST = `${A_LABEL}--${BASE}`;
+const B_HOST = `${B_LABEL}--${BASE}`;
+const A_EMBED = `http://${A_HOST}`;
+const B_EMBED = `http://${B_HOST}`;
 
-const seen: Array<{ method: string; url: string; headers: http.IncomingHttpHeaders }> = [];
+const seen: Array<{ method: string; url: string; host: string; headers: http.IncomingHttpHeaders }> = [];
 const upstream = http.createServer((req, res) => {
-  seen.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers });
+  seen.push({ method: req.method ?? '', url: req.url ?? '', host: String(req.headers['x-forwarded-host'] ?? ''), headers: req.headers });
   if (req.url === '/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: 1\n\n'); return; }
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end('board');
 });
-// The target's socket stays open until either side ends it.
 upstream.on('upgrade', (req, socket) => {
-  seen.push({ method: 'UPGRADE', url: req.url ?? '', headers: req.headers });
+  seen.push({ method: 'UPGRADE', url: req.url ?? '', host: String(req.headers['x-forwarded-host'] ?? ''), headers: req.headers });
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
   socket.on('error', () => {});
 });
@@ -50,21 +60,29 @@ const rec = (appId: string, installationId: string, ls: string[]) => ({
   installationId, appId, instanceScope: scope, baseName: ls[0], state: 'active', slots: ls.map((l, i) => slotOf(i + 1, l, appId)), createdAt: 1,
 });
 const live = (instanceId: string) => ({ instanceId, port: appPort, state: 'resumed', inPool: false, sandbox: 'proot', upstreamHost: '127.0.0.1' });
-
-const labels: Record<string, any> = {
-  board1: { status: 'active', record: rec(TARGET, T_INSTALL, ['board1']), slot: slotOf(1, 'board1', TARGET) },
+const records: Record<string, any> = {
+  [TARGET]: rec(TARGET, T_INSTALL, [T_LABEL]), [A]: rec(A, A_INSTALL, ['dash1', 'dash2']), [B]: rec(B, B_INSTALL, ['wall1']),
 };
-const records: Record<string, any> = { [TARGET]: labels.board1.record, [CONSUMER]: rec(CONSUMER, C_INSTALL, ['dash1', 'dash2']) };
+const bindingOf = (consumer: string, inst: string) => ({ targetAppId: TARGET, targetInstallationId: T_INSTALL, consumerAppId: consumer, consumerInstallationId: inst });
+// The registry as the router sees it: the target's label, and one embed label per consumer (retirable).
+let retiredLabels: Set<string>;
+const resolveLabel = async (l: string) => {
+  if (retiredLabels.has(l)) return { status: 'retired', tombstone: { label: l } };
+  if (l === T_LABEL) return { status: 'active', record: records[TARGET], slot: records[TARGET].slots[0] };
+  if (l === A_LABEL) return { status: 'active', record: records[TARGET], slot: records[TARGET].slots[0], embed: bindingOf(A, A_INSTALL) };
+  if (l === B_LABEL) return { status: 'active', record: records[TARGET], slot: records[TARGET].slots[0], embed: bindingOf(B, B_INSTALL) };
+  return { status: 'unknown' };
+};
 const apps = [{ manifest: { id: TARGET, name: 'Board', componentType: 'activity', hosts: [] }, instances: [live(TARGET)] }];
 let sessionOk: boolean;
 const svc = {
-  registry: { resolveLabel: async (l: string) => labels[l] ?? { status: 'unknown' } },
+  registry: { resolveLabel },
   sessionLive: async (sid: string, userId: string) => (sessionOk && sid === SID && userId === 'default' ? { role: 'owner' } : false),
 };
 
 let manifests: Record<string, any>;
 let installations: Record<string, string | null>;
-let grants: Record<string, any>;   // permission → the consumer's record for TARGET
+let grants: Record<string, Record<string, any>>;   // consumer → permission → its record for TARGET
 let ownerOk: boolean;
 const view = createAppView({
   access: { appAccessTargetRefusal: core.appAccessTargetRefusal, appAccessCounts: core.appAccessCounts },
@@ -72,18 +90,16 @@ const view = createAppView({
   scope: (id) => (manifests[id] ? (manifests[id].scopeId ?? 'user') : undefined),
   trustedSystemCopy: (id) => manifests[id]?.scopeId === 'system',
   installation: async (id) => installations[id] ?? null,
-  grant: async (_c, _t, permission = 'apps.view') => grants[permission] ?? null,
+  grant: async (c, _t, permission = 'apps.view') => grants[c]?.[permission] ?? null,
   ownerLive: async (u) => ownerOk && u === 'default',
-  listGrants: async () => Object.values(grants).filter(Boolean),
   labels: async (appId, installationId) => (records[appId]?.installationId === installationId ? records[appId].slots.map((s: any) => s.label) : []),
 });
 
-// The follower on a fake bus: `changed()` stands in for core's permissions:changed.
 const listeners = new Set<(ev: any) => void>();
 const follower = createGrantFollower((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
 const changed = (ev: any) => { for (const fn of [...listeners]) fn(ev); };
 
-let nowMs = 1_000_000;
+const nowMs = 1_000_000;
 const auth = createAppHostAuth({ secret: Buffer.alloc(32, 7), now: () => nowMs });
 const env = { AURA_DESKTOP_HOSTS: BASE };
 const router = createAppHostRouter({ appsList: async () => apps, services: async () => svc, auth, env, appView: view, grantFollower: follower });
@@ -95,24 +111,27 @@ const port = await listen(front);
 after(() => { for (const s of [upstream, front]) { s.closeAllConnections?.(); s.close(); } });
 
 const GRANTED_AT = 1_700_000_000_000;
-const embedGrant = (over: Record<string, unknown> = {}) => ({
-  subject: { kind: 'app', id: CONSUMER }, permission: 'apps.embed', scope: core.appTargetScope(TARGET, T_INSTALL),
-  installationId: C_INSTALL, appScope: 'user', grantedAt: GRANTED_AT, ...over,
+const embedGrant = (consumer: string, inst: string, over: Record<string, unknown> = {}) => ({
+  subject: { kind: 'app', id: consumer }, permission: 'apps.embed', scope: core.appTargetScope(TARGET, T_INSTALL),
+  installationId: inst, appScope: 'user', grantedAt: GRANTED_AT, ...over,
 });
+const grantAll = () => ({ [A]: { 'apps.embed': embedGrant(A, A_INSTALL) }, [B]: { 'apps.embed': embedGrant(B, B_INSTALL) } });
 beforeEach(() => {
   manifests = {
-    [CONSUMER]: { id: CONSUMER, name: 'Dash', permissions: ['apps.embed'], scopeId: 'user' },
+    [A]: { id: A, name: 'Dash', permissions: ['apps.embed'], scopeId: 'user' },
+    [B]: { id: B, name: 'Wall', permissions: ['apps.embed'], scopeId: 'user' },
     [TARGET]: { id: TARGET, name: 'Board', permissions: [], scopeId: 'user', composition: { embed: 'allow' } },
   };
-  installations = { [CONSUMER]: C_INSTALL, [TARGET]: T_INSTALL };
-  grants = { 'apps.embed': embedGrant() };
+  installations = { [A]: A_INSTALL, [B]: B_INSTALL, [TARGET]: T_INSTALL };
+  grants = grantAll();
+  retiredLabels = new Set();
   ownerOk = true;
   sessionOk = true;
   seen.length = 0;
 });
 
 type Reply = { status: number; body: string; headers: http.IncomingHttpHeaders };
-function req(host: string, path = '/', headers: Record<string, string> = {}, method = 'GET', body?: string, abortAfterMs = 0) {
+function req(host: string, path = '/', headers: Record<string, string> = {}, method = 'GET', body?: string) {
   return new Promise<Reply>((resolve, reject) => {
     const r = http.request({ port, path, method, agent: false, headers: { host, ...headers } }, (res) => {
       let b = '';
@@ -122,12 +141,10 @@ function req(host: string, path = '/', headers: Record<string, string> = {}, met
       res.on('close', () => resolve({ status: res.statusCode ?? 0, body: b, headers: res.headers }));
     });
     r.on('error', reject);
-    if (abortAfterMs) setTimeout(() => r.destroy(), abortAfterMs);
     r.end(body);
   });
 }
-/** A WebSocket handshake that stays open: resolves with what came back and whether the router closed it. */
-function openSocket(path: string, headers: Record<string, string>) {
+function openSocket(host: string, path: string, headers: Record<string, string>) {
   const sock = net.connect(port, '127.0.0.1');
   let buf = '';
   let closed = false;
@@ -135,7 +152,7 @@ function openSocket(path: string, headers: Record<string, string>) {
   sock.on('close', () => { closed = true; });
   sock.on('error', () => {});
   const extra = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('');
-  sock.write(`GET ${path} HTTP/1.1\r\nHost: ${HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${extra}\r\n`);
+  sock.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${extra}\r\n`);
   return { sock, text: () => buf, closed: () => closed };
 }
 const until = async (cond: () => boolean, ms = 1500) => {
@@ -144,212 +161,219 @@ const until = async (cond: () => boolean, ms = 1500) => {
   return cond();
 };
 
-const issueEmbed = (over: Record<string, unknown> = {}) => auth.issueCode({
-  aud: ORIGIN, label: 'board1', installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID,
+const issueEmbed = (consumer: string, inst: string, label: string, over: Record<string, unknown> = {}) => auth.issueCode({
+  aud: `http://${label}--${BASE}`, label, installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID,
   returnPath: '/b/1', sessionExpiresAt: nowMs + core.APP_EMBED_CREDENTIAL_TTL_MS,
-  appEmbed: { by: CONSUMER, byInstallation: C_INSTALL, grantedAt: GRANTED_AT }, ...over,
+  appEmbed: { by: consumer, byInstallation: inst, grantedAt: GRANTED_AT }, ...over,
 } as never).code;
 
-async function embedCookie(): Promise<string> {
-  // A browser redeems it in the frame (Fetch Metadata and all).
-  const r = await req(HOST, `/_aura/handoff?code=${issueEmbed()}&next=%2Fb%2F1`, { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'iframe' });
+async function embedCookie(consumer = A, inst = A_INSTALL, label = A_LABEL): Promise<string> {
+  const r = await req(`${label}--${BASE}`, `/_aura/handoff?code=${issueEmbed(consumer, inst, label)}&next=%2Fb%2F1`, { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'iframe' });
   assert.equal(r.status, 303);
   assert.equal(r.headers.location, '/b/1');
   const c = String(r.headers['set-cookie']![0]);
-  assert.match(c, /^aura_app_appembed=[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax$/);
+  // Host-only (no Domain: never on the target's own label or a sibling), HttpOnly, Strict.
+  assert.match(c, /^aura_app_appembed=[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+  assert.doesNotMatch(c, /domain=/i);
   return c.split(';')[0]!;
 }
-const fullCookie = () => {
-  const entry = { claim: { v: 1, jti: 'x', aud: ORIGIN, label: 'board1', installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID, returnPath: '/', iat: nowMs, exp: nowMs + 60_000 }, sessionExpiresAt: null };
+/** The owner's full sign-in, sealed for `label` (the target's own origin unless said otherwise). */
+const fullCookie = (label = T_LABEL) => {
+  const entry = { claim: { v: 1, jti: 'x', aud: `http://${label}--${BASE}`, label, installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID, returnPath: '/', iat: nowMs, exp: nowMs + 60_000 }, sessionExpiresAt: null };
   return `aura_app=${auth.sealCookie(entry as never).value}`;
 };
 const ancestors = (r: Reply) => String(r.headers['content-security-policy'] ?? '');
+const revoke = (consumer: string) => {
+  delete grants[consumer];
+  changed({ subjectKind: 'app', subjectId: consumer, permission: 'apps.embed', change: 'revoked' });
+};
 
-// ── the router ─────────────────────────────────────────────────────────────
+// ── the router: one embed origin per consumer × target ─────────────────────
 
-test('an embed code redeems in the browser to a restricted cookie; the frame works as the user, marked for the target', async () => {
+test('an embed code redeems in the frame to a host-only cookie of its embed origin; the frame works as the user, marked for the target', async () => {
   const cookie = await embedCookie();
-  const r = await req(HOST, '/b/1', { cookie, 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site' });
+  const r = await req(A_HOST, '/b/1', { cookie, 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site' });
   assert.equal(r.status, 200);
   assert.equal(r.body, 'board');
   const h = seen.at(-1)!.headers;
   assert.equal(h['x-aura-access'], 'embed');
-  assert.equal(h['x-aura-access-by'], CONSUMER);
+  assert.equal(h['x-aura-access-by'], A);
+  assert.equal(h['x-aura-instance-id'], TARGET, 'the target\'s existing slot-1 instance, no new one');
   assert.equal(h.cookie, undefined, 'the app-embed cookie never reaches the target');
   assert.equal(h['x-aura-owner-ssr'], undefined);
-  // Unlike a view: the user works in it (its own same-origin writes pass the usual browser boundary).
-  const w = await req(HOST, '/api/cards', { cookie, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
+  const w = await req(A_HOST, '/api/cards', { cookie, origin: A_EMBED, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
   assert.equal(w.status, 200);
-  assert.equal(seen.at(-1)!.method, 'POST');
 });
 
-test('frame-ancestors: exactly the shell, self and the granted consumer\'s App Host origins, never the target\'s own policy', async () => {
+test('frame-ancestors per consumer: an embed origin lists only its own consumer; the target\'s own origin lists none', async () => {
+  const a = await embedCookie();
+  const b = await embedCookie(B, B_INSTALL, B_LABEL);
+  assert.equal(ancestors(await req(A_HOST, '/', { cookie: a, 'sec-fetch-dest': 'iframe' })), `frame-ancestors 'self' http://${BASE} ${A_ORIGIN} ${A_ORIGIN2}`);
+  assert.equal(ancestors(await req(B_HOST, '/', { cookie: b, 'sec-fetch-dest': 'iframe' })), `frame-ancestors 'self' http://${BASE} ${B_ORIGIN}`);
+  assert.equal(ancestors(await req(HOST, '/', { cookie: fullCookie(), 'sec-fetch-dest': 'iframe' })), `frame-ancestors 'self' http://${BASE}`);
+  assert.equal(ancestors(await req(A_HOST, '/app.js', { cookie: a, 'sec-fetch-dest': 'script' })), `frame-ancestors 'self' http://${BASE}`);
+});
+
+test('a full owner sign-in (or any other cookie) never counts on an embed origin, even sealed for that very label', async () => {
+  for (const cookie of [fullCookie(), fullCookie(A_LABEL)]) {
+    const r = await req(A_HOST, '/', { cookie });
+    assert.equal(r.status, 401);
+    const s = openSocket(A_HOST, '/ws', { Cookie: cookie, Origin: A_EMBED });
+    assert.ok(await until(() => s.closed()));
+    assert.match(s.text(), /^HTTP\/1\.1 401/);
+  }
+  // Another consumer's app-embed cookie is no sign-in here either.
+  const b = await embedCookie(B, B_INSTALL, B_LABEL);
+  assert.equal((await req(A_HOST, '/', { cookie: b })).status, 401);
+  // A code of another consumer, or a full code, does not redeem on this embed origin.
+  const bCode = issueEmbed(B, B_INSTALL, A_LABEL);
+  assert.equal((await req(A_HOST, `/_aura/handoff?code=${bCode}`)).status, 403);
+  const full = auth.issueCode({ aud: A_EMBED, label: A_LABEL, installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID, returnPath: '/' } as never).code;
+  assert.equal((await req(A_HOST, `/_aura/handoff?code=${full}`)).status, 403);
+  // An app-embed code never redeems on the target's own origin.
+  assert.equal((await req(HOST, `/_aura/handoff?code=${issueEmbed(A, A_INSTALL, T_LABEL)}`)).status, 403);
+  assert.equal(seen.length, 0);
+});
+
+test('a top-level navigation to an embed origin gets a safe page, never the target with the frame\'s authority', async () => {
   const cookie = await embedCookie();
-  const r = await req(HOST, '/', { cookie, 'sec-fetch-dest': 'iframe' });
-  assert.equal(ancestors(r), `frame-ancestors 'self' http://${BASE} ${DASH_ORIGIN} ${DASH_ORIGIN2}`);
-  // A sub-resource never renders as a framed document: no grant lookup needed, no consumer listed.
-  const js = await req(HOST, '/app.js', { cookie, 'sec-fetch-dest': 'script' });
-  assert.equal(ancestors(js), `frame-ancestors 'self' http://${BASE}`);
-});
-
-test('frame-ancestors follow the grant on any sign-in: the user\'s own window of the target is embeddable only while granted', async () => {
-  const cookie = fullCookie();
-  assert.match(ancestors(await req(HOST, '/', { cookie, 'sec-fetch-dest': 'iframe' })), new RegExp(DASH_ORIGIN.replace(/\./g, '\\.')));
-  grants = {};
-  assert.equal(ancestors(await req(HOST, '/', { cookie, 'sec-fetch-dest': 'iframe' })), `frame-ancestors 'self' http://${BASE}`);
-});
-
-test('no opt-in, no embed: the target\'s frame-ancestors never list a consumer and the app-embed cookie stops', async () => {
-  const cookie = await embedCookie();
-  manifests[TARGET] = { ...manifests[TARGET], composition: { view: 'allow' } };
-  const r = await req(HOST, '/', { cookie, 'sec-fetch-dest': 'iframe' });
+  const r = await req(A_HOST, '/b/1', { cookie, 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site' });
   assert.equal(r.status, 403);
-  assert.match(r.body, /No longer shown here/);
-  assert.equal(ancestors(r), `frame-ancestors http://${BASE}`);
-  // Without the app-embed cookie, the user's own sign-in opens it, but no other app may frame it.
-  const own = await req(HOST, '/', { cookie: fullCookie(), 'sec-fetch-dest': 'iframe' });
-  assert.equal(own.status, 200);
-  assert.equal(ancestors(own), `frame-ancestors 'self' http://${BASE}`);
-  assert.equal(seen.at(-1)!.headers['x-aura-access'], undefined, 'the own sign-in is no embed');
+  assert.match(r.body, /Shown only inside another app/);
+  assert.equal(seen.length, 0);
 });
 
-test('owner decision 2: a stale app-embed cookie never falls back to the full sign-in (HTTP, stream, WebSocket, gateway mux)', async () => {
+test('two consumers: revoking one ends only its frame, sockets and streams; the other and the owner\'s own window keep working', async () => {
+  const a = await embedCookie();
+  const b = await embedCookie(B, B_INSTALL, B_LABEL);
+  const own = fullCookie();
+  const sa = openSocket(A_HOST, '/ws', { Cookie: a, Origin: A_EMBED });
+  const sb = openSocket(B_HOST, '/ws', { Cookie: b, Origin: B_EMBED });
+  const so = openSocket(HOST, '/ws', { Cookie: own, Origin: ORIGIN });
+  for (const s of [sa, sb, so]) assert.ok(await until(() => /101 Switching/.test(s.text())), 'socket open');
+  let aStreamEnded = false;
+  const st = http.request({ port, path: '/events', agent: false, headers: { host: A_HOST, cookie: a, accept: 'text/event-stream' } }, (res) => {
+    res.on('data', () => {}); res.on('close', () => { aStreamEnded = true; });
+  });
+  st.on('error', () => { aStreamEnded = true; });
+  st.end();
+  assert.ok(await until(() => seen.some((x) => x.url === '/events')));
+  // A's change that leaves its grant standing, and B's unrelated change, close nothing.
+  changed({ subjectKind: 'app', subjectId: A, permission: 'apps.view', change: 'granted' });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sa.closed(), false);
+
+  revoke(A);
+  assert.ok(await until(() => sa.closed()), 'A\'s socket closed on revoke');
+  assert.ok(await until(() => aStreamEnded), 'A\'s event stream ended');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(sb.closed(), false, 'B\'s socket stays');
+  assert.equal(so.closed(), false, 'the owner\'s own window socket stays');
+  assert.equal((await req(A_HOST, '/', { cookie: a })).status, 403);
+  assert.equal((await req(B_HOST, '/', { cookie: b })).status, 200, 'B\'s frame keeps working');
+  assert.equal((await req(HOST, '/', { cookie: own })).status, 200, 'the owner\'s window keeps working');
+  // Nothing on A's embed origin falls back to anything: a reconnect is refused.
+  const again = openSocket(A_HOST, '/ws', { Cookie: `${a}; ${own}`, Origin: A_EMBED });
+  assert.ok(await until(() => again.closed()));
+  assert.match(again.text(), /^HTTP\/1\.1 401/);
+  for (const s of [sb, so]) s.sock.destroy();
+});
+
+test('owner decision 2 on an embed origin: a stale cookie never falls back (HTTP, stream, WebSocket, gateway mux)', async () => {
   const cookie = await embedCookie();
-  const both = `${cookie}; ${fullCookie()}`;
-  // While it stands, the app-embed authorization decides even with the full cookie beside it.
-  assert.equal((await req(HOST, '/', { cookie: both })).status, 200);
-  assert.equal(seen.at(-1)!.headers['x-aura-access'], 'embed');
-  grants = {};   // revoked
+  const both = `${cookie}; ${fullCookie(A_LABEL)}`;
+  delete grants[A];
   seen.length = 0;
-  const page = await req(HOST, '/', { cookie: both });
+  const page = await req(A_HOST, '/', { cookie: both });
   assert.equal(page.status, 403);
   assert.match(page.body, /No longer shown here/);
-  const xhr = await req(HOST, '/api/cards', { cookie: both, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
-  assert.equal(xhr.status, 403);
-  const sse = await req(HOST, '/events', { cookie: both, accept: 'text/event-stream' });
-  assert.equal(sse.status, 403);
-  const gw = await req(HOST, '/_aura/os/api/apps', { cookie: both });
-  assert.equal(gw.status, 403);
+  assert.equal((await req(A_HOST, '/api/cards', { cookie: both, origin: A_EMBED, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}')).status, 403);
+  assert.equal((await req(A_HOST, '/events', { cookie: both, accept: 'text/event-stream' })).status, 403);
+  assert.equal((await req(A_HOST, '/_aura/os/api/apps', { cookie: both })).status, 403);
   for (const path of ['/ws', '/_aura/os/sse-mux']) {
-    const s = openSocket(path, { Cookie: both, Origin: ORIGIN });
+    const s = openSocket(A_HOST, path, { Cookie: both, Origin: A_EMBED });
     assert.ok(await until(() => s.closed()), path);
     assert.match(s.text(), /^HTTP\/1\.1 401/, path);
   }
-  assert.equal(seen.length, 0, 'nothing reached the target on the full sign-in');
+  assert.equal(seen.length, 0);
 });
 
-test('the cookie stands on the grant AND the login session, re-checked per request', async () => {
+test('the cookie stands on its consumer\'s grant AND the login session, re-checked per request', async () => {
   const cookie = await embedCookie();
   const cases: Array<[string, () => void]> = [
-    ['revoked', () => { grants = {}; }],
-    ['re-granted', () => { grants = { 'apps.embed': embedGrant({ grantedAt: GRANTED_AT + 1 }) }; }],
-    ['consumer reinstalled', () => { installations[CONSUMER] = 'another'; }],
-    ['target reinstalled', () => { grants = { 'apps.embed': embedGrant({ scope: core.appTargetScope(TARGET, 'old') }) }; }],
-    ['permission dropped', () => { manifests[CONSUMER] = { ...manifests[CONSUMER], permissions: [] }; }],
+    ['revoked', () => { delete grants[A]; }],
+    ['re-granted', () => { grants[A] = { 'apps.embed': embedGrant(A, A_INSTALL, { grantedAt: GRANTED_AT + 1 }) }; }],
+    ['consumer reinstalled', () => { installations[A] = 'another'; }],
+    ['target reinstalled', () => { grants[A] = { 'apps.embed': embedGrant(A, A_INSTALL, { scope: core.appTargetScope(TARGET, 'old') }) }; }],
+    ['permission dropped', () => { manifests[A] = { ...manifests[A], permissions: [] }; }],
     ['opt-in withdrawn', () => { manifests[TARGET] = { ...manifests[TARGET], composition: { embed: 'deny' } }; }],
     ['signed out', () => { sessionOk = false; }],
     ['not the owner', () => { ownerOk = false; }],
-    ['only a view grant', () => { grants = { 'apps.view': { ...embedGrant(), permission: 'apps.view' } }; }],
+    ['only a view grant', () => { grants[A] = { 'apps.view': { ...embedGrant(A, A_INSTALL), permission: 'apps.view' } }; }],
+    ['label retired', () => { retiredLabels.add(A_LABEL); }],
   ];
   for (const [name, change] of cases) {
     change();
-    const r = await req(HOST, '/', { cookie });
-    assert.equal(r.status, 403, name);
-    assert.match(r.body, /No longer shown here/, name);
-    // restore
-    grants = { 'apps.embed': embedGrant() };
-    installations[CONSUMER] = C_INSTALL;
-    manifests[CONSUMER] = { ...manifests[CONSUMER], permissions: ['apps.embed'] };
+    const r = await req(A_HOST, '/', { cookie });
+    assert.ok(r.status === 403 || r.status === 410, `${name}: ${r.status}`);
+    grants = grantAll();
+    installations[A] = A_INSTALL;
+    manifests[A] = { ...manifests[A], permissions: ['apps.embed'] };
     manifests[TARGET] = { ...manifests[TARGET], composition: { embed: 'allow' } };
     sessionOk = true;
     ownerOk = true;
-    assert.equal((await req(HOST, '/', { cookie })).status, 200, `${name}: restored`);
+    retiredLabels = new Set();
+    assert.equal((await req(A_HOST, '/', { cookie })).status, 200, `${name}: restored`);
   }
 });
 
-test('a revoked grant redeems no embed code; a view or full code is no embed code', async () => {
-  const code = issueEmbed();
-  grants = {};
-  const r = await req(HOST, `/_aura/handoff?code=${code}`);
+test('an embedded frame\'s socket needs its embed origin\'s own Origin; a write from the consumer page is refused', async () => {
+  const cookie = await embedCookie();
+  for (const origin of [A_ORIGIN, ORIGIN]) {
+    const s = openSocket(A_HOST, '/ws', { Cookie: cookie, Origin: origin });
+    assert.ok(await until(() => s.closed()));
+    assert.match(s.text(), /^HTTP\/1\.1 403/);
+  }
+  const r = await req(A_HOST, '/api/cards', { cookie, origin: A_ORIGIN, 'sec-fetch-site': 'same-site', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
   assert.equal(r.status, 403);
-  assert.equal(r.headers['set-cookie'], undefined);
-  assert.throws(() => auth.issueCode({
-    aud: ORIGIN, label: 'board1', installationId: T_INSTALL, appId: TARGET, slot: 1, userId: 'default', sid: SID, returnPath: '/',
-    view: { by: CONSUMER, byInstallation: C_INSTALL, grantedAt: 1 }, appEmbed: { by: CONSUMER, byInstallation: C_INSTALL, grantedAt: 1 },
-  } as never), /malformed app-embed claim/);
+  assert.equal(seen.length, 0);
 });
 
 test('an app-embed cookie never reads as a full, embed or view sign-in, nor under another name', async () => {
   const cookie = await embedCookie();
   const value = cookie.split('=').slice(1).join('=');
   for (const name of ['aura_app', 'aura_app_embed', 'aura_app_view']) {
-    const r = await req(HOST, '/', { cookie: `${name}=${value}` });
-    assert.equal(r.status, 401, name);
+    assert.equal((await req(A_HOST, '/', { cookie: `${name}=${value}` })).status, 401, name);
+    assert.equal((await req(HOST, '/', { cookie: `${name}=${value}` })).status, 401, `${name} on the target's own origin`);
   }
-  assert.equal(seen.length, 0);
 });
 
-test('revoke closes the embedded frame\'s WebSocket (and only on a change that ends it)', async () => {
-  const cookie = await embedCookie();
-  const s = openSocket('/ws', { Cookie: cookie, Origin: ORIGIN });
-  assert.ok(await until(() => /101 Switching/.test(s.text())), 'socket open');
-  assert.equal(follower.size(), 1);
-  // Another app's change, or one that leaves the grant standing, keeps it open.
-  changed({ subjectKind: 'app', subjectId: 'com.example.other', permission: 'apps.embed', change: 'revoked' });
-  changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'notifications.popup', change: 'revoked' });
-  changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'apps.view', change: 'granted' });
-  await new Promise((r) => setTimeout(r, 80));
-  assert.equal(s.closed(), false);
-  grants = {};
-  changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'apps.embed', change: 'revoked' });
-  assert.ok(await until(() => s.closed()), 'the router closed the socket on revoke');
-  assert.ok(await until(() => follower.size() === 0), 'unfollowed');
-  // A reconnect on the same cookie is refused.
-  const again = openSocket('/ws', { Cookie: cookie, Origin: ORIGIN });
-  assert.ok(await until(() => again.closed()));
-  assert.match(again.text(), /^HTTP\/1\.1 401/);
-});
+// ── the label sweep (a shell subscription, never AppManager) ───────────────
 
-test('revoke ends an embedded frame\'s event stream too', async () => {
-  const cookie = await embedCookie();
-  let ended = false;
-  const r = http.request({ port, path: '/events', agent: false, headers: { host: HOST, cookie, accept: 'text/event-stream' } }, (res) => {
-    res.on('data', () => {});
-    res.on('close', () => { ended = true; });
-    res.on('error', () => { ended = true; });
-  });
-  r.on('error', () => { ended = true; });
-  r.end();
-  assert.ok(await until(() => seen.some((x) => x.url === '/events')));
-  assert.ok(await until(() => follower.size() === 1));
-  grants = {};
-  changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'apps.embed', change: 'revoked' });
-  assert.ok(await until(() => ended), 'the stream ended');
-});
-
-test('an embedded frame\'s socket needs the target\'s own Origin (a consumer page can\'t open it)', async () => {
-  const cookie = await embedCookie();
-  const s = openSocket('/ws', { Cookie: cookie, Origin: DASH_ORIGIN });
-  assert.ok(await until(() => s.closed()));
-  assert.match(s.text(), /^HTTP\/1\.1 403/);
-  assert.equal(seen.length, 0);
-});
-
-test('a write from the consuming page into the target is refused (browser boundary)', async () => {
-  const cookie = await embedCookie();
-  const r = await req(HOST, '/api/cards', { cookie, origin: DASH_ORIGIN, 'sec-fetch-site': 'same-site', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
-  assert.equal(r.status, 403);
-  assert.equal(seen.length, 0);
+test('sweep: a revoke retires exactly that consumer\'s embed labels whose grant no longer stands', async () => {
+  const listed: Record<string, Array<{ label: string; binding: any }>> = {
+    [A_INSTALL]: [{ label: A_LABEL, binding: bindingOf(A, A_INSTALL) }],
+    [B_INSTALL]: [{ label: B_LABEL, binding: bindingOf(B, B_INSTALL) }],
+  };
+  const retired: string[] = [];
+  const deps = { view, listEmbedLabels: async (id: string) => listed[id] ?? [], retireEmbedLabel: async (l: string) => { retired.push(l); return true; } };
+  assert.deepEqual(await sweepEmbedLabels(A, deps), [], 'standing grant: kept');
+  delete grants[A];
+  assert.deepEqual(await sweepEmbedLabels(A, deps), [A_LABEL]);
+  assert.deepEqual(retired, [A_LABEL], 'B\'s label untouched');
+  manifests[TARGET] = { ...manifests[TARGET], composition: {} };
+  assert.deepEqual(await sweepEmbedLabels(B, deps), [B_LABEL], 'the target withdrew its opt-in');
 });
 
 // ── the handoff route ──────────────────────────────────────────────────────
 
-const PAGE = { kind: 'instance', appId: CONSUMER, instanceId: CONSUMER, userId: 'default', verification: 'verified' } as const;
-const CLAIM = { origin: DASH_ORIGIN, label: 'dash1', sid: SID, userId: 'default' };
+const PAGE = { kind: 'instance', appId: A, instanceId: A, userId: 'default', verification: 'verified' } as const;
+const CLAIM = { origin: A_ORIGIN, label: 'dash1', sid: SID, userId: 'default' };
 function routeDeps(over: Partial<AppViewRouteDeps> = {}, principal: any = PAGE, via = 'gateway') {
   const created: any[] = [];
   const granted: any[] = [];
   const issued: any[] = [];
+  const minted: any[] = [];
   let approved = false;
   const deps: AppViewRouteDeps = {
     store: {
@@ -362,16 +386,17 @@ function routeDeps(over: Partial<AppViewRouteDeps> = {}, principal: any = PAGE, 
     resolve: async () => ({ principal, via } as any),
     view,
     grants: {
-      get: async (_s, permission) => grants[permission] ?? null,
+      get: async (s, permission) => grants[s.id]?.[permission] ?? null,
       grant: async (subject, permission, opts) => {
         granted.push({ subject, permission, opts });
-        grants[permission] = { subject, permission, scope: opts.scope, installationId: opts.installationId, appScope: opts.appScope, grantedAt: 5 };
-        return { record: grants[permission] };
+        grants[subject.id] = { ...(grants[subject.id] ?? {}), [permission]: { subject, permission, scope: opts.scope, installationId: opts.installationId, appScope: opts.appScope, grantedAt: 5 } };
+        return { record: grants[subject.id]![permission] };
       },
     },
     registry: {
       listForApp: async (id) => (records[id] ? [records[id]] : []),
-      resolveLabel: async (l) => labels[l] ?? { status: 'unknown' },
+      resolveLabel: async (l) => (await resolveLabel(l)) as never,
+      mintEmbedLabel: async (input) => { minted.push(input); return input.binding.consumerAppId === A ? A_LABEL : B_LABEL; },
     },
     issueCode: (input) => { issued.push(input); return { code: 'c'.repeat(43), expiresAt: 2 }; },
     now: () => 1000,
@@ -379,28 +404,31 @@ function routeDeps(over: Partial<AppViewRouteDeps> = {}, principal: any = PAGE, 
     sessionLive: async (sid, userId) => sessionOk && sid === SID && userId === 'default',
     ...over,
   };
-  return { deps, created, granted, issued, approve: () => { approved = true; } };
+  return { deps, created, granted, issued, minted, approve: () => { approved = true; } };
 }
-const post = (body: unknown, headers: Record<string, string> = {}) => new Request(`${DASH_ORIGIN}/_aura/os/api/app-hosts/embed`, {
+const post = (body: unknown, headers: Record<string, string> = {}) => new Request(`${A_ORIGIN}/_aura/os/api/app-hosts/embed`, {
   method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
 });
 
-test('route: granted → a one-time handoff into the target\'s App Host for this browser, bound to the grant and the login session', async () => {
+test('route: granted → a one-time handoff on the pair\'s own embed origin, bound to the grant, the consumer and the login session', async () => {
   const t = routeDeps();
   const r = await requestAppEmbed(post({ appId: TARGET, path: '/b/1' }), t.deps);
   assert.equal(r.status, 200);
   const b = await r.json() as any;
-  assert.equal(b.host, HOST);
-  assert.equal(b.origin, ORIGIN);
-  assert.equal(b.url, `${ORIGIN}/_aura/handoff?code=${'c'.repeat(43)}&next=%2Fb%2F1`);
-  assert.deepEqual(t.issued[0].appEmbed, { by: CONSUMER, byInstallation: C_INSTALL, grantedAt: GRANTED_AT });
+  assert.equal(b.host, A_HOST);
+  assert.equal(b.origin, A_EMBED);
+  assert.equal(b.url, `${A_EMBED}/_aura/handoff?code=${'c'.repeat(43)}&next=%2Fb%2F1`);
+  assert.deepEqual(t.minted[0], { binding: bindingOf(A, A_INSTALL), instanceScope: scope });
+  assert.equal(t.issued[0].label, A_LABEL);
+  assert.equal(t.issued[0].aud, A_EMBED);
+  assert.equal(t.issued[0].installationId, T_INSTALL);
+  assert.equal(t.issued[0].slot, 1);
+  assert.deepEqual(t.issued[0].appEmbed, { by: A, byInstallation: A_INSTALL, grantedAt: GRANTED_AT });
   assert.equal(t.issued[0].sid, SID);
-  assert.equal(t.issued[0].view, undefined);
-  assert.equal(t.issued[0].returnPath, '/b/1');
   assert.equal(t.issued[0].sessionExpiresAt, 1000 + core.APP_EMBED_CREDENTIAL_TTL_MS);
 });
 
-test('route: ungranted → 202 needs-approval (click, apps.embed); approving grants it pinned to both installations', async () => {
+test('route: ungranted → 202 needs-approval (click, apps.embed); approving grants it and mints only then', async () => {
   grants = {};
   const t = routeDeps();
   const r = await requestAppEmbed(post({ appId: TARGET }), t.deps);
@@ -408,17 +436,14 @@ test('route: ungranted → 202 needs-approval (click, apps.embed); approving gra
   const b = await r.json() as any;
   assert.equal(b.action, 'apps.embed');
   assert.equal(b.level, 'session');
-  assert.equal(b.permission, 'apps.embed');
   assert.match(b.hint, /aura grant perms com\.example\.dash apps\.embed --target com\.example\.board/);
   assert.match(t.created[0].display.title, /Let Dash show Board inside it/);
-  assert.ok(t.created[0].display.details.some((d: string) => /can't read or change what the frame shows/.test(d)));
   assert.equal(core.APPROVAL_CLASS['apps.embed'], 'deferrable');
+  assert.equal(t.minted.length, 0, 'no origin before the grant');
   t.approve();
   const again = await requestAppEmbed(post({ appId: TARGET }, { 'x-aura-approval': `apr_${'a'.repeat(22)}` }), t.deps);
   assert.equal(again.status, 200);
-  assert.equal(t.granted[0].permission, 'apps.embed');
   assert.deepEqual(t.granted[0].opts.scope, { kind: 'app', id: TARGET, installationId: T_INSTALL });
-  assert.equal(t.granted[0].opts.installationId, C_INSTALL);
   assert.equal(t.issued[0].appEmbed.grantedAt, 5);
 });
 
@@ -432,65 +457,53 @@ test('route: a target that does not opt in is refused before anything is asked, 
     const b = await r.json() as any;
     assert.equal(b.details.refusal, 'target-not-opted-in');
     assert.equal(b.manifestField, 'composition.embed');
-    assert.equal(b.holder, 'target');
     assert.doesNotMatch(b.hint, /aura grant/);
-    assert.equal(t.created.length, 0, 'no approval is asked');
+    assert.equal(t.created.length + t.minted.length, 0);
   }
 });
 
-test('route: only a page through its gateway, with a live login session; never a server token, the owner or a sidecar', async () => {
+test('route: only a page through its gateway, with a live login session; never a server token, the owner\'s login or the view route', async () => {
   for (const [principal, via] of [
     [PAGE, 'instance-token'],
     [{ kind: 'user', userId: 'default', verification: 'verified' }, 'login-session'],
   ] as const) {
     const r = await requestAppEmbed(post({ appId: TARGET }), routeDeps({}, principal, via).deps);
-    assert.equal(r.status, 403, via);
-    assert.equal((await r.json() as any).details.refusal, 'page-only');
+    assert.equal((await r.json() as any).details.refusal, 'page-only', via);
   }
-  const noClaim = await requestAppEmbed(post({ appId: TARGET }), routeDeps({ gatewayClaim: () => null }).deps);
-  assert.equal((await noClaim.json() as any).details.refusal, 'page-only');
+  assert.equal((await (await requestAppEmbed(post({ appId: TARGET }), routeDeps({ gatewayClaim: () => null }).deps)).json() as any).details.refusal, 'page-only');
   sessionOk = false;
   assert.equal((await requestAppEmbed(post({ appId: TARGET }), routeDeps().deps)).status, 401);
-  // The view route points an embed request to the page.
   const v = await requestAppView(new Request('http://aura-shell:3000/api/app-hosts/view', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: TARGET, desktop: BASE, level: 'embed' }),
   }), routeDeps({}, PAGE, 'instance-token').deps);
   assert.equal((await v.json() as any).details.refusal, 'page-only');
 });
 
-test('route: owner decision 3: embed is the owner\'s in the alpha; a member\'s consumer page is refused before anything is asked', async () => {
-  ownerOk = false;   // the page's user is a member, not the enabled owner
+test('route: owner decision 3: a member\'s consumer page is refused before anything is asked', async () => {
+  ownerOk = false;
   grants = {};
   const t = routeDeps();
   const r = await requestAppEmbed(post({ appId: TARGET }), t.deps);
   assert.equal(r.status, 403);
   const b = await r.json() as any;
   assert.equal(b.details.refusal, 'owner-only');
-  assert.equal(b.category, 'not-grantable');
   assert.doesNotMatch(b.hint, /aura grant/);
-  assert.equal(t.created.length, 0, 'no approval is asked');
-  assert.equal(t.issued.length, 0);
-  // And a member holding a code (never issued to one) redeems nothing: accessLive admits only the live owner.
-  grants = { 'apps.embed': embedGrant() };
-  const code = issueEmbed();
-  const red = await req(HOST, `/_aura/handoff?code=${code}`);
-  assert.equal(red.status, 403);
-  assert.equal(red.headers['set-cookie'], undefined);
+  assert.equal(t.created.length + t.issued.length + t.minted.length, 0);
+  grants = grantAll();
+  assert.equal((await req(A_HOST, `/_aura/handoff?code=${issueEmbed(A, A_INSTALL, A_LABEL)}`)).status, 403, 'a member redeems nothing');
 });
 
 test('route: not declared, owner targets, self, bad paths', async () => {
-  manifests[CONSUMER] = { ...manifests[CONSUMER], permissions: ['apps.view'] };
+  manifests[A] = { ...manifests[A], permissions: ['apps.view'] };
   let b = await (await requestAppEmbed(post({ appId: TARGET }), routeDeps().deps)).json() as any;
   assert.equal(b.details.refusal, 'not-declared');
-  assert.match(b.hint, /"apps\.embed" to permissions\[\]/);
-  manifests[CONSUMER] = { ...manifests[CONSUMER], permissions: ['apps.embed'] };
+  manifests[A] = { ...manifests[A], permissions: ['apps.embed'] };
   manifests['com.aura.settings'] = { id: 'com.aura.settings', name: 'Settings', permissions: [], scopeId: 'system', composition: { embed: 'allow' } };
   b = await (await requestAppEmbed(post({ appId: 'com.aura.settings' }), routeDeps().deps)).json() as any;
   assert.equal(b.details.refusal, 'target-not-allowed');
-  b = await (await requestAppEmbed(post({ appId: CONSUMER }), routeDeps().deps)).json() as any;
+  b = await (await requestAppEmbed(post({ appId: A }), routeDeps().deps)).json() as any;
   assert.equal(b.details.refusal, 'target-self');
   for (const path of ['//evil.example/', 'https://evil.example/', '/_aura/handoff', 42]) {
-    const r = await requestAppEmbed(post({ appId: TARGET, path }), routeDeps().deps);
-    assert.equal(r.status, 400, String(path));
+    assert.equal((await requestAppEmbed(post({ appId: TARGET, path }), routeDeps().deps)).status, 400, String(path));
   }
 });

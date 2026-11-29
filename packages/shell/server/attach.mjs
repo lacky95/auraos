@@ -13,6 +13,7 @@
 import { createAppHostRouter } from './app-hosts.mjs';
 import { loadAppHostServices } from './app-host-auth.mjs';
 import { SESSION_HOST_APPS, TERMINAL_APP_ID, terminalEmbedAncestors, watchTerminalInstances } from './terminal-embed.mjs';
+import { watchEmbedLabels } from './app-view.mjs';
 import { buildAppHost } from '@aura/core/host-rules';
 import { originOf, plainProxyPath } from './host-policy.mjs';
 import {
@@ -532,6 +533,8 @@ export function attachAppHosts(httpServer) {
   appHostRouter.attach(httpServer);
   // A destroyed Terminal instance takes its sessions' embed grants along.
   void watchTerminalInstances().catch(() => {});
+  // D104 apps.embed: a revoked or lapsed embed grant retires its embed origin (a shell subscription).
+  void watchEmbedLabels().catch(() => {});
 }
 
 /** Everything the shell needs on its HTTP server besides the Astro app. */

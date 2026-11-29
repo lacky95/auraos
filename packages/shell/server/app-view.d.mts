@@ -16,7 +16,6 @@ export interface AppViewDeps {
   installation(appId: string): Promise<string | null>;
   grant(consumer: string, target: string, permission?: AppAccessLevelPermission): Promise<GrantRecord | null>;
   ownerLive(userId: string): Promise<boolean>;
-  listGrants(): Promise<GrantRecord[]>;
   labels(appId: string, installationId: string | null): Promise<string[]>;
 }
 
@@ -27,7 +26,7 @@ export interface AppView {
   binding(appId: string): Promise<{ scope: string | undefined; installationId: string | null }>;
   accessLive(permission: AppAccessLevelPermission, claim: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
   viewLive(view: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
-  embedderLabels(target: { appId: string; installationId: string }): Promise<string[]>;
+  consumerLabels(embed: import('@aura/core').AppHostEmbedBinding, target: { appId: string; installationId: string }): Promise<string[]>;
   isOwner(userId: string): Promise<boolean>;
 }
 
@@ -42,3 +41,10 @@ export function createAppView(deps: AppViewDeps): AppView;
 export function liveAppView(): Promise<AppView>;
 export function viewRefusalBody(code: AppAccessErrorCode, ctx: AppAccessErrorContext): Promise<{ status: number; body: import('@aura/core').AuraErrorBody }>;
 export function browserShaped(headers: Record<string, string | string[] | undefined>): boolean;
+
+export function sweepEmbedLabels(consumer: string, deps: {
+  view: AppView;
+  listEmbedLabels(installationId: string): Promise<Array<{ label: string; binding: import('@aura/core').AppHostEmbedBinding }>>;
+  retireEmbedLabel(label: string): Promise<boolean>;
+}): Promise<string[]>;
+export function watchEmbedLabels(): Promise<void>;

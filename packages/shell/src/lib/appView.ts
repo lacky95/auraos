@@ -22,12 +22,14 @@
  *
  *   POST /api/app-hosts/embed  {appId, path?}   (App Host gateway only)
  *     → 200 {url, origin, host, appId, expiresAt}
- *       `url` is the target's `/_aura/handoff?code=…&next=<path>`; the page
- *       sets it as an iframe's src. Redeemed in that frame, it sets the
- *       restricted app-embed cookie for THIS browser's login session; the
- *       router lets the consumer's App Host origins frame the target
- *       (`frame-ancestors`) while the grant stands and the target opts in,
- *       and closes the frame's sockets when it stops (app-hosts.mjs)
+ *       `url` is `/_aura/handoff?code=…&next=<path>` on the pair's EMBED
+ *       ORIGIN (owner decision 12): an App Host label of its own for this
+ *       consumer installation and this target installation, resolving to the
+ *       target's existing slot-1 instance. Redeemed in the frame, it sets the
+ *       restricted app-embed cookie (host-only on that origin) for THIS
+ *       browser's login session; only this consumer's App Host origins may
+ *       frame it (`frame-ancestors`) while the grant stands and the target
+ *       opts in, and its sockets close when that stops (app-hosts.mjs)
  *     → 202 needs-approval (one click, `session`; D102 class deferrable)
  *     → 4xx: the one error body with the hint (target not opted in, …)
  *
@@ -53,6 +55,7 @@ interface HostRecord {
   appId: string;
   installationId: string;
   state: string;
+  instanceScope?: core.AppInstanceScope;
   slots: Array<{ slot: number; label: string; instanceId: string | null }>;
 }
 
@@ -68,6 +71,8 @@ export interface AppViewRouteDeps extends ApprovalServiceDeps {
   registry: {
     listForApp(appId: string): Promise<HostRecord[]>;
     resolveLabel(label: string): Promise<{ status: string; record?: HostRecord; slot?: HostRecord['slots'][number] }>;
+    /** D104 apps.embed: the embed label (its own origin) of this consumer installation framing this target installation. */
+    mintEmbedLabel?(input: { binding: core.AppHostEmbedBinding; instanceScope: core.AppInstanceScope }): Promise<string>;
   };
   issueCode(input: {
     aud: string; label: string; installationId: string; appId: string; slot: number; userId: string; sid: string;
@@ -274,19 +279,33 @@ export async function requestAppEmbed(request: Request, deps: AppViewRouteDeps):
   const targetInstallation = (await deps.view.binding(target)).installationId;
   const record = targetInstallation ? (await deps.registry.listForApp(target))
     .find((rec) => rec.state === 'active' && rec.installationId === targetInstallation) : undefined;
-  const slot = record ? (record.slots.find((s) => s.slot === 1) ?? record.slots[0]) : undefined;
-  const appHost = slot ? buildAppHost(slot.label, desktop) : null;
-  if (!targetInstallation || !record || !slot || !appHost) return refuse(core.appAccessError('target-no-app-host', ctx));
+  const slot = record ? record.slots.find((s) => s.slot === 1) : undefined;
+  if (!targetInstallation || !record || !slot || !record.instanceScope || !deps.registry.mintEmbedLabel) {
+    return refuse(core.appAccessError('target-no-app-host', ctx));
+  }
 
   const granted = await grantOrAsk(request, deps, p as AccessPrincipal, EMBED_PERMISSION, { ...ctx, targetInstallation });
   if (granted instanceof Response) return granted;
   const { rec, binding } = granted;
 
+  // The pair's own origin: minted once, retired with the grant or either installation.
+  let label: string;
+  try {
+    label = await deps.registry.mintEmbedLabel({
+      binding: { targetAppId: target, targetInstallationId: targetInstallation, consumerAppId: consumer, consumerInstallationId: binding.installationId! },
+      instanceScope: record.instanceScope,
+    });
+  } catch {
+    return refuse(core.appAccessError('target-no-app-host', ctx));
+  }
+  const appHost = buildAppHost(label, desktop);
+  if (!appHost) return refuse(core.appAccessError('target-no-app-host', ctx));
+
   const origin = originOf(scheme, appHost);
   const now = deps.now();
   const expiresAt = now + core.APP_EMBED_CREDENTIAL_TTL_MS;
   const { code, expiresAt: codeExpiresAt } = deps.issueCode({
-    aud: origin, label: slot.label, installationId: targetInstallation, appId: target, slot: slot.slot,
+    aud: origin, label, installationId: targetInstallation, appId: target, slot: slot.slot,
     userId, sid: claim.sid, returnPath: path, sessionExpiresAt: expiresAt,
     appEmbed: { by: consumer, byInstallation: binding.installationId!, grantedAt: rec.grantedAt },
   });

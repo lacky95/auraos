@@ -1091,3 +1091,98 @@ test('ManifestHostGuard drops a PRoot app\'s host that names a port without a se
   assert.deepEqual(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []).map((h) => h.name), ['own', 'ui']);
   assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'container', hosts }, []), hosts);
 });
+
+// ── embed labels (D104 apps.embed, owner decision 12) ───────────────────────
+
+import { proposeEmbedHostName } from '../dist/app-hosts/AppHostRegistry.js';
+import { buildAppHost, appHostNameForSlot, isValidHostName, MAX_DNS_LABEL_LENGTH } from '../dist/app-hosts/hostRules.js';
+
+async function embedPair() {
+  const target = await newInstall({ appId: 'com.example.board' });
+  await allocate(target);
+  const a = await newInstall({ appId: 'com.example.dash' });
+  await allocate(a);
+  const b = await newInstall({ appId: 'com.example.wall' });
+  await allocate(b);
+  const bind = (c) => ({ targetAppId: target.appId, targetInstallationId: target.installationId, consumerAppId: c.appId, consumerInstallationId: c.installationId });
+  return { target, a, b, bind };
+}
+
+test('embed labels: one per consumer × target installation, idempotent, resolving to the target\'s slot 1 (no new instance)', async () => {
+  const { target, a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.equal(await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER }), la, 'idempotent');
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  assert.notEqual(la, lb, 'another consumer, another origin');
+  assert.ok(isValidHostName(la) && la.length <= 21 && /^e[0-9a-f]{20}$/.test(la));
+  const r = await registry.resolveLabel(la);
+  assert.equal(r.status, 'active');
+  assert.equal(r.record.installationId, target.installationId);
+  assert.equal(r.slot.slot, 1);
+  assert.deepEqual(r.embed, bind(a));
+  const own = await registry.resolveLabel(r.slot.label);
+  assert.equal(own.embed, undefined, 'the target\'s own label is no embed label');
+  assert.deepEqual((await registry.listEmbedLabels(a.installationId)).map((e) => e.label), [la]);
+  assert.deepEqual((await registry.listEmbedLabels(target.installationId)).map((e) => e.label).sort(), [la, lb].sort());
+  // No new host record: the target still has its one record and slot.
+  assert.equal((await registry.listForApp('com.example.board')).length, 1);
+});
+
+test('embed labels: retire on revoke (one label) leaves the other consumer\'s; a retired label never serves or comes back', async () => {
+  const { a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  assert.equal(await registry.retireEmbedLabel(la), true);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired');
+  assert.equal((await registry.resolveLabel(lb)).status, 'active');
+  assert.equal(await registry.retireEmbedLabel(la), false, 'idempotent');
+  // A new grant later mints a new origin; the old one stays a tombstone.
+  const la2 = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.notEqual(la2, la);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired');
+});
+
+test('embed labels: retiring either installation (uninstall) tombstones its embed labels', async () => {
+  const { target, a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  await registry.retire(a.installationId);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired', 'consumer uninstalled');
+  assert.equal((await registry.resolveLabel(lb)).status, 'active');
+  await registry.retire(target.installationId);
+  assert.equal((await registry.resolveLabel(lb)).status, 'retired', 'target uninstalled');
+});
+
+test('embed labels: a reserved (keep-data) installation stops serving; minting needs both active', async () => {
+  const { target, a, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  await registry.reserve(a.installationId);
+  assert.equal((await registry.resolveLabel(la)).status, 'unknown');
+  await assert.rejects(() => registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER }), /consumer installation/);
+  await assert.rejects(() => registry.mintEmbedLabel({ binding: { ...bind(a), consumerInstallationId: target.installationId, consumerAppId: target.appId }, instanceScope: USER }), /itself/);
+});
+
+test('embed labels: never a manifest host or a taken label, never a slot-label shape', async () => {
+  const { a, bind } = await embedPair();
+  const first = proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 0);
+  registry = createAppHostRegistry(() => redis, { reservedNames: () => [first] });
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.notEqual(la, first);
+  assert.doesNotMatch(la, /x\d+$/);
+});
+
+test('embed labels: the hostname matrix: every supported desktop host carries them within 63, and xN slots of the longest names too', () => {
+  const label = proposeEmbedHostName(randomUUID(), randomUUID());
+  for (const desk of ['os.aura.localhost', 'aura.localhost', '10-201-1-2.nip.io:3000', '127-0-0-1.nip.io:3000', '10-100-0-2.nip.io',
+    'lukas-01.aura.int.lakner.io', 'aura.example.com:8443']) {
+    const host = buildAppHost(label, desk);
+    assert.ok(host, desk);
+    assert.ok(host.split('.')[0].replace(/:\d+$/, '').length <= MAX_DNS_LABEL_LENGTH, desk);
+  }
+  // The longest generated slot label (31) needs a first desktop label of at most 30; an embed label (21) of at most 40.
+  const longestFirst = 'a'.repeat(MAX_DNS_LABEL_LENGTH - 2 - label.length);
+  assert.ok(buildAppHost(label, `${longestFirst}.example.com`));
+  assert.equal(buildAppHost(label, `${longestFirst}a.example.com`), null, 'over 63: no App Host, refused (target-no-app-host)');
+  assert.equal(appHostNameForSlot('a'.repeat(27), 999).length, 31);
+  assert.ok(label.length < 31);
+});

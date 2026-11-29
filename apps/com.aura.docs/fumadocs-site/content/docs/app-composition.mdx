@@ -190,14 +190,22 @@ Ask `apps.embed()` again for every new frame: the `url` is a one-time sign-in.
 
 ### What AuraOS enforces
 
-- **Only granted consumers may frame it:** the target's responses carry
-  `frame-ancestors` with the desktop, the app itself and the App Host origins of
-  exactly the apps whose `apps.embed` grant for it stands, and only while it
-  opts in. Any other site or app that frames it gets a blank frame.
+- **Its own origin per consumer:** the frame runs on an embed origin of its own
+  (one App Host address per consumer and target installation), served by the
+  target's existing instance. The frame's sign-in is a host-only cookie of that
+  origin: another consumer's frame and the target's own window never share it,
+  and the owner's normal sign-in never counts there.
+- **Only that consumer may frame it:** the embed origin's `frame-ancestors` list
+  the desktop, the frame itself and that one consumer's App Host origins, while
+  its grant stands and the target opts in. The target's own address lists no
+  consumer. Any other site or app that frames it gets a blank frame; a top-level
+  visit gets a notice instead of the app (where the browser sends Fetch Metadata,
+  i.e. HTTPS and localhost).
 - **The frame's sign-in follows the grant and the user's login:** every
   request re-checks both. A revoke (or a reinstall, or the target withdrawing
-  its opt-in) **closes the frame's WebSockets and event streams at once**, and
-  its next page load is refused ("No longer shown here").
+  its opt-in) **closes that consumer's frame WebSockets and event streams at
+  once** and retires its embed origin for good; other consumers' frames and the
+  target's own window are not affected.
 - **Separate sites:** your page can't script the frame, read its content or
   send its sign-in; a write from your page into the target is refused (the
   browser boundary), and the target's sockets accept only its own origin.

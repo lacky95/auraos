@@ -46,7 +46,6 @@ export function appProtection(appId) {
  *   installation(appId)         the app's current active installation id, or null
  *   grant(consumer, target, permission)  the consumer's grant record of that level for target, or null
  *   ownerLive(userId)           whether `userId` is still the enabled owner
- *   listGrants()                every grant record (the embedders of a target)
  *   labels(appId, installationId)  the App Host labels of that installation's slots
  */
 export function createAppView(deps) {
@@ -100,27 +99,22 @@ export function createAppView(deps) {
   const viewLive = (view, userId, target) => accessLive(VIEW_PERMISSION, view, userId, target);
 
   /**
-   * The App Host labels allowed to frame `target` (`{appId, installationId}`)
-   * by an `apps.embed` grant (the frame-ancestors seam): every consumer whose
-   * grant for this installation still counts, that still requests the
-   * permission, while the target is still a target that opts in. Only the
-   * labels of the consumer's current installation. Fails closed (none).
+   * The App Host labels of the ONE consumer an embed origin belongs to (the
+   * frame-ancestors seam, owner decision 12): its current installation's
+   * labels, while that very installation still requests the permission, its
+   * grant for this target installation counts and the target is still a
+   * target that opts in. Fails closed (none).
    */
-  async function embedderLabels(target) {
+  async function consumerLabels(embed, target) {
     try {
-      if (targetFacts(target.appId).manifest?.composition?.embed !== 'allow') return [];
-      const out = [];
-      for (const rec of await deps.listGrants()) {
-        if (rec?.permission !== EMBED_PERMISSION || rec.subject?.kind !== 'app') continue;
-        if (rec.scope?.kind !== 'app' || rec.scope.id !== target.appId || rec.scope.installationId !== target.installationId) continue;
-        const consumer = rec.subject.id;
-        if (!declares(consumer, EMBED_PERMISSION)) continue;
-        const b = await binding(consumer);
-        if (!deps.access.appAccessCounts(rec, b, target.installationId)) continue;
-        if (targetRefusal(consumer, target.appId, { permission: EMBED_PERMISSION }) !== null) continue;
-        for (const label of await deps.labels(consumer, b.installationId)) if (!out.includes(label)) out.push(label);
-      }
-      return out;
+      const consumer = embed.consumerAppId;
+      if (!declares(consumer, EMBED_PERMISSION)) return [];
+      const b = await binding(consumer);
+      if (b.installationId !== embed.consumerInstallationId) return [];
+      const rec = await deps.grant(consumer, target.appId, EMBED_PERMISSION);
+      if (!deps.access.appAccessCounts(rec, b, target.installationId)) return [];
+      if (targetRefusal(consumer, target.appId, { permission: EMBED_PERMISSION }) !== null) return [];
+      return [...new Set(await deps.labels(consumer, b.installationId))];
     } catch {
       return [];
     }
@@ -131,7 +125,7 @@ export function createAppView(deps) {
     try { return (await deps.ownerLive(userId)) === true; } catch { return false; }
   }
 
-  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, embedderLabels, isOwner };
+  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, consumerLabels, isOwner };
 }
 
 /**
@@ -207,7 +201,6 @@ export async function liveAppView() {
       const owner = await c.getAuthServices().users.getOwner();
       return !!owner && !owner.disabled && owner.id === userId;
     },
-    listGrants: () => c.getAuthServices().grants.listAll(),
     labels: async (appId, installationId) => {
       if (!installationId) return [];
       return (await registry().listForApp(appId))
@@ -232,4 +225,55 @@ export async function viewRefusalBody(code, ctx) {
  */
 export function browserShaped(headers) {
   return headers['sec-fetch-site'] !== undefined || headers['sec-fetch-dest'] !== undefined;
+}
+
+/**
+ * D104 apps.embed (owner decision 12): retire the embed labels of `consumer`
+ * whose grant no longer stands (a revoke, a re-grant to another installation,
+ * a dropped manifest permission, the consumer's uninstall). The label is
+ * tombstoned for good, so its origin never serves again; the frames on it
+ * are refused and their sockets closed (app-hosts.mjs follower). Other
+ * consumers' labels and the target's own origin are untouched. `deps`:
+ *   view                 the decisions (createAppView)
+ *   listEmbedLabels(id)  the registry's embed labels of an installation
+ *   retireEmbedLabel(l)  tombstone one
+ * Returns the labels it retired.
+ */
+export async function sweepEmbedLabels(consumer, deps) {
+  const b = await deps.view.binding(consumer);
+  const retired = [];
+  if (!b.installationId) return retired;
+  for (const { label, binding } of await deps.listEmbedLabels(b.installationId)) {
+    if (binding.consumerAppId !== consumer || binding.consumerInstallationId !== b.installationId) continue;
+    // Stands while this very installation's grant for this target installation counts and the target opts in.
+    const labels = await deps.view.consumerLabels(binding, { appId: binding.targetAppId, installationId: binding.targetInstallationId });
+    if (labels.length > 0) continue;
+    if (await deps.retireEmbedLabel(label)) retired.push(label);
+  }
+  return retired;
+}
+
+const EMBED_WATCH = Symbol.for('aura.appEmbed.watch');
+
+/**
+ * Once per process (a shell event subscription, never an AppManager hook): an
+ * apps.embed change of an app retires its embed labels that no longer stand.
+ * An uninstall revokes the app's grants (GrantStore revokeAppScope emits
+ * `permissions:changed`), and the registry's retire of either installation
+ * tombstones its embed labels itself.
+ */
+export async function watchEmbedLabels() {
+  if (globalThis[EMBED_WATCH]) return;
+  globalThis[EMBED_WATCH] = true;
+  const c = await core();
+  const view = await liveAppView();
+  const registry = () => c.getAppHostServices().registry;
+  c.OsEventBus.on('permissions:changed', (ev) => {
+    if (ev?.subjectKind !== 'app' || ev.permission !== EMBED_PERMISSION) return;
+    void sweepEmbedLabels(ev.subjectId, {
+      view,
+      listEmbedLabels: (id) => registry().listEmbedLabels(id),
+      retireEmbedLabel: (label) => registry().retireEmbedLabel(label),
+    }).catch((err) => console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}`));
+  });
 }

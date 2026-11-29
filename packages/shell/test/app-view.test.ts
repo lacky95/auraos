@@ -73,7 +73,6 @@ const view = createAppView({
   installation: async (id) => installations[id] ?? null,
   grant: async () => grantRec,
   ownerLive: async (u) => ownerOk && u === 'default',
-  listGrants: async () => (grantRec ? [grantRec] : []),
   labels: async () => [],
 });
 
