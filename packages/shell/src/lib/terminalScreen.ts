@@ -49,6 +49,24 @@ export interface ScreenStateDeps {
   now?: () => number;
 }
 
+/**
+ * A fixed one-minute window per caller key: `take(key)` is false once the key
+ * used up `perMinute` calls in its window. Shared by the Terminal's
+ * programmatic routes (screen, input, transcript).
+ */
+export function perCallerLimit(perMinute: number, now: () => number = Date.now): (key: string) => boolean {
+  const windows = new Map<string, { start: number; count: number }>();
+  return (key) => {
+    const t = now();
+    for (const [k, w] of windows) if (t - w.start >= WINDOW_MS) windows.delete(k);
+    const w = windows.get(key) ?? { start: t, count: 0 };
+    windows.set(key, w);
+    if (w.count >= perMinute) return false;
+    w.count++;
+    return true;
+  };
+}
+
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } });
 
@@ -58,19 +76,8 @@ export function screenFacts(id: string, rows: readonly string[]): ScreenState {
 }
 
 export function createScreenStateRoute(deps: ScreenStateDeps): (request: Request) => Promise<Response> {
-  const now = deps.now ?? Date.now;
-  const windows = new Map<string, { start: number; count: number }>();
-
-  /** False once `key` used up its reads in this window. */
-  function take(key: string): boolean {
-    const t = now();
-    for (const [k, w] of windows) if (t - w.start >= WINDOW_MS) windows.delete(k);
-    const w = windows.get(key) ?? { start: t, count: 0 };
-    windows.set(key, w);
-    if (w.count >= SCREEN_READS_PER_MINUTE) return false;
-    w.count++;
-    return true;
-  }
+  /** False once a caller used up its reads in this window. */
+  const take = perCallerLimit(SCREEN_READS_PER_MINUTE, deps.now ?? Date.now);
 
   return async (request) => {
     const who = await deps.caller(request);

@@ -38,6 +38,11 @@ const DEPRECATED_FEATURES: Record<string, string> = {
   'notifications.desktopModal': 'notifications.systemModal',
 };
 
+/** The owner's Terminal grants (D25, 5.16), by their full name. */
+const TERMINAL_GRANTS: readonly string[] = [
+  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read',
+];
+
 export function notifPermission(name: string): string {
   const old = DEPRECATED_FEATURES[name];
   if (old) {
@@ -45,13 +50,13 @@ export function notifPermission(name: string): string {
     return old;
   }
   // The owner's Terminal grants (D25) go by their full name.
-  if (name === 'terminal.embed' || name === 'terminal.sessions.list' || name === 'terminal.screen.read') return name;
+  if (TERMINAL_GRANTS.includes(name)) return name;
   // Writing an OS-wide KV topic (system.kv.os.<topic>.write) also goes by its full name.
   if (/^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/.test(name)) return name;
   // A system Context key (Phase 5 stream C): context.read:<KEY>, for an app that declares it in context[].
   if (/^context\.read:[A-Z_][A-Z0-9_]{0,127}$/.test(name)) return name;
   const p = FEATURES[name];
-  if (!p) fail(`unknown notification permission '${name}' — use locked | popup | read | systemModal, or terminal.embed | terminal.sessions.list | terminal.screen.read | system.kv.os.<topic>.write | context.read:<KEY>`);
+  if (!p) fail(`unknown notification permission '${name}' — use locked | popup | read | systemModal, or ${TERMINAL_GRANTS.join(' | ')} | system.kv.os.<topic>.write | context.read:<KEY>`)
   return p!;
 }
 

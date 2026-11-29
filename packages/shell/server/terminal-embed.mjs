@@ -14,6 +14,12 @@
  *   terminal.screen.read    privileged, separate (5.16 programmatic access): with
  *                           the list grant, what a listed session's screen shows,
  *                           as derived facts only (lib/terminalScreen.ts).
+ *   terminal.sessions.input privileged, separate (5.16 programmatic input): with
+ *                           the list grant, type text and keys into a listed
+ *                           session, as the owner; audited (lib/terminalInput.ts).
+ *   terminal.agent.transcript.read  privileged, separate: with the list grant,
+ *                           the raw Claude Code transcript of a listed session's
+ *                           agent, found by the shell (lib/terminalTranscript.ts).
  *
  * The System Terminal itself (system scope) keeps full control. A caller that
  * is not a verified app (the owner's desktop, the CLI, an agent, anyone who
@@ -50,11 +56,24 @@ export function terminalSessionInstance(sessionId) {
  *                                  system app: its active `system` copy (core AppManager
  *                                  `isTrustedSystemCopy`)
  *   authorize(appId, permission)   core's Authorizer for an instance of the app
+ *   privileged(permission)         optional: whether core holds it as privileged; a
+ *                                  permission it does not is never granted here
  *   sessionGrant(appId, sessionId) the session's own `terminal.embed` record, or null
  *   sessionLife(sessionId)         the current life of the session's Terminal
  *                                  instance (`InstanceTokens.lifetimeId`), or null
  */
 export function createTerminalAccess(deps) {
+  /**
+   * Every Terminal grant is privileged (owner-granted). One core cannot say so
+   * (a shell newer than its core dist: a new grant before the restart) is
+   * never granted: core would allow a declared or unknown permission by
+   * declaration alone. Fails closed.
+   */
+  async function authorize(appId, permission) {
+    if (deps.privileged && !(await deps.privileged(permission))) return false;
+    return deps.authorize(appId, permission);
+  }
+
   /**
    * The System Terminal: its own id, in the `system` scope. A same-id copy
    * from anywhere else is an ordinary app.
@@ -66,19 +85,26 @@ export function createTerminalAccess(deps) {
 
   /** Whether the owner granted `appId` Terminal embedding at all (requested in its manifest and granted). */
   async function holdsEmbedGrant(appId) {
-    try { return await deps.authorize(appId, 'terminal.embed'); } catch { return false; }
+    try { return await authorize(appId, 'terminal.embed'); } catch { return false; }
   }
 
   /** Whether `appId` may read every session's metadata. */
   async function holdsListGrant(appId) {
-    try { return await deps.authorize(appId, 'terminal.sessions.list'); } catch { return false; }
+    try { return await authorize(appId, 'terminal.sessions.list'); } catch { return false; }
+  }
+
+  /** Whether `appId` holds the list grant and `permission`: programmatic access to the sessions it may list (5.16). */
+  async function holdsListAnd(appId, permission) {
+    if (!(await holdsListGrant(appId))) return false;
+    try { return await authorize(appId, permission); } catch { return false; }
   }
 
   /** Whether `appId` may read the screen state of the sessions it may list (both grants). */
-  async function mayReadScreens(appId) {
-    if (!(await holdsListGrant(appId))) return false;
-    try { return await deps.authorize(appId, 'terminal.screen.read'); } catch { return false; }
-  }
+  const mayReadScreens = (appId) => holdsListAnd(appId, 'terminal.screen.read');
+  /** Whether `appId` may type into the sessions it may list (both grants). */
+  const maySendInput = (appId) => holdsListAnd(appId, 'terminal.sessions.input');
+  /** Whether `appId` may read the agent transcript of the sessions it may list (both grants). */
+  const mayReadTranscripts = (appId) => holdsListAnd(appId, 'terminal.agent.transcript.read');
 
   /**
    * Whether `appId` may show and close this one session: its app grant, plus
@@ -96,7 +122,7 @@ export function createTerminalAccess(deps) {
     }
   }
 
-  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, mayUseSession };
+  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession };
 }
 
 const core = () => import('@aura/core');
@@ -120,6 +146,14 @@ export function terminalUpstream(mgr, instanceId) {
   return { inst, base: `http://${up?.host ?? 'localhost'}:${up?.port ?? inst.port}` };
 }
 
+/** `init.headers` as a plain object, minus any identity header the caller tried to set. */
+function plainHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  for (const [k, v] of new Headers(headers)) if (!k.startsWith('x-aura-')) out[k] = v;
+  return out;
+}
+
 /**
  * D89 B4: the shell's relay claim on its own call to a Terminal instance
  * (AppManager.relayClaim, as `system`), or no header when there is none.
@@ -138,7 +172,8 @@ export function shellRelayHeader(mgr, instanceId, method, path) {
 
 /**
  * A request to a running Terminal instance's own API, sent as the OS (the
- * instance's identity headers), or null when it is not running. Throws when
+ * instance's identity headers, which `init.headers` cannot replace), or null
+ * when it is not running. Throws when
  * the instance does not answer in `timeoutMs`; with `timeoutMs` null (a
  * stream) it ends only on `init.signal`.
  *
@@ -153,7 +188,7 @@ export async function fetchTerminal(mgr, instanceId, path, init = {}, timeoutMs 
   if (!up) return null;
   return fetch(`${up.base}${path}`, {
     ...init,
-    headers: { 'x-aura-app-id': up.inst.appId, 'x-aura-instance-id': up.inst.instanceId, ...shellRelayHeader(mgr, instanceId, init.method ?? 'GET', path) },
+    headers: { ...plainHeaders(init.headers), 'x-aura-app-id': up.inst.appId, 'x-aura-instance-id': up.inst.instanceId, ...shellRelayHeader(mgr, instanceId, init.method ?? 'GET', path) },
     signal: timeoutMs === null ? init.signal : AbortSignal.timeout(timeoutMs),
   });
 }
@@ -164,13 +199,16 @@ const live = createTerminalAccess({
     const principal = { kind: 'instance', appId, instanceId: `${appId}-grant-check`, verification: 'verified' };
     return (await (await core()).getAuthServices().authorizer.authorize(principal, permission)).allow;
   },
+  privileged: async (permission) => (await core()).isPrivilegedPermission?.(permission) === true,
   sessionGrant: async (appId, sessionId) => {
     const c = await core();
     return c.getAuthServices().grants.get({ kind: 'app', id: appId }, 'terminal.embed', c.terminalSessionScope(sessionId));
   },
   sessionLife: (sessionId) => instanceLife(terminalSessionInstance(sessionId)),
 });
-export const { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, mayUseSession } = live;
+export const {
+  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession,
+} = live;
 
 /**
  * Record that `appId` created (or was shown) `sessionId`, so it may show and
