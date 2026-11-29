@@ -28,6 +28,40 @@ export type { OperatorAttribution, UserAttribution } from './types.js';
 export const AUDIT_ADMIN_KEY = 'audit:admin';
 export const AUDIT_MAXLEN = 10_000;
 
+/**
+ * D112 (owner decision 9 A): the execution trail of delegated interface
+ * calls (`interface.call`, `interface.refused`), a stream of its own so its
+ * volume never pushes owner changes (approvals, grants, revokes, expiry,
+ * first use: `audit:admin`) out. Kept to exactly INTERFACE_AUDIT_MAXLEN
+ * entries; every entry ever written is counted, so a trim is visible as
+ * `retention().trimmed`, never a silent loss.
+ */
+export const INTERFACE_AUDIT_KEY = 'audit:interface';
+export const INTERFACE_AUDIT_MAXLEN = 50_000;
+
+/** Which stream an `AdminAudit` writes, and how it is kept. */
+export interface AuditStreamOptions {
+  /** Default `audit:admin`. */
+  key?: string;
+  /** Default AUDIT_MAXLEN. */
+  maxlen?: number;
+  /** Trim to exactly `maxlen` (`=`) instead of approximately (`~`, the default). */
+  exactTrim?: boolean;
+  /** Count every entry written (`<key>:written`), so `retention()` can say how many were trimmed. */
+  counted?: boolean;
+}
+
+/** How a counted stream is kept: its cap, how many entries were ever written, how many it holds, and how many were trimmed. */
+export interface AuditRetention {
+  key: string;
+  cap: number;
+  written: number;
+  retained: number;
+  trimmed: number;
+  /** The oldest entry it still holds (stream id), if any. */
+  oldest: string | null;
+}
+
 export const IDENTITY_AUDIT_ACTIONS = {
   setup: 'auth.setup',
   login: 'auth.login',
@@ -99,12 +133,21 @@ function actorOf(by: AuditInput['by']): string {
   return by.kind;
 }
 
+const STREAM_ID = /^\d{1,20}-\d{1,20}$/;
+
 export class AdminAudit {
+  private readonly key: string;
+  private readonly maxlen: number;
+
   constructor(
     private readonly redis: () => Redis,
     private readonly now: () => number = Date.now,
     private readonly systemId: () => string = () => localSystemId(),
-  ) {}
+    private readonly stream: AuditStreamOptions = {},
+  ) {
+    this.key = stream.key ?? AUDIT_ADMIN_KEY;
+    this.maxlen = stream.maxlen ?? AUDIT_MAXLEN;
+  }
 
   async record(e: AuditInput): Promise<string> {
     const fields: string[] = ['at', String(this.now()), 'actor', actorOf(e.by), 'action', e.action, 'outcome', e.outcome ?? 'ok'];
@@ -112,14 +155,39 @@ export class AdminAudit {
     try { fields.push('sys', this.systemId()); } catch { /* an unreadable identity must not lose the entry */ }
     if (e.target) fields.push('target', e.target);
     if (e.detail) fields.push('detail', JSON.stringify(scrub(e.detail)));
-    const id = await this.redis().xadd(AUDIT_ADMIN_KEY, 'MAXLEN', '~', String(AUDIT_MAXLEN), '*', ...fields);
-    return id ?? '';
+    const trim = this.stream.exactTrim ? '=' : '~';
+    if (!this.stream.counted) {
+      const id = await this.redis().xadd(this.key, 'MAXLEN', trim, String(this.maxlen), '*', ...fields);
+      return id ?? '';
+    }
+    // The entry and its count together: the count never says more or less than was written.
+    const res = await this.redis().multi()
+      .xadd(this.key, 'MAXLEN', trim, String(this.maxlen), '*', ...fields)
+      .incr(`${this.key}:written`)
+      .exec();
+    const [err, id] = res?.[0] ?? [new Error('audit write failed'), null];
+    if (err || res?.[1]?.[0]) throw err ?? res![1]![0];
+    return typeof id === 'string' ? id : '';
   }
 
-  /** Newest first. */
-  async list(limit = 100): Promise<AuditEntry[]> {
+  /**
+   * How a counted stream is kept (D112 9 A). `trimmed` = written − retained:
+   * entries the cap removed, never silently.
+   */
+  async retention(): Promise<AuditRetention> {
+    const r = this.redis();
+    const [written, retained, first] = await Promise.all([
+      r.get(`${this.key}:written`), r.xlen(this.key), r.xrange(this.key, '-', '+', 'COUNT', 1),
+    ]);
+    const w = Math.max(Number(written ?? 0) || 0, retained);
+    return { key: this.key, cap: this.maxlen, written: w, retained, trimmed: w - retained, oldest: first[0]?.[0] ?? null };
+  }
+
+  /** Newest first; `before` (a stream id) pages back from just before that entry. */
+  async list(limit = 100, opts: { before?: string } = {}): Promise<AuditEntry[]> {
     const n = Math.max(1, Math.min(1000, Math.floor(limit) || 100));
-    const rows = await this.redis().xrevrange(AUDIT_ADMIN_KEY, '+', '-', 'COUNT', n);
+    const end = opts.before && STREAM_ID.test(opts.before) ? `(${opts.before}` : '+';
+    const rows = await this.redis().xrevrange(this.key, end, '-', 'COUNT', n);
     return rows.map(([id, f]) => {
       const m: Record<string, string> = {};
       for (let i = 0; i + 1 < f.length; i += 2) m[f[i]!] = f[i + 1]!;
