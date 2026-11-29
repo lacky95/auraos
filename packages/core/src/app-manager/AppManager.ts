@@ -103,7 +103,7 @@ import {
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
-import { createCustomInterfaceStore, type CustomInterfaceStore } from '../interfaces/custom.js';
+import type { CustomInterfaceStore } from '../interfaces/custom.js';
 import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceRegistryWriter, InterfaceView } from '../interfaces/types.js';
 import type { CustomInterface, ProvidedInterface } from '../types/manifest.js';
@@ -282,7 +282,7 @@ export class AppManager {
   /** R1: the same registry's writer, for the lifecycle calls (spawn/stop/reconcile), the reload projection and the facade's mutators. */
   private readonly interfaceWriter: InterfaceRegistryWriter;
   /** R1: the custom-interface store (`interfaces/custom.ts`), built over the writer by `bootSystem()`. */
-  private readonly customInterfaces: CustomInterfaceStore;
+  private readonly customInterfaces: CustomInterfaceStore | null;
   /** Cross-app filesystem mounts (container sandboxes only). */
   readonly mounts:      MountManager;
   readonly portExpose:  PortManager;
@@ -409,7 +409,7 @@ export class AppManager {
     setup?: (mgr: AppManager) => SetupEngine;
     /** R1: the Interface Registry (`system/compose.ts` `createInterfaces`); default: one over this manager's table. */
     interfaces?: InterfaceCatalog & InterfaceRegistryWriter;
-    /** R1: its custom-interface store; default: one over `interfaces`. */
+    /** R1: its custom-interface store (`createInterfaces`); absent: `saveCustomInterfaces` refuses. */
     customInterfaces?: CustomInterfaceStore;
   }) {
     this.dataDir = opts.dataDir;
@@ -541,7 +541,7 @@ export class AppManager {
     const interfaces = opts.interfaces ?? new InterfaceRegistry((id) => this.instances.get(id));
     this.interfaces  = interfaces;
     this.interfaceWriter = interfaces;
-    this.customInterfaces = opts.customInterfaces ?? createCustomInterfaceStore(interfaces);
+    this.customInterfaces = opts.customInterfaces ?? null;
     const liveMounts = this.runtimes.list().find((m) => m.mounts)?.mounts;
     this.mounts      = new MountManager({
       dataDir:       opts.dataDir,
@@ -3871,7 +3871,10 @@ export class AppManager {
   unregisterInterface(instanceId: string, name: string): boolean { return this.interfaceWriter.unregister(instanceId, name); }
 
   /** R1 (§5): persist the custom interfaces and refresh the registry's custom layer (the custom store). */
-  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> { return this.customInterfaces.save(entries); }
+  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> {
+    if (!this.customInterfaces) return Promise.reject(new Error('AppManager: no custom-interface store was handed in (initAppManager opts.customInterfaces)'));
+    return this.customInterfaces.save(entries);
+  }
 
   private withUpstream(view: InterfaceView): InterfaceView {
     if (view.status !== 'live' || !view.instanceId) return view;
