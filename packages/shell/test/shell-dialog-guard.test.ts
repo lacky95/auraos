@@ -53,13 +53,13 @@ function withDialog(open: boolean, extra = ''): HTMLDialogElement {
 
 test('openShellDialog: the owner dialog or a keyboard-host dialog, only while open', () => {
   withDialog(false);
-  assert.equal(openShellDialog(), null);
+  assert.equal(openShellDialog() === null, true);
   const dlg = withDialog(true);
-  assert.equal(openShellDialog(), dlg);
+  assert.equal(openShellDialog() === dlg, true, 'the owner dialog');
   resetDom('<dialog data-aura-keyboard-host open></dialog><dialog id="other" open></dialog>');
-  assert.ok(openShellDialog(), 'a dialog-vkbd host dialog counts too');
+  assert.equal(openShellDialog() !== null, true, 'a dialog-vkbd host dialog counts too');
   resetDom('<dialog id="other" open></dialog>');
-  assert.equal(openShellDialog(), null, 'another shell dialog does not');
+  assert.equal(openShellDialog() === null, true, 'another shell dialog does not');
 });
 
 test('sendKey is refused while the approval/password dialog is open, with the D105 body', async () => {
