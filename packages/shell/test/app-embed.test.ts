@@ -425,7 +425,7 @@ test('uninstall: the consumer\'s grants revoked on uninstall (permissions:change
 
 // ── review M1 + M3: gateway streams follow the grant; no owner relay claim on a delegated socket ──
 
-test('M1: a gateway stream opened from an embedded frame ends on revoke', async () => {
+test('M1: a gateway stream opened from an embedded frame (on its embed origin) ends on revoke', async () => {
   let shellSaw = false;
   const fakeShell = http.createServer((req, res) => {
     shellSaw = true;
@@ -438,7 +438,7 @@ test('M1: a gateway stream opened from an embedded frame ends on revoke', async 
   try {
     const cookie = await embedCookie();
     let ended = false;
-    const r = http.request({ port, path: '/_aura/os/api/apps/events', agent: false, headers: { host: HOST, cookie, accept: 'text/event-stream' } }, (res) => {
+    const r = http.request({ port, path: '/_aura/os/api/apps/events', agent: false, headers: { host: A_HOST, cookie, accept: 'text/event-stream' } }, (res) => {
       res.on('data', () => {});
       res.on('close', () => { ended = true; });
       res.on('error', () => { ended = true; });
@@ -448,8 +448,7 @@ test('M1: a gateway stream opened from an embedded frame ends on revoke', async 
     assert.ok(await until(() => shellSaw, 3000), 'the gateway stream reached the shell');
     await new Promise((x) => setTimeout(x, 50));
     assert.equal(ended, false, 'open while granted');
-    grants = {};
-    changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'apps.embed', change: 'revoked' });
+    revoke(A);
     assert.ok(await until(() => ended), 'the revoke ended the gateway stream');
   } finally {
     if (prevPort === undefined) delete process.env['SHELL_PORT']; else process.env['SHELL_PORT'] = prevPort;
@@ -465,20 +464,39 @@ test('M3: an embedded frame\'s WebSocket (and request) carries no owner relay cl
   g[KEY] = (call: { method: string }) => `test-claim-${call.method}`;
   try {
     const cookie = await embedCookie();
-    const s = openSocket('/ws', { Cookie: cookie, Origin: ORIGIN });
+    const s = openSocket(A_HOST, '/ws', { Cookie: cookie, Origin: A_EMBED });
     assert.ok(await until(() => /101 Switching/.test(s.text())));
     assert.equal(seen.at(-1)!.method, 'UPGRADE');
-    assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], undefined, 'no relay claim behind an embed');
+    assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], undefined, 'no relay claim behind an embed origin');
     s.sock.destroy();
-    await req(HOST, '/', { cookie });
+    await req(A_HOST, '/', { cookie });
     assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], undefined);
-    const own = openSocket('/ws', { Cookie: fullCookie(), Origin: ORIGIN });
+    const own = openSocket(HOST, '/ws', { Cookie: fullCookie(), Origin: ORIGIN });
     assert.ok(await until(() => /101 Switching/.test(own.text())));
     assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], 'test-claim-GET', 'the owner\'s own socket keeps it');
     own.sock.destroy();
   } finally {
     if (prev === undefined) delete g[KEY]; else g[KEY] = prev;
   }
+});
+
+test('review L2: a failed grant lookup never retires a label; it is kept and retried', async () => {
+  const listed = { [A_INSTALL]: [{ label: A_LABEL, binding: bindingOf(A, A_INSTALL) }] } as Record<string, Array<{ label: string; binding: any }>>;
+  const retired: string[] = [];
+  const retries: string[] = [];
+  let fail = true;
+  const flaky = { ...view, embedStands: async (e: any, t: any) => { if (fail) throw new Error('kv down'); return view.embedStands(e, t); } };
+  const deps = {
+    view: flaky as typeof view, listEmbedLabels: async (id: string) => listed[id] ?? [],
+    retireEmbedLabel: async (l: string) => { retired.push(l); return true; }, retryLater: (c: string) => retries.push(c),
+  };
+  delete grants[A];
+  assert.deepEqual(await sweepEmbedLabels(A, deps), []);
+  assert.deepEqual(retired, [], 'kept on a failed lookup');
+  assert.deepEqual(retries, [A], 'retried later');
+  // The router stays fail-closed meanwhile: the lapsed grant serves nothing.
+  fail = false;
+  assert.deepEqual(await sweepEmbedLabels(A, deps), [A_LABEL], 'the retry retires it');
 });
 
 // ── the handoff route ──────────────────────────────────────────────────────

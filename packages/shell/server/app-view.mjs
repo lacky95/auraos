@@ -107,17 +107,28 @@ export function createAppView(deps) {
    */
   async function consumerLabels(embed, target) {
     try {
-      const consumer = embed.consumerAppId;
-      if (!declares(consumer, EMBED_PERMISSION)) return [];
-      const b = await binding(consumer);
-      if (b.installationId !== embed.consumerInstallationId) return [];
-      const rec = await deps.grant(consumer, target.appId, EMBED_PERMISSION);
-      if (!deps.access.appAccessCounts(rec, b, target.installationId)) return [];
-      if (targetRefusal(consumer, target.appId, { permission: EMBED_PERMISSION }) !== null) return [];
-      return [...new Set(await deps.labels(consumer, b.installationId))];
+      if (!(await embedStands(embed, target))) return [];
+      return [...new Set(await deps.labels(embed.consumerAppId, embed.consumerInstallationId))];
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Whether an embed label's pair still stands: the consumer's current
+   * installation is the label's, still requests the permission, its grant for
+   * this target installation counts and the target is still a target that
+   * opts in. Throws when a lookup fails (the sweep keeps the label then; the
+   * router fails closed through `consumerLabels` and `accessLive`).
+   */
+  async function embedStands(embed, target) {
+    const consumer = embed.consumerAppId;
+    if (!declares(consumer, EMBED_PERMISSION)) return false;
+    const b = await binding(consumer);
+    if (b.installationId !== embed.consumerInstallationId) return false;
+    const rec = await deps.grant(consumer, target.appId, EMBED_PERMISSION);
+    if (!deps.access.appAccessCounts(rec, b, target.installationId)) return false;
+    return targetRefusal(consumer, target.appId, { permission: EMBED_PERMISSION }) === null;
   }
 
   /** Whether `userId` is the enabled owner (D104 owner decision 3: app access is the owner's in the alpha). Fails closed. */
@@ -125,7 +136,7 @@ export function createAppView(deps) {
     try { return (await deps.ownerLive(userId)) === true; } catch { return false; }
   }
 
-  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, consumerLabels, isOwner };
+  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, consumerLabels, embedStands, isOwner };
 }
 
 /**
@@ -246,14 +257,26 @@ export async function sweepEmbedLabels(consumer, deps) {
   for (const { label, binding } of await deps.listEmbedLabels(b.installationId)) {
     if (binding.consumerAppId !== consumer || binding.consumerInstallationId !== b.installationId) continue;
     // Stands while this very installation's grant for this target installation counts and the target opts in.
-    const labels = await deps.view.consumerLabels(binding, { appId: binding.targetAppId, installationId: binding.targetInstallationId });
-    if (labels.length > 0) continue;
+    let stands;
+    try {
+      stands = await deps.view.embedStands(binding, { appId: binding.targetAppId, installationId: binding.targetInstallationId });
+    } catch (err) {
+      // A failed lookup is no revoke (review L2): keep the label, try again later. The router re-checks every
+      // request against the grant, so a label kept here never serves a lapsed grant meanwhile.
+      console.warn(`[app-hosts] embed label ${label}: grant lookup failed (${err?.message ?? err}); kept, retried later`);
+      deps.retryLater?.(consumer);
+      continue;
+    }
+    if (stands) continue;
     if (await deps.retireEmbedLabel(label)) retired.push(label);
   }
   return retired;
 }
 
-const EMBED_WATCH = Symbol.for('aura.appEmbed.watch');
+/** Whether this module copy subscribed already (module state, D97: no globalThis flag). */
+let embedWatching = false;
+/** How long a sweep whose lookup failed waits before it runs again. */
+const EMBED_SWEEP_RETRY_MS = 30_000;
 
 /**
  * Once per process (a shell event subscription, never an AppManager hook): an
@@ -264,21 +287,34 @@ const EMBED_WATCH = Symbol.for('aura.appEmbed.watch');
  */
 export async function watchEmbedLabels(deps = null) {
   if (!deps) {
-    if (globalThis[EMBED_WATCH]) return () => {};
-    globalThis[EMBED_WATCH] = true;
+    if (embedWatching) return () => {};
+    embedWatching = true;
   }
   const c = deps ? null : await core();
   const bus = deps?.bus ?? c.OsEventBus;
   const view = deps?.view ?? await liveAppView();
   const registry = deps?.registry ?? (() => c.getAppHostServices().registry);
-  const onChange = (ev) => {
-    if (ev?.subjectKind !== 'app' || ev.permission !== EMBED_PERMISSION) return;
-    const done = sweepEmbedLabels(ev.subjectId, {
+  const retryMs = deps?.retryMs ?? EMBED_SWEEP_RETRY_MS;
+  const pending = new Set();
+  const sweep = (consumer) => {
+    const done = sweepEmbedLabels(consumer, {
       view,
       listEmbedLabels: (id) => registry().listEmbedLabels(id),
       retireEmbedLabel: (label) => registry().retireEmbedLabel(label),
+      // A failed lookup: once more later (and again on the consumer's next apps.embed change).
+      retryLater: (c) => {
+        if (pending.has(c)) return;
+        pending.add(c);
+        const timer = setTimeout(() => { pending.delete(c); sweep(c); }, retryMs);
+        timer.unref?.();
+      },
     }).catch((err) => { console.warn(`[app-hosts] embed label sweep failed: ${err?.message ?? err}`); return []; });
     deps?.swept?.(done);
+    return done;
+  };
+  const onChange = (ev) => {
+    if (ev?.subjectKind !== 'app' || ev.permission !== EMBED_PERMISSION) return;
+    sweep(ev.subjectId);
   };
   bus.on('permissions:changed', onChange);
   return () => bus.off('permissions:changed', onChange);

@@ -49,13 +49,20 @@ const EMBED_HASH_LENGTH = 20;
 
 /**
  * The embed label proposed for a pair (D104 apps.embed): `e` + 20 hex of a
- * hash of both installation ids and the attempt. Bounded (21 characters, so
- * `{label}--{first desktop label}` stays within 63 wherever a generated name
- * does), letters and digits only (nip.io), never `x<digits>` at the end (no
- * slot label shape), and unguessable from the app ids alone.
+ * hash of both installation ids and a fresh random salt per mint. Bounded (21
+ * characters, so `{label}--{first desktop label}` stays within 63 wherever a
+ * generated name does), letters and digits only (nip.io), never `x<digits>`
+ * at the end (no slot label shape), unguessable.
+ *
+ * Why it never runs out: labels are never reused, and a pair mints a new one
+ * after every revoke and re-grant. A per-pair counter would walk into its own
+ * tombstones and exhaust a fixed number of attempts; a random salt draws from
+ * 2^80 names each time, so a collision with any existing label (expected
+ * after ~2^40 labels) is a retry, and `MAX_NAME_ATTEMPTS` consecutive ones
+ * are not a realistic event.
  */
-export function proposeEmbedHostName(targetInstallationId: string, consumerInstallationId: string, attempt = 0): string {
-  const h = createHash('sha256').update(`aura-embed-label\0${targetInstallationId}\0${consumerInstallationId}\0${attempt}`).digest('hex');
+export function proposeEmbedHostName(targetInstallationId: string, consumerInstallationId: string, salt: string): string {
+  const h = createHash('sha256').update(`aura-embed-label\0${targetInstallationId}\0${consumerInstallationId}\0${salt}`).digest('hex');
   return `e${h.slice(0, EMBED_HASH_LENGTH)}`;
 }
 
@@ -130,6 +137,8 @@ export interface AppHostRegistryOpts {
   /** Names manifests hold: a generated name must never equal one. */
   reservedNames?: () => Iterable<string>;
   now?: () => number;
+  /** The random salt of an embed label proposal (tests pin it); default a fresh UUID. */
+  embedSalt?: () => string;
 }
 
 export interface NewInstallationInput {
@@ -618,7 +627,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
         if (!tRaw || (JSON.parse(tRaw) as AppHostRecord).state !== 'active') throw new Error(`target installation ${tid} has no active host in ${field}`);
         const reserved = reservedNameSet();
         for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
-          const name = proposeEmbedHostName(tid, cid, attempt);
+          const name = proposeEmbedHostName(tid, cid, (opts.embedSalt ?? randomUUID)());
           if (!isValidHostName(name) || clashesWithManifest(name, reserved)) continue;
           if (await redis().exists(labelKey(name))) continue;
           const ok = await commit(

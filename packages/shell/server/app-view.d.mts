@@ -28,6 +28,7 @@ export interface AppView {
   viewLive(view: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
   consumerLabels(embed: import('@aura/core').AppHostEmbedBinding, target: { appId: string; installationId: string }): Promise<string[]>;
   isOwner(userId: string): Promise<boolean>;
+  embedStands(embed: import('@aura/core').AppHostEmbedBinding, target: { appId: string; installationId: string }): Promise<boolean>;
 }
 
 export interface GrantFollower {
@@ -46,10 +47,12 @@ export function sweepEmbedLabels(consumer: string, deps: {
   view: AppView;
   listEmbedLabels(installationId: string): Promise<Array<{ label: string; binding: import('@aura/core').AppHostEmbedBinding }>>;
   retireEmbedLabel(label: string): Promise<boolean>;
+  retryLater?(consumer: string): void;
 }): Promise<string[]>;
 export function watchEmbedLabels(deps?: {
   bus: { on(ev: 'permissions:changed', fn: (e: any) => void): unknown; off(ev: 'permissions:changed', fn: (e: any) => void): unknown };
   view: AppView;
   registry: () => { listEmbedLabels(id: string): Promise<Array<{ label: string; binding: import('@aura/core').AppHostEmbedBinding }>>; retireEmbedLabel(label: string): Promise<boolean> };
   swept?: (done: Promise<string[]>) => void;
+  retryMs?: number;
 } | null): Promise<() => void>;

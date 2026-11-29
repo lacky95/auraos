@@ -1188,15 +1188,29 @@ test('embed labels: a reserved (keep-data) installation stops serving; minting n
 
 test('embed labels: never a manifest host or a taken label, never a slot-label shape', async () => {
   const { a, bind } = await embedPair();
-  const first = proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 0);
-  registry = createAppHostRegistry(() => redis, { reservedNames: () => [first] });
+  const salts = ['s0', 's1', 's2'];
+  const first = proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 's0');
+  registry = createAppHostRegistry(() => redis, { reservedNames: () => [first], embedSalt: () => salts.shift() ?? randomUUID() });
   const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
   assert.notEqual(la, first);
+  assert.equal(la, proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 's1'));
   assert.doesNotMatch(la, /x\d+$/);
 });
 
+test('embed labels: a pair never runs out: 40 revoke and re-grant cycles each mint a fresh, never reused origin', async () => {
+  const { a, bind } = await embedPair();
+  const seenLabels = new Set();
+  for (let i = 0; i < 40; i++) {
+    const l = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+    assert.ok(!seenLabels.has(l), `cycle ${i}: a retired label came back`);
+    seenLabels.add(l);
+    assert.equal(await registry.retireEmbedLabel(l), true);
+  }
+  assert.equal(seenLabels.size, 40);
+});
+
 test('embed labels: the hostname matrix: every supported desktop host carries them within 63, and xN slots of the longest names too', () => {
-  const label = proposeEmbedHostName(randomUUID(), randomUUID());
+  const label = proposeEmbedHostName(randomUUID(), randomUUID(), randomUUID());
   // Bare aura.localhost carries no App Hosts at all (D44: the desktop moves to os.aura.localhost): the same answer as a generated name.
   assert.equal(buildAppHost(label, 'aura.localhost'), null);
   assert.equal(buildAppHost('notes1a2b3c4d', 'aura.localhost'), null);
