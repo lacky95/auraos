@@ -218,15 +218,17 @@ test('spawn (owner decision 3): the secret value reaches the container only thro
   const c = d.containers.get(`aura-${INST}--web`);
   const env = c.args.flatMap((a, i) => (c.args[i - 1] === '-e' ? [a] : []));
   assert.ok(!env.some((e) => e.startsWith('KEY=')), 'the secret variable is not a -e');
-  assert.ok(env.includes('MODE=True') && env.includes('PLAIN=x'), 'plain values stay -e');
-  // The env file: given to create, 0600 in a 0700 dir, holding exactly the secret; gone after create.
+  // The env file (R2 envFile.ts: every variable of the create): given to create, 0600 in a 0700 dir, holding the
+  // secret beside the plain values; gone after create.
   assert.equal(d.envFiles.length, 1);
   const [f] = d.envFiles;
   assert.equal(f.verb, 'create');
   assert.equal(c.args[c.args.indexOf('--env-file') + 1], f.file);
   assert.equal(f.mode, 0o600);
   assert.equal(f.dirMode, 0o700);
-  assert.equal(f.content, `KEY=${VALUE}\n`);
+  const lines = f.content.trimEnd().split('\n');
+  assert.ok(lines.includes(`KEY=${VALUE}`) && lines.includes('MODE=True') && lines.includes('PLAIN=x'), 'secret and plain values in the file');
+  assert.equal(lines.filter((l) => l.startsWith('KEY=')).length, 1, 'the secret once, no literal of its name');
   assert.equal(existsSync(f.file), false, 'the env file is removed');
   assert.equal(existsSync(dirname(f.file)), false, 'its dir too');
   assert.ok(!JSON.stringify(c.labels).includes(VALUE), 'not in a label');
@@ -260,7 +262,12 @@ test('spawn (owner decision 3): the seed throwaway gets the secret by env file t
   const run = d.calls.find((a) => a[0] === 'run');
   assert.ok(run && run.includes('--env-file'));
   assert.deepEqual(d.envFiles.map((f) => f.verb), ['run', 'create']);
-  for (const f of d.envFiles) { assert.equal(f.mode, 0o600); assert.equal(f.content, `KEY=${VALUE}\n`); assert.equal(existsSync(f.file), false); }
+  for (const f of d.envFiles) {
+    const lines = f.content.trimEnd().split('\n');
+    assert.equal(f.mode, 0o600);
+    assert.deepEqual(lines.filter((l) => l.startsWith('KEY=')), [`KEY=${VALUE}`], 'the secret wins over the literal of its name');
+    assert.equal(existsSync(f.file), false);
+  }
   for (const argv of d.calls) assert.ok(!argv.some((a) => a.includes(VALUE)));
   // The containers module alone: a secret named like a request env variable goes only to the file.
   const { sidecarCreateEnv } = await import('../dist/runtimes/container/sidecars.js');
@@ -280,7 +287,7 @@ test('spawn (owner decision 3): a secret an env file can\'t carry (a line break)
   const bad = `${VALUE}\nEVIL=1`;
   const values = sidecarSetupValues(effective({ services: [] }), async () => bad);
   const err = await manager(t, REFS, async () => values).spawn(INST, { template: 'web' }, { instanceId: INST }).then(() => null, (e) => e);
-  assert.ok(err instanceof Error && /env KEY: the secret value has a line break/.test(err.message));
+  assert.ok(err instanceof Error && /env KEY: the value has a line break/.test(err.message));
   assert.ok(!err.message.includes(VALUE));
   assert.equal(d.calls.filter((a) => a[0] === 'create').length, 0);
   assert.equal(d.envFiles.length, 0);

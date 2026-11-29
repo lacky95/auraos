@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SidecarManager } from '../dist/app-manager/SidecarManager.js';
@@ -30,7 +30,9 @@ function fakeDocker(t) {
       else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\n`);
     } else if (verb === 'create') {
       const name = args[args.indexOf('--name') + 1];
-      containers.set(name, { id: `id-${name}`, name, state: 'created', labels: {}, args });
+      const ef = args.indexOf('--env-file');
+      const env = ef >= 0 ? readFileSync(args[ef + 1], 'utf8').trimEnd().split('\n') : [];
+      containers.set(name, { id: `id-${name}`, name, state: 'created', labels: {}, args, env });
       reply(cb, 0, `id-${name}\n`);
     } else if (verb === 'start') {
       const c = [...containers.values()].find((x) => x.id === args[1] || x.name === args[1]);
@@ -84,12 +86,12 @@ test('SidecarManager: an authorized owner-environment sidecar of a private insta
   const res = await mgr.spawn(INST, { template: 'terminal' }, { instanceId: INST });
   assert.equal(res.created, true);
   assert.deepEqual(asked, ['terminal']);
-  const args = containers.get(`aura-${INST}--terminal`).args;
+  const { args, env } = containers.get(`aura-${INST}--terminal`);
   const at = (f) => args.flatMap((a, i) => (args[i - 1] === f ? [a] : []));
   assert.deepEqual(at('--user'), ['1000:1000']);
   assert.ok(at('--cap-drop').includes('ALL'));
   assert.ok(at('--mount').some((m) => m.includes('volume-subpath=aura/home/default') && m.includes('target=/home/aura')));
-  assert.ok(at('-e').includes('HOME=/home/aura'));
+  assert.ok(env.includes('HOME=/home/aura'), 'HOME in the env file (R2 envFile.ts)');
 });
 
 test('SidecarManager L5: a sidecar without its grant gets no home (not created); an App Home sidecar of a private instance is refused', async (t) => {

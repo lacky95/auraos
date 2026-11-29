@@ -115,7 +115,8 @@ test('--patches: validated and authorized before any build; the patched first re
   // Authorized: the first release is patched, locally-modified, and the store keeps the series as approved + active.
   const f3 = fakeBin();
   const r3 = install([...base, '--accept-patches', digest], { fake: f3 });
-  assert.equal(r3.status, 3, r3.out);
+  // 6B.SI: the install goes on to start the release (release-ctl up) and completes.
+  assert.equal(r3.status, 0, r3.out);
   assert.match(r3.out, /patch series authorized \(sha256:[0-9a-f]{64}\) and stored as revision [0-9a-f]{40}/);
   assert.match(r3.out, /release \S+ built \(read-only, current\)/);
   const ptr = JSON.parse(readFileSync(join(f3.data, 'aura/release/pointer.json'), 'utf8'));

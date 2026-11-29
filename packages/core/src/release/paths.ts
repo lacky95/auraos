@@ -64,7 +64,11 @@ export interface ReleaseLayout {
   overlayCapabilities: string;
   appWorkspaces: string;
   appPatches: string;
+  /** Phase 7b: the pnpm store of unapproved (validate-only) builds; approved builds never read it. */
+  pnpmStoreUnapproved: string;
   series: string;
+  /** Phase 7b: the system patch store (a git repository: the series file + patches/). */
+  seriesStore: string;
 }
 
 /** Absolute paths under one data root. */
@@ -91,7 +95,9 @@ export function layout(dataRoot: string): ReleaseLayout {
     overlayCapabilities: p(OVERLAY_CAPABILITIES_FILE),
     appWorkspaces: p(APP_WORKSPACES_DIR),
     appPatches: p(APP_PATCHES_DIR),
+    pnpmStoreUnapproved: p(`${PNPM_STORE_DIR}-unapproved`),
     series: p(SYSTEM_SERIES_FILE),
+    seriesStore: p(SYSTEM_SERIES_DIR),
   };
 }
 
