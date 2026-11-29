@@ -185,7 +185,8 @@ for (const browser of [true, false]) {
         assert.ok(mine.length > 0, `${name} made onward calls (${text(r).slice(0, 120)})`);
         for (const c of mine) {
           assert.equal(c.relay, relay, `${name}: ${c.method} ${c.path} carries the inbound note`);
-          assert.match(c.bearer ?? '', /Bearer tok-aurashelld/, `${name}: with this service's bearer`);
+          // Exactly one bearer: a second authorization header merges into `Bearer x, Bearer x`, which the shell can't read.
+          assert.match(c.bearer ?? '', /^Bearer tok-aurashelld$/, `${name}: with this service's bearer, once`);
         }
       }
     });
