@@ -18,9 +18,8 @@ class FakeEventSource {
 beforeEach(() => {
   streams = [];
   timers = [];
-  saved = { window: globalThis.window, location: globalThis.location, document: globalThis.document, EventSource: globalThis.EventSource, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  saved = { window: globalThis.window, EventSource: globalThis.EventSource, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   globalThis.window = globalThis;
-  globalThis.location = { origin: 'http://desk.test', host: 'desk.test', hostname: 'desk.test', protocol: 'http:', search: '' };
   globalThis.EventSource = FakeEventSource;
   globalThis.setTimeout = (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; };
   globalThis.clearTimeout = (t) => { if (t) t.done = true; };
@@ -33,9 +32,10 @@ const fire = () => { const t = timers.find((x) => !x.done); assert.ok(t, 'a reco
 
 test('a transient error is the browser\'s retry; a hard close backs off 1 s, 2 s, 4 s and resets on open', () => {
   const got = [];
-  const off = new OsClient().subscribeOsEvents(['app:*'], (ev) => got.push(ev.type));
+  // Only the stream logic: `this.base` is all it reads of the client.
+  const off = OsClient.prototype.subscribeOsEvents.call({ base: 'http://desk.test' }, ['app:*'], (ev) => got.push(ev.type));
   assert.equal(streams.length, 1);
-  assert.match(streams[0].url, /\/api\/apps\/events\?topics=app%3A\*$/);
+  assert.match(streams[0].url, /^http:\/\/desk\.test\/api\/apps\/events\?topics=app%3A\*$/);
 
   streams[0].onmessage({ data: JSON.stringify({ type: 'app:stateChanged' }) });
   assert.deepEqual(got, ['app:stateChanged']);
