@@ -21,7 +21,7 @@
  *     JSON line each, 0600 under `/data/aura/state/ownership-journal/`), so
  *     `revertOwnershipJournal` restores the exact previous state.
  *
- * The walk is `chownTree` (appOwnership.ts): directory descriptors, no symlink
+ * The walk is `chownTreeAt` (appOwnership.ts) on the checked descriptor: directory descriptors, no symlink
  * followed, one filesystem, hard-linked files left alone. It runs in a child
  * process (`runOwnershipApply`), so a multi-gigabyte home never blocks the
  * shell's event loop.
@@ -32,11 +32,11 @@
  */
 import { execFile } from 'node:child_process';
 import {
-  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync,
+  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, writeSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { coreWorkerPath } from '../system/workerPath.js';
-import { chownTree, type OwnershipJournalEntry } from './appOwnership.js';
+import { chownTreeAt, type OwnershipJournalEntry } from './appOwnership.js';
 import { rootFactsOf, type OwnershipReport, type OwnershipRootFacts, type OwnershipRow } from './ownershipReport.js';
 
 export type ApplySection = 'planned' | 'plannedUserPaths';
@@ -172,12 +172,30 @@ export function applyOwnershipRows(rows: readonly ApplyRow[], journal: string): 
  * approved facts are checked first (`checkApplyRows`); one that differs
  * throws `changed` before anything (the journal too) is created or changed.
  */
-export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<OwnershipApplyResult, 'rows' | 'restored'> {
-  const changed = checkApplyRows(req.rows);
-  if (changed.length) {
+export function applyOwnershipRequest(
+  req: ApplyRequest, journal: string,
+  /** Test seam only (in-process): runs after every row's descriptor was opened and checked, before any change. */
+  hooks: { afterCheck?: () => void } = {},
+): Pick<OwnershipApplyResult, 'rows' | 'restored'> {
+  const refuse = (changed: string[]): never => {
     throw new OwnershipApplyError('changed', `changed since the dry run, so nothing was applied: ${changed.slice(0, 5).join('; ')}${changed.length > 5 ? ` (and ${changed.length - 5} more)` : ''}`);
+  };
+  const changed = checkApplyRows(req.rows);
+  if (changed.length) refuse(changed);
+  // D5 (owner 2026-11-29, TOCTOU): every row's top directory is opened once (O_DIRECTORY | O_NOFOLLOW) and THAT
+  // descriptor is checked against the approved facts (dev:ino, type, owner, mode, where it really is); the change
+  // then goes through it only (chownTreeAt), so a swap, a link or a moved directory after the check changes nothing.
+  const opened: Array<{ row: ApplyRow; fd: number }> = [];
+  const reasons: string[] = [];
+  for (const row of req.rows) {
+    const r = openApprovedRow(row);
+    if (typeof r === 'string') reasons.push(r); else opened.push({ row, fd: r });
   }
-  const fd = openSync(journal, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  if (reasons.length) { for (const o of opened) closeSync(o.fd); refuse(reasons); }
+  const fd = (() => {
+    try { hooks.afterCheck?.(); return openSync(journal, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+    catch (err) { for (const o of opened) closeSync(o.fd); throw err; }
+  })();
   const out: OwnershipApplyResult['rows'] = [];
   let restored: OwnershipApplyResult['restored'];
   try {
@@ -186,12 +204,9 @@ export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<
       const r = restoreJournalEntries(req.restore, write);
       restored = { restored: r.restored, skipped: r.skipped.length, skippedSample: r.skipped.slice(0, 20) };
     }
-    for (const row of req.rows) {
-      let st;
-      try { st = lstatSync(row.path); } catch { out.push({ path: row.path, kind: row.kind, changed: 0, skipped: 1, skippedSample: ['missing'] }); continue; }
-      if (st.isSymbolicLink() || !st.isDirectory()) { out.push({ path: row.path, kind: row.kind, changed: 0, skipped: 1, skippedSample: ['not a real directory'] }); continue; }
+    for (const { row, fd: rowFd } of opened) {
       const octal = row.mode && /^0[0-7]{3}$/.test(row.mode) ? parseInt(row.mode, 8) : undefined;
-      const r = chownTree(row.path, { uid: row.to.uid, gid: row.to.gid }, {
+      const r = chownTreeAt(rowFd, row.path, { uid: row.to.uid, gid: row.to.gid }, {
         recursive: row.recursive,
         ...(row.exclude?.length ? { exclude: new Set(row.exclude) } : {}),
         journal: write,
@@ -201,8 +216,42 @@ export function applyOwnershipRequest(req: ApplyRequest, journal: string): Pick<
       });
       out.push({ path: row.path, kind: row.kind, changed: r.changed, skipped: r.skipped.length, skippedSample: r.skipped.slice(0, 20) });
     }
-  } finally { closeSync(fd); }
+  } finally {
+    closeSync(fd);
+    for (const o of opened) closeSync(o.fd);
+  }
   return { rows: out, ...(restored ? { restored } : {}) };
+}
+
+/**
+ * Open a row's top directory (O_DIRECTORY | O_NOFOLLOW) and check the
+ * descriptor itself against the facts the owner approved: its dev:ino, type,
+ * owner and mode, and where it really is (/proc/self/fd, so a component
+ * swapped for a link shows). The descriptor, or why not (it is closed then).
+ */
+export function openApprovedRow(row: ApplyRow): number | string {
+  const want = row.expect;
+  if (!want?.root || typeof want.from !== 'string') return `${row.path}: no approved facts to check`;
+  let fd: number;
+  try { fd = openSync(row.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+  catch (err) { return `${row.path}: not a real directory any more (${(err as NodeJS.ErrnoException).code ?? 'error'})`; }
+  let why: string | null = null;
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    let real = row.path;
+    try { real = readlinkSync(`/proc/self/fd/${fd}`); } catch { why = `${row.path}: where it is can't be read`; }
+    if (!why) {
+      const now = rootFactsOf(st, row.path, real);
+      const from = `${st.uid}:${st.gid}`;
+      if (now.type !== want.root.type) why = `${row.path}: was a ${want.root.type}, is a ${now.type}`;
+      else if (now.fsid !== want.root.fsid) why = `${row.path}: replaced or moved (${want.root.fsid} → ${now.fsid})`;
+      else if ((now.real ?? row.path) !== (want.root.real ?? row.path)) why = `${row.path}: now resolves to ${now.real ?? row.path}, not ${want.root.real ?? row.path}`;
+      else if (from !== want.from) why = `${row.path}: its owner changed (${want.from} → ${from})`;
+      else if (now.mode !== want.root.mode) why = `${row.path}: its mode changed (${want.root.mode} → ${now.mode})`;
+    }
+  } catch (err) { why = `${row.path}: can't be checked (${(err as Error).message})`; }
+  if (why) { closeSync(fd); return why; }
+  return fd;
 }
 
 /**

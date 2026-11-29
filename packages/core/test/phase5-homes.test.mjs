@@ -27,7 +27,7 @@ import { loadHomeImportMarkers } from '../dist/homes/importMarkers.js';
 import { appOwnershipSpecs, applyAppOwnership } from '../dist/identity/appOwnership.js';
 import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
-  applyOwnershipRows, checkApplyRows, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
+  applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
 import { AppManager } from '../dist/app-manager/AppManager.js';
 
@@ -443,6 +443,45 @@ test('ownership apply (D5): content and byte changes keep the digest and apply; 
     assert.equal(r.rows[0].skipped, 0);
     assert.equal(owner(join(priv, 'new-dir', 'f')), '1000:1000');
     assert.equal(mode(priv), 0o700);
+  }
+});
+
+test('D5 (owner 2026-11-29): the apply changes only the descriptors it checked; a swap after the check changes nothing at the path', async () => {
+  const setup = async () => {
+    const d = tmp();
+    const priv = join(d, 'a', 'home');
+    mkdirSync(join(priv, 'sub'), { recursive: true });
+    chmodSync(priv, 0o755);
+    writeFileSync(join(priv, 'sub', 'f'), 'f');
+    const specs = [{ section: 'planned', path: priv, kind: 'private-home', owner: 'default', to: { uid: 1000, gid: 1000 }, mode: '0700', recursive: true }];
+    const dry = await buildOwnershipReport(specs, { refuseRoots: ['/', d] });
+    return { d, priv, rows: selectApplyRows(dry, { holds: () => false }).rows };
+  };
+  // Before the open: a directory swapped at the path is refused by its descriptor's dev:ino.
+  {
+    const { priv, rows } = await setup();
+    renameSync(priv, `${priv}.old`); mkdirSync(priv); chmodSync(priv, 0o755);
+    assert.match(String(openApprovedRow(rows[0])), /replaced or moved/);
+  }
+  if (process.getuid?.() !== 0) return;   // the rest chowns
+  const journalOf = (d) => join(d, 'journal.ndjson');
+  // After the check: the directory swapped for another one. The approved one (now elsewhere) is changed; the new
+  // directory at the path is not touched.
+  {
+    const { d, priv, rows } = await setup();
+    applyOwnershipRequest({ rows }, journalOf(d), { afterCheck: () => { renameSync(priv, `${priv}.old`); mkdirSync(join(priv, 'sub'), { recursive: true }); writeFileSync(join(priv, 'sub', 'f'), 'g'); } });
+    assert.equal(owner(join(`${priv}.old`, 'sub', 'f')), '1000:1000', 'the checked directory');
+    assert.equal(owner(join(priv, 'sub', 'f')), '0:0', 'the directory swapped in after the check is not changed');
+    assert.equal(owner(priv), '0:0');
+  }
+  // After the check: a parent component swapped for a link to another tree. Nothing there is changed.
+  {
+    const { d, priv, rows } = await setup();
+    const evil = join(d, 'evil');
+    mkdirSync(join(evil, 'home', 'sub'), { recursive: true }); writeFileSync(join(evil, 'home', 'sub', 'f'), 'e');
+    applyOwnershipRequest({ rows }, journalOf(d), { afterCheck: () => { renameSync(join(d, 'a'), join(d, 'b')); symlinkSync(evil, join(d, 'a')); } });
+    assert.equal(owner(join(evil, 'home', 'sub', 'f')), '0:0', 'never through the link swapped in');
+    assert.equal(owner(join(d, 'b', 'home', 'sub', 'f')), '1000:1000', 'the approved tree, where it is now');
   }
 });
 

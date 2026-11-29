@@ -213,10 +213,21 @@ export interface ChownTreeResult { changed: number; skipped: string[] }
  * first: nothing is handed over before its contents are done.
  */
 export function chownTree(path: string, target: LinuxIdentity, opts: ChownTreeOptions): ChownTreeResult {
-  const out: ChownTreeResult = { changed: 0, skipped: [] };
   let fd: number;
-  try { fd = openSync(path, DIR_FLAGS); } catch (err) { out.skipped.push(`${path}: cannot open (${(err as NodeJS.ErrnoException).code ?? 'error'})`); return out; }
-  try {
+  try { fd = openSync(path, DIR_FLAGS); } catch (err) { return { changed: 0, skipped: [`${path}: cannot open (${(err as NodeJS.ErrnoException).code ?? 'error'})`] }; }
+  try { return chownTreeAt(fd, path, target, opts); } finally { closeSync(fd); }
+}
+
+/**
+ * `chownTree` on a directory the caller already opened (`O_DIRECTORY |
+ * O_NOFOLLOW`) and checked: everything goes through `fd` and descriptors
+ * below it, the path is never resolved again (`path` only names entries in
+ * the journal). The caller closes `fd`. D5: the ownership apply checks the
+ * descriptor it then changes.
+ */
+export function chownTreeAt(fd: number, path: string, target: LinuxIdentity, opts: ChownTreeOptions): ChownTreeResult {
+  const out: ChownTreeResult = { changed: 0, skipped: [] };
+  {
     const dev = fstatSync(fd).dev;
     if (opts.recursive) walk(fd, path, dev, target, opts, out, 0);
     changeFd(fd, path, target, opts, true, out);
@@ -228,7 +239,7 @@ export function chownTree(path: string, target: LinuxIdentity, opts: ChownTreeOp
         fchmodSync(fd, opts.topMode);
       }
     }
-  } finally { closeSync(fd); }
+  }
   return out;
 }
 
