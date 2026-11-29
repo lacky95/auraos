@@ -2,10 +2,11 @@
 // user's (another user's start never gets it), and a disabled user's
 // interactive sessions end (`endUserSessions`, the UserSessionEnders contract).
 // AppManager's prototype methods run against a small fake `this`, as in
-// lifecycle-user.test.mjs.
+// lifecycle-user.test.mjs; the session ends through the sessions module (D6).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppManager } from '../dist/app-manager/AppManager.js';
+import { createExecutionContexts } from '../dist/sessions/index.js';
 
 const MEMBER = 'uaaaaaaaaaaaaaaa';
 
@@ -28,7 +29,18 @@ function fake(manifests, instances = [], sessions = []) {
     async resume(id) { f.resumed.push(id); },
     async stop(id) { if (id.endsWith('-stuck')) throw new Error('stuck'); f.stopped.push(id); },
   };
-  for (const name of ['launch', 'endUserSessions', 'endJumpSessionsOf', 'openSessions', 'endSession', 'modulesWith']) f[name] = AppManager.prototype[name].bind(f);
+  for (const name of ['launch', 'modulesWith']) f[name] = AppManager.prototype[name].bind(f);
+  // Stream D6: the session ends live in the sessions module, over AppManager's ports (bound as AppManager binds them).
+  const sessions = createExecutionContexts({
+    lifecycle: {
+      getAllInstances: () => [...f.instances.values()],
+      poolHome: (id) => f.poolHomes.get(id),
+      stop: (id) => f.stop(id),
+      sessionRuntimes: () => f.modulesWith('sessions'),
+    },
+    catalog: {},
+  });
+  f.endUserSessions = (userId) => sessions.endUserSessions(userId);
   return f;
 }
 

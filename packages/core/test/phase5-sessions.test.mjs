@@ -5,7 +5,7 @@
 //   - the launcher itself (os/session-enter/session-enter.c) compiled here and
 //     its spec validation (`check`): a user session is never root, the socket
 //     is a root tab's only, nothing outside the schema passes;
-//   - the kernel's decision (AppManager.sessionContext): identity, home and
+//   - the kernel's decision (sessions' sessionContext, AppManager.sessionContext delegates): identity, home and
 //     account files per home mode, J.5 (a root instance gets no private or
 //     ephemeral session), D79 (--home app as the app's identity), D82 (a
 //     member needs app.jump), J.6 (a root tab only in the user's own Terminal);
@@ -21,8 +21,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { brokerRunArgs, enterSpec, SESSION_BROKER_NAME } from '../dist/app-manager/SessionBroker.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { brokerRunArgs, enterSpec, SESSION_BROKER_NAME } from '../dist/sessions/SessionBroker.js';
+import { createExecutionContexts } from '../dist/sessions/index.js';
+import { appJumpPermission } from '../dist/auth/GrantStore.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { kernelHomeResolver } from '../dist/homes/HomeResolver.js';
@@ -127,23 +128,47 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
 
 const USERS = { default: { uid: 1000, gid: 1000, account: 'alice' }, 'u-bob': { uid: 100000, gid: 100000, account: 'bob' } };
 
-/** AppManager.sessionContext on a fake manager: the real resolver over a temp data dir. */
+/**
+ * sessionContext of the sessions module (stream D6; AppManager delegates to it) over fake ports:
+ * the real resolver over a temp data dir, the real D70 identity and app.jump reads over fake auth services.
+ */
 function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [] } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-sessions-'));
   const inst = { appId, instanceId: `${appId}-1`, owner, runAs: instRunAs, ...(instRunAs === 'app' ? { uid: 200001, gid: 200001 } : { uid: 0, gid: 0 }) };
-  const fake = {
-    instances: new Map([[inst.instanceId, inst]]),
-    registry: { getById: (id) => (id === appId ? { id: appId, environmentScope: 'global' } : undefined) },
-    installationRunAs: async () => ({ installationId: 'inst-1', runAs }),
-    runnerOf: () => ({ capabilities: () => runtime }),
+  const unused = (name) => () => { throw new Error(`${name} is not used by sessionContext`); };
+  const sessions = createExecutionContexts({
+    lifecycle: {
+      getInstance: (id) => (id === inst.instanceId ? inst : undefined),
+      getInstancesByApp: (id) => (id === appId ? [inst] : []),
+      getAllInstances: () => [inst],
+      instanceHome: () => null,
+      rememberInstanceHome: unused('rememberInstanceHome'),
+      poolHome: () => undefined,
+      instanceInfra: () => undefined,
+      runnerOf: () => ({ capabilities: () => runtime }),
+      sessionRuntimes: () => [],
+      homeRequest: unused('homeRequest'),
+      start: unused('start'), stop: unused('stop'), resolveRuntime: unused('resolveRuntime'),
+    },
+    catalog: {
+      getManifest: (id) => (id === appId ? { id: appId, environmentScope: 'global' } : undefined),
+      effectiveManifest: unused('effectiveManifest'), sourceModeOf: () => null, getScopeRegistry: unused('getScopeRegistry'),
+      ensureInstallation: async () => ({ installation: { installationId: 'inst-1', runAs } }),
+    },
     homes: kernelHomeResolver({
       dataDir, userIdentity: async (id) => USERS[id] ?? null,
       mayJumpApp: async (p, i) => grants.includes(`${p.userId}:${i}`),
     }),
-    mayJumpApp: async (userId, i) => grants.includes(`${userId}:${i}`),
-    userLinuxIdentity: async (id) => USERS[id] ?? null,
-  };
-  return { dataDir, ctx: (mode, caller) => AppManager.prototype.sessionContext.call(fake, inst.instanceId, { mode, caller }) };
+    identities: { identityFor: unused('identityFor') },
+    context: {},
+    auth: () => ({
+      identity: { getUser: async (id) => (USERS[id] ? { uid: USERS[id].uid, gid: USERS[id].gid, state: 'active' } : null) },
+      users: { getUser: async (id) => (USERS[id] ? { username: USERS[id].account } : null) },
+      grants: { get: async (subject, perm) => (grants.some((g) => { const [u, i] = g.split(':'); return u === subject.id && perm === appJumpPermission(i); }) ? [{ perm }] : null) },
+    }),
+    dataDir,
+  });
+  return { dataDir, ctx: (mode, caller) => sessions.sessionContext(inst.instanceId, { mode, caller }) };
 }
 const OWNER = { user: { userId: 'default', role: 'owner' } };
 const BOB = { user: { userId: 'u-bob', role: 'member' } };
@@ -294,7 +319,7 @@ test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump 
 // ─── J.6 root grants ──────────────────────────────────────────────────────
 
 test('J.6: a root grant is single use, bound to its user and instance, and expires', async () => {
-  const { RootGrants, isRootGrantToken } = await import('../dist/app-manager/rootTabs.js');
+  const { RootGrants, isRootGrantToken } = await import('../dist/sessions/rootTabs.js');
   let now = 1_000;
   const g = new RootGrants(() => now);
   const a = g.issue('default', 'com.aura.terminal-1');

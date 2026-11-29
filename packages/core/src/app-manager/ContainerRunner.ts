@@ -31,10 +31,10 @@ import {
 } from '../runtimes/spawn/systemTreeArgs.js';
 import { KEEP_RESTART_LABEL, keptAcrossRestart, type KeepSiblings } from './sidecarParking.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
-import type { ExecSession, SessionSpec } from './ExecBridge.js';
-import { ExecBridgeError } from './ExecBridge.js';
+import type { ExecSession, SessionSpec } from '../sessions/index.js';
+import { ExecBridgeError } from '../sessions/index.js';
 import { DockerApi, engineExec, engineLogs, type EngineClient } from './DockerApi.js';
-import { SessionBroker, stageSessionEnter } from './SessionBroker.js';
+import { SessionBroker, stageSessionEnter } from '../sessions/index.js';
 import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
 import { SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
 import type { InstanceSpawnContext } from './SandboxRunner.js';

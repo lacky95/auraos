@@ -31,10 +31,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Duplex } from 'node:stream';
-import { BASE_IMAGE } from './BaseImage.js';
-import type { EngineClient } from './DockerApi.js';
+import { BASE_IMAGE } from '../app-manager/BaseImage.js';
+import type { EngineClient } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
-import { engineSession } from './DockerApi.js';
+import { engineSession } from '../app-manager/DockerApi.js';
 import { DOCKER_SOCKET_PATH } from '../runtimes/spawn/socketArgs.js';
 
 const execFileAsync = promisify(execFile);

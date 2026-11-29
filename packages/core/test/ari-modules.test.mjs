@@ -202,7 +202,7 @@ test('RS (M5): a shutdown announced without restoring empties the record; one wi
 // ── 5b-2 D: the moved groups, driven by the kernel over the reference mock (no Docker) ─────────────
 
 test('D-X: the exec bridge reads logs through the runtime\'s `logs` and refuses a sidecar session without `workloads` (mock, no engine)', async () => {
-  const { ExecBridge } = await import('../dist/app-manager/ExecBridge.js');
+  const { ExecBridge } = await import('../dist/sessions/ExecBridge.js');
   const mock = mockProvider();
   await mock.runner.spawn('org.mock.app-2', 'org.mock.app', 4701, { id: 'org.mock.app' }, { instanceToken: { token: 't', nonce: 'n' } });
   const bridge = new ExecBridge({
