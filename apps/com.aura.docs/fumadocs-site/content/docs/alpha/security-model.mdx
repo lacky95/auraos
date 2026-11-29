@@ -67,7 +67,9 @@ These are planned for the beta. Until then, treat them as not provided:
 - **Not every rule refuses yet.** A permission outside the enforced set is
   still auto-granted with a warning, and the route access manifest refuses
   server-side calls only when the security option `access-enforce` is
-  `enforce` (calls through the App Host gateway are enforced in every mode).
+  `enforce`: the default of a new installation; an upgraded installation keeps
+  its mode, `report` unless you set it (calls through the App Host gateway are
+  enforced in every mode).
   `aura admin security` shows the value on your system
   ([Permissions reference](/docs/reference/permissions#manifest-permissions),
   [Access enforcement modes](/docs/core-concepts#access-enforcement-modes),

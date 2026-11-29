@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error ws has no type declarations in this workspace
@@ -29,7 +30,9 @@ import {
 } from '../server/access-bridge.mjs';
 import { dropServiceWorkerScope, stripSessionCookie, stripShellCredentials } from '../server/shell-credentials.mjs';
 import { attachWsProxy } from '../server/attach.mjs';
-import { ACCESS_MODES, accessMode, parseAccessMode, wouldEnforce } from '../server/access-mode.mjs';
+import {
+  ACCESS_MODES, accessMode, accessModeFile, migrateAccessModeFile, parseAccessMode, resetAccessModeCache, wouldEnforce,
+} from '../server/access-mode.mjs';
 import { enumerateRoutes } from './helpers/enumerateRoutes.ts';
 import { localSystemId } from '@aura/core/system-identity';
 /** The test data dir's own system id (D47): every resolved principal carries it. */
@@ -500,21 +503,73 @@ test('fail-open: a failing pipeline keeps the counts', async () => {
 
 // ── kill switch and body ────────────────────────────────────────────────────
 
-test('access mode: AURA_ACCESS_ENFORCE is off|report|enforce, default report', () => {
+/** Run `fn` with AURA_DATA_DIR at a fresh temp dir (`kv`: it holds an installation's KV state). */
+function withDataDir<T>(fn: (dir: string) => T, { kv = false } = {}): T {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-mode-'));
+  if (kv) { fs.mkdirSync(path.join(dir, 'kv', 'appendonlydir'), { recursive: true }); fs.writeFileSync(path.join(dir, 'kv', 'aura.rdb'), 'REDIS'); }
+  const prev = process.env['AURA_DATA_DIR'];
+  process.env['AURA_DATA_DIR'] = dir;
+  resetAccessModeCache();
+  try { return fn(dir); } finally {
+    if (prev === undefined) delete process.env['AURA_DATA_DIR']; else process.env['AURA_DATA_DIR'] = prev;
+    resetAccessModeCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('access mode: AURA_ACCESS_ENFORCE is off|report|enforce and wins; default enforce (Q-P8-3)', () => {
   assert.deepEqual([...ACCESS_MODES], ['off', 'report', 'enforce']);
-  assert.equal(withMode(undefined, accessMode), 'report');
-  assert.equal(withMode('', accessMode), 'report');
-  assert.equal(withMode(' Enforce ', accessMode), 'enforce');
-  assert.equal(withMode('off', accessMode), 'off');
+  withDataDir(() => {
+    assert.equal(withMode(undefined, accessMode), 'enforce', 'a new installation (no file, no KV state)');
+    assert.equal(withMode('', accessMode), 'enforce');
+    assert.equal(withMode(' Report ', accessMode), 'report');
+    assert.equal(withMode('off', accessMode), 'off');
+  });
   assert.equal(parseAccessMode('enforced'), null);
   const warn = console.warn;
   let warned = 0;
   console.warn = () => { warned += 1; };
   try {
-    assert.equal(withMode('enforced', accessMode), 'report', 'a typo is the default, never off');
-    withMode('nonsense', accessMode);
+    withDataDir(() => {
+      assert.equal(withMode('enforced', accessMode), 'enforce', 'a typo is the default, never off');
+      withMode('nonsense', accessMode);
+    }, { kv: true });
   } finally { console.warn = warn; }
   assert.ok(warned <= 1, 'an unknown value is logged once');
+});
+
+test('access mode: the first boot writes enforce on a new installation; an existing one keeps report (Q-P8-3)', () => {
+  withDataDir((dir) => {
+    const m = withMode(undefined, migrateAccessModeFile);
+    assert.deepEqual(m, { mode: 'enforce', reason: 'no-file', installation: 'new' });
+    assert.equal(fs.readFileSync(path.join(dir, 'aura', 'access-enforce'), 'utf8'), 'enforce\n');
+    // The embedded Valkey starts after the step: the next boot sees KV state AND the file, the file wins.
+    fs.mkdirSync(path.join(dir, 'kv', 'appendonlydir'), { recursive: true });
+    resetAccessModeCache();
+    assert.equal(withMode(undefined, migrateAccessModeFile), null, 'idempotent: a valid file is never touched');
+    assert.equal(withMode(undefined, accessMode), 'enforce');
+  });
+  withDataDir((dir) => {
+    assert.equal(withMode(undefined, accessMode), 'report', 'before the step, an upgraded installation already reads report');
+    assert.deepEqual(withMode(undefined, migrateAccessModeFile), { mode: 'report', reason: 'no-file', installation: 'existing' });
+    assert.equal(fs.readFileSync(accessModeFile(), 'utf8'), 'report\n');
+    assert.equal(path.dirname(path.dirname(accessModeFile())), dir);
+    assert.equal(withMode(undefined, accessMode), 'report');
+    assert.equal(withMode('enforce', accessMode), 'enforce', 'the host variable still wins');
+  }, { kv: true });
+  withDataDir((dir) => {
+    assert.equal(withMode('enforce', migrateAccessModeFile), null, 'AURA_ACCESS_ENFORCE decides: nothing written');
+    assert.equal(fs.existsSync(path.join(dir, 'aura', 'access-enforce')), false);
+    fs.mkdirSync(path.join(dir, 'aura'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'aura', 'access-enforce'), 'bogus\n');
+    assert.deepEqual(withMode(undefined, migrateAccessModeFile), { mode: 'report', reason: 'invalid-file', installation: 'existing' });
+  }, { kv: true });
+  withDataDir((dir) => {
+    fs.mkdirSync(path.join(dir, 'aura'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'aura', 'access-enforce'), 'off\n');
+    assert.equal(withMode(undefined, migrateAccessModeFile), null, 'an owner-set mode is kept');
+    assert.equal(withMode(undefined, accessMode), 'off');
+  }, { kv: true });
 });
 
 test('access mode: the env variable is read in exactly one place (D36)', () => {
