@@ -10,6 +10,17 @@ import { shellFetch } from '../lib/shellClient';
  * the owner GRANTED (locked, pop-up, and — phase 5 — scoped read access to
  * other senders); API keys for external REST callers; the audit trail.
  *
+ * Audit (D112, owner decision 9 A): two streams in one view, read with
+ * `GET /api/admin/audit` (`before` pages back): the admin trail (`audit:admin`:
+ * approvals, grant changes, revocations, expiry, first use) and the
+ * interface-call trail (`?stream=interface`, `audit:interface`: every
+ * delegated `interface.call` and `interface.refused`, filtered here by
+ * consumer, provider and tool). The retention line shows each stream's cap and,
+ * for the counted interface stream, how many entries were written, kept and
+ * trimmed, and how many could not be written. Entries never hold tool
+ * arguments or results; this page shows none of their detail beyond the named
+ * fields. Rows are built with DOM nodes (textContent), never parsed as HTML.
+ *
  * Phase 5, "Lock screen & history": per-sender lock-screen visibility
  * overrides, "hide all on the lock screen" and the retention period. These
  * are the user's preferences: written to `os/notifications`
@@ -304,13 +315,24 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
     <section class="acc-section">
       <div class="acc-head">
         <span class="acc-title">☰ Audit</span>
+        <button class="btn audit-stream" type="button" data-stream="admin" aria-pressed="true">CHANGES</button>
+        <button class="btn audit-stream" type="button" data-stream="interface" aria-pressed="false">INTERFACE CALLS</button>
         <button class="btn" id="btn-audit-refresh" type="button">REFRESH</button>
       </div>
+      <div class="row-inline" id="audit-filters" hidden>
+        <label>Consumer <input id="audit-f-consumer" type="text" list="audit-l-consumer" placeholder="any app" /></label>
+        <label>Provider <input id="audit-f-provider" type="text" list="audit-l-provider" placeholder="any provider" /></label>
+        <label>Tool <input id="audit-f-tool" type="text" list="audit-l-tool" placeholder="any tool" /></label>
+        <datalist id="audit-l-consumer"></datalist><datalist id="audit-l-provider"></datalist><datalist id="audit-l-tool"></datalist>
+      </div>
+      <p class="acc-note" id="audit-retention"></p>
       <table class="acc-table">
-        <thead><tr><th>TIME</th><th>ACTOR</th><th>ACTION</th><th>TARGET</th><th>OUTCOME</th></tr></thead>
+        <thead><tr id="audit-head"></tr></thead>
         <tbody id="audit-body"></tbody>
       </table>
-      <p class="acc-note">Who changed what: you (<code>user:&lt;id&gt;</code>, also for an app's request you approved), the host <code>operator</code>, or AuraOS (<code>system</code>).</p>
+      <div class="row-inline"><button class="btn" id="btn-audit-older" type="button" hidden>OLDER</button><span class="acc-note" id="audit-count"></span></div>
+      <p class="acc-note" id="audit-note-admin">Who changed what: you (<code>user:&lt;id&gt;</code>, also for an app's request you approved), the host <code>operator</code>, or AuraOS (<code>system</code>). Approvals, grant changes and revocations, including interface grants (requested, approved, revoked, expired, first use).</p>
+      <p class="acc-note" id="audit-note-interface" hidden>Every call an app made through an interface grant, and every refusal: the consumer app and instance, the provider's interface, the tool, the user and the result. Never the call's arguments or results. The filters apply to the entries loaded here; OLDER loads more.</p>
     </section>
 
     <p id="status"></p>
@@ -378,17 +400,96 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
           </tr>`).join('') : '<tr><td colspan="6" class="acc-note">No API keys.</td></tr>';
       }
 
-      async function loadAudit() {
-        const d = await owner('GET', '/api/admin/audit?limit=50');
-        $('audit-body').innerHTML = d.entries.length ? d.entries.map((e) => `
-          <tr>
-            <td class="acc-note">${esc(fmt(e.at))}</td>
-            <td>${esc(e.actor)}</td>
-            <td><code>${esc(e.action)}</code></td>
-            <td><code>${esc(e.target ?? '')}</code></td>
-            <td>${esc(e.outcome)}</td>
-          </tr>`).join('') : '<tr><td colspan="5" class="acc-note">No entries.</td></tr>';
+      // ── audit: both streams, one view (D112 9 A) ─────────────────────
+      const AUDIT_PAGE = 100;
+      function el(tag, attrs, ...kids) {
+        const n = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs || {})) { if (k === 'class') n.className = v; else n.setAttribute(k, v); }
+        for (const c of kids) if (c !== null && c !== undefined) n.append(c instanceof Node ? c : String(c));
+        return n;
       }
+      const code = (t) => el('code', {}, t ?? '');
+      const det = (e) => (e && e.detail && typeof e.detail === 'object' ? e.detail : {});
+      const streamTime = (id) => (typeof id === 'string' && /^\d+-\d+$/.test(id) ? Number(id.split('-')[0]) : null);
+      const AUDIT_STREAMS = {
+        admin: {
+          cols: ['TIME', 'ACTOR', 'ACTION', 'TARGET', 'OUTCOME'],
+          row: (e) => [fmt(e.at), e.actor, code(e.action), code(e.target), e.outcome],
+          cap: 'Keeps about the newest 10,000 changes (trimmed approximately; the trim is not counted).',
+        },
+        interface: {
+          cols: ['TIME', 'ACTION', 'CONSUMER', 'INTERFACE', 'TOOL', 'USER', 'RESULT'],
+          row: (e) => {
+            const x = det(e);
+            const res = e.action === 'interface.refused' ? `refused${x.reason ? `: ${x.reason}` : ''}` : `${x.result ?? e.outcome}${x.status ? ` (${x.status})` : ''}`;
+            return [fmt(e.at), code(e.action), el('span', { title: x.consumerInstance ?? '' }, x.consumer ?? '—'),
+              code(`${x.provider ?? '?'}/${x.interface ?? '?'}`), code(x.tool ?? '—'), x.user ?? '—',
+              el('span', { class: `pill ${e.action === 'interface.call' && x.result === 'allowed' ? 'on' : 'off'}` }, res)];
+          },
+        },
+      };
+      const audit = { stream: 'admin', entries: [], before: null, more: false, retention: null, unwritten: 0 };
+      const filters = () => ({ consumer: $('audit-f-consumer').value.trim(), provider: $('audit-f-provider').value.trim(), tool: $('audit-f-tool').value.trim() });
+      function auditMatches(e, f) {
+        const x = det(e);
+        return (!f.consumer || x.consumer === f.consumer) && (!f.provider || x.provider === f.provider || `${x.provider}/${x.interface}` === f.provider)
+          && (!f.tool || x.tool === f.tool);
+      }
+      function retentionText() {
+        const r = audit.retention;
+        if (!r) return AUDIT_STREAMS[audit.stream].cap || '';
+        const oldest = streamTime(r.oldest);
+        return `Keeps the newest ${Number(r.cap).toLocaleString()} entries. Written ${Number(r.written).toLocaleString()}, kept ${Number(r.retained).toLocaleString()}, `
+          + `trimmed ${Number(r.trimmed).toLocaleString()}${oldest ? `; oldest kept ${fmt(oldest)}` : ''}.`
+          + (audit.unwritten > 0 ? ` ${audit.unwritten} could not be written since the last AuraOS start (counted, without details).` : '');
+      }
+      function fillList(id, values) {
+        $(id).replaceChildren(...[...new Set(values.filter(Boolean))].sort().map((v) => el('option', { value: v })));
+      }
+      function renderAudit() {
+        const def = AUDIT_STREAMS[audit.stream];
+        const iface = audit.stream === 'interface';
+        $('audit-head').replaceChildren(...def.cols.map((c) => el('th', {}, c)));
+        $('audit-filters').hidden = !iface;
+        $('audit-note-admin').hidden = iface;
+        $('audit-note-interface').hidden = !iface;
+        document.querySelectorAll('.audit-stream').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.stream === audit.stream)));
+        $('audit-retention').textContent = retentionText();
+        if (iface) {
+          fillList('audit-l-consumer', audit.entries.map((e) => det(e).consumer));
+          fillList('audit-l-provider', audit.entries.map((e) => det(e).provider && `${det(e).provider}/${det(e).interface}`));
+          fillList('audit-l-tool', audit.entries.map((e) => det(e).tool));
+        }
+        const f = filters();
+        const shown = iface ? audit.entries.filter((e) => auditMatches(e, f)) : audit.entries;
+        const body = $('audit-body');
+        body.replaceChildren(...(shown.length
+          ? shown.map((e) => el('tr', {}, ...def.row(e).map((c) => el('td', {}, c))))
+          : [el('tr', {}, el('td', { colspan: String(def.cols.length), class: 'acc-note' }, 'No entries.'))]));
+        $('btn-audit-older').hidden = !audit.more;
+        $('audit-count').textContent = shown.length === audit.entries.length ? `${audit.entries.length} loaded` : `${shown.length} of ${audit.entries.length} loaded`;
+      }
+      async function loadAudit(older = false) {
+        const q = new URLSearchParams({ limit: String(AUDIT_PAGE) });
+        if (audit.stream !== 'admin') q.set('stream', audit.stream);
+        if (older && audit.before) q.set('before', audit.before);
+        const r = await owner('GET', `/api/admin/audit?${q}`);
+        const entries = Array.isArray(r.entries) ? r.entries : [];
+        audit.entries = older ? audit.entries.concat(entries) : entries;
+        audit.before = entries.length ? entries[entries.length - 1].id : audit.before;
+        audit.more = entries.length === AUDIT_PAGE;
+        audit.retention = r.retention && typeof r.retention === 'object' ? r.retention : null;
+        audit.unwritten = Number(r.unwritten) || 0;
+        renderAudit();
+      }
+      document.querySelectorAll('.audit-stream').forEach((b) => b.addEventListener('click', () => {
+        if (audit.stream === b.dataset.stream) return;
+        Object.assign(audit, { stream: b.dataset.stream, entries: [], before: null, more: false, retention: null, unwritten: 0 });
+        renderAudit();
+        loadAudit().catch((err) => setStatus(`ERROR — audit: ${err.message}`, 'error'));
+      }));
+      ['audit-f-consumer', 'audit-f-provider', 'audit-f-tool'].forEach((id) => $(id).addEventListener('input', renderAudit));
+      $('btn-audit-older').addEventListener('click', () => { loadAudit(true).catch((err) => setStatus(`ERROR — audit: ${err.message}`, 'error')); });
 
       async function loadAll() {
         try {
@@ -456,7 +557,7 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
           setStatus(err.message === 'cancelled' ? 'Not approved — nothing changed.' : `ERROR — ${err.message}`, err.message === 'cancelled' ? undefined : 'error');
         }
       });
-      $('btn-audit-refresh').addEventListener('click', () => { loadAudit().catch(() => {}); });
+      $('btn-audit-refresh').addEventListener('click', () => { loadAudit().catch((err) => setStatus(`ERROR — audit: ${err.message}`, 'error')); });
 
       // ---- notifications.read grants (phase 5) ----------------------------
       let readApp = null;

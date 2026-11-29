@@ -182,3 +182,52 @@ test('the Interface Registry keeps iface for get; grants is its own resource', (
   assert.match(expiryText(1_000, 2_000), /expired/);
   assert.match(expiryText(2_000 + 90 * 60_000, 2_000), /in 2 h/);
 });
+
+// D112 9 A: `aura admin audit` reads both streams, filters interface calls, shows retention, pages back.
+test('admin audit --stream interface: filters by consumer, provider and tool; retention and trim; never arguments', async () => {
+  const at = Date.UTC(2026, 10, 29, 12, 0, 0);
+  const call = (id: string, consumer: string, tool: string, result = 'allowed') => ({
+    id, at, actor: 'app:x', action: 'interface.call', outcome: 'ok',
+    detail: { consumer, consumerInstance: `${consumer}-1`, provider: 'com.aura.aurashelld', interface: 'shell', user: 'default', tool, result },
+  });
+  const seen = await fakeShell((r) => (r.url.startsWith('/api/admin/audit')
+    ? [200, {
+      stream: 'interface',
+      entries: [
+        call('1700-0', 'io.example.chat', 'focus_window'),
+        call('1699-0', 'io.example.chat', 'start_app', 'rpc-error'),
+        call('1698-0', 'io.example.other', 'focus_window'),
+        { id: '1697-0', at, actor: 'app:x', action: 'interface.refused', outcome: 'denied', detail: { consumer: 'io.example.chat', provider: 'com.aura.aurashelld', interface: 'shell', tool: 'stop_process', reason: 'tool-not-granted' } },
+      ],
+      retention: { key: 'audit:interface', cap: 50000, written: 50010, retained: 50000, trimmed: 10, oldest: '1600-0' },
+      unwritten: 2,
+    }]
+    : [404, {}]));
+  const out = await run('admin', 'audit', '--stream', 'interface', '--consumer', 'io.example.chat', '--provider', 'com.aura.aurashelld/shell', '-n', '4');
+  const q = new URL(`http://x${seen[0]!.url}`).searchParams;
+  assert.deepEqual(Object.fromEntries(q), { limit: '4', stream: 'interface' });
+  assert.match(out, /TIME\s+ACTION\s+CONSUMER\s+INTERFACE\s+TOOL\s+USER\s+RESULT/);
+  assert.match(out, /interface\.call\s+io\.example\.chat\s+com\.aura\.aurashelld\/shell\s+focus_window\s+default\s+allowed/);
+  assert.match(out, /start_app\s+default\s+rpc-error/);
+  assert.match(out, /interface\.refused\s+io\.example\.chat .*stop_process .*refused: tool-not-granted/);
+  assert.doesNotMatch(out, /io\.example\.other/, 'filtered by consumer');
+  assert.match(out, /kept 50000 of at most 50000 · written 50010 · trimmed 10 · 2 not written since the last start/);
+  assert.match(out, /older: aura admin audit --stream interface -n 4 --before 1697-0/);
+  const byTool = await run('admin', 'audit', '--stream', 'interface', '--tool', 'focus_window');
+  assert.match(byTool, /io\.example\.other/);
+  assert.doesNotMatch(byTool, /start_app|stop_process/);
+});
+
+test('admin audit: the admin stream by default, --before pages back; filters need --stream interface', async () => {
+  const seen = await fakeShell((r) => (r.url.startsWith('/api/admin/audit')
+    ? [200, { entries: [{ id: '5-0', at: Date.UTC(2026, 10, 29), actor: 'user:default', action: 'interface.grant.revoked', target: 'app:io.example.chat', outcome: 'ok' }] }]
+    : [404, {}]));
+  const out = await run('admin', 'audit', '--before', '9-0');
+  assert.deepEqual(Object.fromEntries(new URL(`http://x${seen[0]!.url}`).searchParams), { limit: '30', before: '9-0' });
+  assert.match(out, /user:default\s+interface\.grant\.revoked\s+app:io\.example\.chat\s+ok/);
+  assert.match(out, /keeps about the newest 10000 changes/);
+  const before = seen.length;
+  await assert.rejects(run('admin', 'audit', '--tool', 'x'), /exit 1/);
+  await assert.rejects(run('admin', 'audit', '--stream', 'calls'), /exit 1/);
+  assert.equal(seen.length, before, 'usage errors never reach the shell');
+});

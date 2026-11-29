@@ -184,24 +184,82 @@ export function registerAdmin(program: Command): void {
     .command('audit')
     .description('The audit trail, newest first: who (the owner or the host operator) changed what.')
     .option('-n, --limit <n>', 'entries', '30')
-    .action(async (opts: { limit: string }) => {
-      const { entries } = await api.get<{ entries: Array<{ at: number; actor: string; action: string; target?: string; outcome: string; detail?: unknown }> }>(
-        `/api/admin/audit?limit=${encodeURIComponent(opts.limit)}`);
-      if (entries.length === 0) { info('no audit entries'); return; }
-      console.log(table(entries.map((e) => ({
-        TIME: fmtTime(e.at),
-        ACTOR: e.actor,
-        ACTION: e.action,
-        TARGET: e.target ?? '-',
-        OUTCOME: e.outcome === 'ok' ? e.outcome : color.yellow(e.outcome),
-        DETAIL: e.detail ? JSON.stringify(e.detail) : '',
-      }))));
-    });
+    .option('--stream <name>', 'admin (default: changes) or interface (calls through interface grants)')
+    .option('--consumer <app>', 'interface: only calls of this app')
+    .option('--provider <app>', 'interface: only calls to this provider (<app> or <app>/<interface>)')
+    .option('--tool <name>', 'interface: only calls of this tool')
+    .option('--before <id>', 'older entries: start before this entry id')
+    .action(auditCmd);
 
   registerAdminSecurity(admin);
   registerAdminHomes(admin);
   registerAdminUsers(admin);
   registerAdminApps(admin);
+}
+
+interface AuditEntryDto { id?: string; at: number; actor: string; action: string; target?: string; outcome: string; detail?: Record<string, unknown> }
+interface AuditRetentionDto { key: string; cap: number; written: number; retained: number; trimmed: number; oldest: string | null }
+
+export interface AuditOpts { limit: string; stream?: string; consumer?: string; provider?: string; tool?: string; before?: string }
+
+/** Whether an interface-call entry matches the filters (consumer, provider or provider/interface, tool). */
+export function auditMatches(e: AuditEntryDto, o: Pick<AuditOpts, 'consumer' | 'provider' | 'tool'>): boolean {
+  const x = e.detail ?? {};
+  return (!o.consumer || x['consumer'] === o.consumer)
+    && (!o.provider || x['provider'] === o.provider || `${String(x['provider'])}/${String(x['interface'])}` === o.provider)
+    && (!o.tool || x['tool'] === o.tool);
+}
+
+/**
+ * `aura admin audit` (D112 9 A: two streams). `admin`: the owner's changes.
+ * `interface`: every call and refusal through an interface grant, never its
+ * arguments or results; the filters apply to the entries read (`-n`, up to
+ * 1000; `--before` pages back), and the retention line says how many the cap
+ * trimmed. Same API and view as Settings → Notifications & access → Audit.
+ */
+async function auditCmd(opts: AuditOpts): Promise<void> {
+  const stream = opts.stream ?? 'admin';
+  if (stream !== 'admin' && stream !== 'interface') fail('--stream is admin or interface');
+  if (stream === 'admin' && (opts.consumer || opts.provider || opts.tool)) fail('--consumer / --provider / --tool apply to --stream interface');
+  const q = new URLSearchParams({ limit: opts.limit });
+  if (stream !== 'admin') q.set('stream', stream);
+  if (opts.before) q.set('before', opts.before);
+  const r = await api.get<{ entries: AuditEntryDto[]; retention?: AuditRetentionDto; unwritten?: number }>(`/api/admin/audit?${q}`);
+  const entries = stream === 'interface' ? r.entries.filter((e) => auditMatches(e, opts)) : r.entries;
+  if (entries.length === 0) info(r.entries.length ? `none of the ${r.entries.length} entries read matches` : 'no audit entries');
+  else if (stream === 'admin') {
+    console.log(table(entries.map((e) => ({
+      TIME: fmtTime(e.at),
+      ACTOR: e.actor,
+      ACTION: e.action,
+      TARGET: e.target ?? '-',
+      OUTCOME: e.outcome === 'ok' ? e.outcome : color.yellow(e.outcome),
+      DETAIL: e.detail ? JSON.stringify(e.detail) : '',
+    }))));
+  } else {
+    const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '-');
+    console.log(table(entries.map((e) => {
+      const x = e.detail ?? {};
+      const result = e.action === 'interface.refused' ? `refused${x['reason'] ? `: ${s(x['reason'])}` : ''}` : `${s(x['result'] ?? e.outcome)}${x['status'] ? ` (${s(x['status'])})` : ''}`;
+      return {
+        TIME: fmtTime(e.at),
+        ACTION: e.action,
+        CONSUMER: s(x['consumer']),
+        INTERFACE: `${s(x['provider'])}/${s(x['interface'])}`,
+        TOOL: s(x['tool']),
+        USER: s(x['user']),
+        RESULT: x['result'] === 'allowed' ? result : color.yellow(result),
+      };
+    })));
+  }
+  const ret = r.retention;
+  if (ret) {
+    info(color.dim(`kept ${ret.retained} of at most ${ret.cap} · written ${ret.written} · trimmed ${ret.trimmed}${r.unwritten ? ` · ${r.unwritten} not written since the last start` : ''}`));
+  } else if (stream === 'admin') {
+    info(color.dim('keeps about the newest 10000 changes'));
+  }
+  const last = r.entries.at(-1)?.id;
+  if (last && r.entries.length >= Number(opts.limit)) info(color.dim(`older: aura admin audit${stream === 'admin' ? '' : ` --stream ${stream}`} -n ${opts.limit} --before ${last}`));
 }
 
 interface SecurityOptionDto {
