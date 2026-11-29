@@ -68,8 +68,9 @@ test('toolsGrant follows the owner, not the helper name', () => {
   assert.equal(toolsGrant(['bash'], 'codex-code-mode-host', CODEX), false);
   assert.equal(toolsGrant(['codex', '#'], 'codex-code-mode-host', CODEX), false);
   assert.equal(toolsGrant(['*'], 'codex-code-mode-host', CODEX), true);
-  // claude-code aliasing and plain tools keep working untouched.
-  assert.equal(toolsGrant(['claude-code'], 'claude'), true);
+  // Plain tools keep working untouched; a name is never aliased to another (D96).
+  assert.equal(toolsGrant(['some-tool'], 'some-tool'), true);
+  assert.equal(toolsGrant(['some-tool-alias'], 'some-tool'), false);
   assert.equal(toolsGrant(['docker'], 'docker'), true);
 });
 

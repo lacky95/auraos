@@ -11,7 +11,7 @@ what is specific to Terminal.
 
 ## What it is
 
-System terminal with AI toolchain access.
+System terminal and execution environment: shell sessions in your apps' sandboxes and the AuraOS CLI.
 
 - An Astro app on the default app path (`auraAppIntegration()`, SDK lifecycle factories).
 - Built-in apps are read-only on an installed AuraOS; they change only in the AuraOS repo, on a branch.

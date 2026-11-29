@@ -157,7 +157,7 @@ test('dev new: a git repo with an initial commit of the files, AGENTS.md + one-l
   assert.match(agents, /## Source changes/);
   assert.match(agents, /aura dev patch start com\.example\.hello/);
   assert.doesNotMatch(agents, /\{\{[A-Z_]+\}\}/, 'every placeholder is filled in');
-  assert.ok(Buffer.byteLength(agents) <= 28 * 1024, 'the primer fits the 28 KiB agents-docs budget');
+  assert.ok(Buffer.byteLength(agents) <= 28 * 1024, 'the primer stays short (28 KiB guideline)');
   assert.match(readFileSync(join(dest, '.gitignore'), 'utf-8'), /^node_modules\/$/m);
   const manifest = JSON.parse(readFileSync(join(dest, 'app.manifest.json'), 'utf-8'));
   assert.deepEqual(manifest.source, { defaultMode: 'closed' });

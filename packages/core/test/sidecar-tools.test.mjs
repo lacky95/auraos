@@ -46,12 +46,13 @@ test('helpers travel with their owner and never alone', () => {
   assert.deepEqual(r.ignored, ['codex']);
 });
 
-test('claude-code is the claude binary; an empty request holds nothing', () => {
-  assert.deepEqual(effectiveSidecarTools(['claude-code'], ['claude'], [], ['claude'], {}).effective, ['claude']);
+test('a tools[] entry is the binary name, no alias (D96); an empty request holds nothing', () => {
+  assert.deepEqual(effectiveSidecarTools(['mytool'], ['mytool'], [], ['mytool'], {}).effective, ['mytool']);
+  assert.deepEqual(effectiveSidecarTools(['mytool-alias'], ['mytool'], [], ['mytool'], {}).effective, []);
   assert.deepEqual(effectiveSidecarTools(['jq'], [], [], installed, helpers), { effective: [], ignored: [] });
 });
 
 test('tool-name validation', () => {
-  for (const ok of ['jq', '*', '#', 'claude-code', 'g++', 'python3.12']) assert.ok(SIDECAR_TOOL_RE.test(ok), ok);
+  for (const ok of ['jq', '*', '#', 'some-tool', 'g++', 'python3.12']) assert.ok(SIDECAR_TOOL_RE.test(ok), ok);
   for (const bad of ['', '../x', 'a/b', '-x', 'a b', '.hidden']) assert.ok(!SIDECAR_TOOL_RE.test(bad), bad);
 });

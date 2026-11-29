@@ -86,7 +86,7 @@ the shell streams to the app; apps never see the browser directly.
 | App | Role | Notable manifest fields |
 |---|---|---|
 | `com.aura.docs` | This site. Raw-runtime Next.js + fumadocs, with an MCP server at `/mcp`. | `runtime: "raw"`, `provides: [{ kind: "http/mcp" }]` |
-| `com.aura.terminal` | TTY over WebSocket via PTY. | `instanceMode: "multi"`, `tools: ["bash", "node", "git", "claude-code", "aura", "*"]` |
+| `com.aura.terminal` | TTY over WebSocket via PTY. | `instanceMode: "multi"`, `tools: ["*", "aura", "bash", "git", "node"]` |
 | `com.aura.console` | Log viewer + WS persistence. | `autoStart: true`, `backgroundService: true` |
 | `com.aura.settings` | Theme, workspaces, keymap, apps. | Content provider, `system.theme.broadcast` perm |
 | `com.aura.notepad` | Multi-activity shared state. | `activityMode: "multi"`, `defaultLaunch: "new-activity"` |

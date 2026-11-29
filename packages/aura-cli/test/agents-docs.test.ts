@@ -1,6 +1,7 @@
 // Agent instruction files (D51, D97): AGENTS.md holds the guidance, CLAUDE.md
-// is exactly `@AGENTS.md`, and the chain stays inside the budget agents read
-// (Codex stops adding project docs at 32 KiB; the D97 budget is 28 KiB).
+// is exactly `@AGENTS.md`. Keep primers short (28 KiB guideline): the shipped
+// template must fit it; a repo chain over it is a warning (D96 RC3: no gate
+// tracks one tool's limit).
 // Covers the app template `aura dev new` copies and every system app in apps/.
 // (`tools/dep-check.mjs` rule `agents-docs` checks the repo's own chains.)
 //
@@ -46,7 +47,7 @@ test('the app template has AGENTS.md, CLAUDE.md is exactly @AGENTS.md, and AGENT
   assert.deepEqual([...placeholders].sort(), ['{{APP_ID}}', '{{APP_NAME}}'], 'only the placeholders dev new fills in for AGENTS.md');
 });
 
-test('every system app has AGENTS.md and a CLAUDE.md that is exactly @AGENTS.md, within the chain budget', () => {
+test('every system app has AGENTS.md and a CLAUDE.md that is exactly @AGENTS.md (chain length: a warning)', (t) => {
   const apps = systemApps();
   assert.ok(apps.length > 0, 'found the system apps');
   const rootDoc = join(ROOT, 'AGENTS.md');
@@ -56,6 +57,6 @@ test('every system app has AGENTS.md and a CLAUDE.md that is exactly @AGENTS.md,
     assert.ok(existsSync(doc), `${app}/AGENTS.md exists`);
     assert.equal(readFileSync(join(ROOT, app, 'CLAUDE.md'), 'utf8'), POINTER, `${app}/CLAUDE.md is exactly @AGENTS.md`);
     const chain = rootBytes + statSync(doc).size;
-    assert.ok(chain <= BUDGET, `${app} chain (root + app AGENTS.md) is ${chain} bytes (budget ${BUDGET})`);
+    if (chain > BUDGET) t.diagnostic(`WARN keep primers short: ${app} chain (root + app AGENTS.md) is ${chain} bytes (guideline ${BUDGET})`);
   }
 });

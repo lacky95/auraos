@@ -1,4 +1,4 @@
-import { TOOL_MARKERS, resolveToolBinaries, toolBinaryName, type SidecarMap } from '../capabilities/tool-allowlist.js';
+import { TOOL_MARKERS, resolveToolBinaries, type SidecarMap } from '../capabilities/tool-allowlist.js';
 
 /**
  * The tools an OS sidecar with its OWN allowlist dir gets (template
@@ -34,7 +34,7 @@ export function effectiveSidecarTools(
   // (`*`), not asks — only plain allow-lists can name a tool the app lacks.
   const ignored = [...new Set(lists
     .filter((l) => !l.some((t) => TOOL_MARKERS.has(t)))
-    .flatMap((l) => l.filter((t) => !app.has(toolBinaryName(t)))))].sort();
+    .flatMap((l) => l.filter((t) => !app.has(t))))].sort();
   return { effective, ignored };
 }
 

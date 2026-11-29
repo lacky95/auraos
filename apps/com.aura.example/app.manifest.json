@@ -12,7 +12,6 @@
   "tools": [
     "bash",
     "git",
-    "htop",
-    "claude"
+    "htop"
   ]
 }

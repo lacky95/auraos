@@ -5,7 +5,7 @@
   "icon": "T",
   "version": "0.1.0",
   "auraContract": 1,
-  "description": "System terminal with AI toolchain access",
+  "description": "System terminal and execution environment: shell sessions in your apps' sandboxes and the AuraOS CLI",
   "category": "system",
   "permissions": [
     "storage.read",
@@ -26,9 +26,7 @@
     "bash",
     "git",
     "node",
-    "claude-code",
-    "adb",
-    "copilot"
+    "adb"
   ],
   "provides": [
     {

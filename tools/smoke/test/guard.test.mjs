@@ -15,7 +15,7 @@ const CANARY = 'CANARY-SECRET-VALUE';
 
 const appsFixture = () => [
   {
-    manifest: { id: 'com.aura.terminal', permissions: ['apps.mount', 'apps.port'] },
+    manifest: { id: 'com.aura.terminal', category: 'system', permissions: ['apps.mount', 'apps.port'] },
     instances: [
       { instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', state: 'resumed', inPool: false, sidecarCount: 1 },
       { instanceId: 'com.aura.terminal-3', appId: 'com.aura.terminal', state: 'resumed', inPool: true, sidecarCount: 0 },
@@ -23,8 +23,8 @@ const appsFixture = () => [
     activities: [{ activityId: 'com.aura.terminal#a1', title: CANARY }],
   },
   {
-    manifest: { id: 'io.lakner.terminalx', permissions: [] },
-    instances: [{ instanceId: 'io.lakner.terminalx', appId: 'io.lakner.terminalx', state: 'resumed', sandbox: 'proot', sidecarCount: 0 }],
+    manifest: { id: 'com.example.optional', permissions: [] },
+    instances: [{ instanceId: 'com.example.optional', appId: 'com.example.optional', state: 'resumed', sandbox: 'proot', sidecarCount: 0 }],
     activities: [],
   },
   { manifest: { id: 'io.lakner.trilium' }, instances: [{ instanceId: 'io.lakner.trilium-1', appId: 'io.lakner.trilium', state: 'stopped' }], activities: [] },
@@ -186,10 +186,9 @@ async function fakeShell(overrides = {}) {
     '/api/proxy/com.aura.terminal-2/api/sessions': { sessions: [{ id: 'com.aura.terminal-2#1', title: CANARY }], reserved: [CANARY] },
     '/api/interfaces?consumers=0': { interfaces: [
       { appId: 'com.aura.terminal', name: 'terminal', kind: 'http/mcp', status: 'live', description: CANARY },
-      { appId: 'io.lakner.excalidraw', name: 'mcp', kind: 'http/mcp', status: 'live' },
+      { appId: 'com.example.optional', name: 'mcp', kind: 'http/mcp', status: 'live' },
     ], consumers: [] },
     '/api/flights': [],
-    '/api/instances/io.lakner.terminalx/status': { instance: { instanceId: 'io.lakner.terminalx', sandbox: 'proot' }, health: { error: CANARY } },
     '/api/nexus/installed': [{ manifest: { id: 'com.aura.terminal', description: CANARY } }],
     '/api/notifications': { items: [{ title: CANARY, text: CANARY }] },
     '/api/hosts': { hosts: [] },
@@ -267,26 +266,51 @@ test('the state guard fails when a session appears during the run', async () => 
   }
 });
 
-test('optional apps skip on a test instance and stay strict on live', async () => {
-  const apps = appsFixture().filter((a) => a.manifest.id !== 'io.lakner.terminalx');
-  const shell = await fakeShell({
-    '/api/apps': apps,
-    '/api/interfaces?consumers=0': { interfaces: [{ appId: 'com.aura.terminal', name: 'terminal', kind: 'http/mcp', status: 'live' }] },
-    '/api/instances/io.lakner.terminalx/status': { error: 'not found' },
-  });
-  const run = async (tier) => {
+test('optional apps are recorded when present and skipped when absent, never failed, on every tier (D96)', async () => {
+  const run = async (shell, tier) => {
     const guard = createGuard();
     const report = await runSmoke({ client: createClient({ target: shell.url, guard }), guard, tier, env: {}, deps: NO_CLI });
-    return Object.fromEntries(report.results.map((x) => [x.id, x.status]));
+    return Object.fromEntries(report.results.map((x) => [x.id, x]));
   };
+  const present = await fakeShell();
+  const absent = await fakeShell({
+    '/api/apps': appsFixture().filter((a) => a.manifest.id !== 'com.example.optional'),
+    '/api/interfaces?consumers=0': { interfaces: [{ appId: 'com.aura.terminal', name: 'terminal', kind: 'http/mcp', status: 'live' }] },
+  });
+  const down = await fakeShell({
+    '/api/interfaces?consumers=0': { interfaces: [
+      { appId: 'com.aura.terminal', name: 'terminal', kind: 'http/mcp', status: 'live' },
+      { appId: 'com.example.optional', name: 'mcp', kind: 'http/mcp', status: 'down' },
+    ] },
+  });
   try {
-    const instance = await run('test-instance');
-    assert.equal(instance.interfaces, 'pass');
-    assert.equal(instance['interfaces-excalidraw'], 'skip');
-    assert.equal(instance['terminalx-status'], 'skip');
-    const live = await run('live');
-    assert.equal(live.interfaces, 'fail');
-    assert.equal(live['terminalx-status'], 'fail');
+    for (const tier of ['live', 'test-instance']) {
+      const p = await run(present, tier);
+      assert.equal(p.interfaces.status, 'pass');
+      assert.equal(p['interfaces-optional'].status, 'pass');
+      assert.match(p['interfaces-optional'].detail, /1 interface\(s\) of optional apps, 1 live/);
+      const a = await run(absent, tier);
+      assert.equal(a.interfaces.status, 'pass');
+      assert.equal(a['interfaces-optional'].status, 'skip');
+      const d = await run(down, tier);
+      assert.equal(d['interfaces-optional'].status, 'pass', 'an optional app that is down never fails the run');
+      assert.ok(!Object.values(d).some((x) => x.status === 'fail'), JSON.stringify(Object.values(d).filter((x) => x.status === 'fail')));
+    }
+  } finally {
+    await present.close();
+    await absent.close();
+    await down.close();
+  }
+});
+
+test('the run needs no agent: no agent binary, credential file or product name is consulted (D96)', async () => {
+  const shell = await fakeShell();
+  try {
+    const guard = createGuard();
+    const report = await runSmoke({ client: createClient({ target: shell.url, guard }), guard, env: { APP_ID: 'com.aura.terminal', PATH: '' }, deps: NO_CLI });
+    assert.equal(report.summary.fail, 0, JSON.stringify(report.results.filter((x) => x.status === 'fail')));
+    assert.ok(!report.results.some((x) => /claude|codex|terminalx|excalidraw/i.test(`${x.id} ${x.detail}`)));
+    assert.ok(!ALLOWED_LIVE_REQUESTS.some((x) => /lakner|terminalx/i.test(x.path ?? x.template)));
   } finally {
     await shell.close();
   }

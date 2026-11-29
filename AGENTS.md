@@ -14,7 +14,7 @@ Higher levels state principles; lower levels the specifics. Don't repeat a rule 
 **How agents find these files** (verified 2026-11-26):
 - **Start your session at the worktree root.**
 - **Claude Code** loads the root file at start and each nested `CLAUDE.md` (with its `@AGENTS.md`) when it reads a file there. Started in a subdirectory, it resolves the ancestors' `@AGENTS.md` only after a one-time approval of external imports (never given in `claude -p`).
-- **Codex** joins `AGENTS.md` from the git root down to the working directory and stops at 32 KiB. `pnpm arch` keeps every chain under 28 KiB.
+- **Codex** joins `AGENTS.md` from the git root down to the working directory up to a size limit. Keep primers short: `pnpm arch` warns when a chain passes 28 KiB.
 
 ## What AuraOS is (architecture in one screen)
 
