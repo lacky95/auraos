@@ -195,6 +195,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     try { state.opts.early?.(dataDir); }
     catch (err) { console.warn(`[boot] early step failed: ${(err as Error).message}`); }
     st.systemMode = safe(() => state.opts.systemMode?.() ?? null, st.systemMode);
+    st.accessMode = safe(() => state.opts.accessMode?.() ?? null, st.accessMode);
 
     // 2. Embedded Valkey before anything reads OS state.
     await kvServer.start({ dataDir: `${dataDir}/kv` });

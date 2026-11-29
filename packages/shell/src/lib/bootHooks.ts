@@ -14,7 +14,7 @@
  */
 import * as core from '@aura/core';
 import type { BootEntry, BootHook, SystemHandle } from '@aura/core';
-import { accessMode } from '../../server/access-mode.mjs';
+import { accessMode, migrateAccessModeFile, type AccessModeMigration } from '../../server/access-mode.mjs';
 import { isDeveloperMode, migrateSystemModeFile, systemMode, type SystemModeMigration } from './systemMode.ts';
 import { startOnboarding, type OnboardingHandle } from './onboarding/index.js';
 import { ensureSdkPublished } from './sdkBootstrap.js';
@@ -27,6 +27,8 @@ installRelaySigner(() => { try { return core.getAppManager() as unknown as Relay
 let onboarding: OnboardingHandle | null = null;
 /** Phase 6 G (D60): written before anything reads the mode (bootSystem `early`); audited once the KV is up. */
 let modeMigration: SystemModeMigration | null = null;
+/** Q-P8-3: the access mode's switch file, written in the same early step (enforce new, report existing). */
+let accessMigration: AccessModeMigration | null = null;
 
 export const SHELL_BOOT_HOOKS: readonly BootHook[] = [
   {
@@ -35,6 +37,15 @@ export const SHELL_BOOT_HOOKS: readonly BootHook[] = [
       if (!modeMigration) return;
       await core.getAuthServices().audit.record({
         by: { kind: 'system' }, action: 'system-mode.migrated', target: 'system:mode', outcome: 'ok', detail: { ...modeMigration },
+      });
+    },
+  },
+  {
+    name: 'access-mode-migration-audit', layer: 'server', phase: 'beforeApps',
+    run: async () => {
+      if (!accessMigration) return;
+      await core.getAuthServices().audit.record({
+        by: { kind: 'system' }, action: 'access-mode.migrated', target: 'system:access-mode', outcome: 'ok', detail: { ...accessMigration },
       });
     },
   },
@@ -90,8 +101,9 @@ export function bootShell(entry: BootEntry): SystemHandle {
   return core.bootSystem({
     entry,
     hooks: [...SHELL_BOOT_HOOKS],
-    // A checkout install with no mode file keeps developer (D60), before anything reads the mode.
-    early: () => { modeMigration = migrateSystemModeFile(); },
+    // A checkout install with no mode file keeps developer (D60), and an installation without an access
+    // mode file gets enforce (new) or keeps report (it ran before, Q-P8-3), before anything reads either.
+    early: () => { modeMigration = migrateSystemModeFile(); accessMigration = migrateAccessModeFile(); },
     developerMode: isDeveloperMode,
     systemMode: () => systemMode(),
     accessMode: () => accessMode(),
