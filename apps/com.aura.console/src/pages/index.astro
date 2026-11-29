@@ -160,7 +160,7 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
     }
     footer .meta { color: var(--aura-color-text-dim); }
     footer .meta b { color: var(--aura-color-secondary); font-weight: normal; }
-    footer button {
+    footer button, .copy-panel button {
       background: transparent;
       border: 1px solid var(--aura-color-border);
       color: var(--aura-color-text-dim);
@@ -172,7 +172,41 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       text-transform: uppercase;
       transition: color 0.1s, border-color 0.1s;
     }
-    footer button:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+    footer button:hover, .copy-panel button:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+
+    /* Last copy fallback: the text, selected, for a manual copy (Ctrl/Cmd+C, long-press). */
+    .copy-panel {
+      position: fixed;
+      inset: auto 10px 34px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      background: var(--aura-color-surface);
+      border: 1px solid var(--aura-color-primary);
+      box-shadow: var(--aura-glow-subtle);
+      z-index: 10;
+    }
+    .copy-panel[hidden] { display: none; }
+    .copy-panel-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.55rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--aura-color-text-dim);
+    }
+    .copy-panel textarea {
+      height: 40vh;
+      resize: vertical;
+      background: var(--aura-color-bg);
+      color: var(--aura-color-text);
+      border: 1px solid var(--aura-color-border);
+      font-family: inherit;
+      font-size: 0.65rem;
+      padding: 6px;
+    }
 
     .empty {
       color: var(--aura-color-text-dim);
@@ -319,6 +353,15 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
     <button id="copy-btn" title="Copy visible entries as text">COPY</button>
     <button id="clear-btn" title="Clear current buffer">CLEAR</button>
   </footer>
+
+  <div class="copy-panel" id="copy-panel" hidden role="dialog" aria-label="Copy log text">
+    <div class="copy-panel-head">
+      <span>Clipboard blocked here: text is selected, copy it with Ctrl/Cmd+C or long-press</span>
+      <span style="flex:1;"></span>
+      <button id="copy-panel-close" title="Close">CLOSE</button>
+    </div>
+    <textarea id="copy-panel-text" spellcheck="false"></textarea>
+  </div>
 
   <script is:inline>
     const output       = document.getElementById('output');
@@ -495,18 +538,59 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       render();
     });
 
-    copyBtn.addEventListener('click', async () => {
+    // Copy, with fallbacks. navigator.clipboard only exists in a secure context (not on a
+    // plain-HTTP App Host such as nip.io) and may be blocked in the desktop's iframe; then a
+    // hidden textarea + execCommand('copy'), run synchronously in the click because Safari
+    // only allows it inside the user gesture; then a panel with the text selected.
+    const copyPanel     = document.getElementById('copy-panel');
+    const copyPanelText = document.getElementById('copy-panel-text');
+    document.getElementById('copy-panel-close').addEventListener('click', () => { copyPanel.hidden = true; });
+
+    function execCopy(text) {
+      const active = document.activeElement;
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('aria-hidden', 'true');
+      // not readonly and >= 16px: iOS Safari only selects editable text, and zooms on smaller fonts
+      ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;';
+      document.body.appendChild(ta);
+      let ok = false;
+      try {
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+      } catch { ok = false; }
+      ta.remove();
+      try { active?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
+      return ok;
+    }
+
+    function showCopyPanel(text) {
+      copyPanelText.value = text;
+      copyPanel.hidden = false;
+      copyPanelText.focus({ preventScroll: true });
+      copyPanelText.select();
+      copyPanelText.setSelectionRange(0, text.length);
+    }
+
+    function flashCopy(label, ms) {
+      copyBtn.textContent = label;
+      clearTimeout(flashCopy.t);
+      flashCopy.t = setTimeout(() => { copyBtn.textContent = 'COPY'; }, ms);
+    }
+
+    copyBtn.addEventListener('click', () => {
       const text = filtered().map((e) =>
         `${formatTime(e.timestamp)} [${e.level.toUpperCase()}] (${e.source || '?'}) ${e.args.join(' ')}`
       ).join('\n');
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = 'COPIED';
-        setTimeout(() => { copyBtn.textContent = 'COPY'; }, 1000);
-      } catch {
-        copyBtn.textContent = 'COPY FAILED';
-        setTimeout(() => { copyBtn.textContent = 'COPY'; }, 1500);
-      }
+      const done = (ok) => {
+        if (ok) { copyPanel.hidden = true; flashCopy('COPIED', 1000); }
+        else { showCopyPanel(text); flashCopy('SELECT + COPY', 2500); }
+      };
+      const clip = window.isSecureContext ? navigator.clipboard : null;
+      if (!clip || typeof clip.writeText !== 'function') return done(execCopy(text));
+      clip.writeText(text).then(() => done(true), () => done(execCopy(text)));
     });
 
     render();
