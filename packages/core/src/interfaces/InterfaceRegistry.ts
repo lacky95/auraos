@@ -443,7 +443,7 @@ export class InterfaceRegistry {
       ...(want.kind ? { kind: want.kind } : {}),
     }).filter((v) => !want.version || v.version === want.version);
 
-    candidates.sort((a, b) => rank(a) - rank(b));
+    candidates.sort(byRank);
     return candidates[0] ?? null;
   }
 
@@ -459,7 +459,7 @@ export class InterfaceRegistry {
           && v.kind === normalizeKind(need.kind)
           && (!need.appId || v.appId === need.appId)
           && (!need.version || v.version === need.version))
-        .sort((a, b) => rank(a) - rank(b));
+        .sort(byRank);
       const status = matched.some((v) => v.status === 'live')
         ? 'live'
         : matched.length > 0 ? 'installed' : 'unmet';
@@ -515,7 +515,7 @@ function collapse(views: InterfaceView[]): InterfaceView[] {
   const out: InterfaceView[] = [];
   for (const g of groups.values()) {
     const alias = g.find((v) => v.scope === 'app');
-    const best = g.filter((v) => v.scope !== 'app').sort((a, b) => rank(a) - rank(b))[0];
+    const best = g.filter((v) => v.scope !== 'app').sort(byRank)[0];
     if (!alias) { out.push(best!); continue; }
     out.push(best?.instanceId
       ? { ...alias, instanceId: best.instanceId, ...(best.state ? { state: best.state } : {}) }
@@ -530,6 +530,13 @@ function matches(v: InterfaceView, f: InterfaceFilter): boolean {
   if (f.name  && v.name  !== f.name)  return false;
   if (f.live  && v.status !== 'live') return false;
   return true;
+}
+
+const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
+/** R7: equal ranks resolve by `id`, then `instanceId` (deterministic, independent of
+ * registration order); never across ranks, so trust stays with `rank()`. */
+function byRank(a: InterfaceView, b: InterfaceView): number {
+  return rank(a) - rank(b) || cmp(a.id, b.id) || cmp(a.instanceId ?? '', b.instanceId ?? '');
 }
 
 /** Lower is better. A concrete live instance beats the app-level alias, so
