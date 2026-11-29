@@ -1,0 +1,80 @@
+---
+title: Security model and release acceptance
+description: "What the AuraOS alpha protects, the five checks every alpha release must pass, and what the alpha does not cover yet (the beta list)."
+---
+
+**TL;DR.** In the alpha, AuraOS is a desktop for **one owner** on **one
+system**. Apps run in their own sandboxes on their own origins, declare in
+their manifest everything they use, and get only what the owner grants. Every
+alpha release must pass the five checks below **on an upgraded system**, not
+only on a fresh install. Multi-user, connected systems and full corporate
+infrastructure are beta.
+
+## What the alpha protects
+
+| You can rely on | How AuraOS does it | Read more |
+|---|---|---|
+| An app gets only what it declares and you grant | The manifest declares permissions, tools, Context keys, sidecars and interfaces; a privileged permission, a Context key, a credential read or the Private Home also needs your grant. A request is never a grant. | [The Aura app contract](/docs/app-contract), [Permissions reference](/docs/reference/permissions) |
+| Apps can't read your home or your secrets | Each app has its own App Home; your Private Home is yours. Secrets stay in your vault: an app gets a handle, and a value only after your fresh approval. Context keys reach an app only when declared and granted. | [Homes](/docs/core-concepts#homes), [Context](/docs/context) |
+| Apps can't use your Terminal | Opening, embedding or reading your System Terminal needs a grant you give (`terminal.embed` and its siblings), and you can revoke it. | [Permissions reference](/docs/reference/permissions#manifest-permissions) |
+| Apps can't impersonate each other | Each app's windows load on their own origin (an App Host); a page reaches AuraOS only through its own gateway, a server with its own instance token. A network address alone never makes a caller the owner. | [App Hosts](/docs/app-hosts) |
+| Nothing changes without your approval | Installs, privileged grants, root execution and other sensitive changes ask you in AuraOS's own dialog. An approval is bound to the exact request, single use, and expires. | [Approvals](/docs/approvals) |
+| A refusal says why | Every refusal names what is missing and the fix, without telling an app anything about other apps. | [Errors by code](/docs/reference/errors) |
+| Failure is closed | When AuraOS cannot decide (a runtime is missing, a check fails, a setup is incomplete), it refuses; it never runs an app with weaker isolation than it asked for. | [Errors by code](/docs/reference/errors#categories) |
+| Security switches are in one place | Every security-relevant option has one entry with its default and who may change it. | [Security options](/docs/security-options) |
+| An update can be undone | A release update keeps the previous release, so you can go back to it. | release check 5 below |
+
+## The five release checks
+
+An alpha release ships only when all five pass **on a system that was
+upgraded** from the previous release (a copy of a real installation, given its
+own identity so it can't touch the original), on a migrated Normal-mode
+system, and on a fresh install.
+
+| # | What it means for you | How it is checked |
+|---|---|---|
+| 1 | **Your agent logins survive the upgrade and still work.** The logins your agents and developer tools keep in your Private Home (Claude Code, Codex, git over SSH, `gh`, `glab`) are there after the upgrade, unchanged, and each tool can still sign in. | the login files survive byte for byte with their owner and modes, and each tool's own authenticated probe succeeds |
+| 2 | **An ordinary app can't read your home or ungranted secrets, and can't open, embed or control your Terminal session without a grant.** | the isolation checks for homes, jump sessions, Terminal embedding and control, ungranted Context keys, and workload identity |
+| 3 | **Windows and Flights load on their own origins, and you can work in the authorized TerminalX embed.** | every browser engine against every way of reaching AuraOS (plain HTTP, loopback, HTTPS with your domain, an SSH tunnel) |
+| 4 | **A sandbox install requires your approval of the exact request.** | the approval is bound to the exact request, used once, and never approved automatically; patch activations are bound the same way |
+| 5 | **An update can roll back to the previous release.** | rollback from Settings, from the CLI and on the host, in Normal and Developer Mode |
+
+Besides the five checks, a release needs a clean security regression run, an
+assessment of every known failure, and a rehearsed rollback to a release that
+already has every resolved critical security fix.
+
+## What the alpha does not cover
+
+These are planned for the beta. Until then, treat them as not provided:
+
+- **More than one person.** The alpha has one owner. Members, roles, groups,
+  shared instances, quotas and single sign-on (OIDC) are beta.
+- **Connected systems.** A caller from another Aura is refused
+  (`foreign-system`); pairing, remote apps and remote administration are beta.
+- **Production headless and remote administration.** The alpha is
+  administered from its desktop and its own CLI.
+- **Full corporate infrastructure.** Installing behind a proxy and with your
+  own mirrors works; per-app and per-user mTLS, vault-backed infrastructure
+  credentials and **enforced egress policies** are beta. The permissions
+  `network.internet` and `network.local` are declarations only.
+- **Governed interfaces and MCP.** An interface's `permission` is advisory;
+  per-interface authorization and MCP tool governance are beta.
+- **Apps that drive other apps.** `apps.interact` is beta.
+- **Apps providing system services** (replacing the Interface Registry, events,
+  the scheduler) are beta; their permission namespace is reserved.
+- **Security policy profiles** (presets over the security options) come after
+  the beta.
+- **Not every rule refuses yet.** A permission outside the enforced set is
+  still auto-granted with a warning, and the route access manifest refuses
+  server-side calls only when the security option `access-enforce` is
+  `enforce` (calls through the App Host gateway are enforced in every mode).
+  `aura admin security` shows the value on your system
+  ([Permissions reference](/docs/reference/permissions#manifest-permissions),
+  [Access enforcement modes](/docs/core-concepts#access-enforcement-modes),
+  [Security options](/docs/security-options)).
+- **PRoot is not a security sandbox.** It shares the AuraOS container's
+  kernel and namespaces. Run apps you do not trust on the container runtime
+  (the default) ([Sandbox modes](/docs/core-concepts#sandbox-modes)).
+
+Known limitations of a specific release are in its
+[release notes](/docs/alpha/release-notes).
