@@ -8,7 +8,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reduce, eventSession, parseEventBody, recordEvent, agentFor, forgetAgent, subscribeAgents } from '../src/agent-state.ts';
+import { reduce, parseEventBody, recordEvent, agentFor, forgetAgent, subscribeAgents } from '../src/agent-state.ts';
 import {
   HOOK_MARK, HOOK_HEADER, HOOK_SCRIPT, refreshHookScript, addClaudeHooks, removeClaudeHooks, claudeHooksInstalled,
   addCodexNotify, removeCodexNotify, codexNotifyInstalled, installHooks, uninstallHooks, hookStatus,
@@ -74,12 +74,6 @@ test('codex: a new thread-id drops the old thread\'s values; codex has no transc
   // Claude after Codex in the same terminal session starts fresh too.
   s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit' }, 3));
   assert.deepEqual([s.source, s.agentSessionId, s.cwd], ['claude', null, null]);
-});
-
-test('eventSession reads only the session (the route checks its hook token before the rest of the body)', () => {
-  assert.equal(eventSession({ session: 'com.aura.terminal-2#a3', source: 'any-label' }), 'com.aura.terminal-2#a3');
-  assert.throws(() => eventSession({ session: 'x' }), /session/);
-  assert.throws(() => eventSession(null), /session/);
 });
 
 test('parseEventBody validates', () => {
