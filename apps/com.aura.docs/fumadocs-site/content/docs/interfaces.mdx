@@ -270,6 +270,15 @@ every `tools/call` is checked, and other MCP methods are refused. The provider
 acts as your app, never as the owner. Sidecars and calls without a token get
 nothing. The first successful use notifies the owner once.
 
+**Audit.** The owner's decisions (requests, approvals, revocations, expiry,
+first use) are in the admin trail. Every delegated call and refusal goes to
+its own interface-call trail with its own cap, so calls never push owner
+changes out: consumer and instance, provider and interface, tool, user and
+result, never arguments or results. Settings → Notifications & access → Audit
+shows both (INTERFACE CALLS filters by consumer, provider and tool, and shows
+how many entries were written, kept and trimmed); `aura admin audit --stream
+interface` is the same on the CLI.
+
 **It ends** when you revoke it, when it expires, when either app is
 uninstalled or reinstalled, when your app drops the `consumes[]` entry, or
 while the `interface-grants` security option is off (suspended, then restored
