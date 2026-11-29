@@ -40,9 +40,22 @@ export const appHostEmbedCookieName = (secure) => `${appHostCookieName(secure)}_
  */
 export const appHostViewCookieName = (secure) => `${appHostCookieName(secure)}_view`;
 
+/**
+ * The restricted cookie of an app-embed handoff (D104, `apps.embed`): this
+ * host framed in one consuming app's page, for the user who opened it there.
+ * Its own name too; it stands on the grant it was issued under AND the
+ * user's login session, both re-checked per request (app-hosts.mjs). Unlike
+ * the view cookie it is set in the browser: the user works in the frame.
+ */
+export const appHostAppEmbedCookieName = (secure) => `${appHostCookieName(secure)}_appembed`;
+
 const VIEW_APP_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 
-/** A well-formed view claim, copied, or null: who reads, as which installation, under which grant. */
+/**
+ * A well-formed app-access claim (D104: the `view` claim of `apps.view`, the
+ * `appEmbed` claim of `apps.embed`, one shape), copied, or null: which app,
+ * as which installation, under which grant.
+ */
 export function viewClaim(value) {
   if (!value || typeof value !== 'object') return null;
   const { by, byInstallation, grantedAt } = value;
@@ -102,20 +115,23 @@ export function createAppHostAuth({ secret, now = Date.now }) {
   /** @returns {{ code: string, expiresAt: number }} */
   /**
    * `embed` makes it a restricted embed code (see appHostEmbedCookieName),
-   * `view` a restricted view code (appHostViewCookieName); never both.
+   * `view` a restricted view code (appHostViewCookieName), `appEmbed` a
+   * restricted app-embed code (appHostAppEmbedCookieName); at most one.
    */
-  function issueCode({ aud, label, installationId, appId, slot, userId, sid, returnPath, sessionExpiresAt = null, embed = null, view = null }) {
+  function issueCode({ aud, label, installationId, appId, slot, userId, sid, returnPath, sessionExpiresAt = null, embed = null, view = null, appEmbed = null }) {
     const restricted = embed === null ? null : embedClaim(embed);
     if (embed !== null && !restricted) throw new TypeError('malformed embed claim');
     const viewing = view === null ? null : viewClaim(view);
     if (view !== null && (!viewing || restricted)) throw new TypeError('malformed view claim');
+    const framed = appEmbed === null ? null : viewClaim(appEmbed);
+    if (appEmbed !== null && (!framed || restricted || viewing)) throw new TypeError('malformed app-embed claim');
     sweep();
     const code = randomBytes(32).toString('base64url');
     const iat = now();
     const exp = iat + HANDOFF_TTL_MS;
     const claim = {
       v: 1, jti: code, aud, label, installationId, appId, slot, userId, sid, returnPath,
-      ...(restricted ? { embed: restricted } : {}), ...(viewing ? { view: viewing } : {}), iat, exp,
+      ...(restricted ? { embed: restricted } : {}), ...(viewing ? { view: viewing } : {}), ...(framed ? { appEmbed: framed } : {}), iat, exp,
     };
     pending.set(code, { claim, sessionExpiresAt });
     return { code, expiresAt: exp };
@@ -143,16 +159,22 @@ export function createAppHostAuth({ secret, now = Date.now }) {
     if (claim.embed !== undefined && !embed) throw new TypeError('malformed embed claim');
     const view = claim.view === undefined ? null : viewClaim(claim.view);
     if (claim.view !== undefined && (!view || embed)) throw new TypeError('malformed view claim');
+    const appEmbed = claim.appEmbed === undefined ? null : viewClaim(claim.appEmbed);
+    if (claim.appEmbed !== undefined && (!appEmbed || embed || view)) throw new TypeError('malformed app-embed claim');
     const payload = {
       v: 1, aud: claim.aud, label: claim.label, installationId: claim.installationId,
-      userId: claim.userId, sid: claim.sid, ...(embed ? { embed } : {}), ...(view ? { view } : {}), iat, exp,
+      userId: claim.userId, sid: claim.sid, ...(embed ? { embed } : {}), ...(view ? { view } : {}),
+      ...(appEmbed ? { appEmbed } : {}), iat, exp,
     };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
     return { value: `${body}.${sign(secret, body).toString('base64url')}`, maxAgeSeconds: Math.max(0, Math.floor((exp - iat) / 1000)), payload };
   }
 
-  /** `embed`: read the restricted embed cookie, `view` the view cookie, else only a full one passes. */
-  function openCookie(value, { aud, label, installationId, embed = false, view = false }) {
+  /**
+   * `embed`: read the restricted embed cookie, `view` the view cookie,
+   * `appEmbed` the app-embed cookie, else only a full one passes.
+   */
+  function openCookie(value, { aud, label, installationId, embed = false, view = false, appEmbed = false }) {
     const dot = String(value).indexOf('.');
     if (dot <= 0) return null;
     const body = value.slice(0, dot);
@@ -166,6 +188,7 @@ export function createAppHostAuth({ secret, now = Date.now }) {
       // A restricted cookie never reads as a full one, or as the other kind, under any name.
       if (embed ? !embedClaim(p.embed) : p.embed !== undefined) return null;
       if (view ? !viewClaim(p.view) : p.view !== undefined) return null;
+      if (appEmbed ? !viewClaim(p.appEmbed) : p.appEmbed !== undefined) return null;
       return p;
     } catch {
       return null;

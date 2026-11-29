@@ -33,11 +33,25 @@ after(async () => {
   rmSync(DATA_DIR, { recursive: true, force: true });
 });
 
-test('apps.view is privileged (never auto-granted) and grantable', () => {
-  assert.equal(isPrivilegedPermission('apps.view'), true);
-  assert.ok(GRANTABLE_PERMISSIONS.includes('apps.view'));
-  assert.equal(isPrivilegedPermission('apps.embed'), false);
+test('apps.view and apps.embed are privileged (never auto-granted) and grantable; apps.interact is not yet', () => {
+  for (const p of ['apps.view', 'apps.embed']) {
+    assert.equal(isPrivilegedPermission(p), true, p);
+    assert.ok(GRANTABLE_PERMISSIONS.includes(p), p);
+  }
   assert.equal(isPrivilegedPermission('apps.interact'), false);
+  assert.ok(!GRANTABLE_PERMISSIONS.includes('apps.interact'));
+});
+
+test('an apps.embed grant is its own grant: scoped to one target, pinned like apps.view, independent of view', async () => {
+  const sub = { kind: 'app', id: 'com.example.dash' };
+  const scope = appTargetScope('com.example.board', 'inst-board-1');
+  const { record } = await grants.grant(sub, 'apps.embed', { by: BY, scope, installationId: 'inst-dash-1', appScope: 'user' });
+  assert.deepEqual(record.scope, { kind: 'app', id: 'com.example.board', installationId: 'inst-board-1' });
+  assert.equal(appAccessCounts(record, { scope: 'user', installationId: 'inst-dash-1' }, 'inst-board-1'), true);
+  // Levels are independent (owner decision 3): embed grants no view, and the reverse.
+  assert.equal(await grants.get(sub, 'apps.view', appTargetScope('com.example.board', '')), null);
+  await grants.revoke(sub, 'apps.embed', appTargetScope('com.example.board', ''));
+  assert.equal(await grants.get(sub, 'apps.embed', appTargetScope('com.example.board', '')), null);
 });
 
 test('an apps.view grant is scoped to one target and pinned to both installations', async () => {
@@ -65,7 +79,8 @@ test('an apps.view grant needs a target and the consumer installation; nothing e
   // S1(b): every app grant is pinned to an installation (not only app-access ones), so one without it is refused.
   await assert.rejects(() => grants.grant(ML, 'notifications.locked', { by: BY }), (e) => e instanceof GrantError && e.status === 409);
   await assert.rejects(() => grants.grant({ kind: 'apiKey', id: 'k1' }, 'apps.view', { by: BY, scope: appTargetScope('a.b', 'x'), installationId: 'i' }), GrantError);
-  await assert.rejects(() => grants.grant(ML, 'apps.embed', { by: BY, scope: appTargetScope('a.b', 'x'), installationId: 'i' }), GrantError);
+  await assert.rejects(() => grants.grant(ML, 'apps.interact', { by: BY, scope: appTargetScope('a.b', 'x'), installationId: 'i' }), GrantError);
+  await assert.rejects(() => grants.grant(ML, 'apps.embed', { by: BY, installationId: 'i1' }), (e) => e instanceof GrantError && /--target/.test(e.message));
 });
 
 test('a new approval changes the grant time (old credentials end) and emits permissions:changed', async () => {
@@ -112,6 +127,39 @@ test('targets are normal apps only', () => {
   assert.equal(r('com.example.shy', facts({ manifest: { id: 'com.example.shy', composition: { view: 'deny' } } })), 'target-opted-out');
 });
 
+test('embed is denied unless the target opts in (owner decision 1); the other target rules hold for embed too', () => {
+  const r = (target, f) => appAccessTargetRefusal('com.example.dash', target, f, { permission: 'apps.embed' })?.details.refusal ?? null;
+  const m = (composition, extra = {}) => facts({ manifest: { id: 'com.example.board', permissions: [], ...(composition ? { composition } : {}), ...extra } });
+  assert.equal(r('com.example.board', m(undefined)), 'target-not-opted-in');
+  assert.equal(r('com.example.board', m({ view: 'allow' })), 'target-not-opted-in');
+  assert.equal(r('com.example.board', m({ embed: 'deny' })), 'target-not-opted-in');
+  assert.equal(r('com.example.board', m({ embed: 'allow' })), null);
+  // Opting in to embed says nothing about view, and a view opt-out does not stop embed.
+  assert.equal(r('com.example.board', m({ embed: 'allow', view: 'deny' })), null);
+  assert.equal(appAccessTargetRefusal('com.example.dash', 'com.example.board', m({ embed: 'allow', view: 'deny' }))?.details.refusal, 'target-opted-out');
+  // An opt-in never makes an owner's app a target.
+  assert.equal(r('com.aura.settings', facts({ scope: 'system', manifest: { id: 'com.aura.settings', composition: { embed: 'allow' } } })), 'target-not-allowed');
+  assert.equal(r('com.example.ow', facts({ protectedBy: 'it is an owner agent (D29)', manifest: { id: 'com.example.ow', composition: { embed: 'allow' } } })), 'target-not-allowed');
+  assert.equal(r('io.lakner.terminalx', facts({ manifest: { id: 'io.lakner.terminalx', permissions: ['terminal.embed'], composition: { embed: 'allow' } } })), 'target-not-allowed');
+  assert.equal(r('com.example.svc', facts({ manifest: { id: 'com.example.svc', componentType: 'service', composition: { embed: 'allow' } } })), 'target-no-app-host');
+  assert.equal(r('com.example.dash', facts({ manifest: { id: 'com.example.dash', composition: { embed: 'allow' } } })), 'target-self');
+
+  const ctx = { consumer: 'com.example.dash', consumerName: 'Dash', target: 'com.example.board', permission: 'apps.embed' };
+  const e = appAccessError('target-not-opted-in', ctx);
+  assert.equal(e.status, 403);
+  assert.equal(e.holder, 'target');
+  assert.equal(e.manifestField, 'composition.embed');
+  assert.equal(e.category, 'not-grantable');
+  assert.match(e.hint, /composition\.embed: "allow"/);
+  assert.doesNotMatch(e.hint, /aura grant/);
+  const nd = appAccessError('not-declared', ctx);
+  assert.match(nd.hint, /"apps\.embed" to permissions\[\]/);
+  assert.ok(nd.hint.includes('aura grant perms com.example.dash apps.embed --target com.example.board'));
+  assert.match(appAccessError('revoked', ctx).hint, /osClient\.apps\.embed/);
+  assert.match(appAccessError('page-only', ctx).hint, /page/);
+  assert.match(appAccessError('level-not-available', { ...ctx, permission: 'apps.interact' }).message, /apps\.view and apps\.embed/);
+});
+
 test('refusals use the one error body and hint at the manifest or the permission', () => {
   const ctx = { consumer: 'io.lakner.marklayer', consumerName: 'MarkLayer', target: 'com.aura.sentinel' };
   const grant = appAccessGrantCommand('io.lakner.marklayer', 'apps.view', 'com.aura.sentinel');
@@ -148,7 +196,7 @@ test('refusals use the one error body and hint at the manifest or the permission
   assert.match(sys.message, /owner's.*can't be granted/);
   for (const code of ['server-only', 'no-user', 'not-declared', 'not-granted', 'denied', 'grant-stale', 'level-not-available',
     'target-unknown', 'target-self', 'target-not-allowed', 'target-opted-out', 'target-no-app-host', 'invalid-request', 'revoked',
-    'read-only', 'not-through-target']) {
+    'read-only', 'not-through-target', 'page-only', 'target-not-opted-in']) {
     const e = appAccessError(code, ctx);
     const text = JSON.stringify(appAccessErrorBody(e));
     assert.doesNotMatch(text, /\/data\/|\/workspace|\/mnt\/aura|aura-shell|cookie|token=/i, code);

@@ -177,12 +177,15 @@ export interface AppHostHandoffClaim {
   embed?: AppHostEmbedClaim;
   /** A restricted, server-side read by another app (D104, `apps.view`). */
   view?: AppHostViewClaim;
+  /** A restricted sign-in for this app framed in another app's page (D104, `apps.embed`). */
+  appEmbed?: AppHostViewClaim;
   iat: number;
   exp: number;
 }
 
 /**
- * What a view cookie stands for (D104, `apps.view`): the consuming app, the
+ * What a delegated app-access cookie stands for (D104: the view cookie of
+ * `apps.view`, the app-embed cookie of `apps.embed`): the consuming app, the
  * installation it was granted as, and the grant's time. The router re-checks
  * that exact grant on every request, so a revoke or a new grant ends it.
  */
@@ -215,6 +218,8 @@ export interface AppHostCookiePayload {
   embed?: AppHostEmbedClaim;
   /** Present only on the restricted view cookie (D104), which has its own name. */
   view?: AppHostViewClaim;
+  /** Present only on the restricted app-embed cookie (D104 `apps.embed`), which has its own name. */
+  appEmbed?: AppHostViewClaim;
   iat: number;
   exp: number;
 }

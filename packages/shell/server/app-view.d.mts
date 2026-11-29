@@ -1,6 +1,8 @@
 import type { AppAccessError, AppAccessErrorCode, AppAccessErrorContext, AppAccessTargetFacts, AppHostViewClaim, GrantRecord, GrantScope } from '@aura/core';
 
 export const VIEW_PERMISSION: 'apps.view';
+export const EMBED_PERMISSION: 'apps.embed';
+export type AppAccessLevelPermission = 'apps.view' | 'apps.embed';
 export function appProtection(appId: string): string | null;
 
 export interface AppViewDeps {
@@ -12,17 +14,28 @@ export interface AppViewDeps {
   scope(appId: string): string | undefined;
   trustedSystemCopy(appId: string): boolean;
   installation(appId: string): Promise<string | null>;
-  grant(consumer: string, target: string): Promise<GrantRecord | null>;
+  grant(consumer: string, target: string, permission?: AppAccessLevelPermission): Promise<GrantRecord | null>;
   ownerLive(userId: string): Promise<boolean>;
+  listGrants(): Promise<GrantRecord[]>;
+  labels(appId: string, installationId: string | null): Promise<string[]>;
 }
 
 export interface AppView {
   targetFacts(appId: string): AppAccessTargetFacts;
   targetRefusal(consumer: string, target: string, ctx?: Omit<AppAccessErrorContext, 'target' | 'consumer' | 'reason'>): AppAccessError | null;
-  declares(consumer: string): boolean;
+  declares(consumer: string, permission?: AppAccessLevelPermission): boolean;
   binding(appId: string): Promise<{ scope: string | undefined; installationId: string | null }>;
+  accessLive(permission: AppAccessLevelPermission, claim: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
   viewLive(view: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
+  embedderLabels(target: { appId: string; installationId: string }): Promise<string[]>;
 }
+
+export interface GrantFollower {
+  follow(by: string, stillLive: () => unknown, end: () => void): () => void;
+  size(): number;
+}
+export function createGrantFollower(on: (fn: (ev: { subjectKind?: string; subjectId?: string; permission?: string }) => void) => () => void): GrantFollower;
+export function liveGrantFollower(): Promise<GrantFollower>;
 
 export function createAppView(deps: AppViewDeps): AppView;
 export function liveAppView(): Promise<AppView>;
