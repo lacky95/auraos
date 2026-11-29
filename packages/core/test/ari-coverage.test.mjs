@@ -14,8 +14,9 @@
 // The provider boundary is the runtime modules and their runners. Everything
 // else that uses a runtime directly is either a listed, owner-approved
 // exemption (OS infrastructure, the host operator) or a BASELINE entry naming
-// its inventory row and its ledger row (PHASE6; only D-SDK is left after
-// Phase 6 ari-rest, owner decision 5). The baseline must shrink: an entry whose file no
+// its inventory row and its ledger row (PHASE6). Phase 6b (6B.SDK) closed the
+// last one, D-SDK: the baseline and the ledger are empty, every runtime use
+// outside the boundary is gone (Phase 6 = complete coverage, D100). The baseline must stay empty: an entry whose file no
 // longer uses a runtime fails until it is removed, and so does an inventory row
 // marked `bypass` that no baseline entry carries any more.
 //
@@ -103,8 +104,11 @@ export const INVENTORY = [
   { id: 'feat.user-namespaces', surface: 'nested sandboxes in workloads (services[].userNamespaces → capability userNamespaces; fail closed, never by weakening the runtime)', status: 'ari', feature: 'execution.userNamespaces' },
 ];
 
-/** Outside the 49 (the SDK, not a command or a kernel feature): owner answer 3, removed in 5b. */
-const EXTRA_LEDGER = [{ id: 'sdk.docker-mode', surface: 'app-sdk direct-Docker sidecar mode', status: 'bypass', row: 'D-SDK', feature: 'workload.dynamic' }];
+/**
+ * Outside the 49 (the SDK, not a command or a kernel feature): owner answer 3. Closed in Phase 6b (6B.SDK):
+ * the SDK's sidecars run through the OS (workloads) only, after Trilium and Steel moved to them (0.0.60, option C).
+ */
+const EXTRA_LEDGER = [{ id: 'sdk.docker-mode', surface: 'app-sdk direct-Docker sidecar mode', status: 'fixed', by: 'Phase 6b 6B.SDK (OS path only)', feature: 'workload.dynamic', group: 'workloads' }];
 
 // ─── The boundary, the exemptions, the baseline ─────────────────────────────
 
@@ -127,11 +131,9 @@ const EXEMPT = {
 
 /**
  * Direct or indirect runtime-specific use outside the boundary, each with its inventory rows. Phase 6 ari-rest
- * emptied it for the 49 rows (D-S, D-M); what is left is the SDK's direct-Docker mode (D-SDK, the PHASE6 ledger).
+ * emptied it for the 49 rows (D-S, D-M), Phase 6b 6B.SDK for the SDK (D-SDK). Empty: complete ARI coverage.
  */
-const BASELINE = {
-  'packages/app-sdk/src/sidecars.ts': ['sdk.docker-mode'],
-};
+const BASELINE = {};
 
 // ─── The scan ───────────────────────────────────────────────────────────────
 
@@ -278,27 +280,15 @@ test('ARI coverage: the baseline shrinks: every entry still bypasses, and names 
 
 /**
  * The rows still open, each with its exact reason and its Phase 6 owner (owner decision 5: at the latest
- * Phase 6, never Phase 8). Phase 6 ari-rest closed D-S and D-M; a row is closed by moving its mechanism behind
- * a group, never by a baseline entry. What is left is D-SDK, and it waits on an owner decision only.
+ * Phase 6, never Phase 8). Phase 6 ari-rest closed D-S and D-M, Phase 6b 6B.SDK the last one, D-SDK. A row is
+ * closed by moving its mechanism behind a group, never by a baseline entry. Empty: the Phase 6 acceptance.
  */
-const PHASE6 = {
-  'D-SDK': 'Phase 6, owner decision pending (the one remaining row; no kernel or runtime code is left to move): '
-    + 'packages/app-sdk/src/sidecars.ts keeps the direct-Docker sidecar mode (`docker` CLI, the socket path, '
-    + '`aura-${instanceId}` names), the default when createSidecars() gets no `mode`. The owner precondition '
-    + 'for removing it ("every existing app is on OS-managed sidecars") does not hold: two installed apps, '
-    + 'io.lakner.trilium (server.mjs) and io.lakner.steelaibrowser (src/lib/steel.ts), call createSidecars() '
-    + 'without a mode. Routing the docker mode through the OS path inside the SDK is not compatible (onSeed, '
-    + 'per-app volumes and volume/subpath overrides have no OS equivalent: sidecar-spec.ts refuses them) and '
-    + 'would change those apps at their next SDK refresh. Owner question: patch both apps to mode \'os\' '
-    + '(services[].seed instead of onSeed), then delete the mode, its options and docs in one step.',
-};
+const PHASE6 = {};
 
-test('ARI coverage: every open bypass is in the Phase 6 ledger with its exact reason (owner decision 5): only D-SDK is left', () => {
+test('ARI coverage: the Phase 6 ledger is empty (owner decision 5; Phase 6 = complete ARI coverage, D100)', () => {
   const ledger = {};
   for (const r of ALL.filter((x) => x.status === 'bypass')) (ledger[r.row] ??= []).push(r.id);
-  // The rows left open, each with its reason and a Phase 6 owner; never Phase 8. The 49 inventory rows are all closed.
-  assert.deepEqual(Object.keys(ledger).sort(), Object.keys(PHASE6).sort());
-  assert.deepEqual(Object.keys(ledger), ['D-SDK']);
-  assert.deepEqual(ledger['D-SDK'], ['sdk.docker-mode']);
-  for (const [row, why] of Object.entries(PHASE6)) assert.match(why, /^Phase 6\b/, `${row}: owned by Phase 6`);
+  assert.deepEqual(ledger, PHASE6);
+  assert.deepEqual(Object.keys(ledger), [], 'no open bypass row');
+  assert.deepEqual(Object.keys(BASELINE), [], 'no baselined file');
 });

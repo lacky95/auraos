@@ -44,7 +44,7 @@ import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch,
   BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,
 } from './provisioning.js';
-import { BUILD_STAGING_DIR, serveState } from './appBuild.js';
+import { BUILD_STAGING_DIR, buildSnapshotSubpath, buildSnapshotTarget, prepareServe, serveState, type ServeMode } from './appBuild.js';
 import { BASE_IMAGE, whenBaseImageReady } from './BaseImage.js';
 import {
   checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, lifecycleStatusRefusal,
@@ -772,7 +772,18 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     //     volume's storage dir isn't a stable host path — so we use the
     //     same volume-subpath pattern already used for /data, /aura/*-tools,
     //     /home/aura below.
-    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest));
+    // A production start runs from its own copy of the build, mounted
+    // read-only over the app's dist/: a later build, or anything else that
+    // rewrites dist/ (an `astro build` run by hand empties it), never takes a
+    // chunk away from this server. It lives beside the tool allowlist
+    // (aura/runtime/<inst>/) and is replaced on every start. An app inside
+    // a release (Normal layout) serves the release's own dist/: it never
+    // changes (D80), so it gets no copy.
+    const serve = prepareServe(ctx.appDir, manifest, buildSnapshotTarget(ctx.appDir, this.dataDir, instanceId));
+    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode));
+    const buildMount = serve.snapshot
+      ? ['--mount', `type=volume,source=${appDataVolume},target=/workspace/apps/${appId}/dist,volume-subpath=${buildSnapshotSubpath(instanceId)},readonly`]
+      : [];
     // Cap allowlist mounts. We can't bind host paths here: /os/toolchain and
     // /data/... only exist inside the aura-shell mount namespace, but
     // sibling-container binds go through the HOST docker daemon, which would
@@ -842,6 +853,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       //     app-data volume, read-only (Normal layout).
       //   • User/global scope: volume-subpath mount of the aura-app-data volume.
       ...appDirMount,
+      ...buildMount,
       ...systemTreeSlice(this.systemTree),
       // The capability registry. Without it the sandboxed `aura cap …` seeds
       // a PRIVATE copy from the CLI bundle's built-in defaults and never sees
@@ -888,7 +900,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
       // apart. Apps with their own entrypoint ignore it.
-      '-e', `AURA_SERVE=${serveState(ctx.appDir, manifest).mode}`,
+      '-e', `AURA_SERVE=${serve.mode}`,
       // Hostname override read by bashrc.aura.sh's PS1. We also set the
       // kernel hostname via --hostname above, but a process can sethostname()
       // away from that; the env stays put across `docker exec` invocations
@@ -1819,9 +1831,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
  * Known limit: the System Terminal holds the Docker socket, so read-only is
  * a guardrail for agents until Phase 5 removes the socket (D30).
  */
-export function ownSourceReadOnly(ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest): boolean {
+export function ownSourceReadOnly(
+  ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest, mode?: ServeMode,
+): boolean {
   if (ctx.sourceMode !== 'closed' || !(manifest.tools ?? []).includes('*')) return false;
-  return serveState(ctx.appDir, manifest).mode === 'prod';
+  return (mode ?? serveState(ctx.appDir, manifest).mode) === 'prod';
 }
 
 /** `docker run` of the D80 idmap probe (paths are daemon host paths; nothing comes from a request). */

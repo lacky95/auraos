@@ -19,7 +19,7 @@ import { prootUnavailable } from '../runtimes/proot/host.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, ProvisionWatch,
 } from './provisioning.js';
-import { serveState } from './appBuild.js';
+import { buildSnapshotTarget, prepareServe } from './appBuild.js';
 import {
   checkHealthGuard, lifecycleStatusRefusal,
   newLifecycleToken, relayStrictEnv, type HealthIdentityClass, type LifecycleStatus,
@@ -89,6 +89,8 @@ export interface ProotBindSpec {
   appDir: string;
   /** The `/home/aura` bind (spawn/homeArgs.ts). */
   homeBind: string;
+  /** A production start's own copy of the build (appBuild.ts prepareServe), bound over `<appDir>/dist`. */
+  buildSnapshot?: string;
   /** The instance's own `/tmp` (a host dir owned by its app identity). */
   tmpDir: string;
   /** `/etc/passwd` and `/etc/group` of the app identity (spawn/identityArgs.ts). */
@@ -161,6 +163,7 @@ export function prootBinds(spec: ProotBindSpec): string[] {
     // onto itself overlays that subtree back. For system-scope apps (appDir
     // under /workspace/apps) it is the one app dir the sandbox sees.
     `--bind=${spec.appDir}:${spec.appDir}`,
+    ...(spec.buildSnapshot ? [`--bind=${spec.buildSnapshot}:${spec.appDir}/dist`] : []),
     `--cwd=${spec.appDir}`,
   ];
 
@@ -343,12 +346,17 @@ export class ProotRunner implements SandboxRunner {
     await this.volumeStore.ensureAll();
     const contextVolumes = await this.volumeStore.resolveMounts();
     const ident = prootIdentityLaunch(identity, writeIdentityFiles(this.dataDir, instanceId, identity, ctx.installationId ?? null));
+    // A production start runs from its own copy of the build, bound over the
+    // app's dist/ (see ContainerRunner): nothing that rewrites dist/ later
+    // takes a chunk away from this server.
+    const serve = prepareServe(appDir, manifest, buildSnapshotTarget(appDir, this.dataDir, instanceId));
     const toolBinDir = join(this.toolchainDir, 'bin');
     const sandboxArgs = prootBinds({
       rootfs: this.baseRootfs,
       instanceDataDir: ctx.instanceDataDir,
       appDir,
       homeBind,
+      ...(serve.snapshot ? { buildSnapshot: serve.snapshot } : {}),
       tmpDir: this.instanceTmpDir(instanceId, identity),
       identityBinds: ident.binds,
       contextBinds: prootContextBinds({ volumesDir: this.volumeStore.volumesDir, volumes: contextVolumes }),
@@ -385,7 +393,7 @@ export class ProotRunner implements SandboxRunner {
       OS_API_BASE: this.osApiBase,
       // prod = start from the app's build (matches its sources), dev = astro
       // dev; read by ASTRO_START_SHELL (appBuild.ts serveState).
-      AURA_SERVE: serveState(ctx.appDir, manifest).mode,
+      AURA_SERVE: serve.mode,
       // Statically known, so the /root/.bashrc prompt snippet never has to
       // shell out to detect layers (~100–300 ms off every interactive
       // terminal launch). Bash startup .bashrc reads $AURA_LAYER_TAG verbatim.

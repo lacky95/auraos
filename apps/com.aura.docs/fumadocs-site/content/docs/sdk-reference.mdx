@@ -664,23 +664,21 @@ unchanged, with that sidecar's own token, so what it spawns becomes its child.
 
 ### Sidecars — bring-your-own-runtime (`packages/app-sdk/src/sidecars.ts`)
 
-`createSidecars({ appId, instanceId, appPort, services, mode?, auth?, onSeed? })`
+`createSidecars({ appId, instanceId, appPort, services, mode?, auth?, forwardedPrefix?, log? })`
 manages every `services[]` entry as a sidecar and reverse-proxies the
 `proxyDashboard` one as the app's UI: the lifecycle contract on `$APP_PORT`
 (`listen()`), an auth-injecting HTTP+WS proxy, `ensureAll()` /
 `isRunning(name)` / `teardownAll()` / `containerName(name)`. Guide:
 [Bring-your-own-runtime apps](/docs/bring-your-own-runtime).
 
-`mode` decides who runs the containers:
-
-| `mode` | Who runs them | Needs |
-|---|---|---|
-| `'os'` (recommended) | the OS, via `osSidecars()`; each service spawned as `{ template: service.name, takeover: true }`, waiting for its `readiness` when declared. `onSeed` throws, use `services[].seed`. | `sidecars.spawn` |
-| `'docker'` (default) | the SDK, over the docker socket ([app-managed](/docs/sidecars/app-managed)) | the `docker` tool |
-| `'auto'` | `'os'` when there is no docker socket but a token, else `'docker'` | either |
-
-Moving an app from `'docker'` to `'os'`:
-[Migrate to OS-managed](/docs/sidecars/app-managed#migrate-to-os-managed).
+The OS runs the containers, via `osSidecars()` (needs `sidecars.spawn`):
+each service is spawned as `{ template: service.name, takeover: true }`
+with its `env` and `tools`, waiting for its `readiness` when declared.
+`containerName(name)` is the host the OS reported. `mode: 'os'` is the
+default and the only mode; the docker mode is removed (Phase 6b), so
+`mode: 'docker'` / `'auto'`, `onSeed` (use `services[].seed`) and the volume
+and toolchain options are refused with `invalid-option`. Migrated apps and
+the steps: [From the SDK docker mode](/docs/sidecars/app-managed).
 
 ### Next.js raw-runtime (`packages/app-sdk/src/runtime/next.ts`)
 

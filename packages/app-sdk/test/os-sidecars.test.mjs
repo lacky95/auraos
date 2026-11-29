@@ -1,7 +1,8 @@
 // osSidecars(): the SDK client for OS-managed sidecars, against a fake OS
 // (local HTTP server). Pins the routes and bodies it sends, the Bearer
 // token, the env fallbacks (also the ones an OS sidecar gets), error mapping,
-// and createSidecars({ mode: 'os' }) delegating to it.
+// and createSidecars() delegating to it (the only mode since 6B.SDK: the
+// direct-Docker mode is removed).
 //
 //   pnpm --filter @aura/app-sdk test
 import { test } from 'node:test';
@@ -121,20 +122,37 @@ test("createSidecars({ mode: 'os' }) spawns templates through the OS, never dock
     'DELETE /api/instances/a.b-2/sidecars/db',
   ]);
   assert.deepEqual(os.seen[0].body, { template: 'db', takeover: true }, 'takes over its own docker-mode container');
-  assert.throws(() => createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, mode: 'os', services: [], onSeed() {} }), /onSeed is not available/);
+  assert.throws(() => createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, mode: 'os', services: [], onSeed() {} }), /onSeed is removed/);
 });
 
-test("mode 'auto' picks os only without a docker socket and with a token", (t) => {
+test("6B.SDK: the OS path is the default and the only one; the docker mode and its options are refused by name", (t) => {
+  const base = { appId: 'a.b', instanceId: 'a.b-2', appPort: 1, services: [] };
+  assert.equal(createSidecars(base).mode, 'os', 'the default is the OS');
+  assert.equal(createSidecars({ ...base, mode: 'os' }).mode, 'os');
+  for (const mode of ['docker', 'auto']) {
+    assert.throws(() => createSidecars({ ...base, mode }), (e) => e.code === 'invalid-option' && /mode '\w+' is removed/.test(e.message) && /sidecars\.spawn/.test(e.message), mode);
+  }
+  assert.throws(() => createSidecars({ ...base, onSeed() {} }), (e) => e.code === 'invalid-option' && /onSeed is removed/.test(e.message) && /services\[\]\.seed/.test(e.message));
+  for (const opt of ['volumePrefix', 'helperImage', 'appDataVolume', 'appDataSubpath', 'workspaceRoot', 'nodeModulesVolume', 'network', 'permissions']) {
+    assert.throws(() => createSidecars({ ...base, [opt]: 'x' }), (e) => e.code === 'invalid-option' && e.message.includes(opt), opt);
+  }
+});
+
+test("containerName is the host the OS reported; before that a name that never resolves", async (t) => {
+  const os = await fakeOs(t, ({ method }) => (method === 'POST'
+    ? [201, { ok: true, created: true, sidecar: { ...sidecar('web'), host: 'os-named-web' } }]
+    : [200, { sidecar: { ...sidecar('web'), host: 'os-named-web' } }]));
   const saved = { ...process.env };
   t.after(() => { process.env = saved; });
+  process.env.OS_API_BASE = os.base;
   process.env.AURA_INSTANCE_TOKEN = 'tok';
-  const host = createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, mode: 'auto', services: [] });
-  // The test runs where /var/run/docker.sock may or may not exist — assert the rule, not the host.
-  const fs = process.getBuiltinModule('node:fs');
-  assert.equal(host.mode, fs.existsSync('/var/run/docker.sock') ? 'docker' : 'os');
-  delete process.env.AURA_INSTANCE_TOKEN;
-  assert.equal(createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, mode: 'auto', services: [] }).mode, 'docker');
-  assert.equal(createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, services: [] }).mode, 'docker', 'default stays docker');
+  const host = createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, log: () => {}, services: [{ name: 'web', image: 'nginx', port: 80 }] });
+  assert.equal(host.containerName('web'), 'web.not-started.invalid', 'RFC 6761: never resolves');
+  await host.ensureAll();
+  assert.equal(host.containerName('web'), 'os-named-web');
+  const fresh = createSidecars({ appId: 'a.b', instanceId: 'a.b-2', appPort: 1, log: () => {}, services: [{ name: 'web', image: 'nginx' }] });
+  assert.equal(await fresh.isRunning('web'), true);
+  assert.equal(fresh.containerName('web'), 'os-named-web', 'learned from get too');
 });
 
 test("mode 'os' waits for a template's readiness", async (t) => {
@@ -210,7 +228,7 @@ test("createSidecars mode 'os' passes services[].tools as spawn tools; an empty 
   assert.deepEqual(bodies.find((b) => b.template === 'plain'), { template: 'plain', takeover: true }, 'an empty list sends nothing');
 });
 
-test("createSidecars mode 'os' sends a service's env with the spawn (runtime values, merged by the OS); none sends none", async (t) => {
+test("createSidecars sends a service's env with the spawn (runtime values, merged by the OS); none sends none", async (t) => {
   const os = await fakeOs(t, () => [201, { ok: true, created: true, sidecar: sidecar('steel') }]);
   const saved = { ...process.env };
   t.after(() => { process.env = saved; });
