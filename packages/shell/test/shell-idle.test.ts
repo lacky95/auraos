@@ -61,3 +61,8 @@ test('the status bar re-fits only when what it shows of the workspaces changed',
   const sb = src('StatusBar.astro');
   assert.match(sb, /if \(key === barKey\) return;/);
 });
+
+test('the clock and the inspector poll skip ticks while the tab is hidden', () => {
+  assert.match(src('StatusBar.astro'), /setInterval\(\(\) => \{ if \(!document\.hidden\) tick\(\); \}, 1000\)/);
+  assert.match(src('processManagerPanel.ts'), /if \(document\.hidden\) return;\n\s*for \(const id of expanded\)/);
+});

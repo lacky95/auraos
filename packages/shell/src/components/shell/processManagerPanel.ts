@@ -793,7 +793,12 @@ export function mountPanel(host: PanelHost): Panel {
   function syncInspectPoll(): void {
     const want = isOpen() && expanded.size > 0;
     if (want && !inspectTimer) {
-      inspectTimer = setInterval(() => { for (const id of expanded) void loadInspect(id); }, INSPECT_POLL_MS);
+      // A hidden tab skips the tick: nobody reads the numbers, and the
+      // backend measures live usage per call.
+      inspectTimer = setInterval(() => {
+        if (document.hidden) return;
+        for (const id of expanded) void loadInspect(id);
+      }, INSPECT_POLL_MS);
     } else if (!want && inspectTimer) {
       clearInterval(inspectTimer);
       inspectTimer = null;

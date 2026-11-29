@@ -323,7 +323,9 @@ let initialTimeZone: string = '';
     }
   }
   tick();
-  setInterval(tick, 1000);
+  // A hidden tab skips the ticks and catches up the moment it shows again.
+  setInterval(() => { if (!document.hidden) tick(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   // Tap / click the clock: a month calendar drops down under it.
   installClockCalendar();
 
