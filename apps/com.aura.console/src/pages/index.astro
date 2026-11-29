@@ -372,45 +372,94 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`;
     }
 
-    function escape(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-      })[c]);
+    function matches(e, q) {
+      if (!activeLevels.has(e.level)) return false;
+      if (!q) return true;
+      if ((e.source || '').toLowerCase().includes(q)) return true;
+      return e.args.some((a) => String(a).toLowerCase().includes(q));
     }
 
     function filtered() {
       const q = query.trim().toLowerCase();
-      return entries.filter((e) => {
-        if (!activeLevels.has(e.level)) return false;
-        if (!q) return true;
-        if ((e.source || '').toLowerCase().includes(q)) return true;
-        return e.args.some((a) => String(a).toLowerCase().includes(q));
-      });
+      return entries.filter((e) => matches(e, q));
     }
 
-    function render() {
-      const list = filtered();
-      visibleCount.textContent = list.length;
+    // A row from DOM nodes and text (no HTML parsing of log content).
+    function span(cls, text, attrs) {
+      const el = document.createElement('span');
+      el.className = cls;
+      el.textContent = text;
+      if (attrs) for (const k in attrs) el.setAttribute(k, attrs[k]);
+      return el;
+    }
+    function rowEl(e) {
+      const row = document.createElement('div');
+      row.className = 'entry';
+      const source = e.source || '?';
+      row.append(
+        span('entry-time', formatTime(e.timestamp)),
+        span('entry-level', e.level, { 'data-level': e.level }),
+        span('entry-source', source, { 'data-source': source, title: source }),
+        span('entry-args', e.args.join(' '), { 'data-level': e.level }),
+      );
+      return row;
+    }
+    function rowsOf(list) {
+      const frag = document.createDocumentFragment();
+      for (const e of list) frag.appendChild(rowEl(e));
+      return frag;
+    }
+
+    /* Rendering follows the frame. Entries land in `entries` at once; the DOM
+     * catches up in ONE requestAnimationFrame per frame, and a new line only
+     * appends its row (and drops the oldest row past MAX_ENTRIES) instead of
+     * rebuilding the whole list. A window that isn't drawn (hidden, minimized,
+     * background tab) gets no frames, so it does no DOM work until it is shown
+     * again; the buffer keeps filling meanwhile. Filters, backlog and CLEAR
+     * rebuild. */
+    let rows = 0;          // matching rows in #output
+    let pending = [];      // entries added since the last frame
+    let dropped = 0;       // rendered rows whose entries left the buffer
+    let rebuild = true;    // next frame rebuilds from `entries`
+    let frameQueued = false;
+
+    function schedule(full) {
+      if (full) { rebuild = true; pending = []; dropped = 0; }
+      if (!frameQueued) { frameQueued = true; requestAnimationFrame(flush); }
+    }
+
+    function flush() {
+      frameQueued = false;
+      const wasNearBottom =
+        output.scrollHeight - output.scrollTop - output.clientHeight < 50;
+      if (rebuild) {
+        rebuild = false;
+        dropped = 0;
+        const list = filtered();
+        rows = list.length;
+        output.replaceChildren(rowsOf(list));
+      } else {
+        const q = query.trim().toLowerCase();
+        const add = pending.filter((e) => matches(e, q));
+        pending = [];
+        if (rows === 0 && add.length) output.textContent = '';
+        for (; dropped > 0 && rows > 0; dropped--, rows--) output.firstElementChild?.remove();
+        dropped = 0;
+        if (add.length) { output.appendChild(rowsOf(add)); rows += add.length; }
+      }
+      visibleCount.textContent = rows;
       totalCount.textContent   = entries.length;
-      if (list.length === 0) {
+      lastUpdate.textContent = entries.length ? `LAST ${formatTime(entries[entries.length - 1].timestamp)}` : '—';
+      if (rows === 0) {
         const msg = entries.length === 0
           ? 'WAITING FOR CONSOLE OUTPUT'
           : 'NO ENTRIES MATCH FILTERS';
-        output.innerHTML = `<div class="empty">// ${msg}<span class="blink">_</span></div>`;
+        if (output.dataset.empty !== msg || !output.firstElementChild?.classList.contains('empty')) {
+          output.innerHTML = `<div class="empty">// ${msg}<span class="blink">_</span></div>`;
+          output.dataset.empty = msg;
+        }
         return;
       }
-      const wasNearBottom =
-        output.scrollHeight - output.scrollTop - output.clientHeight < 50;
-
-      output.innerHTML = list.map((e) => `
-        <div class="entry">
-          <span class="entry-time">${formatTime(e.timestamp)}</span>
-          <span class="entry-level"  data-level="${escape(e.level)}">${escape(e.level)}</span>
-          <span class="entry-source" data-source="${escape(e.source || '?')}" title="${escape(e.source || '?')}">${escape(e.source || '?')}</span>
-          <span class="entry-args"   data-level="${escape(e.level)}">${e.args.map((a) => escape(a)).join(' ')}</span>
-        </div>
-      `).join('');
-
       // Defer to the next frame so the browser has committed layout for the
       // new entries before we read/write scrollHeight. Without this, scrollTop
       // gets written against the pre-paint scrollHeight and the bottom
@@ -422,11 +471,18 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       }
     }
 
+    function render() { schedule(true); }
+
     function addEntry(entry) {
       entries.push(entry);
-      if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
-      lastUpdate.textContent = `LAST ${formatTime(entry.timestamp)}`;
-      render();
+      if (!rebuild) pending.push(entry);
+      if (entries.length > MAX_ENTRIES) {
+        const q = query.trim().toLowerCase();
+        for (const e of entries.splice(0, entries.length - MAX_ENTRIES)) if (!rebuild && matches(e, q)) dropped++;
+      }
+      // A long unrendered stretch (no frames for a while): one rebuild is cheaper.
+      if (pending.length > MAX_ENTRIES / 2) schedule(true);
+      else schedule(false);
     }
 
     window.addEventListener('message', (e) => {
@@ -436,9 +492,6 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
         addEntry(d);
       } else if (d.type === 'aura.console.backlog' && Array.isArray(d.entries)) {
         entries = d.entries.slice(-MAX_ENTRIES);
-        if (entries.length > 0) {
-          lastUpdate.textContent = `LAST ${formatTime(entries[entries.length - 1].timestamp)}`;
-        }
         render();
       }
     });
@@ -452,7 +505,6 @@ import AutoscrollCheckbox from '../components/AutoscrollCheckbox';
       .then((data) => {
         if (!data || !Array.isArray(data.entries) || data.entries.length === 0) return;
         entries = data.entries.slice(-MAX_ENTRIES);
-        lastUpdate.textContent = `LAST ${formatTime(entries[entries.length - 1].timestamp)}`;
         render();
       })
       .catch(() => undefined);

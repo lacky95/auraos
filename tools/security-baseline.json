@@ -38,13 +38,6 @@
     },
     {
       "check": "patterns/html-sink",
-      "file": "apps/com.aura.console/src/pages/index.astro",
-      "source": "output.innerHTML = list.map((e) => `",
-      "reason": "Proven safe (review fixes, 2026-11-25): Every log field goes through escape() (& < > \" '); formatTime() returns zero-padded numbers only.",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
       "file": "apps/com.aura.nexus/src/scripts/catalog.ts",
       "source": "content.innerHTML = html;",
       "reason": "Proven safe (review fixes, 2026-11-25): `html` is the body of the same-origin /partials/browse, an Astro server render whose expressions Astro escapes; no client data is spliced in.",
