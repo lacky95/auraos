@@ -27,7 +27,7 @@ import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
 import { SHARED_HOME_PATH, currentToolsMode, healImageTools, toolchainMirrorBin } from './tool-provision.js';
 import { INSTANCE_LIB_DIR, readLibMap, replaceLibFile, restoreLibsFromStore, toolchainLibFor, toolchainMirrorLib } from './tool-libs.js';
 import { PACKAGE_DIR, syncPackages } from './tool-packages.js';
-import { legacySharedHomeDir, masterHomeDir, userHomeDir } from '../scopes/home.js';
+import { masterHomeDir, userHomeDir } from '../scopes/home.js';
 import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
@@ -1296,7 +1296,6 @@ export class AppManager {
     } catch (err) {
       console.warn(`[AppManager] could not pre-create the master home: ${(err as Error).message}`);
     }
-    this.migrateLegacySharedHome();
     this.seedPrivateHome();
 
     // Pre-create /aura/{all-tools,my-tools} as empty directories in the
@@ -1321,51 +1320,6 @@ export class AppManager {
     }
 
     this.syncToolchainMirror();
-  }
-
-  /**
-   * One-time move of the pre-multi-user home (`aura/home/user`, a single dir
-   * shared by every app container) onto the per-user layout
-   * (`scopes/users/<id>/home`).
-   *
-   * Runs on boot and is a no-op afterwards. Only ever MOVES entries the new
-   * home doesn't already have, and never deletes: if both dirs hold the same
-   * name the new one wins and the legacy copy is left in place for the user
-   * to inspect. Leaving the legacy dir behind (rather than removing it once
-   * empty) is deliberate — it costs nothing and a home is the last thing that
-   * should be cleaned up automatically.
-   */
-  private migrateLegacySharedHome(): void {
-    const legacy = legacySharedHomeDir(this.dataDir);
-    const target = userHomeDir(this.dataDir);
-    if (!existsSync(legacy)) return;
-    let entries: string[];
-    try { entries = readdirSync(legacy); } catch { return; }
-    const moved: string[] = [];
-    const kept:  string[] = [];
-    for (const name of entries) {
-      const dst = join(target, name);
-      if (existsSync(dst)) { kept.push(name); continue; }
-      try {
-        renameSync(join(legacy, name), dst);
-        moved.push(name);
-      } catch (err) {
-        // Cross-device or permission problems: leave the entry where it is
-        // rather than half-copying someone's home.
-        console.warn(`[AppManager] home migration skipped ${name}: ${(err as Error).message}`);
-      }
-    }
-    if (moved.length) {
-      console.log(
-        `[AppManager] migrated ${moved.length} home entries ${legacy} → ${target} (${moved.join(', ')})`,
-      );
-    }
-    if (kept.length) {
-      console.log(
-        `[AppManager] left ${kept.length} legacy home entries in ${legacy} — the new home already has ` +
-        `them (${kept.join(', ')})`,
-      );
-    }
   }
 
   /**
