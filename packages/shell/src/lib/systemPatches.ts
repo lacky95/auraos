@@ -29,6 +29,7 @@ import { dirname, join } from 'node:path';
 import type { CallerPrincipal } from './access/identify.ts';
 import { auditOwner, ownerAction, type OwnerActionDeps, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
+import { failureResponse } from './appResponse.js';
 
 type SP = typeof core.systemPatches;
 type RouteCtx = Pick<APIContext, 'request' | 'cookies'> & { clientAddress?: string };
@@ -121,10 +122,11 @@ function ownerOf(p: CallerPrincipal): { userId: string; instanceId?: string } | 
   return null;
 }
 
-function engineError(err: unknown): Response {
-  const e = err as { code?: string; message?: string };
+function engineError(ctx: RouteCtx, err: unknown): Promise<Response> {
+  const e = err as { code?: string };
   const status = e.code === 'no-series' || e.code === 'no-patch' ? 404 : e.code === 'refused' || e.code === 'bad-rev' ? 422 : 409;
-  return json({ error: e.code ?? 'failed', message: e.message ?? String(err) }, status);
+  // D105: the engine's text whole to the owner, redacted for anyone else.
+  return failureResponse(ctx, err, { error: e.code ?? 'failed', status });
 }
 
 const workRoot = (deps: SystemPatchDeps, userId: string): string =>
@@ -146,7 +148,7 @@ export async function getSystemPatches(ctx: RouteCtx, deps: SystemPatchDeps): Pr
       const j = readJob(deps.dataDir, job);
       return j ? json(j) : json({ error: 'not-found' }, 404);
     }
-  } catch (err) { return engineError(err); }
+  } catch (err) { return engineError(ctx, err); }
   const avail = availability(deps);
   const head = E.storeRef(deps.dataDir, 'HEAD');
   const release = avail.ok ? avail.release : null;
@@ -209,7 +211,7 @@ export async function postSystemPatches(ctx: RouteCtx, deps: SystemPatchDeps): P
       default: return json({ error: 'invalid-action', message: 'action: start | save | disable | enable | validate | activate' }, 400);
     }
   } catch (err) {
-    return engineError(err);
+    return engineError(ctx, err);
   }
 }
 
@@ -254,7 +256,7 @@ async function start(ctx: RouteCtx, deps: SystemPatchDeps, release: ReleaseInfo,
     if (bound && !mount) await deps.mounts.remove(who.instanceId, bound.id);
     mount ??= await deps.mounts.add(who.instanceId, { targetAppId: core.SYSTEM_WORK_TARGET, workspace: subpath });
   } catch (err) {
-    return json({ error: 'mount-failed', message: (err as Error).message }, 409);
+    return failureResponse(ctx, err, { error: 'mount-failed', status: 409 });
   }
   return json({ ok: true, path: mount.containerPath, n: r.n, created: r.created, base, apply: r.apply });
 }

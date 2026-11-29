@@ -60,7 +60,7 @@
       "old-form": 1
     },
     "packages/shell/src/pages/api/activities/[activityId]/breadcrumb.ts": {
-      "old-form": 5
+      "old-form": 4
     },
     "packages/shell/src/pages/api/activities/[activityId]/close.ts": {
       "old-form": 1
@@ -76,10 +76,10 @@
       "raw-error": 1
     },
     "packages/shell/src/pages/api/activities/[activityId]/navigate.ts": {
-      "old-form": 5
+      "old-form": 4
     },
     "packages/shell/src/pages/api/activities/[activityId]/state.ts": {
-      "old-form": 7
+      "old-form": 6
     },
     "packages/shell/src/pages/api/admin/app-origin.ts": {
       "raw-error": 2
