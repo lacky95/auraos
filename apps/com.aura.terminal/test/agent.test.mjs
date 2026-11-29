@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reduce, parseEventBody, recordEvent, agentFor, forgetAgent, subscribeAgents } from '../src/agent-state.ts';
 import {
-  HOOK_MARK, HOOK_SCRIPT, refreshHookScript, addClaudeHooks, removeClaudeHooks, claudeHooksInstalled,
+  HOOK_MARK, HOOK_SCRIPT, SCRIPT_SIGNATURE, refreshHookScript, addClaudeHooks, removeClaudeHooks, claudeHooksInstalled,
   addCodexNotify, removeCodexNotify, codexNotifyInstalled, installHooks, uninstallHooks, hookStatus,
 } from '../src/agent-hooks.ts';
 
@@ -109,9 +109,67 @@ test('refreshHookScript: brings an older installed script up to date, never inst
   assert.equal(refreshHookScript(paths), false, 'not installed: nothing written');
   installHooks(paths);
   assert.equal(refreshHookScript(paths), false, 'current: untouched');
-  writeFileSync(paths.script, '#!/usr/bin/env bash\n# ' + HOOK_MARK + ' old version\n');
+  writeFileSync(paths.script, '#!/usr/bin/env bash\n' + SCRIPT_SIGNATURE + ', see agent-hooks.ts).\n# old version\n');
   assert.equal(refreshHookScript(paths), true);
   assert.equal(readFileSync(paths.script, 'utf-8'), HOOK_SCRIPT);
+  writeFileSync(paths.script, '#!/usr/bin/env bash\n# someone else\'s script at our path\n');
+  assert.equal(refreshHookScript(paths), false, 'not ours: untouched');
+});
+
+// Regression (hotfix/agent-hook-events-403): the shipped scripts never contained HOOK_MARK (the
+// mark is the script's path), so the D89 boot refresh left them in place and every hook event
+// posted without the instance token got the shell's 403. Each script a release installed, verbatim.
+const SHIPPED_SCRIPTS = {
+  '1d6efaec (background post)': `#!/usr/bin/env bash
+# AuraOS terminal agent hook (installed by com.aura.terminal, see agent-hooks.ts).
+# Reports a coding agent's hook event to the terminal session it runs in.
+#   Claude Code: agent-hook.sh claude      (event JSON on stdin)
+#   Codex:       agent-hook.sh codex JSON  (notify passes the JSON as an argument)
+# Never blocks the agent: background post, 2s cap, always exit 0.
+src="\${1:-claude}"
+if [ "$src" = codex ]; then payload="\${2:-}"; else payload="$(cat)"; fi
+[ -n "\${AURA_TERM_SESSION:-}" ] && [ -n "$payload" ] || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+inst="\${AURA_TERM_SESSION%%#*}"
+base="\${OS_API_BASE:-http://localhost:3000}"
+printf '{"session":"%s","source":"%s","payload":%s}' "$AURA_TERM_SESSION" "$src" "$payload" \\
+  | curl -s -m 2 -o /dev/null -X POST -H 'content-type: application/json' --data-binary @- \\
+      "$base/api/proxy/$inst/api/sessions/events" >/dev/null 2>&1 &
+exit 0
+`,
+  '38c79073 (foreground post, no token)': `#!/usr/bin/env bash
+# AuraOS terminal agent hook (installed by com.aura.terminal, see agent-hooks.ts).
+# Reports a coding agent's hook event to the terminal session it runs in.
+#   Claude Code: agent-hook.sh claude      (event JSON on stdin)
+#   Codex:       agent-hook.sh codex JSON  (notify passes the JSON as an argument)
+# Never blocks the agent for long: 2s cap, always exit 0. The post runs in the
+# foreground on purpose: a backgrounded pipeline outlives this script, gets
+# reparented to the container's PID 1 (node, which never reaps) and stays a
+# zombie until the 1035-pid cap is hit.
+src="\${1:-claude}"
+if [ "$src" = codex ]; then payload="\${2:-}"; else payload="$(cat)"; fi
+[ -n "\${AURA_TERM_SESSION:-}" ] && [ -n "$payload" ] || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+inst="\${AURA_TERM_SESSION%%#*}"
+base="\${OS_API_BASE:-http://localhost:3000}"
+printf '{"session":"%s","source":"%s","payload":%s}' "$AURA_TERM_SESSION" "$src" "$payload" \\
+  | curl -s -m 2 -o /dev/null -X POST -H 'content-type: application/json' --data-binary @- \\
+      "$base/api/proxy/$inst/api/sessions/events" >/dev/null 2>&1
+exit 0
+`,
+};
+
+test('refreshHookScript: rewrites every script a release installed (they carry no HOOK_MARK)', () => {
+  assert.ok(HOOK_SCRIPT.includes(SCRIPT_SIGNATURE), 'the current script keeps the signature, so later versions refresh it too');
+  for (const [name, old] of Object.entries(SHIPPED_SCRIPTS)) {
+    assert.ok(!old.includes(HOOK_MARK), `${name}: carries no HOOK_MARK (why the mark check missed it)`);
+    const home = mkdtempSync(join(tmpdir(), 'agent-hooks-'));
+    const paths = { script: join(home, 's', HOOK_MARK), claude: join(home, 'c/settings.json'), codex: join(home, 'x/config.toml') };
+    installHooks(paths);
+    writeFileSync(paths.script, old);
+    assert.equal(refreshHookScript(paths), true, `${name}: refreshed`);
+    assert.equal(readFileSync(paths.script, 'utf-8'), HOOK_SCRIPT, `${name}: now the token-carrying script`);
+  }
 });
 
 test('hook script posts the event and never blocks or fails', async () => {

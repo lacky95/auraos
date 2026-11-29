@@ -179,14 +179,22 @@ export function installHooks(paths = defaultPaths()): HookStatus {
 }
 
 /**
+ * The header line every version of our script has carried since the first
+ * (1d6efaec). The script is recognised by it, not by HOOK_MARK: the mark is
+ * the script's PATH, which only the settings files name, never the script.
+ */
+export const SCRIPT_SIGNATURE = '# AuraOS terminal agent hook (installed by com.aura.terminal';
+
+/**
  * Bring an installed hook script up to this version (D89: older scripts post
  * without the instance token, which the shell now refuses). Only when ours is
- * already there: never installs the hooks for someone who has not.
+ * already there: never installs the hooks for someone who has not, and never
+ * rewrites a file at that path that is not ours.
  */
 export function refreshHookScript(paths = defaultPaths()): boolean {
   if (!existsSync(paths.script)) return false;
   const current = readText(paths.script);
-  if (current === HOOK_SCRIPT || !current.includes(HOOK_MARK)) return false;
+  if (current === HOOK_SCRIPT || !current.includes(SCRIPT_SIGNATURE)) return false;
   writeFileSync(paths.script, HOOK_SCRIPT);
   chmodSync(paths.script, 0o755);
   return true;
