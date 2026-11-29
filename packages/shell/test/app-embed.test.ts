@@ -206,11 +206,36 @@ test('no opt-in, no embed: the target\'s frame-ancestors never list a consumer a
   assert.equal(r.status, 403);
   assert.match(r.body, /No longer shown here/);
   assert.equal(ancestors(r), `frame-ancestors http://${BASE}`);
-  // With the user's own sign-in the page still opens, but no other app may frame it.
-  const own = await req(HOST, '/', { cookie: `${cookie}; ${fullCookie()}`, 'sec-fetch-dest': 'iframe' });
+  // Without the app-embed cookie, the user's own sign-in opens it, but no other app may frame it.
+  const own = await req(HOST, '/', { cookie: fullCookie(), 'sec-fetch-dest': 'iframe' });
   assert.equal(own.status, 200);
   assert.equal(ancestors(own), `frame-ancestors 'self' http://${BASE}`);
   assert.equal(seen.at(-1)!.headers['x-aura-access'], undefined, 'the own sign-in is no embed');
+});
+
+test('owner decision 2: a stale app-embed cookie never falls back to the full sign-in (HTTP, stream, WebSocket, gateway mux)', async () => {
+  const cookie = await embedCookie();
+  const both = `${cookie}; ${fullCookie()}`;
+  // While it stands, the app-embed authorization decides even with the full cookie beside it.
+  assert.equal((await req(HOST, '/', { cookie: both })).status, 200);
+  assert.equal(seen.at(-1)!.headers['x-aura-access'], 'embed');
+  grants = {};   // revoked
+  seen.length = 0;
+  const page = await req(HOST, '/', { cookie: both });
+  assert.equal(page.status, 403);
+  assert.match(page.body, /No longer shown here/);
+  const xhr = await req(HOST, '/api/cards', { cookie: both, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
+  assert.equal(xhr.status, 403);
+  const sse = await req(HOST, '/events', { cookie: both, accept: 'text/event-stream' });
+  assert.equal(sse.status, 403);
+  const gw = await req(HOST, '/_aura/os/api/apps', { cookie: both });
+  assert.equal(gw.status, 403);
+  for (const path of ['/ws', '/_aura/os/sse-mux']) {
+    const s = openSocket(path, { Cookie: both, Origin: ORIGIN });
+    assert.ok(await until(() => s.closed()), path);
+    assert.match(s.text(), /^HTTP\/1\.1 401/, path);
+  }
+  assert.equal(seen.length, 0, 'nothing reached the target on the full sign-in');
 });
 
 test('the cookie stands on the grant AND the login session, re-checked per request', async () => {
@@ -431,6 +456,26 @@ test('route: only a page through its gateway, with a live login session; never a
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: TARGET, desktop: BASE, level: 'embed' }),
   }), routeDeps({}, PAGE, 'instance-token').deps);
   assert.equal((await v.json() as any).details.refusal, 'page-only');
+});
+
+test('route: owner decision 3: embed is the owner\'s in the alpha; a member\'s consumer page is refused before anything is asked', async () => {
+  ownerOk = false;   // the page's user is a member, not the enabled owner
+  grants = {};
+  const t = routeDeps();
+  const r = await requestAppEmbed(post({ appId: TARGET }), t.deps);
+  assert.equal(r.status, 403);
+  const b = await r.json() as any;
+  assert.equal(b.details.refusal, 'owner-only');
+  assert.equal(b.category, 'not-grantable');
+  assert.doesNotMatch(b.hint, /aura grant/);
+  assert.equal(t.created.length, 0, 'no approval is asked');
+  assert.equal(t.issued.length, 0);
+  // And a member holding a code (never issued to one) redeems nothing: accessLive admits only the live owner.
+  grants = { 'apps.embed': embedGrant() };
+  const code = issueEmbed();
+  const red = await req(HOST, `/_aura/handoff?code=${code}`);
+  assert.equal(red.status, 403);
+  assert.equal(red.headers['set-cookie'], undefined);
 });
 
 test('route: not declared, owner targets, self, bad paths', async () => {

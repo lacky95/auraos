@@ -85,7 +85,7 @@ export const APP_ACCESS_HEADER = 'x-aura-access';
 export const APP_ACCESS_BY_HEADER = 'x-aura-access-by';
 
 export type AppAccessErrorCode =
-  | 'server-only' | 'page-only' | 'no-user' | 'not-declared' | 'not-granted' | 'denied' | 'grant-stale' | 'level-not-available'
+  | 'server-only' | 'page-only' | 'owner-only' | 'no-user' | 'not-declared' | 'not-granted' | 'denied' | 'grant-stale' | 'level-not-available'
   | 'target-unknown' | 'target-self' | 'target-not-allowed' | 'target-opted-out' | 'target-not-opted-in' | 'target-no-app-host'
   | 'invalid-request' | 'revoked' | 'read-only' | 'not-through-target';
 
@@ -115,7 +115,7 @@ export interface AppAccessErrorContext {
 
 /** What a client can do about each refusal (errors/contracts.ts ErrorCategory). */
 const CATEGORY: Record<AppAccessErrorCode, ErrorCategory> = {
-  'server-only': 'not-grantable', 'page-only': 'not-grantable', 'no-user': 'not-grantable', 'not-declared': 'missing-declaration',
+  'server-only': 'not-grantable', 'page-only': 'not-grantable', 'owner-only': 'not-grantable', 'no-user': 'not-grantable', 'not-declared': 'missing-declaration',
   'not-granted': 'missing-permission', denied: 'missing-permission', 'grant-stale': 'missing-permission', revoked: 'missing-permission',
   'level-not-available': 'unsupported-feature', 'target-unknown': 'not-found', 'target-self': 'invalid-request',
   'target-not-allowed': 'not-grantable', 'target-opted-out': 'not-grantable', 'target-not-opted-in': 'not-grantable',
@@ -155,6 +155,9 @@ export function appAccessError(code: AppAccessErrorCode, ctx: AppAccessErrorCont
     case 'page-only':
       return out(403, 'access-denied', 'wrong-principal', `${permission} frames the target in your app's page for the user who has it open: only that page can ask.`,
         'Call osClient.apps.embed(...) in your app\'s page (its App Host), not from a server or a sidecar.');
+    case 'owner-only':
+      return out(403, 'access-denied', 'wrong-principal', `${permission} is the owner's in the alpha: ${who} runs for another user here.`,
+        'Open the target as its own window instead (an intent). Per-user app access comes with the multi-user beta.');
     case 'no-user':
       return out(403, 'access-denied', 'wrong-principal', `${who} acts for no user here, so it can read nothing of ${target} for one.`,
         'Call it from an instance that runs for a user (an ordinary app instance does).');

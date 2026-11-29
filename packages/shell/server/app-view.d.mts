@@ -28,6 +28,7 @@ export interface AppView {
   accessLive(permission: AppAccessLevelPermission, claim: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
   viewLive(view: AppHostViewClaim | undefined, userId: string, target: { appId: string; installationId: string }): Promise<boolean>;
   embedderLabels(target: { appId: string; installationId: string }): Promise<string[]>;
+  isOwner(userId: string): Promise<boolean>;
 }
 
 export interface GrantFollower {

@@ -257,6 +257,8 @@ export async function requestAppEmbed(request: Request, deps: AppViewRouteDeps):
   // The user in the frame is the one whose App Host session the gateway checked: still signed in.
   const userId = claim.userId ?? p.userId;
   if (!userId || userId !== p.userId) return refuse(core.appAccessError('no-user', ctx));
+  // Owner decision 3 (2026-11-29): embed is the owner's in the alpha; a member's page is refused before anything is asked.
+  if (!(await deps.view.isOwner(userId))) return refuse(core.appAccessError('owner-only', ctx));
   if (!(await deps.sessionLive?.(claim.sid, userId))) return json({ error: 'session-ended', message: 'Your AuraOS sign-in ended; sign in again.' }, 401);
 
   // The desktop this page runs under, from the claim's own App Host origin (never the body).

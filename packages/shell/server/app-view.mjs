@@ -126,7 +126,12 @@ export function createAppView(deps) {
     }
   }
 
-  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, embedderLabels };
+  /** Whether `userId` is the enabled owner (D104 owner decision 3: app access is the owner's in the alpha). Fails closed. */
+  async function isOwner(userId) {
+    try { return (await deps.ownerLive(userId)) === true; } catch { return false; }
+  }
+
+  return { targetFacts, targetRefusal, declares, binding, accessLive, viewLive, embedderLabels, isOwner };
 }
 
 /**

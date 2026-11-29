@@ -196,7 +196,7 @@ test('refusals use the one error body and hint at the manifest or the permission
   assert.match(sys.message, /owner's.*can't be granted/);
   for (const code of ['server-only', 'no-user', 'not-declared', 'not-granted', 'denied', 'grant-stale', 'level-not-available',
     'target-unknown', 'target-self', 'target-not-allowed', 'target-opted-out', 'target-no-app-host', 'invalid-request', 'revoked',
-    'read-only', 'not-through-target', 'page-only', 'target-not-opted-in']) {
+    'read-only', 'not-through-target', 'page-only', 'target-not-opted-in', 'owner-only']) {
     const e = appAccessError(code, ctx);
     const text = JSON.stringify(appAccessErrorBody(e));
     assert.doesNotMatch(text, /\/data\/|\/workspace|\/mnt\/aura|aura-shell|cookie|token=/i, code);
