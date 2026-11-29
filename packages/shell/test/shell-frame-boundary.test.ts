@@ -177,6 +177,21 @@ test('only an App Host window itself may ask the owner to share a Terminal sessi
   assert.equal(allowed(type, w.from(w.shell, SHELL)), false);
 });
 
+test('D104 apps.embed: any app framed in another (not only the Terminal) never asks the owner from inside the frame', () => {
+  // Clickjacking: AuraOS's own dialogs (approvals, confirmations, a Terminal share)
+  // are raised only by an App Host window itself, never by an embedded App Host
+  // or the embedding app's subframe, so a framed target can't stage one under
+  // the consuming app's UI. Keys reach the framed app from the Shell only
+  // (app-gateway.test.ts: an embedding parent app cannot inject keys).
+  const w = worlds();
+  for (const type of ['aura.approval.request', 'aura.user.confirm.request', 'aura.terminal.share.request']) {
+    assert.equal(allowed(type, w.from(w.nestedForeign, OTHER_APP)), false, `${type}: an embedded app`);
+    assert.equal(allowed(type, w.from(w.nestedApp, APP)), false, `${type}: a subframe`);
+  }
+  assert.equal(allowed('aura.key.synthetic', w.from(w.nestedForeign, OTHER_APP)), false, 'an embedded app types into nothing');
+  assert.equal(isHostNestedSender(w.from(w.nestedForeign, OTHER_APP)!), true, 'but it may take keyboard focus for its own field');
+});
+
 test('a native-host message from a host frame needs the native runtime', () => {
   const w = worlds();
   for (const type of ['aura.host.url-changed', 'aura.host.needsTopLevel', 'aura.host.popup']) {

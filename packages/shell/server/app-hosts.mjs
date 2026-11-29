@@ -42,8 +42,10 @@ import {
   SESSION_COOKIES, countSurfaceEvent, followIdentity, gatedHttpSurface, internalServiceHeaders, observeHttpSurface,
   relayClaimOf, reportSurface, requestIdentity, surfaceGate,
 } from './access-bridge.mjs';
-import { appHostAuth, appHostEmbedCookieName, appHostManifestCookieName, appHostViewCookieName, safeReturnPath } from './app-host-auth.mjs';
-import { browserShaped, liveAppView, viewRefusalBody } from './app-view.mjs';
+import {
+  appHostAppEmbedCookieName, appHostAuth, appHostEmbedCookieName, appHostManifestCookieName, appHostViewCookieName, safeReturnPath,
+} from './app-host-auth.mjs';
+import { EMBED_PERMISSION, browserShaped, liveAppView, liveGrantFollower, viewRefusalBody } from './app-view.mjs';
 import { handleAppGateway, handleAppGatewayUpgrade, serveAppRuntime } from './app-gateway.mjs';
 import { isOwnerUiInstallation, ownerUiApp, signOwnerSsrClaim } from './gateway-identity.mjs';
 import {
@@ -69,7 +71,7 @@ const probeCookieName = (secure) => (secure ? '__Host-aura_host_probe' : 'aura_h
 /** Never sent to an app, and an app may not set them. */
 const AURA_COOKIES = new Set([
   appHostCookieName(true), appHostCookieName(false), appHostEmbedCookieName(true), appHostEmbedCookieName(false),
-  appHostViewCookieName(true), appHostViewCookieName(false),
+  appHostViewCookieName(true), appHostViewCookieName(false), appHostAppEmbedCookieName(true), appHostAppEmbedCookieName(false),
   appHostManifestCookieName(true), appHostManifestCookieName(false), probeCookieName(true), probeCookieName(false), ...SESSION_COOKIES,
 ]);
 /**
@@ -147,6 +149,17 @@ export function viewRequestRefusal(req, url, path) {
   if (isAuraReservedPath(url)) return EMBED_GATEWAY_RE.test(path) ? null : 'not-through-target';
   return null;
 }
+
+/**
+ * Fetch Metadata destinations that never render as a framed document, so
+ * their `frame-ancestors` is moot (CSP applies it to documents only): the
+ * app-embed seam skips its grant lookup for them. A request without the
+ * header (an older browser, a server) gets the full list.
+ */
+const NOT_A_DOCUMENT_DEST = new Set([
+  'audio', 'audioworklet', 'empty', 'font', 'image', 'manifest', 'paintworklet', 'report', 'script', 'serviceworker',
+  'sharedworker', 'style', 'track', 'video', 'webidentity', 'worker', 'xslt',
+]);
 
 const isLive = (i) => i.port != null && (i.state === 'resumed' || i.state === 'started');
 
@@ -315,7 +328,7 @@ export function activityHeaders(url, instanceId) {
  */
 export function createAppHostRouter({
   appsList, shellPort = process.env.SHELL_PORT ?? '3000', log = () => {},
-  services = async () => null, auth = null, embedAncestors = () => [], env = process.env, appView = null,
+  services = async () => null, auth = null, embedAncestors = () => [], env = process.env, appView = null, grantFollower = null,
   sidecarHost = null,
 }) {
   let apps = null;   // the last app list; null until the first load
@@ -324,8 +337,10 @@ export function createAppHostRouter({
   const slotStarts = new Map();   // installation and scope → the slot-1 start in flight
   const verifiedSessions = new WeakMap();   // req → the App Host session appSession() verified, for the report
   const staleViews = new WeakMap();   // req → a signed view cookie whose grant no longer stands (D104)
+  const staleEmbeds = new WeakMap();   // req → a signed app-embed cookie whose grant or session no longer stands (D104)
   const hostAuth = () => (auth ??= appHostAuth());
   const viewDecisions = () => (appView ??= liveAppView());
+  const follower = () => (grantFollower ??= liveGrantFollower());
 
   /** The shell's app list (`appsList` caches it); `fresh` reloads it. */
   function load(fresh = false) {
@@ -452,21 +467,46 @@ export function createAppHostRouter({
   }
 
   /**
-   * The verified app cookie's payload, or null. The full cookie wins; without
-   * one, the restricted embed cookie's payload (it carries `embed`).
+   * The verified app cookie's payload, or null. A live app-embed cookie
+   * (D104 `apps.embed`, it carries `appEmbed`) comes first, so everything a
+   * frame opens while the target is embedded follows that grant (a revoke
+   * closes its sockets, `followGrant`), even when the user also signed in to
+   * the target in its own window. Then the full cookie; without one, the
+   * restricted embed cookie's payload (it carries `embed`), then the view
+   * cookie's (`view`).
    */
   async function appSession(route, req, edge) {
     const secure = edge.scheme === 'https';
     if (!route.record || !route.slot) return null;
     const expected = { aud: edge.origin, label: route.label, installationId: route.record.installationId };
     // A manifest host reads its own cookie, for exactly the instance holding its slot; never an app or a view cookie.
-    const payload = route.to === 'manifest'
-      ? hostAuth().readCookie(req.headers.cookie, appHostManifestCookieName(secure), {
+    if (route.to === 'manifest') {
+      const own = hostAuth().readCookie(req.headers.cookie, appHostManifestCookieName(secure), {
         ...expected, host: { name: route.spec.name, instanceId: route.slot.instanceId },
-      })
-      : hostAuth().readCookie(req.headers.cookie, appHostCookieName(secure), expected)
-        ?? hostAuth().readCookie(req.headers.cookie, appHostEmbedCookieName(secure), { ...expected, embed: true })
-        ?? hostAuth().readCookie(req.headers.cookie, appHostViewCookieName(secure), { ...expected, view: true });
+      });
+      return own ? sessionOf(own, route, req) : null;
+    }
+    // D104 apps.embed (owner decision 2): a signed app-embed cookie for this host decides alone. Live, it is the
+    // session; stale, the request is refused and never falls back to the full, embed or view cookie.
+    const framed = hostAuth().readCookie(req.headers.cookie, appHostAppEmbedCookieName(secure), { ...expected, appEmbed: true });
+    if (framed) {
+      const live = await appEmbedSessionLive(framed, route);
+      if (live) {
+        // The role the record has now (C2); accessLive admits only the live owner.
+        verifiedSessions.set(req, { ...framed, role: live.role });
+        return framed;
+      }
+      staleEmbeds.set(req, framed);
+      return null;
+    }
+    const payload = hostAuth().readCookie(req.headers.cookie, appHostCookieName(secure), expected)
+      ?? hostAuth().readCookie(req.headers.cookie, appHostEmbedCookieName(secure), { ...expected, embed: true })
+      ?? hostAuth().readCookie(req.headers.cookie, appHostViewCookieName(secure), { ...expected, view: true });
+    return payload ? sessionOf(payload, route, req) : null;
+  }
+
+  /** A verified cookie's payload as the request's session (its liveness checked), or null. */
+  async function sessionOf(payload, route, req) {
     if (!payload) return null;
     if (payload.view) {
       // D104: no login session behind it; the grant it was issued under, re-checked on every request.
@@ -483,6 +523,40 @@ export function createAppHostRouter({
       verifiedSessions.set(req, { ...payload, role: live.role });
     }
     return payload;
+  }
+
+  /**
+   * Whether an app-embed cookie (or code) still stands on this host: the
+   * user's login session is live AND the `apps.embed` grant it was issued
+   * under still counts for this app and installation (app-view.mjs). The
+   * session's `{role}` when it does, else false. Fails closed.
+   */
+  async function appEmbedSessionLive(payload, route) {
+    try {
+      const live = await route.svc.sessionLive(payload.sid, payload.userId);
+      if (!live) return false;
+      const granted = await (await viewDecisions()).accessLive(EMBED_PERMISSION, payload.appEmbed, payload.userId, {
+        appId: route.record.appId, installationId: route.record.installationId,
+      });
+      return granted ? live : false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * D104: what an app-embed session keeps open (a socket, a stream) ends when
+   * its grant stops standing: a revoke, a re-grant, the consumer's uninstall.
+   * Returns the unfollow; a no-op for every other session.
+   */
+  async function followGrant(session, route, end) {
+    if (!session?.appEmbed) return () => {};
+    try {
+      return (await follower()).follow(session.appEmbed.by, () => appEmbedSessionLive(session, route), end);
+    } catch {
+      end();
+      return () => {};
+    }
   }
 
   /** Whether a view cookie's grant still stands for this host's app and installation (app-view.mjs). */
@@ -540,7 +614,8 @@ export function createAppHostRouter({
    */
   async function ownerSsrHeader(route, req, session, t) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return null;
-    if (session.embed !== undefined || session.view !== undefined || !ownerUiApp(route.record.appId) || t.appId !== route.record.appId) return null;
+    if (session.embed !== undefined || session.view !== undefined || session.appEmbed !== undefined) return null;
+    if (!ownerUiApp(route.record.appId) || t.appId !== route.record.appId) return null;
     if (typeof session.sid !== 'string' || !session.sid || typeof session.userId !== 'string' || !session.userId) return null;
     try {
       if (!(await isOwnerUiInstallation(route.svc.registry, route.record))) return null;
@@ -596,8 +671,14 @@ export function createAppHostRouter({
     return { starting: true, appName };
   }
 
-  /** `{ ancestors, embedders }`: the frame-ancestors list, and how many of them an embed grant added. */
-  async function frameAncestors(route, edge, session, url) {
+  /**
+   * `{ ancestors, embedders }`: the frame-ancestors list, and how many of
+   * them a Terminal embed grant added. D104 `apps.embed`: plus the App Host
+   * origins of every app whose embed grant for this target installation
+   * stands while the target opts in (app-view.mjs `embedderLabels`), for any
+   * document of the target and any sign-in but a view (a server's read).
+   */
+  async function frameAncestors(route, edge, session, url, dest = undefined) {
     // 'self': an app may frame its own pages (Steel's Live view embeds its ui/).
     // Every ancestor must match, so the chain still has to start at the shell.
     const shell = originOf(edge.scheme, route.base);
@@ -614,7 +695,19 @@ export function createAppHostRouter({
         if (EXACT_ORIGIN_RE.test(o) && !ancestors.includes(o)) ancestors.push(o);
       }
     }
-    return { ancestors, embedders: ancestors.length - own };
+    const embedders = ancestors.length - own;
+    if (session && !session.view && !NOT_A_DOCUMENT_DEST.has(String(dest ?? ''))) {
+      let labels = [];
+      try {
+        labels = await (await viewDecisions()).embedderLabels({ appId: route.record.appId, installationId: route.record.installationId });
+      } catch { labels = []; }
+      for (const label of labels) {
+        const host = buildAppHost(label, route.base);
+        const o = host ? originOf(edge.scheme, host) : null;
+        if (o && EXACT_ORIGIN_RE.test(o) && !ancestors.includes(o)) ancestors.push(o);
+      }
+    }
+    return { ancestors, embedders };
   }
 
   /**
@@ -652,17 +745,22 @@ export function createAppHostRouter({
     if (!location) return refuse();
     // D104: a view code is for an app's server, never a browser; it stands on its grant, not a login session.
     if (entry.claim.view && browserShaped(req.headers)) return refuse();
+    // An app-embed code is for the browser that frames it: its login session AND its grant.
     const live = entry.claim.view
       ? viewSessionLive({ view: entry.claim.view, userId: entry.claim.userId }, route)
-      : route.svc.sessionLive(entry.claim.sid, entry.claim.userId);
+      : entry.claim.appEmbed
+        ? appEmbedSessionLive({ appEmbed: entry.claim.appEmbed, sid: entry.claim.sid, userId: entry.claim.userId }, route)
+        : route.svc.sessionLive(entry.claim.sid, entry.claim.userId);
     return live.then((live) => {
       if (!live) return refuse();
       const secure = edge.scheme === 'https';
       const { value, maxAgeSeconds } = hostAuth().sealCookie(entry);
-      // An embed code signs in for its one session only, a view code for reads only, a manifest host, each under its own name.
+      // An embed code signs in for its one session only, a view code for reads only, an app-embed code for one
+      // consumer's frame, a manifest host for one instance, each under its own name.
       const name = route.to === 'manifest' ? appHostManifestCookieName(secure)
         : entry.claim.embed ? appHostEmbedCookieName(secure)
-          : entry.claim.view ? appHostViewCookieName(secure) : appHostCookieName(secure);
+          : entry.claim.view ? appHostViewCookieName(secure)
+            : entry.claim.appEmbed ? appHostAppEmbedCookieName(secure) : appHostCookieName(secure);
       res.writeHead(303, {
         location,
         'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Lax`,
@@ -690,6 +788,10 @@ export function createAppHostRouter({
     const stale = session ? null : staleViews.get(req);
     // D104: the reader of a revoked view is a server; it gets the reason, not the sign-in page.
     if (stale) return viewRefused(res, 'revoked', stale.view.by, route.record.appId);
+    // D104: an embedded frame whose grant ended (and no other sign-in): say so, in the frame.
+    if (!session && staleEmbeds.has(req)) {
+      return page(403, 'No longer shown here', 'The owner no longer lets this app be shown inside the other app. Open it from the AuraOS desktop.');
+    }
     if (!session) return page(401, 'Open this app from AuraOS', 'This address needs a sign-in from the AuraOS desktop.');
     if (!(await hostGate(route, req, 'app-hosts', req.method))) {
       return page(403, 'Request refused', 'This sign-in may not open this app.');
@@ -729,8 +831,14 @@ export function createAppHostRouter({
     if (ownerSsr) headers.push(OWNER_SSR_HEADER, ownerSsr);
     // D89 B4: to an owner-agent app, the shell's relay claim (the session's user), bound to this call.
     // Never on a D104 view read (like the owner claim): it carries no login session.
-    const relay = session.view ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
+    const relay = session.view || session.appEmbed ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
     if (relay) headers.push(RELAY_CLAIM_HEADER, relay);
+    // D104 apps.embed: the target sees that it is framed, and by whom; a stream ends with the grant.
+    if (session.appEmbed) {
+      headers.push(ACCESS_HEADER, 'embed', ACCESS_BY_HEADER, session.appEmbed.by);
+      const unfollow = await followGrant(session, route, () => res.destroy());
+      if (res.destroyed) unfollow(); else res.once('close', unfollow);
+    }
     // D104: the target sees that this is a delegated read, and by whom, so its server can refuse a route.
     if (session.view) {
       headers.push(ACCESS_HEADER, 'view', ACCESS_BY_HEADER, session.view.by);
@@ -738,7 +846,7 @@ export function createAppHostRouter({
       cap.unref?.();
       res.once('close', () => clearTimeout(cap));
     }
-    const { ancestors, embedders } = await frameAncestors(route, edge, session, url);
+    const { ancestors, embedders } = await frameAncestors(route, edge, session, url, req.headers['sec-fetch-dest']);
     // The embed document still needs the grant its code was issued under.
     if (session.embed && path === '/' && embedders === 0) return page(403, 'Request refused', 'This embedded session is no longer granted.');
     pipeHttp(route.label, t, req, res, headers, (raw) => appResponseHeaders(raw, ancestors));
@@ -773,6 +881,9 @@ export function createAppHostRouter({
       }
       if (mux) {
         reportUpgrade(0);   // the gateway answers the handshake
+        // D104: an embedded frame's event mux ends with its grant too.
+        const unfollowMux = await followGrant(session, route, () => socket.destroy());
+        if (socket.destroyed) unfollowMux(); else socket.once('close', unfollowMux);
         return await handleAppGatewayUpgrade(req, socket, head, { record: route.record, slot: route.slot, session });
       }
       // An embedded page's socket (5.16) needs the embed grant its frame needed,
@@ -804,6 +915,9 @@ export function createAppHostRouter({
     // M4: the socket (the Terminal PTY among them) ends with the session it opened on.
     const unfollow = followIdentity(hostIdentity(route, req), () => socket.destroy());
     socket.once('close', unfollow);
+    // D104 apps.embed: and an embedded frame's socket with the grant it opened under (revoke closes it).
+    const unfollowGrant = await followGrant(session, route, () => socket.destroy());
+    if (socket.destroyed) unfollowGrant(); else socket.once('close', unfollowGrant);
   }
 
   /** Who may frame a manifest host: itself, the shell, and the page of the app it belongs to. */

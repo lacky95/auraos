@@ -89,6 +89,11 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      the user (D104, `osClient.apps.view`): `session` (one
  *                      click); approving it grants `apps.view` for that target
  *                      until revoked. D102 class: deferrable (owner, 2026-11-27)
+ *   apps.embed         an app shows another app framed in its page for the
+ *                      user (D104, `osClient.apps.embed`): `session` (one
+ *                      click); approving it grants `apps.embed` for that
+ *                      target until revoked. D102 class: deferrable (owner
+ *                      decision 5, 2026-11-27)
  *
  * The owner's management routes (D50), asked for from a sandbox (the CLI in
  * the System Terminal) or through Settings; shell `lib/approvals/admin.ts`:
@@ -140,7 +145,7 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  */
 export const APPROVAL_ACTIONS = [
   'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
-  'credential.store', 'credential.read', 'apps.view',
+  'credential.store', 'credential.read', 'apps.view', 'apps.embed',
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
   'app.patch.activate', 'app.source.open', 'app.create', 'app.setup.apply',
   'system.release.activate',
@@ -177,6 +182,7 @@ export const APPROVAL_CLASS: Readonly<Record<ApprovalAction, ApprovalClass>> = {
   'apps.view': 'deferrable',
   // Per request (approvalClassOf → setupApplyClass); forced is the fallback.
   'app.setup.apply': 'forced',
+  'apps.embed': 'deferrable',
 };
 
 /**

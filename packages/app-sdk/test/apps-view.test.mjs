@@ -106,3 +106,24 @@ test('a refusal is an OsError with the hint and the facts', async () => {
     return true;
   });
 });
+
+test('apps.embed is a page\'s: on a server it is refused before anything is sent, with the hint', async () => {
+  const before = osSeen.length;
+  await assert.rejects(() => new OsClient().apps.embed({ appId: 'com.example.board' }), (e) => {
+    assert.equal(e.code, 'page-only');
+    assert.equal(e.permission, 'apps.embed');
+    assert.match(e.hint, /page script.*iframe src/);
+    return true;
+  });
+  assert.equal(osSeen.length, before);
+});
+
+test('delegatedAccess tells a target a delegated read from a framed use, and nothing else', async () => {
+  const { delegatedAccess } = await import('../dist/index.js');
+  const r = (h) => new Request('http://board1--desk.example/', { headers: h });
+  assert.deepEqual(delegatedAccess(r({ 'x-aura-access': 'view', 'x-aura-access-by': 'a.b' })), { level: 'view', by: 'a.b' });
+  assert.deepEqual(delegatedAccess(r({ 'x-aura-access': 'embed', 'x-aura-access-by': 'a.b' })), { level: 'embed', by: 'a.b' });
+  assert.equal(delegatedAccess(r({ 'x-aura-access': 'interact', 'x-aura-access-by': 'a.b' })), null);
+  assert.equal(delegatedAccess(r({ 'x-aura-access': 'embed' })), null);
+  assert.equal(delegatedAccess(r({})), null);
+});

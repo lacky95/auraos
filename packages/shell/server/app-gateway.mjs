@@ -131,8 +131,8 @@ function buildClaim({ record, slot }, { method, path, origin, userId, sid = null
  * when the registry can't be read.
  */
 async function ownerActing(ctx, session, path) {
-  // A restricted embed cookie (5.16) is never the owner, whatever the app.
-  if (session.embed !== undefined || !ownerUiApp(ctx.record?.appId)) return null;
+  // A restricted embed cookie (5.16) or app-embed cookie (D104) is never the owner, whatever the app.
+  if (session.embed !== undefined || session.appEmbed !== undefined || !ownerUiApp(ctx.record?.appId)) return null;
   try {
     const svc = ctx.services ?? await loadAppHostServices();
     if (!svc) return null;
