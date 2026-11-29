@@ -58,7 +58,7 @@ FROM debian:bookworm-slim AS base-rootfs
 
 # Base-rootfs essentials — every proot inherits these at /usr/bin via its own
 # rootfs (no cap-system involvement, on PATH by default). Anything more
-# specialised (claude, gh, ripgrep, bun, …) stays in the toolchain store and
+# specialised (gh, ripgrep, bun, …) stays in the toolchain store and
 # is opt-in per app via `aura cap grant`.
 #
 # Network tooling (ssh*, nslookup), filesystem/process introspection (lsof,
@@ -173,9 +173,6 @@ WORKDIR /workspace
 FROM base AS toolchain
 
 RUN mkdir -p /os/toolchain/bin /os/toolchain/lib
-
-# Claude Code CLI (available globally via node from base image)
-RUN npm install -g @anthropic-ai/claude-code 2>/dev/null || true
 
 # Copy system tools into toolchain so PRoot apps can bind-mount them selectively.
 # docker is here too so wildcard-cap apps (terminal) can drive sibling-container
@@ -297,11 +294,12 @@ ENV AURA_APP_PORT_END=4999
 EXPOSE 3000
 EXPOSE 4001-4100
 
-# Install Claude Code + toolchain at dev image build time. The host's bash/git/curl
-# are still copied into /os/toolchain/bin/ for opt-in per-app bind-mounts, but the
-# base-rootfs below also has its own copies (apps default to those).
-RUN npm install -g @anthropic-ai/claude-code 2>/dev/null || true && \
-    mkdir -p /os/toolchain/bin /os/toolchain/lib && \
+# The toolchain at dev image build time. The host's bash/git/curl are still
+# copied into /os/toolchain/bin/ for opt-in per-app bind-mounts, but the
+# base-rootfs below also has its own copies (apps default to those). Agent
+# CLIs are not baked in: they come through the capability system
+# (`aura cap install`, the toolchain store on /data; D96).
+RUN mkdir -p /os/toolchain/bin /os/toolchain/lib && \
     cp $(which git) /os/toolchain/bin/git && \
     cp $(which curl) /os/toolchain/bin/curl && \
     cp $(which bash) /os/toolchain/bin/bash && \

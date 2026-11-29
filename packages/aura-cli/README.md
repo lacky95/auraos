@@ -87,7 +87,7 @@ test/                   `pnpm --filter @aura/cli test` (unit), `sh test/smoke.sh
 
 ### Capabilities
 
-7. `aura get caps` — entries from the built-in registry; only `aura` and `claude` start out as installed.
+7. `aura get caps` — entries from the built-in registry; only `aura` starts out as installed; every other tool (agent CLIs included) is an `aura cap install` away.
 8. `aura install cap ripgrep` — `apt-get install ripgrep` → symlinks `/os/toolchain/bin/rg`. `aura get caps` now shows `rg` installed=`✓`.
 9. `aura grant cap com.aura.terminal ripgrep` — adds `"rg"` to the terminal manifest's `tools` array; running instances are hot-refreshed (no respawn).
 10. `aura run com.aura.terminal` — `terminal-1` running.

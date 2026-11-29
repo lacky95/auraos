@@ -36,7 +36,6 @@
   "tools": [
     "bash",
     "node",
-    "claude",
     "gh"
   ],
   "instanceMode": "single",

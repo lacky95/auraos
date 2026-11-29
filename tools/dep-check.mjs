@@ -43,7 +43,7 @@ const RULES = {
   'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids) import no other core module at runtime, so any module may depend on them without a cycle (D97, 5b).',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
   'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96): AuraOS works whether or not any AI agent product exists; no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/), and no directory exemption: moving product logic into another core package, adapter or layer is no fix. Comments and the repo AGENTS.md/CLAUDE.md convention do not count. A baselined entry cites its D96 finding ID.',
-  'agents-docs': 'Every repo AGENTS.md (not the app template) has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the chain of AGENTS.md files from the root to any directory stays under 28 KiB (agent tools load a bounded instruction chain); the sector map in packages/core/AGENTS.md names every core module exactly once.',
+  'agents-docs': 'Every repo AGENTS.md (not the app template) has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the sector map in packages/core/AGENTS.md names every core module exactly once. (Primer length is a warning, not a rule: keep the chain of AGENTS.md files from the root to any directory short, under 28 KiB; D96: no gate tracks one tool\'s limit.)',
 };
 
 const UI_PACKAGES = /^(react|react-dom|@aura\/ui|nanostores|@nanostores\/.*|simple-keyboard.*|socket\.io-client|@astrojs\/react|lucide-react)(\/|$)/;
@@ -261,6 +261,8 @@ for (const r of shellFiles) {
 
 const violations = new Map(); // key -> {rule, from, line, detail}
 const add = (rule, key, v) => { const k = `${rule}: ${key}`; if (!violations.has(k)) violations.set(k, { rule, ...v }); };
+/** Advice that never fails the check (printed as WARN). */
+const warnings = [];
 
 function sccs(nodes, adj) {
   let idx = 0; const index = new Map(), low = new Map(), on = new Set(), st = [], res = [];
@@ -339,7 +341,10 @@ for (const doc of listAgentsDocs().filter((d) => !d.startsWith('packages/aura-cl
   if (!existsSync(sib)) add('agents-docs', `${doc} has no sibling CLAUDE.md`, { from: doc, line: 1, detail: 'add CLAUDE.md containing only @AGENTS.md' });
   else if (readFileSync(sib, 'utf8').trim() !== '@AGENTS.md') add('agents-docs', `${dirname(doc) === '.' ? '' : dirname(doc) + '/'}CLAUDE.md is not @AGENTS.md`, { from: doc, line: 1, detail: 'CLAUDE.md must contain only @AGENTS.md' });
 }
-const CHAIN_BUDGET = 28 * 1024;
+// Keep primers short: agents and editors read the whole chain, and some tools
+// stop at a size limit. A warning, never a failure (D96 RC3: no gate tracks
+// one product's limit).
+const CHAIN_GUIDELINE = 28 * 1024;
 const docs = listAgentsDocs();
 // The app template is seeded into each new app, where it is that app's root file; its chain here is not a repo chain.
 for (const doc of docs.filter((d) => !d.startsWith('packages/aura-cli/src/templates/'))) {
@@ -349,7 +354,7 @@ for (const doc of docs.filter((d) => !d.startsWith('packages/aura-cli/src/templa
     const f = join(ROOT, ...parts.slice(0, i), 'AGENTS.md');
     if (existsSync(f)) bytes += statSync(f).size;
   }
-  if (bytes > CHAIN_BUDGET) add('agents-docs', `${doc} chain is ${bytes} bytes (budget ${CHAIN_BUDGET})`, { from: doc, line: 1, detail: 'a bounded loader drops the most specific files first: shorten a level' });
+  if (bytes > CHAIN_GUIDELINE) warnings.push(`keep primers short: the AGENTS.md chain to ${doc} is ${bytes} bytes (guideline ${CHAIN_GUIDELINE}); shorten a level`);
 }
 const sectorOf = new Map();
 const kernelDoc = join(ROOT, 'packages/core/AGENTS.md');
@@ -464,7 +469,7 @@ if (opt('graph')) {
 const counts = Object.fromEntries(Object.keys(RULES).map((r) => [r, 0]));
 for (const v of violations.values()) counts[v.rule]++;
 if (flag('json')) {
-  console.log(JSON.stringify({ exit: fresh.length ? 1 : 0, counts, new: fresh.map((k) => ({ key: k, ...violations.get(k) })), baselined: debt.length, fixed: paid }, null, 2));
+  console.log(JSON.stringify({ exit: fresh.length ? 1 : 0, counts, new: fresh.map((k) => ({ key: k, ...violations.get(k) })), baselined: debt.length, fixed: paid, warnings }, null, 2));
 } else {
   if (flag('report')) {
     console.log(`files ${files.size}, import edges ${edges.length} (${edges.filter((e) => e.type).length} type-only), modules ${mods.size}`);
@@ -479,5 +484,6 @@ if (flag('json')) {
   console.log(`DEP-CHECK ${verdict} ${fresh.length} new violation${fresh.length === 1 ? '' : 's'} (${Object.entries(counts).map(([r, n]) => `${r} ${n}`).join(', ')}) · debt ${debt.length} baselined · ${paid.length} fixed${flag('update') ? ' · baseline rewritten' : ''}`);
   for (const k of fresh) { const v = violations.get(k); console.log(`  NEW ${k}  (${v.from}:${v.line}; ${v.detail})`); }
   for (const k of paid) console.log(`  FIXED (remove from tools/dep-baseline.json, or run --update) ${k}`);
+  for (const w of warnings) console.log(`  WARN ${w}`);
 }
 process.exit(fresh.length && !flag('update') ? 1 : 0);

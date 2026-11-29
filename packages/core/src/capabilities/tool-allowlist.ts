@@ -22,8 +22,8 @@
  * marker on/off never loses the user's explicit selection; this function only
  * computes the EFFECTIVE binary set for the current marker state.
  *
- * `claude-code` is an alias for the `claude` binary (kept for manifest
- * readability); it's normalised here so comparisons/symlinks use the real name.
+ * A `tools[]` entry is the binary name itself: no name is special-cased here
+ * (D96; the former `claude-code` alias was dropped in R1.1).
  *
  * SIDECARS. A capability is not always one file. `codex` spawns
  * `codex-code-mode-host` as a sibling of its own executable, so an allowlist
@@ -39,13 +39,9 @@
  */
 export const TOOL_MARKERS = new Set(['*', '#']);
 
-export function toolBinaryName(tool: string): string {
-  return tool === 'claude-code' ? 'claude' : tool;
-}
-
-/** Plain (non-marker) tool names from a `tools[]`, normalised to binary names. */
+/** Plain (non-marker) tool names from a `tools[]`. */
 export function namedTools(tools: string[]): string[] {
-  return tools.filter((t) => !TOOL_MARKERS.has(t)).map(toolBinaryName);
+  return tools.filter((t) => !TOOL_MARKERS.has(t));
 }
 
 /**
@@ -133,12 +129,11 @@ export function toolsTrackInstalledCaps(tools: string[]): boolean {
  * that gives no Docker socket any more (spawn/socketArgs.ts).
  */
 export function toolsGrant(tools: string[], name: string, sidecars: SidecarMap = {}): boolean {
-  const bin = toolBinaryName(name);
-  if (bin === 'docker') return namedTools(tools).includes('docker');
+  if (name === 'docker') return namedTools(tools).includes('docker');
   if (tools.includes('*')) return true;
   const named = namedTools(tools);
   // A helper follows its owner's grant, never its own name.
-  const probe = sidecarOwners(sidecars).get(bin) ?? bin;
+  const probe = sidecarOwners(sidecars).get(name) ?? name;
   if (tools.includes('#')) return !named.includes(probe); // all-except: granted unless explicitly excepted
   return named.includes(probe);
 }

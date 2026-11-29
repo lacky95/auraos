@@ -13,7 +13,6 @@
   "tools": [
     "bash",
     "git",
-    "claude",
     "code-server"
   ],
   "intentFilters": [
