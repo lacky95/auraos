@@ -414,8 +414,8 @@ test('uninstall: the consumer\'s grants revoked on uninstall (permissions:change
   });
   try {
     delete grants[A];   // revokeAppScope dropped A's grants
-    core.OsEventBus.emit('permissions:changed' as never, { subjectKind: 'app', subjectId: A, permission: 'apps.embed', change: 'revoked' } as never);
-    core.OsEventBus.emit('permissions:changed' as never, { subjectKind: 'app', subjectId: A, permission: 'notifications.popup', change: 'revoked' } as never);
+    (core.OsEventBus as unknown as { emit(e: string, p: unknown): void }).emit('permissions:changed', { subjectKind: 'app', subjectId: A, permission: 'apps.embed', change: 'revoked' });
+    (core.OsEventBus as unknown as { emit(e: string, p: unknown): void }).emit('permissions:changed', { subjectKind: 'app', subjectId: A, permission: 'notifications.popup', change: 'revoked' });
     await Promise.all(sweeps);
     assert.equal(sweeps.length, 1, 'only an apps.embed change sweeps');
     assert.deepEqual(retired, [A_LABEL], 'A\'s origin retired; B\'s untouched');

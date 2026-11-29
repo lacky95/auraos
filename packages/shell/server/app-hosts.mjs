@@ -816,10 +816,9 @@ export function createAppHostRouter({
             : entry.claim.appEmbed ? appHostAppEmbedCookieName(secure) : appHostCookieName(secure);
       // Host-only (no Domain): it never spills to the target's own label or a sibling. The app-embed cookie is
       // Strict: a top-level navigation from another site never carries the frame's authority (decision 12).
-      const sameSite = route.to === 'embed' ? 'Strict' : 'Lax';
       res.writeHead(303, {
         location,
-        'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; SameSite=${sameSite}`,
+        'set-cookie': `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secure ? '; Secure' : ''}; ${route.to === 'embed' ? 'SameSite=Strict' : 'SameSite=Lax'}`,
         'cache-control': 'no-store',
         // On an embed origin the redirected document keeps the consumer's origin as its Referer (the HTTP frame check).
         'referrer-policy': route.to === 'embed' ? EMBED_REFERRER_POLICY : 'no-referrer',
