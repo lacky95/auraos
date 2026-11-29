@@ -58,6 +58,8 @@ export interface SecurityOption {
 
 /** The writable option behind D63: fresh confirmations over plain HTTP. */
 export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
+/** The desktop loads its windows one after another (shell lib/iframeWarmer.ts). */
+export const STAGED_WINDOW_LOADING = 'staged-window-loading';
 
 export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
@@ -136,6 +138,16 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'one approval click (D57).',
     type: 'enum', values: ['dev', 'prod'], default: 'dev', source: 'file', file: 'aura/shell-mode',
     env: 'AURA_SHELL_MODE', restartRequired: true, change: 'session', since: '2026-10-30', phase: 'early',
+  },
+  {
+    id: STAGED_WINDOW_LOADING,
+    title: 'Staged window loading',
+    description: 'On (default): the desktop loads its windows one after another, the one you look at first, each next one '
+      + 'after the previous one has loaded; minimized windows and other workspaces after them. Off: every shown window loads '
+      + 'at once (the behaviour before). Only when windows load changes: apps, sessions and their data are not affected. '
+      + 'Takes effect on the next desktop load.',
+    type: 'boolean', default: true, source: 'policy', restartRequired: false, change: 'fresh',
+    since: '2026-11-29', phase: 'perf',
   },
   {
     id: 'access-profile',

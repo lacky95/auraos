@@ -11,6 +11,8 @@ import { ssrGridLayout } from '../lib/layout/gridShape';
 import { logicalFrameUrl } from '../lib/appFrame';
 import { desktopSignIn } from '../lib/authSurface';
 import { localOwnerId, requestUserId } from '../lib/userContext';
+import { policySwitch } from '../lib/securityOptions';
+import { STAGED_WINDOW_LOADING } from '@aura/core';
 
 // The shell page must never be served stale: WebView hosts (Android) cache
 // heuristically when no Cache-Control is present, which leaves devices
@@ -44,6 +46,8 @@ const session = sessionBootInfo();
 // `/api/kv/os/<pref>` serves the browser, else the shared one from before the move.
 const kv = sharedKv();
 const userId = (await requestUserId(Astro.request)) ?? localOwnerId();
+// How app windows load and present (system switches, core security/options.ts).
+const frameSwitches = { stagedLoading: await policySwitch(STAGED_WINDOW_LOADING) };
 const [mruMap, workspacesEntry] = await Promise.all([
   readUserPrefValue<Record<string, number>>(kv, userId, 'app-mru').then((v) => v ?? {}).catch(() => ({} as Record<string, number>)),
   readUserPref<WorkspaceState>(kv, userId, 'workspaces').catch(() => null),
@@ -254,6 +258,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     <script type="application/json" id="aura-initial-views" set:html={escapeJsonForScript(initialViews)}></script>
     <script type="application/json" id="aura-initial-workspaces" data-updated-at={workspacesUpdatedAt ?? undefined} set:html={escapeJsonForScript(workspaceState)}></script>
     <script type="application/json" id="aura-boot" set:html={escapeJsonForScript(session)}></script>
+    <script type="application/json" id="aura-frame-switches" set:html={escapeJsonForScript(frameSwitches)}></script>
 
     <!-- Focus mode: covers the entire viewport when activated from Process Manager -->
     <div id="focus-view" aria-hidden="true">
@@ -1224,17 +1229,23 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   const dynamicLayout = document.getElementById('dynamic-layout')!;
 
   // ---- Lazy activities (lib/iframeWarmer.ts) --------------------------------
-  // Only the active workspace loads at boot; the others warm in idle time
-  // after it ('warm-idle'), load when opened ('on-demand'), or all at once
-  // ('eager'). Policy: KV os/lazyActivities, localStorage override.
+  // Frames load one after another: the shown workspace's windows first (the
+  // focused one at once), then the others in idle time ('warm-idle'), when
+  // opened ('on-demand'), or all at once ('eager').
+  // Policy: KV os/lazyActivities, localStorage override. Staging itself is the
+  // system switch `staged-window-loading` (read by the server render).
+  const frameSwitches = ((): { stagedLoading?: boolean } => {
+    try { return JSON.parse(document.getElementById('aura-frame-switches')?.textContent ?? '{}') ?? {}; } catch { return {}; }
+  })();
   const iframeWarmer = createIframeWarmer({
+    staged: frameSwitches.stagedLoading !== false,
     load(viewId, reason) {
       const ifr = dynamicLayout.querySelector<HTMLIFrameElement>(`.app-slot[data-view-id="${CSS.escape(viewId)}"] iframe`);
       if (!ifr || ifr.dataset['src'] === undefined) return false;
       loadDeferredIframe(ifr, viewId, reason);
       return true;
     },
-    idle: (fn) => idle(fn, { timeout: 3000 }),
+    idle: (fn, soon) => idle(fn, { timeout: soon ? 500 : 3000 }),
     isHidden: () => document.visibilityState === 'hidden',
     onVisible: (fn) => {
       const h = () => { if (document.visibilityState !== 'hidden') { document.removeEventListener('visibilitychange', h); fn(); } };
@@ -1285,17 +1296,20 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     });
   }
 
-  /** Stage 1 is done when every visible activity of the active workspace loaded. */
+  /** Stage 1 is done when every visible activity of the active workspace loaded
+   *  (they load one after another, lib/iframeWarmer.ts `stage`). */
   function trackActiveWorkspaceLoad(slots: HTMLElement[]): void {
     const frames = slots
       .map((el) => el.querySelector<HTMLIFrameElement>('iframe'))
-      .filter((f): f is HTMLIFrameElement => !!f && !!f.getAttribute('src'));
+      .filter((f): f is HTMLIFrameElement => !!f && (!!f.getAttribute('src') || f.dataset['src'] !== undefined));
     if (frames.length === 0) { resolveStage('ws:active-loaded', { frames: 0 }); return; }
     let left = frames.length;
     const one = () => { if (--left === 0) resolveStage('ws:active-loaded', { frames: frames.length }); };
     for (const f of frames) {
-      if (isIframeLoaded(f)) one();
-      else f.addEventListener('load', one, { once: true });
+      if (isIframeLoaded(f)) { one(); continue; }
+      // A cold frame fires `load` for its initial about:blank: wait for the app.
+      const onLoad = () => { if (isIframeLoaded(f)) { f.removeEventListener('load', onLoad); one(); } };
+      f.addEventListener('load', onLoad);
     }
     // An app that never fires `load` must not hold the rest of the boot back.
     setTimeout(() => {
@@ -2521,9 +2535,13 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     });
     const keep = new Set<string>();
 
-    // The active workspace's activities may load now. Those that were cold
-    // (a switch onto a workspace the warmer had not reached) load right here.
-    const coldNow = iframeWarmer.allow(visible.map((v) => v.viewId)).filter((id) => existing.has(id));
+    // The active workspace's activities load now, one after another: the one
+    // the user looks at (maximized, else focused) first, at once — also when it
+    // becomes that one later (a click, a restore) — then the others in order.
+    const stageOrder = visible.map((v) => v.viewId);
+    const lead = visible.find((v) => v.viewId === maximizedViewId) ?? visible.find((v) => v.isFocused);
+    if (lead) { stageOrder.splice(stageOrder.indexOf(lead.viewId), 1); stageOrder.unshift(lead.viewId); }
+    const coldNow = iframeWarmer.stage(stageOrder).filter((id) => existing.has(id));
     if (bootRendered && coldNow.length) mark('ws:switch-cold', { ws: activeWsId, views: coldNow.length });
     // Views no workspace owns (services, background apps without a window)
     // keep loading at once, as before: only other workspaces' activities wait.
@@ -2956,6 +2974,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       // shell fits on first paint (seeds the observer's dedupe too).
       sendClaimList(iframe);
       postViewportMount(iframe);
+      iframeWarmer.loaded(viewId);
     };
     iframe.addEventListener('load', () => onLoad(false));
     if (iframe.isConnected && isIframeLoaded(iframe)) onLoad(true);

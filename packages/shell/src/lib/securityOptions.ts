@@ -37,6 +37,19 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
   };
 }
 
+/**
+ * A boolean `policy` option for what the shell builds for the browser (the
+ * desktop page, the App Host runtime). A failed read is the option's default.
+ */
+export async function policySwitch(id: string): Promise<boolean> {
+  const fallback = core.securityOption(id)?.default === true;
+  try {
+    return core.securityPolicyValue(await core.getAuthServices().securityPolicy.get(), id) === true;
+  } catch {
+    return fallback;
+  }
+}
+
 const show = (v: core.SecurityOptionValue): string =>
   v === true ? 'on' : v === false ? 'off' : Array.isArray(v) ? (v.join(', ') || '(none)') : String(v ?? '-');
 
