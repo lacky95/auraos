@@ -2830,6 +2830,12 @@ export class AppManager {
       if (spawnCtx.identity?.approvedRoot) {
         // Temporary build privileges stay in the throwaway builder: an approved root app never installs itself.
         await this.provisionInBuilder(appId, manifest, appDir);
+      } else if (!isNonRootIdentity(spawnCtx.identity) && needsProvisioning(appDir, manifest.runtime === 'raw' ? 'raw' : 'astro')) {
+        // Option C (owner 2026-11-28): install scripts run in the builder only. A legacy root app's own
+        // fallback installs without them (provisioning.ts), so the builder runs first; a failed builder
+        // run leaves that scripts-off fallback, said so.
+        const p = await this.provisionApp(appId, { appDir }).catch((err: Error) => ({ ok: false, ran: true, output: err.message }));
+        if (!p.ok) console.warn(`[AppManager] ${appId}: the builder could not install its dependencies; its sandbox installs them without install scripts: ${p.output.trim().split('\n').slice(-3).join(' | ')}`);
       }
       if (isNonRootIdentity(spawnCtx.identity)) {
         nonRoot = spawnCtx.identity;
