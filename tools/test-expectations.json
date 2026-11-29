@@ -1,7 +1,7 @@
 {
   "minTests": {
     "packages/kv-store": 16,
-    "packages/core": 1100,
+    "packages/core": 1200,
     "packages/app-sdk": 85,
     "packages/aura-cli": 110,
     "packages/shell": 973,
@@ -13,7 +13,12 @@
   },
   "delegating": {
     "packages/core": [
-      "test/ari-conformance.test.mjs"
+      "test/ari-conformance.test.mjs",
+      "test/contracts/approvals.contract.test.mjs",
+      "test/contracts/permissions.contract.test.mjs",
+      "test/contracts/homes.contract.test.mjs",
+      "test/contracts/identity.contract.test.mjs",
+      "test/contracts/interfaces.contract.test.mjs"
     ]
   }
 }
