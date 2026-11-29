@@ -37,7 +37,7 @@ import { appFingerprint, buildFailureReason, discardBuildStaging, installBuild, 
 import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
-import { InstanceTokens } from './InstanceTokens.js';
+import { InstanceTokens, instanceTokenKeyFile } from './InstanceTokens.js';
 import { SidecarManager } from './SidecarManager.js';
 import { isSidecarConsumer, parentOfConsumer } from './MountManager.js';
 import { instanceCapabilities as effectiveCapabilities } from '../runtimes/requirements.js';
@@ -484,7 +484,7 @@ export class AppManager {
     })();
     // D108: a profile's approved permissions count like declared ones (the effective view).
     this.permissions = new PermissionManager({ getById: (id: string) => this.effectiveManifest(id) });
-    this.tokens      = new InstanceTokens(join(opts.dataDir, 'aura', 'secrets', 'instance-token.key'));
+    this.tokens      = new InstanceTokens(instanceTokenKeyFile(opts.dataDir));
     this.providers   = new ContentProviderRegistry();
     this.intents     = new IntentResolver();
     // Reads liveness through the CURRENT instance record: upsertInstance

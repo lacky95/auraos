@@ -22,7 +22,7 @@
  * respawning it on every code-reload tick.
  */
 
-import { mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 
@@ -94,6 +94,28 @@ function quarantineSnapshot(dataDir: string): string | null {
     moved = true;
   }
   return moved ? parked : null;
+}
+
+/**
+ * The pid of a Valkey (or Redis) process serving `dataDir` (it runs with its
+ * `--dir` as cwd), or null. Linux `/proc` of this PID namespace only, so a
+ * Valkey in another container on the same volume is not seen. For host
+ * commands that must not start a second Valkey on a live store
+ * (`aura system reidentify`).
+ */
+export function kvServerHolding(dataDir: string): number | null {
+  let want: string;
+  try { want = realpathSync(dataDir); } catch { return null; }
+  let pids: string[];
+  try { pids = readdirSync('/proc').filter((p) => /^\d+$/.test(p)); } catch { return null; }
+  for (const pid of pids) {
+    if (Number(pid) === process.pid) continue;
+    try {
+      if (!/^(valkey|redis)-server/.test(readFileSync(`/proc/${pid}/comm`, 'utf-8'))) continue;
+      if (readlinkSync(`/proc/${pid}/cwd`) === want) return Number(pid);
+    } catch { /* gone, or not ours to inspect */ }
+  }
+  return null;
 }
 
 export class KvServer {
