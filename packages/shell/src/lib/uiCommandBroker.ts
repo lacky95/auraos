@@ -19,13 +19,16 @@
  * found by all three.
  */
 import { randomUUID } from 'node:crypto';
-import { OsEventBus } from '@aura/core';
+import { OsEventBus, type AuraErrorBody } from '@aura/core';
+import { SHELL_DIALOG_OPEN, shellDialogRefusal } from './shellDialog';
 
 export type UiCommandOutcome =
   | { ok: true; result: unknown }
-  | { ok: false; error: 'no-ui' | 'timeout' | 'ui-error'; message: string };
+  | { ok: false; error: 'no-ui' | 'timeout' | 'ui-error'; message: string }
+  /** Refused by the tab while a shell dialog is open (lib/shellDialog.ts): the D105 body. */
+  | { ok: false; error: 'refused'; message: string; body: AuraErrorBody };
 
-export interface UiCommandResult { ok: boolean; result?: unknown; error?: string }
+export interface UiCommandResult { ok: boolean; result?: unknown; error?: string; refused?: typeof SHELL_DIALOG_OPEN }
 
 interface Pending {
   action: string;
@@ -90,6 +93,10 @@ class UiCommandBroker {
     const entry = this.pending.get(id);
     if (!entry) return false;
     if (r.ok) entry.settle({ ok: true, result: r.result ?? null });
+    else if (r.refused === SHELL_DIALOG_OPEN) {
+      const body = shellDialogRefusal(entry.action);
+      entry.settle({ ok: false, error: 'refused', message: body.message, body });
+    }
     else entry.settle({ ok: false, error: 'ui-error', message: r.error || `"${entry.action}" failed in the shell UI` });
     return true;
   }

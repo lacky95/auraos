@@ -86,11 +86,16 @@ async function until(cond: () => boolean, what: string, ms = 2000): Promise<void
   }
 }
 
-/** A key on the focused element; true when the dialog took it (default prevented). */
-function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; type?: 'keydown' | 'keyup' | 'keypress' } = {}): boolean {
-  const { type = 'keydown', ...rest } = opts;
+/**
+ * A key on the focused element; true when the dialog took it (default prevented).
+ * The owner's own key by default (`isTrusted`, which happy-dom never sets);
+ * `trusted: false` is a script's or an agent's synthetic key.
+ */
+function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; type?: 'keydown' | 'keyup' | 'keypress'; trusted?: boolean } = {}): boolean {
+  const { type = 'keydown', trusted = true, ...rest } = opts;
   const target = (dom.document.activeElement ?? dom.document.body) as unknown as EventTarget;
   const ev = new dom.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...rest });
+  if (trusted) Object.defineProperty(ev, 'isTrusted', { value: true });
   target.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
 }
@@ -748,4 +753,86 @@ test('D112: an approval without choices shows none (a credential request looks a
   key('Escape');
   await closed();
   assert.equal(decisions.splice(0)[0]!.body['choice'], undefined);
+});
+
+// ── D17: only the owner's own keys answer (sendKey self-approval hotfix) ─────
+
+test('synthetic keys (isTrusted false) neither move the focus nor answer: no Tab to Approve, no Enter, no Esc', async () => {
+  const view = approval();
+  await guardsOver(await serve(view));
+  tabTo(cancel); // the owner's own Tabs
+  for (const k of ['Tab', 'ArrowRight', 'ArrowDown']) {
+    assert.equal(key(k, { trusted: false }), true, `a synthetic ${k} is swallowed`);
+    assert.equal(focused()?.id, cancel.id, `a synthetic ${k} does not move the focus`);
+  }
+  key('Tab'); // the owner moves to Approve
+  assert.equal(focused()?.id, approve.id);
+  assert.equal(key('Enter', { trusted: false }), true, 'a synthetic Enter is swallowed');
+  assert.equal(key(' ', { trusted: false }), true, 'a synthetic Space is swallowed');
+  assert.equal(key('Escape', { trusted: false }), true, 'a synthetic Esc is swallowed');
+  await sleep(20);
+  assert.equal(dlg.open, true, 'nothing was answered');
+  assert.equal(decisions.length, 0);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny']);
+});
+
+const { SYNTHETIC_RECEIVER_JS } = await import('../src/lib/keyboard/receiverScript.ts');
+(0, eval)(SYNTHETIC_RECEIVER_JS);
+/** What the shell's input manager posts to itself for one key (AuraInputManager.deliver). */
+function synthetic(action: 'keydown' | 'keyup' | 'text', k: { key?: string; text?: string } = {}): void {
+  dom.dispatchEvent(new dom.MessageEvent('message', {
+    data: { type: 'aura.key.synthetic', action, key: k.key, code: k.key, keyCode: 0, text: k.text, repeat: false, ctrl: false, alt: false, shift: false, meta: false },
+    origin: 'https://aura-shell.test', source: dom as never,
+  }));
+}
+const press = (k: string) => { synthetic('keydown', { key: k }); synthetic('keyup', { key: k }); };
+
+test('the self-approval sequence through the shell receiver (wait, Tab, Enter) approves nothing', async () => {
+  const view = approval();
+  await guardsOver(await serve(view));
+  tabTo(cancel);
+  press('Tab');
+  assert.equal(focused()?.id, cancel.id, 'Tab did not reach the dialog');
+  key('Tab'); // even with Approve focused by the owner
+  assert.equal(focused()?.id, approve.id);
+  press('Enter');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0, 'the requester cannot approve (D17)');
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+});
+
+test('a credential.store: agent-typed text never lands in the secret field and cannot submit it', async () => {
+  const view = approval({ action: 'credential.store', display: { title: 'STORE A SECRET', details: ['GITHUB_TOKEN'], requestedBy: 'Terminal agent' } });
+  const at = await serve(view);
+  const secret = $<HTMLInputElement>('aura-owner-password-secret');
+  assert.equal(focused()?.id, dlg.id, 'no field has the first focus (the guards)');
+  await guardsOver(at);
+  secret.focus(); // the owner put the caret there
+  synthetic('text', { text: 'agent-chosen' });
+  for (const ch of 'xyz') press(ch);
+  assert.equal(secret.value, '', 'no synthetic text in the secret field');
+  press('Enter');
+  press('Tab'); press('Tab'); press('Enter');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.decision, d.body['secret']]), [['deny', undefined]]);
+});
+
+test('with no dialog open the shell receiver still types into a shell field', () => {
+  assert.equal(dlg.open, false);
+  const field = dom.document.createElement('input');
+  dom.document.body.appendChild(field);
+  field.focus();
+  synthetic('text', { text: 'hi' });
+  press('!');
+  assert.equal(field.value, 'hi!');
+  field.remove();
 });

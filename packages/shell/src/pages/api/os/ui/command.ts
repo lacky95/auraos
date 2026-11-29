@@ -10,7 +10,9 @@ import { delegatedSnapshot, delegatedUiCommand, isDelegated, uiConstraint } from
  * ran it; 504 `{ error: 'no-ui' | 'timeout' }` when no tab claimed it or
  * the claimant never answered; 500 `{ error: 'ui-error', message }` when
  * the handler threw — the message is the browser's own, relayed verbatim so
- * an agent reads "the browser refused fullscreen…" rather than a status.
+ * an agent reads "the browser refused fullscreen…" rather than a status;
+ * 409 with the D105 body `shell-dialog-open` while an approval or password
+ * dialog is open (lib/shellDialog.ts: only read-only commands run then).
  * Who may call it is the access rule's (the owner, a trusted owner agent).
  *
  * D112 (P3/P4): a provider acting for an app under an interface grant
@@ -40,5 +42,6 @@ export const POST: APIRoute = async ({ request, locals }) => {
     { timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined, ...(delegated ? { constraint: uiConstraint() } : {}) },
   );
   if (out.ok) return jsonResponse({ ok: true, result: delegated && action === 'snapshot' ? delegatedSnapshot(out.result) : out.result });
+  if (out.error === 'refused') return errorResponse(409, out.body);
   return jsonResponse({ error: out.error, message: out.message }, out.error === 'ui-error' ? 500 : 504);
 };
