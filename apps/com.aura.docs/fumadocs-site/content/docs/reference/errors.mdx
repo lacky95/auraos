@@ -519,7 +519,7 @@ HTTP 429. Too many requests of this kind in a short time (approvals, sign-ins). 
 
 ### `source-closed`
 
-HTTP 409. The app is a closed install: its source is read-only. (`packages/shell/src/lib/appCheckout.ts`)
+HTTP 409. The app is a closed install: its source is read-only. (`packages/core/src/errors/auraError.ts`)
 
 **Fix:** Patch it (`aura dev patch start <app>`), or the owner opens it (`aura dev open <app>`).
 
