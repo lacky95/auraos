@@ -121,7 +121,7 @@ function fixture(t, opts = {}) {
   const mgr = new SidecarManager({
     runner,
     workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
-    registry: { getById: (id) => (id === APP ? { id: APP, services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
+    registry: { getById: (id) => (id === APP ? { id: APP, scopeId: opts.scopeId ?? 'system', services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: (_app, p) => perms.includes(p) },
     tokens,
     mounts: {
@@ -317,6 +317,14 @@ test('no sidecar gets the docker socket, whatever the app\'s tools (J.7, stream 
   await assert.rejects(fixture(t, { services: svc }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
   await assert.rejects(fixture(t, { services: svc, tools: ['docker'] }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
   assert.equal(d.containers.has(`aura-${INST}--sock`), false);
+});
+
+test('a user- or global-scope app declaring docker forwards no socket (a declaration grants nothing)', async (t) => {
+  fakeDocker(t);
+  const svc = [{ name: 'sock', image: 'x:1', inheritDockerSocket: true, command: [], env: {}, volumes: [] }];
+  for (const scopeId of ['user', 'global']) {
+    await assert.rejects(fixture(t, { services: svc, tools: ['docker'], scopeId }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
+  }
 });
 
 test('a sidecar caller manages only its own subtree; sidecars.manageAll lifts that', async (t) => {
@@ -775,4 +783,25 @@ test('a rejected login and an anonymous refusal are image_auth with their own ad
   answer = { code: 1, stderr: 'Error response from daemon: manifest unknown' };
   await assert.rejects(anon.mgr.spawn(INST, { template: 'priv' }, { instanceId: INST }),
     (err) => !(err instanceof ImageAuthError) && /docker pull .*manifest unknown/.test(err.message));
+});
+
+// L5 (Sentinel snapshot, security fix): a sidecar's env (template env, inherited
+// Context keys, its token) and an exec's env never travel as `-e K=V`: the
+// create, the seed and the exec each hand docker an env file (envFile.ts).
+test('L5: no secret, Context value or token on any docker command line (create, seed, exec)', async (t) => {
+  const d = fakeDocker(t);
+  const CANARY = 'canary-not-a-real-value';
+  const svc = [{ name: 'db', image: 'postgres:16', command: [], env: { POSTGRES_PASSWORD: CANARY }, envInherit: ['CTX_KEY'],
+    volumes: [{ name: 'pg', target: '/var/lib/postgresql/data' }], seed: { command: ['init-db'] }, inheritIdentity: true }];
+  const { mgr } = fixture(t, { services: svc });
+  await mgr.spawn(INST, { template: 'db' }, { instanceId: INST });
+  await mgr.exec(INST, 'db', { cmd: ['psql'], env: { PGPASSWORD: CANARY } });
+  const c = d.containers.get(`aura-${INST}--db`);
+  const token = c.env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN=')).slice('AURA_INSTANCE_TOKEN='.length);
+  assert.ok(c.env.includes(`POSTGRES_PASSWORD=${CANARY}`) && c.env.includes('CTX_KEY=ctx-value'), 'the values reach the sidecar');
+  for (const call of d.calls) {
+    for (const a of call) for (const x of [CANARY, 'ctx-value', token]) assert.ok(!String(a).includes(x), `on the command line: ${call.join(' ')}`);
+  }
+  assert.deepEqual(d.calls.filter((a) => a[1] === '--env-file').map((a) => a[0]).sort(), ['create', 'exec', 'run'], 'create, seed and exec each use an env file');
+  for (const a of d.calls.filter((x) => x[1] === '--env-file')) assert.ok(!existsSync(a[2]), 'the env file is removed after the call');
 });

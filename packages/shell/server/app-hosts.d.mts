@@ -12,6 +12,8 @@ export interface AppHostRouterOptions {
   env?: Record<string, string | undefined>;
   /** D104 `apps.view` decisions (app-view.mjs); default the live ones. */
   appView?: import('./app-view.mjs').AppView | Promise<import('./app-view.mjs').AppView> | null;
+  /** The network name of an instance's sidecar (default: the apps list's `sidecarHosts`). */
+  sidecarHost?: ((instanceId: string, service: string) => string) | null;
 }
 export interface AppHostRouter {
   attach(server: Server): void;

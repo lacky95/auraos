@@ -29,8 +29,28 @@ of a multi-instance app its own. Labels follow `^[a-z][a-z0-9]{0,30}$`
 (letters and digits, no hyphens: nip.io would read them as an IPv6 address).
 A removed app's label is never given out again; it answers *410*.
 
-Manifest `hosts[]` names are not served: only the labels the registry
-assigns are.
+## Manifest hosts (`hosts[]`)
+
+An app may declare extra named endpoints in `hosts[]`, such as the UI of a
+sidecar (`{ "name": "marklayer", "service": "worker", "port": 8787 }`). Each
+instance gets its own: `{name}--{desktop host}` for the first slot,
+`{name}x{N}--…` for slot N. The install check refuses a name that is taken,
+reserved for the OS, or an assigned label.
+
+A manifest host is **not** the app:
+
+- **Its own sign-in.** Only your app's own page can ask for one, through its
+  gateway, for its own instance:
+  `frame.src = await appHostHandoffUrl('marklayer', '/s/' + room)`
+  (`POST /_aura/os/api/app-hosts/host-handoff {name, path}` → `{url}`). The
+  code works once, on that host only, for that instance and your session;
+  ask again for each load. The cookie it sets is host-only, `__Host-` on HTTPS.
+- **No `/_aura/*`.** No gateway, no runtime script: a page there can't call
+  the OS. It never gets the app cookie, an instance token or an owner claim.
+- **A sidecar gets no Aura headers** besides `X-Forwarded-*`. A host without
+  `service` reaches your own server with `X-Aura-App-Id` / `-Instance-Id`.
+- **Cookies stay on the host.** A `Set-Cookie` with a `Domain` is dropped.
+- **Framing:** only the shell, your app's page and the host itself.
 
 ## What the shell does
 

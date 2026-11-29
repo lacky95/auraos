@@ -46,6 +46,36 @@ test('codex turn complete; unknown events change nothing', () => {
   assert.equal(reduce(null, claude({ hook_event_name: 'PreCompact' })), null);
 });
 
+test('claude transcript_path is kept, and never carried across agent session ids', () => {
+  const T1 = '/home/aura/.claude/projects/-w/c1.jsonl';
+  let s = reduce(null, claude({ hook_event_name: 'SessionStart', session_id: 'c1', cwd: '/w', transcript_path: T1 }, 1));
+  assert.equal(s.transcriptPath, T1);
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit', session_id: 'c1' }, 2));
+  assert.equal(s.transcriptPath, T1, 'kept while the session id stays');
+  s = reduce(s, claude({ hook_event_name: 'PreToolUse', tool_name: 'Bash' }, 3));
+  assert.equal(s.transcriptPath, T1, 'an event without an id keeps it');
+  // /clear or --resume: SessionStart with another session_id.
+  s = reduce(s, claude({ hook_event_name: 'SessionStart', session_id: 'c2' }, 4));
+  assert.equal(s.agentSessionId, 'c2');
+  assert.equal(s.transcriptPath, null, 'the old path is dropped');
+  assert.equal(s.cwd, null, 'and the old cwd');
+  assert.equal(s.tool, null);
+  assert.equal(s.since, 4);
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit', session_id: 'c2', transcript_path: '/home/aura/.claude/projects/-w/c2.jsonl' }, 5));
+  assert.equal(s.transcriptPath, '/home/aura/.claude/projects/-w/c2.jsonl');
+});
+
+test('codex: a new thread-id drops the old thread\'s values; codex has no transcript path', () => {
+  let s = reduce(null, { source: 'codex', payload: { type: 'agent-turn-complete', 'thread-id': 't1', cwd: '/a', transcript_path: '/x' }, at: 1 });
+  assert.equal(s.transcriptPath, null);
+  assert.equal(s.cwd, '/a');
+  s = reduce(s, { source: 'codex', payload: { type: 'agent-turn-complete', 'thread-id': 't2' }, at: 2 });
+  assert.deepEqual([s.agentSessionId, s.cwd, s.since], ['t2', null, 2]);
+  // Claude after Codex in the same terminal session starts fresh too.
+  s = reduce(s, claude({ hook_event_name: 'UserPromptSubmit' }, 3));
+  assert.deepEqual([s.source, s.agentSessionId, s.cwd], ['claude', null, null]);
+});
+
 test('parseEventBody validates', () => {
   const ok = parseEventBody({ session: 'com.aura.terminal-2#a3', source: 'claude', payload: {} }, 9);
   assert.equal(ok.session, 'com.aura.terminal-2#a3'); assert.equal(ok.event.at, 9);
@@ -116,6 +146,62 @@ test('refreshHookScript: brings an older installed script up to date, never inst
   assert.ok(HOOK_SCRIPT.startsWith(`#!/usr/bin/env bash\n${HOOK_HEADER}`));
   writeFileSync(paths.script, '#!/usr/bin/env bash\n# someone else\'s hook\n');
   assert.equal(refreshHookScript(paths), false, 'not ours: untouched');
+});
+
+// Regression (hotfix/agent-hook-events-403): the shipped scripts never contained HOOK_MARK (the
+// mark is the script's path), so the D89 boot refresh left them in place and every hook event
+// posted without the instance token got the shell's 403. Each script a release installed, verbatim.
+const SHIPPED_SCRIPTS = {
+  '1d6efaec (background post)': `#!/usr/bin/env bash
+# AuraOS terminal agent hook (installed by com.aura.terminal, see agent-hooks.ts).
+# Reports a coding agent's hook event to the terminal session it runs in.
+#   Claude Code: agent-hook.sh claude      (event JSON on stdin)
+#   Codex:       agent-hook.sh codex JSON  (notify passes the JSON as an argument)
+# Never blocks the agent: background post, 2s cap, always exit 0.
+src="\${1:-claude}"
+if [ "$src" = codex ]; then payload="\${2:-}"; else payload="$(cat)"; fi
+[ -n "\${AURA_TERM_SESSION:-}" ] && [ -n "$payload" ] || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+inst="\${AURA_TERM_SESSION%%#*}"
+base="\${OS_API_BASE:-http://localhost:3000}"
+printf '{"session":"%s","source":"%s","payload":%s}' "$AURA_TERM_SESSION" "$src" "$payload" \\
+  | curl -s -m 2 -o /dev/null -X POST -H 'content-type: application/json' --data-binary @- \\
+      "$base/api/proxy/$inst/api/sessions/events" >/dev/null 2>&1 &
+exit 0
+`,
+  '38c79073 (foreground post, no token)': `#!/usr/bin/env bash
+# AuraOS terminal agent hook (installed by com.aura.terminal, see agent-hooks.ts).
+# Reports a coding agent's hook event to the terminal session it runs in.
+#   Claude Code: agent-hook.sh claude      (event JSON on stdin)
+#   Codex:       agent-hook.sh codex JSON  (notify passes the JSON as an argument)
+# Never blocks the agent for long: 2s cap, always exit 0. The post runs in the
+# foreground on purpose: a backgrounded pipeline outlives this script, gets
+# reparented to the container's PID 1 (node, which never reaps) and stays a
+# zombie until the 1035-pid cap is hit.
+src="\${1:-claude}"
+if [ "$src" = codex ]; then payload="\${2:-}"; else payload="$(cat)"; fi
+[ -n "\${AURA_TERM_SESSION:-}" ] && [ -n "$payload" ] || exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+inst="\${AURA_TERM_SESSION%%#*}"
+base="\${OS_API_BASE:-http://localhost:3000}"
+printf '{"session":"%s","source":"%s","payload":%s}' "$AURA_TERM_SESSION" "$src" "$payload" \\
+  | curl -s -m 2 -o /dev/null -X POST -H 'content-type: application/json' --data-binary @- \\
+      "$base/api/proxy/$inst/api/sessions/events" >/dev/null 2>&1
+exit 0
+`,
+};
+
+test('refreshHookScript: rewrites every script a release installed (they carry no HOOK_MARK)', () => {
+  assert.ok(HOOK_SCRIPT.includes(HOOK_HEADER), 'the current script keeps the signature, so later versions refresh it too');
+  for (const [name, old] of Object.entries(SHIPPED_SCRIPTS)) {
+    assert.ok(!old.includes(HOOK_MARK), `${name}: carries no HOOK_MARK (why the mark check missed it)`);
+    const home = mkdtempSync(join(tmpdir(), 'agent-hooks-'));
+    const paths = { script: join(home, 's', HOOK_MARK), claude: join(home, 'c/settings.json'), codex: join(home, 'x/config.toml') };
+    installHooks(paths);
+    writeFileSync(paths.script, old);
+    assert.equal(refreshHookScript(paths), true, `${name}: refreshed`);
+    assert.equal(readFileSync(paths.script, 'utf-8'), HOOK_SCRIPT, `${name}: now the token-carrying script`);
+  }
 });
 
 const PRE_D89_SCRIPT = `#!/usr/bin/env bash

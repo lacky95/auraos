@@ -86,6 +86,7 @@ test('app start, build and install: no canary in any argv; the start env file ca
     };
     const argv = runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, [], fx.term ?? null);
     assertNoCanary(argv, fx.name);
+    assert.ok(argv.includes(`APP_ID=${m.id}`), `${fx.name}: the fixed OS vars stay -e (docker reads the env file first, so they win)`);
     assert.ok(argv.includes(`type=volume,source=canary_app-data,target=/etc/aura/infra,volume-subpath=${INFRA_VIEW.subpath},readonly`), `${fx.name}: the infra render is still mounted`);
     const lines = runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx);
     const keys = lines.map((l) => l.slice(0, l.indexOf('=')));

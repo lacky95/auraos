@@ -1597,7 +1597,6 @@ export class AppManager {
 
   /** One app build at a time (each is a capped container, still heavy). */
   private buildChain: Promise<unknown> = Promise.resolve();
-
   /**
    * `astro build` an app (ContainerRunner.buildApp — a throwaway container)
    * and stamp the build with the fingerprint of the sources it was made from.
@@ -3084,6 +3083,12 @@ export class AppManager {
       if (isNonRootIdentity(spawnCtx.identity)) {
         nonRoot = spawnCtx.identity;
         await this.prepareNonRootStart(appId, manifest, appDir, instanceDataDir, nonRoot, installation?.installationId ?? null, spawnCtx.home);
+      }
+      if (!spawnCtx.identity?.approvedRoot && !nonRoot && needsProvisioning(appDir, manifest.runtime === 'raw' ? 'raw' : 'astro')) {
+        // A root app: dependencies (and their install scripts) come from the builder too (option C, 0.0.60),
+        // not from the sandbox's own fallback install, which runs no scripts.
+        const p = await this.provisionApp(appId, { appDir }).catch((err: Error) => ({ ok: false, ran: true, output: err.message }));
+        if (!p.ok) console.warn(`[AppManager] ${appId}: the builder could not install its dependencies; its sandbox installs them without install scripts: ${p.output.trim().split('\n').slice(-3).join(' | ')}`);
       }
       // A user's session host runs from its current production build only (owner, 2026-11-26): built
       // here when it is not, through the one build path; never a dev server, Developer Mode or not.

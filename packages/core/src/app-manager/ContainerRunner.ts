@@ -1593,8 +1593,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
   provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
     return [
-      'run', '--rm', '--name', builderName('provision', appId),
+      'run', '--rm', '--name', builderName('provision', appId), '--hostname', 'aura-builder',
       '--network', SHARED_NETWORK, ...rawSocketArgs(),
+      // Install scripts run here (option C): they gain nothing from a setuid binary of the image.
+      '--security-opt', 'no-new-privileges',
       ...limitArgs(limits),
       '--workdir', `/workspace/apps/${appId}`,
       ...this.buildAppDirMount(appDir, appId, this.appDataVolume),

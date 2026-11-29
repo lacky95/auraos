@@ -185,7 +185,8 @@ export function installHooks(paths = defaultPaths()): HookStatus {
 /**
  * Bring an installed hook script up to this version (D89: older scripts post
  * without the instance token, which the shell now refuses). Only when ours is
- * already there: never installs the hooks for someone who has not.
+ * already there: never installs the hooks for someone who has not, and never
+ * rewrites a file at that path that is not ours.
  */
 export function refreshHookScript(paths = defaultPaths()): boolean {
   if (!existsSync(paths.script)) return false;
