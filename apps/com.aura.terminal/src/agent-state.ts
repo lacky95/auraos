@@ -110,10 +110,16 @@ export function reduce(prev: AgentState | null, ev: AgentEvent): AgentState | nu
 }
 
 /** Parse + validate a POST body; throws a message for a 400. */
+/** The session an event body names, validated; the route checks its hook token before anything else of the body. */
+export function eventSession(body: unknown): string {
+  const session = str((body as Record<string, unknown> | null)?.['session']);
+  if (!session || !/^[^#\s]+#[^#\s]+$/.test(session)) throw new Error('session must be a session id (<instanceId>#a<n>)');
+  return session;
+}
+
 export function parseEventBody(body: unknown, now: number): { session: string; event: AgentEvent } {
   const b = body as Record<string, unknown> | null;
-  const session = str(b?.['session']);
-  if (!session || !/^[^#\s]+#[^#\s]+$/.test(session)) throw new Error('session must be a session id (<instanceId>#a<n>)');
+  const session = eventSession(body);
   const source = b?.['source'];
   if (source !== 'claude' && source !== 'codex') throw new Error('source must be "claude" or "codex"');
   const payload = b?.['payload'];
