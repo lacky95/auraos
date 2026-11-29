@@ -19,13 +19,10 @@ process.env.AURA_DATA_DIR = DATA;
 after(() => rmSync(DATA, { recursive: true, force: true }));
 
 /**
- * R7 (interface-registry-review.md): the stable tie-break (`id`, then
- * `instanceId`) is not in the built-in yet (not on phase8/int, phase6/int-next,
- * phase7/b or phase7/a-int, 2026-11-29); ties still resolve by input order.
+ * Known product gaps (cases run as todo). R7 (stable tie-break `id`, then
+ * `instanceId`) landed in Phase 8; none open.
  */
-const gaps = {
-  'r7-tie-break': 'R7: InterfaceRegistry rank() ties resolve by input order; add the id-then-instanceId tie-break (collapse, resolve, consumers)',
-};
+const gaps = {};
 
 function fakes() {
   const instances = new Map();
