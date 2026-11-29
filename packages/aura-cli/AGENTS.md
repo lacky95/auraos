@@ -19,6 +19,12 @@ The CLI is a **client**: the host operator's and the user's way into AuraOS when
 - **`--help` never runs an action.** `test/invocation.test.ts` checks every command.
 - **The human help and the TUI frames are golden** (`test/golden/`): the baseline of the Addendum's byte-identity rule. A change to them is a change of the human CLI, which needs the owner's approval; regenerate with `AURA_UPDATE_GOLDEN=1` only then.
 
+## Reserved module directories (D109 AF5)
+
+- **`src/agent/`** is reserved for the agent interface (D109, beta): Agent Help, command metadata and **CLI Skills** (`src/agent/skills/**/*.md`). **Skills are guidance, never authority:** execution code (`src/commands/`, `src/lib/`) never imports them, and nothing a skill says overrides the command contract, the API or an approval.
+- **`src/bootstrap/`** is reserved for the bootstrap engine (D109-d, beta): the code moved out of `commands/dev.ts`, validated against the core leaf plan schema. Until then nothing else goes in either directory.
+- **Human output is a compatibility contract** (see above): the agent interface adds output, it never changes the human help, text or exit codes.
+
 ## Responsibility boundary (D111, D96)
 
 - The core `aura` CLI covers **native AuraOS concepts, resources and operations only**: never a third-party app's configuration or internals.
