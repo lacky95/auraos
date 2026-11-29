@@ -4,7 +4,7 @@ import type { SpawnContext } from '../scopes/types.js';
 import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
 import type { LifecycleStatus } from './lifecycleGate.js';
 import type { RuntimeCapabilities, RuntimeSettings } from '../runtimes/types.js';
-import type { ExecSession, SessionSpec } from './ExecBridge.js';
+import type { ExecSession, SessionSpec } from '../sessions/ExecBridge.js';
 import type { OutputLog } from './outputLog.js';
 
 /**

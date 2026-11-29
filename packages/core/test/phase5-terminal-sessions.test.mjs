@@ -20,7 +20,7 @@ import {
   SESSION_IDENTITY_LABEL, SESSION_SECRET_FILE, TERMINAL_RUN_DIR, TERMINAL_SERVER_RUN_DIR, TERM_LAUNCH_BIN, TERM_TMUX_BIN,
 } from '../dist/runtimes/spawn/sessionArgs.js';
 import { LINUX_ID_RANGES, TERMINAL_SERVICE_ACCOUNT, TERMINAL_SERVICE_GID, TERMINAL_SERVICE_UID, linuxIdRangeOf } from '../dist/identity/types.js';
-import { enterSpec } from '../dist/app-manager/SessionBroker.js';
+import { enterSpec } from '../dist/sessions/SessionBroker.js';
 import { ASTRO_START_SHELL } from '../dist/app-manager/provisioning.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { SECURITY_OPTIONS } from '../dist/security/options.js';

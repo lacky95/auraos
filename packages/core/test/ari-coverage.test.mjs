@@ -115,7 +115,8 @@ const EXTRA_LEDGER = [{ id: 'sdk.docker-mode', surface: 'app-sdk direct-Docker s
 /** The provider boundary: runtime modules and their runners. */
 const BOUNDARY = [
   /^packages\/core\/src\/runtimes\//,
-  /^packages\/core\/src\/app-manager\/(ContainerRunner|ProotRunner|DockerApi|SessionBroker)\.ts$/,
+  /^packages\/core\/src\/app-manager\/(ContainerRunner|ProotRunner|DockerApi)\.ts$/,
+  /^packages\/core\/src\/sessions\/SessionBroker\.ts$/,
 ];
 
 /** Owner-approved, not app-runtime functionality (§2.3 "exempt"); never propagates. */

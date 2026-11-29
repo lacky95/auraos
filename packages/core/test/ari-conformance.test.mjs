@@ -120,7 +120,7 @@ test('[ARI built-ins] G1: no runtime module or runner imports OsEventBus (the ke
   const files = [];
   const walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (p.endsWith('.ts')) files.push(p); } };
   walk(new URL('../src/runtimes/', import.meta.url).pathname);
-  for (const f of ['ContainerRunner.ts', 'ProotRunner.ts', 'SessionBroker.ts']) files.push(new URL(`../src/app-manager/${f}`, import.meta.url).pathname);
+  for (const f of ['app-manager/ContainerRunner.ts', 'app-manager/ProotRunner.ts', 'sessions/SessionBroker.ts']) files.push(new URL(`../src/${f}`, import.meta.url).pathname);
   for (const f of files) {
     const src = readFileSync(f, 'utf8');
     assert.doesNotMatch(src, /^import\s+(?!type\b)[^;]*OsEventBus/m, f);
