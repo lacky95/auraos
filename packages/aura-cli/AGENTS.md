@@ -7,7 +7,7 @@ The CLI is a **client**: the host operator's and the user's way into AuraOS when
 - **Its contract with the OS is the HTTP API.** Use `@aura/core` only for shared schemas and pure helpers (manifest schema, contract lint, patch-series helpers), never to drive kernel state directly.
   - **Debt:** `logs`, `exec` and `jump` still shell out to `docker` (`commands/verbs.ts`). Phase 5 stream X replaces that with API routes.
 - **Owner actions go through approvals** (`aura approve`, operator tickets). The CLI never decides authorization itself.
-- **`src/templates/app/`** is the app template that `aura dev new` copies, including its own `AGENTS.md` and `CLAUDE.md`. Those files are guidance for app authors, not for this repository.
+- **`src/templates/app/`** is the app template that `aura dev new` copies, including its own `AGENTS.md` (only that: no product pointer file, D96). It is guidance for app authors, not for this repository.
 
 ## Tests
 
@@ -22,7 +22,7 @@ The CLI is a **client**: the host operator's and the user's way into AuraOS when
 ## Responsibility boundary (D111, D96)
 
 - The core `aura` CLI covers **native AuraOS concepts, resources and operations only**: never a third-party app's configuration or internals.
-- **No app-specific configuration** (Claude Code, Codex, other agents): it belongs to the app or its integration adapter (D96, e.g. the optional `~/.aura/adapters/mcp-clients.mjs`). Aura offers discovery, authorization and access, never ownership of foreign config formats or workflows.
+- **No app-specific configuration** (Claude Code, Codex, other agents): it belongs to the app or its integration adapter (D96). Aura offers discovery, authorization and access, never ownership of foreign config formats or workflows.
 - **External protocols (MCP, …)** are reached through native abstractions (the Interface Registry), never protocol-specific top-level commands. An `aura interfaces` group comes only with a concrete need (none planned).
 - **Specialized integrations, convenience automation and cross-app workflows** stay out of the core CLI. They may later ship as optional **Aura Power Tools**: own executables, Aura APIs only, the same authorization and approvals, distributed through Nexus / the Capability Store, never a dependency. The core CLI stays fully functional without them.
 - **D109 CLI Skills stay in the core** (they describe native Aura operations and workflows) and stay agent-implementation-independent.
