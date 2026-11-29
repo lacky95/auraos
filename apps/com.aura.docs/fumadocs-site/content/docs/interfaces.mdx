@@ -123,6 +123,27 @@ if (view?.status === 'live') {
 | `live` | a running instance serves it; `url` is dialable |
 | `catalog` | installed and declared, but nothing is running |
 | `down` | an instance holds it but has no port (starting, or dying) |
+| `external` | a custom entry outside AuraOS (a remote MCP server the owner registered); never probed, so neither up nor down |
+
+### Ids and open values
+
+- **The id** of an entry is `<ownerNamespace>/<name>`. For an app's interface
+  the namespace is the app id (`com.acme.api/transcribe`), and app ids always
+  contain a dot. Namespaces **without** a dot are reserved: `custom` holds the
+  entries the owner registers (`custom/remote-mcp`), and later providers get
+  their own. `name` is kebab-case and unique within its namespace.
+- **The id is unique on this system only.** Two Auras can both have
+  `com.aura.docs/docs`; across systems the key is `(systemId, id)`, and every
+  entry carries its `systemId`. Store and share the id (plus the `systemId`
+  when it leaves this system), never a `url` or `upstream`: those belong to
+  one instance ([References that last](/docs/app-contract#9-references-that-last)).
+- **`source` and `status` are open sets.** Today `source` is `manifest`,
+  `runtime` or `custom` and `status` is one of the four above; later versions
+  add values. A consumer **ignores values it does not know**: treat an unknown
+  `status` as "not dialable" and an unknown `source` like any other entry,
+  never as an error.
+- **`upstream` and the raw address** are given only for a local, live entry;
+  everything else gets `url` (or nothing when it is not live).
 
 ---
 
