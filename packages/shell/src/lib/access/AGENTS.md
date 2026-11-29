@@ -10,6 +10,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 | Decision | `decide.ts` | Pure. Don't add I/O to it |
 | Principal | `identify.ts` | One verified principal per request, including the D28 network caller and the workload token (D89). Never trust the client's address alone |
 | Modes | `enforce.ts`, `server/access-mode.mjs` | `enforce` / `report` / `off` |
+| Interface grants (D112) | `interfaceGrants.ts` | The one resolver for `interface.use` grants (`interfaceGrantFor`: decide's proxy-upstream exception, the proxy's MCP filter, relay notes), the in-flight table of relayed calls to a deputy (P2), and the delegated principal's UI and listing rules (P3/P4). It gathers live facts only; core `interfaceGrantState` gives the verdict. No decision cache |
 | Observer | `observer.ts` | Counts in `report` mode. Registered at the first request today (Phase 6 K: at boot). **Before it is registered, the surfaces fail closed** |
 
 ## Invariants
@@ -17,6 +18,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 - **No bypass by header, Referer or body flag** (`autoApprove` is gone).
 - **An owner action goes through approvals.** A missing client never auto-approves.
 - **App Host gateway calls are decided once** (`gatewayCaller.ts`), never twice and never skipped.
+- **D112 deputies fail closed (P2):** an app that offers an interface for `delegation` has no owner-agent level by its bare token; an onward call is judged by its relay note (identify.ts): as the provider for an owner-level caller, as the consumer under a live grant, else 401. A delegated principal takes `owner` only on a `delegable` rule (pinned in `test/interface-grant-onward.test.ts`) and never on a protected app (OWNER_AGENT_APPS).
 
 ## Tests
 

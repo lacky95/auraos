@@ -1,0 +1,517 @@
+import * as core from '@aura/core';
+import type { AccessPrincipal, AppGrantBinding, GrantRecord, InstancePrincipal, InterfaceGrantState, RelayClaim, RelayGrant } from '@aura/core';
+import { relayPath } from '@aura/core/relay-claim';
+import { createHash } from 'node:crypto';
+import { OWNER_AGENT_APPS, SESSION_HOST_APPS, isInstanceIdOf } from '../../../server/session-hosts.mjs';
+import type { AccessVia, DecideInput, InterfaceGrantRef } from './types.ts';
+
+/**
+ * D112 per-app interface grants, the kernel side of the shell: the ONE
+ * resolver the access decision (decide.ts, the proxy-upstream exception),
+ * the proxy's MCP filter (WP3) and the onward-call resolver (identify.ts,
+ * relay notes) all ask, the in-flight table of relayed calls (P2), and the
+ * rules for a delegated principal on the UI command channel (P3/P4).
+ *
+ * The verdict itself is core's (`interfaceGrantState`): this only gathers the
+ * live facts (grant record, switch, installations, manifests) and never
+ * decides differently. Every call re-reads them: there is no decision cache
+ * (WP1), so a revoke, an expiry or the switch going off counts on the next
+ * request and on the next onward call.
+ *
+ * Who can hold one (fails closed on anything else):
+ *   - the consumer: an app instance by its OWN instance token (never a
+ *     sidecar, a gateway or App Host call, a network address, a user, an API
+ *     key), not itself an owner agent, acting for one user;
+ *   - the provider: the trusted system copy of an OWNER_AGENT_APPS app that is
+ *     not a session host (a Terminal's PTY and sessions are never grantable,
+ *     Q3), whose `provides[]` entry at exactly this path is `http/mcp` with
+ *     `delegation` (absent: never grantable).
+ */
+
+// ── live facts ──────────────────────────────────────────────────────────────
+
+interface ManifestLike {
+  provides?: ReadonlyArray<{ name: string; kind: string; address: string; delegation?: { never?: readonly string[] } }>;
+  consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
+}
+
+/** What the resolver reads. Structural, so tests can fake it; a missing part fails closed. */
+export interface InterfaceGrantDeps {
+  now(): number;
+  /** The `interface-grants` security option (P5). A read error is off. */
+  enabled(): Promise<boolean>;
+  grants: { get(subject: { kind: 'app'; id: string }, permission: string, scope: core.GrantScope, opts: { includeExpired: true }): Promise<GrantRecord | null> } | null;
+  mgr: {
+    getManifest(appId: string): ManifestLike | null | undefined;
+    isTrustedSystemCopy(appId: string): boolean;
+    appGrantBinding(appId: string): Promise<AppGrantBinding>;
+    installationIdOf(appId: string): Promise<string | null>;
+    getInstance(instanceId: string): { appId: string; instanceId: string; inPool?: boolean; owner?: string } | undefined;
+    /** The relay key of an instance's current start (AppManager `relayKey`), for its notes. */
+    relayKey?(instanceId: string): Buffer | null;
+  } | null;
+}
+
+/** The running shell's facts. Read when asked, never created. */
+export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
+  const svc = (): core.AuthServices | null => { try { return core.getAuthServices(); } catch { return null; } };
+  const mgr = (): InterfaceGrantDeps['mgr'] => {
+    try { return core.getAppManager() as unknown as InterfaceGrantDeps['mgr']; } catch { return null; }
+  };
+  return {
+    now: () => Date.now(),
+    enabled: async () => {
+      try {
+        const store = svc()?.securityPolicy;
+        if (!store) return false;
+        return core.securityPolicyValue(await store.get(), core.INTERFACE_GRANTS_OPTION) === true;
+      } catch {
+        return false;
+      }
+    },
+    get grants() { return svc()?.grants ?? null; },
+    get mgr() { return mgr(); },
+  };
+}
+
+// ── the resolver ────────────────────────────────────────────────────────────
+
+/** Why no grant counts: core's states, plus `not-applicable` (not this kind of call) and `unavailable` (facts unreadable). */
+export type InterfaceGrantRefusal = Exclude<InterfaceGrantState, 'active'> | 'not-applicable' | 'unavailable';
+
+export type InterfaceGrantCheck = { ref: InterfaceGrantRef } | { ref: null; state: InterfaceGrantRefusal };
+
+/** The `provides[]` entry at exactly `path` (no prefix, no query), if any. */
+function providedAt(manifest: ManifestLike | null | undefined, path: string) {
+  return manifest?.provides?.find((p) => p.address === path) ?? null;
+}
+
+/** Whether an app's manifest offers any interface for delegation (P2: then it is a deputy). */
+export function declaresDelegation(manifest: ManifestLike | null | undefined): boolean {
+  return !!manifest?.provides?.some((p) => p.kind === 'http/mcp' && p.delegation !== undefined);
+}
+
+/** The stable key of one grant record: what WP3's session map and stream follower drop on a revoke or expiry. */
+export const grantKey = (consumer: string, permission: string, userId: string): string => `${consumer}|${permission}|user:${userId}`;
+
+/** A provider whose interfaces a grant can name at all (before any record is read). */
+function providerQualifies(providerAppId: string, mgr: NonNullable<InterfaceGrantDeps['mgr']>): boolean {
+  return OWNER_AGENT_APPS.has(providerAppId) && !SESSION_HOST_APPS.has(providerAppId) && mgr.isTrustedSystemCopy(providerAppId) === true;
+}
+
+/**
+ * THE resolver (WP2): the interface grant `principal` holds for the call
+ * `path` on `providerAppId` (the path the provider's server receives, query
+ * included: it must equal the interface's declared `address` exactly), or
+ * why not. `via` is how the access resolver established the principal; only
+ * `instance-token` can hold a grant.
+ */
+export async function interfaceGrantCheck(
+  principal: AccessPrincipal, via: AccessVia | undefined, providerAppId: string, path: string,
+  deps: InterfaceGrantDeps = liveInterfaceGrantDeps(),
+): Promise<InterfaceGrantCheck> {
+  const no = (state: InterfaceGrantRefusal): InterfaceGrantCheck => ({ ref: null, state });
+  if (via !== 'instance-token' || principal.kind !== 'instance') return no('not-applicable');
+  const p = principal as InstancePrincipal;
+  if (p.sidecar || p.delegation || typeof p.userId !== 'string' || !p.userId) return no('not-applicable');
+  const consumer = p.appId;
+  if (consumer === providerAppId || OWNER_AGENT_APPS.has(consumer)) return no('not-applicable');
+  try {
+    const mgr = deps.mgr;
+    if (!mgr || !deps.grants) return no('unavailable');
+    if (!providerQualifies(providerAppId, mgr)) return no('not-applicable');
+    const entry = providedAt(mgr.getManifest(providerAppId), path);
+    if (!entry) return no('not-applicable');
+    if (entry.kind !== 'http/mcp' || entry.delegation === undefined) return no('not-delegable');
+    // The consumer instance is running, as that app, and is a user's (not an unclaimed pool member).
+    const inst = mgr.getInstance(p.instanceId);
+    if (!inst || inst.appId !== consumer || inst.inPool) return no('none');
+    const permission = core.interfaceUsePermission(providerAppId, entry.name);
+    const record = await deps.grants.get({ kind: 'app', id: consumer }, permission, core.userScope(p.userId), { includeExpired: true });
+    const [enabled, binding, providerInstallation] = await Promise.all([
+      deps.enabled(), mgr.appGrantBinding(consumer), mgr.installationIdOf(providerAppId),
+    ]);
+    const never = entry.delegation.never ?? [];
+    const verdict = core.interfaceGrantState(record, {
+      now: deps.now(),
+      enabled,
+      consumer: binding,
+      declared: core.consumesInterface(mgr.getManifest(consumer)?.consumes, providerAppId, entry.name),
+      provider: { installationId: providerInstallation, delegable: true, never },
+    });
+    if (verdict.state !== 'active' || !record?.interface || !record.installationId) {
+      return no(verdict.state === 'active' ? 'none' : verdict.state);
+    }
+    return {
+      ref: {
+        permission,
+        provider: providerAppId,
+        interface: entry.name,
+        address: entry.address,
+        providerInstallationId: record.interface.providerInstallationId,
+        consumer,
+        consumerInstanceId: p.instanceId,
+        consumerInstallationId: record.installationId,
+        userId: p.userId,
+        tools: verdict.tools,
+        never: [...never],
+        expiresAt: typeof record.expiresAt === 'number' ? record.expiresAt : null,
+        ...(record.approval ? { approval: record.approval } : {}),
+        key: grantKey(consumer, permission, p.userId),
+      },
+    };
+  } catch {
+    return no('unavailable');
+  }
+}
+
+/** The grant, or null (fail closed): `interfaceGrantCheck` without the reason. */
+export async function interfaceGrantFor(
+  principal: AccessPrincipal, via: AccessVia | undefined, providerAppId: string, path: string,
+  deps: InterfaceGrantDeps = liveInterfaceGrantDeps(),
+): Promise<InterfaceGrantRef | null> {
+  return (await interfaceGrantCheck(principal, via, providerAppId, path, deps)).ref;
+}
+
+/** decide.ts `DecideDeps.interfaceGrant`: the proxy-upstream call `input` names (resourceFor fills `path`). */
+export function interfaceGrantForInput(input: DecideInput, deps: InterfaceGrantDeps = liveInterfaceGrantDeps()): Promise<InterfaceGrantRef | null> {
+  const { appId, path } = input.resource;
+  if (input.action.rule?.target !== 'proxy-upstream' || !appId || typeof path !== 'string') return Promise.resolve(null);
+  return interfaceGrantFor(input.principal, input.auth.via, appId, path, deps);
+}
+
+/**
+ * The same grant again, now (WP3's stream follower, the session map): null
+ * once it no longer counts (revoked, expired, suspended, bindings changed,
+ * the consumer instance gone) or counts for another record (re-approved:
+ * other tools or expiry, a new approval), so the follower ends what rode on it.
+ */
+export async function recheckInterfaceGrant(ref: InterfaceGrantRef, deps: InterfaceGrantDeps = liveInterfaceGrantDeps()): Promise<InterfaceGrantRef | null> {
+  const principal: InstancePrincipal = {
+    kind: 'instance', appId: ref.consumer, instanceId: ref.consumerInstanceId, userId: ref.userId, verification: 'verified',
+  };
+  const now = await interfaceGrantFor(principal, 'instance-token', ref.provider, ref.address, deps);
+  if (!now) return null;
+  const same = now.consumerInstallationId === ref.consumerInstallationId && now.providerInstallationId === ref.providerInstallationId
+    && now.expiresAt === ref.expiresAt && (now.approval ?? null) === (ref.approval ?? null)
+    && now.tools.length === ref.tools.length && now.tools.every((t, i) => t === ref.tools[i]);
+  return same ? now : null;
+}
+
+// ── relayed calls in flight (P2: no replay, no cross-provider reuse) ────────
+
+/**
+ * One call the shell relayed to a deputy (a provider that declares
+ * `delegation`), while it runs: the provider may send its note back on its
+ * onward OS calls only for as long as this entry lives, only from the
+ * instance it was relayed to, and only for this caller, these installations
+ * and this operation. In memory: a shell restart empties it, so every older
+ * note fails closed (WP1 decision).
+ *
+ *   grant  a call let through by an interface grant (the note carries `g`);
+ *          keyed by `g.n`
+ *   owner  a call of an owner-level caller (the owner, the operator, a
+ *          trusted owner agent, the shell itself); keyed by the note's digest
+ */
+interface InFlight {
+  kind: 'grant' | 'owner';
+  providerInstanceId: string;
+  method: string;
+  path: string;
+  /** When the note dies even if nobody releases it (the relay's window). */
+  until: number;
+  grant?: RelayGrant;
+  /** The user the consumer instance acts for (grant notes). */
+  userId?: string;
+}
+
+const inFlight = new Map<string, InFlight>();
+/** Never more than this many at once: a flood of relayed calls fails closed rather than grows the table. */
+export const MAX_IN_FLIGHT = 10_000;
+/** The longest a relayed call may keep its note: the relay's onward window (core RELAY_GRANT_TTL_S). */
+const NOTE_WINDOW_MS = core.RELAY_GRANT_TTL_S * 1000;
+
+const digest = (note: string): string => `o:${createHash('sha256').update(note).digest('base64url')}`;
+
+function sweep(now: number): void {
+  for (const [k, e] of inFlight) if (e.until <= now) inFlight.delete(k);
+}
+
+/** The claim's payload, unverified (to find its kind); null if it isn't one. */
+function claimPayload(note: string): (RelayClaim & Record<string, unknown>) | null {
+  try {
+    const parts = note.split('.');
+    if (parts.length !== 3 || parts[0] !== 'agr1') return null;
+    const c = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf-8')) as RelayClaim & Record<string, unknown>;
+    return c && typeof c === 'object' && c.v === 1 ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Register a relayed call's note (relay.ts, when it signs one for a deputy).
+ * False when the table is full: the caller then sends no note (fail closed).
+ */
+export function registerRelayNote(
+  note: string, call: { instanceId: string; method: string; path: string }, extra: { grant?: RelayGrant; userId?: string } = {},
+  now = Date.now(),
+): boolean {
+  sweep(now);
+  if (inFlight.size >= MAX_IN_FLIGHT) return false;
+  const entry: InFlight = {
+    kind: extra.grant ? 'grant' : 'owner',
+    providerInstanceId: call.instanceId,
+    method: call.method.toUpperCase(),
+    path: relayPath(call.path),
+    until: now + NOTE_WINDOW_MS,
+    ...(extra.grant ? { grant: { ...extra.grant } } : {}),
+    ...(extra.userId ? { userId: extra.userId } : {}),
+  };
+  inFlight.set(extra.grant ? extra.grant.n : digest(note), entry);
+  return true;
+}
+
+/** The relayed call ended (its response or stream finished, or it was aborted): its note is dead. Idempotent. */
+export function releaseRelayNote(note: string | null | undefined): void {
+  if (!note) return;
+  const c = claimPayload(note);
+  const n = c?.g && typeof (c.g as RelayGrant).n === 'string' ? (c.g as RelayGrant).n : null;
+  inFlight.delete(n ?? digest(note));
+}
+
+/**
+ * Drop every grant note of one grant (`ref.key`), or every grant note at all
+ * (no key: the switch went off, P5). WP3's follower calls it on a revoke,
+ * an expiry or `security:optionChanged`; the resolver re-checks the live
+ * grant on every note anyway, so this only ends them sooner.
+ */
+export function dropGrantNotes(key?: string): void {
+  for (const [k, e] of inFlight) {
+    if (e.kind !== 'grant' || !e.grant) continue;
+    if (key === undefined || grantKey(e.grant.a, e.grant.p, e.userId ?? '') === key) inFlight.delete(k);
+  }
+}
+
+/** How many notes are in flight (tests, diagnostics). */
+export const relayNotesInFlight = (): number => inFlight.size;
+
+// ── a note sent back by a deputy (identify.ts) ──────────────────────────────
+
+/**
+ * What a note a provider sent back on an onward call proves:
+ *   owner      it serves an owner-level caller's call: the provider keeps its
+ *              own identity, with the owner-agent level (decide.ts)
+ *   delegated  it serves a consumer's call under an interface grant: the
+ *              principal is the CONSUMER, carrying `delegation`
+ * Null: invalid, foreign, expired, replayed, mismatched or no longer granted.
+ * Never a fallback to the provider's own rights (P2, fail closed).
+ */
+export type RelayNoteResult =
+  | { kind: 'owner' }
+  | { kind: 'delegated'; principal: InstancePrincipal };
+
+/** The operation a note may act for on onward calls: `tools/call:<tool>[#<tool>…]`, every tool granted now. */
+function onwardToolsAllowed(op: string, tools: readonly string[]): boolean {
+  const m = /^tools\/call:(.+)$/.exec(op);
+  if (!m) return false;
+  const named = m[1]!.split('#');
+  return named.length > 0 && named.every((t) => core.INTERFACE_TOOL_RE.test(t) && tools.includes(t));
+}
+
+export async function resolveRelayNote(
+  note: string, provider: InstancePrincipal, deps: InterfaceGrantDeps = liveInterfaceGrantDeps(),
+): Promise<RelayNoteResult | null> {
+  try {
+    const mgr = deps.mgr;
+    if (!mgr?.relayKey || provider.sidecar || provider.delegation) return null;
+    const key = mgr.relayKey(provider.instanceId);
+    if (!key) return null;
+    const now = deps.now();
+    sweep(now);
+    const manifest = mgr.getManifest(provider.appId);
+    // Only a deputy's notes mean anything, and only for one of its delegated interfaces.
+    const inst = mgr.getInstance(provider.instanceId);
+    if (!inst || inst.appId !== provider.appId || !declaresDelegation(manifest) || !providerQualifies(provider.appId, mgr)) return null;
+    const relayedTo = (c: RelayClaim): boolean => {
+      const entry = providedAt(manifest, c.p);
+      return !!entry && entry.kind === 'http/mcp' && entry.delegation !== undefined;
+    };
+
+    const payload = claimPayload(note);
+    if (!payload) return null;
+    if (payload.g === undefined) {
+      // An owner-level caller's call: genuine (this key), for this instance, while in flight.
+      const entry = inFlight.get(digest(note));
+      if (!entry || entry.kind !== 'owner' || entry.providerInstanceId !== provider.instanceId || entry.until <= now) return null;
+      // Its own `exp` is the relay window (30 s); the in-flight entry, bounded by the onward window, is what keeps it alive.
+      const claim = core.verifyRelayClaim(note, {
+        key, instanceId: provider.instanceId, method: entry.method, path: entry.path, now: payload.iat * 1000,
+      });
+      if (!claim || claim.g !== undefined || !relayedTo(claim) || claim.iat * 1000 + NOTE_WINDOW_MS <= now) return null;
+      return { kind: 'owner' };
+    }
+
+    const claim = core.verifyRelayNote(note, { key, instanceId: provider.instanceId, now });
+    if (!claim) return null;
+    const g = claim.g;
+    const entry = inFlight.get(g.n);
+    if (!entry || entry.kind !== 'grant' || !entry.grant || entry.providerInstanceId !== provider.instanceId || entry.until <= now) return null;
+    const e = entry.grant;
+    if (e.p !== g.p || e.a !== g.a || e.ci !== g.ci || e.ins !== g.ins || e.pins !== g.pins || e.op !== g.op || e.n !== g.n) return null;
+    if (claim.m !== entry.method || claim.p !== entry.path || !relayedTo(claim)) return null;
+    const perm = core.parseInterfaceUsePermission(g.p);
+    if (!perm || perm.provider !== provider.appId || !entry.userId) return null;
+    // The consumer as it is NOW: running, its grant live and bound to the same installations.
+    const consumer: InstancePrincipal = {
+      kind: 'instance', appId: g.a, instanceId: g.ci, userId: entry.userId, verification: 'verified',
+      ...(provider.systemId !== undefined ? { systemId: provider.systemId } : {}),
+    };
+    const ref = await interfaceGrantFor(consumer, 'instance-token', provider.appId, claim.p, deps);
+    if (!ref || ref.permission !== g.p || ref.consumerInstallationId !== g.ins || ref.providerInstallationId !== g.pins) return null;
+    if (!onwardToolsAllowed(g.op, ref.tools)) return null;
+    return {
+      kind: 'delegated',
+      principal: {
+        ...consumer,
+        delegation: { provider: provider.appId, providerInstanceId: provider.instanceId, permission: g.p, operation: g.op },
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── a delegated principal (P3/P4) ───────────────────────────────────────────
+
+/** The apps a delegated principal never acts on: the owner agents (the Terminal, aurashelld), the one existing classification. */
+export const PROTECTED_APPS: ReadonlySet<string> = OWNER_AGENT_APPS;
+
+/** Whether an app, or the app an instance id names, is protected. */
+export function isProtectedApp(appId: string | null | undefined): boolean {
+  return !!appId && PROTECTED_APPS.has(appId);
+}
+export function isProtectedInstanceId(instanceId: string | null | undefined): boolean {
+  return !!instanceId && [...PROTECTED_APPS].some((a) => isInstanceIdOf(instanceId, a));
+}
+
+/** The principal acts for a consumer under an interface grant (identify.ts set it from a verified note). */
+export const isDelegated = (p: AccessPrincipal | null | undefined): p is InstancePrincipal & { delegation: NonNullable<InstancePrincipal['delegation']> } =>
+  !!p && p.kind === 'instance' && !!(p as InstancePrincipal).delegation;
+
+/**
+ * The UI commands a delegated principal may run (P3/P4): the window and
+ * workspace operations aurashelld's tools use, read-only views, and locking
+ * (never unlocking). Everything else is refused, in particular input and
+ * keyboard (`sendKey`, `openKeyboard`, `closeKeyboard`, `setKeyboardPolicy`),
+ * `toggleProcessManager` and every future action.
+ */
+export const DELEGABLE_UI_ACTIONS: ReadonlySet<string> = new Set([
+  'launchApp', 'focusWindow', 'closeWindow', 'reloadWindow', 'renameWindow',
+  'switchWorkspace', 'renameWorkspace', 'newWorkspace', 'switchLayout',
+  'setZoom', 'fullscreen', 'getViewportInfo', 'setViewport',
+  'lockScreen',
+  'openLauncher', 'closeLauncher', 'searchLauncher',
+  'openProcessManager', 'closeProcessManager',
+  'clock', 'snapshot',
+]);
+
+/** Params that would name another command: a delegated principal gets no nested dispatch. */
+const NESTED_KEYS = ['action', 'actions', 'command', 'commands', 'batch'];
+
+/**
+ * Whether a delegated principal may run this UI command, judged on its
+ * effective target where the server knows it (`launchApp.appId`); a window
+ * is judged by the desktop's own view table (index.astro `needView`, with the
+ * server-set constraint). Null when allowed, else the refusal message.
+ */
+export function delegatedUiCommand(action: string, params: Record<string, unknown> | undefined): string | null {
+  if (!DELEGABLE_UI_ACTIONS.has(action)) return `"${action}" is not available to an app acting through an interface grant`;
+  const p = params ?? {};
+  if (NESTED_KEYS.some((k) => k in p)) return 'a command that names other commands is not available through an interface grant';
+  if (action === 'launchApp' && (typeof p['appId'] !== 'string' || isProtectedApp(p['appId']))) {
+    return 'this app cannot be started through an interface grant';
+  }
+  if (action === 'lockScreen' && p['mode'] !== 'on') return 'only locking the screen is available through an interface grant';
+  return null;
+}
+
+/** The constraint the broker puts on a delegated `ui:command` (server-set; a caller-sent one is dropped). */
+export interface UiConstraint { protectedApps: string[] }
+export const uiConstraint = (): UiConstraint => ({ protectedApps: [...PROTECTED_APPS] });
+
+// ── redaction in discovery and listing (P3/P4) ──────────────────────────────
+
+export const PROTECTED_TITLE = 'protected window';
+
+/** The snapshot parts a delegated principal sees; any other (and any future one) is left out. */
+const SNAPSHOT_PARTS = new Set(['desktop', 'lockScreen', 'statusBar', 'viewport', 'launcher', 'processManager']);
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Whether a listed object is (about) a protected app's window or instance. */
+function protectedEntry(o: Record<string, unknown>): boolean {
+  return isProtectedApp(typeof o['appId'] === 'string' ? o['appId'] : null)
+    || isProtectedInstanceId(typeof o['instanceId'] === 'string' ? o['instanceId'] : null)
+    || isProtectedInstanceId(typeof o['parentInstanceId'] === 'string' ? o['parentInstanceId'] : null);
+}
+
+/**
+ * A `snapshot` result for a delegated principal: only the known parts; every
+ * protected window (by app, instance or parent instance) reduced to its
+ * state as "protected window", and every reference to it (focused,
+ * maximized) cleared. Generic: it walks the whole result.
+ */
+export function redactSnapshot(result: unknown): unknown {
+  if (!isRecord(result)) return result;
+  const hidden = new Set<string>();
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!isRecord(v)) return v;
+    if (protectedEntry(v)) {
+      if (typeof v['viewId'] === 'string') hidden.add(v['viewId']);
+      if (typeof v['activityId'] === 'string') hidden.add(v['activityId']);
+      return {
+        protected: true, title: PROTECTED_TITLE,
+        ...(typeof v['state'] === 'string' ? { state: v['state'] } : {}),
+        ...(typeof v['workspaceId'] === 'string' ? { workspaceId: v['workspaceId'] } : {}),
+      };
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+  };
+  const parts = Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, walk(x)]));
+  const unref = (v: unknown): unknown => {
+    if (typeof v === 'string' && hidden.has(v)) return null;
+    if (Array.isArray(v)) return v.map(unref);
+    if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unref(x)]));
+    return v;
+  };
+  return unref(parts);
+}
+
+/**
+ * GET /api/apps for a delegated principal: a protected app's instances and
+ * windows keep only their ids and state, titles read "protected window";
+ * the shell's own wiring (upstream and sidecar hosts) is left out for every
+ * app (it is the WS proxy's and App Host router's, never a consumer's).
+ */
+export function redactAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(apps: T[]): T[] {
+  return apps.map((a) => {
+    const prot = isProtectedApp(a.manifest.id);
+    const instances = a.instances.map((i) => {
+      if (!isRecord(i)) return i;
+      const { upstreamHost: _u, sidecarHosts: _s, ...rest } = i;
+      if (!prot) return rest;
+      return {
+        instanceId: rest['instanceId'], appId: rest['appId'] ?? a.manifest.id,
+        ...(typeof rest['state'] === 'string' ? { state: rest['state'] } : {}), protected: true,
+      };
+    });
+    const activities = prot
+      ? a.activities.map((x) => (isRecord(x)
+        ? { activityId: x['activityId'], appId: x['appId'] ?? a.manifest.id, parentInstanceId: x['parentInstanceId'], title: PROTECTED_TITLE, protected: true }
+        : x))
+      : a.activities;
+    return { ...a, instances, activities };
+  });
+}

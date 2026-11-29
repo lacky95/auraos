@@ -5,7 +5,8 @@ import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { defaultRedis } from '@aura/kv-store';
 import { accessMode, wouldEnforce } from '../../../server/access-mode.mjs';
 import { userSessionOf, sessionCookieToken } from '../authSurface.ts';
-import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, type DecideDeps } from './decide.ts';
+import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, type DecideDeps } from './decide.ts';
+import { interfaceGrantForInput } from './interfaceGrants.ts';
 import {
   isTrustedOwnerAgent, normalizePeer, resolvePrincipal, type AppHostSession, type PrincipalDeps,
 } from './identify.ts';
@@ -98,6 +99,8 @@ export interface ObserverServices {
 interface Observed {
   principal: AccessPrincipal;
   via: AccessVia;
+  /** D112 (P2): the call carried a verified owner-level relay note. */
+  relayedFor?: 'owner';
   hintAppId: string | null;
   /** The resolver ran and failed (a store that could not be read): counted as an error. */
   failed?: true;
@@ -137,8 +140,8 @@ export async function identifyRequest(
   request: Request, deps: ObserverDeps, appHost: AppHostSession | null = null,
 ): Promise<VerifiedIdentity | null> {
   try {
-    const { principal, via } = await resolvePrincipal(request, observerPrincipalDeps(deps), { appHost });
-    return { principal, via };
+    const { principal, via, relayedFor } = await resolvePrincipal(request, observerPrincipalDeps(deps), { appHost });
+    return { principal, via, ...(relayedFor === 'owner' ? { relayedFor } : {}) };
   } catch {
     return null;
   }
@@ -206,7 +209,9 @@ export async function observeIdentity(identity: SurfaceIdentity | null, deps: Ob
   let verified: unknown = null;
   try { verified = await identity.verified; } catch { /* unverified below */ }
   const v: VerifiedIdentity = isVerified(verified) ? verified : { principal: ANONYMOUS, via: 'unverified' };
-  if (v.principal.kind !== 'anonymous') return { principal: v.principal, via: v.via, hintAppId: null };
+  if (v.principal.kind !== 'anonymous') {
+    return { principal: v.principal, via: v.via, hintAppId: null, ...(v.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {}) };
+  }
   const hint = hintApp(identity, deps.mgr());
   return {
     principal: ANONYMOUS, via: v.via === 'none' ? hint.via ?? 'none' : v.via, hintAppId: hint.appId,
@@ -274,6 +279,11 @@ export function resourceFor(rule: AccessRule, s: RequestSnapshot, mgr: ObserverM
     const p = provider(s, mgr);
     if (p) { r.appId = p.appId; r.instanceId = p.instance.instanceId; }
   }
+  // D112: the path the upstream receives (the proxy forwards `/<rest>` plus the query), for an interface's exact address.
+  if (rule.target === 'proxy-upstream' && id) {
+    const prefix = `/api/proxy/${id}/`;
+    if (s.pathname.startsWith(prefix)) r.path = `/${s.pathname.slice(prefix.length)}${s.search}`;
+  }
   return r;
 }
 
@@ -313,6 +323,8 @@ export interface CandidateRequest {
   method: AccessEventMethod;
   /** `enforce`: core's auto-grants don't count (decide.ts). */
   strict: boolean;
+  /** D112 (P2): the call carried a verified owner-level relay note (identify.ts). */
+  relayedFor?: 'owner';
 }
 
 /** `decide()` for one candidate rule, with its placeholders and target filled from the request. */
@@ -330,7 +342,7 @@ export function decideRule(
     resource: resourceFor(concrete, req.snapshot, mgr),
     transport: req.snapshot.https ? 'https' : 'http',
     // A presented approval meets the fresh-auth precondition; the handler consumes it.
-    auth: { fresh: req.snapshot.approval === true, via: req.via },
+    auth: { fresh: req.snapshot.approval === true, via: req.via, ...(req.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {}) },
     strict: req.strict,
     accessProfile: 'open',
     systemMode: systemMode(),
@@ -482,6 +494,7 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
     const seen = observed;
     const req: CandidateRequest = {
       snapshot: s, principal: seen.principal, via: seen.via, surface, subject, method, strict: true,
+      ...(seen.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {}),
     };
     const results = candidates.length
       ? await Promise.all(candidates.map(async ({ variant, rule }) => ({
@@ -635,7 +648,10 @@ export const liveDeps: ObserverDeps = {
     },
   },
   mgr: liveMgr,
-  ownerAgent: (p) => isTrustedOwnerAgent(p, liveMgr() as unknown as Pick<AppManager, 'isTrustedSystemCopy' | 'getInstance'> | null),
+  ownerAgent: (p, opts) => isTrustedOwnerAgent(p, liveMgr() as unknown as Pick<AppManager, 'isTrustedSystemCopy' | 'getInstance' | 'getManifest'> | null, opts),
+  // D112: interface grants (a) and delegated onward calls (b); read live on every request (no decision cache).
+  interfaceGrant: (input) => (liveMgr() ? interfaceGrantForInput(input) : Promise.resolve(null)),
+  trustedProvider: (appId) => (liveMgr() ? liveTrustedProvider(appId) : false),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(
     ((globalThis as Record<string, unknown>)[AUTH_SERVICES] as { securityPolicy?: core.SecurityPolicyStore } | undefined)?.securityPolicy ?? null),
   // D69 and I.2: a session host is its user's, and a member reaches only its own instances.
