@@ -120,16 +120,12 @@ You can read it three ways:
 
 Humans browse the same registry in Settings → Interfaces.
 
-**Connect an MCP server you found.** Any MCP client works the same way: the endpoint is `$OS_API_BASE` + the entry's `url`, and every call sends `Authorization: Bearer $AURA_INSTANCE_TOKEN` (see below). Offer to add it in the client the user works with. New installs preconfigure the docs and the registry servers, as `aura-docs` and `aura-interfaces`, for the two clients the Terminal ships (Claude Code, Codex); on an older install, or if they're missing, add them like any other server.
+**Connect an MCP server you found.** Any MCP client works the same way: the endpoint is `$OS_API_BASE` + the entry's `url`, and every call sends `Authorization: Bearer $AURA_INSTANCE_TOKEN` (see below). Offer to add it in the client the user works with.
 
 <!-- aura:section mcp-token-by-reference -->
 **Calls to the shell carry your session credential, by reference, never by value.** `$AURA_INSTANCE_TOKEN` is the credential AuraOS gives this session (each app instance, this Terminal included, has its own); it is not the internal lifecycle token the shell uses to drive an app. Every call through the shell (`$OS_API_BASE/api/proxy/…`, `$OS_API_BASE/api/…`) sends `Authorization: Bearer $AURA_INSTANCE_TOKEN`. Calls without it are refused once release 5-main is in.
 - A client config names the *variable*, never its value: a config is read by every process that shares its home, so a token written there would let all of them act as you, while the reference gives each process its own identity. Never print the token or paste it into a file.
 - `curl`: `-H "Authorization: Bearer $AURA_INSTANCE_TOKEN"` (double quotes: expanded in your shell, never stored).
-- Examples for two clients (any client that reads a header from the environment works the same way):
-  - Claude Code (single quotes, so the shell does not expand it): `claude mcp add --scope user --transport http aura-docs '${OS_API_BASE}/api/proxy/com.aura.docs/mcp' -H 'Authorization: Bearer ${AURA_INSTANCE_TOKEN}'`.
-  - Codex: `codex mcp add aura-docs --url "$OS_API_BASE/api/proxy/com.aura.docs/mcp" --bearer-token-env-var AURA_INSTANCE_TOKEN` (in `config.toml`: `bearer_token_env_var = "AURA_INSTANCE_TOKEN"`).
-- Older Claude Code or Codex entries without the token (or with a token written in): the optional adapter `node ~/.aura/adapters/mcp-clients.mjs ls` shows them (never a value) and `… fix` moves them to the reference, with a backup and the owner's yes at the terminal. It is a plain script in your home: edit, replace or delete it.
 <!-- /aura:section mcp-token-by-reference -->
 
 Your own app can show up in the registry too: add `provides[]` to its manifest (see the docs page "Interfaces").
