@@ -1551,7 +1551,18 @@ let initialTimeZone: string = '';
     }
   })();
 
+  // What the bar shows of the workspace state. Most notifications are layout
+  // changes (window focus, tiling) that leave all of it alone; those must not
+  // re-render the pills and re-run the fit (a forced layout per tier). Resize
+  // and the other fit triggers go through queueFit() and always run.
+  let barKey = '';
   workspaceClient.subscribe((state) => {
+    const key = JSON.stringify([
+      state.activeWorkspaceId, workspaceClient.canCompact(state),
+      state.workspaces.map((w) => [w.id, w.name, w.layoutId, w.members.length]),
+    ]);
+    if (key === barKey) return;
+    barKey = key;
     // Render the fixed-width neighbours (name field + layout chip) first so the
     // pill fit measures against their final widths, then fit/render the pills.
     renderNameField(state);

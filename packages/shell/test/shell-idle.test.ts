@@ -56,3 +56,8 @@ test('the notification center loads its list code on the first open, not at boot
   assert.match(nc, /import\('\.\/notificationCenter\.ts'\)/);
   assert.doesNotMatch(nc, /^\s*import /m);
 });
+
+test('the status bar re-fits only when what it shows of the workspaces changed', () => {
+  const sb = src('StatusBar.astro');
+  assert.match(sb, /if \(key === barKey\) return;/);
+});
