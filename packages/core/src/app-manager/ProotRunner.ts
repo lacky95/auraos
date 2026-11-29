@@ -147,7 +147,7 @@ export class ProotRunner implements SandboxRunner {
     const contextVolumes = await this.volumeStore.resolveMounts();
     // A prooted production start runs from its own copy of the build, bound
     // over the app's dist/ (see ContainerRunner). Unprooted it shares the
-    // app's dist/, which installBuild only ever merges into.
+    // app's dist/, which installBuild merges into while an instance exists.
     const serve = prepareServe(appDir, manifest, prooted ? buildSnapshotDir(this.dataDir, instanceId) : null);
     const args = this.buildProotArgs(instanceId, port, manifest, appDir, dataDir, prooted, entrypointArgv, contextVolumes, serve.snapshot);
 
