@@ -152,6 +152,9 @@ export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A branch to update from. Never an option: it is passed to git. */
 export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
 
+/** A boot build request without the app build pass (os/boot.sh matches it). */
+export const PACKAGES_ONLY = 'packages-only: ';
+
 export class SelfUpdater {
   constructor(private readonly dataDir: string) {}
 
@@ -163,11 +166,22 @@ export class SelfUpdater {
    * Ask the next boot to build what changed (os/boot.sh). Update and Rebuild
    * do it themselves; a shell-mode switch and `aura dev rebuild` ask before a
    * plain restart. Never throws.
+   *
+   * `apps: false` (a shell mode switch): the packages and the shell bundle
+   * only, without the app build pass after boot (lib/appBuilds.ts), which
+   * rebuilds and restarts every changed app. The request then starts with
+   * PACKAGES_ONLY. It never narrows a pending full request (an Update or
+   * Rebuild that has not booted yet keeps its app pass).
    */
-  requestBootBuild(reason: string): void {
+  requestBootBuild(reason: string, opts: { apps?: boolean } = {}): void {
     try {
       mkdirSync(join(this.dataDir, 'aura', 'boot'), { recursive: true });
-      writeFileSync(this.bootBuildRequestFile(), `${reason} ${new Date().toISOString()}\n`);
+      let packagesOnly = opts.apps === false;
+      if (packagesOnly) {
+        try { packagesOnly = readFileSync(this.bootBuildRequestFile(), 'utf8').startsWith(PACKAGES_ONLY); }
+        catch { /* no pending request */ }
+      }
+      writeFileSync(this.bootBuildRequestFile(), `${packagesOnly ? PACKAGES_ONLY : ''}${reason} ${new Date().toISOString()}\n`);
     } catch (err) {
       console.warn(`[SelfUpdater] cannot request a build for the next boot: ${(err as Error).message}`);
     }

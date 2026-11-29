@@ -1,7 +1,8 @@
 // D60: the system mode (lib/systemMode.ts) and its routes' refusals that need
 // no owner: the default and the overrides, the clean-tree listing, the patch
 // export, the automatic clean-up to a dev/<date> branch, and the Developer
-// Mode gate of `aura dev rebuild|restart`.
+// Mode gate of `aura dev rebuild|restart`; the shell mode's default, which
+// follows the system mode (lib/shellMode.ts).
 //
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach, afterEach } from 'node:test';
@@ -14,12 +15,17 @@ import {
   DEFAULT_SYSTEM_MODE, devBackupsDir, exportPatches, moveToDevBranch, pruneDevBackups, systemMode,
   systemModeFile, systemModeState, workspaceTree, writeSystemMode,
 } from '../src/lib/systemMode.ts';
+import * as core from '@aura/core';
+import { noteShellModeChange, shellModeFile, shellModeState, writeShellMode } from '../src/lib/shellMode.ts';
 import { PUT as systemModePut } from '../src/pages/api/admin/system-mode.ts';
 import { POST as devRestartPost } from '../src/pages/api/admin/dev/restart.ts';
 
 let root: string;
 let ws: string;
-const saved = { data: process.env['AURA_DATA_DIR'], ws: process.env['AURA_WORKSPACE_DIR'], mode: process.env['AURA_SYSTEM_MODE'] };
+const saved = {
+  data: process.env['AURA_DATA_DIR'], ws: process.env['AURA_WORKSPACE_DIR'], mode: process.env['AURA_SYSTEM_MODE'],
+  shell: process.env['AURA_SHELL_MODE'], runtime: process.env['AURA_SHELL_RUNTIME'],
+};
 
 const git = (...args: string[]) => execFileSync('git', ['-C', ws, '-c', 'user.name=T', '-c', 'user.email=t@t', ...args], { encoding: 'utf-8' }).trim();
 
@@ -30,6 +36,8 @@ beforeEach(() => {
   process.env['AURA_DATA_DIR'] = join(root, 'data');
   process.env['AURA_WORKSPACE_DIR'] = ws;
   delete process.env['AURA_SYSTEM_MODE'];
+  delete process.env['AURA_SHELL_MODE'];
+  delete process.env['AURA_SHELL_RUNTIME'];
   git('init', '-q', '-b', 'main');
   writeFileSync(join(ws, 'a.txt'), 'one\n');
   writeFileSync(join(ws, '.gitignore'), 'node_modules/\n');
@@ -41,7 +49,10 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
-  for (const [k, v] of [['AURA_DATA_DIR', saved.data], ['AURA_WORKSPACE_DIR', saved.ws], ['AURA_SYSTEM_MODE', saved.mode]] as const) {
+  for (const [k, v] of [
+    ['AURA_DATA_DIR', saved.data], ['AURA_WORKSPACE_DIR', saved.ws], ['AURA_SYSTEM_MODE', saved.mode],
+    ['AURA_SHELL_MODE', saved.shell], ['AURA_SHELL_RUNTIME', saved.runtime],
+  ] as const) {
     if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
@@ -70,6 +81,48 @@ test('the mode: developer by default (until Phase 6), the switch file, AURA_SYST
   writeFileSync(systemModeFile(), 'root\n');
   delete process.env['AURA_SYSTEM_MODE'];
   assert.equal(systemModeState().mode, 'developer', 'an invalid file falls back to the default');
+});
+
+test('the shell mode: the system mode\'s default (Normal → prod, Developer → dev); the switch file, then AURA_SHELL_MODE win', () => {
+  const requested = () => join(process.env['AURA_DATA_DIR']!, 'aura', 'boot', 'build-requested');
+  const pick = () => { const s = shellModeState(); return [s.next, s.source, s.configured]; };
+  assert.deepEqual(pick(), ['dev', 'default from system-mode developer', null]);
+  assert.equal(shellModeState().running, 'dev');
+
+  // Normal Mode: prod from the next boot, which is asked to build it.
+  writeSystemMode('normal');
+  assert.deepEqual(pick(), ['prod', 'default from system-mode normal', null]);
+  assert.equal(noteShellModeChange('dev', 'system-mode normal').next, 'prod');
+  assert.match(readFileSync(requested(), 'utf8'), /^packages-only: system-mode normal, shell prod /);
+  rmSync(requested());
+  noteShellModeChange('prod', 'system-mode normal');
+  assert.equal(existsSync(requested()), false, 'no change, no build');
+  // A pending full request (Update / Rebuild) keeps its app pass.
+  new core.SelfUpdater(process.env['AURA_DATA_DIR']!).requestBootBuild('update');
+  noteShellModeChange('dev', 'system-mode normal');
+  assert.match(readFileSync(requested(), 'utf8'), /^system-mode normal, shell prod /);
+  rmSync(requested());
+
+  // Explicit wins over the default; `auto` follows the system mode again.
+  writeShellMode('dev');
+  assert.deepEqual(pick(), ['dev', 'file /data/aura/shell-mode', 'dev']);
+  assert.match(readFileSync(requested(), 'utf8'), /^packages-only: shell-mode dev, shell dev /);
+  writeSystemMode('developer');
+  writeShellMode('prod');
+  assert.deepEqual(pick(), ['prod', 'file /data/aura/shell-mode', 'prod'], 'prod in Developer Mode, on request');
+  writeShellMode('auto');
+  assert.equal(existsSync(shellModeFile()), false);
+  assert.deepEqual(pick(), ['dev', 'default from system-mode developer', null]);
+  writeFileSync(shellModeFile(), 'bogus\n');
+  assert.deepEqual(pick(), ['dev', 'default from system-mode developer', null], 'garbage is the default');
+
+  process.env['AURA_SHELL_MODE'] = 'prod';
+  assert.deepEqual(pick(), ['prod', 'env AURA_SHELL_MODE', null]);
+  process.env['AURA_SYSTEM_MODE'] = 'normal';
+  process.env['AURA_SHELL_MODE'] = 'dev';
+  assert.deepEqual(pick(), ['dev', 'env AURA_SHELL_MODE', null], 'the env var wins in Normal Mode too');
+  process.env['AURA_SHELL_RUNTIME'] = 'prod';
+  assert.equal(shellModeState().running, 'prod');
 });
 
 test('workspaceTree: clean at the release; lists uncommitted, untracked and local commits, never ignored files', () => {

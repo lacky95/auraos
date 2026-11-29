@@ -11,7 +11,8 @@
  * Normal mode is recorded and shown, but NOT enforced yet: AuraOS still runs
  * from /workspace either way. What the mode changes today: the desktop
  * indicator, `aura dev rebuild|restart` and `aura mount workspace` (Developer
- * Mode only), and the access context's `systemMode`.
+ * Mode only), the access context's `systemMode`, and the shell mode's default
+ * (lib/shellMode.ts: Normal → prod, Developer → dev, from the next boot).
  *
  * Switching off runs the clean-tree flow (D4, D60): `workspaceTree()` lists
  * what differs from the release, `exportPatches()` writes it as patch files,

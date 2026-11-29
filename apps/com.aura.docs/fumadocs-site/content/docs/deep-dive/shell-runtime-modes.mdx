@@ -4,16 +4,20 @@ description: How the AuraOS shell runs — `astro dev` with HMR for shell develo
 ---
 
 **TL;DR.** The shell (`packages/shell`) runs in one of two modes, picked when the
-container boots (`aura shell mode`, see [Switch modes](#switch-modes)):
+container boots. By default it follows the [system mode](/docs/developer-mode):
+**Normal Mode runs `prod`, Developer Mode runs `dev`**. `aura shell mode`
+chooses one explicitly (see [Switch modes](#switch-modes)).
 
-| | `dev` (default) | `prod` |
+| | `dev` (default in Developer Mode) | `prod` (default in Normal Mode) |
 |---|---|---|
 | Server | `astro dev` (Vite) | `node packages/shell/server.mjs` on the `astro build` output |
 | Desktop JS | ~300 unbundled modules per load | ~34 hashed chunks, cached `immutable` |
 | Shell code change | HMR / automatic page reload | Settings → About → **Rebuild** (or `aura restart os --rebuild`), or in-process rebuild with `AURA_SHELL_WATCH=1` |
 | Boot | builds the other packages only when asked (below) | builds only when asked: what changed (~20–30 s for the shell) |
 
-Use `dev` while you work on the shell itself; use `prod` for everyday use.
+Use `dev` while you work on the shell itself; use `prod` for everyday use. In
+Developer Mode you can still run `prod` (with or without the in-process
+rebuild on save, below) by setting it explicitly.
 Apps are not affected by the shell's mode: each app runs its own server and
 the shell proxies it either way. Apps have their own production builds with an
 automatic dev fallback — see [App serve modes](/docs/deep-dive/app-serve-modes).
@@ -38,13 +42,29 @@ Write the mode and restart AuraOS — the desktop comes back on its own:
 
 ```sh
 aura shell mode prod      # or: aura shell mode dev
+aura shell mode auto      # follow the system mode again
 aura restart os
 ```
 
-`aura shell mode` writes `/data/aura/shell-mode` (persistent, read by
-`os/boot.sh` on every boot); without an argument it prints the current and
-the configured mode. The environment variable `AURA_SHELL_MODE` on the
-master container, if set, wins over the file.
+The next boot picks the mode in this order — one rule, the `shell-mode` entry
+of the [security options](/docs/security-options) registry
+(`packages/core/src/security/options.ts`), which `os/boot.sh`, the API, the
+CLI and Settings all read:
+
+1. `AURA_SHELL_MODE` on the master container;
+2. the switch file `/data/aura/shell-mode`, written by `aura shell mode prod|dev`
+   (persistent; `aura shell mode auto` removes it);
+3. the system mode's default: `prod` in Normal Mode, `dev` in Developer Mode.
+
+Without an argument `aura shell mode` prints the running mode, the next
+boot's and why (`default in Normal Mode`, `set with aura shell mode`,
+`AURA_SHELL_MODE on the container`); the boot log says the same
+(`[aura] boot: shell mode prod (default from system-mode normal)`).
+
+Switching the system mode (`aura mode`, Settings → System) moves the shell
+mode with it when nothing explicit is set: the answer says so (`Shell: prod
+(default in Normal Mode) from the next aura restart os`), and the next boot
+builds the new mode like a shell mode switch does. Nothing restarts by itself.
 
 The first switch on an older install needs `aura restart os --rebuild`: images
 built before `os/boot.sh` existed start the shell with a fixed command that
@@ -69,7 +89,11 @@ AuraOS** does the same after pulling the newest commit. A plain **Restart**
 
 - **Update** or **Rebuild** (Settings → About, `aura restart os --rebuild`) —
   the updater leaves `/data/aura/boot/build-requested` for the next boot;
-- **switching the mode** (`aura shell mode …`) — same request;
+- **switching the mode** (`aura shell mode …`, or a system mode switch that
+  changes the default) — the same request for the packages and the shell
+  bundle, but without the app build pass that Update and Rebuild run after the
+  boot: no app is rebuilt or restarted for a mode switch (an Update or Rebuild
+  still pending keeps its app pass);
 - **a first boot** — a package without build output (e.g. no
   `packages/shell/dist-prod` yet) is built;
 - `AURA_FORCE_BUILD=1` on the container.
@@ -81,7 +105,7 @@ that only touches apps or docs builds nothing; a changed lockfile or root
 config builds everything. A plain restart with changed sources builds nothing
 and says so in the boot log (`/data/aura/boot/boot.log`).
 
-**Prod, on save.** With `AURA_SHELL_WATCH=1` (plus `AURA_SHELL_MODE=prod`)
+**Prod, on save.** With `AURA_SHELL_WATCH=1` (or `1` in `/data/aura/shell-watch`) and the shell in `prod`
 `server/watchRebuild.mjs` watches `packages/{shell,core,ui,kv-store,app-sdk}/src`:
 
 1. Changes are debounced (`AURA_SHELL_WATCH_DEBOUNCE_MS`, default 800 ms).

@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
 import { color, fail, ok } from '../lib/format.js';
+import { shellModeChangeNote, shellModeSource, type ShellModeState } from './shellMode.js';
 
 /**
  * The system mode (D30, D60; shell lib/systemMode.ts). Docs: developer-mode.
@@ -34,6 +35,8 @@ interface ModeState {
   normalEnforced: boolean;
   workspaceMounts?: Array<{ instanceId: string; containerPath: string }>;
   tree?: Tree;
+  /** The shell mode: its default follows the system mode (older shells: absent). */
+  shell?: ShellModeState;
 }
 interface Refusal { error?: string; message?: string; tree?: Tree; recommend?: Array<{ step: string; what: string }> }
 
@@ -68,6 +71,10 @@ async function show(): Promise<void> {
   if (s.mode === 'normal' && !s.normalEnforced) {
     console.log(color.dim('            Normal mode is recorded only: AuraOS keeps running from /workspace until Phase 6.'));
   }
+  if (s.shell?.next) {
+    const changes = s.shell.next !== s.shell.running ? `, ${s.shell.next} from the next aura restart os` : '';
+    console.log(`shell:      ${s.shell.running}${changes}${color.dim(` (${shellModeSource(s.shell)})`)}`);
+  }
   for (const m of s.workspaceMounts ?? []) console.log(`  workspace mount: ${m.instanceId} ${color.dim(m.containerPath)} (read-write)`);
   if (s.tree) printTree(s.tree);
 }
@@ -88,6 +95,8 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
     fail(`mode: ${r?.message ?? r?.error ?? (err as Error).message}`);
   }
   if (s!.env && s!.env !== mode) console.log(color.yellow(`  Note: AURA_SYSTEM_MODE=${s!.env} on the container wins over this setting.`));
+  const shellNote = shellModeChangeNote(s!.shell);
+  if (shellNote) console.log(`  ${shellNote}`);
   if (mode === 'developer') {
     ok('Developer Mode is on. aura dev rebuild|restart and aura mount workspace (in the System Terminal) are available.');
     return;

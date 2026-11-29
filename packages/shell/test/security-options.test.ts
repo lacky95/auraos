@@ -7,9 +7,11 @@
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuditInput } from '@aura/core';
 import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts';
@@ -140,6 +142,12 @@ test('registry: every option has a title, a description, a source and the fresh 
     if (o.source === 'env' || o.source === 'file') assert.match(o.env ?? '', /^AURA_[A-Z_]+$/);
     if (o.source === 'file') assert.match(o.file ?? '', /^aura\/[a-z-]+$/);
     if (o.type === 'enum') assert.ok(o.values?.includes(o.default as string), `${o.id}: default is a value`);
+    if (o.defaultFrom) {
+      const from = core.securityOption(o.defaultFrom.option);
+      assert.ok(from && core.SECURITY_OPTIONS.indexOf(from) < core.SECURITY_OPTIONS.indexOf(o), `${o.id}: defaultFrom is declared earlier`);
+      for (const v of Object.values(o.defaultFrom.values)) assert.ok(o.values?.includes(v), `${o.id}: defaultFrom maps to a value`);
+      assert.equal(o.defaultFrom.values[String(from!.default)], o.default, `${o.id}: default is the one for ${from!.id}'s default`);
+    }
   }
   assert.equal(core.securityOption(core.FRESH_AUTH_REQUIRE_HTTPS)?.default, false, 'D63: off by default');
   assert.deepEqual([...core.POLICY_OPTION_IDS], [core.FRESH_AUTH_REQUIRE_HTTPS]);
@@ -180,17 +188,44 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);
 });
 
-test('registry: a file option reads its switch file; the host variable wins; garbage is the default', () => {
+test('registry: a file option reads its switch file; the host variable wins; garbage is the default (the shell mode\'s follows the system mode)', () => {
   const files: Record<string, string> = { 'aura/system-mode': 'normal\n', 'aura/shell-mode': 'bogus' };
   const read = (f: string) => files[f] ?? null;
   const list = core.resolveSecurityOptions({}, {}, read);
   assert.deepEqual([option(list, 'system-mode').value, option(list, 'system-mode').effectiveSource], ['normal', 'file /data/aura/system-mode']);
-  assert.deepEqual([option(list, 'shell-mode').value, option(list, 'shell-mode').effectiveSource], ['dev', 'default']);
+  // The shell mode's default follows the system mode (Normal → prod).
+  assert.deepEqual([option(list, 'shell-mode').value, option(list, 'shell-mode').effectiveSource], ['prod', 'default from system-mode normal']);
   const env = core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'developer', AURA_SHELL_MODE: 'prod' }, read);
   assert.deepEqual([option(env, 'system-mode').value, option(env, 'system-mode').effectiveSource], ['developer', 'env AURA_SYSTEM_MODE']);
   assert.deepEqual([option(env, 'shell-mode').value, option(env, 'shell-mode').effectiveSource], ['prod', 'env AURA_SHELL_MODE']);
-  assert.deepEqual([option(core.resolveSecurityOptions({}, {}, () => null), 'system-mode').value], ['developer']);
+  const none = core.resolveSecurityOptions({}, {}, () => null);
+  assert.deepEqual([option(none, 'system-mode').value, option(none, 'shell-mode').value, option(none, 'shell-mode').effectiveSource],
+    ['developer', 'dev', 'default from system-mode developer']);
+  const explicit = core.resolveSecurityOptions({}, {}, (f) => ({ 'aura/system-mode': 'normal', 'aura/shell-mode': 'dev\n' } as Record<string, string>)[f] ?? null);
+  assert.deepEqual([option(explicit, 'shell-mode').value, option(explicit, 'shell-mode').effectiveSource], ['dev', 'file /data/aura/shell-mode']);
+  const sysEnv = core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'normal' }, () => null);
+  assert.deepEqual([option(sysEnv, 'shell-mode').value, option(sysEnv, 'shell-mode').effectiveSource], ['prod', 'default from system-mode normal']);
   assert.equal(option(list, 'system-mode').writable, false);
+});
+
+test('registry: os/boot.sh picks the shell mode with this rule, from the core source', () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const boot = readFileSync(join(repo, 'os', 'boot.sh'), 'utf8');
+  const script = /SHELL_MODE_RESOLVED="\$\(cd \/ && node (.+?) -e "([\s\S]+?)" 2>\/dev\/null\)"/.exec(boot);
+  assert.ok(script, 'boot.sh resolves the shell mode through node');
+  const code = script![2]!.replace('/workspace/', `${repo}/`);
+  assert.match(code, /resolveSecurityOptions/);
+  const data = mkdtempSync(join(tmpdir(), 'aura-bootmode-'));
+  const run = (env: Record<string, string>) => execFileSync('node', [...script![1]!.split(' '), '-e', code], {
+    encoding: 'utf8', env: { PATH: process.env['PATH'] ?? '', AURA_DATA_DIR: data, ...env },
+  });
+  assert.equal(run({}), 'dev default from system-mode developer');
+  mkdirSync(join(data, 'aura'), { recursive: true });
+  writeFileSync(join(data, 'aura', 'system-mode'), 'normal\n');
+  assert.equal(run({}), 'prod default from system-mode normal');
+  assert.equal(run({ AURA_SHELL_MODE: 'dev' }), 'dev env AURA_SHELL_MODE');
+  writeFileSync(join(data, 'aura', 'shell-mode'), 'dev\n');
+  assert.equal(run({}), 'dev file /data/aura/shell-mode');
 });
 
 // ── the sealed store ────────────────────────────────────────────────────────
@@ -307,6 +342,12 @@ test('docs: the Security options page lists every option with its default and so
     const row = rows.get(o.id)!;
     assert.ok(row.source.startsWith(o.source), `${o.id}: source ${o.source}`);
     if (o.env) assert.ok(row.source.includes(o.env), `${o.id}: names ${o.env}`);
-    if (o.source !== 'record') assert.equal(row.def, shown(o.default), `${o.id}: default`);
+    if (o.source === 'record') continue;
+    if (!o.defaultFrom) { assert.equal(row.def, shown(o.default), `${o.id}: default`); continue; }
+    // A default that follows another option: its own default first, then what it follows.
+    assert.ok(row.def.startsWith(`${shown(o.default)} (follows \`${o.defaultFrom.option}\``), `${o.id}: default ${row.def}`);
+    for (const [from, v] of Object.entries(o.defaultFrom.values)) {
+      if (v !== o.default) assert.ok(row.def.toLowerCase().includes(`${v} in ${from}`), `${o.id}: ${v} in ${from} mode`);
+    }
   }
 });

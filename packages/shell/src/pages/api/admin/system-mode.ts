@@ -3,6 +3,7 @@ import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import { json } from '../../../lib/approvals/service.ts';
+import { noteShellModeChange, shellModeState } from '../../../lib/shellMode.ts';
 import {
   exportPatches, moveToDevBranch, systemModeState, workspaceTree, writeSystemMode, type WorkspaceTree,
 } from '../../../lib/systemMode.ts';
@@ -10,7 +11,9 @@ import {
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, workspaceMounts }
+ *   GET             → { mode, configured, env, default, normalEnforced, workspaceMounts, shell }
+ *                     shell: the shell mode (lib/shellMode.ts); its default
+ *                     follows the system mode (Normal → prod, Developer → dev)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
  *   PUT { mode: 'developer' }
  *        → the owner confirms with the password (`fresh`): in the shell's
@@ -27,6 +30,10 @@ import {
  *          release), which needs the password. Every `aura mount workspace`
  *          is detached. One click otherwise.
  *   POST { action: 'export-patches' } → { dir, files } (one click)
+ *
+ * A switch answers with `shell` too: when it moves the next boot's shell mode
+ * (no AURA_SHELL_MODE, no explicit `aura shell mode`), that boot builds it
+ * and runs it from the next `aura restart os`.
  *
  * Normal mode is recorded and shown, not enforced: AuraOS keeps running from
  * /workspace until Phase 6.
@@ -66,6 +73,7 @@ const differs = (t: WorkspaceTree): string[] => [
 export const GET: APIRoute = ({ url }) => json({
   ...systemModeState(),
   workspaceMounts: workspaceMounts(),
+  shell: shellModeState(),
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 
@@ -75,6 +83,7 @@ export const PUT: APIRoute = async (ctx) => {
   if (body.mode !== 'developer' && body.mode !== 'normal') return json({ error: "mode must be 'developer' or 'normal'" }, 400);
   if (body.cleanup !== undefined && body.cleanup !== 'branch') return json({ error: "cleanup must be 'branch'" }, 400);
   const before = systemModeState();
+  const shellBefore = shellModeState().next;
 
   if (body.mode === 'developer') {
     if (body.cleanup !== undefined) return json({ error: 'cleanup applies to switching off' }, 400);
@@ -90,8 +99,9 @@ export const PUT: APIRoute = async (ctx) => {
     });
     if (actor instanceof Response) return actor;
     const state = writeSystemMode('developer');
+    const shell = noteShellModeChange(shellBefore, 'system-mode developer');
     await auditOwner(actor, 'system-mode.developer', { detail: { before: before.mode } });
-    return json({ ok: true, ...state, workspaceMounts: workspaceMounts() });
+    return json({ ok: true, ...state, workspaceMounts: workspaceMounts(), shell });
   }
 
   // Off: the clean-tree flow.
@@ -129,10 +139,11 @@ export const PUT: APIRoute = async (ctx) => {
   }
   const detached = await detachWorkspaceMounts();
   const state = writeSystemMode('normal');
+  const shell = noteShellModeChange(shellBefore, 'system-mode normal');
   await auditOwner(actor, 'system-mode.normal', {
     detail: { before: before.mode, detached, ...(moved ? { branch: moved.branch, backup: moved.backup } : {}) },
   });
-  return json({ ok: true, ...state, detached, ...(moved ? { cleanup: moved } : {}) });
+  return json({ ok: true, ...state, detached, shell, ...(moved ? { cleanup: moved } : {}) });
 };
 
 export const POST: APIRoute = async (ctx) => {

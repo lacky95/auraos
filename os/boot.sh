@@ -12,20 +12,26 @@
 # so the container restart policy retries. AURA_BOOT_SPLASH=0 turns the splash
 # off.
 #
-# AURA_SHELL_MODE (or the file /data/aura/shell-mode) picks how the shell
-# runs (docs: deep-dive/shell-runtime-modes):
-#   dev  (default) `astro dev`: Vite serves the shell from source with HMR.
-#                  The shell's own production build is skipped (unused).
-#   prod           the `astro build` output via packages/shell/server.mjs:
-#                  bundled, cached assets, faster loads; no HMR (rebuild with
-#                  `aura restart os`, or AURA_SHELL_WATCH=1 for an in-process
-#                  rebuild on save).
+# The shell mode picks how the shell runs (docs: deep-dive/shell-runtime-modes):
+#   dev   `astro dev`: Vite serves the shell from source with HMR. The
+#         shell's own production build is skipped (unused).
+#   prod  the `astro build` output via packages/shell/server.mjs: bundled,
+#         cached assets, faster loads; no HMR (rebuild with `aura restart os`,
+#         or AURA_SHELL_WATCH=1 for an in-process rebuild on save).
 set -u
-# Mode: the env var wins; else the persistent switch file (written by
-# `aura shell mode prod|dev`, survives restarts and image rebuilds); else dev.
-SHELL_MODE_FILE=/data/aura/shell-mode
-SHELL_MODE="${AURA_SHELL_MODE:-$(tr -d '[:space:]' < "$SHELL_MODE_FILE" 2>/dev/null)}"
-case "$SHELL_MODE" in prod|dev) ;; *) SHELL_MODE=dev ;; esac
+# Mode: the security options registry's rule (packages/core/src/security/
+# options.ts, `shell-mode`), read from source since nothing is built yet:
+# AURA_SHELL_MODE wins; else the switch file /data/aura/shell-mode (`aura
+# shell mode prod|dev`, survives restarts and image rebuilds); else the
+# system mode's default: Normal Mode → prod, Developer Mode → dev.
+SHELL_MODE_RESOLVED="$(cd / && node --experimental-strip-types --no-warnings --input-type=module -e "
+  const { resolveSecurityOptions } = await import('/workspace/packages/core/src/security/options.ts');
+  const o = resolveSecurityOptions({}).find((x) => x.id === 'shell-mode');
+  process.stdout.write(o.value + ' ' + o.effectiveSource);" 2>/dev/null)"
+SHELL_MODE="${SHELL_MODE_RESOLVED%% *}"
+SHELL_MODE_SOURCE="${SHELL_MODE_RESOLVED#* }"
+# Unreadable (a broken checkout): dev needs no build and always starts.
+case "$SHELL_MODE" in prod|dev) ;; *) SHELL_MODE=dev; SHELL_MODE_SOURCE="the rule could not be read, dev" ;; esac
 # Prod only: AURA_SHELL_WATCH=1 (or "1"/"on" in /data/aura/shell-watch) makes
 # the running prod shell rebuild itself on source saves and swap to the new
 # build in-process (packages/shell/server/watchRebuild.mjs) — live changes on
@@ -44,6 +50,7 @@ BOOT_DIR=/data/aura/boot
 LOG="$BOOT_DIR/boot.log"
 mkdir -p "$BOOT_DIR"
 : > "$LOG"
+echo "[aura] boot: shell mode $SHELL_MODE ($SHELL_MODE_SOURCE)" | tee -a "$LOG"
 
 phase() {
   echo "$*" > "$BOOT_DIR/phase"
@@ -149,8 +156,13 @@ CHANGED=""
 if [ -f "$BUILD_REQUEST" ] || [ "${AURA_FORCE_BUILD:-0}" = 1 ] || [ -n "$MISSING" ]; then
   if [ -f "$BUILD_REQUEST" ]; then
     echo "[aura] boot: build requested ($(cat "$BUILD_REQUEST" 2>/dev/null))" | tee -a "$LOG"
-    # Apps are built after the shell is up (shell lib/appBuilds.ts reads this).
-    touch "$BOOT_DIR/apps-build-requested"
+    # Apps are built after the shell is up (shell lib/appBuilds.ts reads this),
+    # except for a shell mode switch: packages and the shell bundle only
+    # (SelfUpdater PACKAGES_ONLY).
+    case "$(cat "$BUILD_REQUEST" 2>/dev/null)" in
+      "packages-only: "*) echo "[aura] boot: packages only, no app build pass" | tee -a "$LOG" ;;
+      *) touch "$BOOT_DIR/apps-build-requested" ;;
+    esac
   elif [ -n "$MISSING" ]; then
     echo "[aura] boot: first build — no output yet for:$MISSING" | tee -a "$LOG"
   fi

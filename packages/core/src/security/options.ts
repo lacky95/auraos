@@ -19,6 +19,11 @@
  *   reserved  declared for the future; not yet available.
  *
  * An `envOverride` wins over the policy record.
+ *
+ * A default can follow another option (`defaultFrom`): the shell mode's
+ * default is `prod` in Normal Mode and `dev` in Developer Mode. This file is
+ * the one place that rule lives; `os/boot.sh` imports it from source (it has
+ * no imports but node:, so Node runs it before anything is built).
  */
 
 import { readFileSync } from 'node:fs';
@@ -44,6 +49,13 @@ export interface SecurityOption {
   record?: string;
   /** `file` options: the switch file, relative to the data dir (`AURA_DATA_DIR`, /data). */
   file?: string;
+  /**
+   * When neither the env variable nor the switch file sets it, the default
+   * follows another option's effective value: `values` maps that value to
+   * this option's default (`default` applies to a value not listed). The
+   * other option must be declared earlier.
+   */
+  defaultFrom?: { option: string; values: Readonly<Record<string, string>> };
   /** A change takes effect only after `aura restart os`. */
   restartRequired: boolean;
   /**
@@ -123,18 +135,21 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'System mode',
     description: 'developer (default until Phase 6): AuraOS runs from its /workspace checkout, `aura mount workspace` and '
       + '`aura dev rebuild|restart` work, and the desktop shows the "Developer mode" badge. normal: those are refused '
-      + '(recorded and shown; the locked release comes with Phase 6). Turning it on needs the password; turning it off '
-      + 'lists what differs from the release first. Settings → System, or `aura mode`.',
+      + 'and the shell defaults to its production build (shell-mode); the locked release comes with Phase 6. '
+      + 'Turning it on needs the password; turning it off lists what differs from the release first. '
+      + 'Settings → System, or `aura mode`.',
     type: 'enum', values: ['normal', 'developer'], default: 'developer', source: 'file', file: 'aura/system-mode',
     env: 'AURA_SYSTEM_MODE', restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '4 (D60)',
   },
   {
     id: 'shell-mode',
     title: 'Shell mode',
-    description: 'dev (default): the shell runs `astro dev` from source (Vite, HMR). prod: the shell\'s production build '
-      + '(packages/shell/server.mjs), no dev server. Takes effect on the next `aura restart os`. `aura shell mode`; '
-      + 'one approval click (D57).',
+    description: 'prod: the shell\'s production build (packages/shell/server.mjs), no dev server. dev: the shell runs '
+      + '`astro dev` from source (Vite, HMR). The default follows the system mode: prod in Normal Mode, dev in Developer '
+      + 'Mode; `aura shell mode prod|dev` sets it explicitly, `aura shell mode auto` follows the system mode again. '
+      + 'Takes effect on the next `aura restart os`. One approval click (D57).',
     type: 'enum', values: ['dev', 'prod'], default: 'dev', source: 'file', file: 'aura/shell-mode',
+    defaultFrom: { option: 'system-mode', values: { normal: 'prod', developer: 'dev' } },
     env: 'AURA_SHELL_MODE', restartRequired: true, change: 'session', since: '2026-10-30', phase: 'early',
   },
   {
@@ -217,7 +232,10 @@ export function securityEnvValue(id: string, env: Record<string, string | undefi
 
 export interface EffectiveSecurityOption extends SecurityOption {
   value: SecurityOptionValue;
-  /** `default`, `policy`, `env AURA_X`, `record user:policy:…`, `file /data/aura/…` or `reserved`. */
+  /**
+   * `default`, `default from <option> <value>` (defaultFrom), `policy`, `env AURA_X`,
+   * `record user:policy:…`, `file /data/aura/…` or `reserved`.
+   */
   effectiveSource: string;
   writable: boolean;
   /** An env value that is not one of `values`: the default applies (its read point logs it). */
@@ -233,30 +251,50 @@ const readDataFile: SecurityOptionFileReader = (file) => {
 
 /**
  * Every option's effective value and where it comes from. A host variable
- * wins; then the policy record or the switch file; then the default.
+ * wins; then the policy record or the switch file; then the default, which
+ * for a `defaultFrom` option follows the other option's effective value
+ * (`default from system-mode normal`).
  */
 export function resolveSecurityOptions(
   policy: SecurityPolicy,
   env: Record<string, string | undefined> = process.env,
   readFile: SecurityOptionFileReader = readDataFile,
 ): EffectiveSecurityOption[] {
+  const resolved = new Map<string, EffectiveSecurityOption>();
   return SECURITY_OPTIONS.map((o) => {
-    const writable = o.source === 'policy';
-    if (o.env && (env[o.env] ?? '').trim() !== '') {
-      const { value, valid } = envOptionValue(o, env[o.env]);
-      return { ...o, value, effectiveSource: `env ${o.env}`, writable, ...(valid ? {} : { invalidEnv: true as const }) };
-    }
-    if (o.source === 'policy' && policy[o.id] !== undefined) {
-      return { ...o, value: policy[o.id]!, effectiveSource: 'policy', writable };
-    }
-    if (o.source === 'record') return { ...o, value: o.default, effectiveSource: `record ${o.record}`, writable };
-    if (o.source === 'file' && o.file) {
-      const v = (readFile(o.file) ?? '').trim();
-      if (o.values?.includes(v)) return { ...o, value: v, effectiveSource: `file /data/${o.file}`, writable };
-    }
-    if (o.source === 'reserved') return { ...o, value: o.default, effectiveSource: 'reserved', writable };
-    return { ...o, value: o.default, effectiveSource: 'default', writable };
+    const e = resolveOption(o, policy, env, readFile, resolved);
+    resolved.set(o.id, e);
+    return e;
   });
+}
+
+function resolveOption(
+  o: SecurityOption,
+  policy: SecurityPolicy,
+  env: Record<string, string | undefined>,
+  readFile: SecurityOptionFileReader,
+  resolved: ReadonlyMap<string, EffectiveSecurityOption>,
+): EffectiveSecurityOption {
+  const writable = o.source === 'policy';
+  if (o.env && (env[o.env] ?? '').trim() !== '') {
+    const { value, valid } = envOptionValue(o, env[o.env]);
+    return { ...o, value, effectiveSource: `env ${o.env}`, writable, ...(valid ? {} : { invalidEnv: true as const }) };
+  }
+  if (o.source === 'policy' && policy[o.id] !== undefined) {
+    return { ...o, value: policy[o.id]!, effectiveSource: 'policy', writable };
+  }
+  if (o.source === 'record') return { ...o, value: o.default, effectiveSource: `record ${o.record}`, writable };
+  if (o.source === 'file' && o.file) {
+    const v = (readFile(o.file) ?? '').trim();
+    if (o.values?.includes(v)) return { ...o, value: v, effectiveSource: `file /data/${o.file}`, writable };
+  }
+  if (o.source === 'reserved') return { ...o, value: o.default, effectiveSource: 'reserved', writable };
+  const from = o.defaultFrom ? resolved.get(o.defaultFrom.option) : undefined;
+  if (o.defaultFrom && from) {
+    const value = o.defaultFrom.values[String(from.value)] ?? o.default;
+    return { ...o, value, effectiveSource: `default from ${from.id} ${String(from.value)}`, writable };
+  }
+  return { ...o, value: o.default, effectiveSource: 'default', writable };
 }
 
 /** The effective value of one `policy` option (a host variable wins). */
