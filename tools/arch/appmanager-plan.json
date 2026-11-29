@@ -167,7 +167,6 @@
     "migrateContext": { "module": null, "proposal": "facade", "note": "the one-time Context migration (stream C); a boot step of init, or the context module behind a port" },
     "manifestExposeSpecs": { "module": "app-manager" },
     "healToolchainShims": { "module": "builds" },
-    "migrateLegacySharedHome": { "module": "sessions", "note": "home seed (homeSeed.ts moves to sessions)" },
     "seedPrivateHome": { "module": "sessions", "note": "home seed" },
     "syncToolchainLibs": { "module": "builds" },
     "builder": { "module": "builds" }, "buildChain": { "module": "builds" }, "ensureProductionBuild": { "module": "builds" }, "provisioning": { "module": "builds" },
