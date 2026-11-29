@@ -317,6 +317,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
                 style="flex:1;min-height:140px;height:40vh;box-sizing:border-box;resize:vertical;padding:8px;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));border-radius:0;background:var(--aura-color-bg,#0a0a0a);color:var(--aura-color-text,#ccffcc);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.8rem;line-height:1.4;outline:none;"></textarea>
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:0.58rem;color:var(--aura-color-text-dim,#557755);">Ctrl+Enter insert · Esc close</span>
+        <button id="input-dialog-clear" type="button" style="display:none;appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));background:transparent;color:var(--aura-color-text-dim,#557755);">Clear</button>
         <button id="input-dialog-close" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;margin-left:auto;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));background:transparent;color:var(--aura-color-text-dim,#557755);">Close</button>
         <button id="input-dialog-copy" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-primary,#00ff41);background:transparent;color:var(--aura-color-primary,#00ff41);">Copy</button>
         <button id="input-dialog-insert" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-primary,#00ff41);background:var(--aura-color-primary,#00ff41);color:var(--aura-color-bg,#0a0a0a);">Insert</button>
@@ -722,9 +723,15 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     // Why a button paste failed, and what works instead. The async clipboard
     // exists only on a secure origin (https, localhost, *.localhost); this
     // Terminal runs on its own App Host, so plain-http nip.io or an IP has none.
-    // Keyboard paste needs no clipboard API and works everywhere.
+    // Keyboard paste needs no clipboard API and works everywhere, and so does
+    // the paste dialog: the browser's own paste into its textarea.
     let clipHintEl: HTMLElement | null = null;
+    let clipHintText: HTMLElement | null = null;
     let clipHintTimer: ReturnType<typeof setTimeout> | undefined;
+    function hideClipboardHint() {
+      clearTimeout(clipHintTimer);
+      if (clipHintEl) clipHintEl.style.display = 'none';
+    }
     function showClipboardHint(reason: 'unavailable' | 'denied') {
       const keys = IS_IOS || /Mac/.test(navigator.platform) ? '⌘V' : 'Ctrl+Shift+V';
       const text = reason === 'unavailable'
@@ -733,13 +740,36 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       if (!clipHintEl) {
         clipHintEl = document.createElement('div');
         clipHintEl.setAttribute('role', 'status');
-        clipHintEl.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:47;max-width:min(92vw,520px);padding:8px 12px;border:1px solid var(--aura-color-primary,#00ff41);background:var(--aura-color-surface,#0f0f0f);color:var(--aura-color-text,#e0e0e0);font-family:var(--aura-font-mono,monospace);font-size:0.75rem;line-height:1.4;box-shadow:0 6px 20px rgba(0,0,0,0.5);pointer-events:none;';
+        // Only the button takes a touch; the rest lets taps through to the terminal.
+        clipHintEl.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:47;display:none;width:max-content;max-width:min(92vw,520px);padding:8px 12px;border:1px solid var(--aura-color-primary,#00ff41);background:var(--aura-color-surface,#0f0f0f);color:var(--aura-color-text,#e0e0e0);font-family:var(--aura-font-mono,monospace);font-size:0.75rem;line-height:1.4;box-shadow:0 6px 20px rgba(0,0,0,0.5);pointer-events:none;';
+        clipHintText = document.createElement('div');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Use paste dialog';
+        btn.title = 'Paste into a text box instead; remembered for this browser';
+        btn.style.cssText = "display:block;margin-top:8px;margin-left:auto;appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border:1px solid var(--aura-color-primary,#00ff41);border-radius:0;background:var(--aura-color-primary,#00ff41);color:var(--aura-color-bg,#0a0a0a);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;pointer-events:auto;";
+        btn.addEventListener('click', () => {
+          setPasteDialogMode(true);
+          hideClipboardHint();
+          openPasteDialog();
+        });
+        clipHintEl.append(clipHintText, btn);
         document.body.appendChild(clipHintEl);
       }
-      clipHintEl.textContent = text;
+      clipHintText!.textContent = text;
       clipHintEl.style.display = 'block';
       clearTimeout(clipHintTimer);
-      clipHintTimer = setTimeout(() => { if (clipHintEl) clipHintEl.style.display = 'none'; }, 6000);
+      clipHintTimer = setTimeout(hideClipboardHint, 8000);
+    }
+    // Paste dialog mode: once chosen from the hint, a failed direct paste opens
+    // the dialog straight away. Direct paste is still tried first every time.
+    const PASTE_DIALOG_KEY = 'aura.terminal.pasteDialog';
+    function pasteDialogMode(): boolean {
+      try { return localStorage.getItem(PASTE_DIALOG_KEY) === '1'; } catch { return false; }
+    }
+    function setPasteDialogMode(on: boolean) {
+      try { if (on) localStorage.setItem(PASTE_DIALOG_KEY, '1'); else localStorage.removeItem(PASTE_DIALOG_KEY); }
+      catch { /* private mode */ }
     }
     selBar?.addEventListener('pointerdown', (e) => e.preventDefault());  // keep focus where it is (mouse)
     const selActOf = (el: EventTarget | Element | null) =>
@@ -761,6 +791,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       } else if (act === 'paste') {
         const pasted = await touchSelect.paste();
         if (pasted === 'pasted') touchSelect.clear();
+        else if (pasteDialogMode()) { touchSelect.clear(); openPasteDialog(); }
         else showClipboardHint(pasted);
       } else if (act === 'all') {
         touchSelect.selectAll();
@@ -1395,6 +1426,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     const dlgInsert = document.getElementById('input-dialog-insert');
     const dlgCopy   = document.getElementById('input-dialog-copy');
     const dlgClose  = document.getElementById('input-dialog-close');
+    const dlgClear  = document.getElementById('input-dialog-clear');
     let dlgId = null;
     let dlgEditTimer = null;
     let dlgNoteTimer = null;
@@ -1407,9 +1439,33 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       clearTimeout(dlgNoteTimer);
       dlgNoteTimer = setTimeout(() => { dlgNote.textContent = ''; }, 3000);
     }
+    // The same dialog doubles as the local paste dialog (openPasteDialog): no
+    // server dialog behind it, Insert pastes straight into the terminal. The
+    // server's hides (reconnect, busy) leave it open; an agent dialog takes over.
+    let dlgPaste = false;
+    const dlgTitle = document.getElementById('input-dialog-title');
+    const DLG_AGENT_TITLE = dlgTitle.textContent;
+    function setPasteLook(on) {
+      dlgPaste = on;
+      dlgTitle.textContent = on ? 'Paste text — insert into terminal' : DLG_AGENT_TITLE;
+      dlgCopy.style.display = on ? 'none' : '';
+      dlgClear.style.display = on ? '' : 'none';
+    }
+    function openPasteDialog() {
+      if (dlgId) return;   // an agent dialog is open; it keeps the window
+      setPasteLook(true);
+      dlgText.value = '';
+      dlgNote.textContent = '';
+      dlgEl.style.display = 'flex';
+      dlgText.focus();
+    }
     function hideInputDialog() {
       dlgId = null;
       clearTimeout(dlgEditTimer); dlgEditTimer = null;
+      if (dlgPaste) return;
+      closeDialogEl();
+    }
+    function closeDialogEl() {
       if (dlgEl.style.display !== 'none') {
         const hadFocus = dlgEl.contains(document.activeElement);
         dlgEl.style.display = 'none';
@@ -1420,6 +1476,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     }
     function showInputDialog(d) {
       if (!d || d.status !== 'open') { hideInputDialog(); return; }
+      if (dlgPaste) setPasteLook(false);
       const fresh = d.id !== dlgId;
       const typing = document.activeElement === dlgText;
       if (fresh || d.by === 'agent' || !typing) {
@@ -1443,6 +1500,14 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       if (dlgId) dlgSend({ type: 'dialog-update', id: dlgId, text: dlgText.value });
     }
     function dialogAct(action) {
+      if (dlgPaste) {
+        const text = dlgText.value;
+        setPasteLook(false);
+        dlgText.value = '';
+        closeDialogEl();
+        if (action === 'insert' && text) term.paste(text);
+        return;
+      }
       if (!dlgId) return;
       flushDialogEdit();
       dlgSend({ type: 'dialog-action', id: dlgId, action });
@@ -1475,6 +1540,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     });
     dlgInsert.addEventListener('click', () => dialogAct('insert'));
     dlgClose.addEventListener('click', () => dialogAct('close'));
+    dlgClear.addEventListener('click', () => { dlgText.value = ''; dlgText.focus(); });
     dlgCopy.addEventListener('click', async () => {
       if (await copyDialogText()) dialogAct('copy');
       else flashDialogNote('copy failed — select and copy manually');
