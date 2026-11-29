@@ -21,7 +21,7 @@
 //   aura/overlay/apps/<appId>.json    the settings overlay of one app (stream O)
 //   aura/overlay/capabilities.yaml    the capability registry overlay (stream O)
 //   aura/workspaces/, aura/patches/   app patch workspaces and patch repositories (Track P)
-//   patches/system/aura-patches.yaml  the system patch series (Phase 7; the D68 slot)
+//   patches/system/aura-patches.json  the system patch series (Phase 7; the D68 slot)
 //
 // packages/core/src/release/paths.ts is this module's typed twin (core cannot
 // import os/ at runtime); packages/core/test/release-contracts.test.mjs
@@ -45,7 +45,7 @@ export const OVERLAY_CAPABILITIES_FILE = `${OVERLAY_DIR}/capabilities.yaml`;
 export const APP_WORKSPACES_DIR = 'aura/workspaces';
 export const APP_PATCHES_DIR = 'aura/patches';
 export const SYSTEM_SERIES_DIR = 'patches/system';
-export const SYSTEM_SERIES_FILE = `${SYSTEM_SERIES_DIR}/aura-patches.yaml`;
+export const SYSTEM_SERIES_FILE = `${SYSTEM_SERIES_DIR}/aura-patches.json`;
 export const RELEASE_RECORD = 'release.json';
 export const COMPLETE_MARKER = '.complete';
 export const STAGING_PREFIX = '.staging-';
