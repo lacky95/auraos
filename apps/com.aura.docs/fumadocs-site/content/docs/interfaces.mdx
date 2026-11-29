@@ -220,6 +220,81 @@ another client needs no change to AuraOS.
 
 ---
 
+## Protected interfaces and grants
+
+Most interfaces are open to every app, as above. A few belong to apps that act
+for you on the whole desktop, such as the Aura Shell MCP
+(`com.aura.aurashelld/shell`). Another app reaches one of those only with your
+explicit **interface grant** (D112): one app, one interface, the tools you
+tick, until the expiry you choose.
+
+**The provider opts in.** Only an `http/mcp` entry with `delegation` can be
+granted, and it names the tools no grant ever includes:
+
+```json
+{ "name": "shell", "kind": "http/mcp", "address": "/api/mcp/shell",
+  "delegation": { "never": ["stop_process"] } }
+```
+
+Without `delegation` an interface is never grantable (the Terminal MCP, for
+example: Terminal sessions and shell commands stay yours alone).
+
+**The consumer declares it, then asks.** `consumes[]` is intent, not
+authorization:
+
+```json
+{ "consumes": [{ "name": "shell", "kind": "http/mcp", "appId": "com.aura.aurashelld", "required": false }] }
+```
+
+```ts
+const r = await os.interfaces.request({ appId: 'com.aura.aurashelld', name: 'shell', purpose: 'Drive the desktop for you' });
+if (r.ok) console.log('granted', r.tools, r.expiresAt);   // never a token
+const s = await os.interfaces.grantStatus({ appId: 'com.aura.aurashelld', name: 'shell' });
+// s.state: active | none | expired | suspended | undeclared | consumer-changed | provider-changed | not-delegable | no-tools
+```
+
+From the Terminal: `aura grant iface <app> com.aura.aurashelld/shell [--tools a,b]`.
+
+**You decide in AuraOS's own dialog,** with your password: it shows the
+verified app, the provider and the requested tools as checkboxes (you can
+untick, never add), and an expiry: 15 minutes, 1 hour, 24 hours, 7 days, 30
+days, 90 days, Never or a custom date. More tools or a later expiry is a new
+request and a new approval; nothing renews silently.
+
+**Using it.** Your app's **server** calls the interface's `url`
+(`/api/proxy/<provider>/…`) with its own instance token
+(`Authorization: Bearer $AURA_INSTANCE_TOKEN`; the SDK never adds it to a
+proxied path, so set it yourself, and never in a page). The kernel checks
+every call: the exact address only, `tools/list` shows only the granted tools,
+every `tools/call` is checked, and other MCP methods are refused. The provider
+acts as your app, never as the owner. Sidecars and calls without a token get
+nothing. The first successful use notifies the owner once.
+
+**It ends** when you revoke it, when it expires, when either app is
+uninstalled or reinstalled, when your app drops the `consumes[]` entry, or
+while the `interface-grants` security option is off (suspended, then restored
+if still valid); open connections end with it. Settings → Users & Identities →
+Interface grants lists every grant with its tools, expiry and status;
+`aura get grants` shows the same.
+
+### For a provider: act as the caller
+
+A provider with `delegation` must send the shell's relay note back on its
+onward OS calls, so the kernel judges them as the caller. Wrap the handler:
+
+```ts
+import { withRelayContext } from '@aura/app-sdk/relay-context';   // server only
+export const POST = ({ request }) => withRelayContext(request, () => transport.handleRequest(request));
+```
+
+Inside it, `osAuthHeaders()` adds the inbound `x-aura-relay` note next to the
+instance token on every shell call. Without the note, the provider's own
+token has only an ordinary app's rights (fail closed). `relayCallerKey()`
+gives a per-caller key for state the provider keeps (caches, confirmation
+codes), so nothing crosses callers.
+
+---
+
 ## Gotchas
 
 - **Rebuild core after editing a manifest schema.** Adding `provides` to a
@@ -240,7 +315,8 @@ another client needs no change to AuraOS.
 
 - **`stream` kind** (Valkey streams) — the only transport not yet wired.
   Everything listed above already exists.
-- **Permission enforcement.** `permission` is carried and displayed; grants
-  between consumer and provider come later.
+- **Permission enforcement for ordinary interfaces.** `permission` is carried
+  and displayed, never enforced. Only protected interfaces (`delegation`) are
+  granted, with `interface.use` (above).
 - **On-demand activation** — the catalog knows about stopped providers, which
   is what will later let the OS cold-start one when someone dials it.

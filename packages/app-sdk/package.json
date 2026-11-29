@@ -37,6 +37,10 @@
       "import": "./dist/relayClaim.js",
       "types": "./dist/relayClaim.d.ts"
     },
+    "./relay-context": {
+      "import": "./dist/relay-context.js",
+      "types": "./dist/relay-context.d.ts"
+    },
     "./os-sidecars": {
       "import": "./dist/os-sidecars.js",
       "types": "./dist/os-sidecars.d.ts"

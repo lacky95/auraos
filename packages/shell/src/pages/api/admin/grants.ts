@@ -37,6 +37,21 @@ import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
  * context.read:<KEY> (Phase 5 stream C: a system Context key reaches the app).
  * An app must also REQUEST the permission in its manifest for the grant to count
  * (a Context key: declare it in `context[]`).
+ *
+ * D112 interface grants (`interface.use:<provider>/<interface>`, an app's, for
+ * one user, with approved tools and an expiry):
+ *   GET    also → { interfaceGrants: InterfaceGrantRow[] }: every record,
+ *            expired ones included, with the kernel's verdict (`status`, core
+ *            `interfaceGrantState`: active, suspended, expired, undeclared, …)
+ *            and the effective tools. Display only: the proxy judges every call.
+ *   POST   refuses them (400): an app or `aura grant iface` asks, and the owner
+ *            approves in the dialog with tools and expiry (one creation path).
+ *   DELETE {subjectId, permission, userId?, tools?} revokes it (every user's
+ *            record of it without `userId`); with `tools`, only those tools
+ *            (narrowing: the rest of the grant stays, with its expiry; the
+ *            last tool revokes it). A revoke or narrowing ends open delegated
+ *            connections (`permissions:changed`). Adding tools or extending
+ *            the expiry is a new request and approval, never here.
  */
 function fail(err: unknown): Response {
   const status = (err as { status?: unknown }).status;
@@ -67,6 +82,116 @@ async function subjectArgs(request: Request, url: URL): Promise<{ kind: string; 
 export function asOwnerPermissions(appId: string, scope: string | null, declared: readonly string[]): string[] {
   if (scope !== 'system' || !ownerUiApp(appId)?.groups.includes('kv')) return [];
   return declared.filter((x) => core.KV_OS_WRITE_PERMISSION_RE.test(x));
+}
+
+/** A Settings / CLI row of one interface grant (GET `interfaceGrants`). */
+export interface InterfaceGrantRow {
+  appId: string;
+  appName: string | null;
+  provider: string;
+  providerName: string | null;
+  interface: string;
+  permission: string;
+  /** The user the grant is for. */
+  userId: string;
+  /** What the owner approved, and what counts now (`status` active only: approved minus `delegation.never`). */
+  tools: string[];
+  effectiveTools: string[];
+  status: core.InterfaceGrantState;
+  expiresAt: number | null;
+  grantedAt: number;
+  grantedBy: unknown;
+  approval?: string;
+  firstUsedAt?: number;
+  lastUsedAt?: number;
+}
+
+/** The live facts `interfaceGrantRows` judges a record against (display only). */
+export interface InterfaceGrantRowDeps {
+  now: number;
+  /** The `interface-grants` security option. */
+  enabled: boolean;
+  manifest(appId: string): { name?: string; consumes?: readonly core.ConsumedRef[]; provides?: readonly { name: string; kind: string; delegation?: { never?: readonly string[] } }[] } | null;
+  appBinding(appId: string): Promise<core.AppGrantBinding>;
+}
+
+/**
+ * D112: the owner's view of the interface grants, with the kernel's own
+ * verdict (core `interfaceGrantState`) on today's facts. It decides nothing:
+ * the proxy gate and the onward-call resolver (lib/access/interfaceGrants.ts)
+ * judge every request on their own.
+ */
+export async function interfaceGrantRows(records: readonly core.GrantRecord[], deps: InterfaceGrantRowDeps): Promise<InterfaceGrantRow[]> {
+  const rows: InterfaceGrantRow[] = [];
+  for (const rec of records) {
+    const ref = core.parseInterfaceUsePermission(rec.permission);
+    if (!ref || rec.subject.kind !== 'app' || rec.scope?.kind !== 'user') continue;
+    const consumer = deps.manifest(rec.subject.id);
+    const provider = deps.manifest(ref.provider);
+    const entry = provider?.provides?.find((p) => p.name === ref.name && p.kind === 'http/mcp');
+    const providerBinding = provider ? await deps.appBinding(ref.provider) : { scope: undefined, installationId: null };
+    const verdict = core.interfaceGrantState(rec, {
+      now: deps.now,
+      enabled: deps.enabled,
+      consumer: consumer ? await deps.appBinding(rec.subject.id) : { scope: undefined, installationId: null },
+      declared: core.consumesInterface(consumer?.consumes, ref.provider, ref.name),
+      provider: { installationId: providerBinding.installationId, delegable: !!entry?.delegation, never: entry?.delegation?.never ?? [] },
+    });
+    rows.push({
+      appId: rec.subject.id, appName: consumer?.name ?? null,
+      provider: ref.provider, providerName: provider?.name ?? null, interface: ref.name,
+      permission: rec.permission, userId: rec.scope.id,
+      tools: [...(rec.tools ?? [])], effectiveTools: verdict.tools, status: verdict.state,
+      expiresAt: rec.expiresAt ?? null, grantedAt: rec.grantedAt, grantedBy: rec.grantedBy,
+      ...(rec.approval ? { approval: rec.approval } : {}),
+      ...(rec.firstUsedAt !== undefined ? { firstUsedAt: rec.firstUsedAt } : {}),
+      ...(rec.lastUsedAt !== undefined ? { lastUsedAt: rec.lastUsedAt } : {}),
+    });
+  }
+  return rows.sort((a, b) => a.appId.localeCompare(b.appId) || a.permission.localeCompare(b.permission) || a.userId.localeCompare(b.userId));
+}
+
+/**
+ * D112 narrowing: the tools left after removing `remove` from `current`, or
+ * an error. Only tools the grant has can be removed; nothing is ever added.
+ * `[]` means the last tool goes, so the grant is revoked.
+ */
+export function narrowedTools(current: readonly string[], remove: readonly string[]): string[] | { error: string } {
+  if (remove.length === 0) return { error: 'tools: name at least one tool to remove' };
+  const unknown = remove.filter((t) => !current.includes(t));
+  if (unknown.length) return { error: `not in this grant: ${unknown.join(', ')} (narrowing only removes tools; adding needs a new request and approval)` };
+  return current.filter((t) => !remove.includes(t));
+}
+
+/** The user of a user-scoped grant, else null. */
+const scopeUser = (scope: core.GrantScope | undefined): string | null => (scope?.kind === 'user' ? scope.id : null);
+
+/** `tools` of a DELETE: an array, or a comma-separated string (query). Undefined when absent. */
+function toolList(v: unknown): string[] | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const list = Array.isArray(v) ? v : String(v).split(',');
+  return [...new Set(list.map((t) => String(t).trim()).filter(Boolean))];
+}
+
+async function interfaceGrantsEnabled(): Promise<boolean> {
+  try {
+    const store = core.getAuthServices().securityPolicy;
+    return core.securityPolicyValue(await store.get(), core.INTERFACE_GRANTS_OPTION) === true;
+  } catch {
+    return false;
+  }
+}
+
+function liveRowDeps(enabled: boolean): InterfaceGrantRowDeps {
+  const mgr = core.getAppManager();
+  return {
+    now: Date.now(),
+    enabled,
+    manifest: (appId) => mgr.registry.getById(appId) ?? null,
+    appBinding: async (appId) => {
+      try { return await mgr.appGrantBinding(appId); } catch { return { scope: undefined, installationId: null }; }
+    },
+  };
 }
 
 export const GET: APIRoute = async (ctx) => {
@@ -105,13 +230,22 @@ export const GET: APIRoute = async (ctx) => {
     });
   }
   apps.sort((a, b) => a.appId.localeCompare(b.appId));
-  return jsonResponse({ privileged: core.PRIVILEGED_PERMISSIONS, grants: all, apps });
+  const enabled = await interfaceGrantsEnabled();
+  const interfaceGrants = await interfaceGrantRows(await grants.listAll({ includeExpired: true }), liveRowDeps(enabled));
+  return jsonResponse({ privileged: core.PRIVILEGED_PERMISSIONS, grants: all, apps, interfaceGrants, interfaceGrantsEnabled: enabled });
 };
 
 export const POST: APIRoute = async (ctx) => {
   const { request, url } = ctx;
   const a = await subjectArgs(request, url);
   if (a instanceof Response) return a;
+  if (core.parseInterfaceUsePermission(a.permission)) {
+    return jsonResponse({
+      error: 'interface-grant-requested',
+      message: 'An interface grant is requested by the app (osClient.interfaces.request) or with `aura grant iface <app> <provider>/<interface>`, '
+        + 'and approved in the AuraOS dialog with its tools and expiry.',
+    }, 400);
+  }
   const { grants, apiKeys } = core.getAuthServices();
   const warnings: string[] = [];
   let appScope: string | undefined;
@@ -176,6 +310,7 @@ export const POST: APIRoute = async (ctx) => {
 export const DELETE: APIRoute = async (ctx) => {
   const a = await subjectArgs(ctx.request, ctx.url);
   if (a instanceof Response) return a;
+  if (core.parseInterfaceUsePermission(a.permission)) return revokeInterfaceGrant(ctx, a);
   const actor = await ownerAction(ctx, {
     action: 'admin.revoke', level: 'session',
     payload: { subjectKind: a.kind, subjectId: a.id, permission: a.permission },
@@ -190,3 +325,74 @@ export const DELETE: APIRoute = async (ctx) => {
     return fail(err);
   }
 };
+
+/**
+ * D112: revoke an interface grant, or narrow it (`tools`: remove those). An
+ * owner action like any revoke (one click; the CLI's request waits for it).
+ * Without `userId`, every user's record of it goes (the owner removes the
+ * app's access). Narrowing re-grants the rest with the same bindings, expiry
+ * and approval, so nothing is widened or extended; an expired record can only
+ * be revoked.
+ */
+async function revokeInterfaceGrant(
+  ctx: Parameters<APIRoute>[0],
+  a: { kind: string; id: string; permission: string; src: Record<string, unknown> },
+): Promise<Response> {
+  if (a.kind !== 'app') return jsonResponse({ error: 'an interface grant is an app\'s (subjectKind app)' }, 400);
+  const userId = a.src['userId'] === undefined || a.src['userId'] === '' ? undefined : String(a.src['userId']);
+  const remove = toolList(a.src['tools']);
+  const { grants } = core.getAuthServices();
+  const subject: core.GrantSubject = { kind: 'app', id: a.id };
+  const records = (await grants.listFor(subject, { includeExpired: true }))
+    .filter((g) => g.permission === a.permission && g.scope?.kind === 'user' && (userId === undefined || g.scope.id === userId));
+  if (remove !== undefined) {
+    if (records.length !== 1) {
+      return jsonResponse({ error: records.length === 0 ? 'no such grant' : 'several users hold it: name the userId to narrow' }, records.length === 0 ? 404 : 400);
+    }
+    const rec = records[0]!;
+    if (core.isGrantExpired(rec, Date.now())) return jsonResponse({ error: 'the grant has expired: revoke it, or ask again for a new one' }, 409);
+    const left = narrowedTools(rec.tools ?? [], remove);
+    if (!Array.isArray(left)) return jsonResponse({ error: left.error }, 400);
+    const actor = await ownerAction(ctx, {
+      action: 'admin.revoke', level: 'session',
+      payload: { subjectKind: 'app', subjectId: a.id, permission: a.permission, scope: rec.scope, tools: remove },
+      title: left.length ? `Remove ${remove.join(', ')} from ${a.id}'s ${a.permission}` : `Revoke ${a.permission} from ${a.id}`,
+    });
+    if (actor instanceof Response) return actor;
+    try {
+      if (left.length === 0) {
+        const removed = await grants.revoke(subject, a.permission, rec.scope);
+        await auditOwner(actor, 'interface.grant.revoked', { target: `app:${a.id}`, detail: { permission: a.permission, userId: scopeUser(rec.scope), reason: 'narrowed-to-none', tools: rec.tools ?? [] } });
+        return jsonResponse({ ok: true, changed: !!removed, removed });
+      }
+      const r = await grants.grant(subject, a.permission, {
+        by: actor.by, scope: rec.scope, ...(rec.appScope ? { appScope: rec.appScope } : {}),
+        installationId: rec.installationId ?? undefined, interface: rec.interface, tools: left,
+        expiresAt: rec.expiresAt ?? null, ...(rec.approval ? { approval: rec.approval } : {}),
+      });
+      await auditOwner(actor, 'interface.grant.narrowed', { target: `app:${a.id}`, detail: { permission: a.permission, userId: scopeUser(rec.scope), removed: remove, tools: left, expiresAt: rec.expiresAt ?? null } });
+      return jsonResponse({ ok: true, changed: true, record: r.record });
+    } catch (err) {
+      return fail(err);
+    }
+  }
+  const actor = await ownerAction(ctx, {
+    action: 'admin.revoke', level: 'session',
+    payload: { subjectKind: 'app', subjectId: a.id, permission: a.permission, ...(userId !== undefined ? { userId } : {}) },
+    title: `Revoke ${a.permission} from ${a.id}`,
+  });
+  if (actor instanceof Response) return actor;
+  try {
+    const removed: core.GrantRecord[] = [];
+    for (const rec of records) {
+      const r = await grants.revoke(subject, a.permission, rec.scope);
+      if (r) removed.push(r);
+    }
+    for (const r of removed) {
+      await auditOwner(actor, 'interface.grant.revoked', { target: `app:${a.id}`, detail: { permission: a.permission, userId: scopeUser(r.scope), reason: 'owner' } });
+    }
+    return jsonResponse({ ok: true, changed: removed.length > 0, removed });
+  } catch (err) {
+    return fail(err);
+  }
+}

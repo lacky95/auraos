@@ -134,5 +134,27 @@ export function osAuthHeaders(url: string, opts: { token?: string; request?: Req
   const token = opts.token ?? osEnv()['AURA_INSTANCE_TOKEN'];
   if (!token) return {};
   const ownerSsr = opts.request?.headers.get(OWNER_SSR_HEADER);
-  return { Authorization: `Bearer ${token}`, ...(ownerSsr ? { [OWNER_SSR_HEADER]: ownerSsr } : {}) };
+  const relay = inboundRelayNote();
+  return {
+    Authorization: `Bearer ${token}`,
+    ...(ownerSsr ? { [OWNER_SSR_HEADER]: ownerSsr } : {}),
+    ...(relay ? { [RELAY_HEADER]: relay } : {}),
+  };
+}
+
+/** `RELAY_CLAIM_HEADER` (./relayClaim.ts, which needs node:crypto; this file runs in pages too). */
+const RELAY_HEADER = 'x-aura-relay';
+
+/**
+ * D112: the relay note of the request being served, inside
+ * `withRelayContext` (`@aura/app-sdk/relay-context`, server only). Read
+ * through a global hook that file sets, so a page never loads it. Sent back
+ * only with the instance bearer, to the shell: the shell then judges the call
+ * as the caller the note names.
+ */
+function inboundRelayNote(): string | undefined {
+  const hook = (globalThis as Record<symbol, unknown>)[Symbol.for('aura.relay.context')];
+  if (typeof hook !== 'function') return undefined;
+  const note = (hook as () => unknown)();
+  return typeof note === 'string' && note ? note : undefined;
 }

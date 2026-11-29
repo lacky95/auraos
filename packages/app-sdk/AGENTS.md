@@ -9,6 +9,7 @@ Apps (in any sandbox) build on this package. It is a **client** of the kernel's 
 - **Talk to the OS only through its API.**
   - No Docker access.
   - The direct-Docker sidecar mode in `src/sidecars.ts` is removed in 5b (owner decision); use the `mode: 'os'` path.
+- **Server-only modules stay off the root export.** `relay-context.ts` (D112: a delegating provider echoes the shell's relay note on its onward OS calls) uses `node:async_hooks`; `os-auth.ts` reads it through a global hook only, so a page bundle never loads it (`test/relay-context.test.mjs`).
 - **Stay agent-agnostic (D96):** no product-specific config formats.
 
 ## Tests
