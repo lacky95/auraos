@@ -677,8 +677,10 @@ with its `env` and `tools`, waiting for its `readiness` when declared.
 `containerName(name)` is the host the OS reported. `mode: 'os'` is the
 default and the only mode; the docker mode is removed (Phase 6b), so
 `mode: 'docker'` / `'auto'`, `onSeed` (use `services[].seed`) and the volume
-and toolchain options are refused with `invalid-option`. Migrated apps and
-the steps: [From the SDK docker mode](/docs/sidecars/app-managed).
+and toolchain options are refused with `invalid-option`. Deprecated, kept
+for old imports: `defaultSidecarSubpath`, `HelperRun`, and `discoverHomeMount` /
+`discoverAppDataSubpath` (always `undefined`). Migrated apps and the steps:
+[From the SDK docker mode](/docs/sidecars/app-managed).
 
 ### Next.js raw-runtime (`packages/app-sdk/src/runtime/next.ts`)
 

@@ -17,7 +17,7 @@ import {
   RuntimeSettingsStore, RuntimeChangeError, RUNTIME_POLICY_KEY, parseRuntimeRecord,
   migrateLegacyRuntimes, decideMigration, classify, legacyRuntime,
   RuntimeUnavailableError, RuntimeCapabilityError, RuntimeResolutionError,
-  SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey,
+  SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey, manifestHostPortProblem,
 } from '../dist/index.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
@@ -358,4 +358,34 @@ test('a fake runtime registers through the registry and resolves in AppManager w
   const r = await mgr.resolveRuntime('org.r.app', app({ sandbox: 'fake' }), { sourceMode: 'closed' });
   assert.deepEqual([r.runtime, r.source, r.installationId, r.capabilities.isolation], ['fake', 'manifest', 'inst-f', 'vm']);
   assert.equal((await mgr.resolveRuntime('org.r.app', app(), { sourceMode: 'closed' })).runtime, 'container');
+});
+
+// ── D11: the manifest-host port rule on the runtime's capabilities (ARI install check) ──
+
+test('featuresForManifest: the install check asks the runtime the app starts on, by capability, never by id (D11)', () => {
+  const caps = (network) => ({ ...CONTAINER_CAPS, isolation: 'vm', network, survivesShellRestart: false, sidecars: false, usage: false, sessionExec: false, hostFilesystem: false, portExpose: false, mounts: false });
+  const fake = (id, c) => ({ descriptor: { id, version: '0.1.0', ari: 1, title: id, description: 'test', builtIn: false, settingsSchema: { type: 'object', properties: {} }, settingsVersion: 1 },
+    runner: { capabilities: () => c }, capabilities: () => c, health: () => ({ status: 'ok', checks: [] }), endpoint: () => null });
+  const reg = registry();
+  reg.register(fake('sharednet', caps('shell-netns')));
+  reg.register(fake('ownnet', caps('bridge')));
+  const rec = { ...builtInRuntimeRecord(reg), enabled: ['container', 'proot', 'sharednet', 'ownnet'] };
+  const host = { name: 'peek', port: 4004 };
+  const problem = (sandbox, installationId = null, record = rec) =>
+    manifestHostPortProblem(host, reg.featuresForManifest({ manifest: app(sandbox ? { sandbox } : {}), installationId, record }));
+  // A runtime without network.isolation refuses the port, whatever it is called; one with it allows it.
+  assert.match(problem('sharednet'), /isolates its network/);
+  assert.equal(problem('ownnet'), null);
+  assert.match(problem('proot'), /isolates its network/);
+  assert.equal(problem('container'), null);
+  // A fresh install that names no runtime: the default's capabilities.
+  assert.equal(problem(undefined), null);
+  assert.match(problem(undefined, null, { ...rec, default: 'sharednet' }), /isolates its network/);
+  // A recorded installation: its override wins over the manifest (choose).
+  const overridden = { ...rec, overrides: { 'inst-1': { runtime: 'sharednet', source: 'override', recordedAt: '2026-11-29T00:00:00Z' } } };
+  assert.match(problem('ownnet', 'inst-1', overridden), /isolates its network/);
+  // Can't be told (an unknown runtime, unreadable settings with no runtime the manifest certainly gets): fail closed.
+  assert.equal(reg.featuresForManifest({ manifest: app({ sandbox: 'nosuch' }), installationId: null, record: rec }), null);
+  assert.equal(reg.featuresForManifest({ manifest: app({ sandbox: 'sharednet' }), installationId: 'inst-1', record: null }), null);
+  assert.match(problem('sharednet', 'inst-1', null), /can't be told/);
 });

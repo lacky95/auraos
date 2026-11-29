@@ -9,7 +9,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
-import { manifestHostLabel, manifestHostReadings, resolveManifestHost } from '../server/manifest-hosts.mjs';
+import { MANIFEST_HOST_SIGN_IN_ROLES, manifestHostLabel, manifestHostReadings, manifestHostSignInAllowed, resolveManifestHost } from '../server/manifest-hosts.mjs';
 
 const listen = (s: http.Server) =>
   new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
@@ -63,6 +63,8 @@ const manifest = (hosts: any[]) => ({
 
 let apps: any[];
 let liveSessions: Set<string>;
+/** The session record's role per sid (default the owner): what the real sessionLive answers. */
+let roles: Record<string, string>;
 const registry = {
   resolveLabel: async (label: string) => {
     const slot = slots.find((s) => s.label === label);
@@ -70,7 +72,7 @@ const registry = {
   },
   listForApp: async (appId: string) => (appId === APP_ID ? [record()] : []),
 };
-const svc = { registry, sessionLive: async (sid: string) => liveSessions.has(sid) };
+const svc = { registry, sessionLive: async (sid: string) => (liveSessions.has(sid) ? { role: roles[sid] ?? 'owner' } : false) };
 
 const auth = createAppHostAuth({ secret: Buffer.alloc(32, 9) });
 const env = { AURA_DESKTOP_HOSTS: BASE };
@@ -93,6 +95,7 @@ beforeEach(() => {
     instances: [live('io.acme.board'), live('io.acme.board-2')],
   }];
   liveSessions = new Set(['sess-1']);
+  roles = {};
   seen.length = 0;
   sidecarCalls.length = 0;
 });
@@ -353,4 +356,19 @@ test('a container app\'s host may name a port in its own container', async () =>
   // Dialled at aura-<instance>:4004 (not resolvable here): never refused as another app's port.
   assert.doesNotMatch(r.body, /port its app may not serve/);
   assert.notEqual(r.status, 404);
+});
+
+test('owner only for the alpha: a member\'s sign-in never opens a manifest host, by request or socket', async () => {
+  assert.deepEqual([...MANIFEST_HOST_SIGN_IN_ROLES], ['owner'], 'one policy: member support adds a role here');
+  assert.equal(manifestHostSignInAllowed('owner'), true);
+  for (const role of ['member', undefined, '', 'Owner']) assert.equal(manifestHostSignInAllowed(role), false, String(role));
+  // A member's cookie for its own host and instance (the issuer refuses one; this is the router's own check).
+  roles['sess-m'] = 'member';
+  liveSessions.add('sess-m');
+  const cookie = await signIn(SIDE_HOST, { userId: 'member-1', sid: 'sess-m' });
+  assert.equal((await get(SIDE_HOST, '/', { cookie })).status, 403);
+  assert.match(await upgrade(SIDE_HOST, '/ws', { cookie, origin: SIDE_ORIGIN }), /^HTTP\/1\.1 403/);
+  assert.equal(seen.length, 0, 'nothing reached the sidecar');
+  // The owner's sign-in on the same host is served.
+  assert.equal((await get(SIDE_HOST, '/', { cookie: await signIn() })).status, 200);
 });

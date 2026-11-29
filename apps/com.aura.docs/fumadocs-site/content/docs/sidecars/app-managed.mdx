@@ -22,8 +22,9 @@ work any more either.
   sidecar (after `ensureAll()` or `isRunning()`); before that it is a name
   that never resolves (`<name>.not-started.invalid`), so an early request
   fails like an unreachable upstream;
-- no longer exports `defaultSidecarSubpath`, `discoverHomeMount`,
-  `discoverAppDataSubpath` or `HelperRun`.
+- keeps `defaultSidecarSubpath`, `discoverHomeMount`,
+  `discoverAppDataSubpath` and `HelperRun` as deprecated exports, with no
+  Docker behind them: the two `discover*` functions always answer `undefined`.
 
 ## Migrated apps
 
