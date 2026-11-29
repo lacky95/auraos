@@ -14,8 +14,9 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { OsEventBus, RELAY_CLAIM_HEADER, type RelayGrant } from '@aura/core';
 import {
-  McpSessionTable, checkMcpRequest, clearProviderToolsCache, filterJsonText, filterContext, forwardDelegated,
-  sessionBindingKey, listProviderTools, mcpSseFilter, type DelegatedCall, type DelegationDeps, type GrantRef, type McpPlan,
+  McpSessionTable, REFUSAL_KEYS_PER_CALLER, RefusalAggregator, checkMcpRequest, clearProviderToolsCache, filterJsonText, filterContext,
+  flushRefusals, forwardDelegated, sessionBindingKey, listProviderTools, mcpSseFilter, type DelegatedCall, type DelegationDeps, type GrantRef,
+  type McpPlan,
 } from '../src/lib/access/mcpDelegation.ts';
 import { followSession, grantSession, GRANT_FOLLOW_EVENTS } from '../src/lib/streamSession.ts';
 
@@ -303,6 +304,8 @@ interface Harness {
   /** The admin trail (first use) and the execution trail (calls, refusals): owner decision 9 A. */
   audits: Array<Record<string, any>>;
   calls: Array<Record<string, any>>;
+  /** Refusals as the aggregator writes them (their own retention, owner F6); `deps.refusals.flush()` ends the window. */
+  refusals: Array<Record<string, any>>;
   notices: Array<Record<string, unknown>>;
   notes: Map<string, unknown>;
   signed: Array<{ ref: GrantRef; op: string; n: string; method: string; path: string }>;
@@ -311,7 +314,7 @@ interface Harness {
 }
 
 function harness(answer: (init: RequestInit) => Response | Promise<Response>, over: Partial<DelegationDeps> = {}): Harness {
-  const h: Harness = { audits: [], calls: [], notices: [], notes: new Map(), signed: [], fetched: [], touched: 0, deps: undefined as unknown as DelegationDeps };
+  const h: Harness = { audits: [], calls: [], refusals: [], notices: [], notes: new Map(), signed: [], fetched: [], touched: 0, deps: undefined as unknown as DelegationDeps };
   let first = true;
   h.deps = {
     fetch: (async (url: string, init: RequestInit) => { h.fetched.push({ url, init }); return answer(init); }) as unknown as typeof fetch,
@@ -324,6 +327,7 @@ function harness(answer: (init: RequestInit) => Response | Promise<Response>, ov
     sessions: new McpSessionTable(),
     audit: async (e) => { h.audits.push(JSON.parse(JSON.stringify(e))); },
     callAudit: async (e) => { h.calls.push(JSON.parse(JSON.stringify(e))); },
+    refusals: new RefusalAggregator(async (e) => { h.refusals.push(JSON.parse(JSON.stringify(e))); }, () => 5000, { timers: false }),
     touch: async () => { h.touched += 1; const f = first; first = false; return { first: f }; },
     notify: async (input) => { h.notices.push(input); },
     appName: (id) => ({ 'io.lakner.chatgpt': 'ChatGPT', [PROVIDER]: 'Aura Shell' } as Record<string, string>)[id] ?? null,
@@ -560,7 +564,9 @@ test('a revoke mid-stream ends the session: the stream closes, the upstream is a
     assert.equal(end.done, true, `${event}: the caller's stream ends`);
     assert.equal(h.notes.size, 0);
     assert.equal(h.deps.sessions.owns('sess-A', grantRef()), false, 'its session ids are dropped');
-    assert.ok(h.calls.some((a) => a.action === 'interface.refused' && a.detail.reason === 'grant-ended'));
+    await h.deps.refusals.flush();
+    assert.ok(h.refusals.some((a) => a.action === 'interface.refused' && a.detail.reason === 'grant-ended'));
+    h.refusals.splice(0);
   }
 });
 
@@ -718,12 +724,14 @@ test('the proxy route: granted callers are checked and filtered in every access 
     };
     const audits: unknown[] = [];
     const execAudits: unknown[] = [];
+    const refusalAudits: unknown[] = [];
     const saved = [G[MANAGER], G[AUTH_SERVICES]];
     G[MANAGER] = mgr;
     G[AUTH_SERVICES] = {
       version: Number.MAX_SAFE_INTEGER, grants: w.grantDeps.grants, securityPolicy: { get: async () => ({}) },
       audit: { record: async (e: unknown) => { audits.push(e); return ''; } },
       interfaceAudit: { record: async (e: unknown) => { execAudits.push(e); return ''; } },
+      interfaceRefusalAudit: { record: async (e: unknown) => { refusalAudits.push(e); return ''; } },
     };
     try {
       const consumer = instancePrincipal(CONSUMER, `${CONSUMER}-1`);
@@ -773,7 +781,9 @@ test('the proxy route: granted callers are checked and filtered in every access 
       const raw = await call(rpc('tools/list', 1), { access: { principal: owner, via: 'login-session' } });
       assert.equal(((await raw.json()) as any).result.tools.length, PROVIDER_TOOLS.length);
       assert.equal(received.at(-1)!.relay?.startsWith('agr1.plain.'), true);
-      assert.ok(execAudits.some((a: any) => a.action === 'interface.refused' || a.action === 'interface.call'), 'refusals audited, in the execution trail');
+      await flushRefusals();
+      assert.ok(refusalAudits.some((a: any) => a.action === 'interface.refused'), 'refusals audited, aggregated, in their own retention');
+      assert.ok(!execAudits.some((a: any) => a.action === 'interface.refused'), 'never in the execution trail (they can\'t evict calls)');
       assert.ok(!audits.some((a: any) => a.action === 'interface.refused' || a.action === 'interface.call'), 'never in the admin trail');
     } finally {
       for (const [k, v] of [[MANAGER, saved[0]], [AUTH_SERVICES, saved[1]]] as const) { if (v === undefined) delete G[k]; else G[k] = v; }
@@ -802,4 +812,53 @@ test('a grant that ended between the gate and the forward is never forwarded (re
   const r2 = await delegated(throwing, rpc('tools/list', 1), { live: async () => { throw new Error('facts unreadable'); } });
   assert.equal(r2.status, 403, 'an unreadable re-check fails closed');
   assert.equal(throwing.fetched.length, 0);
+});
+
+// ── refusal aggregation (owner F6) ─────────────────────────────────────────
+
+test('F6: identical refusals in one window are ONE entry with count, first and last occurrence, caller, target, reason', async () => {
+  let now = 1000;
+  const out: Array<Record<string, any>> = [];
+  const agg = new RefusalAggregator(async (e) => { out.push(JSON.parse(JSON.stringify(e))); }, () => now, { timers: false });
+  const g = grantRef();
+  for (let i = 0; i < 500; i++) { agg.add(g, 'tool-not-granted', 'stop_process'); now += 10; }
+  agg.add(g, 'method-refused', null);
+  assert.equal(agg.size, 2);
+  await agg.flush();
+  assert.equal(out.length, 2, 'two distinct refusals, two entries');
+  const e = out.find((x) => x.detail.reason === 'tool-not-granted')!;
+  assert.equal(e.action, 'interface.refused');
+  assert.deepEqual({ count: e.detail.count, firstAt: e.detail.firstAt, lastAt: e.detail.lastAt }, { count: 500, firstAt: 1000, lastAt: 1000 + 499 * 10 });
+  assert.deepEqual([e.detail.consumer, e.detail.consumerInstance, e.detail.provider, e.detail.interface, e.detail.user, e.detail.tool],
+    [g.consumer, g.consumerInstanceId, g.provider, g.interface, g.userId, 'stop_process']);
+  assert.equal(agg.size, 0, 'the window ends empty');
+});
+
+test('F6: varying requests (tools, reasons) can\'t grow the table past the per-caller budget or the global bound; nothing is dropped', async () => {
+  const out: Array<Record<string, any>> = [];
+  const agg = new RefusalAggregator(async (e) => { out.push(e as never); }, () => 1, { timers: false, max: 64 });
+  const g = grantRef();
+  for (let i = 0; i < 5000; i++) agg.add(g, i % 2 ? 'tool-not-granted' : 'unknown-method', `tool_${i}`);
+  assert.equal(agg.size, REFUSAL_KEYS_PER_CALLER + 1, 'one caller: its budget plus one varied entry');
+  // Many callers: the global bound holds, the rest folds into one overflow entry.
+  for (let c = 0; c < 200; c++) for (let i = 0; i < 5; i++) agg.add({ ...g, consumerInstanceId: `io.flood.app-${c}` }, 'unknown-method', `t${i}`);
+  assert.ok(agg.size <= 64 + 1, `bounded (${agg.size})`);
+  await agg.flush();
+  const total = out.reduce((n, e: any) => n + e.detail.count, 0);
+  assert.equal(total, 5000 + 200 * 5, 'every refusal counted in some entry');
+  assert.ok(out.some((e: any) => e.detail.aggregated === 'varied' && e.detail.consumerInstance === g.consumerInstanceId));
+  assert.ok(out.some((e: any) => e.detail.aggregated === 'overflow'));
+});
+
+test('F6: refusals never reach the execution trail, so a flood can\'t evict interface.call successes', async () => {
+  const h = harness(() => jsonAnswer({ jsonrpc: '2.0', id: 1, result: { content: [] } }));
+  // A real granted call, then a flood of refused requests (the route audits a refusal before forwarding).
+  assert.equal((await delegated(h, rpc('tools/call', 1, { name: 'list_windows', arguments: {} }))).status, 200);
+  const { auditRefusal } = await import('../src/lib/access/mcpDelegation.ts');
+  for (let i = 0; i < 3000; i++) await auditRefusal(h.deps, grantRef(), i % 3 ? 'tool-not-granted' : 'malformed', `x${i}`);
+  await tick();
+  assert.deepEqual(h.calls.map((c) => [c.action, c.detail.result]), [['interface.call', 'allowed']], 'the execution trail holds the call only');
+  await h.deps.refusals.flush();
+  assert.ok(h.refusals.length <= REFUSAL_KEYS_PER_CALLER + 1, `refusals aggregated (${h.refusals.length} entries)`);
+  assert.equal(h.refusals.reduce((n, e) => n + e.detail.count, 0), 3000);
 });

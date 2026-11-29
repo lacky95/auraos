@@ -60,14 +60,15 @@ export type ApprovalOutcome = 'approved' | 'denied' | 'expired' | 'cancelled' | 
  * the moment a request is shown and again for every new request: for
  * KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into its
  * fields, Esc), and for POINTER_GUARD_MS clicks and taps on its buttons.
- * Approve stays disabled, with a countdown, until the keyboard guard ends.
- * Someone still typing elsewhere can't answer a dialog that pops up under
- * their keystrokes.
+ * Approve takes a click or tap once the pointer guard is over (owner,
+ * 2026-11-29), a key only once the keyboard guard is over; its label counts
+ * the keyboard guard down. Someone still typing elsewhere can't answer a
+ * dialog that pops up under their keystrokes.
  */
 export const KEYBOARD_GUARD_MS = 3000;
 export const POINTER_GUARD_MS = 1000;
 
-/** Approve's label: `APPROVE (3)` … `APPROVE (1)` while the keyboard guard runs, then `APPROVE`. */
+/** Approve's label: `APPROVE (3)` … `APPROVE (1)` while the keyboard guard runs (no key reaches it), then `APPROVE`. */
 export function approveLabel(leftMs: number): string {
   return leftMs > 0 ? `APPROVE (${Math.ceil(leftMs / 1000)})` : 'APPROVE';
 }

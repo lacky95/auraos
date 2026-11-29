@@ -11,8 +11,13 @@
  *     the moment it is shown and again for each new request: for
  *     KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into a
  *     field, Tab, Esc), and for POINTER_GUARD_MS clicks and taps on its
- *     buttons; Approve stays disabled with a countdown until the keyboard
- *     guard ends;
+ *     buttons. Approve takes a click or tap after the pointer guard; by
+ *     keyboard only after the keyboard guard, which its label counts down;
+ *   - a password or policy dialog is unguarded only when the shell itself
+ *     sees it as human-initiated: the verified Settings window sent it AND
+ *     the page has a live user gesture (navigator.userActivation, which an
+ *     activation in the Settings frame propagates to the desktop). Any other
+ *     request gets the same guards; a message never claims it;
  *   - Tab and Shift+Tab cycle through the dialog's own controls only;
  *   - ←/→ and ↑/↓ move between the answer buttons;
  *   - Enter activates the focused button; in a field it is the mode's primary
@@ -36,7 +41,7 @@
  * choices are rebuilt from the server's view each time the request is shown
  * and cleared on Deny, Later, settle and every hide: nothing is cached.
  */
-import { approvalBelongsToSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
+import { approvalBelongsToSender, isSettingsSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import {
   APPROVAL_ID_RE, EXPIRY_LABELS, KEYBOARD_GUARD_MS, POINTER_GUARD_MS, approvalReply, approveLabel, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
@@ -154,6 +159,7 @@ export function initOwnerDialog(): void {
   /** Whether the last close was ours; any other close is the browser's and ends the request as a no. */
   let closedByUs = false;
   function hide(): void {
+    guard = null;
     if (!dlg?.open) return;
     closedByUs = true;
     dlg.close();
@@ -215,18 +221,34 @@ export function initOwnerDialog(): void {
     choicesBox.hidden = false;
   }
 
-  /** Approve: after the keyboard guard (counting down until then), not host-only, and with a tool ticked when tools are offered. */
+  /**
+   * Approve: clickable after the pointer guard, not host-only, with a tool ticked when tools are offered.
+   * Its label counts the keyboard guard down: until then no key reaches it.
+   */
   function updateApprove(): void {
     if (!shown || !submit) return;
     const view = queue.get(shown.id)?.view;
     const needsItem = !!view?.display.choices?.items;
-    submit.textContent = approveLabel(shown.ready ? 0 : shown.keysUntil - Date.now());
+    submit.textContent = approveLabel(guard ? guard.keysUntil - Date.now() : 0);
     submit.disabled = !shown.ready || shown.hostOnly || (needsItem && tickedItems().length === 0);
   }
 
-  /** The guards of the shown request (no request shown: none). */
-  const keysGuarded = (): boolean => !!shown && Date.now() < shown.keysUntil;
-  const pointerGuarded = (): boolean => !!shown && Date.now() < shown.pointerUntil;
+  /**
+   * The guards of what the dialog shows now (an approval always; a password
+   * or policy dialog unless the shell saw it as human-initiated). Null: none.
+   */
+  let guard: { keysUntil: number; pointerUntil: number } | null = null;
+  const armGuards = (at: number) => { guard = { keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS }; };
+  const keysGuarded = (): boolean => !!guard && Date.now() < guard.keysUntil;
+  const pointerGuarded = (): boolean => !!guard && Date.now() < guard.pointerUntil;
+  /** A pointer click or tap on the submit button after the pointer guard: its form submit may answer during the keyboard guard. */
+  let pointerSubmit = false;
+  /** Human initiation, as the shell sees it (never as a message claims it): the verified Settings window plus a live user gesture. */
+  const humanInitiated = (ev: AuraChannelEvent): boolean => {
+    try {
+      return isSettingsSender(ev.sender) && (window.navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation?.isActive === true;
+    } catch { return false; }
+  };
 
   function finish(result: { ok: true } | { ok: false; error?: string }): void {
     const req = pending;
@@ -259,9 +281,9 @@ export function initOwnerDialog(): void {
   const queue = new Map<string, { view: ApprovalDialogView; waiters: Waiter[] }>();
   /** The approval in the dialog now. */
   let shown: {
-    id: string; ready: boolean; hostOnly: boolean;
-    /** Until when every key is ignored, and clicks and taps on the buttons. */
-    keysUntil: number; pointerUntil: number;
+    id: string;
+    /** The pointer guard is over: Approve takes a click (a key only once the keyboard guard is over too). */
+    ready: boolean; hostOnly: boolean;
     expiry: ReturnType<typeof setTimeout>; wake: ReturnType<typeof setTimeout>; tick: ReturnType<typeof setInterval>;
   } | null = null;
   let busy = false;
@@ -410,15 +432,15 @@ export function initOwnerDialog(): void {
     submit.disabled = true;
     const at = Date.now();
     const id = view.id;
+    armGuards(at);
     shown = {
-      id, ready: false, hostOnly, keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS,
-      wake: setTimeout(() => {
+      id, ready: false, hostOnly,
+      wake: setTimeout(() => { if (shown?.id === id) { shown.ready = true; updateApprove(); } }, POINTER_GUARD_MS),
+      tick: setInterval(() => {
         if (shown?.id !== id) return;
-        shown.ready = true;
-        clearInterval(shown.tick);
         updateApprove();
-      }, KEYBOARD_GUARD_MS),
-      tick: setInterval(() => { if (shown?.id === id) updateApprove(); }, 250),
+        if (!keysGuarded()) clearInterval(shown.tick);
+      }, 250),
       expiry: setTimeout(() => settle(id, 'expired'), Math.max(0, view.expiresAt - at)),
     };
     updateApprove();
@@ -469,10 +491,11 @@ export function initOwnerDialog(): void {
     error.hidden = false;
   }
 
-  async function decide(decision: 'approve' | 'deny', block = false): Promise<void> {
+  async function decide(decision: 'approve' | 'deny', block = false, viaPointer = false): Promise<void> {
     const now = shown;
     if (!now || busy || !error || !submit) return;
-    if (decision === 'approve' && (submit.disabled || !now.ready || Date.now() < now.keysUntil)) return;
+    // A click or tap after the pointer guard; a key only after the keyboard guard.
+    if (decision === 'approve' && (submit.disabled || !now.ready || (!viaPointer && keysGuarded()))) return;
     const view = queue.get(now.id)?.view;
     if (!view) return;
     const body: Record<string, unknown> = {};
@@ -606,13 +629,21 @@ export function initOwnerDialog(): void {
       hint.textContent = describeRules(rules);
       submit.textContent = 'CHANGE';
     }
-    dlg.showModal();
-    current?.focus();
+    // Unguarded only when the shell saw a human start it (verified Settings + a live gesture).
+    if (humanInitiated(ev)) {
+      guard = null;
+      dlg.showModal();
+      current?.focus();
+    } else {
+      armGuards(Date.now());
+      dlg.showModal();
+      dlg.focus();
+    }
   }
 
   /** The mode's primary action: Approve (only once it is enabled), or the password and policy change. */
-  async function primary(): Promise<void> {
-    if (shown) { void decide('approve'); return; }
+  async function primary(viaPointer = false): Promise<void> {
+    if (shown) { void decide('approve', false, viaPointer); return; }
     const req = pending;
     if (!req || !current || !next || !confirm || !submit || submit.disabled) return;
     if (!current.value) { showError('Enter your current password.'); current.focus(); return; }
@@ -723,8 +754,11 @@ export function initOwnerDialog(): void {
   // The pointer guard: a click or tap on a button does nothing; during the keyboard
   // guard neither does a keyboard-made one (no pointer: `detail` 0).
   dlg.addEventListener('click', (e) => {
-    if (!(e.target as Element | null)?.closest?.('button')) return;
-    if (pointerGuarded() || (keysGuarded() && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    const button = (e.target as Element | null)?.closest?.('button');
+    if (!button) return;
+    if (pointerGuarded() || (keysGuarded() && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    // A real click or tap on Approve during the keyboard guard: its submit may answer.
+    pointerSubmit = button === submit && e.detail > 0;
   }, { capture: true });
   // The browser's close request (Android back, a CloseWatcher) is Esc too, so not
   // during the keyboard guard. If it closes the dialog without asking, the open
@@ -737,5 +771,11 @@ export function initOwnerDialog(): void {
   clientSession()?.onChange?.(() => { if (locked()) hideForLock(); else pump(); });
   window.addEventListener('focus', () => pump());
   void pollApprovals();
-  form.addEventListener('submit', (e) => { e.preventDefault(); if (!keysGuarded()) void primary(); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const viaPointer = pointerSubmit;
+    pointerSubmit = false;
+    if (keysGuarded() && !viaPointer) return;
+    void primary(viaPointer);
+  });
 }

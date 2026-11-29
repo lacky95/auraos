@@ -271,13 +271,18 @@ acts as your app, never as the owner. Sidecars and calls without a token get
 nothing. The first successful use notifies the owner once.
 
 **Audit.** The owner's decisions (requests, approvals, revocations, expiry,
-first use) are in the admin trail. Every delegated call and refusal goes to
-its own interface-call trail with its own cap, so calls never push owner
-changes out: consumer and instance, provider and interface, tool, user and
-result, never arguments or results. Settings → Notifications & access → Audit
-shows both (INTERFACE CALLS filters by consumer, provider and tool, and shows
-how many entries were written, kept and trimmed); `aura admin audit --stream
-interface` is the same on the CLI.
+first use) are in the admin trail. Every delegated call goes to its own
+interface-call trail with its own cap, so calls never push owner changes out:
+consumer and instance, provider and interface, tool, user and result, never
+arguments or results. Refused requests go to a third trail of their own,
+aggregated: identical refusals (same caller instance, interface, user, reason
+and tool) within a minute are one entry with a count and the first and last
+time; a caller that varies its requests gets a bounded number of entries, the
+rest folded into one. So refusals can never push calls out. Settings →
+Notifications & access → Audit shows all three (INTERFACE CALLS and REFUSED
+REQUESTS filter by consumer, provider and tool, and show how many entries were
+written, kept and trimmed); `aura admin audit --stream interface` (or
+`--stream interface-refusals`) is the same on the CLI.
 
 **It ends** when you revoke it, when it expires, when either app is
 uninstalled or reinstalled, when your app drops the `consumes[]` entry, or

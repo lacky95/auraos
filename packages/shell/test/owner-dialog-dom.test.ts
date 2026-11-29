@@ -311,26 +311,78 @@ test('a close the browser does on its own (no cancel event) ends the approval as
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
 });
 
-test('the password dialog: focus on the field, Enter submits there, Esc cancels', async () => {
+/** What `navigator.userActivation` says (the shell's own read of a user gesture); undefined = none. */
+function gesture(active: boolean | undefined): void {
+  if (active === undefined) { delete (dom.navigator as unknown as Record<string, unknown>)['userActivation']; return; }
+  Object.defineProperty(dom.navigator, 'userActivation', { value: { isActive: active, hasBeenActive: active }, configurable: true });
+}
+
+const settingsOrigin = 'https://settings1a2b3c4d--aura-shell.test';
+const settingsPosts: unknown[] = [];
+const settingsWindow = { postMessage: (m: unknown) => settingsPosts.push(m), parent: dom, closed: false };
+{
   const settings = dom.document.createElement('iframe');
-  const settingsOrigin = 'https://settings1a2b3c4d--aura-shell.test';
-  const settingsPosts: unknown[] = [];
-  const settingsWindow = { postMessage: (m: unknown) => settingsPosts.push(m), parent: dom, closed: false };
   Object.assign(settings.dataset, { auraHostFrame: '1', auraAppId: 'com.aura.settings', auraFrameOrigin: settingsOrigin, auraSystemApp: '1' });
   Object.defineProperty(settings, 'contentWindow', { value: settingsWindow });
   dom.document.querySelector('.app-slot')!.appendChild(settings);
-  dom.dispatchEvent(new dom.MessageEvent('message', {
-    data: { type: 'aura.account.password.request', requestId: 'p1' }, origin: settingsOrigin, source: settingsWindow as never,
-  }));
-  await until(() => dlg.open, 'dialog open');
-  assert.equal(focused()?.id, current.id);
-  key('Enter');
-  assert.equal($('aura-owner-password-error').textContent, 'Enter your current password.', 'Enter in a field is the primary action');
-  key('Tab', { shiftKey: true });
-  assert.equal(focused()?.id, approve.id, 'Shift+Tab from the first field wraps to the last button');
-  key('Escape');
-  await closed();
-  assert.deepEqual(settingsPosts, [{ type: 'aura.account.password.result', requestId: 'p1', ok: false, error: 'cancelled' }]);
+}
+const fromSettings = (data: Record<string, unknown>) =>
+  dom.dispatchEvent(new dom.MessageEvent('message', { data, origin: settingsOrigin, source: settingsWindow as never }));
+
+test('the password dialog: focus on the field, Enter submits there, Esc cancels', async () => {
+  gesture(true);
+  settingsPosts.splice(0);
+  try {
+    fromSettings({ type: 'aura.account.password.request', requestId: 'p1' });
+    await until(() => dlg.open, 'dialog open');
+    assert.equal(focused()?.id, current.id, 'human-initiated: the field, unguarded');
+    key('Enter');
+    assert.equal($('aura-owner-password-error').textContent, 'Enter your current password.', 'Enter in a field is the primary action');
+    key('Tab', { shiftKey: true });
+    assert.equal(focused()?.id, approve.id, 'Shift+Tab from the first field wraps to the last button');
+    key('Escape');
+    await closed();
+    assert.deepEqual(settingsPosts, [{ type: 'aura.account.password.result', requestId: 'p1', ok: false, error: 'cancelled' }]);
+  } finally { gesture(undefined); }
+});
+
+test('owner: a password or policy dialog without a user gesture the shell saw gets the guards (a message never claims initiation)', async () => {
+  for (const [type, extra] of [['aura.account.password.request', {}], ['aura.account.policy.request', { policy: { minLength: 12, requiredClasses: 0, differFromUsername: false } }]] as const) {
+    for (const g of [undefined, false]) {
+      gesture(g);
+      settingsPosts.splice(0);
+      // The message's own claims count for nothing.
+      fromSettings({ type, requestId: `g-${type}-${g}`, userInitiated: true, gesture: true, ...extra });
+      await until(() => dlg.open, 'dialog open');
+      const at = Date.now();
+      assert.equal(focused()?.id, dlg.id, `${type} ${g}: guarded, focus on the dialog`);
+      typeInto(current, 'x');
+      assert.equal(current.value, '', `${type} ${g}: no typing in the first 3 s`);
+      assert.equal(key('Enter'), true);
+      assert.equal(key('Escape'), true);
+      assert.equal(tap(cancel), true, `${type} ${g}: no tap in the first second`);
+      await sleep(20);
+      assert.equal(dlg.open, true);
+      assert.deepEqual(settingsPosts, []);
+      await guardsOver(at);
+      key('Escape');
+      await closed();
+      assert.equal((settingsPosts[0] as { error?: string } | undefined)?.error, 'cancelled');
+    }
+  }
+  gesture(undefined);
+});
+
+test('owner: an app (not Settings) can\'t open the password or policy dialog at all, with or without a gesture', async () => {
+  for (const g of [undefined, true]) {
+    gesture(g);
+    posts.splice(0);
+    fromApp({ type: 'aura.account.password.request', requestId: 'evil1', userInitiated: true });
+    fromApp({ type: 'aura.account.policy.request', requestId: 'evil2', policy: { minLength: 4, requiredClasses: 0, differFromUsername: false } });
+    await sleep(50);
+    assert.equal(dlg.open, false, 'refused before the dialog');
+  }
+  gesture(undefined);
 });
 
 // ── the guards (owner, 2026-11-29): 3 s keyboard, 1 s pointer ─────────────
@@ -379,27 +431,46 @@ test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); f
   assert.ok(Date.now() - at < POINTER_GUARD_MS, 'still inside the pointer guard');
   assert.equal(dlg.open, true);
   assert.equal(decisions.length, 0, 'nothing answered');
-  // After the pointer guard, still inside the keyboard guard.
+  // After the pointer guard, still inside the keyboard guard: Approve takes a click, never a key.
   await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
   assert.ok(Date.now() - at < KEYBOARD_GUARD_MS - 500);
-  assert.equal(approve.disabled, true, 'Approve waits for the keyboard guard');
-  assert.match(approve.textContent ?? '', /^APPROVE \([12]\)$/);
+  assert.equal(approve.disabled, false, 'Approve is clickable after the pointer guard');
+  assert.match(approve.textContent ?? '', /^APPROVE \([12]\)$/, 'its label still counts the keyboard guard down');
+  approve.focus();
+  assert.equal(focused()?.id, approve.id);
+  assert.equal(key('Enter'), true);
+  assert.equal(key(' '), true);
+  assert.equal(key(' ', { type: 'keyup' }), true);
   assert.equal(key('Escape'), true);
+  approve.click();
   cancel.click();
   await sleep(20);
-  assert.equal(dlg.open, true, 'Esc and a keyboard-made click still do nothing');
+  assert.equal(dlg.open, true, 'Enter, Space, Esc and keyboard-made clicks still do nothing');
   assert.equal(decisions.length, 0);
   // Both guards over.
   await guardsOver(at);
   assert.equal(approve.textContent, 'APPROVE');
   assert.equal(approve.disabled, false);
-  assert.equal(focused()?.id, current.id, 'the end of the guard moves no focus');
+  assert.equal(focused()?.id, approve.id, 'the end of the guard moves no focus (Approve, where the test put it)');
   typeInto(current, 'p');
   assert.equal(current.value, 'p', 'typing works now');
   current.value = PW;
   key('Enter');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['password']]), [[view.id, 'approve', PW]]);
+});
+
+test('guards: a tap on Approve counts after 1 s, inside the keyboard guard (owner: clickable after the pointer guard)', async () => {
+  const view = approval();
+  const at = await serve(view);
+  assert.equal(approve.disabled, true, 'not during the pointer guard');
+  tap(approve);
+  await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
+  assert.ok(Date.now() - at < KEYBOARD_GUARD_MS - 500);
+  assert.equal(approve.textContent, 'APPROVE (2)');
+  assert.equal(tap(approve), false, 'a real tap is not swallowed');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'approve']]);
 });
 
 test('guards: a tap on Deny counts after 1 s, inside the keyboard guard', async () => {
@@ -426,7 +497,7 @@ test('guards: a new request starts both again (the next in the queue, and a Revi
   assert.equal(key('Escape'), true);
   await sleep(Math.max(0, at + KEYBOARD_GUARD_MS + 100 - Date.now()));
   assert.equal(dlg.open, true, 'the first request\'s guard ending does not end the new one\'s');
-  assert.equal(approve.disabled, true);
+  assert.match(approve.textContent ?? '', /^APPROVE \(\d\)$/, 'the new request\'s keyboard guard still runs');
   key('Escape');
   await sleep(20);
   assert.equal(dlg.open, true);

@@ -224,13 +224,13 @@ export function auditMatches(e: AuditEntryDto, o: Pick<AuditOpts, 'consumer' | '
  */
 async function auditCmd(opts: AuditOpts): Promise<void> {
   const stream = opts.stream ?? 'admin';
-  if (stream !== 'admin' && stream !== 'interface') fail('--stream is admin or interface');
+  if (stream !== 'admin' && stream !== 'interface' && stream !== 'interface-refusals') fail('--stream is admin, interface or interface-refusals');
   if (stream === 'admin' && (opts.consumer || opts.provider || opts.tool)) fail('--consumer / --provider / --tool apply to --stream interface');
   const q = new URLSearchParams({ limit: opts.limit });
   if (stream !== 'admin') q.set('stream', stream);
   if (opts.before) q.set('before', opts.before);
   const r = await api.get<{ entries: AuditEntryDto[]; retention?: AuditRetentionDto; unwritten?: number }>(`/api/admin/audit?${q}`);
-  const entries = stream === 'interface' ? r.entries.filter((e) => auditMatches(e, opts)) : r.entries;
+  const entries = stream === 'admin' ? r.entries : r.entries.filter((e) => auditMatches(e, opts));
   if (entries.length === 0) info(r.entries.length ? `none of the ${r.entries.length} entries read matches` : 'no audit entries');
   else if (stream === 'admin') {
     console.log(table(entries.map((e) => ({
@@ -245,7 +245,9 @@ async function auditCmd(opts: AuditOpts): Promise<void> {
     const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '-');
     console.log(table(entries.map((e) => {
       const x = e.detail ?? {};
-      const result = e.action === 'interface.refused' ? `refused${x['reason'] ? `: ${s(x['reason'])}` : ''}` : `${s(x['result'] ?? e.outcome)}${x['status'] ? ` (${s(x['status'])})` : ''}`;
+      // F6: a refusal entry aggregates identical refusals of one window (`count`, `firstAt`..`lastAt`).
+      const times = typeof x['count'] === 'number' && x['count'] > 1 ? ` ×${s(x['count'])}` : '';
+      const result = e.action === 'interface.refused' ? `refused${x['reason'] ? `: ${s(x['reason'])}` : ''}${times}` : `${s(x['result'] ?? e.outcome)}${x['status'] ? ` (${s(x['status'])})` : ''}`;
       return {
         TIME: fmtTime(e.at),
         ACTION: e.action,

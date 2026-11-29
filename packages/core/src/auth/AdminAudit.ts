@@ -39,6 +39,16 @@ export const AUDIT_MAXLEN = 10_000;
 export const INTERFACE_AUDIT_KEY = 'audit:interface';
 export const INTERFACE_AUDIT_MAXLEN = 50_000;
 
+/**
+ * D112 (owner, F6): refused delegated requests, aggregated (one entry per
+ * caller, target, reason and tool per window, with a count and the first and
+ * last occurrence) in a retention of their own, so a consumer sending refused
+ * requests can never push `interface.call` executions out of `audit:interface`.
+ * Counted like it.
+ */
+export const INTERFACE_REFUSAL_AUDIT_KEY = 'audit:interface:refused';
+export const INTERFACE_REFUSAL_AUDIT_MAXLEN = 20_000;
+
 /** Which stream an `AdminAudit` writes, and how it is kept. */
 export interface AuditStreamOptions {
   /** Default `audit:admin`. */

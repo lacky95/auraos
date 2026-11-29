@@ -317,6 +317,7 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
         <span class="acc-title">☰ Audit</span>
         <button class="btn audit-stream" type="button" data-stream="admin" aria-pressed="true">CHANGES</button>
         <button class="btn audit-stream" type="button" data-stream="interface" aria-pressed="false">INTERFACE CALLS</button>
+        <button class="btn audit-stream" type="button" data-stream="interface-refusals" aria-pressed="false">REFUSED REQUESTS</button>
         <button class="btn" id="btn-audit-refresh" type="button">REFRESH</button>
       </div>
       <div class="row-inline" id="audit-filters" hidden>
@@ -332,7 +333,7 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
       </table>
       <div class="row-inline"><button class="btn" id="btn-audit-older" type="button" hidden>OLDER</button><span class="acc-note" id="audit-count"></span></div>
       <p class="acc-note" id="audit-note-admin">Who changed what: you (<code>user:&lt;id&gt;</code>, also for an app's request you approved), the host <code>operator</code>, or AuraOS (<code>system</code>). Approvals, grant changes and revocations, including interface grants (requested, approved, revoked, expired, first use).</p>
-      <p class="acc-note" id="audit-note-interface" hidden>Every call an app made through an interface grant, and every refusal: the consumer app and instance, the provider's interface, the tool, the user and the result. Never the call's arguments or results. The filters apply to the entries loaded here; OLDER loads more.</p>
+      <p class="acc-note" id="audit-note-interface" hidden>Every call an app made through an interface grant: the consumer app and instance, the provider's interface, the tool, the user and the result. Refused requests are counted under REFUSED REQUESTS (identical ones per minute as one row, in their own retention, so they never push calls out). Never the call's arguments or results. The filters apply to the entries loaded here; OLDER loads more.</p>
     </section>
 
     <p id="status"></p>
@@ -427,6 +428,17 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
               el('span', { class: `pill ${e.action === 'interface.call' && x.result === 'allowed' ? 'on' : 'off'}` }, res)];
           },
         },
+        // Owner F6: refusals aggregated per caller, target, reason and tool per minute, in their own retention.
+        'interface-refusals': {
+          cols: ['LAST', 'CONSUMER', 'INTERFACE', 'TOOL', 'USER', 'REASON', 'COUNT', 'FIRST'],
+          row: (e) => {
+            const x = det(e);
+            const why = x.aggregated === 'varied' ? 'various (folded)' : x.aggregated === 'overflow' ? 'various callers (folded)' : (x.reason ?? '—');
+            return [fmt(x.lastAt ?? e.at), el('span', { title: x.consumerInstance ?? '' }, x.consumer ?? '—'),
+              code(`${x.provider ?? '?'}/${x.interface ?? '?'}`), code(x.tool ?? '—'), x.user ?? '—',
+              el('span', { class: 'pill off' }, why), String(x.count ?? 1), fmt(x.firstAt ?? e.at)];
+          },
+        },
       };
       const audit = { stream: 'admin', entries: [], before: null, more: false, retention: null, unwritten: 0 };
       const filters = () => ({ consumer: $('audit-f-consumer').value.trim(), provider: $('audit-f-provider').value.trim(), tool: $('audit-f-tool').value.trim() });
@@ -448,7 +460,7 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
       }
       function renderAudit() {
         const def = AUDIT_STREAMS[audit.stream];
-        const iface = audit.stream === 'interface';
+        const iface = audit.stream !== 'admin';
         $('audit-head').replaceChildren(...def.cols.map((c) => el('th', {}, c)));
         $('audit-filters').hidden = !iface;
         $('audit-note-admin').hidden = iface;

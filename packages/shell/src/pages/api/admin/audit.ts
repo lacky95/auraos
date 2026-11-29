@@ -12,6 +12,10 @@ import { unwrittenCallAudits } from '../../../lib/access/mcpDelegation.ts';
  *   GET ?stream=interface&limit=…[&before=<entry id>]
  *     → { stream: 'interface', entries: AuditEntry[],
  *         retention: { key, cap, written, retained, trimmed, oldest }, unwritten }
+ *   GET ?stream=interface-refusals&limit=…[&before=<entry id>]
+ *     → the same shape for `audit:interface:refused` (owner F6): refused delegated
+ *       requests, one entry per caller, target, reason and tool per minute, with
+ *       `count`, `firstAt`, `lastAt` (and `aggregated: varied|overflow` for folds)
  *
  * D112 (owner decision 9 A): delegated interface calls and refusals
  * (`interface.call`, `interface.refused`) are the execution trail
@@ -30,16 +34,18 @@ export const GET: APIRoute = async (ctx) => {
   const limit = Number(ctx.url.searchParams.get('limit') ?? 100);
   const before = ctx.url.searchParams.get('before') ?? undefined;
   const stream = ctx.url.searchParams.get('stream') ?? 'admin';
-  if (stream !== 'admin' && stream !== 'interface') {
-    return jsonResponse({ error: 'unknown-stream', message: 'stream is admin (default) or interface' }, 400);
+  if (stream !== 'admin' && stream !== 'interface' && stream !== 'interface-refusals') {
+    return jsonResponse({ error: 'unknown-stream', message: 'stream is admin (default), interface or interface-refusals' }, 400);
   }
   const actor = await ownerAction(ctx, {
     action: 'admin.read', payload: { view: 'audit', stream, limit }, level: 'session',
-    title: stream === 'interface' ? 'Show the interface call trail (calls through interface grants)' : 'Show the audit trail',
+    title: stream === 'admin' ? 'Show the audit trail' : stream === 'interface' ? 'Show the interface call trail (calls through interface grants)'
+      : 'Show the refused interface requests (calls through interface grants)',
   });
   if (actor instanceof Response) return actor;
   const svc = core.getAuthServices();
   if (stream === 'admin') return jsonResponse({ entries: await svc.audit.list(limit, { before }) });
-  const [entries, retention] = await Promise.all([svc.interfaceAudit.list(limit, { before }), svc.interfaceAudit.retention()]);
+  const trail = stream === 'interface' ? svc.interfaceAudit : svc.interfaceRefusalAudit;
+  const [entries, retention] = await Promise.all([trail.list(limit, { before }), trail.retention()]);
   return jsonResponse({ stream, entries, retention, unwritten: unwrittenCallAudits() });
 };

@@ -10,7 +10,10 @@ import { join } from 'node:path';
 import { defaultRedis } from '@aura/kv-store';
 import { getAppManager } from '../app-manager/AppManager.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
-import { AdminAudit, IDENTITY_AUDIT_ACTIONS, INTERFACE_AUDIT_KEY, INTERFACE_AUDIT_MAXLEN, operatorAttribution } from './AdminAudit.js';
+import {
+  AdminAudit, IDENTITY_AUDIT_ACTIONS, INTERFACE_AUDIT_KEY, INTERFACE_AUDIT_MAXLEN, INTERFACE_REFUSAL_AUDIT_KEY, INTERFACE_REFUSAL_AUDIT_MAXLEN,
+  operatorAttribution,
+} from './AdminAudit.js';
 import { ApiKeyStore } from './ApiKeyStore.js';
 import { ClientSessionStore } from './ClientSessions.js';
 import { Authorizer } from './Authorizer.js';
@@ -25,7 +28,7 @@ import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/Securit
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 11;
+export const AUTH_SERVICES_VERSION = 12;
 
 export interface AuthServices {
   version: number;
@@ -34,6 +37,8 @@ export interface AuthServices {
   audit: AdminAudit;
   /** D112 (owner decision 9 A): delegated interface calls and refusals, a stream of their own (`audit:interface`). */
   interfaceAudit: AdminAudit;
+  /** D112 F6: aggregated refusals of delegated requests, their own retention. */
+  interfaceRefusalAudit: AdminAudit;
   authorizer: Authorizer;
   /** Phase 5: lock state per shell client (tab). Not a credential. */
   clientSessions: ClientSessionStore;
@@ -122,6 +127,9 @@ export function getAuthServices(): AuthServices {
     version: AUTH_SERVICES_VERSION, grants, apiKeys: new ApiKeyStore(redis), audit, authorizer,
     interfaceAudit: new AdminAudit(redis, Date.now, undefined, {
       key: INTERFACE_AUDIT_KEY, maxlen: INTERFACE_AUDIT_MAXLEN, exactTrim: true, counted: true,
+    }),
+    interfaceRefusalAudit: new AdminAudit(redis, Date.now, undefined, {
+      key: INTERFACE_REFUSAL_AUDIT_KEY, maxlen: INTERFACE_REFUSAL_AUDIT_MAXLEN, exactTrim: true, counted: true,
     }),
     clientSessions,
     users, identity, loginSessions, setupTickets,
