@@ -394,6 +394,7 @@ every field `aura dev validate` notes is environment-bound here.
 | `provides` | requirement | the interfaces the app offers ([Interfaces](/docs/interfaces)) |
 | `consumes` | requirement | the interfaces the app needs (the resolution report) |
 | `hosts` | requirement | App Hosts of the app or of a sidecar, each its own origin |
+| `composition` | requirement | what other apps may do with this app (D104: `view`, `embed`); a target's refusal; never a grant by itself |
 | `repository` | informational | where the source is developed (`aura dev checkout`) |
 | `source` | requirement | the release's default source mode (a `closed` install is read-only) |
 | `publish` | informational | defaults for `aura nexus publish` |
