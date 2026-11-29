@@ -536,18 +536,68 @@ const r = await os.approvals.request({ approvalId: body.approvalId });   // from
 if (r.approved) await fetch(url, { method: 'POST', headers: approvalHeader(r.approvalId!) });
 ```
 
-### Errors: `OsError`
+## Handling errors
 
-Every module throws `OsError { status, code, message }` (`status` 0 = no
-HTTP answer). The named classes (`StorageError`, `UserError`,
-`UserConfirmError`, `NotificationsError`, `OsSidecarError`,
+Every module throws `OsError` (`status` 0 = no HTTP answer: no network, a call
+made outside AuraOS, a bad argument). The named classes (`StorageError`,
+`UserError`, `UserConfirmError`, `NotificationsError`, `OsSidecarError`,
 `IntentRejectedError`) extend it, so old `instanceof` checks keep working.
+
+| Field | What it is |
+|---|---|
+| `status` | the HTTP status of the OS answer, `0` when there was none |
+| `code` | the answer's `error`: a short closed code (else `http-<status>`, or `no-response`). **Branch on this.** |
+| `message` | `<what> → <status> <message> — <hint>`, for people and logs; never parse it |
+| `reason` | an access refusal's reason (`missing-permission`, `wrong-target`, …) |
+| `category` | what you may do about it (`missing-declaration`, `missing-permission`, `needs-approval`, `not-grantable`, `needs-setup`, …) |
+| `hint` | the fix, one line |
+| `docs` | where the docs explain it |
+| `permission`, `holder` | the missing permission, and who has to hold it (`caller`, `target`, `owner-grant`) |
+| `manifestField` | the manifest field to change, e.g. `permissions[]` |
+| `target`, `policy`, `capability` | the app you named, a security option, a tool |
+| `details` | further facts (validation issues and the like) |
+
+Each fact is there only when it applies and your app may know it: AuraOS never
+tells an app another app's facts, a credential or a host path. Every code is
+explained in [Errors by code](/docs/reference/errors).
+
+The facts are read from the answer by `context`, `credentials`, `approvals`,
+`permissions`, `setup` and `getState`. The other modules (`storage`,
+`notifications`, `user`, `intents`, the OS sidecars, the flat calls) set
+`status` and `code` only; `OsSidecarError` also sets `permission` on a 403, and
+`IntentRejectedError` a `hint`.
 
 ```ts
 import { OsError } from '@aura/app-sdk';
-try { await os.storage.set('k', v); }
-catch (e) { if (e instanceof OsError && e.status === 403) showReadOnly(); else throw e; }
+
+try {
+  const r = await os.credentials.request({ name: 'GITHUB_TOKEN', label: 'GitHub token' });
+  // …
+} catch (e) {
+  if (!(e instanceof OsError)) throw e;
+  switch (e.category) {
+    case 'missing-declaration':          // your manifest lacks it: a bug in this app
+      console.error(`declare ${e.permission} in ${e.manifestField}`); throw e;
+    case 'missing-permission':           // the owner has not granted it (yet)
+      showNotice(`This feature needs the owner to grant ${e.permission}.`); return;
+    case 'needs-approval':               // ask the owner, then send the request again
+      return askOwnerAndRetry();
+    case 'not-grantable':                // a boundary: do it another way
+      hideFeature(); return;
+    default:
+      if (e.status === 0) return retryLater();   // no answer at all
+      throw e;
+  }
+}
 ```
+
+- Branch on `code` and `category`, never on `message`: the wording changes.
+- Show `hint` to the person who can act on it (the owner for a grant, the
+  developer for a manifest field); log the rest.
+- `category` and the other facts are absent on older answers and in the
+  modules above: keep a default branch, and fall back to `code` and `status`.
+- Ask before you act: `osClient.permissions.has(…)` hides a feature the owner
+  has not granted instead of failing on click.
 
 ## Loose exports
 
