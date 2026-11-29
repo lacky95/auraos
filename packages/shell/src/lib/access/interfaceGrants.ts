@@ -462,31 +462,72 @@ function protectedEntry(o: Record<string, unknown>): boolean {
  * state as "protected window", and every reference to it (focused,
  * maximized) cleared. Generic: it walks the whole result.
  */
+/**
+ * Every protected entry (by app, instance or parent instance) in `v`,
+ * reduced to its state as "protected window"; the view and activity ids it
+ * had are collected in `hidden`. Generic: it walks the whole value.
+ */
+function reduceProtected(v: unknown, hidden: Set<string>): unknown {
+  if (Array.isArray(v)) return v.map((x) => reduceProtected(x, hidden));
+  if (!isRecord(v)) return v;
+  if (protectedEntry(v)) {
+    if (typeof v['viewId'] === 'string') hidden.add(v['viewId']);
+    if (typeof v['activityId'] === 'string') hidden.add(v['activityId']);
+    return {
+      protected: true, title: PROTECTED_TITLE,
+      ...(typeof v['state'] === 'string' ? { state: v['state'] } : {}),
+      ...(typeof v['workspaceId'] === 'string' ? { workspaceId: v['workspaceId'] } : {}),
+    };
+  }
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, reduceProtected(x, hidden)]));
+}
+
+/** Every string that names a hidden view, as null. */
+function unreference(v: unknown, hidden: ReadonlySet<string>): unknown {
+  if (typeof v === 'string' && hidden.has(v)) return null;
+  if (Array.isArray(v)) return v.map((x) => unreference(x, hidden));
+  if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unreference(x, hidden)]));
+  return v;
+}
+
 export function redactSnapshot(result: unknown): unknown {
   if (!isRecord(result)) return result;
   const hidden = new Set<string>();
-  const walk = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(walk);
-    if (!isRecord(v)) return v;
-    if (protectedEntry(v)) {
-      if (typeof v['viewId'] === 'string') hidden.add(v['viewId']);
-      if (typeof v['activityId'] === 'string') hidden.add(v['activityId']);
-      return {
-        protected: true, title: PROTECTED_TITLE,
-        ...(typeof v['state'] === 'string' ? { state: v['state'] } : {}),
-        ...(typeof v['workspaceId'] === 'string' ? { workspaceId: v['workspaceId'] } : {}),
-      };
-    }
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+  const parts = Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, reduceProtected(x, hidden)]));
+  return unreference(parts, hidden);
+}
+
+/**
+ * An `os` KV value for a delegated principal (GET /api/kv/os/<key>):
+ *   workspaces  each workspace's `activities[viewId]` (the user's window
+ *               names) keeps only its layout flag for a view the kernel
+ *               places on a protected app, or can't place at all (fail
+ *               closed); members and layout geometry are ids and numbers
+ *   any other   (the desktop `session`, with titles and history) every
+ *               protected entry reduced as in the snapshot
+ * `viewApp` is the kernel's own record of a view id (an activity's app, or
+ * an activity-less instance's), null when it has none.
+ */
+export function redactOsValue(key: string, value: unknown, viewApp: (viewId: string) => string | null): unknown {
+  const hidden = new Set<string>();
+  const reduced = reduceProtected(value, hidden);
+  if (key !== 'workspaces' || !isRecord(reduced) || !Array.isArray(reduced['workspaces'])) return reduced;
+  const shown = (viewId: string): boolean => {
+    if (hidden.has(viewId) || isProtectedInstanceId(viewId)) return false;
+    const app = viewApp(viewId);
+    return app !== null && !isProtectedApp(app);
   };
-  const parts = Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, walk(x)]));
-  const unref = (v: unknown): unknown => {
-    if (typeof v === 'string' && hidden.has(v)) return null;
-    if (Array.isArray(v)) return v.map(unref);
-    if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unref(x)]));
-    return v;
+  return {
+    ...reduced,
+    workspaces: reduced['workspaces'].map((w) => {
+      if (!isRecord(w) || !isRecord(w['activities'])) return w;
+      const activities = Object.fromEntries(Object.entries(w['activities']).map(([viewId, st]) => {
+        if (shown(viewId) || !isRecord(st)) return [viewId, st];
+        return [viewId, typeof st['maximized'] === 'string' ? { maximized: st['maximized'] } : {}];
+      }));
+      return { ...w, activities };
+    }),
   };
-  return unref(parts);
 }
 
 /**
