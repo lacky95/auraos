@@ -36,7 +36,7 @@ import { containerName, sidecarContainerName } from './names.js';
 import { rawSocketArgs } from '../spawn/networkArgs.js';
 import { SidecarHomeError, isRootInstallation, sidecarIdentityArgs, verifiedNonRootUser } from '../spawn/identityArgs.js';
 import { containerHomeMount } from '../spawn/homeArgs.js';
-import { LOGICAL_HOME_PATH as SHARED_HOME_PATH } from '../../homes/types.js';
+import { APP_HOME_PATH } from '../../homes/types.js';
 import { MOUNT_ROOT_PATH, MY_TOOLS_PATH } from '../spawn/paths.js';
 import { systemTreeMount, systemTreeNodeModules } from '../spawn/systemTreeArgs.js';
 import { envFileLines, withEnvFile } from './envFile.js';
@@ -145,7 +145,7 @@ export function sidecarCreateEnv(req: RuntimeWorkloadCreate, rt: SidecarRuntimeF
   // HOME after the template env (a template can't point it elsewhere while
   // the mount is there); identity last: a template env key can't replace
   // the OS's own values.
-  const argv = { ...plain, ...(spec.inheritHome ? { HOME: SHARED_HOME_PATH } : {}), ...identity };
+  const argv = { ...plain, ...(spec.inheritHome ? { HOME: req.home?.logicalPath ?? APP_HOME_PATH } : {}), ...identity };
   const file = Object.fromEntries(Object.entries(secret).filter(([k]) => !Object.prototype.hasOwnProperty.call(argv, k)));
   return { argv, file };
 }

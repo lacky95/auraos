@@ -254,3 +254,11 @@ test("5-main (VM finding): a member may be granted its own Terminal; the owner U
   const src = readFileSync(new URL("../src/lib/usersAdmin.ts", import.meta.url), "utf8");
   assert.match(src, /ownerUiApp\(appId\) && !SESSION_HOST_APPS\.has\(appId\)/);
 });
+
+test('D116 session contract: revoking a jump grant ends the member\'s open sessions in that app, through the kernel', () => {
+  const src = readFileSync(new URL("../src/lib/usersAdmin.ts", import.meta.url), "utf8");
+  assert.match(src, /change === 'revoke' && access === 'jump' \? await endJumpSessionsIn\(mgr, account\.id, appId\)/);
+  // Only that user's sessions in instances of that app; ended by the kernel (never the shell itself).
+  assert.match(src, /r\.userId !== userId \|\| mgr\.getInstance\(r\.instanceId\)\?\.appId !== appId/);
+  assert.match(src, /await mgr\.endSession\(r\.sessionId\)/);
+});

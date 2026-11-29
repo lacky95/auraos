@@ -76,7 +76,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#define VERSION "1"
+#define VERSION "2"
 #define SETUP_FAILED 125
 
 #ifndef OPEN_TREE_CLONE
@@ -843,6 +843,49 @@ out:;
   return status_code(st);
 }
 
+/* ─── session teardown (D116 session contract) ──────────────────────────── */
+
+/*
+ * The launcher's end of a session: a SIGTERM (`end`, `reap`, the bridge going
+ * away) no longer kills the launcher outright. It closes the liveness pipe (the
+ * relay hangs the session up) and, once the session's first process is gone,
+ * sweeps every process still in the session's mount namespace: a process that
+ * left the session's process group (setsid, nohup, a daemon) would otherwise
+ * keep running as the user inside the app and keep the session's Private Home
+ * mount alive. Processes of the app and of other sessions (also the same
+ * user's) are in other mount namespaces and are never touched. Each process is
+ * signalled through its /proc directory fd (a pidfd, no PID reuse race).
+ */
+static volatile sig_atomic_t ending = 0;
+static int alive_w = -1;
+static void on_term(int sig) {
+  (void)sig;
+  ending = 1;
+  if (alive_w >= 0) { close(alive_w); alive_w = -1; }
+}
+
+static int sweep_once(dev_t dev, ino_t ino) {
+  DIR *d = opendir("/proc");
+  if (!d) return 0;
+  int found = 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (!isdigit((unsigned char)e->d_name[0])) continue;
+    int pfd = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) continue;
+    struct stat st;
+    if (fstatat(pfd, "ns/mnt", &st, 0) == 0 && st.st_ino == ino && st.st_dev == dev
+        && syscall(SYS_pidfd_send_signal, pfd, SIGKILL, NULL, 0) == 0) found++;
+    close(pfd);
+  }
+  closedir(d);
+  return found;
+}
+
+static void sweep_session(dev_t dev, ino_t ino) {
+  for (int round = 0; round < 50 && sweep_once(dev, ino) > 0; round++) usleep(100000);
+}
+
 /* ─── enter ───────────────────────────────────────────────────────────────── */
 
 static int cmd_enter(const char *json) {
@@ -853,22 +896,46 @@ static int cmd_enter(const char *json) {
   enter_and_isolate(&sp, &pn);
 
   /* The launcher's liveness, for the session side: EOF on this pipe = the launcher was ended. */
-  int alive[2];
-  if (pipe2(alive, O_CLOEXEC) < 0) die("pipe");
+  int alive[2], nsid[2];
+  if (pipe2(alive, O_CLOEXEC) < 0 || pipe2(nsid, O_CLOEXEC) < 0) die("pipe");
   pid_t child = fork(); /* the child is in the app's PID namespace */
   if (child < 0) die("fork");
   if (child > 0) {
     close(alive[0]);
+    close(nsid[1]);
     close(pn.pidfd);
     close(pn.cgroup_procs);
     signal(SIGHUP, SIG_IGN);
+    alive_w = alive[1];
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_term;
+    sigaction(SIGTERM, &sa, NULL);
+    /* The session's mount namespace, as the child sees it in the app's procfs (none: the child failed early). */
+    struct { dev_t dev; ino_t ino; } ns;
+    ssize_t got;
+    do got = read(nsid[0], &ns, sizeof ns); while (got < 0 && errno == EINTR);
+    close(nsid[0]);
     int st;
-    while (waitpid(child, &st, 0) < 0) if (errno != EINTR) return SETUP_FAILED;
+    for (int waited = 0; waitpid(child, &st, 0) < 0; ) {
+      if (errno != EINTR) return SETUP_FAILED;
+      /* A command without a terminal has no relay to hang up: it ends with the launcher's request. */
+      if (ending && (!sp.tty || ++waited > 1)) kill(child, SIGKILL);
+    }
+    if (got == (ssize_t)sizeof ns) sweep_session(ns.dev, ns.ino);
     return status_code(st);
   }
   close(alive[1]);
+  close(nsid[0]);
   close(pn.pidfd);
   own_procfs(procfs_hidden(sp.kind));
+  {
+    struct stat st;
+    if (stat("/proc/self/ns/mnt", &st) < 0) die("the session's mount namespace");
+    struct { dev_t dev; ino_t ino; } ns = { st.st_dev, st.st_ino };
+    if (write(nsid[1], &ns, sizeof ns) != (ssize_t)sizeof ns) die("report the session's mount namespace");
+    close(nsid[1]);
+  }
   if (write(pn.cgroup_procs, "0", 1) != 1) die("join the app's cgroup");
   close(pn.cgroup_procs);
 

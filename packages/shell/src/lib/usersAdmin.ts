@@ -15,6 +15,7 @@
  *          (kernel `endUserSessions`); enable: sign-in again with the same
  *          id, uid, home and grants. Nothing is ever deleted.
  *   POST   /api/admin/users/<user>/grants {change: 'grant'|'revoke', access: 'use'|'jump', appId}
+ *          (a jump revoke also ends the user's open sessions in that app, D116)
  *          `app.use:<installationId>` / `app.jump:<installationId>`, explicit,
  *          never implied by `add`; audited `auth.user-grant`.
  *
@@ -180,9 +181,30 @@ export async function changeUserGrant(ctx: Ctx): Promise<Response> {
     const status = (err as { status?: unknown }).status;
     return json({ error: (err as Error).message }, typeof status === 'number' ? status : 500);
   }
+  // D116 session contract: a revoked jump grant ends the user's open sessions in that app at once
+  // (also when the grant was already gone: a session opened before survives nothing).
+  const jumpSessionsEnded = change === 'revoke' && access === 'jump' ? await endJumpSessionsIn(mgr, account.id, appId) : undefined;
   await audit.record({
     by: core.operatorAttribution(), action: core.IDENTITY_AUDIT_ACTIONS.userGrant, target: `user:${account.id}`,
-    detail: { change, permission, appId, changed },
+    detail: { change, permission, appId, changed, ...(jumpSessionsEnded ? { jumpSessionsEnded } : {}) },
   }).catch(() => undefined);
-  return json({ ok: true, user: { id: account.id, username: account.username }, permission, appId, changed });
+  const complete = !jumpSessionsEnded || jumpSessionsEnded.failed === 0;
+  return json({
+    ok: complete, user: { id: account.id, username: account.username }, permission, appId, changed,
+    ...(jumpSessionsEnded ? { jumpSessionsEnded } : {}),
+  }, complete ? 200 : 500);
+}
+
+/** The user's open in-environment sessions in instances of `appId`, ended through the kernel. */
+async function endJumpSessionsIn(
+  mgr: ReturnType<typeof core.getAppManager>, userId: string, appId: string,
+): Promise<{ ended: number; failed: number }> {
+  let ended = 0;
+  let failed = 0;
+  for (const r of mgr.openSessions()) {
+    if (r.userId !== userId || mgr.getInstance(r.instanceId)?.appId !== appId) continue;
+    if (await mgr.endSession(r.sessionId).catch(() => false)) ended++;
+    else failed++;
+  }
+  return { ended, failed };
 }

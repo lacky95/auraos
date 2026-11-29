@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
-import { ALL_TOOLS_PATH, MY_TOOLS_PATH, SHARED_HOME_PATH, currentToolsMode, provisionAllowlist } from './tool-provision.js';
+import { ALL_TOOLS_PATH, MY_TOOLS_PATH, currentToolsMode, provisionAllowlist } from './tool-provision.js';
 import { prootHomeBind } from '../runtimes/spawn/homeArgs.js';
 import { prootContextBinds } from '../runtimes/spawn/contextArgs.js';
 import { infraEnvFor, prootInfraBinds } from '../runtimes/spawn/infraArgs.js';
@@ -87,7 +87,7 @@ export interface ProotBindSpec {
   instanceDataDir: string;
   /** The app's source, bound at its own path and the cwd. */
   appDir: string;
-  /** The `/home/aura` bind (spawn/homeArgs.ts). */
+  /** The home bind at the resolved `logicalPath` (spawn/homeArgs.ts). */
   homeBind: string;
   /** A production start's own copy of the build (appBuild.ts prepareServe), bound over `<appDir>/dist`. */
   buildSnapshot?: string;
@@ -381,7 +381,7 @@ export class ProotRunner implements SandboxRunner {
       ...(ctx.contextEnv ?? {}),
       PATH: PROOT_PATH,
       // The App Home, through the bind in prootBinds (never the master's home).
-      HOME: SHARED_HOME_PATH,
+      HOME: ctx.home!.logicalPath,
       // Terminal-capability env so TUI apps render their rich versions (as in an app container).
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',

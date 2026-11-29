@@ -1,7 +1,8 @@
 /**
  * The kernel Home Resolver (D65 §12, D67, D72, D74, D79; Phase 5 stream H).
  *
- * One function decides which directory a process sees as `/home/aura`:
+ * One function decides which directory a process sees as its home, and where
+ * (`logicalPath`):
  *
  *   application, sidecar   the App Home of the installation: `global`, or the
  *                          owner's `users/<userId>` for `environmentScope: user`.
@@ -49,7 +50,7 @@ import { RuntimeCapabilityError, missingCapabilities, type RuntimeCapabilities, 
 import { requestNeeds } from '../runtimes/requirements.js';
 import { APP_HOMES_SUBPATH, planHomeTarget } from './plan.js';
 import { HOMES_ROOT_SUBPATH } from '../scopes/home.js';
-import { HomeDeniedError, LOGICAL_HOME_PATH, canonicalExecutionContext, type ExecutionContext, type HomeRequest, type HomeResolver, type JumpHomeMode, type ResolvedHome } from './types.js';
+import { HomeDeniedError, APP_HOME_PATH, LOGICAL_HOME_PATH, canonicalExecutionContext, type ExecutionContext, type HomeRequest, type HomeResolver, type JumpHomeMode, type ResolvedHome } from './types.js';
 
 /** Mode of every home directory (D65: private by default). */
 export const HOME_DIR_MODE = 0o700;
@@ -170,7 +171,7 @@ export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
 
       const resolved: ResolvedHome = {
         kind: target.kind, hostPath: target.hostPath, volumeSubpath: target.volumeSubpath,
-        logicalPath: LOGICAL_HOME_PATH, uid: owner.uid, gid: owner.gid, mode: HOME_DIR_MODE,
+        logicalPath: target.owner?.kind === 'app' ? APP_HOME_PATH : LOGICAL_HOME_PATH, uid: owner.uid, gid: owner.gid, mode: HOME_DIR_MODE,
       };
       if (create && resolved.hostPath) ensureHomeDir(deps.dataDir, resolved.hostPath, owner, chown);
       return resolved;

@@ -1,9 +1,9 @@
 /**
  * Home Resolver contract (D65, D67, D72, D74, D79; Phase 5 stream H).
  *
- * The kernel decides which directory a process sees as `/home/aura`; a
- * runtime only mounts the `ResolvedHome` it is handed and never computes a
- * home path itself (ARI §2.2, §9.4). The kernel resolver is
+ * The kernel decides which directory a process sees as its home and at which
+ * path (`ResolvedHome.logicalPath`); a runtime only mounts the `ResolvedHome`
+ * it is handed and never computes a home path itself (ARI §2.2, §9.4). The kernel resolver is
  * `kernelHomeResolver` (HomeResolver.ts); streams J (jump) and T (Terminal
  * sessions) call the same `resolve` with their execution context.
  */
@@ -27,7 +27,25 @@ export function canonicalExecutionContext(ctx: ExecutionContext): Exclude<Execut
 }
 export type HomeKind = 'app-global' | 'app-user' | 'private' | 'ephemeral';
 
-export const LOGICAL_HOME_PATH = '/home/aura' as const;
+/**
+ * The visible path of an App Home (application, sidecar, `jump --home app`).
+ * D116: the one place this literal lives; every consumer reads
+ * `ResolvedHome.logicalPath` instead.
+ */
+export const APP_HOME_PATH = '/home/aura' as const;
+/**
+ * The visible path of a Private or ephemeral home until D116 WP1/WP2 hands the
+ * resolver each user's own `homePath` (`/home/<username>`, fixed at creation).
+ */
+export const LOGICAL_HOME_PATH = APP_HOME_PATH;
+
+/**
+ * True for a home path a runtime may mount at: absolute, normalized, directly
+ * below `/home/` (one segment), no traversal. Runners refuse anything else.
+ */
+export function isMountableHomePath(p: unknown): p is string {
+  return typeof p === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(p);
+}
 
 export interface HomeRequest {
   /**
@@ -71,7 +89,8 @@ export interface ResolvedHome {
   hostPath: string | null;
   /** Docker `volume-subpath` inside the app-data volume; null for `ephemeral` (tmpfs). */
   volumeSubpath: string | null;
-  logicalPath: typeof LOGICAL_HOME_PATH;
+  /** Where the process sees this home and what `HOME` is (D116): an App Home's `APP_HOME_PATH`, else the user's home path. */
+  logicalPath: string;
   /** The owner and mode the directory is created with (and should have: `diagnose/home-layout`). */
   uid: number;
   gid: number;
