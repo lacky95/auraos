@@ -14,8 +14,13 @@
  * `snapshot` is the one command implemented here: every component
  * registers a "part", and the snapshot is the merge — that is what gives the
  * MCP a one-call picture of state that only exists in this page.
+ *
+ * While an approval or password dialog is open only the read-only commands
+ * run (lib/shellDialog.ts, D17); the rest are refused with a D105 body.
  */
 import { osEvents } from './osEvents.ts';
+import type { AuraErrorBody } from '@aura/core';
+import { ShellDialogOpenError, UI_COMMANDS_DURING_DIALOG, openShellDialog, refuseDuringShellDialog } from './shellDialog.ts';
 
 export type UiCommandParams  = Record<string, unknown>;
 export type UiCommandHandler = (params: UiCommandParams) => unknown | Promise<unknown>;
@@ -57,6 +62,7 @@ export function snapshot(): Record<string, unknown> {
 export async function invokeLocal(action: string, params: UiCommandParams = {}): Promise<unknown> {
   const h = registry().handlers.get(action);
   if (!h) throw new Error(`no UI command "${action}" is registered in this page`);
+  if (!UI_COMMANDS_DURING_DIALOG.has(action)) refuseDuringShellDialog(action);
   return h(params);
 }
 
@@ -81,12 +87,15 @@ async function handle(ev: { id?: unknown; action?: unknown; params?: unknown }):
   if (!claim || !claim.ok) return;
 
   const params = (ev.params && typeof ev.params === 'object') ? ev.params as UiCommandParams : {};
-  let answer: { id: string; ok: boolean; result?: unknown; error?: string };
+  let answer: { id: string; ok: boolean; result?: unknown; error?: string; refusal?: AuraErrorBody };
   try {
+    // Nothing that moves focus or injects input while the owner answers a dialog (D17).
+    if (!UI_COMMANDS_DURING_DIALOG.has(action) && openShellDialog()) throw new ShellDialogOpenError(action);
     const result = action === 'snapshot' ? snapshot() : await r.handlers.get(action)!(params);
     answer = { id, ok: true, result: result ?? null };
   } catch (err) {
     answer = { id, ok: false, error: err instanceof Error ? err.message : String(err) };
+    if (err instanceof ShellDialogOpenError) answer.refusal = err.body;
   }
   await post('/api/os/ui/result', answer);
 }

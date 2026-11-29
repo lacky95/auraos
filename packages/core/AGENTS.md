@@ -88,7 +88,7 @@ The composition root constructs them (`system/AGENTS.md`); `auth/services.ts` an
 - **Workload identity comes from the token,** never from the network address (D89). The kernel mints the token on every spawn.
 - **The kernel reports runtime exits** (`app:crashed`, `app:stateChanged`); a runtime never emits on the bus (G1).
 - **No local assumption is added** where D85 keeps multi-system open: `systemId` stays on records, refs are qualified.
-- **Agent-agnostic:** kernel contracts and code never name an agent product (`claude`, `codex`, `.claude`, `CODEX_HOME`, `config.toml`, ...). An app or adapter supplies product specifics as data or through a generic contract; the kernel keeps authorization and enforcement.
+- **Agent-agnostic (D96):** kernel code and contracts never name or special-case an agent product; products integrate from outside the core through generic contracts.
 
 ## Known debt (`tools/dep-baseline.json`; each entry has an owner, and it must shrink)
 

@@ -197,26 +197,10 @@ should ever send. Calls without a credential are refused from release 5-main.
 app, so a token written into a config there would let all of them act as that
 one instance. A config names the variable, and each process expands its own.
 
-Examples for two clients (any client that can read a header from the
-environment works the same way):
-
-```sh
-# Claude Code: single quotes, so it is stored as a reference and expanded per process
-claude mcp add --scope user --transport http aura-docs \
-  '${OS_API_BASE}/api/proxy/com.aura.docs/mcp' -H 'Authorization: Bearer ${AURA_INSTANCE_TOKEN}'
-
-# Codex: bearer_token_env_var in ~/.codex/config.toml
-codex mcp add aura-docs --url "$OS_API_BASE/api/proxy/com.aura.docs/mcp" --bearer-token-env-var AURA_INSTANCE_TOKEN
-```
-
-Product-specific helpers are **optional client adapters**, outside the OS: the
-home seed ships one, `~/.aura/adapters/mcp-clients.mjs`, that moves older
-Claude Code and Codex entries (no token, or a token written in) to the
-reference. `node ~/.aura/adapters/mcp-clients.mjs ls` shows how each Aura
-entry authenticates, never a value; `… fix` rewrites them after a yes at the
-terminal and keeps `<file>.bak-aura-mcp` with any AuraOS credential removed.
-It is a plain script in your home: edit, replace or delete it. Supporting
-another client needs no change to AuraOS.
+Any MCP client that can send a header read from the environment connects the
+same way: the endpoint above, and `Authorization: Bearer $AURA_INSTANCE_TOKEN`
+with the variable stored as a reference. How a client stores that reference is
+the client's own business; AuraOS ships no client-specific helper.
 
 ---
 

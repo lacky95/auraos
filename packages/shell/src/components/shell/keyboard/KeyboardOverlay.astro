@@ -27,6 +27,7 @@
  *   • an app may post {type:'aura.keyboard.open', attach?, layout?} or
  *     {type:'aura.keyboard.close'} to its parent — `attach` can only ever
  *     attach to the sender's own window.
+ *   Neither works while an approval or password dialog is open (lib/shellDialog.ts, D17).
  */
 import AuraKeyboard from './AuraKeyboard.tsx';
 import { SYNTHETIC_RECEIVER_JS } from '../../../lib/keyboard/receiverScript.ts';
@@ -189,6 +190,7 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   import { clampRect, localViewport, rectToLocal, type Rect } from '../../../lib/keyboard/floatGesture.ts';
     import { postToFrame } from '../../../lib/appFrame.ts';
     import { isHostNestedSender, onAuraChannel, replyTo } from '../../../lib/auraChannelShell.ts';
+    import { openShellDialog, refuseDuringShellDialog } from '../../../lib/shellDialog.ts';
 
   const el = document.getElementById('virtual-keyboard') as HTMLElement | null;
   if (el) {
@@ -365,6 +367,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
         }
       }
       if (!frame) return;
+      // An app neither opens nor closes the keyboard over a shell dialog (approvals, passwords).
+      if (openShellDialog()) return;
       if (d.type === 'aura.keyboard.close') { st.$open.set(false); return; }
       if (typeof d.layout === 'string' && LAYOUTS.some((l) => l.id === d.layout)) st.$layout.set(d.layout);
       const viewId = frame.closest<HTMLElement>('.app-slot')?.dataset['viewId'];
@@ -460,13 +464,14 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
     }
     registerSnapshotPart('keyboard', snapshot);
     registerUiCommand('openKeyboard', ({ layout, mode, dockBehavior }) => {
+      refuseDuringShellDialog('openKeyboard');
       if (typeof layout === 'string' && LAYOUTS.some((l) => l.id === layout)) st.$layout.set(layout);
       if (mode === 'docked' || mode === 'floating') st.$mode.set(mode);
       if (dockBehavior === 'push' || dockBehavior === 'overlay') st.$dockBehavior.set(dockBehavior);
       st.$open.set(true);
       return snapshot();
     });
-    registerUiCommand('closeKeyboard', () => { st.$open.set(false); return snapshot(); });
+    registerUiCommand('closeKeyboard', () => { refuseDuringShellDialog('closeKeyboard'); st.$open.set(false); return snapshot(); });
     registerUiCommand('setKeyboardPolicy', ({ suppressNative, autoOpen }) => {
       if (typeof suppressNative !== 'boolean' && typeof autoOpen !== 'boolean') throw new Error('setKeyboardPolicy needs `suppressNative: boolean` and/or `autoOpen: boolean`');
       if (typeof suppressNative === 'boolean') st.$suppressNative.set(suppressNative);
@@ -474,6 +479,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       return snapshot();
     });
     registerUiCommand('sendKey', async ({ key, text, ctrl, alt, shift, meta }) => {
+      // Keys in a shell dialog (an approval, a password) are the owner's own only (D17).
+      refuseDuringShellDialog('sendKey');
       if (typeof text === 'string' && text) {
         return { ok: await im.send({ action: 'text', text }), target: snapshot().target };
       }

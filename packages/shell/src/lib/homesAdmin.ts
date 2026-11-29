@@ -133,7 +133,12 @@ export async function postHomesImport(ctx: Ctx): Promise<Response> {
     return json({ error: 'invalid-request', message: 'expected { paths: [...] }: 1 to 64 paths relative to the home' }, 400);
   }
   const apply = b['apply'] === true;
+  // Owner D96 §7: all Private Home content is personal; a copy needs the owner's explicit confirmation of the
+  // selected items (`includePersonal`, the CLI's --personal), checked before the password is asked for.
   const includePersonal = b['includePersonal'] === true;
+  if (apply && !includePersonal) {
+    return json({ error: 'confirm-required', message: 'All Private Home content is personal: confirm the copy of the selected items (--personal).' }, 400);
+  }
   const mgr = core.getAppManager();
   if (!mgr.registry.getById(t.appId)) return json({ error: 'not-found', message: `unknown app: ${t.appId}` }, 404);
   // The source is the owner's Private Home: today's shared home (Q15).
@@ -143,7 +148,7 @@ export async function postHomesImport(ctx: Ctx): Promise<Response> {
     title: `Copy ${paths.length} path(s) from your home into ${t.appId}'s App Home`,
     details: [
       ...(paths as string[]).slice(0, 8),
-      includePersonal ? 'Includes personal logins: the app can then act with them (D66 prefers a fresh login in the app).' : 'Personal logins are left out.',
+      'Everything in your Private Home is personal: only these selected items are copied, and the app can use what they contain (D66 prefers a fresh login in the app).',
       'Copied, never moved: your home is not changed. Nothing in the App Home is overwritten.',
     ],
   } : {
@@ -156,7 +161,7 @@ export async function postHomesImport(ctx: Ctx): Promise<Response> {
       return json({ error: 'running', message: `Stop ${t.appId} first (${running.join(', ')}): its App Home is in use.` }, 409);
     }
     const r = core.importIntoAppHome({
-      source, target: home.hostPath!, paths: paths as string[], owner: { uid: home.uid, gid: home.gid }, apply, includePersonal,
+      source, target: home.hostPath!, paths: paths as string[], owner: { uid: home.uid, gid: home.gid }, apply, confirmPersonal: includePersonal,
       markers: core.loadHomeImportMarkers(),
     });
     if (apply) {
