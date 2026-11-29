@@ -993,7 +993,11 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     // don't keep the default browser behaviour (the iframe stays focused
     // at its outer element). Posted AFTER iframe.focus() so the inner
     // focus call doesn't compete with the browser's focus restoration.
-    if (iframe) postToFrame(iframe, { type: 'aura.window.focus' });
+    // A window still loading (staged, lib/iframeWarmer.ts) can't receive it
+    // yet: it gets the same focus when its app has loaded (wireIframe).
+    if (iframe && !postToFrame(iframe, { type: 'aura.window.focus' }) && !isIframeLoaded(iframe)) {
+      pendingAutoFocusViewIds.add(navHighlightedViewId);
+    }
     keyDispatcher.setMode('app');
   });
 
@@ -1925,8 +1929,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   // loading, `updateSlot` (the only place that creates the <iframe> element)
   // fires focus() + a `aura.window.focus` postMessage and drops the id —
   // same end-state as pressing Enter on a highlighted slot in window-select
-  // mode. Only user-initiated launches get added; SSE-driven views
-  // (activity:opened from elsewhere, orphan adoption) don't.
+  // mode. Only user-initiated launches get added (and a window the user
+  // entered while it was still loading); SSE-driven views (activity:opened
+  // from elsewhere, orphan adoption) don't.
   const pendingAutoFocusViewIds = new Set<string>();
   function markActivityOpenStart(appId: string) {
     pendingActivityOpens.set(appId, (pendingActivityOpens.get(appId) ?? 0) + 1);
