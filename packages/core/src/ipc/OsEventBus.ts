@@ -219,8 +219,16 @@ export interface OsEvents {
     subjectKind: 'app' | 'apiKey';
     subjectId: string;
     permission: string;
-    change: 'granted' | 'revoked';
+    /** `expired`: an expiring grant (D112 `interface.use`) passed its time; announced once. */
+    change: 'granted' | 'revoked' | 'expired';
   };
+  /**
+   * A writable security option changed (core security `SecurityPolicyStore`,
+   * D64). No secrets: the id and the new value. Whoever holds a decision that
+   * depends on it (an open delegated stream, D112 `interface-grants`) checks
+   * it again. Never relayed to apps.
+   */
+  'security:optionChanged': { id: string; value: boolean | string };
   /**
    * Login sessions were revoked (logout, "sign out other sessions", a
    * password reset, a credential rotation). No ids: whoever holds a session
