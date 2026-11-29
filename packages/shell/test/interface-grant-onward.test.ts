@@ -418,3 +418,11 @@ test('os KV for a delegated read: no protected window names in workspaces, no ti
   // And the redacted read is what the delegable rule hands out: a delegated os read passes the gate.
   assert.equal(await refusedAs(env.w, who, '/api/kv/os/workspaces', '/api/kv/[...path]', { path: 'os/workspaces' }, 'GET'), null);
 });
+
+test('the audit trails (both streams) refuse a delegated principal at the gate', async () => {
+  const env = live();
+  const who = await delegated(env);
+  for (const q of ['', '?stream=interface', '?stream=admin']) {
+    assert.equal(await refusedAs(env.w, who, `/api/admin/audit${q}`, '/api/admin/audit', {}, 'GET'), 403, `GET /api/admin/audit${q}`);
+  }
+});

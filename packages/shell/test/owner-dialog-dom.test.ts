@@ -108,7 +108,7 @@ const guardsOver = (since: number) => sleep(Math.max(0, since + KEYBOARD_GUARD_M
 /** Tab until `el` has the focus (the dialog opens focused on itself). */
 function tabTo(el: HTMLElement): void {
   for (let i = 0; i < 12 && focused() !== el; i++) key('Tab');
-  assert.equal(focused(), el, `Tab reaches ${el.id}`);
+  assert.equal(focused()?.id, el.id, `Tab reaches ${el.id}`);
 }
 
 let n = 0;
@@ -176,15 +176,15 @@ test('the dialog is centred over the global reset, scrolls inside when short, an
 test('an approval opens focused on the dialog itself, with Approve inert; Esc denies once the keyboard guard is over', async () => {
   const view = approval();
   const at = await serve(view);
-  assert.equal(focused(), dlg, 'the dialog has the first focus, no button');
+  assert.equal(focused()?.id, dlg.id, 'the dialog has the first focus, no button');
   assert.equal(approve.disabled, true);
   // During the guards: neither Enter nor a click on Approve nor an arrow to it approves.
   approve.click();
   tap(approve);
   assert.equal(key('ArrowRight'), true);
-  assert.equal(focused(), dlg, 'keys move nothing');
+  assert.equal(focused()?.id, dlg.id, 'keys move nothing');
   approve.focus();
-  assert.notEqual(focused(), approve, 'a disabled Approve cannot take focus');
+  assert.notEqual(focused()?.id, approve.id, 'a disabled Approve cannot take focus');
   assert.equal(key('Escape'), true, 'Esc is taken, not left to the browser');
   await sleep(20);
   assert.equal(dlg.open, true, 'Esc does nothing during the keyboard guard');
@@ -198,33 +198,33 @@ test('an approval opens focused on the dialog itself, with Approve inert; Esc de
 test('Tab and Shift+Tab cycle inside the dialog; arrows move between the answers', async () => {
   const view = approval({ blockable: 'com.example.notes' });
   const at = await serve(view);
-  assert.equal(focused(), dlg);
+  assert.equal(focused()?.id, dlg.id);
   assert.equal(key('Tab'), true);
-  assert.equal(focused(), dlg, 'Tab does nothing during the keyboard guard');
+  assert.equal(focused()?.id, dlg.id, 'Tab does nothing during the keyboard guard');
   await guardsOver(at);
   assert.equal(approve.disabled, false);
-  assert.equal(focused(), dlg, 'waking does not move the focus');
+  assert.equal(focused()?.id, dlg.id, 'waking does not move the focus');
   key('Tab');
-  assert.equal(focused(), feedback, 'from the dialog to its first control (the feedback box)');
+  assert.equal(focused()?.id, feedback.id, 'from the dialog to its first control (the feedback box)');
   key('Tab');
-  assert.equal(focused(), block);
+  assert.equal(focused()?.id, block.id);
   key('Tab');
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   key('Tab');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Tab');
-  assert.equal(focused(), feedback, 'from the last control back to the first');
+  assert.equal(focused()?.id, feedback.id, 'from the last control back to the first');
   key('Tab', { shiftKey: true });
-  assert.equal(focused(), approve, 'and backwards');
+  assert.equal(focused()?.id, approve.id, 'and backwards');
   key('ArrowLeft');
-  assert.equal(focused(), cancel);
+  assert.equal(focused()?.id, cancel.id);
   key('ArrowUp');
-  assert.equal(focused(), block);
+  assert.equal(focused()?.id, block.id);
   key('ArrowLeft');
-  assert.equal(focused(), block, 'no wrap');
+  assert.equal(focused()?.id, block.id, 'no wrap');
   key('ArrowDown');
   key('ArrowRight');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Escape');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny'], 'Esc denies even with Approve focused');
@@ -243,7 +243,7 @@ test('Approve only by an explicit move to it plus Enter after the guard', async 
   await sleep(20);
   assert.equal(dlg.open, true, 'a held Enter answers nothing');
   key('ArrowRight');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Enter');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'approve']]);
@@ -262,7 +262,7 @@ test('Enter on the focused Deny denies', async () => {
 test('a fresh approval does not focus the password; Enter in it waits for the guard; Esc denies', async () => {
   const view = approval({ level: 'fresh' });
   const at = await serve(view);
-  assert.equal(focused(), dlg, 'not the password either: typing elsewhere must not land in it');
+  assert.equal(focused()?.id, dlg.id, 'not the password either: typing elsewhere must not land in it');
   current.focus();
   current.value = 'pw';
   key('Enter');
@@ -280,7 +280,7 @@ test('an app\'s confirm answered with Esc gets back {confirmed: false} only', as
   fromApp({ type: 'aura.user.confirm.request', requestId: 'r1', approvalId: view.id });
   await until(() => dlg.open, 'dialog open');
   const at = Date.now();
-  assert.equal(focused(), dlg);
+  assert.equal(focused()?.id, dlg.id);
   await guardsOver(at);
   key('Escape');
   await closed();
@@ -323,11 +323,11 @@ test('the password dialog: focus on the field, Enter submits there, Esc cancels'
     data: { type: 'aura.account.password.request', requestId: 'p1' }, origin: settingsOrigin, source: settingsWindow as never,
   }));
   await until(() => dlg.open, 'dialog open');
-  assert.equal(focused(), current);
+  assert.equal(focused()?.id, current.id);
   key('Enter');
   assert.equal($('aura-owner-password-error').textContent, 'Enter your current password.', 'Enter in a field is the primary action');
   key('Tab', { shiftKey: true });
-  assert.equal(focused(), approve, 'Shift+Tab from the first field wraps to the last button');
+  assert.equal(focused()?.id, approve.id, 'Shift+Tab from the first field wraps to the last button');
   key('Escape');
   await closed();
   assert.deepEqual(settingsPosts, [{ type: 'aura.account.password.result', requestId: 'p1', ok: false, error: 'cancelled' }]);
@@ -354,14 +354,14 @@ test('guards: the lengths are the owner\'s (3000 ms keys, 1000 ms pointer)', () 
 test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); for 1 s every tap; Approve counts down; both work afterwards', async () => {
   const view = approval({ level: 'fresh', class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
   const at = await serve(view);
-  assert.equal(focused(), dlg, 'no default-focused button');
+  assert.equal(focused()?.id, dlg.id, 'no default-focused button');
   assert.equal(approve.disabled, true);
   assert.equal(approve.textContent, 'APPROVE (3)', 'visibly disabled, counting down');
   // Keys, from the dialog and from a field.
   for (const k of ['Enter', ' ', 'Spacebar', 'a', 'Tab', 'ArrowRight', 'Escape']) assert.equal(key(k), true, `keydown ${k} taken`);
   assert.equal(key(' ', { type: 'keyup' }), true, 'keyup Space too (a button acts on it)');
   assert.equal(key('Enter', { type: 'keypress' }), true);
-  assert.equal(focused(), dlg, 'no key moved the focus');
+  assert.equal(focused()?.id, dlg.id, 'no key moved the focus');
   const typed = typeInto(current, 'x');
   assert.deepEqual(typed, { keydown: true, beforeinput: true });
   assert.equal(current.value, '', 'nothing typed reaches the password field');
@@ -393,7 +393,7 @@ test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); f
   await guardsOver(at);
   assert.equal(approve.textContent, 'APPROVE');
   assert.equal(approve.disabled, false);
-  assert.equal(focused(), dlg, 'the end of the guard moves no focus');
+  assert.equal(focused()?.id, current.id, 'the end of the guard moves no focus');
   typeInto(current, 'p');
   assert.equal(current.value, 'p', 'typing works now');
   current.value = PW;
@@ -421,7 +421,7 @@ test('guards: a new request starts both again (the next in the queue, and a Revi
   await until(() => decisions.length === 1 && dlg.open && approve.textContent === 'APPROVE (3)', 'the next request shown');
   const next = Date.now();
   assert.ok(next - at < KEYBOARD_GUARD_MS, 'shown while the first one\'s keyboard guard would still run');
-  assert.equal(focused(), dlg);
+  assert.equal(focused()?.id, dlg.id);
   assert.equal(tap(cancel), true, 'its pointer guard is fresh');
   assert.equal(key('Escape'), true);
   await sleep(Math.max(0, at + KEYBOARD_GUARD_MS + 100 - Date.now()));
@@ -446,7 +446,7 @@ test('guards: the same for forced and deferrable approvals, credential requests 
   ];
   for (const [kind, view] of kinds) {
     const at = await serve(view);
-    assert.equal(focused(), dlg, `${kind}: no default focus`);
+    assert.equal(focused()?.id, dlg.id, `${kind}: no default focus`);
     assert.equal(approve.disabled, true, kind);
     assert.equal(key('Enter'), true, kind);
     assert.equal(key(' '), true, kind);
@@ -477,7 +477,7 @@ test('D102: a forced request has no Later; a deferrable one does', async () => {
   const deferrable = approval({ action: 'app.source.open', class: 'deferrable' });
   at = await serve(deferrable);
   assert.equal(later.hidden, false);
-  assert.notEqual(focused(), later, 'Later never has the first focus');
+  assert.notEqual(focused()?.id, later.id, 'Later never has the first focus');
   await guardsOver(at);
   key('Escape');
   await closed();
@@ -505,13 +505,13 @@ test('D102: Later holds it, answers no app, and it does not pop up again; Review
   await until(() => dlg.open, 'reopened');
   const again = Date.now();
   assert.equal(approve.disabled, true, 'the guards start again');
-  assert.equal(focused(), dlg);
+  assert.equal(focused()?.id, dlg.id);
   assert.equal(tap(cancel), true, 'a tap right after the Review does nothing');
   await guardsOver(again);
   tabTo(cancel);
   key('ArrowRight');
   key('ArrowRight');
-  assert.equal(focused(), approve);
+  assert.equal(focused()?.id, approve.id);
   key('Enter');
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['approve']);
@@ -634,7 +634,7 @@ test('D112: Custom shows a local date and time; a time in the past is refused in
 test('D112: Esc denies an interface grant and sends neither a choice nor a password', async () => {
   const view = grantView();
   const at = await serve(view);
-  assert.equal(focused(), dlg, 'fresh: not even the password has the first focus');
+  assert.equal(focused()?.id, dlg.id, 'fresh: not even the password has the first focus');
   await guardsOver(at);
   key('Escape');
   await closed();

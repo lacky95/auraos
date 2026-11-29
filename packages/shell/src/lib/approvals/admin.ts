@@ -94,6 +94,9 @@ export async function ownerAction(
   if (principal.kind === 'instance' && principal.userId !== undefined && principal.userId !== core.DEFAULT_OWNER_ID) {
     return json({ error: 'owner-required' }, 403);
   }
+  // D112: a provider's onward call for an interface-granted app manages nothing and asks
+  // the owner for nothing (the gate refuses it first: no owner rule is delegable).
+  if (principal.kind === 'instance' && (principal as core.InstancePrincipal).delegation) return json({ error: 'not-delegable' }, 403);
 
   if (principal.kind === 'user' && !principal.through && req.confirmed) {
     return json({ error: 'needs-confirmation', message: req.confirmed.where }, 403);
