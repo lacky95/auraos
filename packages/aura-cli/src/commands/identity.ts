@@ -3,8 +3,7 @@ import { color, fail, warn } from '../lib/format.js';
 import { shellUrl } from '../lib/client.js';
 import { inSandbox, isRunnerShellUrl, isTrustedShellUrl, resolveIdentity, shellFetch } from '../lib/identity.js';
 import { issueSetupCode, SetupCodeRefused, type SetupTicketInput } from '../lib/setup-ticket.js';
-// The file-only entry, like setup tickets: no Valkey, no server runtime.
-import { reidentifySystem } from '@aura/core/system-identity';
+import type { ReidentifyReport } from '@aura/core';
 
 export type WhoamiResult =
   | { state: 'verified'; identity: Record<string, string>; login?: Record<string, string> }
@@ -130,20 +129,40 @@ export function registerIdentity(program: Command): void {
   const system = program.command('system').description('This Aura\'s identity (host commands).');
   system
     .command('reidentify')
-    .description('Host command: give a copied /data a new systemId and system key (D47). Run it with the shell stopped.')
+    .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped.')
     .option('--yes', 'do not ask; for scripts (the test-instance copy runs it this way)')
     .action(async (opts: { yes?: boolean }) => {
       if (inSandbox()) fail('this is a host command. Run it from the host: docker exec -it aura-shell aura system reidentify');
       if (!opts.yes) {
         if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
-        process.stderr.write('A new systemId breaks every reference other systems hold to this one. Only for a COPY of /data. Type "reidentify": ');
+        process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
         const answer = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(String(d).trim())));
         process.stdin.pause();
         if (answer !== 'reidentify') fail('cancelled');
       }
-      const { previous, current } = reidentifySystem(process.env['AURA_DATA_DIR'] ?? '/data');
-      console.log(`systemId ${previous ?? '(none)'} -> ${current.systemId}`);
-      console.log('New system key written. Restart the shell for it to take effect.');
+      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
+      const { reidentifyData } = await import('@aura/core');
+      let report: ReidentifyReport;
+      try {
+        report = await reidentifyData(process.env['AURA_DATA_DIR'] ?? '/data');
+      } catch (err) {
+        fail(`reidentify: ${(err as Error).message}`);
+      }
+      for (const line of reidentifyLines(report)) console.log(line);
+      console.log('Start the shell for it to take effect.');
     });
+}
+
+/** The report as text: categories and counts only. */
+export function reidentifyLines(report: ReidentifyReport): string[] {
+  const counts = (o: Record<string, number>) => Object.entries(o).map(([k, n]) => `${k} ${n}`).join(', ');
+  return [
+    `systemId ${report.systemId.previous ?? '(none)'} -> ${report.systemId.current}`,
+    `rotated: ${report.rotated.join(', ')}`,
+    ...Object.entries(report.remac).map(([kind, c]) => `re-sealed ${kind}: rekeyed ${c.rekeyed}, unverified (kept untrusted) ${c.unverified}`),
+    `Context values: re-sealed ${report.context.resealed}, unopened (kept) ${report.context.unopened}`,
+    `invalidated: ${counts(report.invalidated)}`,
+    ...report.notes.map((n) => `note: ${n}`),
+  ];
 }
 
