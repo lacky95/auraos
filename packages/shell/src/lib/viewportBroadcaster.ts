@@ -133,6 +133,30 @@ export function queueViewportBroadcast(reason: ViewportReason): void {
 // must not re-broadcast). WeakMap so torn-down frames GC without bookkeeping.
 const lastBox = new WeakMap<HTMLIFrameElement, string>();
 
+// Whether each frame was last told it is shown (`aura.window.visibility`).
+const lastShown = new WeakMap<HTMLIFrameElement, boolean>();
+// The system switch `hidden-window-quiet` (the desktop sets it from its server render).
+let visibilitySignal = true;
+/** Turn the `aura.window.visibility` posts on or off. */
+export function setWindowVisibilitySignal(on: boolean): void { visibilitySignal = on; }
+
+/**
+ * Tell a frame whether its window is shown: a 0×0 box (display:none — a
+ * minimized window, another workspace) is hidden. The App Host runtime turns
+ * it into the page's own `document.hidden` + `visibilitychange`, so the app
+ * stops rendering and polling while nobody sees it. A new document starts
+ * shown, so `mount` only posts when it loaded hidden.
+ */
+function postVisibility(frame: HTMLIFrameElement, visible: boolean, mount: boolean): void {
+  if (!visibilitySignal) return;
+  if (mount ? visible : lastShown.get(frame) === visible) {
+    lastShown.set(frame, visible);
+    return;
+  }
+  lastShown.set(frame, visible);
+  postToFrame(frame, { type: 'aura.window.visibility', visible });
+}
+
 /**
  * Post to one frame only if its box actually changed since the last post. A
  * 0×0 box (the frame is display:none — e.g. an off-active-workspace slot) is
@@ -147,6 +171,7 @@ export function broadcastIfChanged(
 ): void {
   const w = frame.clientWidth, h = frame.clientHeight;
   const key = `${w}x${h}`;
+  postVisibility(frame, w > 0 && h > 0, reason === 'mount');
   if (!force && lastBox.get(frame) === key) return;
   lastBox.set(frame, key);
   if (w === 0 || h === 0) return; // hidden — record, don't post
@@ -199,6 +224,7 @@ export function unobserveIframe(frame: HTMLIFrameElement): void {
   ro?.unobserve(frame);
   pending.delete(frame);
   lastBox.delete(frame);
+  lastShown.delete(frame);
 }
 
 /** Explicit first-paint post for a freshly mounted frame; seeds lastBox so the

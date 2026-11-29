@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getAppManager, keymapRegistry, resolveProxyConfig, ThemeManager } from '@aura/core';
+import { getAppManager, HIDDEN_WINDOW_QUIET, keymapRegistry, resolveProxyConfig, ThemeManager } from '@aura/core';
 import { gatewayClaimOf } from '../../../../server/gateway-identity.mjs';
 import { gatewayInstance } from '../../../lib/access/identify.ts';
 import { readShellKeymapState, readShellThemeSelection, resolveBindings } from '../../../lib/appDocumentState.js';
@@ -7,6 +7,7 @@ import { buildAppRuntimeJs } from '../../../lib/appRuntime.js';
 import { errorResponse } from '../../../lib/appResponse.js';
 import { localOwnerId, requestUserId } from '../../../lib/userContext.js';
 import { withEtag } from '../../../lib/etag.js';
+import { policySwitch } from '../../../lib/securityOptions.js';
 
 /**
  * The body of `/_aura/runtime.js` (server/app-gateway.mjs). Only a signed
@@ -41,6 +42,7 @@ export const GET: APIRoute = async ({ request }) => {
     theme: { themeId: theme.id, themeIdDark, themeIdLight, colorMode, resolvedMode },
     keymap: { bindings: resolveBindings(actions, inst.appId, state) },
     histories: Object.fromEntries(mgr.getActivitiesByInstance(inst.instanceId).map((a) => [a.activityId, a.history ?? []])),
+    quietHidden: await policySwitch(HIDDEN_WINDOW_QUIET),
   });
   return withEtag(request, js, 'text/javascript; charset=utf-8');
 };

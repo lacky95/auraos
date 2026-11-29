@@ -60,6 +60,8 @@ export interface SecurityOption {
 export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
 /** The desktop loads its windows one after another (shell lib/iframeWarmer.ts). */
 export const STAGED_WINDOW_LOADING = 'staged-window-loading';
+/** A minimized or hidden window's page is told it is hidden (`aura.window.visibility`). */
+export const HIDDEN_WINDOW_QUIET = 'hidden-window-quiet';
 
 export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
@@ -146,6 +148,17 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'after the previous one has loaded; minimized windows and other workspaces after them. Off: every shown window loads '
       + 'at once (the behaviour before). Only when windows load changes: apps, sessions and their data are not affected. '
       + 'Takes effect on the next desktop load.',
+    type: 'boolean', default: true, source: 'policy', restartRequired: false, change: 'fresh',
+    since: '2026-11-29', phase: 'perf',
+  },
+  {
+    id: HIDDEN_WINDOW_QUIET,
+    title: 'Quiet hidden windows',
+    description: 'On (default): a minimized window, or one on another workspace, reads as a hidden page to its app '
+      + '(document.hidden, visibilitychange, as for a background browser tab) and gets no animation frames until it is '
+      + 'shown again, so it stops rendering and polling. Off: hidden windows keep rendering (the behaviour before). '
+      + 'Only the page\'s presentation changes: the app\'s backend, sessions, connections and timers keep running. '
+      + 'Takes effect on the next desktop load and app window load.',
     type: 'boolean', default: true, source: 'policy', restartRequired: false, change: 'fresh',
     since: '2026-11-29', phase: 'perf',
   },

@@ -80,6 +80,15 @@ export const AURA_CHANNEL_MESSAGES = {
   'aura.back.ack': TO_SHELL,
   'aura.pointerdown': [route('app', 'shell'), route('embedded-app', 'shell')],
   'aura.window.focus': TO_APP_AND_EMBED,
+  /**
+   * `{ visible: boolean }`: whether the window is shown. A minimized window or
+   * one on another workspace is hidden. The App Host runtime maps it onto the
+   * page's own Page Visibility API (`document.hidden`, `visibilityState`,
+   * `visibilitychange`), so an app pauses rendering, animation and polling
+   * exactly as it does for a background browser tab. Presentation only: the
+   * app's backend, sessions and background tasks keep running.
+   */
+  'aura.window.visibility': TO_APP,
   'aura.window.label': TO_SHELL,
   'aura.window.rebind': TO_SHELL,
   'aura.shutdown': TO_APP,

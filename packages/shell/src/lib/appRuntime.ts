@@ -2,7 +2,7 @@ import { AURA_CHANNEL_VERSION } from '@aura/core/aura-channel';
 import { AURA_RESERVED_PATHS } from '@aura/core/host-rules';
 import type { AuraRuntimeBootstrap, ProxyConfig } from '@aura/core';
 import {
-  consoleRelayJs, focusOnClickJs, INPUT_COMPAT_JS, keyForwarderJs, sseMuxJs,
+  consoleRelayJs, focusOnClickJs, INPUT_COMPAT_JS, keyForwarderJs, sseMuxJs, windowVisibilityJs,
   type DocumentChannel,
 } from './appDocumentScripts.js';
 import { nativeKeyboardJs } from './keyboard/nativeKeyboardScript.js';
@@ -90,6 +90,8 @@ export interface AppRuntimeInput {
   keymap: { bindings: Record<string, string | null> };
   /** Back stack per Activity of this instance; the page picks its own by `_aura_activity`. */
   histories: Record<string, Array<{ path: string; title?: string }>>;
+  /** The system switch `hidden-window-quiet`: map the window's visibility onto the page. */
+  quietHidden?: boolean;
 }
 
 export function buildAppRuntimeJs(input: AppRuntimeInput): string {
@@ -117,6 +119,7 @@ export function buildAppRuntimeJs(input: AppRuntimeInput): string {
     cfg.injectEventSourceMux ? sseMuxJs(APP_HOST_CHANNEL) : '',
     cfg.injectInputCompat ? INPUT_COMPAT_JS : '',
     focusOnClickJs(APP_HOST_CHANNEL),
+    input.quietHidden ? windowVisibilityJs(APP_HOST_CHANNEL) : '',
     cfg.injectConsoleRelay ? consoleRelayJs(appIdJs, APP_HOST_CHANNEL) : '',
     cfg.injectKeyForwarder ? keyForwarderJs(appIdJs, APP_HOST_CHANNEL) : '',
     cfg.injectKeyForwarder ? syntheticReceiverJs(SHELL_ONLY) : '',

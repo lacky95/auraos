@@ -12,7 +12,7 @@ import { logicalFrameUrl } from '../lib/appFrame';
 import { desktopSignIn } from '../lib/authSurface';
 import { localOwnerId, requestUserId } from '../lib/userContext';
 import { policySwitch } from '../lib/securityOptions';
-import { STAGED_WINDOW_LOADING } from '@aura/core';
+import { HIDDEN_WINDOW_QUIET, STAGED_WINDOW_LOADING } from '@aura/core';
 
 // The shell page must never be served stale: WebView hosts (Android) cache
 // heuristically when no Cache-Control is present, which leaves devices
@@ -47,7 +47,10 @@ const session = sessionBootInfo();
 const kv = sharedKv();
 const userId = (await requestUserId(Astro.request)) ?? localOwnerId();
 // How app windows load and present (system switches, core security/options.ts).
-const frameSwitches = { stagedLoading: await policySwitch(STAGED_WINDOW_LOADING) };
+const frameSwitches = {
+  stagedLoading: await policySwitch(STAGED_WINDOW_LOADING),
+  quietHidden: await policySwitch(HIDDEN_WINDOW_QUIET),
+};
 const [mruMap, workspacesEntry] = await Promise.all([
   readUserPrefValue<Record<string, number>>(kv, userId, 'app-mru').then((v) => v ?? {}).catch(() => ({} as Record<string, number>)),
   readUserPref<WorkspaceState>(kv, userId, 'workspaces').catch(() => null),
@@ -297,6 +300,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     unobserveIframe,
     postViewportMount,
     setROSuppressed,
+    setWindowVisibilitySignal,
   } from '../lib/viewportBroadcaster.ts';
   import { createLogger } from '@aura/core/logger';
   import { mark, markTime, onStage, resolveStage, isStageDone, idle, addReportField } from '../lib/bootTimeline.ts';
@@ -1234,9 +1238,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   // opened ('on-demand'), or all at once ('eager').
   // Policy: KV os/lazyActivities, localStorage override. Staging itself is the
   // system switch `staged-window-loading` (read by the server render).
-  const frameSwitches = ((): { stagedLoading?: boolean } => {
+  const frameSwitches = ((): { stagedLoading?: boolean; quietHidden?: boolean } => {
     try { return JSON.parse(document.getElementById('aura-frame-switches')?.textContent ?? '{}') ?? {}; } catch { return {}; }
   })();
+  setWindowVisibilitySignal(frameSwitches.quietHidden !== false);
   const iframeWarmer = createIframeWarmer({
     staged: frameSwitches.stagedLoading !== false,
     load(viewId, reason) {

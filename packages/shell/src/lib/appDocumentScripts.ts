@@ -1,6 +1,6 @@
 /**
  * The scripts every app document runs: console relay, key forwarder, focus on
- * click, input compatibility and the EventSource multiplexer. App Host
+ * click, window visibility, input compatibility and the EventSource multiplexer. App Host
  * documents get them from `/_aura/runtime.js` (lib/appRuntime.ts), talking
  * only to the verified Shell at its exact origin (APP_HOST_CHANNEL).
  *
@@ -122,6 +122,36 @@ export function focusOnClickJs(c: DocumentChannel): string {
 if(window.__auraFocusOnClick)return;window.__auraFocusOnClick=true;
 addEventListener('pointerdown',function(){try{if(!document.hasFocus())window.focus();}catch(_){}
 try{if(${p}!==window)${p}.postMessage({type:'aura.pointerdown'},${c.target});}catch(_){}} ,true);
+}catch(_){}})();`;
+}
+
+/**
+ * The page's own Page Visibility API also reports a hidden WINDOW: the Shell
+ * posts `aura.window.visibility` when a window is minimized or on another
+ * workspace (lib/viewportBroadcaster.ts); `document.hidden` and
+ * `document.visibilityState` then say hidden and `visibilitychange` fires, as
+ * for a background browser tab. An app that pauses rendering, animation or
+ * polling there does so in a hidden window too, with no Aura-specific code.
+ * Like a background tab, a hidden window also gets no animation frames: the
+ * browser keeps running `requestAnimationFrame` in a display:none frame that
+ * shares the desktop's process, so its callbacks are held here and run in the
+ * first frame after the window shows again.
+ * Presentation only: nothing here touches the app's connections or timers.
+ */
+export function windowVisibilityJs(c: DocumentChannel): string {
+  return `(function(){try{
+if(window.__auraWindowVisibility)return;window.__auraWindowVisibility=true;
+var DP=Document.prototype,VS=Object.getOwnPropertyDescriptor(DP,'visibilityState'),HD=Object.getOwnPropertyDescriptor(DP,'hidden');
+if(!VS||!VS.get||!VS.configurable||!HD||!HD.get||!HD.configurable)return;
+var off=false,RAF=window.requestAnimationFrame,CAF=window.cancelAnimationFrame,held=new Map(),seq=0;
+if(typeof RAF==='function'&&typeof CAF==='function'){
+window.requestAnimationFrame=function(cb){if(!off)return RAF.call(window,cb);seq++;held.set(-seq,cb);return -seq;};
+window.cancelAnimationFrame=function(id){if(typeof id==='number'&&id<0){held.delete(id);return;}return CAF.call(window,id);};}
+function release(){if(!held.size)return;var cbs=Array.from(held.values());held.clear();RAF.call(window,function(t){cbs.forEach(function(cb){try{cb(t);}catch(e){setTimeout(function(){throw e;});}});});}
+Object.defineProperty(DP,'visibilityState',{configurable:true,enumerable:VS.enumerable,get:function(){return off&&this===document?'hidden':VS.get.call(this);}});
+Object.defineProperty(DP,'hidden',{configurable:true,enumerable:HD.enumerable,get:function(){return (off&&this===document)||HD.get.call(this);}});
+addEventListener('message',function(ev){${c.guard}var d=ev.data;if(!d||d.type!=='aura.window.visibility'||typeof d.visible!=='boolean')return;
+var was=document.visibilityState;off=!d.visible;if(!off)release();if(document.visibilityState!==was)document.dispatchEvent(new Event('visibilitychange'));});
 }catch(_){}})();`;
 }
 
