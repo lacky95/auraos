@@ -19,7 +19,7 @@ import { manifestHostPortProblem } from '../dist/types/manifest.js';
 import { Installer, isTrashEntryOf, removeContained } from '../dist/nexus/Installer.js';
 import { NexusManager, SystemAppRemovalError } from '../dist/nexus/NexusManager.js';
 import { AppManager } from '../dist/app-manager/AppManager.js';
-import { AppRegistry } from '../dist/app-manager/AppRegistry.js';
+import { AppRegistry } from '../dist/catalog/AppRegistry.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
 import { GrantStore, appGrantCounts, contextReadPermission } from '../dist/auth/GrantStore.js';
 import { Authorizer } from '../dist/auth/Authorizer.js';

@@ -70,10 +70,10 @@ presentation-contracts: theme layout keymap flight
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |
 | `os:sidecars` | `app-manager` (`SidecarManager`) | editable through `/api/kv/os/sidecars` |
-| `os:app-enabled` | `app-manager` (`AppManager`: hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState`) | Phase 6 K |
+| `os:app-enabled` | `catalog` (`keys.ts`; hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState`) | Phase 6 K |
 | `os:interfaces` | `interfaces` (`interfaces/custom.ts`) | hydrated by `bootSystem()` (D98 R2) |
 | `/data/aura/boot/status.json` | `system` (`status.ts`) | readiness |
-| Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`, `activity:*`: app-manager; shell emits left are baselined |
+| Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`, `activity:*`: app-manager (`app:installed`/`removed`/`enabledChanged`: catalog); shell: baselined |
 | Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner`: auth, approvals, app-hosts, nexus (Phase 7); the rest in Phase 8 |
 
 **Singletons pinned on `globalThis`** (two copies of core exist: the Astro SSR bundle and the Node `dist`):

@@ -51,14 +51,14 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
   // ari-gap-review §5.4 (Phase 6 K): adoption, then each group's actual state against the kernel's
   // desired state, then reapply; the PRoot respawn (5b RS) from the record read before anything changed it.
   const golden = [
-    'await this.hydrateEnabledState()',
+    'await this.catalog.hydrateEnabledState()',
     'readRespawnRecord(this.dataDir)',
     'await this.registry.init()',
     'this.adoptOrphans()',
     'await this.reconcileSurvivors()',
     'await this.stopTokenlessSurvivors()',
     'await this.syncSidecars(1)',
-    'await this.migrateAppHosts()',
+    'await this.catalog.migrateAppHosts()',
     'await this.migrateRuntimes()',
     'await this.migrateContext()',
     'this.respawnFromRecord(respawn)',

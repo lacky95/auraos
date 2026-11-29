@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, wr
 import { defaultKv } from '@aura/kv-store';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
-import type { AppRegistry } from './AppRegistry.js';
+import type { AppRegistry } from '../catalog/index.js';
 import type { ContainerSidecarBackend } from '../runtimes/container/backends.js';
 import type { RuntimeWorkloads } from '../runtimes/ari.js';
 import type { InstanceTokens } from './InstanceTokens.js';

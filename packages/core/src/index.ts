@@ -3,7 +3,7 @@ export * from './ipc/OsEventBus.js';
 export * from './ipc/topicMatcher.js';
 export * from './app-manager/AppManager.js';
 export * from './app-manager/appBuild.js';
-export * from './app-manager/AppRegistry.js';
+export * from './catalog/AppRegistry.js';
 export * from './capabilities/tool-allowlist.js';
 export * from './app-manager/tool-provision.js';
 export * from './app-manager/tool-libs.js';
@@ -140,8 +140,8 @@ export type { InfraCredential, InfraCredentialInput } from './infra/credentials.
 export {
   MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, editManifestOverlay, manifestOverlayPath,
   mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, writeManifestOverlay,
-} from './app-manager/manifestOverlay.js';
-export type { ManifestOverlay, OverlayEdit, OverlayListOps } from './app-manager/manifestOverlay.js';
+} from './catalog/manifestOverlay.js';
+export type { ManifestOverlay, OverlayEdit, OverlayListOps } from './catalog/manifestOverlay.js';
 export { CAPABILITY_REGISTRY_TARGET, capabilityRegistryMount, effectiveCapabilityRegistry, writeCapabilityRegistryOverlay } from './capabilities/registryOverlay.js';
 export type { CapabilityRegistryMount } from './capabilities/registryOverlay.js';
 export { OVERLAY_FIELDS, OverlayMigrationError, applyOverlayMigration, migratedDir, overlayMigrationReport } from './release/overlayMigration.js';
