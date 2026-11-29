@@ -360,13 +360,13 @@ test('GET /api/apps for a delegated caller: names and titles visible, protected 
     },
     {
       manifest: { id: 'com.other.app' }, enabled: true,
-      instances: [{ instanceId: 'com.other.app-1', appId: 'com.other.app', state: 'running', upstreamHost: 'aura-y', sidecarHosts: { a: 'b' } }],
+      instances: [{ instanceId: 'com.other.app-1', appId: 'com.other.app', state: 'running', upstreamHost: 'aura-y', upstreamNetwork: 'aura-net-app-7', sidecarHosts: { a: 'b' } }],
       activities: [{ activityId: 'a2', appId: 'com.other.app', title: 'Notes' }],
     },
   ];
   const out = delegatedAppsListing(apps);
   const text = JSON.stringify(out);
-  for (const wiring of ['aura-x', 'aura-y', 'sidecarHosts', 'upstreamHost']) assert.ok(!text.includes(wiring), wiring);
+  for (const wiring of ['aura-x', 'aura-y', 'sidecarHosts', 'upstreamHost', 'upstreamNetwork', 'aura-net-app-7']) assert.ok(!text.includes(wiring), wiring);
   assert.deepEqual(out[0]!.instances[0], { instanceId: 'com.aura.terminal-1', appId: 'com.aura.terminal', state: 'running', sessionLabel: 'deploy', protected: true });
   assert.deepEqual(out[0]!.activities[0], { activityId: 'a1', appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1', title: 'ssh prod', protected: true });
   assert.equal((out[1]!.activities[0] as { title: string }).title, 'Notes');

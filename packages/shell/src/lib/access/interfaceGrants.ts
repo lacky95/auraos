@@ -540,7 +540,7 @@ export function delegatedSnapshot(result: unknown): unknown {
 /**
  * GET /api/apps for a delegated principal: names, titles and states as for
  * anyone, a protected app's instances and windows marked `protected: true`;
- * the shell's own wiring (upstream and sidecar hosts) is left out for every
+ * the shell's own wiring (upstream host and network, sidecar hosts) is left out for every
  * app (it is the WS proxy's and App Host router's, never a consumer's).
  */
 export function delegatedAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(apps: T[]): T[] {
@@ -548,7 +548,8 @@ export function delegatedAppsListing<T extends { manifest: { id: string }; insta
     const prot = isProtectedApp(a.manifest.id);
     const instances = a.instances.map((i) => {
       if (!isRecord(i)) return i;
-      const { upstreamHost: _u, sidecarHosts: _s, ...rest } = i;
+      // The shell's own wiring, never a consumer's: upstream host and network (R2's network topology), sidecar hosts.
+      const { upstreamHost: _u, upstreamNetwork: _n, sidecarHosts: _s, ...rest } = i;
       return prot ? { ...rest, protected: true } : rest;
     });
     const activities = prot ? a.activities.map((x) => (isRecord(x) ? { ...x, protected: true } : x)) : a.activities;
