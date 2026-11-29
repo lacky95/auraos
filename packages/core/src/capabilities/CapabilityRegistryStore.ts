@@ -75,6 +75,24 @@ export class CapabilityRegistryStore {
     }
   }
 
+  /**
+   * D47 reidentify: the record re-sealed under the next identity.key
+   * (compare-and-set). One that verifies with neither key keeps its stored
+   * MAC and stays untrusted.
+   */
+  async rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
+    const r = this.opts.redis();
+    const stored = await r.get(CAPABILITY_REGISTRY_KEY);
+    if (!stored) return 'missing';
+    const next = new CapabilityRegistryStore({ identityKeyFile: nextIdentityKeyFile, redis: this.opts.redis });
+    const entries = this.unseal(stored);
+    if (!entries) return next.unseal(stored) ? 'rekeyed' : 'unverified';
+    if ((await r.eval(SET_IF_UNCHANGED, 1, CAPABILITY_REGISTRY_KEY, stored, next.seal(entries))) !== 1) {
+      throw new Error(`${CAPABILITY_REGISTRY_KEY} changed during the rekey`);
+    }
+    return 'rekeyed';
+  }
+
   /** The entries whose MAC holds and whose definition still validates and matches its digest. */
   async list(): Promise<Record<string, CapabilityRegistryEntry>> {
     const raw = await this.opts.redis().get(CAPABILITY_REGISTRY_KEY);

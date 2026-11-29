@@ -98,6 +98,23 @@ function readTicket(file: string): SetupTicket | null {
 }
 
 /**
+ * D47 reidentify: delete every open ticket (a code of the original must not
+ * work on a copy). The event files stay for the audit drain. How many.
+ */
+export function removeSetupTickets(dataDir: string): number {
+  const dir = defaultSetupTicketDir(dataDir);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return 0; }
+  let removed = 0;
+  for (const name of names) {
+    if (!TICKET_FILE_RE.test(name)) continue;
+    rmSync(join(dir, name), { force: true });
+    removed++;
+  }
+  return removed;
+}
+
+/**
  * Create a one-time code for the operator. A new setup or reset code replaces
  * earlier codes of the same purpose; operator codes stand side by side, each
  * for its own `subject`. The returned `code` is the only copy.

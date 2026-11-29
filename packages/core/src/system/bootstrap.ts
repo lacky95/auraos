@@ -25,15 +25,17 @@
  * copy of core and the `dist` copy are two module instances, and both must
  * find the one boot (the AppManager pin it replaces as the init signal).
  */
-import { kvServer, defaultKv, defaultRedis, closeSharedRedis } from '@aura/kv-store';
-import { ensureSystemIdentity } from './systemIdentity.js';
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer } from '@aura/kv-store';
+import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
 import { composeKernel, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
-  BootHook, BootHookContext, BootOptions, BootStatus, Composition, ShutdownReason, SystemHandle,
+  BootHook, BootHookContext, BootOptions, BootStatus, Composition, ReidentifyCounts, ReidentifyReport, ShutdownReason, SystemHandle,
 } from './types.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
@@ -53,6 +55,24 @@ import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
 import { sweepInfraRuns } from '../infra/build.js';
+import {
+  commitIdentityKey, defaultIdentityKeyFile, ensureIdentityKey, identityKeyStatus, nextIdentityKeyFile,
+} from '../auth/identityKey.js';
+import { ValkeyUserStore } from '../auth/ValkeyUserStore.js';
+import { LoginSessionStore } from '../auth/LoginSessionStore.js';
+import { ClientSessionStore } from '../auth/ClientSessions.js';
+import { ApiKeyStore } from '../auth/ApiKeyStore.js';
+import { removeSetupTickets } from '../auth/setupTickets.js';
+import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
+import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
+import { RuntimeRegistry } from '../runtimes/registry.js';
+import { removeSessionSecrets } from '../runtimes/spawn/sessionArgs.js';
+import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
+import { SetupConfigStore } from '../setup/store.js';
+import { commitMasterKey, ensureNextMasterKey, masterKeyFile, masterKeyFromEnv, readMasterKeyFile } from '../context/seal.js';
+import { resealContextValues } from '../context/reseal.js';
+import { instanceTokenKeyFile, rotateInstanceTokenKey } from '../app-manager/InstanceTokens.js';
 
 const SYSTEM_KEY = Symbol.for('aura.system');
 /** Docker stops after 10 s; the kernel shutdown stays under it. */
@@ -431,4 +451,140 @@ function installSignalHandlers(): void {
       void shutdownSystem('stop').finally(() => process.exit(0));
     });
   }
+}
+
+// ── D47 / Q-P8-5: `aura system reidentify` ──────────────────────────────────
+
+/**
+ * Files in `aura/secrets` that are credentials of the original and that their
+ * owners create again at start: the App Host cookie key (shell
+ * `app-host-auth.mjs`) and the retired shared admin key (D50, unused).
+ */
+const RECREATED_SECRETS = ['app-host.key', 'admin.key'] as const;
+
+/** A Valkey (or Redis) process serving `kvDir` (it runs with its `--dir` as cwd), or null. Linux `/proc` only. */
+function kvHolder(kvDir: string): number | null {
+  let want: string;
+  try { want = realpathSync(kvDir); } catch { return null; }
+  let pids: string[];
+  try { pids = readdirSync('/proc').filter((p) => /^\d+$/.test(p)); } catch { return null; }
+  for (const pid of pids) {
+    if (Number(pid) === process.pid) continue;
+    try {
+      if (!/^(valkey|redis)-server/.test(readFileSync(`/proc/${pid}/comm`, 'utf-8'))) continue;
+      if (readlinkSync(`/proc/${pid}/cwd`) === want) return Number(pid);
+    } catch { /* gone, or not ours to inspect */ }
+  }
+  return null;
+}
+
+const parkedKvDirs = (dataDir: string): string[] => {
+  try { return readdirSync(dataDir).filter((n) => n.startsWith('kv.redis-')); } catch { return []; }
+};
+
+/**
+ * D47 copy rule, Q-P8-5: a copied `/data` stops sharing the original's keys
+ * and credentials. A host command with the shell stopped: it starts the
+ * embedded Valkey on `<dataDir>/kv` itself (refused while one serves it),
+ * and stops it again after a SAVE.
+ *
+ *   rotated      identity.key, instance-token.key, the Context master key
+ *                file, the system id and key (system.json, system.key); the
+ *                App Host cookie key and the retired admin key are deleted
+ *                (re-made at start)
+ *   re-MAC'd     every record identity.key MACs (accounts, password policy,
+ *                security and runtime policy, capability registry, app setup
+ *                records): re-sealed under the new key when it verified with
+ *                the old one; one that did not keeps its stored MAC
+ *   re-sealed    every sealed Context value (System, app, vaults)
+ *   invalidated  login sessions, client sessions and their sid key, API keys
+ *                (revoked, records kept), open approvals (cancelled, kept),
+ *                setup tickets, session hosts' lifecycle tokens (the relay
+ *                keys derive from them); instance tokens die with their key
+ *
+ * The new identity.key and master key are staged (`*.next`) and replace the
+ * old files only after the KV work is saved, so a run that stops half way is
+ * simply run again. Refused, before anything changes, when the master key
+ * comes from `AURA_CONTEXT_KEY` (the operator's key, not this system's to
+ * rotate). Passwords stay: the copy's accounts sign in as before.
+ */
+export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<ReidentifyReport> {
+  if (masterKeyFromEnv()) {
+    throw new Error('AURA_CONTEXT_KEY is set: the Context master key is the operator\'s and reidentify cannot rotate it. Nothing was changed. Run it without AURA_CONTEXT_KEY (the copy then uses its own key file).');
+  }
+  const kvDir = join(dataDir, 'kv');
+  const holder = kvHolder(kvDir);
+  if (holder !== null) throw new Error(`a Valkey (pid ${holder}) serves ${kvDir}: stop the shell first. Nothing was changed.`);
+
+  const notes: string[] = [];
+  const identityKeyFile = defaultIdentityKeyFile(dataDir);
+  const identityKeyBefore = identityKeyStatus(identityKeyFile);
+  if (identityKeyBefore !== 'ok') notes.push(`identity.key was ${identityKeyBefore}: no MAC'd record could verify, every one stays untrusted`);
+  const nextIdentity = nextIdentityKeyFile(identityKeyFile);
+  ensureIdentityKey(nextIdentity);
+  const masterFile = masterKeyFile(dataDir);
+  const currentMaster = readMasterKeyFile(masterFile);
+  if (!currentMaster) notes.push('no Context master key file: no sealed Context value could be opened');
+  const nextMaster = ensureNextMasterKey(masterFile);
+
+  const parked = new Set(parkedKvDirs(dataDir));
+  const server = new KvServer();
+  await server.start({ dataDir: kvDir });
+  if (parkedKvDirs(dataDir).some((n) => !parked.has(n))) {
+    await server.stop();
+    throw new Error(`${kvDir} held a Redis-format snapshot and was moved aside (KvServer). Restore it first (node os/migrate-redis-to-valkey.mjs recover), then run reidentify again. No key was replaced.`);
+  }
+  const uri = server.getUri();
+  if (!uri) throw new Error('the embedded Valkey did not report its address');
+  const redis = createRedis(uri);
+  const r = () => redis;
+  const tally = (outcome: 'rekeyed' | 'unverified' | 'missing'): ReidentifyCounts => ({
+    rekeyed: outcome === 'rekeyed' ? 1 : 0, unverified: outcome === 'unverified' ? 1 : 0,
+  });
+  let remac: ReidentifyReport['remac'];
+  let context: ReidentifyReport['context'];
+  let invalidated: Omit<ReidentifyReport['invalidated'], 'setup-tickets' | 'lifecycle-tokens'>;
+  try {
+    remac = {
+      'user-records': await new ValkeyUserStore({ identityKeyFile, redis: r }).rekey(nextIdentity),
+      'security-policy': tally(await new SecurityPolicyStore({ identityKeyFile, redis: r }).rekey(nextIdentity)),
+      'runtime-policy': tally(await new RuntimeSettingsStore({ identityKeyFile, redis: r, registry: new RuntimeRegistry() }).rekey(nextIdentity)),
+      'capability-registry': tally(await new CapabilityRegistryStore({ identityKeyFile, redis: r }).rekey(nextIdentity)),
+      'app-config': await new SetupConfigStore({ identityKeyFile, redis: r }).rekey(nextIdentity),
+    };
+    const sealed = await resealContextValues(redis, currentMaster, nextMaster);
+    context = { resealed: sealed.resealed, unopened: sealed.unopened };
+    invalidated = {
+      'login-sessions': await new LoginSessionStore({ identityKeyFile, redis: r }).revokeAll(),
+      'client-sessions': await new ClientSessionStore({ redis: r }).endAll(),
+      'api-keys': await new ApiKeyStore(r).revokeAll(),
+      'approvals-in-flight': await new ValkeyApprovalStore({ redis: r }).cancelOpen('reidentify'),
+    };
+    await redis.save();
+  } finally {
+    await redis.quit().catch(() => redis.disconnect());
+    await server.stop();
+  }
+
+  // The KV is saved: now the keys it was sealed for replace the old ones.
+  commitIdentityKey(identityKeyFile);
+  commitMasterKey(masterFile);
+  rotateInstanceTokenKey(instanceTokenKeyFile(dataDir));
+  const rotated = ['identity.key', 'instance-token.key', 'context/.masterkey'];
+  for (const name of RECREATED_SECRETS) {
+    const file = join(dataDir, 'aura', 'secrets', name);
+    if (!existsSync(file)) continue;
+    rmSync(file, { force: true });
+    rotated.push(name);
+  }
+  const lifecycle = removeSessionSecrets(dataDir);
+  const tickets = removeSetupTickets(dataDir);
+  const { previous, current } = reidentifySystem(dataDir);
+  rotated.push('system.json', 'system.key');
+  return {
+    systemId: { previous, current: current.systemId },
+    identityKeyBefore, rotated, remac, context,
+    invalidated: { ...invalidated, 'setup-tickets': tickets, 'lifecycle-tokens': lifecycle },
+    notes,
+  };
 }

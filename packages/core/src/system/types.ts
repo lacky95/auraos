@@ -116,3 +116,25 @@ export interface SystemHandle {
   /** Phase 6b U: the release verified, writes are accepted (`acceptingWritesAt`). Idempotent. */
   acceptWrites(): void;
 }
+
+/** What re-sealing one kind of record did (D47 reidentify). Counts only. */
+export interface ReidentifyCounts { rekeyed: number; unverified: number }
+
+/**
+ * `aura system reidentify` (D47, Q-P8-5): what changed on a copied `/data`.
+ * Categories and counts only, never a value, a key or an id of a session.
+ */
+export interface ReidentifyReport {
+  systemId: { previous: string | null; current: string };
+  /** identity.key before the run: `malformed` or `missing` means no record could verify. */
+  identityKeyBefore: 'ok' | 'missing' | 'malformed';
+  /** Key material replaced (file names, never contents). */
+  rotated: string[];
+  /** The records identity.key MACs, by kind: re-sealed under the new key, or left untrusted. */
+  remac: Record<'user-records' | 'security-policy' | 'runtime-policy' | 'capability-registry' | 'app-config', ReidentifyCounts>;
+  /** Sealed Context values (System, app and vault entries) under the new master key. */
+  context: { resealed: number; unopened: number };
+  /** Credentials of the original that stop working here, by category. */
+  invalidated: Record<'login-sessions' | 'client-sessions' | 'api-keys' | 'approvals-in-flight' | 'setup-tickets' | 'lifecycle-tokens', number>;
+  notes: string[];
+}

@@ -208,6 +208,11 @@ export class RuntimeSettingsStore {
     });
   }
 
+  /** D47 reidentify: the record re-sealed under the next identity.key (SealedPolicyRecord.rekey). */
+  rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
+    return this.record.rekey(nextIdentityKeyFile);
+  }
+
   /** The record (built-in defaults when missing or tampered) and whether one is stored and trusted. */
   async read(): Promise<{ record: RuntimeSettingsRecord; stored: string | null; trusted: boolean }> {
     const { value, stored } = await this.record.read();

@@ -8,7 +8,9 @@
  *
  * The id never changes across updates, restores and Developer Mode. A copied
  * `/data` (a test VM, a clone) must not share it: the host command
- * `aura system reidentify` gives the copy a new id and key. Pairing and
+ * `aura system reidentify` gives the copy a new id and key (`reidentifySystem`,
+ * the last step of `reidentifyData` in bootstrap.ts, which also rotates the
+ * keys and credentials the copy inherited, Q-P8-5). Pairing and
  * signing come with federation; the key exists now so the identity is
  * complete from the first boot.
  *

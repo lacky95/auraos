@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { ensurePrivateDir } from '../system/privateDir.js';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * Per-instance bearer tokens — the first caller identity the OS API has.
@@ -51,6 +51,23 @@ function b64url(buf: Buffer): string {
 /** Map key for a consumer: `<instanceId>` or `<instanceId>--<sidecar>`. */
 export function consumerKey(instanceId: string, sidecar?: string): string {
   return sidecar ? `${instanceId}--${sidecar}` : instanceId;
+}
+
+/** `<dataDir>/aura/secrets/instance-token.key`, the HMAC key of every instance token. */
+export function instanceTokenKeyFile(dataDir: string): string {
+  return join(dataDir, 'aura', 'secrets', 'instance-token.key');
+}
+
+/**
+ * D47 reidentify: a fresh key (atomic, 0600). Every token minted with the
+ * previous key stops verifying, wherever it is held.
+ */
+export function rotateInstanceTokenKey(keyFile: string): void {
+  ensurePrivateDir(dirname(keyFile));
+  const tmp = `${keyFile}.tmp-${process.pid}`;
+  writeFileSync(tmp, randomBytes(32), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, keyFile);
 }
 
 export class InstanceTokens {

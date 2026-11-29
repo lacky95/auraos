@@ -105,6 +105,22 @@ export class SealedPolicyRecord<T> {
     return written;
   }
 
+  /**
+   * D47 reidentify: re-seal the stored record under `nextIdentityKeyFile`
+   * (compare-and-set). Only a record that verifies with this record's key,
+   * or already with the next one (an interrupted run), counts as rekeyed;
+   * one that verifies with neither keeps its stored MAC and stays untrusted.
+   */
+  async rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
+    const { value, stored } = await this.read();
+    if (!stored) return 'missing';
+    const { onTampered: _quiet, ...opts } = this.opts;
+    const next = new SealedPolicyRecord<T>({ ...opts, identityKeyFile: nextIdentityKeyFile });
+    if (value === null) return (await next.read()).value !== null ? 'rekeyed' : 'unverified';
+    if (!(await next.compareAndSet(stored, value))) throw new Error(`${this.opts.key} changed during the rekey`);
+    return 'rekeyed';
+  }
+
   /** Delete the record only if it still holds `stored`. False when it changed meanwhile. */
   async compareAndDelete(stored: string): Promise<boolean> {
     const deleted = (await this.opts.redis().eval(DEL_IF_UNCHANGED, 1, this.opts.key, stored)) === 1;
