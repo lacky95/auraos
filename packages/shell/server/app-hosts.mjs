@@ -545,14 +545,17 @@ export function createAppHostRouter({
   }
 
   /**
-   * D104: what an app-embed session keeps open (a socket, a stream) ends when
-   * its grant stops standing: a revoke, a re-grant, the consumer's uninstall.
-   * Returns the unfollow; a no-op for every other session.
+   * D104: what a delegated session (an app-embed or a view cookie) keeps open
+   * (a socket, a stream, a gateway response) ends when its grant stops
+   * standing: a revoke, a re-grant, the consumer's uninstall. Returns the
+   * unfollow; a no-op for every other session.
    */
   async function followGrant(session, route, end) {
-    if (!session?.appEmbed) return () => {};
+    const claim = session?.appEmbed ?? session?.view;
+    if (!claim) return () => {};
+    const stillLive = session.appEmbed ? () => appEmbedSessionLive(session, route) : () => viewSessionLive(session, route);
     try {
-      return (await follower()).follow(session.appEmbed.by, () => appEmbedSessionLive(session, route), end);
+      return (await follower()).follow(claim.by, stillLive, end);
     } catch {
       end();
       return () => {};
@@ -813,7 +816,14 @@ export function createAppHostRouter({
 
     if (isAuraReservedPath(url)) {
       if (path === AURA_RESERVED_PATHS.runtime) return serveAppRuntime(req, res, { record: route.record, slot: route.slot });
-      if (path.startsWith(AURA_RESERVED_PATHS.os)) return handleAppGateway(req, res, { record: route.record, slot: route.slot, session, services: route.svc });
+      if (path.startsWith(AURA_RESERVED_PATHS.os)) {
+        // M1: a gateway stream opened on a delegated session (embed, view) ends with its grant too.
+        if (session.appEmbed || session.view) {
+          const unfollowGw = await followGrant(session, route, () => res.destroy());
+          if (res.destroyed) unfollowGw(); else res.once('close', unfollowGw);
+        }
+        return handleAppGateway(req, res, { record: route.record, slot: route.slot, session, services: route.svc });
+      }
       return page(404, 'Not found', 'This path is reserved by AuraOS.');
     }
 
@@ -905,7 +915,8 @@ export function createAppHostRouter({
     if (SESSION_HOST_APPS.has(t.appId) && !(await hostGate(route, req, 'app-hosts', 'UPGRADE', t))) return fail(403, 'Forbidden');
     const extra = { ...forwardedHeaders(req, edge), ...identityHeaders(t), ...activityHeaders(req.url, t.instanceId), [APP_HOST_ROUTE_HEADER]: 'host' };
     // D89 B4: the Terminal's PTY on its App Host gets the shell's relay claim for this upgrade.
-    const relay = relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
+    // M3: never on a delegated session (embed, view): the relay claim is the owner's own authority.
+    const relay = session.view || session.appEmbed ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
     if (relay) extra[RELAY_CLAIM_HEADER] = relay;
     const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
     const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];

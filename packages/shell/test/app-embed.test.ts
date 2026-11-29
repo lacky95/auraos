@@ -9,6 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import * as core from '@aura/core';
+import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
 import { createAppView, createGrantFollower } from '../server/app-view.mjs';
@@ -340,6 +341,64 @@ test('a write from the consuming page into the target is refused (browser bounda
   const r = await req(HOST, '/api/cards', { cookie, origin: DASH_ORIGIN, 'sec-fetch-site': 'same-site', 'content-type': 'application/json', 'content-length': '2' }, 'POST', '{}');
   assert.equal(r.status, 403);
   assert.equal(seen.length, 0);
+});
+
+// ── review M1 + M3: gateway streams follow the grant; no owner relay claim on a delegated socket ──
+
+test('M1: a gateway stream opened from an embedded frame ends on revoke', async () => {
+  let shellSaw = false;
+  const fakeShell = http.createServer((req, res) => {
+    shellSaw = true;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: 1\n\n');
+  });
+  const shellPortNow = await listen(fakeShell);
+  const prevPort = process.env['SHELL_PORT'];
+  process.env['SHELL_PORT'] = String(shellPortNow);
+  try {
+    const cookie = await embedCookie();
+    let ended = false;
+    const r = http.request({ port, path: '/_aura/os/api/apps/events', agent: false, headers: { host: HOST, cookie, accept: 'text/event-stream' } }, (res) => {
+      res.on('data', () => {});
+      res.on('close', () => { ended = true; });
+      res.on('error', () => { ended = true; });
+    });
+    r.on('error', () => { ended = true; });
+    r.end();
+    assert.ok(await until(() => shellSaw, 3000), 'the gateway stream reached the shell');
+    await new Promise((x) => setTimeout(x, 50));
+    assert.equal(ended, false, 'open while granted');
+    grants = {};
+    changed({ subjectKind: 'app', subjectId: CONSUMER, permission: 'apps.embed', change: 'revoked' });
+    assert.ok(await until(() => ended), 'the revoke ended the gateway stream');
+  } finally {
+    if (prevPort === undefined) delete process.env['SHELL_PORT']; else process.env['SHELL_PORT'] = prevPort;
+    fakeShell.closeAllConnections?.();
+    fakeShell.close();
+  }
+});
+
+test('M3: an embedded frame\'s WebSocket (and request) carries no owner relay claim; the owner\'s own still does', async () => {
+  const g = globalThis as Record<symbol, unknown>;
+  const KEY = Symbol.for('aura.relay.sign');
+  const prev = g[KEY];
+  g[KEY] = (call: { method: string }) => `test-claim-${call.method}`;
+  try {
+    const cookie = await embedCookie();
+    const s = openSocket('/ws', { Cookie: cookie, Origin: ORIGIN });
+    assert.ok(await until(() => /101 Switching/.test(s.text())));
+    assert.equal(seen.at(-1)!.method, 'UPGRADE');
+    assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], undefined, 'no relay claim behind an embed');
+    s.sock.destroy();
+    await req(HOST, '/', { cookie });
+    assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], undefined);
+    const own = openSocket('/ws', { Cookie: fullCookie(), Origin: ORIGIN });
+    assert.ok(await until(() => /101 Switching/.test(own.text())));
+    assert.equal(seen.at(-1)!.headers[RELAY_CLAIM_HEADER], 'test-claim-GET', 'the owner\'s own socket keeps it');
+    own.sock.destroy();
+  } finally {
+    if (prev === undefined) delete g[KEY]; else g[KEY] = prev;
+  }
 });
 
 // ── the handoff route ──────────────────────────────────────────────────────
