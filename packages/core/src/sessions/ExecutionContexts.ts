@@ -23,7 +23,6 @@ import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
-import { serveState } from '../app-manager/appBuild.js';
 import type { RuntimeSessionInfo } from '../runtimes/ari.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/spawn/identityArgs.js';
 import { infraEnvFor } from '../runtimes/spawn/infraArgs.js';
@@ -324,7 +323,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     return {
       appId, installationId: installation.installationId, runAs,
       appDataRoot: join(this.catalog.getScopeRegistry().getById(manifest.scopeId).dataDir, 'apps', appId), appDir: manifest.appDir,
-      devServed: manifest.runtime !== 'raw' && serveState(manifest.appDir, manifest).mode !== 'prod',
+      devServed: manifest.runtime !== 'raw' && this.lifecycle.serveState(manifest.appDir, manifest).mode !== 'prod',
       appHomes: installationAppHomes(this.dataDir, installation.installationId),
       from: current === 'app' ? app : root, to: runAs === 'app' ? app : root,
       previousJournal: previous,

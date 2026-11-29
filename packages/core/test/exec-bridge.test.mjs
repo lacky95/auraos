@@ -160,7 +160,7 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
   writeFileSync(helper, '#!/bin/true\n');
   const docker = [];
   const broker = engine ? new SessionBroker({
-    engine, dataDir: dir, appDataVolume: 'aura_aura-app-data',
+    engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'aura_aura-app-data',
     docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? 'true session-broker' : ''; },
     helperBinary: async () => helper,
   }) : null;

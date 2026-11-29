@@ -579,6 +579,7 @@ export class AppManager {
         runnerOf: (id) => this.runnerOf(id),
         sessionRuntimes: () => this.modulesWith('sessions'),
         homeRequest: (...a) => this.homeRequest(...a),
+        serveState: (appDir, manifest) => serveState(appDir, manifest),
         start: (appId, o) => this.start(appId, o),
         stop: (id, o) => this.stop(id, o),
         resolveRuntime: (appId, manifest, o) => this.resolveRuntime(appId, manifest, o),

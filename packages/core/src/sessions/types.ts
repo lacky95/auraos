@@ -9,6 +9,10 @@
  * the L5 checks): fail closed without isolation, D74 in-environment jumps, the
  * uid drop, D89 token identity.
  *
+ * D6 (2026-11-29, accepted by the lead): SessionPorts extended with SessionLifecyclePort,
+ * SessionCatalogPort and dataDir (what the moved code reads beyond the Stage 0 ports); the
+ * module imports app-manager only for types, so app-manager -> sessions is no module cycle.
+ *
  * dep-check:ports ExecutionContexts RunAsOwnership SessionPorts SessionLifecyclePort SessionCatalogPort
  */
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
@@ -27,6 +31,7 @@ import type { RuntimeSessionInfo, RuntimeSessions } from '../runtimes/ari.js';
 import type { SourceModeInfo } from '../app-manager/contracts.js';
 import type { InstallationPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
+import type { ServeState } from '../app-manager/appBuild.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopedManifest } from '../scopes/types.js';
@@ -99,6 +104,8 @@ export interface SessionLifecyclePort {
   runnerOf(instanceId: string): Pick<SandboxRunner, 'capabilities' | 'isRunning' | 'exec'>;
   /** Every runtime module with the `sessions` group. */
   sessionRuntimes(): Array<{ sessions: RuntimeSessions }>;
+  /** An app's serve state (appBuild `serveState`; builds after D4): the run-as input's `devServed`. */
+  serveState(appDir: string, manifest: AppManifest): ServeState;
   /** The Home Resolver request of an app process (the lifecycle's `homeRequest`). */
   homeRequest(
     appId: string, manifest: AppManifest, installationId: string, identity: { uid: number; gid: number } | undefined,

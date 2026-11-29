@@ -147,7 +147,7 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
       instanceInfra: () => undefined,
       runnerOf: () => ({ capabilities: () => runtime }),
       sessionRuntimes: () => [],
-      homeRequest: unused('homeRequest'),
+      homeRequest: unused('homeRequest'), serveState: unused('serveState'),
       start: unused('start'), stop: unused('stop'), resolveRuntime: unused('resolveRuntime'),
     },
     catalog: {
