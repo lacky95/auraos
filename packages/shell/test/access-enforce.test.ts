@@ -606,6 +606,9 @@ test('H2, D89 B3/B6: no address reaches an owner agent upstream, not even the Sy
     assert.equal(await gate('enforce', anon, proxy(target, '172.20.0.7')), '401 unauthenticated', `System Terminal's address alone → ${target}`);
     assert.equal(await gate('enforce', anon, proxy(target, '172.20.0.7', 'api/sessions/events')), '401 unauthenticated', 'a tokenless hook post');
     assert.equal(await gate('enforce', term, proxy(target)), 'pass', `System Terminal by its token → ${target}`);
+    // The hook script's own post (hotfix/agent-hook-events-403): with the session's token it passes; an app's does not.
+    assert.equal(await gate('enforce', term, proxy(target, undefined, 'api/sessions/events')), 'pass', 'a hook post with the Terminal token');
+    assert.equal(await gate('enforce', inst('com.acme.notes'), proxy(target, '172.20.0.8', 'api/sessions/events')), '403 access-denied', 'a hook post with an app token');
     assert.equal(await gate('enforce', inst('com.acme.notes'), proxy(target)), '403 access-denied', `an app's token → ${target}`);
     assert.equal(await gate('enforce', owner, proxy(target)), 'pass', `owner → ${target}`);
     assert.equal(await gate('enforce', anon, proxy(target)), '401 unauthenticated');
