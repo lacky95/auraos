@@ -19,6 +19,7 @@ import { BACK, PromptCancelled, promptConfirm, promptMultiSelect } from '../lib/
 import { parseOutput, renderDocument, renderObjects, type OutputFormat } from '../lib/output.js';
 import { ownersOf, resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/resolve.js';
 import { reportRestart, type RestartResult } from './app.js';
+import { grantInterfaceCmd, revokeInterfaceCmd } from './interface-grant.js';
 import {
   RESOURCES, canMount, fetchApps, findResource, fetchSidecars, liveInstances, resourcesFor, shortName, sidecarId, sidecarMatches,
   type Ctx, type MountDto, type PortDto, type ResourceDef,
@@ -705,16 +706,21 @@ export function registerVerbs(program: Command): void {
     .option('--sidecar <name>', 'caps: to one running OS sidecar of <inst|app> (runtime; inside the app)')
     .option('--scope <scope>', "nperm read: which senders — app:<appId>, sender:<senderKey> (comma-separated) or all")
     .option('--include-secret', 'nperm read: secret notifications too')
+    .option('--tools <names>', 'iface: the tools to ask for (default: all the provider lets apps use)')
+    .option('--purpose <text>', 'iface: why, shown to the owner as your words')
     .addHelpText('after', resourcesLine('grant') + examples([
       'aura grant perms com.aura.terminal apps.mount',
       'aura grant nperm com.example.dash read --scope app:com.example.notes   # read another app\'s notifications',
       'aura grant caps com.example.hello ripgrep jq',
       'aura grant caps com.example.hello git --template worker    # every worker sidecar',
       'aura grant caps com.example.hello git --sidecar worker-7   # one running sidecar',
+      'aura grant iface io.example.chat com.aura.aurashelld/shell  # the owner approves tools + expiry',
       'aura grant perms                                 # interactive',
     ]))
-    .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean }) => {
+    .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean; tools?: string; purpose?: string }) => {
       const def = resourceOrFail(resource, 'grant');
+      if ((opts.tools !== undefined || opts.purpose !== undefined) && def.name !== 'interfaces') fail('--tools / --purpose only apply to iface');
+      if (def.name === 'interfaces' && !opts.template && !opts.sidecar) return grantInterfaceCmd(app, names, opts);
       const target = targetedCaps(def, 'grant', app, names, opts);
       if (target === 'template') return dispatch(['cap', 'grant', app!, ...names, '--template', opts.template!]);
       if (target === 'sidecar') return sidecarToolsCmd('grant', app!, opts.sidecar!, names);
@@ -737,9 +743,11 @@ export function registerVerbs(program: Command): void {
       'aura revoke caps com.example.hello jq            # also gone from every sidecar of the app',
       'aura revoke caps com.example.hello git --template worker',
       'aura revoke caps com.example.hello git --sidecar worker-7',
+      'aura revoke iface io.example.chat com.aura.aurashelld/shell',
     ]))
     .action(async (resource: string, app: string, names: string[], opts: { template?: string; sidecar?: string }) => {
       const def = resourceOrFail(resource, 'revoke');
+      if (def.name === 'interfaces' && !opts.template && !opts.sidecar) return revokeInterfaceCmd(app, names);
       const target = targetedCaps(def, 'revoke', app, names, opts);
       if (target === 'template') return dispatch(['cap', 'revoke', app, ...names, '--template', opts.template!]);
       if (target === 'sidecar') return sidecarToolsCmd('revoke', app, opts.sidecar!, names);

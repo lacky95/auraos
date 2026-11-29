@@ -76,6 +76,9 @@ export type {
   InterfaceFilter,
   InterfaceSpec,
   InterfaceKind,
+  InterfaceGrantRequest,
+  InterfaceGrantResult,
+  InterfaceGrantStatus,
 } from './interfaces.js';
 export type {
   KeymapHandler,
