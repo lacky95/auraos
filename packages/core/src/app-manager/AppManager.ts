@@ -22,7 +22,7 @@ import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch
 import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
 import { ACTIVITY_STATE_MAX_BYTES } from '../types/activity.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
-import { AppRegistry } from './AppRegistry.js';
+import { AppCatalogService, type AppRegistry } from '../catalog/index.js';
 import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
 import { SHARED_HOME_PATH, currentToolsMode, healImageTools, toolchainMirrorBin } from './tool-provision.js';
 import { INSTANCE_LIB_DIR, readLibMap, replaceLibFile, restoreLibsFromStore, toolchainLibFor, toolchainMirrorLib } from './tool-libs.js';
@@ -104,7 +104,7 @@ import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceRegistryWriter, InterfaceView } from '../interfaces/types.js';
 import type { CustomInterface, ProvidedInterface } from '../types/manifest.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
-import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
+import type { ScopeDefinition, ScopeId, ScopedManifest } from '../scopes/types.js';
 import { readOriginId } from './AppIdentity.js';
 import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
 import { appSourceFingerprint } from '../app-hosts/sourceFingerprint.js';
@@ -247,10 +247,6 @@ export class AppManager {
   private readonly appHosts: () => AppHostServices;
   /** Stream C: which Context keys a start gets (declared AND granted, context/grantedContext.ts). */
   private readonly context: GrantedContextDeps;
-  /** Phase 7a: install recovery at boot, from the composition point (opts.installRecovery). */
-  private readonly installRecovery: (() => Array<{ scope: string; appId: string; outcome: string; detail?: string }>) | null;
-  /** The registry credential resolver (nexus resolvePullCredential), from the composition root. */
-  private readonly pullCredential: ((origin: InstallOrigin | null, image: string, secret: (key: string) => Promise<string | null>) => Promise<PullCredential | null>) | null;
   /** Stream C: the Context migration's app-source scanner, from the composition point (opts.contractScan). */
   private readonly contractScan: NonNullable<ConstructorParameters<typeof AppManager>[0]['contractScan']> | null;
   /** 5b G: probe idmapped binds at init (opts.probeIdmappedMounts, the composition point only). */
@@ -315,23 +311,13 @@ export class AppManager {
   // queue (avoids stale instanceId references when a pool member dies). The
   // refill counter prevents over-spawning when many slots open simultaneously.
   private refillInFlight = new Map<string, number>();
-  /**
-   * Per-app enable/disable state. Stores ONLY the explicit `false` flags —
-   * absence means "enabled" (the default). That way a newly scaffolded app
-   * is implicitly enabled and we don't have to migrate this map on every
-   * `chokidar add`. Hydrated from KV at the start of `init()` (`hydrateEnabledState`);
-   * mutated via `setEnabled()` (which also stops running instances on disable).
-   */
-  private disabled = new Set<string>();
-  /** Set once the boot migration ran, so discovery events can sync hosts. */
-  private appHostsReady = false;
+  /** D5: installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
+  private readonly catalog: AppCatalogService;
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
    *  kill every instance without the reconciler respawning them. */
   private readonly uninstalling = new Set<string>();
   /** Window flight (module `flight`, D2): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
   private readonly flight: FlightTracker & FlightRules;
-  /** Manifest projections outside the kernel (D2: the `desktop` keymap), rebuilt by `refreshManifestDerived`. */
-  private readonly projections: ReadonlyArray<{ name: string; reload(all: AppManifest[]): void }>;
 
   constructor(opts: {
     appsDir: string;
@@ -423,7 +409,10 @@ export class AppManager {
     this.toolchainDir = opts.toolchainDir;
     this.baseRootfs = opts.baseRootfs;
     this.scopeRegistry = new ScopeRegistry({ systemAppsDir: opts.appsDir, dataDir: opts.dataDir });
-    this.registry = new AppRegistry(this.scopeRegistry.getAll(), {
+    // The catalog reads the setup engine at call time: it is built from this manager below (D108).
+    const mgr = this;
+    this.catalog = new AppCatalogService({
+      scopeRegistry: this.scopeRegistry,
       // Phase 6 O: the owner's grants (settings overlay), applied to every scope's manifests.
       overlayAppsDir: releaseLayout(opts.dataDir).overlayApps,
       // The start gate (D48, D108): the same audit style as a refused runtime module (`runtime.module-refused`).
@@ -432,7 +421,27 @@ export class AppManager {
           by: { kind: 'system' }, action: CONTRACT_AUDIT_ACTIONS.refused, target: `app:${b.target}`, outcome: 'failed', detail: { code: b.error, reason: b.message, stage: 'load' },
         }).catch(() => undefined);
       },
+      installRecovery: opts.installRecovery ?? null,
+      pullCredential: opts.pullCredential ?? null,
+      sources: {
+        effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint,
+        secret: (key) => new ContextStore(this.dataDir).get(key),
+      },
+      auth: () => this.auth(),
+      settleAdoptedSlots: () => this.settleAdoptedSlots(),
+      rebindMounts: (appId) => { void this.mounts.rebindTarget(appId); },
+    }, {
+      get setup() { return mgr.setup; },
+      appHosts: () => this.appHosts(),
+      // Rebuilt in this order on every manifest reload (was refreshManifestDerived).
+      projections: [
+        { name: 'intents', reload: (all) => this.intents.reload(all) },
+        { name: 'interfaces', reload: (all) => this.interfaceWriter.reload(all) },
+        // D2: the projections outside the kernel (the `desktop` keymap hook), after the built-in ones.
+        ...(opts.projections ?? []).map((p) => ({ name: p.name, reload: (all: readonly ScopedManifest[]) => p.reload([...all]) })),
+      ],
     });
+    this.registry = this.catalog.registry;
     this.ports = new PortAllocator(opts.portStart ?? 4001, opts.portEnd ?? 4999);
     this.fsm = new LifecycleStateMachine();
     // Both runners share the same opts. ContainerRunner rewrites osApiBase
@@ -523,8 +532,6 @@ export class AppManager {
     // Stream C (Q7): only declared AND granted Context keys reach an app; personal keys from its user's vault (D56).
     this.contractScan = opts.contractScan ?? null;
     this.probeIdmap = opts.probeIdmappedMounts === true;
-    this.installRecovery = opts.installRecovery ?? null;
-    this.pullCredential = opts.pullCredential ?? null;
     this.context = opts.context ?? (() => {
       const auth = async () => this.auth();
       return liveGrantedContextDeps({
@@ -705,7 +712,6 @@ export class AppManager {
       },
       catalog: { getManifest: (appId) => this.registry.getById(appId) },
     }) : NO_FLIGHT;
-    this.projections = opts.projections ?? [];
     // services[].prePull: fetch template images as soon as an app is
     // installed (init() covers the apps already loaded at boot).
     OsEventBus.on('app:installed', ({ appId }) => {
@@ -718,33 +724,6 @@ export class AppManager {
   // ─── App Hosts ──────────────────────────────────────────────────────────
   // Never fatal: a Valkey problem must not stop an app starting on the proxy
   // route, and the boot migration repairs anything missed here.
-
-  /** Before the first manifest scan: load which protected hosts are accepted. */
-  private async prepareAppHostGuard(): Promise<void> {
-    try {
-      const hosts = this.appHosts();
-      hosts.manifestHostNames = () => this.registry.getAll().flatMap((m) => m.hosts.map((h) => h.name));
-      hosts.guard.setKnown(await hosts.registry.getKnownManifestHosts());
-      this.registry.setHostGuard(hosts.guard);
-    } catch (err) {
-      console.warn(`[AppManager] app host guard not loaded: ${(err as Error).message}`);
-    }
-  }
-
-  /** After adoption: installation + host for every app, dead slots freed, adopted instances' slots kept. */
-  private async migrateAppHosts(): Promise<void> {
-    try {
-      const { lifecycle } = this.appHosts();
-      const { apps, failed } = await lifecycle.migrate(this.getScopeDefinitions());
-      for (const f of failed) console.warn(`[AppManager] app host migration failed for ${f}`);
-      for (const m of this.registry.getAll()) await this.blockForeignHosts(m.id);
-      await this.settleAdoptedSlots();
-      this.appHostsReady = true;
-      console.log(`[AppManager] app hosts: ${apps} installation(s) checked`);
-    } catch (err) {
-      console.warn(`[AppManager] app host migration failed: ${(err as Error).message}`);
-    }
-  }
 
   /**
    * After adoption: free the slots of instances that did not survive, and give
@@ -768,74 +747,9 @@ export class AppManager {
     }
   }
 
-  /**
-   * An app discovered by clone, scaffold or a copied directory: its
-   * installation and host. The `app:installed` listener runs it; the clone,
-   * scaffold and origin routes await it, so they answer with the installation
-   * in place. `scope`: the scope the app landed in (default: the registry's
-   * winner); a copy shadowed by a higher scope is synced from its own
-   * manifest. Idempotent, and safe to run twice at once (the registry's writes
-   * are guarded). Resolves to why it failed, or null.
-   */
-  async syncAppHost(
-    appId: string,
-    scope?: ScopeId,
-    lifecycle: Pick<ReturnType<typeof getAppHostServices>['lifecycle'], 'syncDiscovered'> = this.appHosts().lifecycle,
-  ): Promise<string | null> {
-    // Before the boot migration ran, or when it failed: nothing has synced
-    // since, so say so (the migration covers it at the next shell start).
-    if (!this.appHostsReady) return 'app hosts are not ready (the boot migration has not completed)';
-    const m = this.registry.getById(appId);
-    const at = scope ?? m?.scopeId;
-    if (!at) return null;
-    try {
-      const def = this.scopeRegistry.getById(at);
-      const manifestPath = join(def.appsDir, appId, 'app.manifest.json');
-      if (m?.scopeId !== at && !existsSync(manifestPath)) return null;
-      const originId = m?.scopeId === at ? m.originId ?? null : readOriginId(manifestPath);
-      await lifecycle.syncDiscovered({ appId, originId, scope: at, source: appSourceFingerprint(def, appId) });
-      if (m?.scopeId === at) await this.blockForeignHosts(appId);
-      return null;
-    } catch (err) {
-      console.warn(`[AppManager] app host sync for ${appId} failed: ${(err as Error).message}`);
-      return (err as Error).message;
-    }
-  }
+  async syncAppHost(appId: string, scope?: ScopeId, lifecycle: Pick<AppHostServices['lifecycle'], 'syncDiscovered'> = this.appHosts().lifecycle): Promise<string | null> { return this.catalog.syncAppHost(appId, scope, lifecycle); }
 
-  /**
-   * The app's installation in the scope it resolves to, repaired when it is
-   * missing: found, else this app's boot-migration sync (`syncAppHost`),
-   * then found again. The one repair for every caller that needs the
-   * installation (a start, `aura dev` patching, run-as, App Home deletion,
-   * the identity reports), so a missing record is never a silent no-op.
-   * A record that can't be read throws; no record after the repair answers why.
-   */
-  async ensureInstallation(
-    appId: string,
-    hosts: Pick<ReturnType<typeof getAppHostServices>, 'registry' | 'lifecycle'> = this.appHosts(),
-  ): Promise<{ installation: AppInstallation } | { installation: null; error: string }> {
-    const scope = this.registry.getScopeId(appId);
-    if (!scope) return { installation: null, error: `${appId} is not installed` };
-    const found = await hosts.registry.findInstallation(appId, scope);
-    if (found) return { installation: found };
-    // Says why when it can't (also: the boot migration has not completed).
-    const why = await this.syncAppHost(appId, scope, hosts.lifecycle);
-    const repaired = await hosts.registry.findInstallation(appId, scope);
-    return repaired ? { installation: repaired }
-      : { installation: null, error: `${appId} has no installation record and it could not be created${why ? ` (${why})` : ''}` };
-  }
-
-  /** A manifest host equal to another app's generated label stops routing. */
-  private async blockForeignHosts(appId: string): Promise<void> {
-    const m = this.registry.getById(appId);
-    if (!m || m.scopeId === 'system' || m.hosts.length === 0) return;
-    const { lifecycle, guard } = this.appHosts();
-    let blocked = false;
-    for (const h of m.hosts) {
-      if (await lifecycle.isForeignLabel(appId, h.name)) { guard.block(appId, h.name); blocked = true; }
-    }
-    if (blocked) this.reloadManifest(appId);
-  }
+  async ensureInstallation(appId: string, hosts: Pick<AppHostServices, 'registry' | 'lifecycle'> = this.appHosts()): Promise<{ installation: AppInstallation } | { installation: null; error: string }> { return this.catalog.ensureInstallation(appId, hosts); }
 
   // ─── 5b RS: the kernel respawn of non-surviving runtimes (runtimes/respawn.ts) ──
 
@@ -1077,24 +991,9 @@ export class AppManager {
     return { trackedPids: [...trackedPids], all, squatters };
   }
 
-  /** The app's current installation (App Host registry), or null when it cannot be read. */
-  async installationIdOf(appId: string, scope: string | undefined = this.registry.getScopeId(appId)): Promise<string | null> {
-    if (!scope) return null;
-    try { return (await this.appHosts().registry.findInstallation(appId, scope))?.installationId ?? null; }
-    catch { return null; }
-  }
+  async installationIdOf(appId: string, scope: string | undefined = this.registry.getScopeId(appId)): Promise<string | null> { return this.catalog.installationIdOf(appId, scope); }
 
-  /**
-   * What an app grant of `appId` counts for now (S1, auth/GrantStore.ts
-   * `appGrantCounts`): the install scope it resolves to (or `scope`, for a
-   * grant given to a copy in that scope) and that scope's installation.
-   * Read-only; an unreadable record is no installation, so the grant does
-   * not count (fail closed).
-   */
-  async appGrantBinding(appId: string, scope?: string): Promise<AppGrantBinding> {
-    const s = scope ?? this.registry.getScopeId(appId);
-    return { scope: s, installationId: await this.installationIdOf(appId, s) };
-  }
+  async appGrantBinding(appId: string, scope?: string): Promise<AppGrantBinding> { return this.catalog.appGrantBinding(appId, scope); }
 
   /**
    * The runtime a start of `appId` uses (stream R): the installation's
@@ -1159,47 +1058,6 @@ export class AppManager {
       }
     } catch (err) {
       console.warn(`[AppManager] runtime migration failed: ${(err as Error).message}`);
-    }
-  }
-
-  /**
-   * S1 (5-main), in kernel init after the App Host migration: every app
-   * grant from before 5-main is pinned to the installation it was given to
-   * (the app id's installation in the grant's `appScope`; GrantStore
-   * `attachInstallations`), audited `grant.migrated`. A grant whose app has
-   * no installation is pinned to none: it never counts and no future
-   * installation under that id inherits it (grant it again). Idempotent;
-   * never fatal: until it ran, those grants do not count (fail closed), and
-   * the next boot retries. Waits for the App Host migration.
-   */
-  private async migrateGrantInstallations(): Promise<void> {
-    if (!this.appHostsReady) {
-      console.warn('[AppManager] grant installation migration waits for the App Host migration: app grants from before 5-main do not count until it ran');
-      return;
-    }
-    try {
-      const auth = this.auth();
-      const hosts = this.appHosts().registry;
-      const pinned = await auth.grants.attachInstallations(async (appId, appScope) => {
-        const scope = appScope ?? this.registry.getScopeId(appId);
-        // Throws on a read error: nothing is pinned to none by a Valkey hiccup.
-        return scope ? (await hosts.findInstallation(appId, scope))?.installationId ?? null : null;
-      });
-      for (const p of pinned) {
-        const message = p.installationId
-          ? `pinned grant ${p.permission} of app ${p.subject.id} to installation ${p.installationId}`
-          : `grant ${p.permission} of app ${p.subject.id} has no installation${p.appScope ? ` in scope ${p.appScope}` : ''}: it no longer counts; grant it again`;
-        console.log(`[AppManager] ${message}`);
-        await auth.audit.record({
-          by: { kind: 'system' }, action: 'grant.migrated', target: `app:${p.subject.id}`, ...(p.installationId ? {} : { outcome: 'failed' }),
-          detail: {
-            subject: `app:${p.subject.id}`, permission: p.permission, scope: p.scope.kind === 'os' ? 'os' : `${p.scope.kind}:${p.scope.id}`,
-            appScope: p.appScope ?? null, installationId: p.installationId, message,
-          },
-        }).catch(() => undefined);
-      }
-    } catch (err) {
-      console.warn(`[AppManager] grant installation migration failed: ${(err as Error).message}`);
     }
   }
 
@@ -1827,143 +1685,58 @@ export class AppManager {
     return { changed: sdkFingerprint(manifest.appDir) !== before, ...(warning ? { warning } : {}) };
   }
 
-  isEnabled(appId: string): boolean {
-    return !this.disabled.has(appId);
-  }
+  isEnabled(appId: string): boolean { return this.catalog.isEnabled(appId); }
 
-  /** Returns an explicit `{ appId → boolean }` map for every known app. */
-  getEnabledState(): Record<string, boolean> {
-    const out: Record<string, boolean> = {};
-    for (const m of this.registry.getAll()) out[m.id] = !this.disabled.has(m.id);
-    return out;
-  }
+  getEnabledState(): Record<string, boolean> { return this.catalog.getEnabledState(); }
 
-  /** Bulk seed (tests; `init()` hydrates from the KV). Accepts `{ appId → boolean }`. */
-  setEnabledState(state: Record<string, boolean>): void {
-    this.disabled = new Set(Object.entries(state).filter(([, v]) => v === false).map(([k]) => k));
-  }
+  setEnabledState(state: Record<string, boolean>): void { this.catalog.setEnabledState(state); }
 
-  /**
-   * The kernel owns `os:app-enabled` (D97, Phase 6 K). Hydrated at the start
-   * of `init()`, so its autoStart / warmPool / service loops skip disabled
-   * apps from the first tick; missing keys mean enabled. Never throws.
-   */
-  private async hydrateEnabledState(): Promise<void> {
-    try {
-      const kv = defaultKv();
-      try {
-        const state = await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key);
-        if (state) this.setEnabledState(state);
-      } finally { await kv.close().catch(() => undefined); }
-    } catch (err) {
-      console.warn(`[AppManager] could not hydrate the enabled state: ${(err as Error).message}`);
-    }
-  }
+  async forgetEnabledState(appId: string): Promise<void> { return this.catalog.forgetEnabledState(appId); }
 
-  /** Persist the whole map (idempotent if the KV ever drifted). False when the KV write failed. */
-  private async persistEnabledState(mutate?: (map: Record<string, boolean>) => void): Promise<boolean> {
-    try {
-      const kv = defaultKv();
-      try {
-        if (mutate) {
-          const map = (await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key)) ?? {};
-          mutate(map);
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, map);
-        } else {
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, this.getEnabledState());
-        }
-      } finally { await kv.close().catch(() => undefined); }
-      return true;
-    } catch (err) {
-      console.warn(`[AppManager] could not persist the enabled state: ${(err as Error).message}`);
-      return false;
-    }
-  }
-
-  /** A removed app leaves the persisted enabled map (its next install starts enabled). */
-  async forgetEnabledState(appId: string): Promise<void> {
-    this.disabled.delete(appId);
-    await this.persistEnabledState((map) => { delete map[appId]; });
-  }
-
-  /**
-   * Flip the enabled flag. Disabling stops every running instance + clears
-   * the warm pool (matches Android's "force stop on disable" behaviour the
-   * user asked for). Enabling re-arms autoStart / warmPool by re-running
-   * the same init() side-effects, scoped to this app.
-   */
   async setEnabled(appId: string, enabled: boolean): Promise<{ persisted: boolean }> {
-    if (!this.registry.has(appId)) throw new Error(`Unknown app: ${appId}`);
-    // Critical OS-infrastructure apps (e.g. com.aura.registry) refuse the
-    // disable path. They can still be stopped/restarted via the normal
-    // lifecycle endpoints — the guard only blocks the persistent
-    // "user said no, don't auto-start this anymore" toggle.
-    if (!enabled) {
-      const m = this.registry.getById(appId);
-      if (m?.critical) {
-        throw new Error(
-          `App ${appId} is marked critical: true in its manifest and cannot be disabled. ` +
-          `Use \`aura stop app ${appId}\` for a one-shot stop instead.`,
-        );
-      }
-    }
-    const wasEnabled = !this.disabled.has(appId);
-    if (enabled === wasEnabled) return { persisted: await this.persistEnabledState() };
-    if (enabled) {
-      this.disabled.delete(appId);
-      // Re-arm: same code paths init() runs at boot, just for this app.
-      const m = this.registry.getById(appId);
-      if (m && !this.skipBlocked(m, 'enable')) {
-        if (m.componentType === 'service') {
-          this.startService(appId).catch((err) =>
-            console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
-          );
-        } else if (m.autoStart) {
-          this.start(appId).catch((err) =>
-            console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
-          );
+    // The catalog flips, persists and announces the state; (re)starting or stopping the app's instances is the facade's coordination.
+    return this.catalog.setEnabled(appId, enabled, async () => {
+      if (enabled) {
+        // Re-arm: same code paths init() runs at boot, just for this app.
+        const m = this.registry.getById(appId);
+        if (m && !this.skipBlocked(m, 'enable')) {
+          if (m.componentType === 'service') {
+            this.startService(appId).catch((err) =>
+              console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
+            );
+          } else if (m.autoStart) {
+            this.start(appId).catch((err) =>
+              console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
+            );
+          }
+          if (m.warmPool > 0 && m.instanceMode === 'multi') {
+            for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
+          }
         }
-        if (m.warmPool > 0 && m.instanceMode === 'multi') {
-          for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
+      } else {
+        // Kill everything we know about for this app (instances + pool members
+        // both live in `this.instances`).
+        for (const inst of this.getInstancesByApp(appId)) {
+          try { await this.stop(inst.instanceId); }
+          catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
         }
       }
-    } else {
-      this.disabled.add(appId);
-      // Kill everything we know about for this app (instances + pool members
-      // both live in `this.instances`).
-      for (const inst of this.getInstancesByApp(appId)) {
-        try { await this.stop(inst.instanceId); }
-        catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
-      }
-    }
-    // Persisted before the event, so a listener reading the KV sees the new state.
-    const persisted = await this.persistEnabledState();
-    OsEventBus.emit('app:enabledChanged', { appId, enabled });
-    return { persisted };
+    });
   }
 
   async init(): Promise<void> {
     mkdirSync(join(this.dataDir, 'apps'), { recursive: true });
-    await this.hydrateEnabledState();
+    await this.catalog.hydrateEnabledState();
     // 5b RS: what ran on a non-surviving runtime when the previous kernel ended, read before anything changes it.
     const respawn = readRespawnRecord(this.dataDir).entries;
     this.healToolchainShims();
     // D80: probe idmapped binds in the background (never holds boot); false until it passes.
     if (this.probeIdmap) void this.container.probeIdmappedMounts().catch(() => undefined);
-    await this.prepareAppHostGuard();
+    await this.catalog.prepareAppHostGuard();
     // Before the scan: an install a crash interrupted is finished or undone (Phase 7a).
-    if (this.installRecovery) {
-      try {
-        for (const r of this.installRecovery()) {
-          const line = `[AppManager] install recovery: ${r.scope}/${r.appId} ${r.outcome}${r.detail ? ` (${r.detail})` : ''}`;
-          if (r.outcome === 'failed') console.error(line); else console.warn(line);
-        }
-      } catch (err) {
-        console.error(`[AppManager] install recovery failed: ${(err as Error).message}`);
-      }
-    }
+    this.catalog.recoverInstalls();
     await this.registry.init();
-    this.refreshManifestDerived();
+    this.catalog.refreshProjections();
     console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}`);
     // Adopt every sibling container that survived the last shell lifetime
     // (see adoptOrphans). One try here, so a failing Docker never holds boot
@@ -1984,9 +1757,9 @@ export class AppManager {
     await this.syncSidecars(1).catch((err) => {
       console.warn(`[AppManager] sidecar reconcile failed: ${(err as Error).message}`);
     });
-    await this.migrateAppHosts();
+    await this.catalog.migrateAppHosts();
     // S1: app grants pinned to their installation, before the Context migration grants more.
-    await this.migrateGrantInstallations();
+    await this.catalog.migrateGrantInstallations();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
     await this.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
@@ -2185,7 +1958,7 @@ export class AppManager {
         console.log('[AppManager] reconcile: surviving containers adopted');
         await this.reconcileSurvivors();
         await this.stopTokenlessSurvivors();
-        if (this.appHostsReady) {
+        if (this.catalog.hostsReady) {
           await this.settleAdoptedSlots().catch((err) => console.warn(`[AppManager] app host slots after adoption: ${(err as Error).message}`));
         }
       } finally { this.adoptionRetry = null; }
@@ -3492,52 +3265,21 @@ export class AppManager {
     return this.instances.get(instanceId);
   }
 
-  /** Filesystem root where every app lives. Forwarded from AppRegistry. */
-  getAppsDir(): string {
-    return this.registry.getAppsDir();
-  }
+  getAppsDir(): string { return this.catalog.getAppsDir(); }
 
   /** All three scope definitions. Used by NexusManager singleton. */
   /** The root dataDir (`/data`): scopes, mounts and patch workspaces live under it. */
   get rootDataDir(): string { return this.dataDir; }
 
-  /** Who may change the active copy's source (nexus/AppSource.ts). Null: not installed. */
-  sourceModeOf(appId: string): SourceModeInfo | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    return effectiveSourceMode(this.scopeRegistry.getById(manifest.scopeId), manifest);
-  }
+  sourceModeOf(appId: string): SourceModeInfo | null { return this.catalog.sourceModeOf(appId); }
 
-  /** Where the active copy of an app came from (its scope's install record); null for a copy Nexus did not install. */
-  installOriginOf(appId: string): InstallOrigin | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    try {
-      const r = JSON.parse(readFileSync(installRecordPath(this.scopeRegistry.getById(manifest.scopeId).dataDir, appId), 'utf-8')) as Record<string, unknown>;
-      const str = (k: string) => (typeof r[k] === 'string' && r[k] ? { [k]: r[k] as string } : {});
-      return { id: appId, ...str('source'), ...str('ref'), ...str('sourceName'), ...str('remoteId') };
-    } catch { return null; }
-  }
+  installOriginOf(appId: string): InstallOrigin | null { return this.catalog.installOriginOf(appId); }
 
-  /**
-   * The registry credential to pull `image` with on behalf of an installed
-   * app, as an opaque short-lived handle (nexus resolvePullCredential), for
-   * whichever runtime pulls it (SidecarManager today). Null: pull anonymously.
-   */
-  pullCredentialFor(appId: string, image: string): Promise<PullCredential | null> {
-    // The resolver is nexus's, handed in by the composition root (D97: Execution does not import nexus).
-    if (!this.pullCredential) return Promise.resolve(null);
-    return this.pullCredential(this.installOriginOf(appId), image, (key) => new ContextStore(this.dataDir).get(key));
-  }
+  pullCredentialFor(appId: string, image: string): Promise<PullCredential | null> { return this.catalog.pullCredentialFor(appId, image); }
 
-  getScopeDefinitions(): ScopeDefinition[] {
-    return this.scopeRegistry.getAll();
-  }
+  getScopeDefinitions(): ScopeDefinition[] { return this.catalog.getScopeDefinitions(); }
 
-  /** The ScopeRegistry instance — used by shell API endpoints. */
-  getScopeRegistry(): ScopeRegistry {
-    return this.scopeRegistry;
-  }
+  getScopeRegistry(): ScopeRegistry { return this.catalog.getScopeRegistry(); }
 
   /** Per-instance data dir root. Mirror of the constructor arg. */
   getDataDir(): string {
@@ -4140,78 +3882,17 @@ export class AppManager {
     }
   }
 
-  /**
-   * Deterministically (re)register a scoped app after a Nexus install/uninstall.
-   * The install pipeline lands files into a scope's appsDir via an atomic
-   * rename; the chokidar watcher is unreliable for that (dir may not exist at
-   * boot, and whole-dir renames don't reliably emit `add`). NexusManager calls
-   * this directly (wired via the singleton) so the AppRegistry — the single
-   * source of truth for /api/apps, /api/nexus/installed, Settings, and launch —
-   * picks up the change immediately instead of depending on fs events.
-   */
-  reloadScopedApp(appId: string): void {
-    this.reloadManifest(appId);
-    const installed = this.registry.has(appId);
-    // An install/update replaced the app's directory: re-bind every mount of
-    // it, or consumers keep seeing the old (trashed) copy.
-    if (installed) void this.mounts.rebindTarget(appId);
-    OsEventBus.emit(installed ? 'app:installed' : 'app:removed', { appId });
-  }
+  reloadScopedApp(appId: string): void { this.catalog.reloadScopedApp(appId); }
 
-  /**
-   * Re-read ONE app's manifest from disk and rebuild every projection derived
-   * from it. Emits nothing — for callers that changed a manifest in place (a
-   * cap grant, an origin) and have no business claiming the app was installed.
-   * Never for a directory that just landed (use `reloadScopedApp`): the app
-   * would be registered silently, the watcher's later `add` would no longer
-   * count as new, and `app:installed` (its installation) would never come.
-   */
-  reloadManifest(appId: string): void {
-    this.registry.reloadFromDisk(appId);
-    this.refreshManifestDerived();
-  }
+  reloadManifest(appId: string): void { this.catalog.reloadManifest(appId); }
 
-  /**
-   * Rebuild everything derived from manifests. One method so the set can never
-   * drift again: these were previously refreshed by hand at two call sites,
-   * and any route that forgot one left it silently stale.
-   */
-  private refreshManifestDerived(): void {
-    const all = this.registry.getAll();
-    this.intents.reload(all);
-    this.interfaceWriter.reload(all);
-    for (const p of this.projections) p.reload(all);
-  }
+  getManifests(): AppManifest[] { return this.catalog.getManifests(); }
 
-  getManifests(): AppManifest[] {
-    return this.registry.getAll();
-  }
+  getManifest(appId: string): AppManifest | undefined { return this.catalog.getManifest(appId); }
 
-  getManifest(appId: string): AppManifest | undefined {
-    return this.registry.getById(appId);
-  }
+  effectiveManifest(appId: string): ReturnType<AppRegistry['getById']> { return this.catalog.effectiveManifest(appId); }
 
-  /**
-   * D108: the manifest the app's authorization reads (permissions, tools,
-   * context): its gate-validated effective configuration when it declares
-   * setup/profiles and is `ready`, else the manifest itself. A profile's added
-   * requests count here only after the setup that approved them is ready
-   * (requests never grant before `app.setup.apply`); a blocked app falls back
-   * to nothing more than its base declarations, and it does not run.
-   */
-  effectiveManifest(appId: string): ReturnType<AppRegistry['getById']> {
-    const base = this.registry.getById(appId);
-    return base && this.setup ? this.setup.manifestView(appId, base) : base;
-  }
-
-  /**
-   * Whether the copy of `appId` that runs now is the active system-scope
-   * installation (D29, D45). Never by the id alone: a same-id copy in another
-   * scope (a store install or `aura dev`) is a normal app (Q6, D68).
-   */
-  isTrustedSystemCopy(appId: string): boolean {
-    return this.registry.getById(appId)?.scopeId === 'system';
-  }
+  isTrustedSystemCopy(appId: string): boolean { return this.catalog.isTrustedSystemCopy(appId); }
 
   /**
    * @deprecated Use getInstance(instanceId) or getInstancesByApp(appId).
@@ -4606,9 +4287,6 @@ class PrivateHomePoolSkip extends Error {
  * where different module graphs (SSR vs plugin context) would otherwise see
  * separate module-scoped instances.
  */
-/** `os:app-enabled`: owned by AppManager (D97, Phase 6 K). */
-const ENABLED_KEY = { ns: 'os', key: 'app-enabled' } as const;
-
 const GLOBAL_KEY = '__aura_app_manager__';
 type GlobalWithAura = typeof globalThis & { [GLOBAL_KEY]?: AppManager };
 

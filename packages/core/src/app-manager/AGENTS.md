@@ -12,7 +12,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
   - **D107:** `services[].network: 'instance'` (default with `inheritHome`): mandatory (`requireNetworkIsolation`). `services[].userNamespaces` needs capability `userNamespaces`.
   - **Stream M:** `startMaintenance()` (no traffic yet), `updateInstance()` (`instanceUpdate.ts`); contract `maintenance.ts`.
   - **Engine helpers** (`engineSession`, `engineExec`, `engineLogs`) live in `DockerApi.ts` inside the boundary; an engine refusal is a neutral `RuntimeExecError` (`runtimes/types.ts`).
-- **System Management parts that still live here:** `AppRegistry` (to `catalog`), `appBuild`, `BaseImage`, `tool-provision`, `provisioning` (to `builds`).
+- **System Management parts that still live here:** `appBuild`, `BaseImage`, `tool-provision`, `provisioning` (to `builds`).
 
 ## Phase 8 contracts (Stage 0, frozen)
 
@@ -37,7 +37,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 - **In memory:** instances, activities and flights.
 - **Valkey:** `os:sidecars` (the limit).
 - **Containers:** labels (`aura.token.nonce` and others).
-- `os:app-enabled` (catalog in Phase 8).
+- `os:app-enabled` is the catalog's (`catalog/keys.ts`, Phase 8 D5).
 
 ## Tests
 

@@ -12,7 +12,7 @@ import { parse as parseYaml } from 'yaml';
 import {
   applyManifestOverlay, editManifestOverlay, mergeManifestOverlays, overlayFromDiff, parseManifestOverlay,
   readManifestOverlay, writeManifestOverlay,
-} from '../dist/app-manager/manifestOverlay.js';
+} from '../dist/catalog/manifestOverlay.js';
 import { capabilityRegistryMount, writeCapabilityRegistryOverlay } from '../dist/capabilities/registryOverlay.js';
 import { applyOverlayMigration, overlayMigrationReport } from '../dist/release/overlayMigration.js';
 import { layout } from '../dist/release/paths.js';
@@ -93,7 +93,7 @@ test('files: written atomically, deleted when empty, invalid ones throw', () => 
 });
 
 test('AppRegistry applies the overlay for every scope; an invalid overlay refuses the app', async () => {
-  const { AppRegistry } = await import('../dist/app-manager/AppRegistry.js');
+  const { AppRegistry } = await import('../dist/catalog/AppRegistry.js');
   const root = mkdtempSync(join(tmpdir(), 'aura-overlay-reg-'));
   const scope = (id, priority) => ({ id, appsDir: join(root, id, 'apps'), dataDir: join(root, id, 'data'), immutable: id === 'system', priority });
   const scopes = [scope('system', 0), scope('user', 2)];

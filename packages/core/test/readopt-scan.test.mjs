@@ -261,7 +261,7 @@ test('a pending adoption is retried once for concurrent callers, then survivors 
   let scans = 0; let survivors = 0;
   let answer = false;
   const fake = {
-    adoptionPending: true, adoptionRetry: null, appHostsReady: false,
+    adoptionPending: true, adoptionRetry: null, catalog: { hostsReady: false },
     adoptOrphans: async () => { scans++; await new Promise((r) => setTimeout(r, 10)); return answer; },
     reconcileSurvivors: async () => { survivors++; },
     // 5b CR: a survivor without a workload token is stopped after the adoption, never adopted.

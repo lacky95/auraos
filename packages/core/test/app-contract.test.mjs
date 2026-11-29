@@ -262,7 +262,7 @@ test('binding (D108): an app without setup, profiles or a newer contract passes 
 });
 
 test('D108 A2 (no setup engine): the gate in spawnContext refuses every spawn; registry lists and audits only the contract major; loops skip; startIntent answers setup-required', async () => {
-  const { AppRegistry } = await import('../dist/app-manager/AppRegistry.js');
+  const { AppRegistry } = await import('../dist/catalog/AppRegistry.js');
   const w = await gateWorld({
     'io.future.app': { auraContract: AURA_CONTRACT + 1, instanceMode: 'multi', warmPool: 1 },
     'io.setup.app': { setup: {}, componentType: 'service', instanceMode: 'single' },

@@ -28,7 +28,7 @@ import { parse as parseYaml } from 'yaml';
 import { layout, APP_ID_RE } from './paths.js';
 import {
   mergeManifestOverlays, overlayFromDiff, readManifestOverlay, writeManifestOverlay, type ManifestOverlay,
-} from '../app-manager/manifestOverlay.js';
+} from '../catalog/index.js';
 
 export const OVERLAY_MIGRATION_VERSION = 1;
 /** The only fields the overlay carries: a report whose `fields` stays within these is fully migratable. */
