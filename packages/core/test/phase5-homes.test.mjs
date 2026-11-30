@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chmodSync, chownSync, existsSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, chownSync, cpSync, existsSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +29,7 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
   applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { AppManager, ownerHomeAwaitsOwnership, ownershipPendingMessage } from '../dist/app-manager/AppManager.js';
 
 const CONTAINER = ContainerRunner.prototype.capabilities.call({});
 const PROOT = ProotRunner.prototype.capabilities.call({});
@@ -581,4 +581,114 @@ test("5-main (VM finding): <data>/aura/secrets is 0700, also when a first writer
   chmodSync(join(c, "aura", "secrets"), 0o755);
   new InstanceTokens(join(c, "aura", "secrets", "instance-token.key")).mint("a-2");
   assert.equal(mode(join(c, "aura", "secrets")), 0o700, "repaired with the key already there");
+});
+
+// ─── fresh install (R1.1, owner 2026-11-29): generic home provisioning ───
+// A fresh install's first boot must leave the owner a Terminal with no host
+// command: the Private Home is born as its user's mapped uid:gid (D70), never
+// pre-created as root; an existing home is never changed (D5 flow); links are
+// refused, never followed. The VM half is e2e hardening/phase5/fresh-install-home.
+
+const REPO = new URL('../../../', import.meta.url).pathname;
+const SEED = join(REPO, 'os/home-seed');
+const TERM_OWNER = { executionContext: 'terminal-session', userId: 'default', principal: OWNER, appIdentity: { uid: 1000, gid: 1000 } };
+
+/** A data dir as a fresh install's first boot leaves it (os/boot.sh: the master's home only). */
+function freshDataDir() {
+  const d = tmp();
+  chmodSync(d, 0o755);
+  mkdirSync(join(d, 'aura/home/master'), { recursive: true });
+  return d;
+}
+
+test('fresh install: no boot step pre-creates a Private Home (as root): only the master\'s home', () => {
+  for (const file of ['os/boot.sh', 'Dockerfile']) {
+    const text = readFileSync(join(REPO, file), 'utf-8');
+    const mkdirs = text.split('\n').flatMap((l) => l.split(/&&|;/)).filter((c) => /\bmkdir\b/.test(c) && /\/data\/aura\/home\b/.test(c));
+    assert.ok(mkdirs.length > 0, `${file}: still creates the master's home`);
+    for (const c of mkdirs) {
+      const homes = c.match(/\/data\/aura\/home\/[^\s"']*/g) ?? [];
+      assert.deepEqual(homes, ['/data/aura/home/master'], `${file}: ${c.trim()}`);
+    }
+  }
+});
+
+test('fresh install: the owner\'s Private Home is born 1000:1000 0700, empty, seeded as uid 1000; the Terminal gate lets it start', async () => {
+  const d = freshDataDir();
+  const h = await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(h.hostPath, join(d, 'aura/home/default'));
+  assert.equal(owner(h.hostPath), '1000:1000', 'the owner\'s mapped uid:gid (D70), not root');
+  assert.equal(mode(h.hostPath), 0o700);
+  assert.deepEqual(readdirSync(h.hostPath), [], 'born empty');
+  assert.equal(owner(join(d, 'aura/home')), '0:0', 'the homes root stays root\'s');
+  assert.equal(ownerHomeAwaitsOwnership(h, 'default'), false, 'no ownership apply needed: no host command');
+  // Its files come from the seed, written as that identity (never as root into a user's home).
+  const seed = join(d, 'seed');
+  cpSync(SEED, seed, { recursive: true });
+  const r = seedHomeAs(seed, h.hostPath);
+  assert.ok(r.copied.includes('AGENTS.md'), JSON.stringify(r));
+  for (const f of r.copied) assert.equal(owner(join(h.hostPath, f)), '1000:1000', f);
+  // A second resolve (the next start) changes nothing.
+  chmodSync(h.hostPath, 0o750);
+  await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(mode(h.hostPath), 0o750, 'an existing home is never changed');
+});
+
+test('fresh install: a member\'s Private Home is born the same way, as the member\'s uid:gid (user range), 0700', async () => {
+  const d = freshDataDir();
+  const h = await resolver(d).resolve(req({ executionContext: 'terminal-session', userId: 'u-bob', principal: MEMBER, appIdentity: { uid: 100000, gid: 100000 } }));
+  assert.equal(h.hostPath, join(d, 'aura/home/u-bob'));
+  assert.equal(owner(h.hostPath), '100000:100000');
+  assert.equal(mode(h.hostPath), 0o700);
+  assert.equal(ownerHomeAwaitsOwnership(h, 'u-bob'), false);
+  // An App Home of the same fresh install: the same step, its app identity.
+  const a = await resolver(d).resolve(req({ environmentScope: 'user', userId: 'u-bob' }));
+  assert.equal(owner(a.hostPath), '200001:200001');
+  assert.equal(mode(a.hostPath), 0o700);
+});
+
+test('fresh install: an existing root-owned Private Home is left alone (no recursive chown); the gate still refuses with the hint', async () => {
+  const d = freshDataDir();
+  const home = join(d, 'aura/home/default');
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  chmodSync(home, 0o755);
+  writeFileSync(join(home, '.claude', 'settings.json'), '{}');
+  const h = await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(owner(home), '0:0', 'left to the reviewed ownership apply (D5, D70)');
+  assert.equal(mode(home), 0o755);
+  assert.equal(owner(join(home, '.claude', 'settings.json')), '0:0', 'nothing inside changed');
+  assert.equal(ownerHomeAwaitsOwnership(h, 'default'), true, 'the stream T gate refuses the uid-1000 Terminal');
+  const msg = ownershipPendingMessage('com.aura.terminal');
+  assert.match(msg, /aura admin homes ownership --dry-run/);
+  assert.match(msg, /--apply <digest>/);
+  assert.match(msg, /No root fallback/);
+});
+
+test('fresh install: a link where a home or a parent belongs is refused, never followed (nothing chowned through it)', async () => {
+  const d = freshDataDir();
+  const outside = join(d, 'outside');
+  mkdirSync(outside, { mode: 0o755 });
+  // The home itself a link.
+  symlinkSync(outside, join(d, 'aura/home/default'));
+  await assert.rejects(resolver(d).resolve(req(TERM_OWNER)), (e) => e instanceof HomeDeniedError && e.reason === 'home-unsafe');
+  assert.equal(owner(outside), '0:0', 'the link\'s target was not chowned');
+  assert.equal(mode(outside), 0o755);
+  // A file where the home belongs.
+  writeFileSync(join(d, 'aura/home/u-bob'), '');
+  await assert.rejects(resolver(d).resolve(req({ executionContext: 'terminal-session', userId: 'u-bob', principal: MEMBER, appIdentity: { uid: 100000, gid: 100000 } })),
+    (e) => e.reason === 'home-unsafe');
+  // The homes root a link: nothing is created through it.
+  const d2 = tmp();
+  mkdirSync(join(d2, 'aura'), { recursive: true });
+  const elsewhere = join(d2, 'elsewhere');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(d2, 'aura/home'));
+  await assert.rejects(resolver(d2).resolve(req(TERM_OWNER)), (e) => e.reason === 'home-unsafe');
+  assert.deepEqual(readdirSync(elsewhere), []);
+  // A parent of an App Home a link.
+  mkdirSync(join(d2, 'aura/apphomes'), { mode: 0o711 });
+  symlinkSync(elsewhere, join(d2, 'aura/apphomes/inst-1'));
+  await assert.rejects(resolver(d2).resolve(req({})), (e) => e.reason === 'home-unsafe');
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.throws(() => ensureHomeDir(d2, `${d2}/aura/home/../apphomes/x`, APP), (e) => e.reason === 'home-unsafe', 'an unnormalized path is refused');
 });

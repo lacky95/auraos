@@ -73,7 +73,12 @@ fail() {
   exit 1
 }
 
-mkdir -p /data/aura/home/master /data/aura/home/default \
+# Only the master's home is created here (the OS's own, root's). A Private
+# Home is never pre-created: the kernel Home Resolver creates it on first use,
+# empty and owned by its user's mapped uid:gid, 0700 (D65, D70). Created here
+# as root, a fresh install's owner Terminal (uid 1000) would wait for an
+# ownership apply nobody runs. /home/aura dangles until then.
+mkdir -p /data/aura/home/master \
   && rm -f /home/master /home/aura \
   && ln -s /data/aura/home/master /home/master \
   && ln -s /data/aura/home/default /home/aura
