@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PortManager } from '../dist/app-manager/PortManager.js';
 import { containerEndpoints } from '../dist/runtimes/container/endpoints.js';
 import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 const SID = '11111111-2222-4333-8444-555555555555';
 const OTHER = '99999999-2222-4333-8444-555555555555';
@@ -74,7 +75,7 @@ test('into forwarding still joins the target namespace without publishing a host
   const result = await manager.expose('test.target', { kind: 'into', sourceAppId: 'test.source', sourcePort: 5174 });
   assert.equal(result.kind, 'into');
   const create = calls.find(args => args[0] === 'create');
-  assert.equal(create[create.indexOf('--network') + 1], 'container:aura-test.target');
+  assert.equal(create[create.indexOf('--network') + 1], `container:aura-${deriveScope(SID)}-test.target`);
   assert.equal(create.includes('-p'), false);
   assert.equal(create[create.indexOf('--cap-drop') + 1], 'NET_RAW', 'no raw sockets in the target namespace (D88 S1)');
 });

@@ -118,8 +118,8 @@ interface OsSidecar {
   name: string;            // 'db', 'worker-7'
   template: string;
   image: string;
-  containerName: string;   // 'aura-<instanceId>--<name>'
-  host: string;            // == containerName, its DNS name on aura-net
+  containerName: string;   // 'aura-<scope>-<instanceId>--<name>' (this installation's)
+  host: string;            // 'aura-<instanceId>--<name>': its DNS alias on its network
   port?: number;           // from the template
   state: string;           // docker state: 'running', 'exited', …
   createdAt: string;

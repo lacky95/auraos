@@ -112,17 +112,18 @@ test('matchInstance: exact id, single-instance app id, prefix, ambiguity, sugges
   assert.ok(!stopped.ok && /aura run x\.y/.test(stopped.reason));
 });
 
-test('sidecar IDs: service label, else container name; matches container and aura-<inst>--<id>', () => {
+test('sidecar IDs: service label, else container name; matches the scoped container name (D121 O6)', () => {
   const sc = (over: Partial<SidecarDto>): SidecarDto => ({
-    id: 'aura-io.lakner.hermes--runtime', service: 'runtime', parentInstanceId: 'io.lakner.hermes',
+    id: 'aura-1a2b3c4d-io.lakner.hermes--runtime', service: 'runtime', parentInstanceId: 'io.lakner.hermes',
     appId: 'io.lakner.hermes', backend: 'container', state: 'running', ...over,
   });
   assert.equal(sidecarId(sc({})), 'runtime');
   assert.equal(sidecarId(sc({ id: 'hermes-6a6c', service: '' })), 'hermes-6a6c');
   assert.ok(sidecarMatches(sc({}), 'runtime'));
-  assert.ok(sidecarMatches(sc({}), 'aura-io.lakner.hermes--runtime'));
-  assert.ok(sidecarMatches(sc({ service: '' }), 'runtime'), 'derives the SDK container name');
+  assert.ok(sidecarMatches(sc({}), 'aura-1a2b3c4d-io.lakner.hermes--runtime'), 'the scoped container name');
+  assert.ok(sidecarMatches(sc({ id: 'hermes-6a6c', service: '' }), 'hermes-6a6c'), 'a raw container by its name');
   assert.ok(!sidecarMatches(sc({}), 'db'));
+  assert.ok(!sidecarMatches(sc({}), 'aura-io.lakner.hermes--db'));
 });
 
 test('legacy groups stay registered but hidden; every legacy subcommand has a hint', () => {

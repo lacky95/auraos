@@ -16,7 +16,7 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
-import { OWNERSHIP_PS_COLUMNS, containerName, ownedFilterArgs, sidecarContainerName } from '../runtimes/container/names.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sidecarAlias } from '../runtimes/container/names.js';
 import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
@@ -292,9 +292,12 @@ function dockerOut(args: string[]): string {
 }
 
 
-/** A throwaway builder container's name (`aura-build-<app>`, `aura-provision-<app>`). */
-function builderName(kind: 'build' | 'provision', appId: string): string {
-  return `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+/**
+ * A throwaway builder container's name: `aura-<scope>-build-<app>`, `aura-<scope>-provision-<app>` (D121 O6); without
+ * a scope (no ownership identity: argv only, buildApp/provisionApp refuse to run) `aura-build-<app>`.
+ */
+function builderName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
+  return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
 }
 
 /** A session host's own user, from its label (stream T2): the session launcher's target check. */
@@ -414,10 +417,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   public ownershipGate: () => void = () => {};
   /**
    * D121: this installation's identity (set by the container module): every workload it creates carries the D-11
-   * ownership labels of this systemId, and survivors are adopted only when those labels verify (F1). Null: unset;
-   * nothing is spawned unlabelled and nothing is adopted.
+   * ownership labels of this systemId, and survivors are adopted only when those labels verify (F1); its physical
+   * scope names them (O6: `aura-<scope>-…`, D-3). Null: unset; nothing is spawned unlabelled and nothing is adopted.
    */
-  public ownedBy: { systemId: () => string } | null = null;
+  public ownedBy: { systemId: () => string; scope: () => string } | null = null;
 
   /**
    * At boot, before adoption (a surviving Terminal is reachable only there): the shell joins this installation's
@@ -567,7 +570,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * when it can't be (the isolated workload is then not created).
    */
   public isolatedNetwork(instanceId: string): string {
-    return this.instanceNetworks.ensure(instanceId, this.containerName(instanceId));
+    return this.instanceNetworks.ensure(instanceId, this.containerName(instanceId), instanceAlias(instanceId));
   }
 
   // ─── Spawn ────────────────────────────────────────────────────────────
@@ -581,11 +584,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     await this.baseImage.whenReady();
     this.provisionToolsDir(instanceId, manifest);
 
-    const hostname = this.containerName(instanceId);
+    // D121 O6: the scoped container name is the docker handle; the alias (`aura-<id>`) is where it is dialled.
+    const name = this.containerName(instanceId);
+    const hostname = instanceAlias(instanceId);
     // The name must be free before `docker run`: a leftover from a crashed
     // shell, or — on a restart — the previous container that `--rm` is still
     // removing after kill()'s `docker stop` returned.
-    await clearContainerName(hostname, {
+    await clearContainerName(name, {
       inspect: dockerInspectState,
       remove: async (ref) => { await execFileAsync('docker', ['rm', '-f', ref], { timeout: 10_000 }); },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -609,7 +614,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     if (isNonRootIdentity(ctx.identity)) writeIdentityFiles(this.dataDir, instanceId, ctx.identity, ctx.installationId ?? null);
     const args = this.buildDockerArgs(instanceId, appId, port, manifest, hostname, ctx, contextVolumes, term);
     const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx);
-    console.log(`[ContainerRunner] Spawning ${hostname} (app=${appId}) on port ${port}`);
+    console.log(`[ContainerRunner] Spawning ${name} (app=${appId}) on port ${port}`);
 
     // Use spawnSync (not execSync with a joined string) so multi-word args
     // like `bash -c '<SYNTHESISED_ENTRYPOINT>'` don't get re-split by the
@@ -919,17 +924,18 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // backgrounded child that outlives its parent stays a zombie until the
       // container's pid limit is hit and fork() fails for everything.
       '--init',
-      '--name', hostname,
-      // Docker DNS uses --name for cross-container resolution (the proxy at
-      // /api/proxy/<id> resolves to the aura-<instanceId> name), so --name
-      // stays unique. --hostname is purely cosmetic — it surfaces as the
+      // Without an ownership identity (argv only: spawn refuses) the alias is the name.
+      '--name', this.ownedBy ? this.containerName(instanceId) : hostname,
+      // D121 O6: the scoped name (`aura-<scope>-<id>`) is unique per installation; the shell and the
+      // instance's sidecars resolve it by its network alias (`aura-<id>`, the proxy at /api/proxy/<id>),
+      // set on every network it is on. --hostname is purely cosmetic — it surfaces as the
       // kernel hostname inside the container and feeds bash's `\h`. Setting
       // it to the appId gives a friendlier prompt like
       // `root@com.aura.counter:/workspace/apps/com.aura.counter$`. AURA_HOSTNAME
       // env (read by bashrc.aura.sh below) keeps the override discoverable
       // even when something resets `hostname`.
       '--hostname', appId,
-      ...containerNetworkArgs({ network: SHARED_NETWORK, term }),
+      ...containerNetworkArgs({ network: SHARED_NETWORK, term, alias: hostname }),
       // No raw sockets: its address can't be forged on a shell network (D28, D88 S1).
       ...rawSocketArgs(),
       // Lets InstanceTokens re-learn the nonce of a container adopted after a
@@ -1076,7 +1082,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    */
   private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
     return envFileLines([
-      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarContainerName(instanceId, svc.name))])),
+      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name))])),
       ...Object.entries(ctx.contextEnv ?? {}),
       ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
     ]);
@@ -1131,8 +1137,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return ['-v', `${ctxAppDir}:${target}${ro ? ':ro' : ''}`];
   }
 
+  /** D121 O6: the instance's scoped container name (its docker handle); throws without an ownership identity. */
   private containerName(instanceId: string): string {
-    return containerName(instanceId);
+    if (!this.ownedBy) throw new Error(`${instanceId}: the container runner has no ownership identity (D121)`);
+    return containerName(this.ownedBy.scope(), instanceId);
   }
 
   /** `--label k=v` for a resource of this installation (D-11 metadata, generated in one place); none while unset. */
@@ -1427,6 +1435,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // We don't have the container ID handy — docker inspect would have it,
     // but the bookkeeping methods that need it (kill/forceKill/wait/logs)
     // accept the name as a fallback. Set containerId = name; docker accepts either.
+    // D121 O6: `rec.hostname` is the listed (scoped) container name; the shell dials the instance's alias.
     // An adopted container is normally past provisioning, but it can be
     // re-adopted mid-install after an OS restart — so watch its log too.
     const provision = new ProvisionWatch();
@@ -1445,7 +1454,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     }, stillTracked);
     this.containers.set(rec.instanceId, {
       containerId:   rec.hostname,
-      hostname:      rec.hostname,
+      hostname:      instanceAlias(rec.instanceId),
       address:       rec.address ?? null,
       dialByAddress: rec.dialByAddress === true,
       addresses:     [...(rec.addresses ?? [])],
@@ -1642,7 +1651,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** The `docker run` argv of an app build (golden: test/golden-spawn-args.test.mjs, golden/build-args.json). */
   buildAppArgs(appId: string, appDir: string, limits: ResourceLimits = DEFAULT_BUILD_LIMITS): string[] {
     return [
-      'run', '--rm', '--name', builderName('build', appId),
+      'run', '--rm', '--name', builderName('build', appId, this.ownedBy?.scope() ?? null),
       // D121 (C10): a builder of this installation (labels only while its identity is set: buildApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `build/${appId}`, app: appId }),
       // D106: the one limits mapping (runtimes/container/limits.ts); the build profile unless the caller names one.
@@ -1664,7 +1673,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.requireVolumes(`build ${appId}`);
     if (!this.ownedBy) throw new Error(`build ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
-    const name = builderName('build', appId);
+    const name = builderName('build', appId, this.ownedBy?.scope() ?? null);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
     const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
     return await new Promise((resolve) => {
@@ -1703,7 +1712,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     chmodSync(cacheDir, 0o700);
-    const name = builderName('provision', appId);
+    const name = builderName('provision', appId, this.ownedBy?.scope() ?? null);
     // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
@@ -1753,7 +1762,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
   provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
     return [
-      'run', '--rm', '--name', builderName('provision', appId), '--hostname', 'aura-builder',
+      'run', '--rm', '--name', builderName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
       // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `provision/${appId}`, app: appId }),
       '--network', SHARED_NETWORK, ...rawSocketArgs(),

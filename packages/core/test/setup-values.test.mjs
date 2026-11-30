@@ -20,6 +20,7 @@ import * as core from '../dist/index.js';
 import { SidecarManager } from '../dist/app-manager/SidecarManager.js';
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 const {
   setupConfigView, setupEnvLiteral, sidecarSetupValues, secretReadableWithoutGrant, vaultSecretReader, generateSetupSecrets,
@@ -215,7 +216,7 @@ test('spawn (owner decision 3): the secret value reaches the container only thro
   assert.equal(res.created, true);
   assert.deepEqual(reads, [{ field: 'sessionKey', handle: H1 }], 'read for its field, by the app\'s handle');
   for (const argv of d.calls) assert.ok(!argv.some((a) => a.includes(VALUE)), `no value on argv: docker ${argv[0]}`);
-  const c = d.containers.get(`aura-${INST}--web`);
+  const c = d.containers.get(`aura-${deriveScope('11111111-2222-4333-8444-555555555555')}-${INST}--web`);
   const env = c.args.flatMap((a, i) => (c.args[i - 1] === '-e' ? [a] : []));
   assert.ok(!env.some((e) => e.startsWith('KEY=')), 'the secret variable is not a -e');
   // The env file (R2 envFile.ts: every variable of the create): given to create, 0600 in a 0700 dir, holding the

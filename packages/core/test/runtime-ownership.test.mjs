@@ -17,6 +17,7 @@ import {
   persistedEvidence, mergeEvidence, offlineInventory, containerOwnership,
 } from '../dist/runtimes/container/ownership.js';
 import { OWN, OTHER, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
+import * as names from '../dist/runtimes/container/names.js';
 
 const resolverOn = (d, opts = {}) => {
   const r = recordingDocker(d);
@@ -127,6 +128,13 @@ test('D121 physical names: aura-<scope>-<logical> per kind; hostnames ≤ 63 and
   assert.equal(legacyName('sidecar', 'io.x.app-1--db'), 'aura-io.x.app-1--db');
   assert.equal(legacyName('network', 'term/default'), 'aura-term-default');
   assert.equal(legacyName('shell', 'shell'), 'aura-shell');
+  // D121 O6: the runtime's own names (names.ts, a leaf) are the resolver's: scoped containers, legacy names = aliases.
+  for (const id of ['io.x.app-1', 'a:b/c']) {
+    assert.equal(names.containerName(s, id), physicalName('instance', id, s));
+    assert.equal(names.instanceAlias(id), legacyName('instance', id));
+  }
+  assert.equal(names.sidecarContainerName(s, 'io.x.app-1', 'db'), physicalName('sidecar', 'io.x.app-1--db', s));
+  assert.equal(names.sidecarAlias('io.x.app-1', 'db'), legacyName('sidecar', 'io.x.app-1--db'));
   const p = physical({ systemId: OWN, kind: 'instance', logical: 'io.x.app-1', user: 'default' }, s);
   assert.equal(p.labels['aura.owner'], 'default');
   assert.equal(classifyOwnership(p.labels, OWN).class, 'owned');

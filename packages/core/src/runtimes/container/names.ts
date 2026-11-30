@@ -27,12 +27,37 @@ export function labelArgs(labels: Readonly<Record<string, string>>): string[] {
   return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
 }
 
-/** An instance's container: `aura-<id>`, sanitised to Docker's `[a-zA-Z0-9_.-]` (instance ids may hold `:`). */
-export function containerName(instanceId: string): string {
-  return 'aura-' + instanceId.replace(/[^a-zA-Z0-9_.-]/g, '_');
+const DOCKER_NAME = /[^a-zA-Z0-9_.-]/g;
+const SCOPE = /^[0-9a-f]{8}$/;
+
+function scoped(scope: string, logical: string): string {
+  if (!SCOPE.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
+  return `aura-${scope}-${logical.replace(DOCKER_NAME, '_')}`;
 }
 
-/** An OS-managed sidecar's container: `aura-<instanceId>--<name>` (SidecarManager). */
-export function sidecarContainerName(instanceId: string, name: string): string {
+/**
+ * D121 O6 (D-3): an instance's container, `aura-<scope>-<id>` (the scope: `deriveScope` of this installation's
+ * systemId; ids sanitised to Docker's `[a-zA-Z0-9_.-]`, instance ids may hold `:`). Equal to the ownership
+ * resolver's `physicalName('instance', id, scope)`. A docker handle only: the instance is dialled at its alias.
+ */
+export function containerName(scope: string, instanceId: string): string {
+  return scoped(scope, instanceId);
+}
+
+/** D121 O6: an OS-managed sidecar's container, `aura-<scope>-<instanceId>--<name>` (= `physicalName('sidecar', …)`). */
+export function sidecarContainerName(scope: string, instanceId: string, name: string): string {
+  return scoped(scope, `${instanceId}--${name}`);
+}
+
+/**
+ * D121 O6: an instance's network alias, `aura-<id>` (its pre-O6 container name): the DNS name the shell, its
+ * sidecars and its forwarders reach it at (`--network-alias`, on every network it joins). Never a docker handle.
+ */
+export function instanceAlias(instanceId: string): string {
+  return 'aura-' + instanceId.replace(DOCKER_NAME, '_');
+}
+
+/** D121 O6: an OS sidecar's network alias, `aura-<instanceId>--<name>`: where its instance reaches it (the view's `host`). */
+export function sidecarAlias(instanceId: string, name: string): string {
   return `aura-${instanceId}--${name}`;
 }

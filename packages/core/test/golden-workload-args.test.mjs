@@ -283,7 +283,7 @@ function mounts(t, { noCat = new Set(), noMountRoot = new Set(), idmap = false }
     .map(([dest, m]) => `9 1 0:1 / ${inner(consumer, dest)} ${m.mode},relatime${m.idmapped ? ',idmapped' : ''} - ext4 x ${m.mode}`)
     .join('\n') + '\n';
   const shellPath = (p) => p.replace(`${dataDir}/daemon`, dataDir);
-  const consumerOf = (container) => container.replace(/^aura-/, '');
+  const consumerOf = (container) => container.replace(/^aura-[0-9a-f]{8}-/, '');   // D121 O6: aura-<scope>-<consumer>
   t.mock.method(fs, 'readFileSync', (p, ...rest) => (p === '/proc/self/mountinfo'
     ? [...kernel].map(([dest, m]) => `5 1 0:1 / ${dest} ${m.mode},relatime master:1 - ext4 x ${m.mode}`).join('\n') + '\n'
     : realRead(p, ...rest)));

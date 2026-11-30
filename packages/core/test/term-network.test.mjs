@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
-import { TermNetworks, termNetworkName, TERM_NETWORK_CONTAINER_LABEL } from '../dist/runtimes/container/networks.js';
+import { InstanceNetworks, TermNetworks, termNetworkName, TERM_NETWORK_CONTAINER_LABEL } from '../dist/runtimes/container/networks.js';
 import {
   TERMINAL_APP_ID, containerNetworkArgs, containerNetworkEnv, containerShellBase, terminalNetworkUser,
 } from '../dist/runtimes/spawn/networkArgs.js';
@@ -154,6 +154,12 @@ test('network argv: two networks, the shared one with gateway priority; env afte
     '--network', 'name=aura-net,gw-priority=1',
     '--label', `${TERM_NETWORK_CONTAINER_LABEL}=aura-term-default`,
   ]);
+  // D121 O6: the instance's alias on each of its networks (its container name is scoped).
+  assert.deepEqual(containerNetworkArgs({ network: 'aura-net', alias: 'aura-x-1' }), ['--network', 'aura-net', '--network-alias', 'aura-x-1']);
+  assert.deepEqual(containerNetworkArgs({ network: 'aura-net', term, alias: 'aura-x-1' }).slice(0, 4), [
+    '--network', 'name=aura-term-default,alias=aura-x-1',
+    '--network', 'name=aura-net,gw-priority=1,alias=aura-x-1',
+  ]);
   assert.deepEqual(containerNetworkEnv({ term, shellHostname: 'aura-shell' }), [
     '-e', 'AURA_LISTEN_SUBNET=172.30.0.0/16',
     '-e', 'AURA_SHELL_PEERS=aura-shell.aura-term-default',
@@ -231,4 +237,26 @@ test('D89 B8: a Terminal names the shell by its private-network name; every othe
   // A base that does not name the shell (a custom setup) is left alone; so is a network the shell's host policy would refuse.
   assert.equal(containerShellBase({ osApiBase: 'http://aura-shell:3000', term: { name: 'aura-term-u.x', subnet: term.subnet }, shellHostname: 'aura-shell' }), 'http://aura-shell:3000');
   assert.equal(containerShellBase({ osApiBase: 'http://10.0.0.5:3000', term, shellHostname: 'aura-shell' }), 'http://10.0.0.5:3000');
+});
+
+test('D121 O6: an instance joins its own workload network at its alias; the shell joins it plainly', () => {
+  const nets = {};
+  const calls = [];
+  const docker = (args) => {
+    calls.push(args);
+    if (args[0] === 'network' && args[1] === 'inspect') {
+      const n = nets[args.at(-1)];
+      if (!n) { const e = new Error('docker failed'); e.stderr = 'network not found'; throw e; }
+      return `false\t${n.labels['aura.inst.net']}\t172.31.0.0/16 \tnet-1\t${JSON.stringify(n.labels)}\n`;
+    }
+    if (args[0] === 'network' && args[1] === 'create') {
+      nets[args.at(-1)] = { labels: Object.fromEntries(args.flatMap((x, i) => (args[i - 1] === '--label' ? [[x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]] : []))) };
+      return 'id\n';
+    }
+    if (args[0] === 'inspect') return '{}\n';
+    return '';
+  };
+  const name = new InstanceNetworks(() => 'shell-ctr', docker, OWNER).ensure('io.x.app-1', 'aura-0123abcd-io.x.app-1', 'aura-io.x.app-1');
+  const connects = calls.filter((a) => a[0] === 'network' && a[1] === 'connect').map((a) => a.slice(2));
+  assert.deepEqual(connects, [[name, 'shell-ctr'], ['--alias', 'aura-io.x.app-1', name, 'aura-0123abcd-io.x.app-1']]);
 });

@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { containerMounts } from '../dist/runtimes/container/mounts.js';
 import { MountManager, KIND_POLICY, isSidecarConsumer, parentOfConsumer } from '../dist/app-manager/MountManager.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 const INST = 'io.test.app-2';
 const SC = `${INST}--box`;
@@ -27,7 +28,7 @@ function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails
   const viewOf = (consumer) => [...kernel].filter(([dest]) => dest.startsWith(`${mountRootDir(consumer)}/`))
     .map(([dest, mode]) => `9 1 0:1 / /mnt/aura/${dest.slice(mountRootDir(consumer).length + 1)} ${mode},relatime - ext4 x ${mode}`)
     .join('\n') + '\n';
-  const consumerOf = (container) => container.replace(/^aura-/, '');
+  const consumerOf = (container) => container.replace(/^aura-[0-9a-f]{8}-/, '');   // D121 O6: aura-<scope>-<consumer>
 
   t.mock.method(fs, 'readFileSync', (p, ...rest) => {
     if (p === '/proc/self/mountinfo') {
@@ -115,7 +116,7 @@ test('a sidecar without /mnt/aura is refused (no legacy /data/.mnt for sidecars)
 test('images without cat: verified through the PID namespace; an unverifiable ro mount is refused', async (t) => {
   const ok = world(t, { noCat: new Set([SC]) });
   await ok.mm.add(SC, { targetAppId: 'com.aura.docs' });
-  assert.ok(ok.calls.some((a) => Array.isArray(a) && a.includes(`--pid=container:aura-${SC}`)));
+  assert.ok(ok.calls.some((a) => Array.isArray(a) && a.includes(`--pid=container:aura-${deriveScope('11111111-2222-4333-8444-555555555555')}-${SC}`)));
 
   const bad = world(t, { noCat: new Set([SC]), pidFallbackFails: true });
   await assert.rejects(bad.mm.add(SC, { targetAppId: 'com.aura.docs' }), /refusing an unverified ro mount/);
