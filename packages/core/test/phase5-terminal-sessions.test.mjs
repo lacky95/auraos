@@ -32,7 +32,7 @@ const TERMINAL = 'com.aura.terminal';
 function provider(accounts, identities, base = { identityFor: async () => ({ uid: 0, gid: 0, range: 'root' }) }) {
   return sessionHostIdentityProvider(base, {
     isUserEnvironment,
-    ownerId: 'default',
+    ownerId: () => 'default',
     account: async (id) => accounts[id] ?? null,
     identity: async (id) => {
       const r = identities[id];
@@ -78,7 +78,7 @@ test('D107 S1: isUserEnvironment is the one predicate; the System Terminal\'s in
 
 test('T: every other app keeps its own provider (stream A)', async () => {
   const p = sessionHostIdentityProvider(appIdentityProvider(async () => ({ ensureApp: async () => ({ uid: 200005, gid: 200005, state: 'active' }) })), {
-    isUserEnvironment, ownerId: 'default', account: async () => { throw new Error('not asked'); }, identity: async () => { throw new Error('not asked'); },
+    isUserEnvironment, ownerId: () => 'default', account: async () => { throw new Error('not asked'); }, identity: async () => { throw new Error('not asked'); },
   });
   assert.deepEqual(await p.identityFor({ appId: 'com.aura.counter', installationId: 'inst-1', runAs: 'app', userId: 'default' }), { uid: 200005, gid: 200005, range: 'app' });
   assert.deepEqual(await p.identityFor({ appId: 'com.aura.counter', installationId: 'inst-1', runAs: 'root' }), { uid: 0, gid: 0, range: 'root' });
