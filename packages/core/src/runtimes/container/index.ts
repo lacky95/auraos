@@ -39,7 +39,7 @@ import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolS
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
 export type ContainerRunnerSurface = SandboxRunner & Partial<Pick<ContainerRunner,
   'openSessions' | 'endSession' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
-  | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath' | 'ownershipGate' | 'ownedBy'>>;
+  | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath' | 'ownershipGate' | 'ownedBy' | 'joinOwnedNetworks'>>;
 
 type OrphanRecord = NonNullable<Awaited<ReturnType<NonNullable<SandboxRunner['listOrphanRecords']>>>>[number] & { user?: string };
 
@@ -125,7 +125,11 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     },
     runner,
     // D121 O4: the guard's first check, before the lifecycle adopts or reconciles anything.
-    async init() { await guard.evaluate(); },
+    // D121 F6: then the shell joins this installation's existing networks (owned ones only), before any adoption.
+    async init() {
+      await guard.evaluate();
+      if (!guard.blocked()) runner.joinOwnedNetworks?.();
+    },
     capabilities: () => runner.capabilities({}),
     // App builds and provisioning run on this runtime (its `build` group, D-B).
     featureOverrides,

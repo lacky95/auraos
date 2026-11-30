@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { labelArgs, ownedFilterArgs } from './names.js';
+import { OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput } from '../ownership.js';
+import { RuntimeOwnershipError } from '../types.js';
 
 /**
  * The private Terminal networks (D58): one internal Docker network per user,
@@ -14,7 +17,15 @@ import { execFileSync } from 'node:child_process';
  * user's network outlives their Terminals.
  *
  * Network names stay inside the container runtime (D85 A7): nothing outside
- * it builds or reads them. Part of the container module since 5b-2 D-T
+ * it builds or reads them.
+ *
+ * D121 (F6, D58/D107 refined): a network is created with this installation's
+ * ownership labels (kind `network`, logical `term/<userId>` or
+ * `inst/<instanceId>`); `ensure` uses an existing one, and `joinExisting`
+ * joins one, only when it verifies as this installation's network of that
+ * logical id. A foreign or ambiguous network of the same name (another
+ * installation's, a pre-D121 unlabelled one) is never used or joined: the
+ * spawn fails closed with D105 `runtime-ownership-collision`. Part of the container module since 5b-2 D-T
  * (was app-manager/TermNetworks.ts): a mechanism of this runtime only, used
  * by its runner's spawn; the kernel never sees a network.
  */
@@ -51,24 +62,57 @@ export function termNetworkName(userId: string): string {
 const errText = (err: unknown): string =>
   String((err as { stderr?: string }).stderr ?? '') + String((err as Error).message ?? '');
 
-interface Inspected { internal: boolean; user: string | undefined; subnets: string[] }
+interface Inspected { id: string; internal: boolean; user: string | undefined; subnets: string[]; labels: Record<string, string> }
 
-/** A network's facts (internal, the value of `label`, its subnets); null when it doesn't exist. */
+/** A network's facts (id, internal, the value of `label`, its subnets, its labels); null when it doesn't exist. */
 function inspectNetwork(docker: DockerCli, name: string, label: string): Inspected | null {
   let out: string;
   try {
     out = docker(['network', 'inspect', '-f',
-      `{{.Internal}}\t{{index .Labels "${label}"}}\t{{range .IPAM.Config}}{{.Subnet}} {{end}}`, name]);
+      `{{.Internal}}\t{{index .Labels "${label}"}}\t{{range .IPAM.Config}}{{.Subnet}} {{end}}\t{{.Id}}\t{{json .Labels}}`, name]);
   } catch (err) {
     if (/no such network|not found/i.test(errText(err))) return null;
     throw new Error(`cannot inspect ${name}: ${errText(err).trim()}`);
   }
-  const [internal, user, subnets] = out.trim().split('\t');
+  const [internal, user, subnets, id, labels] = out.trim().split('\t');
+  let parsed: Record<string, string> = {};
+  try { parsed = (JSON.parse(labels ?? 'null') ?? {}) as Record<string, string>; } catch { /* none: ambiguous */ }
   return {
+    id: id ?? '',
     internal: internal === 'true',
     user: user && user !== '<no value>' ? user : undefined,
     subnets: (subnets ?? '').split(' ').map((s) => s.trim()).filter(Boolean),
+    labels: parsed,
   };
+}
+
+/** This installation's identity, as the runner hands it in (D121); null: unset, nothing is created, used or joined. */
+export type NetworkOwner = { systemId: () => string } | null;
+
+function ownerId(owner: NetworkOwner, name: string): string {
+  if (!owner) throw new Error(`${name}: the container runtime has no ownership identity; no network is created, used or joined (D121)`);
+  return owner.systemId();
+}
+
+/** `--label` args of a new network of this installation (D-11). */
+function networkLabels(systemId: string, input: Omit<OwnershipInput, 'systemId' | 'kind'>): string[] {
+  return labelArgs(ownershipMetadata({ systemId, kind: 'network', ...input }));
+}
+
+/** Refuses a network that is not this installation's network `logical` (D121 F6: never used or joined). */
+function requireOwnedNetwork(net: Inspected, name: string, systemId: string, logical: string): void {
+  const v = classifyOwnership(net.labels, systemId, { expectKind: 'network' });
+  if (v.class === 'owned' && net.labels[OWNERSHIP_KEYS.logical] === logical) return;
+  throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+    `${name} is held by ${v.class} network ${net.id.slice(0, 12)} (${v.class === 'owned' ? 'another logical resource' : v.reason}); refusing to use it`,
+    'aura runtime ownership names it; adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
+    { ref: `network:${net.id}`, name, kind: 'network', class: v.class, reason: v.class === 'owned' ? 'kind-mismatch' : v.reason, ...(v.systemId ? { systemId: v.systemId } : {}) });
+}
+
+/** The names `ls` lists (this installation's networks carrying `label`), each joined only when it verifies as owned. */
+function listOwnedNetworks(docker: DockerCli, systemId: string, label: string, nameRe: RegExp): string[] {
+  return docker(['network', 'ls', '--filter', `label=${label}`, ...ownedFilterArgs(systemId, 'network'), '--format', '{{.Name}}'])
+    .split('\n').map((s) => s.trim()).filter((n) => nameRe.test(n));
 }
 
 /** `container` joins `name` unless it is on it already (`tag`: the log prefix). */
@@ -89,6 +133,8 @@ export class TermNetworks {
     /** The shell's own container (id or name); null when unknown. */
     private readonly shellRef: () => string | null,
     private readonly docker: DockerCli = dockerCli,
+    /** D121: this installation's identity (the runner's `ownedBy`). */
+    private readonly owner: NetworkOwner = null,
   ) {}
 
   /**
@@ -99,10 +145,13 @@ export class TermNetworks {
    */
   ensure(userId: string): TermNetwork {
     const name = termNetworkName(userId);
+    const systemId = ownerId(this.owner, name);
+    const logical = `term/${userId}`;
     let net = this.inspect(name);
     if (!net) {
       try {
-        this.docker(['network', 'create', '--internal', '--label', `${TERM_NETWORK_USER_LABEL}=${userId}`, name]);
+        this.docker(['network', 'create', '--internal', '--label', `${TERM_NETWORK_USER_LABEL}=${userId}`,
+          ...networkLabels(systemId, { logical, user: userId }), name]);
         console.log(`[TermNetworks] created ${name}`);
       } catch (err) {
         // Another spawn may have created it meanwhile; the inspect below decides.
@@ -111,6 +160,7 @@ export class TermNetworks {
       net = this.inspect(name);
       if (!net) throw new Error(`${name} is missing after create`);
     }
+    requireOwnedNetwork(net, name, systemId, logical);
     if (!net.internal) throw new Error(`${name} exists but is not an internal network; refusing to put a Terminal on it`);
     if (net.user !== userId) throw new Error(`${name} exists but is not labelled ${TERM_NETWORK_USER_LABEL}=${userId}; refusing to use it`);
     const subnet = net.subnets.find((s) => IPV4_CIDR_RE.test(s));
@@ -127,9 +177,10 @@ export class TermNetworks {
    */
   joinExisting(): void {
     let names: string[];
+    let systemId: string;
     try {
-      names = this.docker(['network', 'ls', '--filter', `label=${TERM_NETWORK_USER_LABEL}`, '--format', '{{.Name}}'])
-        .split('\n').map((s) => s.trim()).filter((n) => NAME_RE.test(n));
+      systemId = ownerId(this.owner, 'Terminal networks');
+      names = listOwnedNetworks(this.docker, systemId, TERM_NETWORK_USER_LABEL, NAME_RE);
     } catch (err) {
       console.warn(`[TermNetworks] listing Terminal networks failed: ${errText(err).trim()}`);
       return;
@@ -138,6 +189,7 @@ export class TermNetworks {
       try {
         const net = this.inspect(name);
         if (!net?.internal) { console.warn(`[TermNetworks] ${name} is not internal; not joined`); continue; }
+        requireOwnedNetwork(net, name, systemId, `term/${name.slice('aura-term-'.length)}`);
         this.joinShell(name);
       } catch (err) {
         console.warn(`[TermNetworks] joining ${name} failed: ${(err as Error).message}`);
@@ -192,6 +244,8 @@ export class InstanceNetworks {
     /** The shell's own container (id or name); null when unknown. */
     private readonly shellRef: () => string | null,
     private readonly docker: DockerCli = dockerCli,
+    /** D121: this installation's identity (the runner's `ownedBy`). */
+    private readonly owner: NetworkOwner = null,
   ) {}
 
   /**
@@ -203,10 +257,13 @@ export class InstanceNetworks {
    */
   ensure(instanceId: string, instanceContainer: string): string {
     const name = instanceNetworkName(instanceId);
+    const systemId = ownerId(this.owner, name);
+    const logical = `inst/${instanceId}`;
     let net = inspectNetwork(this.docker, name, INSTANCE_NETWORK_LABEL);
     if (!net) {
       try {
-        this.docker(['network', 'create', '--label', `${INSTANCE_NETWORK_LABEL}=${instanceId}`, name]);
+        this.docker(['network', 'create', '--label', `${INSTANCE_NETWORK_LABEL}=${instanceId}`,
+          ...networkLabels(systemId, { logical, parent: instanceId }), name]);
         console.log(`[InstanceNetworks] created ${name}`);
       } catch (err) {
         if (!/already exists/i.test(errText(err))) throw new Error(`cannot create ${name}: ${errText(err).trim()}`);
@@ -214,6 +271,7 @@ export class InstanceNetworks {
       net = inspectNetwork(this.docker, name, INSTANCE_NETWORK_LABEL);
       if (!net) throw new Error(`${name} is missing after create`);
     }
+    requireOwnedNetwork(net, name, systemId, logical);
     if (net.user !== instanceId) throw new Error(`${name} exists but is not labelled ${INSTANCE_NETWORK_LABEL}=${instanceId}; refusing to use it`);
     const shell = this.shellRef();
     if (!shell) throw new Error(`the shell's own container is unknown; cannot join ${name}`);
@@ -225,9 +283,10 @@ export class InstanceNetworks {
   /** At boot: the shell joins every existing instance network (best effort; a failure leaves it unreachable, never exposed). */
   joinExisting(): void {
     let names: string[];
+    let systemId: string;
     try {
-      names = this.docker(['network', 'ls', '--filter', `label=${INSTANCE_NETWORK_LABEL}`, '--format', '{{.Name}}'])
-        .split('\n').map((s) => s.trim()).filter((n) => INSTANCE_NET_RE.test(n));
+      systemId = ownerId(this.owner, 'instance networks');
+      names = listOwnedNetworks(this.docker, systemId, INSTANCE_NETWORK_LABEL, INSTANCE_NET_RE);
     } catch (err) {
       console.warn(`[InstanceNetworks] listing instance networks failed: ${errText(err).trim()}`);
       return;
@@ -235,8 +294,13 @@ export class InstanceNetworks {
     const shell = this.shellRef();
     if (!shell) return;
     for (const name of names) {
-      try { joinNetwork(this.docker, shell, name, 'InstanceNetworks', 'the shell'); }
-      catch (err) { console.warn(`[InstanceNetworks] joining ${name} failed: ${(err as Error).message}`); }
+      try {
+        // D121 (F6): joined only when it verifies as this installation's network of its instance.
+        const net = inspectNetwork(this.docker, name, INSTANCE_NETWORK_LABEL);
+        if (!net?.user) { console.warn(`[InstanceNetworks] ${name} has no instance label; not joined`); continue; }
+        requireOwnedNetwork(net, name, systemId, `inst/${net.user}`);
+        joinNetwork(this.docker, shell, name, 'InstanceNetworks', 'the shell');
+      } catch (err) { console.warn(`[InstanceNetworks] joining ${name} failed: ${(err as Error).message}`); }
     }
   }
 }

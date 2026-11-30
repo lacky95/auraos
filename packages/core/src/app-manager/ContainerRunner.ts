@@ -420,6 +420,16 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   public ownedBy: { systemId: () => string } | null = null;
 
   /**
+   * At boot, before adoption (a surviving Terminal is reachable only there): the shell joins this installation's
+   * existing Terminal and instance networks (D58, D107; D121 F6: owned ones only). The container module's `init()`
+   * calls it once the ownership guard has verified the daemon.
+   */
+  joinOwnedNetworks(): void {
+    this.termNetworks.joinExisting();
+    this.instanceNetworks.joinExisting();
+  }
+
+  /**
    * The `aura-base` image every container spawn waits for (`whenReady`). The
    * AppManager sets the process-wide one `bootSystem()` holds (D4: no
    * globalThis pin); a runner on its own checks its own.
@@ -445,11 +455,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.resolveVolumeNames();
     this.systemTree = resolveSystemTree({ dataVolume: this.appDataVolume, nodeModulesVolume: this.nodeModulesVolume });
     if (this.systemTree.kind === 'release') console.log(`[ContainerRunner] system tree = release ${this.systemTree.releaseId} (read-only, ${this.appDataVolume})`);
-    this.termNetworks = new TermNetworks(() => this.getOwnContainerId());
-    // Before adoption: a surviving Terminal is reachable only there.
-    this.termNetworks.joinExisting();
-    this.instanceNetworks = new InstanceNetworks(() => this.getOwnContainerId());
-    this.instanceNetworks.joinExisting();
+    // D121 (F6): networks are created, used and joined only as this installation's (its identity: `ownedBy`).
+    const owner = { systemId: () => {
+      if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)');
+      return this.ownedBy.systemId();
+    } };
+    this.termNetworks = new TermNetworks(() => this.getOwnContainerId(), undefined, owner);
+    this.instanceNetworks = new InstanceNetworks(() => this.getOwnContainerId(), undefined, owner);
   }
 
   /**
