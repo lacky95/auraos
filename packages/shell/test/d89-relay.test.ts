@@ -28,7 +28,7 @@ const signer = {
   calls: [] as Array<{ instanceId: string; call: Record<string, unknown> }>,
   relayClaim(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string }) {
     this.calls.push({ instanceId, call });
-    if (instanceId !== 'com.aura.terminal-2' && instanceId !== 'com.aura.aurashelld-1') return null;
+    if (instanceId !== 'com.aura.terminal-2' && instanceId !== 'com.aura.aurashelld-1' && instanceId !== 'com.aura.console-1') return null;
     // The real signer (core) is exercised in core's relay-claim test; this one only records.
     return `signed:${instanceId}:${call.method}:${call.path}:${call.caller}:${call.userId ?? ''}`;
   },
@@ -63,6 +63,9 @@ test('B4: only an owner-agent app gets a claim, bound to the call it receives', 
   assert.equal(relayClaimFor(signer, { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-2', method: 'POST', path: '/mcp/terminal?a=1' }, who),
     'signed:com.aura.terminal-2:POST:/mcp/terminal?a=1:user:u1');
   assert.equal(relayClaimFor(signer, { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-9', method: 'GET', path: '/' }, who), null, 'no start key: no claim');
+  // IR-3: the Console's logs are the owner's; its server refuses a call without the shell's claim.
+  assert.equal(relayClaimFor(signer, { appId: 'com.aura.console', instanceId: 'com.aura.console-1', method: 'POST', path: '/mcp/logs' }, who),
+    'signed:com.aura.console-1:POST:/mcp/logs:user:u1');
   assert.equal(relayClaimFor({ relayClaim: () => { throw new Error('x'); } }, { appId: 'com.aura.aurashelld', instanceId: 'com.aura.aurashelld-1', method: 'GET', path: '/' }, who), null, 'never throws');
   assert.equal(relayClaimFor(null, { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-2', method: 'GET', path: '/' }, who), null);
 });

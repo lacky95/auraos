@@ -1,6 +1,6 @@
 import type { AccessPrincipal } from '@aura/core';
 import { ownerUserId } from '@aura/core';
-import { OWNER_AGENT_APPS } from './identify.ts';
+import { OWNER_UPSTREAM_APPS } from './identify.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
 
 /**
@@ -44,7 +44,7 @@ export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | 
 
 /**
  * The `x-aura-relay` value for one forwarded call, or null: only to an
- * OWNER_AGENT_APPS instance, and only when the instance's start has a key.
+ * OWNER_UPSTREAM_APPS instance (the owner agents, the Console), and only when the instance's start has a key.
  * `path` is what the upstream receives (with its query). Never throws.
  */
 export function relayClaimFor(
@@ -52,7 +52,7 @@ export function relayClaimFor(
   call: { appId: string | null | undefined; instanceId: string; method: string; path: string },
   who: { userId?: string; sid?: string; caller: string },
 ): string | null {
-  if (!call.appId || !OWNER_AGENT_APPS.has(call.appId)) return null;
+  if (!call.appId || !OWNER_UPSTREAM_APPS.has(call.appId)) return null;
   try {
     return mgr?.relayClaim?.(call.instanceId, {
       method: call.method, path: call.path,
