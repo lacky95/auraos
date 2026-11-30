@@ -60,7 +60,7 @@ node -e '
 STATE=${dir}/state
 echo "$*" >> ${dir}/docker.log
 case "$*" in
-  *"exec aura-shell aura admin security"*) printf %s "\${STUB_ACCESS:-[{\"id\":\"access-enforce\",\"value\":\"enforce\",\"effectiveSource\":\"default\"}]}" ;;
+  *"exec aura-shell aura admin security"*) if [ -n "\${STUB_ACCESS:-}" ]; then printf %s "$STUB_ACCESS"; else printf %s '[{"id":"access-enforce","value":"enforce","effectiveSource":"default"}]'; fi ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
   stop*)  echo stopped > $STATE ;;
