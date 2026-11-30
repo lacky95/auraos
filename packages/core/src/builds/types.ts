@@ -5,11 +5,22 @@
  * BaseImage.ts (its globalThis pin removed), tool-provision.ts, tool-libs.ts,
  * provisioning.ts, sidecar-tools.ts. Contract leaf (rule `contract-data-only`).
  *
- * dep-check:ports BuildService BuildPorts
+ * D4 (2026-11-30): what the moved code needs beyond the Stage 0 contract, in
+ * the D6 style: `StagedTreeValidation` (the facade member `prepareStagedTree`,
+ * assigned to builds by the region map), `BuildLifecycleSteps` (the private
+ * members the lifecycle calls: `ensureProductionBuild` and `provisionInBuilder`
+ * at spawn, `healToolchainShims` at init), `BuildLifecyclePort` and
+ * `BuildCatalogPort` (the ports widened to what the region reads: the effective
+ * manifest, the runtime `tools` group, the sidecars' tools, the adoption
+ * state; manifests as `ScopedManifest`, which carries `appDir`). The module
+ * imports app-manager only for types, so app-manager -> builds is no module cycle.
+ *
+ * dep-check:ports BuildService BuildPorts StagedTreeValidation BuildLifecycleSteps BuildLifecyclePort BuildCatalogPort
  */
-import type { ServeState } from '../app-manager/appBuild.js';
+import type { ServeState } from './appBuild.js';
 import type { InstanceLookupPort } from '../app-manager/lifecycle-types.js';
-import type { RuntimeBuild, RuntimeOperationResult, ResourceLimits } from '../runtimes/ari.js';
+import type { RuntimeBuild, RuntimeOperationResult, RuntimeTools, ResourceLimits } from '../runtimes/ari.js';
+import type { ScopedManifest } from '../scopes/types.js';
 import type { AppManifest } from '../types/manifest.js';
 
 export const BUILD_ERROR_CODES = ['app-not-found', 'capability-missing', 'build-failed', 'provisioning-failed', 'production-build-missing'] as const;
@@ -45,12 +56,48 @@ export interface BuildService {
   serveStateOf(appId: string): ServeState | null;
 }
 
+/** `prepareStagedTree()`: a staged tree validated before it is installed (Phase 7a, Q23). */
+export interface StagedTreeValidation {
+  prepareStagedTree(appId: string, dir: string, manifest: AppManifest, opts?: { onLine?: (line: string) => void }): Promise<{
+    ok: boolean; step?: 'provision' | 'build'; output: string; provisioned: boolean; built: boolean;
+    lockfileHash: string | null; builderImage: string | null;
+  }>;
+}
+
+/** What the lifecycle calls (spawn, init); not facade members. */
+export interface BuildLifecycleSteps {
+  /** Stream T: build now when the build is missing or stale; throws when it is still not current. */
+  ensureProductionBuild(appId: string, manifest: AppManifest & { appDir: string }): Promise<void>;
+  /** P5-3: the dependencies of an app that must not install them itself, by the throwaway builder; throws on failure. */
+  provisionInBuilder(appId: string, manifest: AppManifest, appDir: string): Promise<void>;
+  /** Boot: the toolchain shims, the base-rootfs mount points, the master home, then `syncToolchainMirror`. */
+  healToolchainShims(): void;
+}
+
+/** The lifecycle as the builds region reads it. */
+export interface BuildLifecyclePort extends InstanceLookupPort {
+  /** The instance's runtime `tools` group (throws when its runtime is unknown, as `moduleOf`). */
+  toolsOf(instanceId: string): RuntimeTools | undefined;
+  /** OS sidecars with tools of their own follow the app's grant. */
+  refreshSidecarTools(instanceId: string): void;
+  /** The boot adoption scan is pending: survivors of the last shell are unknown. */
+  adoptionPending(): boolean;
+}
+
+/** The catalog as the builds region reads it (registry manifests carry `appDir`). */
+export interface BuildCatalogPort {
+  getManifest(appId: string): ScopedManifest | undefined;
+  getManifests(): ScopedManifest[];
+  /** D108: the effective view (a ready setup's approved tools count like declared ones). */
+  effectiveManifest(appId: string): ScopedManifest | undefined;
+}
+
 export interface BuildPorts {
-  /** The ARI `build` group (5b-2: `buildSpawnSpec`), refused without every limit (D106 `requireLimits`). */
+  /** The ARI `build` group (5b-2: `buildSpawnSpec`), refused without every limit (D106 `requireLimits`; `runtimeBuilder`). */
   builder(limits?: ResourceLimits): RuntimeBuild;
-  catalog: { getManifest(appId: string): AppManifest | undefined; getManifests(): AppManifest[] };
+  catalog: BuildCatalogPort;
   /** refreshInstanceTools/applyInstanceTools act on the app's running instances. */
-  lifecycle: InstanceLookupPort;
+  lifecycle: BuildLifecyclePort;
   /** Config: the toolchain dir and the base rootfs (constructor arguments today). */
   paths: { toolchainDir: string; baseRootfs: string; dataDir: string };
 }

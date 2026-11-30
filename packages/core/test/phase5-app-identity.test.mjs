@@ -32,7 +32,7 @@ import {
 } from '../dist/runtimes/spawn/identityArgs.js';
 import {
   ASTRO_START_SHELL, BUILDER_CACHE_PATH, RAW_START_SHELL, builderProvisionEnv, builderProvisionShell, PROVISION_BEGIN,
-} from '../dist/app-manager/provisioning.js';
+} from '../dist/builds/provisioning.js';
 import { AppManager, adoptedIdentity } from '../dist/app-manager/AppManager.js';
 import { securityOption } from '../dist/security/options.js';
 

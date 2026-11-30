@@ -15,7 +15,7 @@ import { Installer } from '../dist/nexus/Installer.js';
 import { NexusManager } from '../dist/nexus/NexusManager.js';
 import { effectiveSourceMode, listWorkspaces, workspaceSubpath, withoutCredentials } from '../dist/nexus/AppSource.js';
 import { ContainerRunner, ownSourceReadOnly } from '../dist/app-manager/ContainerRunner.js';
-import { appFingerprint, writeBuildStamp } from '../dist/app-manager/appBuild.js';
+import { appFingerprint, writeBuildStamp } from '../dist/builds/appBuild.js';
 import { exchangeHelper } from './rename-exchange-helper.mjs';
 
 const O1 = '00000000-0000-4000-8000-000000000001';

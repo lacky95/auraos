@@ -121,7 +121,7 @@ const BOUNDARY = [
 
 /** Owner-approved, not app-runtime functionality (§2.3 "exempt"); never propagates. */
 const EXEMPT = {
-  'packages/core/src/app-manager/BaseImage.ts': 'OS image infrastructure (Phase 6 release builder)',
+  'packages/core/src/builds/BaseImage.ts': 'OS image infrastructure (Phase 6 release builder)',
   'packages/core/src/updater/SelfUpdater.ts': 'OS self-update (Phase 6 updater)',
   'packages/aura-cli/src/commands/jump.ts': 'jump -m: the host operator into the master',
   'os/migrate-redis-to-valkey.mjs': 'OS data migration on the host',
