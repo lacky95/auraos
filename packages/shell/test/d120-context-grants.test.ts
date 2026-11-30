@@ -114,7 +114,7 @@ function deps(): ContextGrantsDeps {
     grants,
     app: (id) => (id === APP ? { declared: ['DECLARED_KEY'], scope: 'user' } : id === 'com.aura.terminal' ? { declared: [], scope: 'system' } : null),
     installation: async () => ({ installationId: installation }),
-    binding: async () => ({ scope: 'user', installationId: installation }),
+    binding: async (id) => ({ scope: id === 'com.aura.terminal' ? 'system' : 'user', installationId: installation }),
     userExists: async (u) => u === 'default' || u === 'bob',
     vaultNames: async (u) => vault[u] ?? [],
     systemKeys: async () => system,
