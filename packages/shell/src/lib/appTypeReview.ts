@@ -52,7 +52,10 @@ export async function postTypeReview(ctx: Ctx, deps: TypeReviewDeps = liveTypeRe
   if (!deps.mgr.registry.getById(appId)) return json({ error: 'not-found', message: `unknown app: ${appId}` }, 404);
   let r;
   try { r = await deps.mgr.ensureInstallation(appId); }
-  catch (err) { return json({ error: 'not-ready', message: `${appId}: its installation record can't be read (${(err as Error).message})` }, 503); }
+  catch (err) {
+    console.warn(`[type-review] ${appId}: installation record unreadable: ${(err as Error).message}`);
+    return json({ error: 'not-ready', message: `${appId}: its installation record can't be read right now; try again` }, 503);
+  }
   const inst = r.installation;
   if (!inst) return json({ error: 'no-installation', message: r.error }, 409);
   const before = typeReviewOn(inst);
