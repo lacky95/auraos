@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
-import { jsonResponse } from '../../../lib/appResponse.js';
+import { errorResponse, jsonResponse } from '../../../lib/appResponse.js';
 import { readJson } from '../../../lib/notificationCaller.js';
 import { auditOwner, grantLevel, ownerAction } from '../../../lib/approvals/admin.ts';
 import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
@@ -121,9 +121,9 @@ export const POST: APIRoute = async (ctx) => {
   if (a.permission.startsWith(core.CONTEXT_KEY_GRANT_PREFIX)) {
     // D120: refused before any approval is asked: a bare *, a malformed selector, another subject.
     if (!core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
-      return jsonResponse({ error: 'invalid-selector', message: 'context.key:<KEY|PREFIX_*>: an exact key, or a prefix of 2+ characters ending in _ plus * (no bare *)' }, 400);
+      return errorResponse(400, { error: 'invalid-selector', message: 'context.key:<KEY|PREFIX_*>: an exact key, or a prefix of 2+ characters ending in _ plus * (no bare *)' });
     }
-    if (a.kind !== 'app') return jsonResponse({ error: 'a Context key grant is an app installation\'s' }, 400);
+    if (a.kind !== 'app') return errorResponse(400, { error: 'invalid-subject', message: 'A Context key grant is an app installation\'s.' });
     return postContextKeyGrant(ctx, a);
   }
   const { grants, apiKeys } = core.getAuthServices();
@@ -191,7 +191,7 @@ export const DELETE: APIRoute = async (ctx) => {
   const a = await subjectArgs(ctx.request, ctx.url);
   if (a instanceof Response) return a;
   if (core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
-    if (a.kind !== 'app') return jsonResponse({ error: 'a Context key grant is an app installation\'s' }, 400);
+    if (a.kind !== 'app') return errorResponse(400, { error: 'invalid-subject', message: 'A Context key grant is an app installation\'s.' });
     return deleteContextKeyGrant(ctx, a);
   }
   const actor = await ownerAction(ctx, {

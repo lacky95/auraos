@@ -26,7 +26,7 @@
  * itself anything: its request waits for the owner's password.
  */
 import * as core from '@aura/core';
-import { jsonResponse } from './appResponse.js';
+import { errorResponse, jsonResponse } from './appResponse.js';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
@@ -69,7 +69,8 @@ export function liveContextGrantsDeps(): ContextGrantsDeps {
         const ensured = await mgr().ensureInstallation(appId);
         return ensured.installation ? { installationId: ensured.installation.installationId } : { error: ensured.error ?? 'no installation', status: 409 };
       } catch (err) {
-        return { error: `${appId}: its installation record can't be read (${(err as Error).message})`, status: 503 };
+        console.warn(`[context-grants] ${appId}: installation record unreadable:`, err);
+        return { error: `${appId}: its installation record can't be read (see the shell log)`, status: 503 };
       }
     },
     binding: (appId) => mgr().appGrantBinding(appId),
@@ -104,9 +105,19 @@ export async function matchingKeys(deps: ContextGrantsDeps, selector: string, us
 
 const describeKey = (k: MatchingKey) => `${k.key}: ${k.source === 'vault' ? 'the user\'s vault' : k.injected ? 'System Context' : 'System Context, NOT injected (no env target; only context.get reads it)'}`;
 
+/**
+ * A refused or failed grant change, structured (D105): a GrantError is the
+ * store's own validation answer (no host data) and keeps its status and
+ * words; anything else is logged here and answered without its text.
+ */
 function fail(err: unknown): Response {
-  const status = (err as { status?: unknown }).status;
-  return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, typeof status === 'number' ? status : 500);
+  const refusal = err as { name?: unknown; status?: unknown; message?: unknown };
+  if (refusal.name === 'GrantError' && typeof refusal.status === 'number' && typeof refusal.message === 'string') {
+    const words = refusal.message;
+    return errorResponse(refusal.status, { error: 'grant-refused', message: words });
+  }
+  console.warn('[context-grants] the grant store failed:', err);
+  return errorResponse(500, { error: 'grant-store-failed', message: 'The grant store could not complete the change; see the shell log.' });
 }
 
 /** POST: grant (the owner's `fresh` approval). */
@@ -118,21 +129,21 @@ export async function postContextKeyGrant(
   const wildcard = core.isWildcardSelector(selector);
   const rawMode = a.src['mode'] === undefined ? (wildcard ? undefined : 'exact') : String(a.src['mode']);
   if (wildcard && rawMode !== 'existing' && rawMode !== 'future') {
-    return jsonResponse({ error: 'mode-required', message: `${selector} is a wildcard: choose mode existing (the keys matching now) or future (also keys created later)` }, 400);
+    return errorResponse(400, { error: 'mode-required', message: `${selector} is a wildcard: choose mode existing (the keys matching now) or future (also keys created later)` });
   }
-  if (!wildcard && rawMode !== 'exact') return jsonResponse({ error: 'invalid-mode', message: `${selector} is one key: no wildcard mode` }, 400);
+  if (!wildcard && rawMode !== 'exact') return errorResponse(400, { error: 'invalid-mode', message: `${selector} is one key: no wildcard mode` });
   if (core.isProtectedContextKey(wildcard ? selector.slice(0, -1) : selector)) {
-    return jsonResponse({ error: 'protected-key', message: `'${selector}' names protected Context keys (${core.CONTEXT_PROTECTED_KEYS_INVARIANT}): never granted` }, 400);
+    return errorResponse(400, { error: 'protected-key', message: `'${selector}' names protected Context keys (${core.CONTEXT_PROTECTED_KEYS_INVARIANT}): never granted` });
   }
   const app = deps.app(a.id);
-  if (!app) return jsonResponse({ error: `unknown app ${a.id}` }, 404);
-  if (!(await deps.userExists(userId))) return jsonResponse({ error: `unknown user ${userId}` }, 404);
+  if (!app) return errorResponse(404, { error: 'unknown-app', message: `No app ${a.id} is installed.` });
+  if (!(await deps.userExists(userId))) return errorResponse(404, { error: 'unknown-user', message: `No user ${userId} exists.` });
   const inst = await deps.installation(a.id);
-  if ('error' in inst) return jsonResponse({ error: inst.error }, inst.status);
+  if ('error' in inst) return errorResponse(inst.status, { error: 'no-installation', message: inst.error });
   const mode = rawMode as core.ContextKeyGrantMode;
   const { keys, protectedSkipped } = await matchingKeys(deps, selector, userId);
   if (mode === 'existing' && keys.length === 0) {
-    return jsonResponse({ error: 'no-matching-keys', message: `no key of ${userId}'s vault or the System Context matches ${selector} now (choose future to include keys created later)` }, 409);
+    return errorResponse(409, { error: 'no-matching-keys', message: `no key of ${userId}'s vault or the System Context matches ${selector} now (choose future to include keys created later)` });
   }
   const context: core.ContextKeyGrant = mode === 'existing' ? { mode, keys: keys.map((k) => k.key) } : { mode };
   const declaredToo = keys.filter((k) => app.declared.includes(k.key)).map((k) => k.key);
