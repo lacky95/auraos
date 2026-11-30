@@ -67,19 +67,31 @@ const HANDOFF_ROUTE = '/api/app-hosts/handoff';
 
 // ── URLs ─────────────────────────────────────────────────────────────────────
 
-/** A view's logical address. Never loaded: `setAppFrameUrl` resolves it to the App Host. */
+const ACTIVITY_PARAM = '_aura_activity';
+
+/**
+ * A view's logical address. Never loaded: `setAppFrameUrl` resolves it to the App Host.
+ * The app's own query and fragment in `path` stay as they are: the activity joins the
+ * query (`&` after an existing one) and the fragment stays last.
+ */
 export function logicalFrameUrl(t: AppFrameTarget): string {
   const stripped = (t.path ?? '').replace(/^\/+/, '');
-  const query = t.activityId ? `?_aura_activity=${encodeURIComponent(t.activityId)}` : '';
-  return `/api/proxy/${t.instanceId}/${stripped}${query}`;
+  const hashAt = stripped.indexOf('#');
+  const body = hashAt < 0 ? stripped : stripped.slice(0, hashAt);
+  const hash = hashAt < 0 ? '' : stripped.slice(hashAt);
+  const query = t.activityId ? `${body.includes('?') ? '&' : '?'}${ACTIVITY_PARAM}=${encodeURIComponent(t.activityId)}` : '';
+  return `/api/proxy/${t.instanceId}/${body}${query}${hash}`;
 }
 
-/** The target a logical URL names, or null for anything else. */
+/** The target a logical URL names, or null for anything else. The app's own query and fragment stay in `path`. */
 export function parseLogicalFrameUrl(url: string, appId: string): AppFrameTarget | null {
-  const m = url.match(/^\/api\/proxy\/([^/?#]+)\/([^?#]*)(?:\?([^#]*))?/);
+  const m = url.match(/^\/api\/proxy\/([^/?#]+)\/([^?#]*)(?:\?([^#]*))?(#.*)?/);
   if (!m) return null;
-  const activityId = new URLSearchParams(m[3] ?? '').get('_aura_activity');
-  return { appId, instanceId: m[1]!, path: `/${m[2] ?? ''}`, ...(activityId ? { activityId } : {}) };
+  const parts = (m[3] ?? '').split('&').filter((p) => p !== '');
+  const own = parts.filter((p) => p.split('=', 1)[0] !== ACTIVITY_PARAM);
+  const activityId = new URLSearchParams(parts.filter((p) => !own.includes(p)).join('&')).get(ACTIVITY_PARAM);
+  const path = `/${m[2] ?? ''}${own.length ? `?${own.join('&')}` : ''}${m[4] ?? ''}`;
+  return { appId, instanceId: m[1]!, path, ...(activityId ? { activityId } : {}) };
 }
 
 // ── resolve ──────────────────────────────────────────────────────────────────
@@ -132,7 +144,9 @@ export async function resolveAppFrame(target: AppFrameTarget, deps: ResolveAppFr
   let returnPath = logical.slice(`/api/proxy/${target.instanceId}`.length);
   // "This browser launched the window" (lib/launchOrigin.ts), read once by the page.
   if (takeLaunchMark(target.activityId ?? target.instanceId)) {
-    returnPath += `${returnPath.includes('?') ? '&' : '?'}${LAUNCHED_HERE_PARAM}=1`;
+    const hashAt = returnPath.indexOf('#');
+    const [body, hash] = hashAt < 0 ? [returnPath, ''] : [returnPath.slice(0, hashAt), returnPath.slice(hashAt)];
+    returnPath = `${body}${body.includes('?') ? '&' : '?'}${LAUNCHED_HERE_PARAM}=1${hash}`;
   }
   const res = await (deps.fetch ?? fetch)(HANDOFF_ROUTE, {
     method: 'POST',

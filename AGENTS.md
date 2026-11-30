@@ -108,25 +108,27 @@ spawns each app as a sibling container or a PRoot process, so "the OS" and
 "the thing you are editing" are the same working tree.
 
 App-authoring docs: `packages/aura-cli/src/templates/app/AGENTS.md` (what `aura dev new`
-copies into every app); the `CLAUDE.md` files in the browser, docs and example apps are older copies.
+copies into every app); app `CLAUDE.md` files elsewhere are older copies.
 
 ## Running it
 
 ```sh
-make up          # compose up: builds aura-base, then the shell (service aura-os → container aura-shell)
+make up          # builds aura-base, then the shell (container aura-shell)
 make restart     # restart the shell container
-make logs        # follow shell logs (app logs are prefixed [<appId>])
+make logs        # follow shell logs (apps prefixed [<appId>])
 make ps          # running aura-* containers
 ```
+
+First `os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false` (gitignored `.env`, D117.6/7).
 
 The shell serves `http://localhost:3000`. Each app is its own Astro dev server
 on a port in 4001–4999, reached through `/api/proxy/<appId>/<path>`.
 
-Volumes are named after the compose project (the checkout's folder name). Act on the shell with
+Volumes are named after the compose project (the checkout folder). Act on the shell with
 `docker restart|exec aura-shell`, not `docker compose`.
 
 **You may be running inside `aura-shell` yourself** (`hostname`): restarting it, or killing its
-`astro dev` (the entrypoint's foreground process), ends your session. Ask before doing either.
+`astro dev` (its foreground process), ends your session. Ask before doing either.
 
 ## The build model — read this before debugging "my change did nothing"
 
