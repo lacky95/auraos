@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { PROOT_HOST, securityEnvValue } from '../../security/options.js';
 
 export function prootUnavailable(env: Record<string, string | undefined>, baseRootfs: string): string | null {
+  // @security-control proot-host
   if (securityEnvValue(PROOT_HOST, env) !== true) {
     return 'AURA_USE_PROOT is not true on this AuraOS (security option proot-host), and PRoot never runs an app unwrapped';
   }

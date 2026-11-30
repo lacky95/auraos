@@ -1,6 +1,9 @@
 // The App Host router, against real sockets: a fake app,
 // a fake shell API, and a fake registry. Covers the handoff, the app cookie,
 // the Host and Origin checks, and slot routing.
+// @security-test host-policy
+// @security-test desktop-hosts
+// @security-test trusted-proxies
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

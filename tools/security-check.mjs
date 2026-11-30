@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The security gate: cheap static checks every branch runs before a merge.
 //
-//   node tools/security-check.mjs [--json] [--only=secrets,deps,patterns,routes,headers,errors]
+//   node tools/security-check.mjs [--json] [--only=secrets,deps,patterns,routes,headers,errors,controls]
 //        [--skip=<checks>] [--offline] [--extra=<dir>]... [--no-extra] [--root=<dir>]
+//        [--controls-out=<file>]
 //
 // Prints one summary line, then one line per finding (and per warning).
 // Exit: 0 clean, 1 findings, 2 tool error (a check could not run, or the
@@ -14,19 +15,19 @@
 // Secrets are never printed, only a fingerprint.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorFindings } from './error-lint.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CHECKS = ['secrets', 'deps', 'patterns', 'routes', 'headers', 'errors'];
+const CHECKS = ['secrets', 'deps', 'patterns', 'routes', 'headers', 'errors', 'controls'];
 const EXIT = { CLEAN: 0, FINDINGS: 1, TOOL: 2 };
 
 // ── arguments ───────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
-  const o = { json: false, offline: false, noExtra: false, extra: [], only: null, skip: [], root: null };
+  const o = { json: false, offline: false, noExtra: false, extra: [], only: null, skip: [], root: null, controlsOut: null };
   for (const a of argv) {
     if (a === '--') continue;
     const [k, v] = a.replace(/^--/, '').split(/=(.*)/s);
@@ -37,6 +38,7 @@ function parseArgs(argv) {
     else if (k === 'only' && v) o.only = v.split(',');
     else if (k === 'skip' && v) o.skip = v.split(',');
     else if (k === 'root' && v) o.root = resolve(v);
+    else if (k === 'controls-out' && v) o.controlsOut = resolve(v);
     else if (k === 'help' || k === 'h') o.help = true;
     else throw new Error(`unknown argument: ${a}`);
   }
@@ -722,7 +724,81 @@ function checkErrors(ctx) {
   return errorFindings(ctx.root);
 }
 
-const RUNNERS = { secrets: checkSecrets, deps: checkDeps, patterns: checkPatterns, routes: checkRoutes, headers: checkHeaders, errors: checkErrors };
+// ── 7. controls: the Central Security Registry's annotations (D117) ─────────
+
+const REGISTRY_FILE = 'packages/core/src/security/options.ts';
+const ANNOTATION = /@security-(control|test)[ \t]+([a-z][a-z0-9.-]*[a-z0-9])/g;
+/** The classes whose non-reserved entries must name an enforcement point and a unit test. */
+const LINKED_CLASSES = new Set(['control', 'deployment', 'invariant']);
+
+/** The registry as plain data, read from its TypeScript source the way the route audit is. */
+function readRegistry(root) {
+  const file = join(root, REGISTRY_FILE);
+  if (!existsSync(file)) return { error: `${REGISTRY_FILE} not found` };
+  const code = `
+    const m = await import(${JSON.stringify(file)});
+    process.stdout.write(JSON.stringify(m.SECURITY_OPTIONS.map((o) => ({ id: o.id, class: o.class ?? 'control', source: o.source, aliases: o.aliases ?? [] }))));`;
+  const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024,
+  });
+  try { return { entries: JSON.parse(r.stdout) }; } catch {
+    return { error: `registry did not load: ${String((r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]).slice(0, 200)}` };
+  }
+}
+
+/**
+ * Every `@security-control <id>` (at an enforcement point, outside tests) and
+ * `@security-test <id>` (in a unit test) names a registry id or alias; every
+ * non-reserved control, deployment and invariant entry has at least one of
+ * each. Gaps are debt in tools/security-baseline.json (a ratchet, RQ14),
+ * zero by the alpha gate. `--controls-out` writes the join
+ * (security-controls.json: id -> enforcement files, unit-test files).
+ */
+function checkControls(ctx) {
+  const reg = readRegistry(ctx.root);
+  if (reg.error) return { error: reg.error };
+  const known = new Map();
+  for (const e of reg.entries) for (const id of [e.id, ...e.aliases]) known.set(id, e.id);
+  const links = new Map(reg.entries.map((e) => [e.id, { class: e.class, source: e.source, enforcement: new Set(), tests: new Set() }]));
+  const findings = [];
+  for (const f of ctx.files) {
+    if (!CODE_EXT.test(f) || f === 'tools/security-check.mjs') continue;
+    const text = readText(join(ctx.root, f));
+    if (text === null || !text.includes('@security-')) continue;
+    const lines = text.split('\n');
+    for (const m of text.matchAll(ANNOTATION)) {
+      const [, kind, id] = m;
+      const line = lineOf(text, m.index);
+      const source = lines[line - 1]?.trim() ?? '';
+      const target = known.get(id);
+      if (!target) {
+        findings.push({ check: 'controls/unknown-id', file: f, line, source, message: `@security-${kind} ${id}: no such registry id or alias (${REGISTRY_FILE})` });
+        continue;
+      }
+      if (kind === 'test' && !isTestPath(f)) {
+        findings.push({ check: 'controls/misplaced', file: f, line, source, message: `@security-test ${id} outside a test file: use @security-control at an enforcement point` });
+        continue;
+      }
+      if (kind === 'control' && isTestPath(f)) {
+        findings.push({ check: 'controls/misplaced', file: f, line, source, message: `@security-control ${id} in a test file: use @security-test` });
+        continue;
+      }
+      links.get(target)[kind === 'control' ? 'enforcement' : 'tests'].add(f);
+    }
+  }
+  for (const [id, l] of links) {
+    if (!LINKED_CLASSES.has(l.class) || l.source === 'reserved') continue;
+    if (!l.enforcement.size) findings.push({ check: 'controls/no-enforcement', file: REGISTRY_FILE, id, message: `${id} (${l.class}): no @security-control annotation at an enforcement point` });
+    if (!l.tests.size) findings.push({ check: 'controls/no-test', file: REGISTRY_FILE, id, message: `${id} (${l.class}): no @security-test annotation in a unit test` });
+  }
+  if (ctx.opts.controlsOut) {
+    const out = Object.fromEntries([...links].map(([id, l]) => [id, { class: l.class, source: l.source, enforcement: [...l.enforcement].sort(), tests: [...l.tests].sort() }]));
+    writeFileSync(ctx.opts.controlsOut, `${JSON.stringify({ about: 'D117: registry id -> enforcement files (@security-control) and unit-test files (@security-test); generated by tools/security-check.mjs', controls: out }, null, 2)}\n`);
+  }
+  return { findings, info: `${reg.entries.length} registry entries` };
+}
+
+const RUNNERS = { secrets: checkSecrets, deps: checkDeps, patterns: checkPatterns, routes: checkRoutes, headers: checkHeaders, errors: checkErrors, controls: checkControls };
 
 export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   let opts;

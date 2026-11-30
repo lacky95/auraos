@@ -4,6 +4,7 @@
 // Mode gate of `aura dev rebuild|restart`.
 //
 //   node tools/run-tests.mjs --only=shell
+// @security-test system-mode
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

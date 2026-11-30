@@ -34,6 +34,7 @@ export async function readAccessPolicy(store: () => PolicyStore | null): Promise
     const s = store();
     if (!s) return 'enforce';
     // The record only: the host variable is applied by access-mode.mjs, stricter-only.
+    // @security-control access-enforce
     return String(core.securityPolicyValue(await s.get(), core.ACCESS_ENFORCE_OPTION, {}));
   } catch {
     return 'enforce';

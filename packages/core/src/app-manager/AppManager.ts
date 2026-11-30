@@ -2718,6 +2718,7 @@ export class AppManager {
       // except inside the 5-main deploy's migration window (the
       // `terminal-root-transition` switch file, root-owned, < 6 h old), where
       // the owner's Terminal still starts as root. Never a member's.
+      // @security-control terminal-root-transition
       const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
       if (!effective) {
         throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `

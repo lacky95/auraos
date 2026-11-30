@@ -5,6 +5,7 @@
 // user's leftover instance data, adoption and the privilege review.
 //
 // Run via: node tools/run-tests.mjs --only=core
+// @security-test terminal-root-transition
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

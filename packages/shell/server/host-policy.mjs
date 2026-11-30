@@ -26,6 +26,7 @@ const lastValue = (v) => String(single(v)).split(',').at(-1).trim();
 export function isTrustedProxy(peer, env = process.env) {
   const address = normalizeAddress(peer);
   if (!address) return false;
+  // @security-control trusted-proxies
   return (env.AURA_TRUSTED_PROXIES ?? '').split(',').map(normalizeAddress).includes(address);
 }
 
@@ -238,6 +239,7 @@ export function isShellOrigin(origin, req) {
 
 /** The custom domains in AURA_DESKTOP_HOSTS, lowercase, without port or trailing dot. */
 export function desktopHosts(env = process.env) {
+  // @security-control desktop-hosts
   return new Set(String(env.AURA_DESKTOP_HOSTS ?? '').split(',')
     .map((h) => h.trim().toLowerCase().replace(/\.$/, '').replace(/:\d{1,5}$/, ''))
     .filter(Boolean));
@@ -271,6 +273,7 @@ export function hostListed(host, env = process.env) {
  */
 const DEFAULT_HOST_POLICY = 'enforce';
 export const hostPolicy = (env = process.env) => {
+  // @security-control host-policy
   const set = env.AURA_HOST_POLICY;
   return set === 'enforce' || set === 'report' ? set : DEFAULT_HOST_POLICY;
 };

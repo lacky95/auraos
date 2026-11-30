@@ -27,7 +27,9 @@ export const DEFAULT_INFRA_POLICY: Readonly<InfraPolicy> = Object.freeze({ publi
 export function infraPolicyOf(policy: SecurityPolicy): InfraPolicy {
   const v = new Map(resolveSecurityOptions(policy, {}).map((o) => [o.id, o.value]));
   return {
+    // @security-control infra-public-fallback
     publicFallback: v.get(INFRA_PUBLIC_FALLBACK) === 'deny' ? 'deny' : 'allow',
+    // @security-control infra-proxy
     proxy: v.get(INFRA_PROXY) === 'configured' ? 'configured' : 'off',
     inherit: v.get(INFRA_INHERIT) === 'none' ? 'none' : 'defaults',
     publicRoots: v.get(INFRA_PUBLIC_ROOTS) === 'replace' ? 'replace' : 'keep',
