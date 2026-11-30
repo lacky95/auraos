@@ -276,7 +276,7 @@ test('WP-S S4: a detached session past its idle TTL ends with its whole namespac
   now += 2_000;
   await broker.checkDetached();
   assert.ok(execs.some((e) => e.cmd[1] === 'terminate' && e.cmd[2] === '1001'), 'terminate: the launcher sweeps the session mount namespace');
-  execs[0].running = false;                       // the launcher ended
+  execs.find((e) => e.cmd[1] === 'enter').running = false; // the launcher ended (execs[0] is the reconcile's list)
   await broker.checkDetached();
   assert.deepEqual(broker.sessions(), []);
   assert.equal(broker.ended()[0].reason, 'ttl');
