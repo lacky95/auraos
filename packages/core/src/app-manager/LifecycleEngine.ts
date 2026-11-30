@@ -1616,6 +1616,7 @@ export class LifecycleEngine {
     const owner = opts.inPool ? undefined : opts.preview?.owner ?? opts.userId ?? this.instances.get(instanceId)?.owner ?? DEFAULT_OWNER_ID;
 
     let nonRoot: SpawnIdentity | null = null;
+    let spawned = false;
     try {
       const runner = runtime.module.runner;
       const installation = await this.installationRunAs(appId);
@@ -1676,6 +1677,7 @@ export class LifecycleEngine {
         ...(opts.preview ? { preview: opts.preview.workspace } : {}),
       } }, runtime.capabilities);
       const pid = await runner.spawn(spec.instanceId, spec.appId, spec.port, spec.manifest, runnerContextOf(spec));
+      spawned = true;
       const lifecycle = runner.lifecycleStatus(instanceId) ?? undefined;
       this.upsertInstance(instanceId, appId, {
         pid, port, startedAt: new Date(), inPool: opts.inPool, owner, lifecycle, version: manifest.version,
@@ -1711,8 +1713,13 @@ export class LifecycleEngine {
       if (nonRoot || (err as { code?: unknown })?.code === 'root-execution-not-approved') {
         this.appStarts.set(appId, { at: new Date().toISOString(), ok: false, error: String(err).slice(0, 500) });
       }
+      // A start that fails after its process came up (a start hook, or the process exited during them,
+      // before the exit watch): its process goes, and it gives back what a crash would (releaseExited).
+      if (spawned) { try { this.runnerOf(instanceId).forceKill(instanceId); } catch { /* already gone */ } }
+      this.releaseExited(instanceId, appId, String(err));
+      this.upsertInstance(instanceId, appId, {});
+      // This start's port, also when the record never got it (the runner refused the spawn).
       this.releasePort(port, instanceId);
-      this.transition(instanceId, appId, 'error', null, String(err));
       throw err;
     }
   }
@@ -1971,19 +1978,11 @@ export class LifecycleEngine {
     await this.runnerOf(instanceId).kill(instanceId, reason === 'restart'
       ? { keep: { services: keepServicesOf(this.registry.getById(appId)) } }
       : {});
-    if (port) this.releasePort(port, instanceId);
+    this.releaseInstancePort(instanceId, port);
     this.transition(instanceId, appId, 'destroyed', null);
 
     // Clear instance after destroy
-    this.runnerOf(instanceId).clearToolsDir(instanceId);
-    this.runnerOf(instanceId).clearMountRoot?.(instanceId);
-    clearBuildSnapshot(this.dataDir, instanceId);
-    this.releaseHostSlot(appId, instanceId);
-    this.instances.delete(instanceId);
-    this.instanceHomes.delete(instanceId);
-    this.instanceInfra?.delete(instanceId);
-    this.fsm.delete(instanceId);
-    this.activities.forgetInstance(instanceId);
+    this.dropRecord(instanceId, appId);
   }
 
   /** Stop ALL instances of an app. */
@@ -2043,7 +2042,6 @@ export class LifecycleEngine {
       return;
     }
     const appId = inst.appId;
-    const port = this.runnerOf(instanceId).getPort(instanceId);
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
     this.interfaceWriter.unregisterInstance(inst);
     this.activities.purgeActivitiesOfInstance(instanceId);
@@ -2054,22 +2052,16 @@ export class LifecycleEngine {
     this.osSidecars.forget(instanceId);
     this.portExpose.removeAll(instanceId);
     this.sidecarParking.unpark(instanceId); // a kill keeps nothing
+    // The port before the kill: the runner forgets its entry with it (releaseInstancePort reads the record first anyway).
+    const port = inst.port ?? this.runnerOf(instanceId).getPort(instanceId);
     const killed = this.runnerOf(instanceId).forceKill(instanceId);
-    if (port) this.releasePort(port, instanceId);
+    this.releaseInstancePort(instanceId, port);
     if (killed) {
       this.fsm.set(instanceId, 'destroyed');
       OsEventBus.emit('app:stateChanged', { instanceId, appId, state: 'destroyed', port: null });
       this.noteRespawn();
     }
-    this.runnerOf(instanceId).clearToolsDir(instanceId);
-    this.runnerOf(instanceId).clearMountRoot?.(instanceId);
-    clearBuildSnapshot(this.dataDir, instanceId);
-    this.releaseHostSlot(appId, instanceId);
-    this.instances.delete(instanceId);
-    this.instanceHomes.delete(instanceId);
-    this.instanceInfra?.delete(instanceId);
-    this.fsm.delete(instanceId);
-    this.activities.forgetInstance(instanceId);
+    this.dropRecord(instanceId, appId);
     this.noteRespawn();
   }
 
@@ -2257,22 +2249,13 @@ export class LifecycleEngine {
         const alive = this.instanceAlive(inst);
         if (!alive && inst.state !== 'error' && inst.state !== 'destroyed' && inst.state !== 'destroying') {
           console.warn(`[AppManager] reconcile: ${inst.instanceId} pid=${pid} is gone — marking error`);
-          const releasedPort = inst.port;
-          inst.state = 'error';
-          inst.port  = null;
-          inst.error = 'reconciled: backing process disappeared';
-          this.fsm.set(inst.instanceId, 'error');
-          if (releasedPort) this.releasePort(releasedPort, inst.instanceId);
-          this.providers.unregisterInstance(inst, this.registry.getById(inst.appId));
-          this.interfaceWriter.unregisterInstance(inst);
-          this.activities.purgeActivitiesOfInstance(inst.instanceId);
+          // The second exit path: the same release as an exit the runner reported (releaseExited).
+          this.releaseExited(inst.instanceId, inst.appId, 'reconciled: backing process disappeared');
           // Also drop the runner-side entry so the ProotRunner doesn't keep a
           // stale ChildProcess reference. If the OS process is somehow still
           // alive (e.g. we mis-diagnosed liveness), this also SIGKILLs the
           // whole group — preferable to leaving a squatter behind.
           try { this.runnerOf(inst.instanceId).forceKill(inst.instanceId); } catch { /* runner may already have evicted it */ }
-          OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: 'error', port: null });
-          this.noteRespawn();
           OsEventBus.emit('app:crashed',      { instanceId: inst.instanceId, appId: inst.appId, error: 'reconciled: backing process disappeared' });
         }
       }
@@ -2280,16 +2263,10 @@ export class LifecycleEngine {
       const age = Date.now() - inst.lastTransitionAt.getTime();
       if ((inst.state === 'error' || inst.state === 'destroyed') && age > ERROR_GRACE_MS) {
         // Covers instances that reached 'error' via the spawn catch and so
-        // never passed a normal teardown path.
+        // never passed a normal teardown path. A crash (or a failed spawn)
+        // never passed destroy: what lives as long as the record goes with it.
         this.interfaceWriter.unregisterInstance(inst);
-        this.releaseHostSlot(inst.appId, inst.instanceId);
-        // A crash (or a failed spawn) never passed destroy: its copy of the build goes with the record.
-        clearBuildSnapshot(this.dataDir, inst.instanceId);
-        this.instances.delete(inst.instanceId);
-        this.instanceHomes.delete(inst.instanceId);
-        this.instanceInfra?.delete(inst.instanceId);
-        this.fsm.delete(inst.instanceId);
-        this.activities.forgetInstance(inst.instanceId);
+        this.dropRecord(inst.instanceId, inst.appId);
       }
     }
 
@@ -2473,12 +2450,29 @@ export class LifecycleEngine {
     this.ports.release(port);
   }
 
-  private handleUnexpectedExit(instanceId: string, appId: string, code: number | null): void {
+  /**
+   * Give back an instance's port once. The record's port is the one the allocator handed it: a runner
+   * may already have dropped its entry for an exited process (ContainerRunner does before it calls back),
+   * so its `getPort` is only the fallback (`port`, read before a kill). The record's port is null after,
+   * so a second exit path (or a record left in `error`) never releases it again, nor holds it.
+   */
+  private releaseInstancePort(instanceId: string, port: number | null = null): void {
     const inst = this.instances.get(instanceId);
-    // The instance record's port first: a runner may already have dropped its entry for the exited
-    // process (ContainerRunner does before it calls back), and a crash-looping app then leaked one port per crash.
-    const port = inst?.port ?? this.runnerOf(instanceId).getPort(instanceId);
-    if (port) this.releasePort(port, instanceId);
+    const held = inst?.port ?? port;
+    if (inst) inst.port = null;
+    if (held) this.releasePort(held, instanceId);
+  }
+
+  /**
+   * Everything an instance holds while its process runs, given back once that process is gone without a
+   * stop: an exit the runner reported, the reconciler's dead process, a failed start. Never through the
+   * runner's memory (it may have forgotten the process already). The record stays, in `error`, until the
+   * reconciler drops it (`dropRecord`). Idempotent. Declarations (mounts, OS sidecar grants) stay:
+   * a respawn under the same id gets them back (MountManager.forget vs removeAll).
+   */
+  private releaseExited(instanceId: string, appId: string, error: string): void {
+    const inst = this.instances.get(instanceId);
+    this.releaseInstancePort(instanceId);
     if (inst) {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));
       this.interfaceWriter.unregisterInstance(inst);
@@ -2500,11 +2494,36 @@ export class LifecycleEngine {
     this.fsm.set(instanceId, 'error');
     if (inst) {
       inst.state = 'error';
-      inst.port = null;
-      inst.error = `Process exited with code ${code}`;
+      inst.error = error;
     }
     OsEventBus.emit('app:stateChanged', { instanceId, appId, state: 'error', port: null });
     this.noteRespawn();
+  }
+
+  /**
+   * Drop an instance's record and what lives exactly as long as it: the runtime's tools dir and mount
+   * root, its copy of the build, its App Host slot. Every path that ends a record runs it (stop,
+   * forceKill, the reconciler's drop of a dead one), so a crashed instance leaves nothing a stopped one
+   * would not (a multi-instance app's next start never reuses the id). No record goes with a port held.
+   */
+  private dropRecord(instanceId: string, appId: string): void {
+    this.releaseInstancePort(instanceId);
+    let runner: SandboxRunner | null = null;
+    try { runner = this.instances.get(instanceId)?.sandbox ? this.runnerOf(instanceId) : null; }
+    catch { /* its runtime is gone: nothing of it to clear */ }
+    runner?.clearToolsDir(instanceId);
+    runner?.clearMountRoot?.(instanceId);
+    clearBuildSnapshot(this.dataDir, instanceId);
+    this.releaseHostSlot(appId, instanceId);
+    this.instances.delete(instanceId);
+    this.instanceHomes.delete(instanceId);
+    this.instanceInfra?.delete(instanceId);
+    this.fsm.delete(instanceId);
+    this.activities.forgetInstance(instanceId);
+  }
+
+  private handleUnexpectedExit(instanceId: string, appId: string, code: number | null): void {
+    this.releaseExited(instanceId, appId, `Process exited with code ${code}`);
     OsEventBus.emit('app:crashed',      { instanceId, appId, error: `Process exited with code ${code}` });
     console.error(`[AppManager] ${instanceId} crashed (exit code ${code})`);
   }

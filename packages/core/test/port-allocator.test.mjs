@@ -1,6 +1,7 @@
 // Ports an instance can actually be reached on (D116 L2, vm4 20261130-131535-vm4): a crash-looping app leaked
 // one port per crash until the allocator reached 4045, a Fetch "bad port" the shell's own fetch refuses, so every
-// later start failed its health check with no answer.
+// later start failed its health check with no answer. The crash-loop regression over every exit path (>= 30 cycles
+// each, the real engine and allocator) is contracts/lifecycle.contract.test.mjs `exit-cycles-*`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
@@ -41,7 +42,7 @@ test('an unexpected exit gives the instance port back although the runner alread
     fsm: { set() {} },
     noteRespawn() {},
   };
-  fake.releasePort = LifecycleEngine.prototype.releasePort.bind(fake);
+  for (const m of ['releasePort', 'releaseInstancePort', 'releaseExited']) fake[m] = LifecycleEngine.prototype[m].bind(fake);
   const err = console.error; console.error = () => {};
   try { LifecycleEngine.prototype.handleUnexpectedExit.call(fake, inst.instanceId, inst.appId, 1); } finally { console.error = err; }
   assert.deepEqual(released, [4013]);
