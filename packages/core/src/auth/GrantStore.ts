@@ -191,8 +191,8 @@ export function contextKeyGrantCovers(record: Pick<GrantRecord, 'permission' | '
 
 export function isPrivilegedPermission(p: string): boolean {
   return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p)
-    || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p)
-    || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p);
+    || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_PRIVATE_PERMISSION_RE.test(p)
+    || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p) || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p);
 }
 
 const SUBJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
