@@ -22,6 +22,7 @@ import { SURFACE_MANIFEST } from '../src/lib/access/surfaceManifest.ts';
 import type { AccessLabel, AccessVia, DecideInput, RouteAccessManifest } from '../src/lib/access/types.ts';
 import { surfaceGate } from '../server/access-bridge.mjs';
 import { enumerateRoutes } from './helpers/enumerateRoutes.ts';
+import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRIDGE = Symbol.for('aura.access');
@@ -165,11 +166,31 @@ test('a guard facet never reaches further than its rule: the guard is part of th
 
 // ── per mode, an unguarded owner route ──────────────────────────────────────
 
-test('modes: off and report pass everything without a guard; enforce applies the rule', async () => {
+test('modes: off and report serve an authorization deny, never an unauthenticated caller (owner Q5 authentication floor)', async () => {
   const call = { path: '/api/scopes', route: '/api/scopes' };
   for (const mode of NON_ENFORCE) {
-    const callers: AccessPrincipal[] = [anon, inst('com.other.app'), owner];
-    for (const p of callers) assert.equal(await gate(mode, p, call), 'pass', `${mode} ${p.kind}`);
+    // Authorization is off: a verified caller the manifest would refuse is served (and counted in report).
+    for (const p of [inst('com.other.app'), owner, operator]) assert.equal(await gate(mode, p, call), 'pass', `${mode} ${p.kind}`);
+    // Authentication is not: anonymous (no or an invalid credential) is 401 on a non-public route, read or write.
+    assert.equal(await gate(mode, anon, call), '401 unauthenticated', `${mode} anonymous`);
+    assert.equal(await gate(mode, anon, { method: 'POST', path: '/api/apps/com.acme.notes/stop', route: '/api/apps/[id]/stop', params: { id: 'com.acme.notes' } }),
+      '401 unauthenticated', `${mode} anonymous write`);
+    // A route without a rule is not public either.
+    const none: RouteAccessManifest = { groups: {}, nonRoutes: {}, routes: {} };
+    assert.equal((await accessGate(ctx({ path: '/api/nope', route: '/api/nope' }), deps(mode, { principal: anon, via: 'none' }), none)).refused?.status, 401, `${mode} unclassified`);
+    // The public allowlist stays public.
+    assert.equal(await gate(mode, anon, { method: 'POST', path: '/api/auth/login', route: '/api/auth/login' }), 'pass', `${mode} login`);
+    assert.equal(await gate(mode, anon, { path: '/api/auth/status', route: '/api/auth/status' }), 'pass', `${mode} auth status`);
+    // Security management stays the owner's in every mode (guards): an app is refused, anonymous is 401.
+    for (const c of [
+      { method: 'PUT', path: '/api/admin/security-options', route: '/api/admin/security-options', body: { id: 'access-enforce', value: 'off' } },
+      { path: '/api/approvals', route: '/api/approvals' },
+      { method: 'POST', path: '/api/auth/password', route: '/api/auth/password' },
+      { path: '/api/admin/users', route: '/api/admin/users' },
+    ]) {
+      assert.equal(await gate(mode, anon, c), '401 unauthenticated', `${mode} anonymous ${c.method ?? 'GET'} ${c.path}`);
+      assert.match(await gate(mode, inst('com.other.app'), c), /^403 /, `${mode} app ${c.method ?? 'GET'} ${c.path}`);
+    }
   }
   assert.equal(await gate('enforce', anon, call), '401 unauthenticated');
   assert.equal(await gate('enforce', inst('com.other.app'), call), '403 access-denied');
@@ -177,6 +198,12 @@ test('modes: off and report pass everything without a guard; enforce applies the
   assert.equal(await gate('enforce', operator, call), 'pass');
   // Public routes stay public.
   assert.equal(await gate('enforce', anon, { method: 'POST', path: '/api/auth/login', route: '/api/auth/login' }), 'pass');
+});
+
+test('the authentication floor is its own boundary, not the enforce flag (a later control plugs in at deps)', async () => {
+  const call = { path: '/api/scopes', route: '/api/scopes' };
+  const r = await accessGate(ctx(call), { ...deps('report', { principal: anon, via: 'none' }), authenticationFloor: () => false });
+  assert.equal(r.refused, null, 'with the floor switched off by its own control, report serves as before');
 });
 
 test('enforce: the gateway already decided, so the gate only resolves the caller', async () => {
@@ -350,7 +377,8 @@ test('guard ownerManages (conditional) → only the body variant that needed it'
   const clone = (force: boolean) => ({ method: 'POST', path: '/api/admin/clone-app', route: '/api/admin/clone-app', body: { sourceAppId: 'a', force } });
   const term = inst('com.aura.terminal', 'com.aura.terminal-1', { userId: 'default' });
   for (const mode of NON_ENFORCE) {
-    assert.equal(await gate(mode, anon, origin('assign')), 'pass');
+    assert.equal(await gate(mode, anon, origin('assign')), '401 unauthenticated', 'owner Q5: the authentication floor');
+    assert.equal(await gate(mode, inst('com.acme.notes'), origin('assign')), 'pass', 'an authorization deny is served outside enforce');
     assert.equal(await gate(mode, anon, origin('reassign')), '401 unauthenticated');
     assert.equal(await gate(mode, operator, origin('reassign')), 'pass');
     assert.equal(await gate(mode, term, clone(false)), 'pass');
@@ -406,10 +434,11 @@ test('guard hasPermission (target) → ports and mounts need the target app\'s p
   const port = (id: string) => ({ method: 'POST', path: `/api/instances/${id}/ports`, route: '/api/instances/[instanceId]/ports', params: { instanceId: id }, body: { kind: 'into', sourcePort: 80 } });
   const unmount = (id: string) => ({ method: 'DELETE', path: `/api/instances/${id}/mounts/x`, route: '/api/instances/[instanceId]/mounts/[mountId]', params: { instanceId: id, mountId: 'x' } });
   for (const mode of NON_ENFORCE) {
-    assert.equal(await gate(mode, anon, port('com.acme.notes-1')), 'pass', 'anonymous, as before');
-    assert.equal(await gate(mode, anon, port('com.other.app-1')), '403 access-denied');
+    assert.equal(await gate(mode, anon, port('com.acme.notes-1')), '401 unauthenticated', 'owner Q5: the authentication floor');
+    assert.equal(await gate(mode, anon, port('com.other.app-1')), '401 unauthenticated');
+    assert.equal(await gate(mode, inst('com.other.app'), port('com.other.app-1')), '403 access-denied', 'the guard still applies to a verified caller');
     assert.equal(await gate(mode, owner, unmount('com.other.app-1')), '403 access-denied');
-    assert.equal(await gate(mode, anon, port('com.gone-1')), 'pass', 'a missing instance: the route answers 404');
+    assert.equal(await gate(mode, inst('com.acme.notes'), port('com.gone-1')), 'pass', 'a missing instance: the route answers 404');
   }
   assert.equal(await gate('enforce', anon, port('com.acme.notes-1')), '401 unauthenticated');
   assert.equal(await gate('enforce', inst('com.acme.notes'), port('com.acme.notes-1')), 'pass');
@@ -426,7 +455,7 @@ test('guard Referer trust (kv) → the KV checks apply to verified app callers i
     assert.equal(await gate(mode, inst('com.acme.notes'), kv('app/com.acme.notes/k')), 'pass');
     assert.equal(await gate(mode, inst('com.acme.notes'), kv('app/com.other.app/k')), '403 access-denied');
     assert.equal(await gate(mode, ownerThrough('com.aura.settings'), kv('app/com.other.app/k')), '403 access-denied', 'judged as Settings, as its Referer was');
-    assert.equal(await gate(mode, anon, kv('app/com.other.app/k')), 'pass', 'no Referer was `system` before too');
+    assert.equal(await gate(mode, anon, kv('app/com.other.app/k')), '401 unauthenticated', 'owner Q5: anonymous is never served outside public rules');
     assert.equal(await gate(mode, owner, kv('app/com.other.app/k')), 'pass');
     // os writes: what core's Authorizer answered the route before (an auto-grant counts).
     assert.equal(await gate(mode, inst('com.other.app'), kv('os/workspaces', 'PUT')), (await held('com.other.app', 'system.kv.os.workspaces.write')).before);
@@ -441,7 +470,7 @@ test('guard Referer trust (data, custom interfaces) → app callers only, and th
   const custom = { method: 'POST', path: '/api/interfaces/custom', route: '/api/interfaces/custom', body: { name: 'x' } };
   for (const mode of NON_ENFORCE) {
     assert.equal(await gate(mode, inst('com.other.app'), custom), (await held('com.other.app', 'system.kv.os.interfaces.write')).before);
-    assert.equal(await gate(mode, anon, custom), 'pass');
+    assert.equal(await gate(mode, anon, custom), '401 unauthenticated', 'owner Q5: the authentication floor');
     const data = { path: '/api/data/nobody/x', route: '/api/data/[authority]/[...path]', params: { authority: 'nobody', path: 'x' } };
     assert.equal(await gate(mode, inst('com.other.app'), data), 'pass');
   }
@@ -515,16 +544,16 @@ test('Phase 5 X: the exec-bridge surface decides on the target instance', async 
 });
 
 test('surfaceGate: yes outside enforce; in enforce the observer decides, and no observer is a no', async () => {
-  const prev = process.env['AURA_ACCESS_ENFORCE'];
+  const prev = getAccessPolicy();
   const prevBridge = g[BRIDGE];
   const obs = { subject: 'ws-proxy', method: 'UPGRADE', identity: null };
   try {
     delete g[BRIDGE];
     for (const mode of ['off', 'report']) {
-      process.env['AURA_ACCESS_ENFORCE'] = mode;
+      setAccessPolicy(mode);
       assert.equal(await surfaceGate(obs), true, mode);
     }
-    process.env['AURA_ACCESS_ENFORCE'] = 'enforce';
+    setAccessPolicy('enforce');
     assert.equal(await surfaceGate(obs), false, 'fails closed');
     g[BRIDGE] = { decideSurface: async () => ({ outcome: 'allow', reason: 'owner' }) };
     assert.equal(await surfaceGate(obs), true);
@@ -533,7 +562,7 @@ test('surfaceGate: yes outside enforce; in enforce the observer decides, and no 
     g[BRIDGE] = { decideSurface: async () => { throw new Error('x'); } };
     assert.equal(await surfaceGate(obs), false);
   } finally {
-    if (prev === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prev;
+    setAccessPolicy(prev);
     if (prevBridge === undefined) delete g[BRIDGE]; else g[BRIDGE] = prevBridge;
   }
 });

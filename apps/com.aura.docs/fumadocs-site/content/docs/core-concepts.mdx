@@ -306,23 +306,30 @@ call site (provider router, theme broadcaster, etc.).
 ### Access enforcement modes
 
 Every request to the shell is checked against one route access manifest. The
-mode decides what happens with the result. The environment variable
-`AURA_ACCESS_ENFORCE` on the `aura-os` service wins; without it the switch
-file `/data/aura/access-enforce` decides. The first boot writes that file:
-`enforce` on a new installation, `report` on an installation that ran before
-(its old default), so an upgrade never changes the mode by itself.
+owner's security option `access-enforce` (Docs page "Security options")
+decides what happens with the result:
 
 | Mode | Effect |
 |---|---|
-| `enforce` (default for new installations) | Requests the manifest denies are refused. The report keeps counting. |
+| `enforce` (default) | Requests the manifest denies are refused. The report keeps counting. |
 | `report` | Nothing is refused because of the manifest. Every decision is counted in the access report, and a row the manifest would refuse is marked `wouldEnforce`. |
-| `off` | No access report at all. Use it only to rule the report out while debugging. |
+| `off` | No access report at all. |
 
-Calls an app makes through its App Host gateway (`/_aura/os/*`) are enforced
-in every mode. An unknown value of the variable counts as `enforce` and is logged once. Read the
-report with `aura admin access-report` (an owner view: one click in the desktop from the Terminal, direct on the host; `--days` up to 14):
-before switching to `enforce`, every `wouldEnforce` row should be explained.
-Rolling back means setting `report` again (the variable or the file) and restarting the shell.
+`report` and `off` switch the policy's authorization off for everyone: routes
+without their own check become reachable by any signed-in caller or app token,
+whatever its permissions. Authentication is a separate boundary and stays in
+every mode: an anonymous caller is refused (401) outside the public routes
+(auth status, login, setup, static assets). Only the owner sets them, on
+purpose: `aura admin security set access-enforce report`, with the
+password and an audit row; the desktop shows a red warning, and `aura status`
+and the diagnostics flag it, until `enforce` is back. The mode is
+**fail-closed**: a missing or damaged record, an update, a restart or a
+recreated container is `enforce`, and the host variable `AURA_ACCESS_ENFORCE`
+can only make it stricter. Calls an app makes through its App Host gateway
+(`/_aura/os/*`) and the security options, approval and password routes are
+enforced in every mode. Read the report with `aura admin access-report` (an
+owner view; `--days` up to 14). A change applies to the next request, no
+restart.
 
 Most permissions are still **auto-granted** (logged as "would deny in v2").
 The ones in `ENFORCED_PERMISSIONS` really answer 403 when undeclared:

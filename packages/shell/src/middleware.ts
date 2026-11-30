@@ -59,6 +59,13 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   if (ctx.url.pathname === '/' && compositionOf(process.env) === 'server') {
     return new Response(SERVER_ROOT, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   }
+  // The access mode follows the owner's sealed policy record (lib/access/policyMode.ts), read through the
+  // access bridge by server/access-mode.mjs. Fail-closed: until both are in place the mode is enforce.
+  try {
+    const [policy, observer] = await Promise.all([import('./lib/access/policyMode.ts'), import('./lib/access/observer.ts')]);
+    observer.ensureAccessBridge();
+    await policy.refreshAccessPolicy();
+  } catch { /* enforce (server/access-mode.mjs) */ }
   const access = captureAccess(ctx);
   const notReady = await kernelReady(ctx.url.pathname);
   if (notReady) {

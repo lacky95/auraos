@@ -1,142 +1,104 @@
 /**
- * The access mode: the one place it is read (D36). Plain `.mjs` with only
- * node builtins, so the Astro middleware, lib/access and the shell's `.mjs`
+ * The access mode: the one place it is decided (D36). Plain `.mjs` with no
+ * imports, so the Astro middleware, lib/access and the shell's `.mjs`
  * servers all ask the same function.
  *
+ *   enforce   (default) the central middleware (lib/access/enforce.ts) and
+ *             the surface gate (access-bridge.mjs `surfaceGate`) refuse what
+ *             the manifest denies, and the report keeps counting.
+ *   report    every decision is counted in the access report; no AUTHORIZATION
+ *             deny is refused because of it. A would-deny row is marked
+ *             `wouldEnforce`. Authentication stays (owner Q5): an anonymous
+ *             caller is refused outside `public` rules in report and off too
+ *             (lib/access/enforce.ts, access-bridge.mjs `surfaceGate`).
  *   off       no access report: the observer, surface events and the
  *             internal service label are all off.
- *   report    every decision is counted in the access report; nothing is
- *             refused because of it. A would-deny row is marked `wouldEnforce`.
- *   enforce   (default for new installations, Q-P8-3) the central middleware
- *             (lib/access/enforce.ts) and the surface gate (access-bridge.mjs
- *             `surfaceGate`) refuse what the manifest denies, and the report
- *             keeps counting.
  *
- * Where it comes from (as the system mode, D60):
- *   AURA_ACCESS_ENFORCE on the container   wins (compose / .env on the host)
- *   /data/aura/access-enforce              the installation's setting, written
- *                                          once at first boot by
- *                                          `migrateAccessModeFile()`: `enforce`
- *                                          on a new installation, `report` on
- *                                          one that ran before (its old default),
- *                                          so an upgrade keeps its mode
- *   neither                                what that boot step would write:
- *                                          `report` if the data volume already
- *                                          holds KV state, else `enforce`
+ * Where it comes from (access-enforcement incident, 2026-11-30): the owner's
+ * sealed security policy record (`user:policy:security`, option
+ * `access-enforce`, D64), changed only with `aura admin security set`
+ * at `fresh` (the password), audited. lib/access/policyMode.ts reads
+ * the record; the access bridge hands this module its value. The
+ * host variable AURA_ACCESS_ENFORCE may only make it STRICTER (off < report <
+ * enforce), never weaker: a weaker or unknown value is ignored and logged.
+ *
+ * Fail-closed: no record, a record that fails its MAC, a record not read yet,
+ * an unreadable KV, an unknown value, an unset variable: all `enforce`. Only
+ * the owner's deliberate, sealed choice ever yields `report` or `off`, so an
+ * update, restart, container recreation or a lost compose override cannot.
  *
  * In every mode the middleware applies a rule's `guard`: the check its route
- * made itself before Phase 3 (D36), so no mode opens what a route refused.
+ * made itself before Phase 3 (D36), so no mode opens what a route refused —
+ * the security options, approvals and password routes among them.
  *
  * App Host gateway calls (`/_aura/os/*`) are enforced in every mode: that is
- * the Phase 2 boundary, not this switch. An unknown env value counts as the
- * default (`enforce`) and is logged once, so a typo never silently turns
- * reporting or enforcement off. The env is read on every call (tests change it); the
- * file once per process, like every restart-to-apply switch.
+ * the Phase 2 boundary, not this switch. Read on every call.
  */
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 
+/** Weakest first: the order "stricter" means. */
 export const ACCESS_MODES = Object.freeze(['off', 'report', 'enforce']);
-/** A new installation's mode (Q-P8-3, owner 2026-11-29). */
 export const DEFAULT_ACCESS_MODE = 'enforce';
-/** The mode of an installation that ran before the switch file existed: its old default, kept. */
-export const LEGACY_ACCESS_MODE = 'report';
 export const ACCESS_MODE_ENV = 'AURA_ACCESS_ENFORCE';
-/** The switch file, relative to the data dir (security options registry `access-enforce`). */
-export const ACCESS_MODE_FILE = 'aura/access-enforce';
+/**
+ * The access bridge (lib/access/observer.ts, server/access-bridge.mjs): its
+ * `accessPolicyMode()` is the policy record's value, read by
+ * lib/access/policyMode.ts. Process-wide, so the Vite-loaded and the natively
+ * imported copy of this module read the same value. No bridge yet (before
+ * the first request) or no value: enforce.
+ */
+const BRIDGE = Symbol.for('aura.access');
 
-const dataDir = () => process.env['AURA_DATA_DIR'] ?? '/data';
-export const accessModeFile = () => join(dataDir(), ACCESS_MODE_FILE);
-
-/** The mode a raw value names: unset or empty is the default, anything else unknown is null. */
+/** The mode a raw value names: unset or empty is the default (enforce), anything else unknown is null. */
 export function parseAccessMode(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
   if (v === '') return DEFAULT_ACCESS_MODE;
   return ACCESS_MODES.includes(v) ? v : null;
 }
 
+const stricter = (a, b) => (ACCESS_MODES.indexOf(a) >= ACCESS_MODES.indexOf(b) ? a : b);
+
 /**
- * Whether the data volume already holds an installation's KV state (the
- * embedded Valkey's RDB or AOF under /data/kv). Unreadable counts as yes: an
- * unclear case keeps the old behaviour.
+ * The effective mode of a policy value and a host variable, and why.
+ * `policy`: the record's value (undefined: none or not read yet). `ignored`:
+ * what was not applied, `invalid-policy`, `invalid-env` or `env-weaker`.
  */
-function hasKvState(dir) {
-  try {
-    return readdirSync(join(dir, 'kv')).some((n) => n === 'appendonlydir' || /\.(rdb|aof)$/.test(n));
-  } catch (err) {
-    return err?.code !== 'ENOENT';
+export function resolveAccessMode(policy, envRaw) {
+  const ignored = [];
+  let mode = DEFAULT_ACCESS_MODE;
+  if (policy !== undefined && policy !== null) {
+    const p = parseAccessMode(policy);
+    if (p && String(policy).trim() !== '') mode = p; else ignored.push('invalid-policy');
   }
+  if (String(envRaw ?? '').trim() !== '') {
+    const e = parseAccessMode(envRaw);
+    if (!e) ignored.push('invalid-env');
+    else if (stricter(e, mode) === e) mode = e;
+    else ignored.push('env-weaker');
+  }
+  return { mode, ignored };
 }
 
-/** The mode an installation without the file has: what `migrateAccessModeFile()` writes. */
-const inferredMode = () => (hasKvState(dataDir()) ? LEGACY_ACCESS_MODE : DEFAULT_ACCESS_MODE);
-
-// Only a found value is cached (per file path): until the boot step wrote the file, every call looks again.
-let fileCache = null;
-function fileMode() {
-  const file = accessModeFile();
-  if (fileCache && fileCache.file === file) return fileCache.mode;
-  let mode = null;
-  try {
-    const v = readFileSync(file, 'utf8').trim().toLowerCase();
-    if (ACCESS_MODES.includes(v)) mode = v;
-  } catch { /* none */ }
-  if (mode) fileCache = { file, mode };
-  return mode;
+/** The policy record's value from the access bridge; undefined when there is none yet. */
+function policyValue() {
+  try { return globalThis[BRIDGE]?.accessPolicyMode?.(); } catch { return 'enforce'; }
 }
 
-/** Tests and the boot step: forget the cached switch file. */
-export function resetAccessModeCache() { fileCache = null; }
+const warned = new Set();
 
-let warned = false;
-
-/** The access mode of this process. */
+/** The access mode of this process: fail-closed (see above). */
 export function accessMode() {
-  const raw = String(process.env[ACCESS_MODE_ENV] ?? '').trim();
-  if (raw !== '') {
-    const mode = parseAccessMode(raw);
-    if (mode) return mode;
-    if (!warned) {
-      warned = true;
-      console.warn(`[access] ${ACCESS_MODE_ENV} is not one of ${ACCESS_MODES.join('|')}; using ${DEFAULT_ACCESS_MODE}`);
-    }
-    return DEFAULT_ACCESS_MODE;
+  const env = process.env[ACCESS_MODE_ENV];
+  const { mode, ignored } = resolveAccessMode(policyValue(), env);
+  for (const why of ignored) {
+    if (warned.has(why)) continue;
+    warned.add(why);
+    console.warn(why === 'env-weaker'
+      ? `[access] ${ACCESS_MODE_ENV}=${String(env).trim()} is ignored: the host variable may only make the access mode stricter (owner: aura admin security set access-enforce)`
+      : why === 'invalid-env'
+        ? `[access] ${ACCESS_MODE_ENV} is not one of ${ACCESS_MODES.join('|')}; ignored`
+        : `[access] the access-enforce policy value is not one of ${ACCESS_MODES.join('|')}; enforcing`);
   }
-  return fileMode() ?? inferredMode();
-}
-
-/**
- * The first-boot step (Q-P8-3): an installation without a valid switch file
- * gets one, so the mode never changes by itself later. `enforce` for a new
- * installation (no KV state yet: this runs before the embedded Valkey starts),
- * `report` for one that ran before (its old default). Never touches a valid
- * file, and writes nothing while AURA_ACCESS_ENFORCE decides. Sync and
- * idempotent; called from the boot's `early` step (lib/bootHooks.ts), which
- * audits it (`access-mode.migrated`). A failed write is logged; this process
- * still uses the decided mode.
- */
-export function migrateAccessModeFile() {
-  if (String(process.env[ACCESS_MODE_ENV] ?? '').trim() !== '') return null;
-  const file = accessModeFile();
-  let reason = 'no-file';
-  try {
-    const v = readFileSync(file, 'utf8').trim().toLowerCase();
-    if (ACCESS_MODES.includes(v)) return null;
-    reason = 'invalid-file';
-  } catch (err) {
-    if (err?.code !== 'ENOENT') return null;
-  }
-  const installation = hasKvState(dataDir()) ? 'existing' : 'new';
-  const mode = installation === 'existing' ? LEGACY_ACCESS_MODE : DEFAULT_ACCESS_MODE;
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${mode}\n`, 'utf8');
-    console.log(`[access] ${file}: wrote ${mode} (${installation} installation, ${reason})`);
-  } catch (err) {
-    console.warn(`[access] could not write ${file} (${err?.message}); this process uses ${mode}`);
-  }
-  fileCache = { file, mode };
-  return { mode, reason, installation };
+  return mode;
 }
 
 /**

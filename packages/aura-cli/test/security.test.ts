@@ -114,6 +114,6 @@ test('set: asks the owner (fresh), then sends the same change with the approval'
 });
 
 test('set: an env option is refused with where to set it', async () => {
-  await fakeShell(() => [409, { error: 'set-on-host', message: 'Set on the host: AURA_ACCESS_ENFORCE in compose/.env, then restart.' }]);
-  await assert.rejects(run('set', 'access-enforce', 'enforce'), /AURA_ACCESS_ENFORCE in compose\/\.env/);
+  await fakeShell(() => [409, { error: 'set-on-host', message: 'Set on the host: AURA_HOST_POLICY in compose/.env, then restart.' }]);
+  await assert.rejects(run('set', 'host-policy', 'report'), /AURA_HOST_POLICY in compose\/\.env/);
 });

@@ -78,13 +78,11 @@ services:
       # AURA_HOST_POLICY=report only logs them.
       # AURA_DESKTOP_HOSTS: box.aura.example.com
       # AURA_HOST_POLICY: report
-      # Access enforcement (the route access manifest): `enforce` refuses what
-      # it denies; `report` only counts what `enforce` would refuse, in
-      # `aura admin access-report`; `off` stops the access report entirely.
-      # Set here, it wins over /data/aura/access-enforce, which the first boot
-      # writes (enforce on a new installation, report on one that ran before).
-      # App Host gateway calls are enforced in every mode. See the Docs page
-      # "Core Concepts", Access enforcement modes.
+      # Access enforcement is the owner's security option access-enforce
+      # (`aura admin security set access-enforce`, sealed, with the password):
+      # enforce by default, fail-closed. This variable may only make it
+      # stricter; a weaker value here is ignored. See the Docs page
+      # "Security options".
       # AURA_ACCESS_ENFORCE: enforce
       AURA_USE_PROOT: "true"
       # The host-side absolute path that's bind-mounted at /workspace above.
