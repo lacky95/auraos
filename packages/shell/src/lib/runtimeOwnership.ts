@@ -89,7 +89,7 @@ export async function postAdopt(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps
   if (legacy === true && !list?.length) {
     // The D-4 inventory: one read per runtime (claim + unreferenced + GC dry run); GC keeps every live instance.
     const required = { instanceIds: instances.filter((i) => i.state !== 'destroyed').map((i) => i.instanceId) };
-    const inventories = await each(deps, runtime, (g) => (g.inventory
+    const inventories = await each<core.LegacyInventory | core.AdoptPlan>(deps, runtime, (g) => (g.inventory
       ? g.inventory({ evidence: { instanceIds }, required, basis: 'kernel' })
       : g.adoptPreview({ legacy: true, evidence: { instanceIds } })));
     return json({
