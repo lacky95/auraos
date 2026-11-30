@@ -18,6 +18,7 @@ import {
 } from '../runtimes/spawn/sessionArgs.js';
 import { containerName, sidecarContainerName } from '../runtimes/container/names.js';
 import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
+import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
 import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeWorkloadExec } from '../runtimes/ari.js';
@@ -141,7 +142,7 @@ export function pickVolumeByDestination(mounts: DockerMount[], destination: stri
 const SYNTHESISED_ENTRYPOINT = ASTRO_START_SHELL;
 
 /** What `docker inspect` says about a container name; null when no such container. */
-export interface ContainerNameState { id: string; status: string }
+export interface ContainerNameState { id: string; status: string; labels?: Record<string, string> }
 
 export interface ClearContainerNameDeps {
   inspect: (name: string) => Promise<ContainerNameState | null>;
@@ -151,6 +152,12 @@ export interface ClearContainerNameDeps {
   isLive: (id: string) => boolean;
   /** True while the survivors of a shell restart are unknown (the adoption scan failed): a running container is kept. */
   survivorsUnknown?: () => boolean;
+  /**
+   * D121 F4: the holder must be this installation's own resource of that logical id (its ownership labels verify
+   * for this systemId, kind and logical); a foreign or ambiguous holder is never removed: the spawn fails with the
+   * D105 `runtime-ownership-collision` naming it. Absent: unverified callers (tests of the wait loop only).
+   */
+  owner?: { systemId: string; kind: OwnershipInput['kind']; logical: string };
   timeoutMs?: number;
   pollMs?: number;
 }
@@ -181,6 +188,17 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
     if (deps.isLive(st.id)) {
       throw new Error(`container name ${name} is in use by live container ${st.id.slice(0, 12)} (${st.status})`);
     }
+    if (deps.owner) {
+      const v = classifyOwnership(st.labels ?? {}, deps.owner.systemId, { expectKind: deps.owner.kind });
+      const sameLogical = (st.labels ?? {})[OWNERSHIP_KEYS.logical] === deps.owner.logical;
+      if (v.class !== 'owned' || !sameLogical) {
+        throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+          `container name ${name} is held by ${v.class} container ${st.id.slice(0, 12)} (${v.class === 'owned' ? 'another logical resource' : v.reason}); it is not removed`,
+          'aura runtime ownership names it; stop or adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
+          { ref: `container:${st.id}`, name, kind: (st.labels ?? {})[OWNERSHIP_KEYS.kind] ?? deps.owner.kind, class: v.class, reason: v.class === 'owned' ? 'kind-mismatch' : v.reason,
+            ...(v.systemId ? { systemId: v.systemId } : {}) });
+      }
+    }
     if (st.status === 'running' && deps.survivorsUnknown?.()) {
       throw new Error(`container name ${name} is held by running container ${st.id.slice(0, 12)}, which may survive from before the shell restart; not removed until adoption succeeds`);
     }
@@ -195,9 +213,13 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
 
 async function dockerInspectState(name: string): Promise<ContainerNameState | null> {
   try {
-    const { stdout } = await execFileAsync('docker', ['inspect', '-f', '{{.Id}} {{.State.Status}}', name], { timeout: 5_000 });
-    const [id, status] = stdout.trim().split(/\s+/);
-    return id ? { id, status: status ?? 'unknown' } : null;
+    const { stdout } = await execFileAsync('docker', ['inspect', '-f', '{{.Id}} {{.State.Status}} {{json .Config.Labels}}', name], { timeout: 5_000 });
+    const line = stdout.trim();
+    const [id, status] = line.split(/\s+/, 2);
+    if (!id) return null;
+    let labels: Record<string, string> = {};
+    try { labels = (JSON.parse(line.slice(line.indexOf(' ', id.length + 1) + 1)) ?? {}) as Record<string, string>; } catch { /* none: ambiguous */ }
+    return { id, status: status ?? 'unknown', labels };
   } catch (err) {
     if (/no such (object|container)/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return null;
     throw err;
@@ -522,6 +544,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       isLive: (id) => this.containers.get(instanceId)?.containerId === id,
       survivorsUnknown: () => this.survivorsUnknown(),
+      // F4 (D121): only this installation's own container of this instance is ever removed by name.
+      owner: { systemId: this.ownedBy.systemId(), kind: 'instance', logical: instanceId },
     });
 
     // OS-managed shared volumes — resolved live too, and ensureAll guarantees

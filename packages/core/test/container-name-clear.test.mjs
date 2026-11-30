@@ -91,3 +91,33 @@ test('M6: while the survivors are unknown, a running untracked container is neve
   await clearContainerName('aura-x', exited.deps);
   assert.deepEqual(exited.calls.removed, ['dead1']);
 });
+
+// ── D121 F4: only this installation's own container of that instance is removed by name ──
+import { runtimeRefusal } from '../dist/index.js';
+const OWN = '11111111-2222-4333-8444-555555555555';
+const OTHER = '99999999-8888-4777-8666-555555555555';
+const lab = (systemId, logical, kind = 'instance') => ({ 'aura.system-id': systemId, 'aura.managed-by': 'auraos', 'aura.kind': kind, 'aura.logical': logical, 'aura.contract': '1' });
+const owner = { systemId: OWN, kind: 'instance', logical: 'io.x.app-1' };
+
+test('F4: an owned exited holder of the same instance is removed by its id', async () => {
+  const { deps, calls } = fakeDocker([{ id: 'c1', status: 'exited', labels: lab(OWN, 'io.x.app-1') }, null]);
+  await clearContainerName('aura-io.x.app-1', { ...deps, owner });
+  assert.deepEqual(calls.removed, ['c1']);
+});
+
+for (const [what, labels] of [
+  ['another installation\'s container', lab(OTHER, 'io.x.app-1')],
+  ['an unlabelled (legacy) container', { 'aura.owner': 'default' }],
+  ['a half-labelled container of this systemId', { 'aura.system-id': OWN }],
+  ['an owned container of another logical id', lab(OWN, 'io.x.app-2')],
+  ['an owned sidecar', { ...lab(OWN, 'io.x.app-1'), 'aura.kind': 'sidecar', 'aura.parent': 'io.x.app-1' }],
+]) {
+  test(`F4: ${what} holding the name is never removed: D105 runtime-ownership-collision naming it`, async () => {
+    const { deps, calls } = fakeDocker([{ id: 'h1', status: 'exited', labels }]);
+    await assert.rejects(clearContainerName('aura-io.x.app-1', { ...deps, owner }), (e) => {
+      const r = runtimeRefusal(e);
+      return r?.code === 'runtime-ownership-collision' && r.category === 'conflict' && r.resource.ref === 'container:h1' && r.resource.name === 'aura-io.x.app-1';
+    });
+    assert.deepEqual(calls.removed, []);
+  });
+}
