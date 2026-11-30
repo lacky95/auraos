@@ -18,6 +18,10 @@
 #                              the ambiguous resources nothing references; the GC dry run) from
 #                              release <id>'s own CLI (default: the current one). /data may be
 #                              mounted read-only (`-v <volume>:/data:ro`); Docker is only read.
+#   migrate-d121 <id> <cmd> …  D121 O11, the D-4 switch job from release <id>'s own tooling
+#                              (os/release/migrate-d121.mjs): plan --inventory F --release <id> |
+#                              run --id J --plan-digest P | status | report --id J | rollback --id J |
+#                              finalize --id J. Run it detached (docker run -d), /data = the LEGACY volume.
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -32,22 +36,36 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
-if [ "$1" = inventory ]; then
-  # Read-only: no lock, no pointer write. /workspace becomes the release (as release-entry.sh does)
-  # so the release's absolute paths resolve; the throwaway container's own filesystem only.
-  shift
-  DATA=${AURA_DATA_DIR:-/data}
-  ID=
-  case "${1:-}" in ''|-*) ;; *) ID=$1; shift ;; esac
-  [ -n "$ID" ] || ID=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).current||""))}catch{}' "$DATA/aura/release/pointer.json")
-  case "$ID" in ''|*/*|.*) echo "release-ctl: inventory: no release id (none current; name one)" >&2; exit 64 ;; esac
-  REL="$DATA/aura/releases/$ID"
-  [ -f "$REL/packages/aura-cli/dist/aura.cjs" ] || { echo "release-ctl: inventory: release $ID has no CLI build ($REL)" >&2; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+# /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
+link_release() {
+  REL="$DATA/releases/$1"
   if [ "$(readlink /workspace 2>/dev/null || true)" != "$REL" ]; then
     if [ -L /workspace ]; then rm -f /workspace; elif [ -d /workspace ]; then rmdir /workspace; fi
     ln -s "$REL" /workspace
   fi
+}
+DATA=${AURA_DATA_DIR:-/data}
+if [ "$1" = migrate-d121 ]; then
+  shift
+  ID=${1:-}; [ $# -ge 1 ] && shift
+  case "$ID" in ''|-*|*/*|.*) echo "release-ctl: migrate-d121: name the target release id first" >&2; exit 64 ;; esac
+  [ -f "$DATA/releases/$ID/os/release/migrate-d121.mjs" ] || { echo "release-ctl: migrate-d121: release $ID has no D121 switch tooling" >&2; exit 1; }
+  link_release "$ID"
+  CMD=${1:-status}; [ $# -ge 1 ] && shift
+  exec node /workspace/os/release/migrate-d121.mjs "$CMD" --data "$DATA" "$@"
+fi
+if [ "$1" = inventory ]; then
+  # Read-only: no lock, no pointer write. /workspace becomes the release (as release-entry.sh does)
+  # so the release's absolute paths resolve; the throwaway container's own filesystem only.
+  shift
+  ID=
+  case "${1:-}" in ''|-*) ;; *) ID=$1; shift ;; esac
+  [ -n "$ID" ] || ID=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).current||""))}catch{}' "$DATA/aura/release/pointer.json")
+  case "$ID" in ''|*/*|.*) echo "release-ctl: inventory: no release id (none current; name one)" >&2; exit 64 ;; esac
+  REL="$DATA/releases/$ID"
+  [ -f "$REL/packages/aura-cli/dist/aura.cjs" ] || { echo "release-ctl: inventory: release $ID has no CLI build ($REL)" >&2; exit 1; }
+  link_release "$ID"
   exec node /workspace/packages/aura-cli/dist/aura.cjs runtime adopt --legacy --preview --offline --data "$DATA" "$@"
 fi
 exec node --input-type=module - "$@" <<'NODE'
