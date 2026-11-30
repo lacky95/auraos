@@ -56,7 +56,7 @@ export class SealedPolicyRecord<T> {
   }
 
   /** The stored value if the MAC holds, else why not. Reports a bad record once. */
-  private unseal(raw: string): T | 'tampered' | 'unreadable' {
+  private unseal(raw: string): { value: T } | { problem: 'tampered' | 'unreadable' } {
     try {
       const o = JSON.parse(raw) as Record<string, unknown>;
       const value = o['v'] === 1 ? this.opts.parse(o['values']) : null;
@@ -64,15 +64,15 @@ export class SealedPolicyRecord<T> {
       const given = Buffer.from(o['mac'], 'base64url');
       const want = this.mac(value);
       if (given.length !== want.length || !timingSafeEqual(given, want)) throw new Error('mac');
-      return value;
+      return { value };
     } catch (err) {
-      if (err instanceof IdentityKeyError) return 'unreadable';
+      if (err instanceof IdentityKeyError) return { problem: 'unreadable' };
       const digest = createHash('sha256').update(raw).digest('hex');
       if (digest !== this.reportedTamper) {
         this.reportedTamper = digest;
         this.opts.onTampered?.();
       }
-      return 'tampered';
+      return { problem: 'tampered' };
     }
   }
 
@@ -81,7 +81,7 @@ export class SealedPolicyRecord<T> {
     const stored = await this.opts.redis().get(this.opts.key);
     if (!stored) return { value: null, stored };
     const v = this.unseal(stored);
-    return v === 'tampered' || v === 'unreadable' ? { value: null, stored, problem: v } : { value: v, stored };
+    return 'problem' in v ? { value: null, stored, problem: v.problem } : { value: v.value, stored };
   }
 
   /** Throws before a write when identity.key is unusable. */
