@@ -202,6 +202,28 @@ test(`${label} the reconciler: one tick in the order before the move (adoption, 
   assert.equal(reaps, calls.filter((c) => c[0] === 'reconcileInstances').length, 'one timer (the second start was a no-op): one pass per reap');
 });
 
+test(`${label} the reconciler without a desired-state provider (D100 8.DS seam, inert): strict no-op: no extra call, no KV, same tick order`, async (t) => {
+  quiet(t);
+  const { calls, ports } = setup({ manifests: [app('a.pool', { instanceMode: 'multi', warmPool: 1 })] });
+  assert.equal('desiredState' in ports, false, 'no provider handed in (as AppManager today)');
+  // Every port read is recorded: the tick may touch only the ports it had before the move, never a store.
+  const read = new Set();
+  const watch = (obj, name) => new Proxy(obj, { get(o, k) { if (typeof k === 'string') read.add(`${name}.${k}`); return o[k]; } });
+  const watched = { ...ports, lifecycle: watch(ports.lifecycle, 'lifecycle'), catalog: watch(ports.catalog, 'catalog'), previews: watch(ports.previews, 'previews') };
+  const top = new Set();
+  const sup2 = createServiceSupervisor(new Proxy(watched, { get(o, k) { if (typeof k === 'string') top.add(k); return o[k]; } }));
+  sup2.startReconciler();
+  await tick(40);
+  sup2.dispose();
+  await tick(15);
+  // The first tick exactly (later ones have no spawn: the pool is full).
+  assert.deepEqual(calls.slice(0, 5).map((c) => c[0]), ['reconcileAdoption', 'reapIdlePreviews', 'reconcileInstances', 'spawnPoolMember', 'reconcileLeftovers']);
+  const names = new Set(calls.map((c) => c[0]));
+  assert.deepEqual([...names].sort(), ['reapIdlePreviews', 'reconcileAdoption', 'reconcileInstances', 'reconcileLeftovers', 'spawnPoolMember'], 'nothing beyond the b62e1bf2 steps');
+  assert.ok(![...top].some((k) => /kv|store|redis|valkey/i.test(k)), `no store port read: ${[...top].join(',')}`);
+  assert.ok(![...read].some((k) => /kv|store|redis|valkey|\.(set|write)/i.test(k)), `no store or write port member read: ${[...read].join(',')}`);
+});
+
 test(`${label} the reconciler: a failing lifecycle pass ends the tick before the pool top-up`, async (t) => {
   quiet(t);
   const { sup, calls, ports } = setup({ manifests: [app('a.pool', { instanceMode: 'multi', warmPool: 1 })] });
