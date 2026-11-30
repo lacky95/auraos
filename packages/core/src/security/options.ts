@@ -515,6 +515,17 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.3)',
   },
   {
+    id: 'inv.security-state-not-app-readable', class: 'invariant', decisions: ['D117 OD4'],
+    title: 'Security state is not app-readable',
+    description: 'An app reads only the os keys named for it: the desktop preferences (theme, keymap, clock format, '
+      + 'locale, time zone). Security configuration and state (lock screen, notification settings, app enablement, '
+      + 'Nexus sources, sidecar limits) and every unknown os key are refused (403, os-key-not-readable). The few '
+      + 'system-app exceptions are per key and only for the active system copy (Settings, the shell-control MCP), '
+      + 'until those apps get dedicated routes. The owner reads every key. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.4)',
+  },
+  {
     id: 'access-profile',
     class: 'control', decisions: ['D92', 'D117'], secure: 'zero-trust',
     title: 'Access profile',
