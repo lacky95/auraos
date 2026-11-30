@@ -19,7 +19,6 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-process.env['AURA_DOCKER_NETWORK'] = 'canary-net';
 process.env['AURA_APP_DATA_VOLUME'] = 'canary_app-data';
 process.env['AURA_NODE_MODULES_VOLUME'] = 'canary_node-modules';
 process.env['AURA_SHELL_HOSTNAME'] = 'canary-shell';
@@ -75,6 +74,8 @@ const START_FIXTURES = [
 
 test('app start, build and install: no canary in any argv; the start env file carries them in order', () => {
   const runner = new ContainerRunner(opts);
+  // D121 O3: the shared network and the shell's name come from the ownership identity (its scope).
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
   for (const fx of START_FIXTURES) {
     const m = AppManifestSchema.parse({ name: 'Canary', version: '1.0.0', ...fx.manifest });
     const instanceId = `${m.id}-1`;
