@@ -88,6 +88,19 @@ test('setRunAs: the owner flip, compare-and-set, and the per-app rollback', asyn
   assert.deepEqual(await reg.setRunAs('no-such-installation', 'app'), { ok: false, installation: null });
 });
 
+test('D117.8 setTypeReview: owner-set installation field, off = absent, an invalid stored value is rewritten', async () => {
+  const reg = createAppHostRegistry(r);
+  const inst = await reg.createInstallation({ appId: 'org.a.review', originId: null, scope: 'global', source: SRC });
+  assert.equal(inst.typeReview, undefined, 'default off');
+  assert.equal((await reg.setTypeReview(inst.installationId, true)).ok, true);
+  assert.equal((await reg.getInstallation(inst.installationId)).typeReview, true);
+  assert.equal((await reg.getInstallation(inst.installationId)).runAs, inst.runAs, 'nothing else changes');
+  assert.equal((await reg.setTypeReview(inst.installationId, false)).ok, true);
+  assert.equal('typeReview' in (await reg.getInstallation(inst.installationId)), false);
+  await assert.rejects(reg.setTypeReview(inst.installationId, 'on'), /invalid type-review/);
+  assert.deepEqual(await reg.setTypeReview('no-such-installation', true), { ok: false, installation: null });
+});
+
 test('run-as migration record: marked before the change (CAS, one at a time), cleared with the flip, which names its journal', async () => {
   const reg = createAppHostRegistry(r);
   const inst = await reg.createInstallation({ appId: 'org.a.migrate', originId: null, scope: 'global', source: SRC });

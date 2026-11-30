@@ -89,6 +89,12 @@ export interface AccessRule {
   /** Why the rule is what it is, once its open question was answered. */
   note?: string;
   /**
+   * D124: the stable id of the owner operation this route performs (e.g. `app.type-review.set`), the
+   * permission it becomes when Owner authority is delegatable (beta). Documentation only in the alpha:
+   * no permission system evaluates it; the rule above (and `ownerAction`) decides.
+   */
+  permission?: string;
+  /**
    * The `app` target is this app, and only while its system-scope copy is the
    * one installed: an app of the same id in another scope doesn't qualify.
    */

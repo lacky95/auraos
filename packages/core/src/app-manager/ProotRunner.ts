@@ -403,6 +403,8 @@ export class ProotRunner implements SandboxRunner {
       // Which allowlist mode the OS provisioned this instance with (tool-provision.ts).
       AURA_TOOLS_MODE: currentToolsMode(this.dataDir),
       ...ident.env,
+      // D117.8: the owner's installation settings (type-review), after every value the app or its user controls.
+      ...(ctx.installationEnv ?? {}),
       // Same bearer ContainerRunner injects. The token-gated sidecar routes
       // still answer 409 for proot sandboxes; carrying it keeps identity
       // uniform across runners.
