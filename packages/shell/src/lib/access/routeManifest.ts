@@ -413,8 +413,8 @@ const routes: RouteAccessManifest['routes'] = {
   // D116 WP-S: a user's detachable sessions. The handler (lib/sessionsApi.ts) lets in only the user's own login or
   // the user's own System Terminal (its owner), and S1: only the owner lists (`?all=1`) or ends another user's.
   '/api/sessions': {
-    methods: { GET: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
-      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') }) },
+    methods: on(['GET', 'HEAD'], rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
+      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') })) },
   },
   '/api/sessions/[sessionId]': {
     methods: { DELETE: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
