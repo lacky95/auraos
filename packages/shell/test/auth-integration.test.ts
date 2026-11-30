@@ -126,11 +126,14 @@ test('login, labelled whoami, no authority from the cookie, logout', async () =>
   assert.equal(res.status, 200);
   assert.match(res.headers.get('set-cookie')!, /HttpOnly/);
   const cookie = cookieOf(res);
+  // D116 M1: a fresh owner's id is the UUIDv7 the owner index reserved.
+  const ownerId = (await core.getAuthServices().users.getOwner())!.id;
+  assert.match(ownerId, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
   assert.equal((await (await authSession(get({ cookie }), on())).json()).authenticated, true);
   assert.deepEqual(await whoami(cookie), {
     principal: ANONYMOUS,
-    login: { state: 'signed-in', authority: false, userId: 'default', username: 'lukas', role: 'owner' },
+    login: { state: 'signed-in', authority: false, userId: ownerId, username: 'lukas', role: 'owner' },
   });
   const seen = await authenticate(new Request('http://localhost/api/x', { headers: { cookie } }), authDeps());
   assert.ok(!(seen instanceof Response));
@@ -140,14 +143,14 @@ test('login, labelled whoami, no authority from the cookie, logout', async () =>
   assert.ok(bearer instanceof Response && bearer.status === 401, 'nor does the session token as a bearer');
 
   const [audited] = await auditOf(core.IDENTITY_AUDIT_ACTIONS.login);
-  assert.equal(audited?.actor, 'user:default');
+  assert.equal(audited?.actor, `user:${ownerId}`);
   assert.ok(audited?.session);
 
   const out = await authLogout(post({}, { cookie }), on());
   assert.equal(out.status, 200);
   assert.match(out.headers.get('set-cookie')!, /Max-Age=0/);
   assert.equal((await whoami(cookie)).login.state, 'signed-out');
-  assert.equal((await auditOf(core.IDENTITY_AUDIT_ACTIONS.logout))[0]?.actor, 'user:default');
+  assert.equal((await auditOf(core.IDENTITY_AUDIT_ACTIONS.logout))[0]?.actor, `user:${ownerId}`);
 });
 
 test('reset revokes sessions, audits once with the final outcome, and a replay fails', async () => {
