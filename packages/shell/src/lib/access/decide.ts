@@ -1,6 +1,6 @@
 import * as core from '@aura/core';
 import type { AccessPrincipal, AuthzMissing, InstancePrincipal, Principal } from '@aura/core';
-import { OWNER_AGENT_APPS, OWNER_AGENT_EXCLUDED_TARGETS, SESSION_HOST_APPS, isOwnerPrincipal } from './identify.ts';
+import { OWNER_AGENT_APPS, OWNER_AGENT_EXCLUDED_TARGETS, OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isOwnerPrincipal } from './identify.ts';
 import { interfaceGrantForInput } from './interfaceGrants.ts';
 import type {
   AccessReason, AccessRule, AccessTarget, Decide, DecideInput, DecideResult, InterfaceGrantRef, PolicyResource, PolicyTransport, RefusalFacts,
@@ -28,7 +28,7 @@ import type {
  *
  * D89 B6: an address is never a principal. A call through `/api/proxy` is
  * decided on its credential like any other (the `proxy-upstream` rules),
- * and an owner agent's upstream (OWNER_AGENT_APPS) takes the `owner` level
+ * and an owner agent's upstream and the Console's (OWNER_UPSTREAM_APPS) take the `owner` level
  * only, never `app-permission`; the one exception is a member's own
  * `memberPermissions` grant to its own session host (I.2 + D69): its
  * Terminal, whose owner `sessionHostReachable` checks next.
@@ -405,10 +405,10 @@ async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideRes
   const matched = await matchLevel(input, rule, deps);
   let granted = matched.granted;
   // An owner agent's upstream (the Terminal's PTY, MCP and sessions, aurashelld's
-  // MCP; H2, D89 B3/B6): the owner level only, or (D69) its user's own session host,
+  // MCP; H2, D89 B3/B6) and the Console's (IR-3: the owner's logs): the owner level only, or (D69) its user's own session host,
   // or (I.2 + D69) a member's own memberPermissions grant to a session host (its own
   // Terminal: memberHolds checked a named instance, sessionHostReachable checks it again).
-  if (rule.target === 'proxy-upstream' && resource.appId && OWNER_AGENT_APPS.has(resource.appId) && granted !== 'owner') {
+  if (rule.target === 'proxy-upstream' && resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId) && granted !== 'owner') {
     if (ownSessionHost(principal, resource)) granted = 'own-session';
     else if (!(matched.member && SESSION_HOST_APPS.has(resource.appId))) {
       // D112 (a): an app instance by its own token holding an interface grant for exactly this address.

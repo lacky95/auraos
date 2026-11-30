@@ -13,6 +13,8 @@ test('the shell\'s system app ids equal the kernel\'s', () => {
   assert.equal(shell.SETTINGS_APP_ID, kernel.SETTINGS_APP_ID);
   assert.deepEqual([...shell.SESSION_HOST_APPS].sort(), [...kernel.SESSION_HOST_APP_IDS].sort());
   assert.deepEqual([...shell.OWNER_AGENT_APPS].sort(), [...kernel.OWNER_AGENT_APP_IDS].sort());
+  assert.equal(shell.CONSOLE_APP_ID, kernel.CONSOLE_APP_ID);
+  assert.deepEqual([...shell.OWNER_UPSTREAM_APPS].sort(), [...kernel.OWNER_UPSTREAM_APP_IDS].sort());
   for (const [id, app] of [['com.aura.terminal-2', 'com.aura.terminal'], ['com.aura.terminal', 'com.aura.terminal'],
     ['com.aura.terminalx-1', 'com.aura.terminal'], ['io.x-1', 'com.aura.terminal']] as const) {
     assert.equal(shell.isInstanceIdOf(id, app), kernel.isInstanceIdOf(id, app), id);

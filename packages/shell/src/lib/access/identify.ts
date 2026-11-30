@@ -8,7 +8,7 @@ import { localSystemId } from '@aura/core/system-identity';
 import { isIP } from 'node:net';
 import { loadAppHostServices, type AppHostServices } from '../../../server/app-host-auth.mjs';
 import { gatewayClaimOf, ownerSsrClaimOf, ownerUiActs, ownerUiApp } from '../../../server/gateway-identity.mjs';
-import { OWNER_AGENT_APPS as OWNER_AGENT_APP_IDS, SESSION_HOST_APPS } from '../../../server/session-hosts.mjs';
+import { OWNER_AGENT_APPS as OWNER_AGENT_APP_IDS, OWNER_UPSTREAM_APPS as OWNER_UPSTREAM_APP_IDS, SESSION_HOST_APPS } from '../../../server/session-hosts.mjs';
 import { declaresDelegation, resolveRelayNote, liveInterfaceGrantDeps, type InterfaceGrantDeps } from './interfaceGrants.ts';
 import type { AccessTarget, AccessVia, VerifiedIdentity } from './types.ts';
 
@@ -475,6 +475,14 @@ export function actingInstance(p: AccessPrincipal): InstancePrincipal | null {
  * other app instance reaches them through /api/proxy, whatever its token.
  */
 export const OWNER_AGENT_APPS: ReadonlySet<string> = OWNER_AGENT_APP_IDS;
+
+/**
+ * The upstreams only the `owner` level reaches (decide.ts) and the shell
+ * relay-signs (relay.ts): the owner agents' and the Console's (IR-3: the
+ * console output of the owner's shell and app iframes). Membership gives an
+ * app no authority as a caller; that is OWNER_AGENT_APPS.
+ */
+export const OWNER_UPSTREAM_APPS: ReadonlySet<string> = OWNER_UPSTREAM_APP_IDS;
 
 /** D69 (stream T): the session host apps, one list (server/terminal-embed.mjs). */
 export { SESSION_HOST_APPS };

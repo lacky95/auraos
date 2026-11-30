@@ -1,7 +1,7 @@
 import type { AccessPrincipal, AppManager, InstancePrincipal, RelayGrant } from '@aura/core';
 import { DEFAULT_OWNER_ID } from '@aura/core';
 import { randomUUID } from 'node:crypto';
-import { OWNER_AGENT_APPS, isTrustedOwnerAgent } from './identify.ts';
+import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, isTrustedOwnerAgent } from './identify.ts';
 import { declaresDelegation, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
 import type { InterfaceGrantRef } from './types.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
@@ -86,7 +86,7 @@ export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | 
 
 /**
  * The `x-aura-relay` value for one forwarded call, or null: only to an
- * OWNER_AGENT_APPS instance, and only when the instance's start has a key.
+ * OWNER_UPSTREAM_APPS instance (the owner agents, the Console), and only when the instance's start has a key.
  * `path` is what the upstream receives (with its query). Never throws.
  */
 export function relayClaimFor(
@@ -94,7 +94,7 @@ export function relayClaimFor(
   call: { appId: string | null | undefined; instanceId: string; method: string; path: string },
   who: { userId?: string; sid?: string; caller: string },
 ): string | null {
-  if (!call.appId || !OWNER_AGENT_APPS.has(call.appId)) return null;
+  if (!call.appId || !OWNER_UPSTREAM_APPS.has(call.appId)) return null;
   try {
     const claim = mgr?.relayClaim?.(call.instanceId, {
       method: call.method, path: call.path,
