@@ -22,6 +22,7 @@ import { SURFACE_MANIFEST } from '../src/lib/access/surfaceManifest.ts';
 import type { AccessLabel, AccessVia, DecideInput, RouteAccessManifest } from '../src/lib/access/types.ts';
 import { surfaceGate } from '../server/access-bridge.mjs';
 import { enumerateRoutes } from './helpers/enumerateRoutes.ts';
+import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRIDGE = Symbol.for('aura.access');
@@ -501,16 +502,16 @@ test('Phase 5 X: the exec-bridge surface decides on the target instance', async 
 });
 
 test('surfaceGate: yes outside enforce; in enforce the observer decides, and no observer is a no', async () => {
-  const prev = process.env['AURA_ACCESS_ENFORCE'];
+  const prev = getAccessPolicy();
   const prevBridge = g[BRIDGE];
   const obs = { subject: 'ws-proxy', method: 'UPGRADE', identity: null };
   try {
     delete g[BRIDGE];
     for (const mode of ['off', 'report']) {
-      process.env['AURA_ACCESS_ENFORCE'] = mode;
+      setAccessPolicy(mode);
       assert.equal(await surfaceGate(obs), true, mode);
     }
-    process.env['AURA_ACCESS_ENFORCE'] = 'enforce';
+    setAccessPolicy('enforce');
     assert.equal(await surfaceGate(obs), false, 'fails closed');
     g[BRIDGE] = { decideSurface: async () => ({ outcome: 'allow', reason: 'owner' }) };
     assert.equal(await surfaceGate(obs), true);
@@ -519,7 +520,7 @@ test('surfaceGate: yes outside enforce; in enforce the observer decides, and no 
     g[BRIDGE] = { decideSurface: async () => { throw new Error('x'); } };
     assert.equal(await surfaceGate(obs), false);
   } finally {
-    if (prev === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prev;
+    setAccessPolicy(prev);
     if (prevBridge === undefined) delete g[BRIDGE]; else g[BRIDGE] = prevBridge;
   }
 });

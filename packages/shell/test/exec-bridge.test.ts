@@ -13,6 +13,7 @@ import type { AddressInfo } from 'node:net';
 import { parseSessionOpen, sessionCallerOf } from '@aura/core';
 import { attachExecBridge, EXEC_SUBPROTOCOL } from '../server/exec-bridge.mjs';
 import { execCaller } from '../src/lib/instanceAuth.ts';
+import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 
 type Principal = Record<string, unknown> & { kind: string };
 const GRANT = 'g'.repeat(32);
@@ -69,11 +70,11 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
   const BRIDGE = Symbol.for('aura.access');
   const prev = g[BRIDGE];
   g[BRIDGE] = { identify: async () => ({ principal: who.principal, via: 'login-session' }) };
-  const prevMode = process.env['AURA_ACCESS_ENFORCE'];
-  process.env['AURA_ACCESS_ENFORCE'] = 'report';
+  const prevMode = getAccessPolicy();
+  setAccessPolicy('report');
   t.after(() => {
     if (prev === undefined) delete g[BRIDGE]; else g[BRIDGE] = prev;
-    if (prevMode === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prevMode;
+    setAccessPolicy(prevMode);
   });
   return { url: `ws://127.0.0.1:${port}`, audits, opened, session };
 }

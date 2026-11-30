@@ -1,3 +1,4 @@
+import { currentAccessPolicy } from './policyMode.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import * as core from '@aura/core';
 import type { AccessPrincipal, AppManager, InstancePrincipal } from '@aura/core';
@@ -615,6 +616,7 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
       else report.note('dropped');
     },
     pending: () => report.pending(),
+    accessPolicyMode: currentAccessPolicy,
     dispose() {
       report.stop();
       void report.flush().catch(() => undefined);
@@ -683,6 +685,15 @@ function install(): Installed {
   report.start();
   installed = observer;
   return observer;
+}
+
+/**
+ * The bridge in place, so server/access-mode.mjs reads the policy value
+ * (policyMode.ts) in every mode, `off` included. The middleware calls it
+ * before every request.
+ */
+export function ensureAccessBridge(): void {
+  install();
 }
 
 export function observeRequest(snapshot: RequestSnapshot): Promise<void> {

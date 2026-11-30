@@ -234,8 +234,15 @@ const accessUnavailable = () => new Response(JSON.stringify({
 });
 
 export const onRequest = defineMiddleware(async (ctx, next) => {
-  const access = captureAccess(ctx);
   await ensureAppManager();
+  // The access mode follows the owner's sealed policy record (lib/access/policyMode.ts), read through the
+  // access bridge by server/access-mode.mjs. Fail-closed: until both are in place the mode is enforce.
+  try {
+    const [policy, observer] = await Promise.all([import('./lib/access/policyMode.ts'), import('./lib/access/observer.ts')]);
+    observer.ensureAccessBridge();
+    await policy.refreshAccessPolicy();
+  } catch { /* enforce (server/access-mode.mjs) */ }
+  const access = captureAccess(ctx);
   // Free-flight activities (lib/flight/service.ts): once per shell build —
   // a hot-swapped build takes over the previous one's listeners + notifications.
   if (!flightServiceStarted) {

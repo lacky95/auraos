@@ -272,7 +272,7 @@ async function auditCmd(opts: AuditOpts): Promise<void> {
 interface SecurityOptionDto {
   id: string; title: string; description: string; type: string; values?: string[];
   default: unknown; value: unknown; source: string; effectiveSource: string; env?: string;
-  writable: boolean; restartRequired: boolean; phase: string; invalidEnv?: boolean;
+  writable: boolean; restartRequired: boolean; phase: string; invalidEnv?: boolean; envIgnored?: boolean;
 }
 
 const showValue = (v: unknown): string =>
@@ -299,7 +299,10 @@ function registerAdminSecurity(admin: Command): void {
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
       console.log(table(options.map((o) => ({
         ID: o.id,
-        VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`) : showValue(o.value),
+        VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
+          : o.envIgnored ? color.yellow(`${showValue(o.value)} (${o.env} ignored: may only make it stricter)`)
+          : o.id === 'access-enforce' && o.value !== 'enforce' ? color.red(`${showValue(o.value)} (NOT ENFORCED)`)
+          : showValue(o.value),
         SOURCE: o.effectiveSource,
         SET: o.writable ? 'aura admin security set' : o.source === 'file' ? color.dim('own setting') : o.env ? `${o.env} on the host` : o.source === 'reserved' ? color.dim('not yet available') : color.dim('own setting'),
         TITLE: o.title,

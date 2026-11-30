@@ -305,6 +305,8 @@ export interface AccessBridge {
   /** An app contract signal (CONTRACT_SIGNALS) of an installed app: a counter only. */
   countContract(signal: string, appId: string): void;
   pending(): { keys: number; events: number; meta: Record<string, number> };
+  /** The owner's `access-enforce` policy value (policyMode.ts), read by server/access-mode.mjs; undefined: enforce. */
+  accessPolicyMode?(): string | undefined;
   dispose(): void;
 }
 
