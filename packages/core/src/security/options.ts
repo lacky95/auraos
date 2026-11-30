@@ -93,6 +93,12 @@ export interface SecurityOption {
    * (`failClosedValue`). Applied for every entry from D117.5/D117.9.
    */
   failClosed?: SecurityOptionValue;
+  /**
+   * D117: the fail-closed value is not the registry's: the owning domain derives it from its own
+   * authoritative configuration (infra-proxy: D94, owner OD3). `failClosedValue` is then null and
+   * `failClosedPolicy` leaves the entry to the domain.
+   */
+  failClosedFrom?: { decision: string; service: string; rule: string };
   /** D117 (Q1): an intentionally open default, with the owner decision behind it. */
   openByDecision?: { decision: string; reason: string };
   /** D117: plain words: what a weaker value opens. */
@@ -433,7 +439,11 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_PROXY,
-    class: 'control', decisions: ['D94'], order: ['off', 'configured'],
+    class: 'control', decisions: ['D94', 'D117'], order: ['off', 'configured'],
+    failClosedFrom: {
+      decision: 'D117 OD3', service: 'infra (D94, infra/validated.ts)',
+      rule: 'the intact current infrastructure config, else the last known valid one (sealed), never weaker; off if there never was one',
+    },
     title: 'Corporate proxy',
     description: 'off (default): no proxy policy. configured: a proxy is set in the infrastructure config and AuraOS, the '
       + 'builders and apps (without credentials) use it; the doctor reports a mismatch between this option and the config. '
@@ -593,6 +603,7 @@ export const securityOrder = (o: SecurityOption): readonly string[] => o.order ?
 
 /** D117 (Q3): the value a missing-after-setup, tampered or unreadable configuration means. */
 export function failClosedValue(o: SecurityOption): SecurityOptionValue {
+  if (o.failClosedFrom) return null;
   if (o.failClosed !== undefined) return o.failClosed;
   if (o.order?.length) return o.order[o.order.length - 1]!;
   return o.secure !== undefined ? o.secure : o.default;

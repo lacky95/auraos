@@ -24,6 +24,7 @@ import {
 } from '../auth/services.js';
 import { LinuxIdentityStore, defaultHighWaterMarkFile } from '../identity/LinuxIdentityStore.js';
 import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { infraValidatedRecord, noteValidatedInfra } from '../infra/validated.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { installAppHostServicesFactory, type AppHostServices } from '../app-hosts/services.js';
@@ -104,6 +105,14 @@ export function createAuthServices(): AuthServices {
         void audit.record({ by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyTampered, outcome: 'failed' }).catch(() => undefined);
       },
     }),
+    infraValidated: infraValidatedRecord({
+      identityKeyFile: defaultIdentityKeyFile(),
+      redis,
+      onTampered: () => {
+        console.warn('[infra] the last valid infrastructure config record failed its integrity check');
+        void audit.record({ by: { kind: 'system' }, action: 'infra.validated-tampered', outcome: 'failed' }).catch(() => undefined);
+      },
+    }),
     capabilityRegistry: new CapabilityRegistryStore({
       identityKeyFile: defaultIdentityKeyFile(),
       redis,
@@ -127,6 +136,8 @@ export function createAuthServices(): AuthServices {
   // D117.5 (RQ1): an existing installation (an owner, no initialization marker) gets its initial sealed security
   // policy once; a valid record (the owner's authorized choices) is kept, a bad one stays failed closed.
   void initializeSecurityPolicyOnce(svc);
+  // D117 OD3: the current D94 render, if intact, becomes the sealed last known valid config.
+  void noteValidatedInfra(svc.infraValidated).catch((err) => console.warn(`[infra] last valid config not recorded: ${(err as Error).message}`));
   // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
   void grants.migrateLegacy().then(async (moved) => {
     for (const m of moved) {

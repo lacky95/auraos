@@ -63,7 +63,7 @@ presentation-contracts: theme layout keymap
 
 | State | Owner | Notes |
 |---|---|---|
-| `user:<id>:…`, `user:policy:password`, `usersess:`, `grant:`, `audit:admin` | `auth` | the `user:` prefix has four owners: also `security` (`user:policy:security`), `runtimes` (`user:policy:runtimes`), `capabilities` (`user:capabilities:registry`) |
+| `user:<id>:…`, `user:policy:password`, `usersess:`, `grant:`, `audit:admin` | `auth` | the `user:` prefix has five owners: also `security` (`user:policy:security`), `runtimes` (`user:policy:runtimes`), `infra` (`user:policy:infra-validated`, D117 OD3), `capabilities` (`user:capabilities:registry`) |
 | `approval:` | `approvals` | Lua compare-and-set; single use |
 | `context:*` | `context` | never readable through `/api/kv` |
 | `apphost:*`, `hosts:` | `app-hosts` | |

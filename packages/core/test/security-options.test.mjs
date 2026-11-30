@@ -169,6 +169,10 @@ test('D117 baselines: the secure value, the fail-closed value and the open defau
     ['update-channel', 'signed'], ['infra-public-fallback', 'deny'], ['app-root-execution', 'refuse'], ['proot-host', false]]) {
     assert.deepEqual(failClosedValue(by(id)), want, `${id}: failClosed`);
   }
+  // OD3: infra-proxy has no registry fail-closed value; D94 derives it (infra/validated.ts).
+  assert.equal(failClosedValue(by('infra-proxy')), null);
+  assert.match(by('infra-proxy').failClosedFrom.rule, /last known valid/);
+  assert.equal(failClosedPolicy()['infra-proxy'], undefined, 'left to the domain');
   // RQ11: an approval-gated value is the secure one.
   assert.equal(by('app-root-execution').secure, 'approve');
   // Q1: the intentionally open defaults, each with its decision.

@@ -10,7 +10,9 @@ import {
   INFRA_INHERIT, INFRA_PROXY, INFRA_PUBLIC_FALLBACK, INFRA_PUBLIC_ROOTS, resolveSecurityOptions, type SecurityPolicy,
 } from '../security/options.js';
 import { getAuthServices } from '../auth/services.js';
+import { isPolicyFailedClosed } from '../security/SecurityPolicyStore.js';
 import { loadOsInfra } from './osInfra.js';
+import { derivedInfraProxy, type DerivedInfraProxy } from './validated.js';
 import { dataRootOf, readInfraManifest, renderedSubpath } from './propagate.js';
 import type { InfraSpawnView } from './types.js';
 
@@ -43,17 +45,33 @@ export function infraPolicyOf(policy: SecurityPolicy): InfraPolicy {
  * unavailable policy store (the kernel not up, a Valkey error) never means
  * allow: publicFallback is deny, the rest keep their defaults, and `unavailable`
  * says why (doctor, logs). A missing, tampered or unreadable record is the
- * store's fail-closed policy (deny as well, D117.5).
+ * store's fail-closed policy (deny as well, D117.5). D117 OD3 (owner): in both
+ * cases infra-proxy is derived from the D94 config (infra/validated.ts: the
+ * intact current render, else the last known valid one, never weaker; `off`
+ * if there never was one), never a D117 fallback value.
  */
 export async function readInfraPolicy(
-  store: () => Pick<ReturnType<typeof getAuthServices>['securityPolicy'], 'get'> = () => getAuthServices().securityPolicy,
+  store: () => Pick<ReturnType<typeof getAuthServices>['securityPolicy'], 'state'> = () => getAuthServices().securityPolicy,
+  derive: () => Promise<Pick<DerivedInfraProxy, 'proxy'>> = () => derivedInfraProxy({ record: validatedRecordOrNull() }),
 ): Promise<InfraPolicy> {
+  const derived = async (): Promise<InfraPolicy['proxy']> => {
+    try { return (await derive()).proxy; } catch { return DEFAULT_INFRA_POLICY.proxy; } // nothing to derive from: off
+  };
+  let read: Awaited<ReturnType<ReturnType<typeof store>['state']>>;
   try {
-    return infraPolicyOf(await store().get());
+    read = await store().state();
   } catch (err) {
     // @security-control infra-public-fallback
-    return { ...DEFAULT_INFRA_POLICY, publicFallback: 'deny', unavailable: (err as Error).message || String(err) };
+    return { ...DEFAULT_INFRA_POLICY, publicFallback: 'deny', proxy: await derived(), unavailable: (err as Error).message || String(err) };
   }
+  if (!isPolicyFailedClosed(read.state)) return infraPolicyOf(read.policy);
+  // @security-control infra-proxy
+  return { ...infraPolicyOf(read.policy), proxy: await derived() };
+}
+
+/** The kernel's sealed last-valid D94 record, or null where there are no auth services (the CLI, tests). */
+export function validatedRecordOrNull(): ReturnType<typeof getAuthServices>['infraValidated'] | null {
+  try { return getAuthServices().infraValidated ?? null; } catch { return null; }
 }
 
 export class InfraPublicFallbackError extends Error {

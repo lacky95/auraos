@@ -94,6 +94,12 @@ From then on:
   refuse …). Nothing becomes permissive by itself, and deleting the record never
   makes AuraOS look freshly installed. The desktop, `aura status`,
   `aura admin security` and the audit trail say so.
+- **`infra-proxy` comes from the infrastructure configuration** (D94 is its
+  one source): the current rendered config if it is intact, else the last
+  valid one AuraOS sealed when it applied it (or the previous render kept for
+  rollback), never a weaker one; `off` only if there never was a valid config.
+  A missing, corrupted or tampered rendered config is reported by
+  `aura admin infra doctor` (check `integrity`); re-apply the config to repair it.
 - **No silent repair:** `aura admin security set` is refused until you
   reconfirm. Nothing rewrites or resets the record by itself.
 - **Recovery:** `aura admin security reconfirm` (your password; with

@@ -16,7 +16,7 @@ import { deriveIdentitySubkey, IdentityKeyError } from '../auth/identityKey.js';
 
 const SET_IF_UNCHANGED = `if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0`;
 
-export type SealedRecordPurpose = 'security-policy' | 'runtime-policy';
+export type SealedRecordPurpose = 'security-policy' | 'runtime-policy' | 'infra-validated';
 
 export interface SealedPolicyRecordOptions<T> {
   /** The Valkey key, in the `user:` namespace. */
