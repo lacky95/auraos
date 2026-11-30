@@ -2,8 +2,7 @@
  * The activities module (D97 Phase 8, sector Execution; stream D1): the
  * activities region of AppManager.ts lives in `ActivityService.ts` behind the
  * frozen contract (`types.ts`), with the intent resolver (`IntentResolver.ts`).
- * Not exported from the core barrel yet (the barrel still names
- * `app-manager/IntentResolver.ts`, a forwarder until the lead's hunk).
+ * The core barrel exports `IntentResolver.ts` from here (wave-2 merge).
  */
 export * from './types.js';
 import type { ActivityPorts } from './types.js';

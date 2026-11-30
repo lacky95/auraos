@@ -399,7 +399,7 @@ const CONTRACT_LEAVES = new Set([
   // Phase 6 Stage 1b (6B.0): the frozen release and D94 infrastructure contracts.
   'core/src/release/types.ts', 'core/src/release/paths.ts', 'core/src/infra/types.ts',
   // Phase 7 (D97 A1): the contracts other modules import.
-  'core/src/patches/types.ts', 'core/src/app-manager/contracts.ts', 'core/src/app-manager/provisioning.ts', 'core/src/release/lock.ts', 'core/src/release/faults.ts',
+  'core/src/patches/types.ts', 'core/src/app-manager/contracts.ts', 'core/src/builds/provisioning.ts', 'core/src/release/lock.ts', 'core/src/release/faults.ts',
   'core/src/auth/identityKey.ts', 'core/src/app-hosts/relayClaim.ts', 'core/src/capabilities/tool-allowlist.ts', 'core/src/identity/execution.ts',
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // Phase 7c (D108): the setup contracts.
