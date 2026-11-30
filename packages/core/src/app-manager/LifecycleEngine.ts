@@ -48,6 +48,7 @@ import { RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecor
 import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
+import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
 import { defaultRedis } from '@aura/kv-store';
@@ -68,7 +69,7 @@ import {
 import { securityPolicyValue } from '../security/options.js';
 import { infraSpawnView } from '../infra/policy.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { LINUX_ID_RANGES, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
+import { LINUX_ID_RANGES, ROOT_SPAWN_IDENTITY, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
 import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/appIdentityProvider.js';
 import { grantedContextEnv, liveGrantedContextDeps, type GrantedContextDeps } from '../context/grantedContext.js';
 import { ContextStore } from '../context/ContextStore.js';
