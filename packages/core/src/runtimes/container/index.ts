@@ -138,8 +138,12 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
       removeAllOf: async (appId) => { await runner.killAllForApp?.(appId); },
     } satisfies RuntimeAdoption } : {}),
     ...(caps.sessionExec ? { sessions: {
-      // The broker's launcher pid stays in here (no PIDs at the contract).
-      list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, idleTtlMs: _ttl, ...r }) => r),
+      // The contract's fields only: the broker's launcher pid and TTL stay in here (no PIDs at the contract).
+      list: () => (runner.openSessions?.() ?? []).map((s) => ({
+        sessionId: s.sessionId, instanceId: s.instanceId, kind: s.kind, ...(s.userId ? { userId: s.userId } : {}),
+        home: s.home, uid: s.uid, startedAt: s.startedAt,
+        ...(s.detachable ? { detachable: true } : {}), ...(s.detachedAt ? { detachedAt: s.detachedAt } : {}),
+      })),
       end: (sessionId, reason) => runner.endSession?.(sessionId, reason) ?? Promise.resolve(false),
       reconcile: async () => (await runner.reconcileSessions?.()) ?? { open: [], ended: [] },
       attach: (sessionId, size, onOutput) => {
