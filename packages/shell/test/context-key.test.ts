@@ -63,7 +63,7 @@ test('reinit: an unusable key needs the owner\'s password; only then is Context 
 });
 
 test('the access manifest classifies both routes', () => {
-  const m = ROUTE_ACCESS_MANIFEST as Record<string, { methods: Record<string, unknown> }>;
+  const m = ROUTE_ACCESS_MANIFEST.routes as Record<string, { methods: Record<string, unknown> }>;
   assert.ok(m['/api/admin/context-key']?.methods['GET']);
   assert.ok(m['/api/admin/context-key/reinit']?.methods['POST']);
 });
