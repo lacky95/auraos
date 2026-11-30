@@ -88,11 +88,28 @@ export const OWNERSHIP_KEYS = Object.freeze({
 } as const);
 
 /**
- * Associations, kept apart from ownership (D-11). These keep the semantics
- * the existing labels already have (compatibility): `aura.parent` is the
- * instance a sidecar, forwarder or helper belongs to; `aura.owner` is the
- * USER an instance runs for (instanceOwner.ts), never the owning
- * installation. `aura.app-installation` is the D88 installationId.
+ * Associations, kept apart from ownership (D-11; owner decision 2026-11-30, binding). Four separate concepts that
+ * code and tests must never conflate:
+ *
+ *   system ownership   `aura.system-id` (+ managed-by, kind, logical, contract): WHICH AURA INSTALLATION owns the
+ *                      resource. The only input of `classifyOwnership`; the only basis for list, adopt, reconcile,
+ *                      GC, remove, network join and fallback decisions. Required on every kind.
+ *   user ownership     `aura.owner` = the user id an instance (or its sidecar, a Terminal network) runs FOR (its
+ *                      existing meaning, instanceOwner.ts). Never read by classification; never makes a resource
+ *                      owned, foreign or ambiguous; optional per kind (KIND_FIELDS).
+ *   lifecycle parent   `aura.parent` = the instance id a sidecar, forwarder or helper (or an instance network)
+ *                      belongs to: it is collected with / after it. Required for sidecar and forwarder, optional
+ *                      for helper, network, volume; never on shell, instance, session-broker, builder, updater.
+ *                      Never ownership: a parent inside this installation does not make a child owned.
+ *   app association    `aura.app` (app id), `aura.app-installation` (D88 installationId): which app or app
+ *                      installation the resource serves. Never ownership.
+ *   authorization      none of these labels. Labels are management metadata, never an identity or a grant: tokens,
+ *                      owner and identity are registered only from resources classified `owned` (F8), and the
+ *                      user a workload acts for comes from its workload token (D89), not from `aura.owner`.
+ *
+ * Validation: values match `ASSOCIATION_PATTERN` (printable, no whitespace, <= 200 chars); a required association
+ * missing → `incomplete` → ambiguous; an association a kind does not take → refused at generation
+ * (`ownershipMetadata`) and ignored at parse (it never changes the class). Unknown `aura.*` keys are ignored.
  */
 export const ASSOCIATION_KEYS = Object.freeze({
   parent: 'aura.parent',

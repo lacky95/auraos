@@ -314,16 +314,41 @@ test('D121 helpers: self container id from mountinfo; discovery shape', () => {
   assert.equal(isAuraShaped({ type: 'volume', id: 'v', name: 'myproj_aura-app-data', labels: {} }), true);
 });
 
-test('D121 reidentify host check: no identity → nothing to check; no reachable runtime → not-inspected, unless /data names its shell', () => {
+test('D121 reidentify host check: no identity → nothing to check; an unreachable runtime fails closed (owner decision: no evidence of nothing owned)', () => {
   const sys = JSON.stringify({ v: 1, systemId: OWN, publicKey: 'k' });
   const dead = { list: () => { throw new Error('docker: not found'); }, inspect: () => null };
   assert.equal(reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: () => { throw new Error('ENOENT'); } }), null);
-  const offline = reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: (f) => { if (f.endsWith('system.json')) return sys; throw new Error('ENOENT'); } });
-  assert.equal(offline.verdict, 'not-inspected');
-  assert.equal(reidentifyDecision(offline).allowed, true, 'an offline copy (the copy-live one-off container) is not blocked');
-  const bound = reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: (f) => (f.endsWith('system.json') ? sys : JSON.stringify(RECORD)) });
-  assert.equal(bound.verdict, 'indistinguishable');
-  assert.equal(reidentifyDecision(bound).allowed, false);
+  for (const record of [null, RECORD]) {
+    const p = reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: (f) => { if (f.endsWith('system.json')) return sys; if (record) return JSON.stringify(record); throw new Error('ENOENT'); } });
+    assert.equal(p.verdict, 'runtime-unreachable');
+    const d = reidentifyDecision(p);
+    assert.equal(d.allowed, false, 'never allowed without seeing the runtime');
+    assert.equal(d.code, 'runtime-reidentify-would-orphan');
+    assert.equal(reidentifyDecision(p, { orphanRuntime: true, freshAuth: false, approvedPlanId: p.planId }).allowed, false);
+  }
   const live = reidentifyRuntimeCheck('/d', { engine: dockerOwnershipEngine(recordingDocker(daemon()).cli), self: SELF, read: (f) => (f.endsWith('system.json') ? sys : JSON.stringify(RECORD)) });
   assert.equal(live.verdict, 'original');
+});
+
+test('D121 semantics: system ownership, user ownership, lifecycle parent and app association never conflate (owner decision)', () => {
+  const base = ownershipMetadata({ systemId: OWN, kind: 'sidecar', logical: 'i--db', parent: 'i', user: 'alice', app: 'io.x' });
+  // The class depends on aura.system-id (and its completeness) only: user, parent (once present) and app never change it.
+  for (const [k, v] of [['aura.owner', 'mallory'], ['aura.parent', 'other-instance'], ['aura.app', 'io.evil'], ['aura.app-installation', 'inst-9']]) {
+    assert.deepEqual(classifyOwnership({ ...base, [k]: v }, OWN), classifyOwnership(base, OWN), `${k} is no system ownership`);
+  }
+  // A user or a parent of this installation never makes an unlabelled resource owned.
+  assert.equal(classifyOwnership({ 'aura.owner': 'default', 'aura.parent': 'io.x.app-1', 'aura.app': 'io.x' }, OWN).class, 'ambiguous');
+  // Another installation's resource stays foreign whatever user or parent it names.
+  assert.equal(classifyOwnership({ ...base, 'aura.system-id': OTHER, 'aura.owner': 'default' }, OWN).class, 'foreign');
+  // User ownership is never required by any kind; the lifecycle parent only by sidecar and forwarder.
+  for (const kind of RUNTIME_RESOURCE_KINDS) {
+    assert.ok(!KIND_FIELDS[kind].required.includes('user'), `${kind}: user ownership is never required`);
+    assert.equal(KIND_FIELDS[kind].required.includes('parent'), ['sidecar', 'forwarder'].includes(kind), kind);
+  }
+  for (const kind of ['shell', 'instance', 'session-broker', 'builder', 'updater']) {
+    assert.throws(() => ownershipMetadata({ systemId: OWN, kind, logical: 'x', parent: 'i' }), /takes no aura.parent/, kind);
+  }
+  // The parsed record keeps the four apart.
+  const p = parseOwnershipMetadata(base);
+  assert.deepEqual([p.systemId, p.user, p.parent, p.app], [OWN, 'alice', 'i', 'io.x']);
 });

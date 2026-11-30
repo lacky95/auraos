@@ -556,11 +556,13 @@ export function readRuntimeOwnerRecord(dataDir: string, read: (f: string) => str
  * `no-resources`: nothing of this systemId on the daemon. `copy`: they belong to
  * the original (its recorded shell exists and is not this one, or mounts another
  * data volume). `original`: they are this installation's. `indistinguishable`:
- * no usable record (fail closed). `not-inspected`: no runtime is reachable from
- * here (an offline copy, e.g. a `--network none` one-off container) and the
- * `/data` carries no owner record: nothing binds it to a runtime.
+ * no usable record (fail closed). `runtime-unreachable`: no runtime can be read
+ * from here; an unreachable daemon is no evidence that nothing is owned, so it
+ * fails closed like `indistinguishable` (owner decision 2026-11-30). The
+ * authorized offline reidentify of an isolated copy before its first start is
+ * a separate, explicit mechanism (proposal OFFLINE-REIDENTIFY.md, not built).
  */
-export type ReidentifyVerdict = 'no-resources' | 'copy' | 'original' | 'indistinguishable' | 'not-inspected';
+export type ReidentifyVerdict = 'no-resources' | 'copy' | 'original' | 'indistinguishable' | 'runtime-unreachable';
 
 export interface ReidentifyPreview {
   systemId: string;
@@ -616,14 +618,16 @@ export interface ReidentifyDecision { allowed: boolean; code?: 'runtime-reidenti
  * freshly. A copy is never blocked by the original's resources.
  */
 export function reidentifyDecision(p: ReidentifyPreview, opts: { orphanRuntime?: boolean; approvedPlanId?: string; freshAuth?: boolean } = {}): ReidentifyDecision {
-  if (p.verdict === 'no-resources' || p.verdict === 'copy' || p.verdict === 'not-inspected') return { allowed: true, message: p.detail };
+  if (p.verdict === 'no-resources' || p.verdict === 'copy') return { allowed: true, message: p.detail };
   const n = p.resources.length;
   if (opts.orphanRuntime && opts.freshAuth && opts.approvedPlanId === p.planId) {
     return { allowed: true, message: `${n} runtime resource(s) of ${p.systemId} are orphaned on purpose (plan ${p.planId}); they keep their metadata and are never relabelled` };
   }
   return {
     allowed: false, code: 'runtime-reidentify-would-orphan',
-    message: `reidentify would orphan ${n} runtime resource(s) of systemId ${p.systemId} on this daemon (${p.detail})`,
+    message: p.verdict === 'runtime-unreachable'
+      ? `reidentify of systemId ${p.systemId} refused: ${p.detail} (fail closed)`
+      : `reidentify would orphan ${n} runtime resource(s) of systemId ${p.systemId} on this daemon (${p.detail})`,
     hint: opts.orphanRuntime
       ? `--orphan-runtime needs fresh owner authentication bound to plan ${p.planId}`
       : `aura system reidentify --preview lists them; reidentify the copy instead, or pass --orphan-runtime --plan ${p.planId} with owner authentication`,
@@ -634,8 +638,7 @@ export function reidentifyDecision(p: ReidentifyPreview, opts: { orphanRuntime?:
  * The host-side check `aura system reidentify` runs before it touches `/data`
  * (D-8): the current systemId from `system.json`, the owner record, and the
  * daemon as this process sees it. A daemon that cannot be read is
- * `not-inspected` when `/data` has no owner record, else `indistinguishable`
- * (fail closed: this `/data` belongs to a runtime we cannot see).
+ * `runtime-unreachable`: refused (fail closed), never taken as "nothing owned".
  */
 export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: OwnershipEngine; self?: string | null; read?: (f: string) => string } = {}): ReidentifyPreview | null {
   const read = deps.read ?? ((f: string) => readFileSync(f, 'utf-8'));
@@ -649,13 +652,12 @@ export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: Ownersh
   try {
     return reidentifyPreview({ systemId, engine: deps.engine ?? dockerOwnershipEngine(), self: deps.self === undefined ? selfContainerId() : deps.self, record });
   } catch {
-    const verdict: ReidentifyVerdict = record && record.systemId === systemId ? 'indistinguishable' : 'not-inspected';
     return {
-      systemId, verdict, resources: [], unlabelled: 0,
-      detail: verdict === 'not-inspected'
-        ? 'no container runtime is reachable from here and this /data names no owning shell: nothing on a daemon was checked'
-        : 'this /data names an owning shell, but no container runtime is reachable from here to tell the original from a copy',
-      planId: runtimeOwnershipDigest({ systemId, verdict }),
+      systemId, verdict: 'runtime-unreachable', resources: [], unlabelled: 0,
+      detail: record && record.systemId === systemId
+        ? 'this /data names an owning shell, but no container runtime is reachable from here to tell the original from a copy'
+        : 'no container runtime is reachable from here, so the resources of this systemId cannot be checked; an unreachable runtime is no evidence that none exist',
+      planId: runtimeOwnershipDigest({ systemId, verdict: 'runtime-unreachable' }),
     };
   }
 }
