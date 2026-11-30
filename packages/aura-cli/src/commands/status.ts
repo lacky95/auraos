@@ -56,9 +56,15 @@ export function registerStatus(program: Command): void {
       // Normal Mode the release it runs from and where system changes go.
       let systemMode = '-';
       let release: ReleaseView | null = null;
+      let accessLine = '-';
       if (shellOk) {
         try {
-          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null }>('/api/admin/system-mode');
+          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null; accessEnforce?: string }>('/api/admin/system-mode');
+          // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
+          if (m.accessEnforce) {
+            accessLine = m.accessEnforce === 'enforce' ? color.green('enforce')
+              : color.red(`${m.accessEnforce.toUpperCase()}: NOT ENFORCED — any signed-in caller or app token reaches routes without their own check (anonymous stays refused); aura admin security set access-enforce enforce`);
+          }
           release = m.normalEnforced && m.release ? m.release : null;
           systemMode = m.mode === 'developer' ? color.yellow('developer')
             : release ? `normal (${releaseLine(release)})` : `normal${color.dim(' (recorded; this install runs from its checkout)')}`;
@@ -68,19 +74,6 @@ export function registerStatus(program: Command): void {
       let version = release?.version ?? null;
       if (!version && shellOk) {
         try { version = (await api.get<{ version?: string }>('/api/os/about')).version ?? null; } catch { /* unknown */ }
-      }
-      // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
-      let accessLine = '-';
-      if (shellOk) {
-        try {
-          const r = await api.get<{ options: Array<{ id: string; value: unknown; effectiveSource: string }> }>('/api/admin/security-options');
-          const o = r.options.find((x) => x.id === 'access-enforce');
-          if (o) {
-            accessLine = o.value === 'enforce'
-              ? color.green('enforce')
-              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — any signed-in caller or app token reaches routes without their own check; aura admin security set access-enforce enforce`);
-          }
-        } catch { /* not the owner's */ }
       }
 
       console.log(color.bold('AuraOS') + ' ' + color.dim(version ? `v${version}` : 'version unknown'));
