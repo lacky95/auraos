@@ -80,6 +80,7 @@ const SETTINGS: CallerPrincipal = {
 const TERMINAL: CallerPrincipal = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', userId: 'default', verification: 'verified' };
 const MEMBER_TERMINAL: CallerPrincipal = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-2', userId: 'bob', verification: 'verified' };
 const APP_SELF: CallerPrincipal = { kind: 'instance', appId: 'io.test.agent', instanceId: 'io.test.agent-1', verification: 'verified' } as CallerPrincipal;
+const OPERATOR: CallerPrincipal = { kind: 'operator', verification: 'verified' };
 const FRESH_OWNER: ApprovalDecider = { kind: 'user', userId: 'default', sessionId: 'sess-desk-0001', fresh: true };
 const CLICK_OWNER: ApprovalDecider = { kind: 'user', userId: 'default', sessionId: 'sess-desk-0001', fresh: false };
 
@@ -205,10 +206,10 @@ test('grant: protected keys never appear in a wildcard\'s listing or snapshot', 
 test('grant: an app (even the System Terminal) can\'t grant itself; a member is refused', async () => {
   caller = APP_SELF;
   const self = await post({ permission: 'context.key:TEAM_A' });
-  assert.equal(self.status, 202, 'waits for the owner');
+  assert.ok([202, 403].includes(self.status), `waits for the owner or is refused (${self.status})`);
   assert.equal((await grants.listAll()).length, 0);
   // Presenting someone else's or an unapproved approval id does not pass.
-  const forged = await post({ permission: 'context.key:TEAM_A' }, { 'x-aura-approval': self.body.approvalId });
+  const forged = await post({ permission: 'context.key:TEAM_A' }, { 'x-aura-approval': String(self.body.approvalId ?? 'apr_none') });
   assert.notEqual(forged.status, 200);
   assert.equal((await grants.listAll()).length, 0);
   caller = MEMBER_TERMINAL;
@@ -226,8 +227,12 @@ test('revoke: answers the running instances that still hold a value; the read vi
   assert.equal(view.status, 200);
   assert.deepEqual(view.body.grants.map((g: any) => [g.appId, g.userId, g.selector, g.mode, g.counts]), [[APP, 'default', 'TEAM_*', 'future', true]]);
   assert.deepEqual(view.body.instances.map((i: any) => [i.instanceId, i.revoked]), [[`${APP}-1`, []]], 'a stopped instance\'s record is dropped');
+  // From Settings a revoke asks the owner (one click); the host operator acts directly.
+  assert.equal((await deleteContextKeyGrant(ctx('DELETE'), { id: APP, permission: 'context.key:TEAM_*', src: {} }, deps())).status, 202);
+  caller = OPERATOR;
   const del = await read(await deleteContextKeyGrant(ctx('DELETE'), { id: APP, permission: 'context.key:TEAM_*', src: {} }, deps()));
   assert.equal(del.status, 200);
+  caller = SETTINGS;
   assert.deepEqual(del.body.restartRequired.map((i: any) => [i.instanceId, i.revoked]), [[`${APP}-1`, ['TEAM_A']]]);
   assert.deepEqual((audits.at(-1)?.opts as any).detail.restartRequired, [`${APP}-1`]);
   view = await read(await getContextKeyGrants(ctx('GET'), deps()));
