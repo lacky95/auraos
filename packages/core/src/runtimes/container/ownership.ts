@@ -1,0 +1,593 @@
+/**
+ * The container runtime's ownership resolver (D121, PLAN §2 O1; owner
+ * decisions D-3, D-5, D-7, D-8, D-11, D-12). The one place where this runtime
+ * maps the ARI ownership vocabulary (`../ownership.ts`) onto Docker labels,
+ * derives physical names, discovers resources, classifies them as owned,
+ * foreign or ambiguous, detects scope collisions and evaluates the
+ * duplicate-identity guard.
+ *
+ * Read-only by construction: the engine it is handed can only list and
+ * inspect. Every mutating path (adopt apply, GC apply, the lifecycle
+ * conversion of F1-F8) joins in the Phase 8 stream 8.O and uses this
+ * resolver; nothing here creates, changes or removes a resource.
+ *
+ * Rules (D-3, D-5):
+ *   - a name or prefix is never ownership: the `aura.system-id` label decides;
+ *   - names only DISCOVER candidates (Aura-shaped, unlabelled resources are
+ *     reported as ambiguous) and guess a display kind;
+ *   - foreign and ambiguous resources are reported, never touched.
+ *
+ * Open owner choices stay behind one function each: the scope derivation
+ * (OQ-3: `deriveScope`, `SCOPE_DERIVATIONS`).
+ */
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import {
+  OWNERSHIP_KEYS, ASSOCIATION_KEYS, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN, classifyOwnership, countByClass, runtimeOwnershipDigest, ownershipMetadata,
+  type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
+  type OwnershipGuard, type OwnershipInput, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
+} from '../ownership.js';
+import { containerName, sidecarContainerName } from './names.js';
+
+// ─── Scope and physical names (D-3) ──────────────────────────────────────────
+
+/**
+ * The scope derivations the owner chooses from (OQ-3). (a) `sha256-8`: the
+ * first 8 hex of sha256("aura-scope/1:" + systemId), independent of the
+ * systemId's format; (b) `prefix-8`: the first 8 hex of the systemId; (c)
+ * `sha256-12`: as (a), 12 hex. Collisions are detected under every choice.
+ */
+export const SCOPE_DERIVATIONS = Object.freeze({
+  'sha256-8': (systemId: string) => createHash('sha256').update(`aura-scope/1:${systemId}`).digest('hex').slice(0, 8),
+  'prefix-8': (systemId: string) => systemId.replace(/-/g, '').slice(0, 8),
+  'sha256-12': (systemId: string) => createHash('sha256').update(`aura-scope/1:${systemId}`).digest('hex').slice(0, 12),
+});
+export type ScopeDerivation = keyof typeof SCOPE_DERIVATIONS;
+/** The plan's recommendation (OQ-3 a) until the owner decides; the one switch. */
+export const DEFAULT_SCOPE_DERIVATION: ScopeDerivation = 'sha256-8';
+
+/** The physical scope of an installation: `aura-<scope>-…`. Never stored as identity; never proof. */
+export function deriveScope(systemId: string, derivation: ScopeDerivation = DEFAULT_SCOPE_DERIVATION): string {
+  if (!SYSTEM_ID_PATTERN.test(systemId)) throw new Error(`not a canonical systemId: ${JSON.stringify(systemId)}`);
+  return SCOPE_DERIVATIONS[derivation](systemId);
+}
+
+/** DNS caps a label (a container's hostname, a network alias) at 63 characters. */
+export const HOSTNAME_MAX = 63;
+const DOCKER_NAME = /[^a-zA-Z0-9_.-]/g;
+
+/** A name that fits a DNS label: unchanged when short enough, else a readable head plus a stable hash. */
+export function hostnameOf(name: string): string {
+  const clean = name.replace(DOCKER_NAME, '_');
+  if (clean.length <= HOSTNAME_MAX) return clean;
+  const hash = createHash('sha256').update(clean).digest('hex').slice(0, 10);
+  return `${clean.slice(0, HOSTNAME_MAX - hash.length - 1).replace(/[-_.]+$/, '')}-${hash}`;
+}
+
+/** The logical part of a physical name, per kind (D-3: logical names stay as they are inside Aura). */
+function logicalSegment(kind: RuntimeResourceKind, logical: string): string {
+  switch (kind) {
+    case 'shell': return 'shell';
+    case 'session-broker': return 'session-broker';
+    case 'instance': return logical.replace(DOCKER_NAME, '_');
+    case 'network': {
+      // `net` (the installation network), `term/<userId>` (D58), `inst/<instanceId>` (D107).
+      const [k, id] = logical.split('/', 2);
+      return id === undefined ? k : `${k}-${id.replace(DOCKER_NAME, '_')}`;
+    }
+    default: return logical.replace(DOCKER_NAME, '_');
+  }
+}
+
+/** The scoped physical name of a resource: `aura-<scope>-<logical>` (D-3). Images: the repository part. */
+export function physicalName(kind: RuntimeResourceKind, logical: string, scope: string): string {
+  if (!/^[0-9a-f]{8,12}$/.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
+  if (kind === 'image') return `aura-${scope}-${logical.replace(/[^a-z0-9_.-]/g, '-')}`;
+  return `aura-${scope}-${logicalSegment(kind, logical)}`;
+}
+
+/** The Compose project of a scoped installation. */
+export const composeProject = (scope: string): string => `aura-${scope}`;
+
+/**
+ * Today's (legacy, unscoped) physical name of a resource, for the claim
+ * mapping (D-4) and for evidence: what the pre-D121 code named it.
+ */
+export function legacyName(kind: RuntimeResourceKind, logical: string): string | null {
+  switch (kind) {
+    case 'shell': return 'aura-shell';
+    case 'session-broker': return 'aura-session-broker';
+    case 'instance': return containerName(logical);
+    case 'sidecar': { const i = logical.indexOf('--'); return i > 0 ? sidecarContainerName(logical.slice(0, i), logical.slice(i + 2)) : null; }
+    case 'network': {
+      if (logical === 'net') return 'aura-net';
+      const [k, id] = logical.split('/', 2);
+      return id === undefined ? null : `aura-${k}-${id}`;
+    }
+    default: return null;
+  }
+}
+
+/** What a resource would carry and be called (D-11 metadata plus the scoped name). */
+export function physical(input: OwnershipInput, scope: string): { name: string; hostname: string; labels: Record<string, string> } {
+  const name = physicalName(input.kind, input.logical, scope);
+  return { name, hostname: hostnameOf(name), labels: ownershipMetadata(input) };
+}
+
+// ─── The engine (read-only) ──────────────────────────────────────────────────
+
+export type EngineType = 'container' | 'network' | 'volume' | 'image';
+
+/** A Docker object as the resolver reads it. `id`: the exact engine id (volumes: their name). */
+export interface EngineResource {
+  type: EngineType;
+  id: string;
+  name: string;
+  labels: Record<string, string>;
+  /** Containers: Docker's state (`running`, `exited`, …). */
+  state?: string;
+  /** Containers: the volumes it mounts. */
+  mounts?: Array<{ name: string; destination: string }>;
+  /** Containers: the networks it joined. Networks: the container ids on it. */
+  networks?: string[];
+  members?: string[];
+  /** Images: repository tags. */
+  tags?: string[];
+}
+
+/** List and inspect only: there is no mutating member, by design. */
+export interface OwnershipEngine {
+  list(type: EngineType): EngineResource[];
+  inspect(type: EngineType, id: string): EngineResource | null;
+}
+
+/** Runs the docker CLI (stdout; throws on non-zero). Same shape as networks.ts `DockerCli`. */
+export type OwnershipDockerCli = (args: string[]) => string;
+
+const readOnlyDocker: OwnershipDockerCli = (args) => execFileSync('docker', args, {
+  encoding: 'utf-8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+});
+
+/** The only docker verbs the resolver may run (the conformance kit checks recorded calls against it). */
+export const READ_ONLY_DOCKER_VERBS: ReadonlyArray<readonly string[]> = Object.freeze([
+  ['ps'], ['inspect'], ['network', 'ls'], ['network', 'inspect'], ['volume', 'ls'], ['volume', 'inspect'], ['image', 'ls'], ['image', 'inspect'],
+]);
+
+type Inspect = Record<string, unknown> & { Id?: string; Name?: string; Labels?: Record<string, string> | null; Config?: { Labels?: Record<string, string> | null };
+  State?: { Status?: string }; Mounts?: Array<{ Type?: string; Name?: string; Destination?: string }>;
+  NetworkSettings?: { Networks?: Record<string, unknown> }; Containers?: Record<string, unknown> | null; RepoTags?: string[] | null };
+
+function fromInspect(type: EngineType, o: Inspect): EngineResource {
+  const labels = { ...((type === 'container' || type === 'image' ? o.Config?.Labels : o.Labels) ?? {}) };
+  const id = type === 'volume' ? String(o.Name ?? '') : String(o.Id ?? '');
+  const name = type === 'image' ? String(o.RepoTags?.[0] ?? id) : String(o.Name ?? '').replace(/^\//, '');
+  const r: EngineResource = { type, id, name, labels };
+  if (type === 'container') {
+    r.state = o.State?.Status ?? 'unknown';
+    r.mounts = (o.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => ({ name: String(m.Name), destination: String(m.Destination ?? '') }));
+    r.networks = Object.keys(o.NetworkSettings?.Networks ?? {});
+  }
+  if (type === 'network') r.members = Object.keys(o.Containers ?? {});
+  if (type === 'image') r.tags = [...(o.RepoTags ?? [])];
+  return r;
+}
+
+/** The engine over the docker CLI: `ls` for ids, then batched `inspect` for full labels (values may hold commas). */
+export function dockerOwnershipEngine(docker: OwnershipDockerCli = readOnlyDocker): OwnershipEngine {
+  const lsArgs: Record<EngineType, string[]> = {
+    container: ['ps', '-aq', '--no-trunc'],
+    network: ['network', 'ls', '-q', '--no-trunc'],
+    volume: ['volume', 'ls', '-q'],
+    // Images: only labelled ones (installation images carry aura.system-id); shared base images are no resource of an installation.
+    image: ['image', 'ls', '-q', '--no-trunc', '--filter', `label=${OWNERSHIP_KEYS.systemId}`],
+  };
+  const inspectArgs = (type: EngineType, ids: string[]): string[] =>
+    type === 'container' ? ['inspect', '--type', 'container', ...ids]
+      : type === 'image' ? ['image', 'inspect', ...ids] : [type, 'inspect', ...ids];
+  const inspectMany = (type: EngineType, ids: string[]): EngineResource[] => {
+    const out: EngineResource[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const parsed = JSON.parse(docker(inspectArgs(type, ids.slice(i, i + 50)))) as Inspect[];
+      for (const o of parsed) out.push(fromInspect(type, o));
+    }
+    return out;
+  };
+  return {
+    list(type) {
+      const ids = [...new Set(docker(lsArgs[type]).split('\n').map((s) => s.trim()).filter(Boolean))];
+      return ids.length ? inspectMany(type, ids) : [];
+    },
+    inspect(type, id) {
+      try { return inspectMany(type, [id])[0] ?? null; } catch { return null; }
+    },
+  };
+}
+
+/** This process's own container id, from its mountinfo (as SelfUpdater does); null outside a container. */
+export function selfContainerId(mountinfo: () => string = () => readFileSync('/proc/self/mountinfo', 'utf-8')): string | null {
+  try { return mountinfo().match(/\/containers\/([0-9a-f]{64})\//)?.[1] ?? null; } catch { return null; }
+}
+
+// ─── Discovery and classification (D-5) ──────────────────────────────────────
+
+const AURA_NAME = /(^|_)aura[-_]/;
+const hasAuraLabel = (labels: Record<string, string>) => Object.keys(labels).some((k) => k.startsWith('aura.'));
+
+/** Discovery only: a candidate worth classifying. Never ownership. */
+export function isAuraShaped(r: EngineResource): boolean {
+  if (r.labels[OWNERSHIP_KEYS.systemId] !== undefined) return true;
+  if (r.type === 'image') return false;
+  return hasAuraLabel(r.labels) || AURA_NAME.test(r.name);
+}
+
+/** A display kind for an unlabelled resource, from its type, name and legacy labels. Never used for a decision about ownership. */
+export function guessKind(r: EngineResource): RuntimeResourceKind {
+  if (r.type !== 'container') return r.type === 'network' ? 'network' : r.type === 'volume' ? 'volume' : 'image';
+  if (r.name === 'aura-shell') return 'shell';
+  if (r.name === 'aura-session-broker' || r.labels['aura.helper'] !== undefined) return 'session-broker';
+  if (r.labels['aura.port'] === '1') return 'forwarder';
+  if (r.labels['aura.mount'] === '1') return 'helper';
+  if (r.labels['aura.role'] === 'check' || /^aura-(release-builder|check|build)/.test(r.name)) return 'builder';
+  if (/^aura-(updater|release-ctl)/.test(r.name)) return 'updater';
+  if (r.labels['aura.managed'] === 'os' || r.name.includes('--')) return 'sidecar';
+  return 'instance';
+}
+
+const engineRef = (r: Pick<EngineResource, 'type' | 'id'>): string => `${r.type}:${r.id}`;
+const parseRef = (ref: string): { type: EngineType; id: string } | null => {
+  const m = /^(container|network|volume|image):(.+)$/.exec(ref);
+  return m ? { type: m[1] as EngineType, id: m[2] } : null;
+};
+
+export interface ContainerResolverDeps {
+  systemId: string;
+  engine: OwnershipEngine;
+  /** This installation's own shell container id; null when unknown (the guard reports it). */
+  self?: string | null;
+  /** Exact engine refs from the owner-approved claim record (D-4). */
+  claims?: ReadonlySet<string>;
+  derivation?: ScopeDerivation;
+}
+
+export interface ContainerResolver {
+  readonly systemId: string;
+  readonly scope: string;
+  physical(input: Omit<OwnershipInput, 'systemId'>): { name: string; hostname: string; labels: Record<string, string> };
+  classify(r: EngineResource): OwnershipResource;
+  /** Every Aura-shaped resource on the engine, classified (one engine read per call). */
+  discover(): Array<OwnershipResource & { engine: EngineResource }>;
+  listOwned(kind?: RuntimeResourceKind): Array<OwnershipResource & { engine: EngineResource }>;
+  /** Re-inspects one resource and returns it only when it is (still) owned: the check before any removal (D-5). */
+  inspectOwned(ref: string): (OwnershipResource & { engine: EngineResource }) | null;
+  collisions(found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipCollision[];
+  guard(found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipGuard;
+  report(): RuntimeOwnershipReport;
+  adoptPreview(req: AdoptPreviewRequest): AdoptPlan;
+  gcPlan(required: GcRequired): GcPlan;
+}
+
+const WORKLOADS: ReadonlySet<RuntimeResourceKind> = new Set(['shell', 'instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater']);
+const strip = <T extends { engine: EngineResource }>(r: T): Omit<T, 'engine'> => { const { engine: _e, ...rest } = r; return rest; };
+
+export function createContainerResolver(deps: ContainerResolverDeps): ContainerResolver {
+  const { systemId, engine } = deps;
+  if (!SYSTEM_ID_PATTERN.test(systemId)) throw new Error('the container resolver needs this installation\'s canonical systemId');
+  const scope = deriveScope(systemId, deps.derivation);
+  const claims = deps.claims ?? new Set<string>();
+  const self = deps.self ?? null;
+
+  const classify = (r: EngineResource): OwnershipResource => {
+    const ref = engineRef(r);
+    const v = classifyOwnership(r.labels, systemId, { claimed: claims.has(ref) });
+    const labelledKind = r.labels[OWNERSHIP_KEYS.kind];
+    const known = v.class !== 'ambiguous' && (RUNTIME_RESOURCE_KINDS as readonly string[]).includes(labelledKind ?? '');
+    const kind = (known ? labelledKind : guessKind(r)) as RuntimeResourceKind;
+    const logical = r.labels[OWNERSHIP_KEYS.logical];
+    const parent = r.labels[ASSOCIATION_KEYS.parent];
+    return {
+      ref, kind, kindKnown: known, name: r.name, class: v.class, reason: v.reason,
+      ...(v.systemId ? { systemId: v.systemId } : {}),
+      ...(logical ? { logical } : {}),
+      ...(parent ? { parent } : {}),
+      ...(r.state ? { state: r.state } : {}),
+    };
+  };
+
+  const discover = () => {
+    const out: Array<OwnershipResource & { engine: EngineResource }> = [];
+    for (const type of ['container', 'network', 'volume', 'image'] as const) {
+      for (const r of engine.list(type)) if (isAuraShaped(r) || claims.has(engineRef(r))) out.push({ ...classify(r), engine: r });
+    }
+    return out.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.ref.localeCompare(b.ref));
+  };
+
+  const ownPrefix = `aura-${scope}-`;
+  const collisions = (found = discover()): OwnershipCollision[] => {
+    const out: OwnershipCollision[] = [];
+    for (const r of found) {
+      if (r.class === 'owned') continue;
+      if (r.name.startsWith(ownPrefix) || r.name === composeProject(scope)) {
+        out.push({ resource: strip(r), detail: `${r.name} uses this installation's physical scope ${scope} but is ${r.class} (${r.reason})` });
+      } else if (r.class === 'foreign' && r.systemId && deriveScope(r.systemId, deps.derivation) === scope) {
+        out.push({ resource: strip(r), detail: `installation ${r.systemId} derives the same physical scope ${scope}` });
+      }
+    }
+    return out;
+  };
+
+  const guard = (found = discover()): OwnershipGuard => {
+    const running = (r: OwnershipResource) => r.state === 'running';
+    const ownShells = found.filter((r) => r.engine.type === 'container' && r.class === 'owned' && r.kind === 'shell' && running(r));
+    const others = self ? ownShells.filter((r) => r.engine.id !== self) : ownShells.slice(1);
+    if (others.length) return { state: 'duplicate-identity', conflicts: others.map(strip), ...(self ? {} : { selfUnknown: true }) };
+    const legacyShells = found.filter((r) => r.engine.type === 'container' && r.class === 'ambiguous' && r.kind === 'shell' && running(r)
+      && (!self || r.engine.id !== self));
+    // Without a known self, a single unlabelled shell is most likely this one (legacy, pre-D121): reported, not a conflict.
+    const conflicting = self ? legacyShells : (ownShells.length ? legacyShells : legacyShells.slice(1));
+    if (conflicting.length) return { state: 'conflicting-installation', conflicts: conflicting.map(strip), ...(self ? {} : { selfUnknown: true }) };
+    return { state: 'ok', conflicts: [], ...(self ? {} : { selfUnknown: true }) };
+  };
+
+  const report = (): RuntimeOwnershipReport => {
+    const found = discover();
+    return {
+      runtime: 'container', systemId, scope,
+      counts: countByClass(found), resources: found.map(strip),
+      collisions: collisions(found), guard: guard(found), basis: 'labels',
+    };
+  };
+
+  const adoptPreview = (req: AdoptPreviewRequest): AdoptPlan => {
+    const found = discover();
+    const g = guard(found);
+    const byRef = new Map(found.map((r) => [r.ref, r]));
+    const instanceIds = new Set(req.evidence?.instanceIds ?? []);
+    const userIds = new Set(req.evidence?.userIds ?? []);
+    const selfRes = self ? found.find((r) => r.engine.type === 'container' && r.engine.id === self) : undefined;
+    const selfVolumes = new Set((selfRes?.engine.mounts ?? []).map((m) => m.name));
+    const selfNetworks = new Set(selfRes?.engine.networks ?? []);
+    const activeForeignShell = (sid: string) => found.some((r) => r.engine.type === 'container' && r.class === 'foreign' && r.systemId === sid
+      && r.kind === 'shell' && r.state === 'running');
+
+    const evidenceOf = (r: OwnershipResource & { engine: EngineResource }): string[] => {
+      const ev: string[] = [];
+      const e = r.engine;
+      if (e.type === 'container') {
+        if (self && e.id === self) ev.push('own-shell');
+        for (const id of instanceIds) {
+          if (e.name === containerName(id)) ev.push(`instance-record:${id}`);
+          if (e.name.startsWith(`${containerName(id)}--`) || e.name.startsWith(`aura-${id}--`)) ev.push(`sidecar-of-instance:${id}`);
+        }
+        const parent = e.labels[ASSOCIATION_KEYS.parent];
+        if (parent && instanceIds.has(parent)) ev.push(`parent-instance:${parent}`);
+      }
+      if (e.type === 'network') {
+        for (const u of userIds) if (e.name === `aura-term-${u}`) ev.push(`terminal-network:${u}`);
+        if (selfNetworks.has(e.name)) ev.push('joined-by-own-shell');
+      }
+      if (e.type === 'volume' && selfVolumes.has(e.name)) ev.push('mounted-by-own-shell');
+      return [...new Set(ev)];
+    };
+    const dependenciesOf = (r: OwnershipResource & { engine: EngineResource }): string[] => {
+      const deps: string[] = [];
+      const parent = r.engine.labels[ASSOCIATION_KEYS.parent];
+      if (parent) {
+        const p = found.find((x) => x.engine.type === 'container' && x.engine.name === containerName(parent));
+        if (p) deps.push(p.ref);
+      }
+      for (const m of r.engine.mounts ?? []) { const v = found.find((x) => x.engine.type === 'volume' && x.engine.id === m.name); if (v) deps.push(v.ref); }
+      return deps;
+    };
+
+    const targets = req.legacy
+      ? found.filter((r) => r.class === 'ambiguous')
+      : (req.refs ?? []).map((ref) => byRef.get(ref)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+    const notFound = req.legacy ? [] : (req.refs ?? []).filter((ref) => !byRef.has(ref));
+
+    const items: AdoptPlanItem[] = targets.map((r) => {
+      const evidence = evidenceOf(r);
+      const change = r.class === 'owned' ? 'none' : r.engine.type === 'volume' ? 'record' : r.engine.type === 'image' ? 'relabel' : 'recreate';
+      let refusal: AdoptPlanItem['refusal'];
+      if (g.state !== 'ok') {
+        refusal = { code: g.state === 'duplicate-identity' ? 'runtime-duplicate-identity' : 'runtime-ownership-ambiguous',
+          message: `the runtime is in ${g.state}: no ownership changes until it is resolved` };
+      } else if (r.class === 'owned') {
+        refusal = { code: 'already-owned', message: 'already owned by this installation' };
+      } else if (r.class === 'foreign') {
+        refusal = r.systemId && activeForeignShell(r.systemId)
+          ? { code: 'runtime-adopt-active-owner', message: `installation ${r.systemId} is active on this runtime` }
+          : { code: 'needs-release', message: `owned by installation ${r.systemId}: release or verified decommissioning comes first` };
+      } else if (!evidence.length) {
+        refusal = { code: 'no-evidence', message: 'no persisted state of this installation references it' };
+      }
+      return {
+        ref: r.ref, name: r.name, kind: r.kind,
+        current: { class: r.class, reason: r.reason, ...(r.systemId ? { systemId: r.systemId } : {}) },
+        evidence, dependencies: dependenciesOf(r), change, ...(refusal ? { refusal } : {}),
+      };
+    });
+    const identity = items.map((i) => ({ ref: i.ref, change: i.change, refusal: i.refusal?.code ?? null, current: i.current, evidence: i.evidence,
+      state: byRef.get(i.ref)?.state ?? null, labels: runtimeOwnershipDigest(byRef.get(i.ref)?.engine.labels ?? {}) }));
+    return {
+      planId: runtimeOwnershipDigest({ runtime: 'container', systemId, guard: g.state, identity, notFound }),
+      runtime: 'container', systemId, guard: g.state, items, notFound,
+      adoptable: items.filter((i) => !i.refusal).length,
+    };
+  };
+
+  const gcPlan = (required: GcRequired): GcPlan => {
+    const found = discover();
+    const g = guard(found);
+    const reqInstances = new Set(required.instanceIds ?? []);
+    const reqRefs = new Set(required.refs ?? []);
+    const items: GcPlanItem[] = [];
+    const kept: GcPlanItem[] = [];
+    const entry = (r: OwnershipResource, reason: string): GcPlanItem => ({ ref: r.ref, name: r.name, kind: r.kind, ...(r.logical ? { logical: r.logical } : {}), reason });
+    const runningMembers = new Set(found.filter((r) => r.engine.type === 'container' && r.state === 'running').map((r) => r.engine.id));
+    for (const r of found) {
+      if (r.class !== 'owned') continue;
+      if (reqRefs.has(r.ref)) { kept.push(entry(r, 'required')); continue; }
+      if (r.kind === 'volume') { kept.push(entry(r, 'persistent-data')); continue; }
+      if (r.kind === 'image') { kept.push(entry(r, 'release-records')); continue; }
+      if (r.kind === 'shell' || r.kind === 'session-broker') { kept.push(entry(r, 'infrastructure')); continue; }
+      if (WORKLOADS.has(r.kind)) {
+        const instance = r.kind === 'instance' ? r.logical : r.parent;
+        if (r.state === 'running' || r.state === 'restarting' || r.state === 'paused') kept.push(entry(r, 'active'));
+        else if (instance && reqInstances.has(instance)) kept.push(entry(r, 'required-instance'));
+        else items.push(entry(r, 'exited-unreferenced'));
+        continue;
+      }
+      if (r.kind === 'network') {
+        const [k, id] = (r.logical ?? '').split('/', 2);
+        if (k !== 'inst' || !id) kept.push(entry(r, k === 'term' ? 'user-network' : 'infrastructure'));
+        else if (reqInstances.has(id)) kept.push(entry(r, 'required-instance'));
+        else if ((r.engine.members ?? []).some((m) => runningMembers.has(m))) kept.push(entry(r, 'active'));
+        else items.push(entry(r, 'unused-network'));
+      }
+    }
+    const skipped = { foreign: found.filter((r) => r.class === 'foreign').length, ambiguous: found.filter((r) => r.class === 'ambiguous').length };
+    // A non-ok guard collects nothing (D-7); the plan still shows what would be.
+    const apply = g.state === 'ok' ? items : [];
+    return {
+      planId: runtimeOwnershipDigest({ runtime: 'container', systemId, guard: g.state, items: apply.map((i) => i.ref), kept: kept.map((i) => [i.ref, i.reason]) }),
+      runtime: 'container', systemId, guard: g.state, items: apply, protected: kept, skipped,
+    };
+  };
+
+  const inspectOwned = (ref: string) => {
+    const p = parseRef(ref);
+    if (!p) return null;
+    const r = engine.inspect(p.type, p.id);
+    if (!r) return null;
+    const c = classify(r);
+    return c.class === 'owned' ? { ...c, engine: r } : null;
+  };
+
+  return {
+    systemId, scope,
+    physical: (input) => physical({ ...input, systemId } as OwnershipInput, scope),
+    classify, discover,
+    listOwned: (kind) => discover().filter((r) => r.class === 'owned' && (!kind || r.kind === kind)),
+    inspectOwned, collisions, guard, report, adoptPreview, gcPlan,
+  };
+}
+
+// ─── The ARI group ───────────────────────────────────────────────────────────
+
+export interface ContainerOwnershipDeps {
+  /** This installation's systemId, read lazily (D47 `localSystemId`). */
+  systemId: () => string;
+  engine?: OwnershipEngine;
+  self?: () => string | null;
+  claims?: () => ReadonlySet<string>;
+}
+
+/** The container module's `ownership` group: every call resolves afresh (no cached ownership). */
+export function containerOwnership(deps: ContainerOwnershipDeps): RuntimeOwnership {
+  const resolver = () => createContainerResolver({
+    systemId: deps.systemId(), engine: deps.engine ?? dockerOwnershipEngine(),
+    self: deps.self ? deps.self() : selfContainerId(), claims: deps.claims?.() ?? new Set(),
+  });
+  return {
+    report: async () => resolver().report(),
+    adoptPreview: async (req) => resolver().adoptPreview(req),
+    gcPlan: async (required) => resolver().gcPlan(required),
+  };
+}
+
+// ─── Reidentify preview and refusal (D-8, PLAN O8) ───────────────────────────
+
+/**
+ * The record next to `system.json` that binds a `/data` to the shell
+ * container that owns its runtime resources (written at install and first
+ * boot; O3/O8). It tells an original from a copy on the same daemon.
+ */
+export interface RuntimeOwnerRecord { v: 1; systemId: string; shellContainerId: string; dataVolume?: string }
+
+export const runtimeOwnerRecordPath = (dataDir: string): string => `${dataDir.replace(/\/+$/, '')}/aura/runtime/owner.json`;
+
+export function readRuntimeOwnerRecord(dataDir: string, read: (f: string) => string = (f) => readFileSync(f, 'utf-8')): RuntimeOwnerRecord | null {
+  try {
+    const o = JSON.parse(read(runtimeOwnerRecordPath(dataDir))) as Partial<RuntimeOwnerRecord>;
+    if (o.v !== 1 || typeof o.systemId !== 'string' || !SYSTEM_ID_PATTERN.test(o.systemId) || typeof o.shellContainerId !== 'string'
+      || !/^[0-9a-f]{12,64}$/.test(o.shellContainerId)) return null;
+    return { v: 1, systemId: o.systemId, shellContainerId: o.shellContainerId, ...(typeof o.dataVolume === 'string' ? { dataVolume: o.dataVolume } : {}) };
+  } catch { return null; }
+}
+
+/**
+ * `no-resources`: nothing of this systemId on the daemon. `copy`: they belong to
+ * the original (its recorded shell exists and is not this one, or mounts another
+ * data volume). `original`: they are this installation's. `indistinguishable`:
+ * no usable record (fail closed).
+ */
+export type ReidentifyVerdict = 'no-resources' | 'copy' | 'original' | 'indistinguishable';
+
+export interface ReidentifyPreview {
+  systemId: string;
+  verdict: ReidentifyVerdict;
+  /** Every resource labelled with the current systemId on this daemon (running and stopped workloads, networks, volumes). */
+  resources: OwnershipResource[];
+  /** Aura-shaped resources without ownership metadata (legacy): listed, never counted as this installation's. */
+  unlabelled: number;
+  planId: string;
+  detail: string;
+}
+
+export function reidentifyPreview(deps: { systemId: string; engine: OwnershipEngine; self: string | null; record: RuntimeOwnerRecord | null }): ReidentifyPreview {
+  const resolver = createContainerResolver({ systemId: deps.systemId, engine: deps.engine, self: deps.self });
+  const found = resolver.discover();
+  const owned = found.filter((r) => r.class === 'owned');
+  const unlabelled = found.filter((r) => r.class === 'ambiguous' && r.reason === 'unlabelled').length;
+  let verdict: ReidentifyVerdict;
+  let detail: string;
+  const rec = deps.record && deps.record.systemId === deps.systemId ? deps.record : null;
+  if (!owned.length) {
+    verdict = 'no-resources'; detail = 'no runtime resource carries the current systemId on this daemon';
+  } else if (!rec) {
+    verdict = 'indistinguishable'; detail = 'no runtime owner record for this systemId: original and copy cannot be told apart';
+  } else {
+    const recorded = found.find((r) => r.engine.type === 'container' && (r.engine.id === rec.shellContainerId || r.engine.id.startsWith(rec.shellContainerId)));
+    const selfRes = deps.self ? found.find((r) => r.engine.type === 'container' && r.engine.id === deps.self) : undefined;
+    const dataOf = (e?: EngineResource) => e?.mounts?.find((m) => m.destination === '/data')?.name;
+    if (!recorded) {
+      verdict = 'indistinguishable'; detail = 'the recorded shell container is not on this daemon';
+    } else if (deps.self && recorded.engine.id === deps.self) {
+      verdict = 'original'; detail = 'this is the recorded shell: the resources are this installation\'s';
+    } else if (!deps.self || !selfRes) {
+      verdict = 'indistinguishable'; detail = 'this process is not in a container it can identify';
+    } else if (dataOf(selfRes.engine) && dataOf(selfRes.engine) === dataOf(recorded.engine)) {
+      verdict = 'original'; detail = `this /data is the volume the recorded shell ${recorded.name} mounts: the resources are this installation's`;
+    } else {
+      verdict = 'copy'; detail = `the resources belong to the original (shell ${recorded.name}); this /data is a copy`;
+    }
+  }
+  const resources = owned.map(strip);
+  return {
+    systemId: deps.systemId, verdict, resources, unlabelled, detail,
+    planId: runtimeOwnershipDigest({ systemId: deps.systemId, verdict, resources: resources.map((r) => [r.ref, r.state ?? null]) }),
+  };
+}
+
+export interface ReidentifyDecision { allowed: boolean; code?: 'runtime-reidentify-would-orphan'; message: string; hint?: string }
+
+/**
+ * D-8: refuse when reidentify would orphan this installation's resources,
+ * unless `--orphan-runtime` names this exact plan and the owner authenticated
+ * freshly. A copy is never blocked by the original's resources.
+ */
+export function reidentifyDecision(p: ReidentifyPreview, opts: { orphanRuntime?: boolean; approvedPlanId?: string; freshAuth?: boolean } = {}): ReidentifyDecision {
+  if (p.verdict === 'no-resources' || p.verdict === 'copy') return { allowed: true, message: p.detail };
+  const n = p.resources.length;
+  if (opts.orphanRuntime && opts.freshAuth && opts.approvedPlanId === p.planId) {
+    return { allowed: true, message: `${n} runtime resource(s) of ${p.systemId} are orphaned on purpose (plan ${p.planId}); they keep their metadata and are never relabelled` };
+  }
+  return {
+    allowed: false, code: 'runtime-reidentify-would-orphan',
+    message: `reidentify would orphan ${n} runtime resource(s) of systemId ${p.systemId} on this daemon (${p.detail})`,
+    hint: opts.orphanRuntime
+      ? `--orphan-runtime needs fresh owner authentication bound to plan ${p.planId}`
+      : `aura system reidentify --preview lists them; reidentify the copy instead, or pass --orphan-runtime --plan ${p.planId} with owner authentication`,
+  };
+}

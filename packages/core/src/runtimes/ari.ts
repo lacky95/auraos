@@ -27,6 +27,7 @@ import type { SpawnIdentity } from '../identity/types.js';
 import type { SpawnContext } from '../scopes/types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { SettingsSchema } from './settingsSchema.js';
+import type { RuntimeOwnership } from './ownership.js';
 import type { SidecarInfo } from '../types/instance.js';
 import type { LifecycleStatus } from '../app-manager/lifecycleGate.js';
 import type { ResolvedSidecarSpec } from '../app-manager/sidecar-spec.js';
@@ -851,6 +852,12 @@ export interface RuntimeModule extends Pick<AuraRuntime,
   readonly logs?: RuntimeLogs;
   /** Read-only diagnostics (no feature of its own: a missing member is reported as not inspectable). */
   readonly diagnostics?: RuntimeDiagnostics;
+  /**
+   * D121 ownership (no feature of its own; `ownership.ts`): the owned / foreign /
+   * ambiguous report, the adopt preview and the GC plan, read-only. Every
+   * built-in declares it; the conformance kit checks its semantics.
+   */
+  readonly ownership?: RuntimeOwnership;
   /** Live usage by instance id and workload id (a record, never a `Map`). */
   usage?(req: { instanceIds: string[]; sidecarIds: string[] }): Promise<RuntimeUsage>;
   /** Owner and diagnose actions, by id (`aura runtime`, the admin routes). */

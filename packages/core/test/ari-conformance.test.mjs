@@ -20,6 +20,8 @@ import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
+import { dockerOwnershipEngine } from '../dist/runtimes/container/ownership.js';
+import { OWN, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-ari-kit-'));
 const ROOTFS = join(TMP, 'rootfs');
@@ -56,6 +58,25 @@ describeRuntime('container', () => containerRuntime(containerStub(), { toolsMode
     if (r.state !== 'applied' || r.detail.enforcement !== 'enforced') throw new Error('hardlink mode is enforced');
   },
 });
+// D121 (PLAN O2): the container module's ownership group over a fake daemon with owned, foreign, legacy and unrelated
+// resources of every kind; the recording docker CLI proves the resolver only lists and inspects.
+{
+  const rec = recordingDocker(daemon());
+  const withDaemon = (r = rec) => containerRuntime(containerStub(), { toolsMode: () => 'hardlink', systemId: () => OWN,
+    ownershipEngine: dockerOwnershipEngine(r.cli), selfContainerId: () => SELF });
+  const dup = recordingDocker(daemon({ duplicate: true }));
+  describeRuntime('container (ownership)', () => withDaemon(), {
+    instance: 'known-1',
+    ownership: {
+      calls: () => [...rec.calls, ...dup.calls],
+      foreignRefs: [`container:${'6'.repeat(64)}`, `container:${'7'.repeat(64)}`, 'network:n5', 'volume:aura-9f9f9f9f-app-data'],
+      duplicate: () => withDaemon(dup),
+    },
+  });
+}
+describeRuntime('proot (ownership)', () => prootRuntime(stub((s) => ProotRunner.prototype.capabilities.call({}, s), '127.0.0.1'),
+  { baseRootfs: ROOTFS, env: { AURA_USE_PROOT: 'true' }, systemId: () => OWN }),
+{ instance: 'known-1', ownership: {} });
 describeRuntime('container (legacy symlink tool mode)', () => containerRuntime(containerStub(), { toolsMode: () => 'symlink' }), {
   instance: 'known-1',
   groups: async (m) => {
