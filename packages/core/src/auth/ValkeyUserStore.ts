@@ -517,10 +517,11 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   /**
    * D116 M1 (boot, before anything spawns): the owner's id, from the sealed owner index; written once when
    * there is none: the installation's existing owner record (`default`, from before M1) keeps its id, a
-   * fresh installation gets a UUIDv7 that `createOwner` then uses. Cached for `knownOwnerId()`. Throws when
+   * fresh installation gets a UUIDv7 that `createOwner` then uses (`reserve: false`: none is reserved, null).
+   * Cached for `knownOwnerId()`. Throws when
    * the index can't be written or read back (the kernel then can't place the owner's state: fail closed).
    */
-  async ensureOwnerId(): Promise<string> {
+  async ensureOwnerId(opts: { reserve?: boolean } = {}): Promise<string | null> {
     const r = this.redis();
     let found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
     if (!found) {
@@ -528,6 +529,8 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       // that verifies with role owner); only an installation with no owner at all reserves a new UUIDv7.
       const existing = (await r.exists(LEGACY_OWNER_RECORD_KEY)) > 0 ? LEGACY_OWNER_ID
         : (await this.listUsers()).find((u) => u.role === 'owner')?.id ?? null;
+      // Only the boot step and the owner setup reserve a new id; the record migration never does.
+      if (!existing && opts.reserve === false) return null;
       const id = existing ?? generateUserId(this.now());
       await r.set(OWNER_INDEX_KEY, this.ownerEntry(id), 'NX');
       found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
@@ -631,6 +634,7 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     // D116 M1: the id the owner index reserved (a UUIDv7 on a fresh installation); the index must still hold it.
     const id = await this.ensureOwnerId();
     const entry = await this.redis().get(OWNER_INDEX_KEY);
+    if (!id) return null;
     if (!entry || !this.parseOwnerEntry(entry)?.verified) return null;
     const user: StoredUser = {
       id, username, passwordHash: await hashPassword(input.password),
@@ -783,15 +787,15 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   async migrateRecords(): Promise<UserRecordMigration> {
     const out: UserRecordMigration = { resealed: false, indexed: 0, owner: 'missing', conflicts: 0 };
     const r = this.redis();
-    const ownerId = await this.ensureOwnerId();
-    const ownerKey = userRecordKey(ownerId);
-    const raw = await r.get(ownerKey);
+    const ownerId = await this.ensureOwnerId({ reserve: false });
+    const ownerKey = ownerId ? userRecordKey(ownerId) : null;
+    const raw = ownerKey ? await r.get(ownerKey) : null;
     if (raw) {
-      const found = this.unsealVersioned(ownerKey, raw);
+      const found = this.unsealVersioned(ownerKey!, raw);
       if (!found || found.user.role !== 'owner') out.owner = 'untrusted';
       else {
         out.owner = 'v2';
-        if (found.v === 1 && (await r.eval(SET_IF_UNCHANGED, 1, ownerKey, raw, this.seal(found.user))) === 1) out.resealed = true;
+        if (found.v === 1 && (await r.eval(SET_IF_UNCHANGED, 1, ownerKey!, raw, this.seal(found.user))) === 1) out.resealed = true;
       }
     }
     for (const u of await this.listUsers()) {

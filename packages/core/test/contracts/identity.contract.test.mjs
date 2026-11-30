@@ -33,7 +33,7 @@ runIdentityContract((ports) => {
     isUserEnvironment: (inst) => inst.appId === 'com.example.term',
     account: async (userId) => ports.accounts.get(userId) ?? null,
     identity: (userId) => store.ensureUser(userId),
-    ownerId: 'default',
+    ownerId: () => 'default',
   });
   return { store, appProvider, sessionProvider };
 }, fakes);

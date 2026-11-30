@@ -77,7 +77,9 @@ export function pinAuthServices(svc: AuthServices): void {
 
 /** D116 M1 boot step: the owner index read (or written once) and cached for `ownerUserId()`. Throws: fail closed. */
 export async function loadOwnerId(svc: Pick<AuthServices, 'users'> = getAuthServices()): Promise<string> {
-  return svc.users.ensureOwnerId();
+  const id = await svc.users.ensureOwnerId({ reserve: true });
+  if (!id) throw new Error('no owner id');
+  return id;
 }
 
 /** True while `svc` is the pinned instance (a replaced singleton's handlers stay quiet). */
