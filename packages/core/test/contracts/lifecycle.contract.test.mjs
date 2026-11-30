@@ -197,15 +197,20 @@ contractCase('restart-unknown-app', 'restart: an unknown app is refused before a
   } finally { r.off(); }
 });
 
-contractCase('restart-per-user', 'restart: several users\' instances are never merged: each restarts into its own instance, the local owner first', async () => {
+contractCase('restart-per-user', 'restart: several users\' instances are never merged: each restarts into its own instance, the local owner first; pool members stop and refill', async () => {
+  // 5-main VM finding (was the shell's test/app-restart-users.test.ts): merging handed every window to the first owner.
   const r = restartOver({ placement: false, instances: [
     { instanceId: 'io.ex.a-1', appId: 'io.ex.a', owner: 'member', inPool: false },
     { instanceId: 'io.ex.a-3', appId: 'io.ex.a', owner: 'owner', inPool: false },
+    { instanceId: 'io.ex.a-9', appId: 'io.ex.a', inPool: true },
   ] });
   try {
     const result = await r.restart.restart('io.ex.a');
     assert.equal(result.userId, 'owner');
     assert.equal(result.others?.[0]?.userId, 'member');
-    assert.deepEqual(r.order.filter((x) => x.startsWith('st')), ['stop io.ex.a-3', 'start io.ex.a owner', 'stop io.ex.a-1', 'start io.ex.a member']);
+    assert.deepEqual(result.oldInstanceIds, ['io.ex.a-3'], 'the owner\'s own old instance only');
+    assert.deepEqual(result.others?.[0]?.oldInstanceIds, ['io.ex.a-1']);
+    assert.ok(!r.order.some((x) => x.startsWith('stopAll')), 'never stopAll: it would merge every user');
+    assert.deepEqual(r.order.filter((x) => x.startsWith('st')), ['stop io.ex.a-9', 'stop io.ex.a-3', 'start io.ex.a owner', 'stop io.ex.a-1', 'start io.ex.a member']);
   } finally { r.off(); }
 });
