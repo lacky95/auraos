@@ -49,7 +49,6 @@ import { deleteContextKeyGrant, getContextKeyGrants, postContextKeyGrant } from 
  * An app must also REQUEST the permission in its manifest for the grant to count
  * (a Context key: declare it in `context[]`; a home sidecar: an `inheritHome`
  * template of that name in `services[]`).
- * (a Context key: declare it in `context[]`).
  *
  * D120: `context.key:<KEY|PREFIX_*>` (a Context key grant for one installation
  * and one user, `userId`, no declaration needed; a wildcard with an explicit
