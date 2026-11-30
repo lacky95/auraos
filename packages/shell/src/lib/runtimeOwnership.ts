@@ -24,7 +24,7 @@
  * the apply paths will take a fresh owner action bound to the plan id (D49),
  * revalidate, journal and audit (`runtime.adopt.*`, `runtime.gc.*`).
  */
-import type * as core from '@aura/core';
+import * as core from '@aura/core';
 import type { ownerAction } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
 import { liveRuntimesDeps, type RuntimesDeps } from './runtimes.ts';
