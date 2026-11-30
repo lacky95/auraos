@@ -172,10 +172,32 @@ test('container identity args: nothing for root; --user, cap-drop ALL, no-new-pr
   assert.throws(() => containerIdentityArgs(APP), /identity files/);
   const a = containerIdentityArgs(APP, { appDataVolume: 'vol', instanceId: 'org.a.x-2' });
   assert.deepEqual(a.slice(0, 6), ['--user', '200007:200007', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']);
-  assert.ok(a.includes('type=volume,source=vol,target=/etc/passwd,volume-subpath=aura/runtime/org.a.x-2/identity/passwd,readonly'));
-  assert.ok(a.includes('type=volume,source=vol,target=/etc/group,volume-subpath=aura/runtime/org.a.x-2/identity/group,readonly'));
+  assert.ok(a.includes('type=volume,source=vol,target=/etc/passwd,volume-subpath=aura/runtime/org.a.x-2/identity/passwd,readonly,volume-nocopy'));
+  assert.ok(a.includes('type=volume,source=vol,target=/etc/group,volume-subpath=aura/runtime/org.a.x-2/identity/group,readonly,volume-nocopy'));
   assert.ok(!a.includes('--group-add'), 'no supplementary groups');
   assert.ok(!a.some((x) => /^--cap-add/.test(x)), 'no capability added back');
+});
+
+test('identity file mounts never ask Docker to copy image content into a file subpath (Engine < 29.5, moby#52546)', () => {
+  // Live 2026-11-30 (Engine 29.1.3): every uid-1000 Terminal spawn failed with
+  // "open /var/lib/docker/tmp/safe-mountNNN: not a directory": the passwd/group
+  // file subpaths over the image's existing files went through volume copy-up.
+  const session = { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' };
+  const sets = [
+    containerIdentityArgs(APP, { appDataVolume: 'vol', instanceId: 'org.a.x-2' }),
+    containerIdentityArgs(session, { appDataVolume: 'vol', instanceId: 'com.aura.terminal-9' }),
+    sidecarIdentityArgs({ image: 'aura-base', inheritHome: true }, APP, { appDataVolume: 'vol', instanceId: 'org.b.board', baseImage: 'aura-base' }),
+  ];
+  for (const a of sets) {
+    const files = a.filter((x) => /target=\/etc\/(passwd|group),/.test(x));
+    assert.equal(files.length, 2, 'passwd and group');
+    for (const m of files) {
+      const opts = m.split(',');
+      assert.ok(opts.includes('type=volume') && opts.some((o) => o.startsWith('volume-subpath=')), m);
+      assert.ok(opts.includes('readonly'), `read-only: ${m}`);
+      assert.ok(opts.includes('volume-nocopy'), `no copy-up into a file subpath: ${m}`);
+    }
+  }
 });
 
 test('identity files: deterministic, the app account with pw_dir /home/aura, written read-only', () => {
