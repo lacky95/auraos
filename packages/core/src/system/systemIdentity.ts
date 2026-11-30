@@ -75,16 +75,43 @@ function create(dataDir: string, systemId: string, now: number): SystemIdentity 
 }
 
 /**
+ * D121 D-9: the systemId the deployment declares (`AURA_SYSTEM_ID`, written by
+ * the installer, which creates the id BEFORE any infrastructure). A derived
+ * reference, never a second identity: `system.json` stays authoritative; an
+ * empty or absent value declares nothing (every deployment before D121).
+ */
+export class SystemIdentityMismatchError extends Error {
+  readonly code = 'system-identity-mismatch';
+  constructor(readonly declared: string, readonly persisted: string | null, message: string) { super(message); this.name = 'SystemIdentityMismatchError'; }
+}
+
+/** The declared systemId, validated (an invalid declaration fails closed), or null when none is declared. */
+export function declaredSystemId(env: Record<string, string | undefined> = process.env): string | null {
+  const v = env['AURA_SYSTEM_ID'];
+  if (v === undefined || v === '') return null;
+  if (!UUID.test(v)) throw new SystemIdentityMismatchError(v, null, `AURA_SYSTEM_ID is not a canonical systemId: the deployment's declared identity is invalid (fail closed)`);
+  return v;
+}
+
+/**
  * This system's identity, created on first use. An unreadable or invalid
  * `system.json` is never overwritten silently: it throws, and the operator
  * decides (move it aside, or `aura system reidentify`). A missing private
  * key with a valid id gets a new key pair under the same id.
+ *
+ * D121 D-9: when the deployment declares a systemId, a first boot creates the
+ * identity under THAT id (nothing is minted), and a persisted id that differs
+ * from the declaration fails closed (`SystemIdentityMismatchError`).
  */
-export function ensureSystemIdentity(dataDir: string = defaultDataDir(), now: () => number = Date.now): SystemIdentity {
+export function ensureSystemIdentity(dataDir: string = defaultDataDir(), now: () => number = Date.now, declared: string | null = declaredSystemId()): SystemIdentity {
   const file = systemIdentityFile(dataDir);
-  if (!existsSync(file)) return create(dataDir, randomUUID(), now());
+  if (!existsSync(file)) return create(dataDir, declared ?? randomUUID(), now());
   const found = readIdentity(dataDir);
   if (!found) throw new Error(`${file} is not a valid system identity: move it aside or run \`aura system reidentify\` on the host`);
+  if (declared && declared !== found.systemId) {
+    throw new SystemIdentityMismatchError(declared, found.systemId,
+      `the deployment declares systemId ${declared} but ${file} holds ${found.systemId}: refusing to start (D121 D-9, fail closed). Fix the deployment's AURA_SYSTEM_ID, or restore the matching data volume`);
+  }
   if (!existsSync(systemKeyFile(dataDir))) return create(dataDir, found.systemId, found.createdAt || now());
   return found;
 }

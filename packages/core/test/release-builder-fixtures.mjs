@@ -24,6 +24,8 @@ if (a[0] === 'inspect') { console.log('running'); exit(0); }
 // install.sh: a fresh host has no aura-shell yet (FAKE_SHELL_EXISTS: one is there).
 if (a[0] === 'container' && a[1] === 'inspect') exit(env('FAKE_SHELL_EXISTS') ? 0 : 1);
 if (a[0] === 'exec') exit(a.join(' ').includes('credentialsImported') ? 1 : 0);
+// D121 O3: a fresh host has no installation network yet (install.sh's collision check and ensure_network).
+if (a[0] === 'network' && a[1] === 'inspect') exit(1);
 if (a[0] === 'pull') exit(0);
 if (a[0] === 'buildx' && a[1] === 'version') exit(env('FAKE_NO_BUILDX') ? 1 : 0);
 if (a[0] === 'image' && a[1] === 'inspect') {
