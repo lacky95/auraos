@@ -26,6 +26,18 @@ export const SETTINGS_APP_ID = 'com.aura.settings';
 /** Apps that act for a user as the owner's agents (the shell relays their calls, D89 B4). */
 export const OWNER_AGENT_APPS = new Set([TERMINAL_APP_ID, AURASHELLD_APP_ID]);
 
+/** The Console app: collects the console output of the owner's shell and every app iframe. */
+export const CONSOLE_APP_ID = 'com.aura.console';
+/**
+ * Apps whose server only the owner level reaches through the shell (decide.ts),
+ * and whose relayed calls carry the shell's relay claim (lib/access/relay.ts)
+ * so the server can refuse anything the shell did not relay (app-sdk
+ * shell-peer): the owner agents, and the Console, whose logs are the owner's
+ * (IR-3). Never an owner agent's authority: that is OWNER_AGENT_APPS alone.
+ * @type {ReadonlySet<string>}
+ */
+export const OWNER_UPSTREAM_APPS = new Set([...OWNER_AGENT_APPS, CONSOLE_APP_ID]);
+
 /**
  * Whether an instance id is one of `appId`'s instances: the app id itself or
  * `<appId>-<n>` (the kernel's naming; core `isInstanceIdOf`).
