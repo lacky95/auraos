@@ -13,10 +13,9 @@ import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  RuntimeRegistry, RuntimeSettingsStore, checkOverride, parseRuntimeRecord, runtimeSettingsRevision,
-  migrateLegacyRuntimes, decideMigration, migrationReport, resolutionOf, legacyRuntime, OsEventBus,
-} from '../dist/index.js';
+import { RuntimeRegistry, RuntimeSettingsStore, checkOverride, migrateLegacyRuntimes, decideMigration, migrationReport, resolutionOf, OsEventBus } from '../dist/index.js';
+import { parseRuntimeRecord, runtimeSettingsRevision } from '../dist/runtimes/settingsStore.js';
+import { legacyRuntime } from '../dist/runtimes/migrateLegacy.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { composeAppManager } from '../dist/system/compose.js';

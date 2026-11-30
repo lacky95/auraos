@@ -12,13 +12,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  RuntimeRegistry, builtInRuntimeRecord, requirementsOf, validateSettings, settingsDefaults, RuntimeSettingsError,
-  RuntimeSettingsStore, RuntimeChangeError, RUNTIME_POLICY_KEY, parseRuntimeRecord,
-  migrateLegacyRuntimes, decideMigration, classify, legacyRuntime,
-  RuntimeUnavailableError, RuntimeCapabilityError, RuntimeResolutionError,
-  SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey,
-} from '../dist/index.js';
+import { RuntimeRegistry, requirementsOf, settingsDefaults, RuntimeSettingsStore, RuntimeChangeError, migrateLegacyRuntimes, decideMigration, RuntimeUnavailableError, RuntimeCapabilityError, RuntimeResolutionError, SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey } from '../dist/index.js';
+import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
+import { validateSettings, RuntimeSettingsError } from '../dist/runtimes/settingsSchema.js';
+import { RUNTIME_POLICY_KEY, parseRuntimeRecord } from '../dist/runtimes/settingsStore.js';
+import { classify, legacyRuntime } from '../dist/runtimes/migrateLegacy.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';

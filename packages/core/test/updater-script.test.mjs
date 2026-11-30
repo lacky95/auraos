@@ -17,7 +17,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { composeConfigFiles, renderUpdaterScript, UPDATE_STEPS } from '../dist/index.js';
+import { composeConfigFiles, renderUpdaterScript, UPDATE_STEPS } from '../dist/updater/SelfUpdater.js';
 
 /** A fake `docker`/`git`/`curl` that answers plausibly and changes nothing. */
 function stubBin(dir) {

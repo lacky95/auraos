@@ -9,11 +9,9 @@ import '../dist/index.js';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  APPROVAL_REFUSAL_TEXT, AuraError, auraErrorOf, closestName, closestPermission, contractFindings, isKnownPermission,
-  sourceClosedBody, writeMissingIndex, MISSING_INDEX, HEALTH_IDENTITY_HINT, LIFECYCLE_GUARD_HINT,
-  healthIdentityRefusal, lifecycleStatusRefusal,
-} from '../dist/index.js';
+import { APPROVAL_REFUSAL_TEXT, AuraError, auraErrorOf, closestName, closestPermission, contractFindings, isKnownPermission, sourceClosedBody } from '../dist/index.js';
+import { writeMissingIndex, MISSING_INDEX } from '../dist/builds/tool-provision.js';
+import { HEALTH_IDENTITY_HINT, LIFECYCLE_GUARD_HINT, healthIdentityRefusal, lifecycleStatusRefusal } from '../dist/app-manager/lifecycleGate.js';
 import { SidecarIdentityError, SpecError, sidecarPermissionError } from '../dist/app-manager/sidecar-spec.js';
 import { NexusValidationError, validateStagedDir } from '../dist/nexus/Validator.js';
 

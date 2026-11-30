@@ -11,7 +11,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, V, tmp, write } from './release-fixtures.mjs';
-import { RELEASE_STEPS, renderReleaseScript } from '../dist/index.js';
+import { RELEASE_STEPS, renderReleaseScript } from '../dist/updater/SelfUpdater.js';
 
 const LAYOUT = await import(join(ROOT, 'os/release/layout.mjs'));
 const A = await import(join(ROOT, 'os/release/activate.mjs'));

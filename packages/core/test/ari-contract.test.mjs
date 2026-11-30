@@ -16,12 +16,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  ARI_VERSION, ariRefusal, healthRefusal, HEALTHY, RuntimeRegistry, RuntimeSettingsStore, RuntimeModuleError, RuntimeCapabilityError,
-  builtInRuntimeRecord, requirementsOf, requestNeeds, REQUEST_KINDS, homeRequirements, runtimeRefusal, suggestText,
-  RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, missingCapabilities, BUILTIN_RUNTIMES, RUNTIME_AUDIT_ACTIONS,
-  securityOption,
-} from '../dist/index.js';
+import { ARI_VERSION, ariRefusal, healthRefusal, HEALTHY, RuntimeRegistry, RuntimeSettingsStore, RuntimeModuleError, RuntimeCapabilityError, requirementsOf, requestNeeds, REQUEST_KINDS, runtimeRefusal, suggestText, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, missingCapabilities, BUILTIN_RUNTIMES, RUNTIME_AUDIT_ACTIONS, securityOption } from '../dist/index.js';
+import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
+import { homeRequirements } from '../dist/homes/HomeResolver.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';

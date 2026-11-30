@@ -24,12 +24,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  ARI_VERSION, RUNTIME_ID_PATTERN, RUNTIME_VERSION_PATTERN, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES,
-  RuntimeRegistry, RuntimeCapabilityError, builtInRuntimeRecord, settingsDefaults, validateSettings, healthRefusal,
-  requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch,
-  OWNERSHIP_CLASSES, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN,
-} from '../../dist/index.js';
+import { ARI_VERSION, RUNTIME_ID_PATTERN, RUNTIME_VERSION_PATTERN, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, RuntimeRegistry, RuntimeCapabilityError, settingsDefaults, healthRefusal, requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch, OWNERSHIP_CLASSES, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN } from '../../dist/index.js';
+import { builtInRuntimeRecord } from '../../dist/runtimes/registry.js';
+import { validateSettings } from '../../dist/runtimes/settingsSchema.js';
 import { buildSpawnSpec } from '../../dist/runtimes/spawnSpec.js';
 
 const EXEC_CODES = ['not-found', 'not-running', 'engine'];

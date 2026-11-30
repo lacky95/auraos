@@ -6,11 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue,
-  parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue, lifecycleStrictMode,
-  resetLifecycleStrictModeForTests,
-} from '../dist/index.js';
+import { FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue, parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue } from '../dist/index.js';
+import { lifecycleStrictMode, resetLifecycleStrictModeForTests } from '../dist/app-manager/lifecycleGate.js';
 
 function memoryRedis() {
   const data = new Map();
