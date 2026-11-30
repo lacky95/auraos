@@ -14,7 +14,11 @@
  *                                             {apply: planId}   refused (feature-unsupported) until the
  *                                                   adopt mechanics land with Phase 8 stream 8.O
  *   POST /api/admin/runtimes/ownership/gc     {dryRun: true}    the GC plan(s) (D-10), read-only
- *                                             {dryRun: false}   refused until 8.O
+ *                                             {planId, runtime?} the owner's manual run of exactly that plan
+ *                                                   (D124: permission `runtime.gc.run` through the one owner
+ *                                                   boundary `ownerAction`, fresh authentication as its own
+ *                                                   requirement; each deleted/failed item audited with the
+ *                                                   real actor; a changed state refuses: preview again)
  *
  * Reads are the owner's (route manifest). Nothing here changes a resource;
  * the apply paths will take a fresh owner action bound to the plan id (D49),
@@ -26,7 +30,7 @@ import { json } from './approvals/service.ts';
 import { liveRuntimesDeps, type RuntimesDeps } from './runtimes.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
-export type OwnershipDeps = Pick<RuntimesDeps, 'mgr'>;
+export type OwnershipDeps = Pick<RuntimesDeps, 'mgr'> & Partial<Pick<RuntimesDeps, 'ownerAction' | 'audit'>>;
 
 /** The modules that declare the group, optionally one by id. */
 function owners(deps: OwnershipDeps, runtime?: unknown): Array<{ id: string; group: core.RuntimeOwnership }> {
@@ -36,10 +40,10 @@ function owners(deps: OwnershipDeps, runtime?: unknown): Array<{ id: string; gro
 }
 
 /** One runtime's answer, or why it could not give one (the engine failed: never a guess). */
-async function each<T>(deps: OwnershipDeps, runtime: unknown, f: (g: core.RuntimeOwnership) => Promise<T>): Promise<Array<T | { runtime: string; error: string; message: string }>> {
+async function each<T>(deps: OwnershipDeps, runtime: unknown, f: (g: core.RuntimeOwnership, id: string) => Promise<T>): Promise<Array<T | { runtime: string; error: string; message: string }>> {
   const out: Array<T | { runtime: string; error: string; message: string }> = [];
   for (const { id, group } of owners(deps, runtime)) {
-    try { out.push(await f(group)); } catch (e) {
+    try { out.push(await f(group, id)); } catch (e) {
       console.warn(`[runtimes] ownership on ${id} failed: ${(e as Error).message}`);
       out.push({ runtime: id, error: 'runtime-unavailable', message: `runtime ${id} could not read its resources` });
     }
@@ -96,12 +100,50 @@ export async function postAdopt(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps
   return json({ plans: await each(deps, runtime, (g) => g.adoptPreview({ ...(list ? { refs: list } : {}), ...(legacy ? { legacy: true } : {}), evidence: { instanceIds } })) });
 }
 
-/** POST gc: `{dryRun: true}` the plan; anything else refused until 8.O. */
+/** Each runtime's stored settings (OQ-1: retention lives in the runtime settings schema); unreadable: defaults. */
+async function settingsReader(deps: OwnershipDeps): Promise<(runtimeId: string) => Readonly<Record<string, unknown>> | null> {
+  try {
+    const record = await deps.mgr.runtimeSettings.get();
+    return (id) => { try { return deps.mgr.runtimes.settingsOf(id, record); } catch { return null; } };
+  } catch { return () => null; }
+}
+
+/**
+ * POST gc: `{dryRun: true}` the plan per runtime (read-only); `{planId, runtime?}` the owner's run of
+ * exactly that plan. Required = this kernel's desired instances (D-10: the kernel defines what is required).
+ */
 export async function postGc(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps()): Promise<Response> {
   const body = await readBody(ctx);
   if (body instanceof Response) return body;
-  if (body['dryRun'] !== true) return notYet('aura runtime gc (apply)');
-  // Required = this kernel's desired instances (D-10: the kernel defines what is required).
   const instanceIds = deps.mgr.getAllInstances().filter((i) => i.state !== 'destroyed').map((i) => i.instanceId);
-  return json({ plans: await each(deps, body['runtime'], (g) => g.gcPlan({ instanceIds })) });
+  const runtime = body['runtime'];
+  if (runtime !== undefined && typeof runtime !== 'string') return json({ error: 'invalid-request', message: 'runtime must be a runtime id' }, 400);
+  const settingsOf = await settingsReader(deps);
+  if (body['dryRun'] === true) {
+    return json({ plans: await each(deps, runtime, (g, id) => g.gcPlan({ instanceIds, cause: 'manual', retention: core.retentionOf(settingsOf(id)) })) });
+  }
+  const planId = body['planId'];
+  if (typeof planId !== 'string' || !/^[0-9a-f]{32}$/.test(planId)) {
+    return json({ error: 'invalid-request', message: 'expected { dryRun: true } or { planId: <the plan id of aura runtime gc --dry-run>, runtime? }' }, 400);
+  }
+  if (!deps.ownerAction || !deps.audit) return notYet('aura runtime gc (apply)');
+  const targets = owners(deps, runtime).filter((o) => typeof o.group.gc === 'function');
+  if (!targets.length) return notYet('aura runtime gc on this runtime');
+  if (targets.length > 1) return json({ error: 'invalid-request', message: 'a plan id belongs to one runtime: name it (--runtime)' }, 400);
+  // D124: one authorization boundary, a stable permission id, fresh authentication as a separate requirement.
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', level: 'fresh',
+    payload: { runtimeGc: { permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.gc, planId, runtime: runtime ?? null } },
+    title: `Runtime GC: delete the resources of plan ${planId.slice(0, 12)}`,
+    details: ['Only this installation\'s own resources that nothing requires: exited workloads, orphaned sidecars, unused instance networks, failed build temps.',
+      'Never volumes, images, foreign or ambiguous resources. A changed state refuses the run.'],
+  });
+  if (actor instanceof Response) return actor;
+  const audit = deps.audit;
+  const results = await core.runRuntimeGc({
+    modules: () => targets.map((t) => ({ descriptor: { id: t.id }, ownership: t.group })),
+    settingsOf,
+    audit: (action, outcome, detail) => audit(actor, action, { target: `runtime:${String(detail['runtime'])}`, outcome, detail: { ...detail, permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.gc } }),
+  }, { instanceIds, cause: 'manual', planId });
+  return json({ results }, results.some((r) => r.refused) ? 409 : 200);
 }

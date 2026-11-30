@@ -69,12 +69,41 @@ test('D121 adopt --legacy: a runtime with the inventory answers one inventory (c
   assert.equal(body.plans[0].planId, 'p', 'plans stay the claim plans (older clients)');
 });
 
-test('D121 gc: only the dry run; required = the kernel\'s live instances', async () => {
+test('D121 gc: the dry run per runtime with the kernel\'s live instances as required and the stored retention; a bad body is refused', async () => {
   const { d, seen } = deps();
   assert.equal((await postGc(ctx({ dryRun: true }), d)).status, 200);
-  assert.deepEqual(seen[0], { op: 'gc', arg: { instanceIds: ['io.x.app-1'] } });
-  assert.equal((await postGc(ctx({}), d)).status, 501);
-  assert.equal((await postGc(ctx({ dryRun: false }), d)).status, 501);
+  assert.deepEqual(seen[0], { op: 'gc', arg: { instanceIds: ['io.x.app-1'], cause: 'manual', retention: core.retentionOf(null) } });
+  assert.equal((await postGc(ctx({}), d)).status, 400);
+  assert.equal((await postGc(ctx({ dryRun: false, planId: 'nope' }), d)).status, 400);
+});
+
+test('D121 gc run (D124): the plan id goes through the owner boundary (fresh, runtime.gc.run) before any runtime; each deleted item is audited with the real actor', async () => {
+  const PLAN = 'a'.repeat(32);
+  const { d, seen } = deps();
+  const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
+  group.gc = async (req) => {
+    seen.push({ op: 'gc-run', arg: req });
+    return { planId: PLAN, runtime: 'container', systemId: OWN, guard: 'ok', cause: req.cause, items: [
+      { ref: 'container:x', name: 'aura-io.x.app-2', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'deleted' },
+      { ref: 'container:y', name: 'aura-io.x.app-3', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'kept', detail: 'running again' },
+    ] };
+  };
+  const asked: unknown[] = [];
+  const audits: Array<{ action: string; detail: Record<string, unknown> }> = [];
+  const refusing = { ...d, ownerAction: async (_c: unknown, req: unknown) => { asked.push(req); return new Response('{}', { status: 202 }); }, audit: async () => {} } as unknown as OwnershipDeps;
+  assert.equal((await postGc(ctx({ planId: PLAN }), refusing)).status, 202, 'needs approval: answered as the boundary says');
+  assert.equal(seen.filter((s) => s.op === 'gc-run').length, 0, 'no runtime was reached before authorization');
+  assert.deepEqual((asked[0] as { level: string; payload: unknown }).level, 'fresh');
+  assert.deepEqual((asked[0] as { payload: unknown }).payload, { runtimeGc: { permission: 'runtime.gc.run', planId: PLAN, runtime: null } });
+  const actor = { by: { kind: 'user', userId: 'default' }, detail: {} };
+  const allowing = { ...d, ownerAction: async () => actor, audit: async (_a: unknown, action: string, opts: { detail: Record<string, unknown> }) => { audits.push({ action, detail: opts.detail }); } } as unknown as OwnershipDeps;
+  const r = await postGc(ctx({ planId: PLAN }), allowing);
+  assert.equal(r.status, 200);
+  assert.deepEqual((seen.find((s) => s.op === 'gc-run')!.arg as { planId: string; cause: string }).planId, PLAN);
+  assert.deepEqual(audits.map((a) => a.action), ['runtime.gc.deleted', 'runtime.gc.run']);
+  assert.equal(audits[0]!.detail['classification'], 'owned');
+  assert.equal(audits[0]!.detail['cause'], 'manual');
+  assert.equal(audits[0]!.detail['permission'], 'runtime.gc.run');
 });
 
 test('D121 ownership routes: owner reads in the manifest', () => {

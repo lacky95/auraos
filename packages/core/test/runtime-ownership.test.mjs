@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   OWNERSHIP_KEYS, RUNTIME_RESOURCE_KINDS, KIND_FIELDS, ownershipMetadata, parseOwnershipMetadata, classifyOwnership, OwnershipMetadataError,
   CATEGORY_OF_CODE, RuntimeOwnershipError, runtimeRefusal, runtimeErrorBody,
+  GC_RETENTION_DEFAULTS, GC_RETENTION_FIELDS, retentionOf, runRuntimeGc, RUNTIME_OWNERSHIP_PERMISSIONS,
 } from '../dist/index.js';
 import {
   deriveScope, SCOPE_ALGORITHM, physicalNameProblem, hostnameOf, physicalName, legacyName, physical, composeProject,
@@ -331,6 +332,125 @@ test('D121 adopt preview: an active foreign owner is refused, an inactive one ne
   d.containers.find((c) => c.Id === '6'.repeat(64)).State.Status = 'exited';
   assert.equal(resolverOn(d).res.adoptPreview({ refs: [`container:${'7'.repeat(64)}`] }).items[0].refusal.code, 'needs-release');
   assert.equal(res.adoptPreview({ refs: [`container:${'1'.repeat(64)}`] }).items[0].change, 'none');
+});
+
+// ── Runtime GC (O10: D-10, OQ-1/OQ-2, the owner's GC boundary) ─────────────
+
+/** The daemon plus a mutating docker that really removes (by exact id only) and records every call. */
+function gcRig(d = daemon(), opts = {}) {
+  const rec = recordingDocker(d);
+  const mut = [];
+  const gcDocker = (args) => {
+    mut.push(args);
+    const [a, b, c] = args;
+    if (a === 'rm') {
+      const id = args[args.length - 1];
+      const i = d.containers.findIndex((x) => x.Id === id);
+      if (i < 0) throw new Error(`No such container: ${id}`);
+      if (d.containers[i].State.Status === 'running' && b !== '-f') throw new Error('cannot remove a running container');
+      d.containers.splice(i, 1);
+      return;
+    }
+    if (a === 'network' && b === 'rm') {
+      const i = d.networks.findIndex((x) => x.Id === c);
+      if (i < 0) throw new Error(`No such network: ${c}`);
+      d.networks.splice(i, 1);
+      return;
+    }
+    throw new Error(`unexpected mutating call: ${args.join(' ')}`);
+  };
+  const engine = opts.engine ? opts.engine(dockerOwnershipEngine(rec.cli)) : dockerOwnershipEngine(rec.cli);
+  const g = containerOwnership({ systemId: () => OWN, engine, self: () => SELF, gcDocker, ...(opts.now ? { now: opts.now } : {}) });
+  return { d, rec, mut, g };
+}
+
+test('O10 gc: the dry run is the apply set; deletion by exact id (rm without force, network rm); foreign, ambiguous, volumes, images untouched; idempotent', async () => {
+  const { d, rec, mut, g } = gcRig();
+  const required = { instanceIds: ['io.x.app-1', 'io.x.app-3'] };
+  const plan = await g.gcPlan({ ...required, cause: 'manual' });
+  const r = await g.gc({ ...required, cause: 'manual', planId: plan.planId });
+  assert.equal(r.refused, undefined);
+  assert.deepEqual(r.items.map((i) => [i.name, i.result, i.classification, i.cause]).sort(),
+    plan.items.map((i) => [i.name, 'deleted', 'owned', 'manual']).sort(), 'exactly the dry run, each audited-shaped');
+  assert.deepEqual(mut.map((a) => a.slice(0, a[0] === 'rm' ? 1 : 2).join(' ')).sort(), ['network rm', 'rm', 'rm']);
+  assert.ok(mut.every((a) => /^(n\d|[0-9a-f]{64})$/.test(a[a.length - 1])), 'by id, never by name');
+  assert.ok(d.containers.some((c) => c.Id === '7'.repeat(64)), 'the other installation\'s same app id stays');
+  assert.ok(d.containers.some((c) => c.Id === '8'.repeat(64)) && d.containers.some((c) => c.Id === '9'.repeat(64)), 'ambiguous stay');
+  assert.equal(d.volumes.length, 4);
+  assertReadOnly(rec.calls);
+  const again = await g.gc({ ...required, cause: 'manual' });
+  assert.deepEqual(again.items, [], 'a second run finds nothing');
+});
+
+test('O10 gc: a manual run of a stale plan is refused; a duplicate identity collects nothing', async () => {
+  const { mut, g } = gcRig();
+  const stale = await g.gc({ instanceIds: [], cause: 'manual', planId: 'f'.repeat(32) });
+  assert.equal(stale.refused.code, 'runtime-gc-plan-changed');
+  const dup = gcRig(daemon({ duplicate: true }));
+  const r = await dup.g.gc({ instanceIds: [], cause: 'reconcile' });
+  assert.equal(r.refused.code, 'runtime-duplicate-identity');
+  assert.deepEqual([...mut, ...dup.mut], []);
+});
+
+test('O10 gc: revalidation right before delete — a container running again is kept, never force-removed', async () => {
+  const flip = '3'.repeat(64);
+  const { mut, g } = gcRig(daemon(), { engine: (e) => ({ list: (t) => e.list(t), inspect: (t, id) => { const r = e.inspect(t, id); return r && id === flip ? { ...r, state: 'running' } : r; } }) });
+  const r = await g.gc({ instanceIds: ['io.x.app-1', 'io.x.app-3'], cause: 'reconcile' });
+  const it = r.items.find((i) => i.ref === `container:${flip}`);
+  assert.equal(it.result, 'kept');
+  assert.match(it.detail, /running again/);
+  assert.ok(!mut.some((a) => a.includes(flip)));
+});
+
+test('O10 gc: an orphaned sidecar (instance gone) only after the reconcile misses (OQ-1: 2), then rm -f by id; a manual run never counts a miss', async () => {
+  const d = daemon();
+  d.containers = d.containers.filter((c) => c.Id !== '1'.repeat(64)); // io.x.app-1 gone; its db sidecar runs on
+  const { mut, g } = gcRig(d);
+  const req = { instanceIds: ['io.x.app-3'] };
+  const db = `container:${'2'.repeat(64)}`;
+  const m1 = await g.gc({ ...req, cause: 'manual' });
+  assert.equal(m1.items.find((i) => i.ref === db), undefined);
+  assert.equal((await g.gcPlan({ ...req, cause: 'manual' })).protected.find((i) => i.ref === db).reason, 'orphan-grace');
+  await g.gc({ ...req, cause: 'reconcile' });
+  assert.ok(!mut.some((a) => a.includes('2'.repeat(64))), 'one miss: kept');
+  const r = await g.gc({ ...req, cause: 'reconcile' });
+  assert.equal(r.items.find((i) => i.ref === db).result, 'deleted');
+  assert.deepEqual(mut.find((a) => a.includes('2'.repeat(64))), ['rm', '-f', '2'.repeat(64)]);
+});
+
+test('O10 gc retention (OQ-1): exited workloads age from FinishedAt; an unknown exit time waits unless the retention is 0; settings fields and defaults', async () => {
+  const d = daemon();
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  d.containers.find((c) => c.Id === '3'.repeat(64)).State.FinishedAt = '2026-11-30T11:30:00Z';
+  const { g } = gcRig(d, { now: () => now });
+  const plan = await g.gcPlan({ instanceIds: ['io.x.app-1', 'io.x.app-3'], cause: 'manual', retention: { ...GC_RETENTION_DEFAULTS, exitedWorkloadMinutes: 60, unusedNetworks: false } });
+  const kept = Object.fromEntries(plan.protected.map((i) => [i.name, i.reason]));
+  assert.equal(kept['aura-io.x.app-2'], 'retention', '30 min < 60');
+  assert.equal(kept['aura-io.x.app-2--db'], 'retention', 'unknown exit time: kept while the retention is > 0');
+  assert.equal(kept['aura-1a2b3c4d-inst-io.x.app-2'], 'retention');
+  assert.deepEqual(plan.items, []);
+  assert.deepEqual(GC_RETENTION_DEFAULTS, { exitedWorkloadMinutes: 0, orphanSidecarMisses: 2, failedBuildTempHours: 24, unusedNetworks: true });
+  assert.deepEqual(retentionOf({ gcExitedWorkloadMinutes: 5, gcOrphanSidecarMisses: 0, gcUnusedNetworks: 'x' }), { ...GC_RETENTION_DEFAULTS, exitedWorkloadMinutes: 5 });
+  for (const f of Object.values(GC_RETENTION_FIELDS)) assert.ok(f.title && f.type, 'a settings field');
+});
+
+test('O10 the kernel side: runRuntimeGc passes the retention from settings and audits each deleted item (identity, classification, cause, result) plus the run', async () => {
+  const audits = [];
+  let seenRetention = null;
+  const modules = [{ descriptor: { id: 'container' }, ownership: { gc: async (req) => {
+    seenRetention = req.retention;
+    return { planId: 'p', runtime: 'container', systemId: OWN, guard: 'ok', cause: req.cause, items: [
+      { ref: 'container:x', name: 'aura-io.x.app-2', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'deleted' },
+      { ref: 'container:y', name: 'aura-io.x.app-4', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'gone' },
+    ] };
+  } } }, { descriptor: { id: 'proot' } }];
+  const out = await runRuntimeGc({ modules: () => modules, settingsOf: () => ({ gcOrphanSidecarMisses: 5 }), audit: (action, outcome, detail) => { audits.push({ action, outcome, detail }); } },
+    { instanceIds: [], cause: 'uninstall' });
+  assert.equal(out.length, 1, 'a runtime without gc is not asked');
+  assert.equal(seenRetention.orphanSidecarMisses, 5);
+  assert.deepEqual(audits.map((a) => a.action), ['runtime.gc.deleted', 'runtime.gc.run']);
+  assert.deepEqual([audits[0].detail.ref, audits[0].detail.classification, audits[0].detail.cause, audits[0].detail.result], ['container:x', 'owned', 'uninstall', 'deleted']);
+  assert.equal(RUNTIME_OWNERSHIP_PERMISSIONS.gc, 'runtime.gc.run');
 });
 
 // ── Reidentify preview and refusal (O8, D-8) ────────────────────────────────

@@ -26,11 +26,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   OWNERSHIP_KEYS, ASSOCIATION_KEYS, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN, classifyOwnership, countByClass, runtimeOwnershipDigest, ownershipMetadata,
-  type AdoptEvidence, type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
+  GC_RETENTION_DEFAULTS, type AdoptEvidence, type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
   type InventoryRequest, type LegacyInventory, type OwnershipGuard, type OwnershipInput, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
 } from '../ownership.js';
 import { containerName, sidecarContainerName } from './names.js';
 import { RuntimeOwnershipError } from '../types.js';
+import { containerGc, type GcDockerCli } from './gc.js';
 
 // ─── Scope and physical names (D-3) ──────────────────────────────────────────
 
@@ -138,6 +139,8 @@ export interface EngineResource {
   labels: Record<string, string>;
   /** Containers: Docker's state (`running`, `exited`, …). */
   state?: string;
+  /** Containers: when it last exited (epoch ms; absent: never, or unknown). GC retention ages from it. */
+  finishedAt?: number;
   /** Containers: the volumes it mounts. */
   mounts?: Array<{ name: string; destination: string }>;
   /** Containers: the networks it joined. Networks: the container ids on it. */
@@ -166,7 +169,7 @@ export const READ_ONLY_DOCKER_VERBS: ReadonlyArray<readonly string[]> = Object.f
 ]);
 
 type Inspect = Record<string, unknown> & { Id?: string; Name?: string; Labels?: Record<string, string> | null; Config?: { Labels?: Record<string, string> | null };
-  State?: { Status?: string }; Mounts?: Array<{ Type?: string; Name?: string; Destination?: string }>;
+  State?: { Status?: string; FinishedAt?: string }; Mounts?: Array<{ Type?: string; Name?: string; Destination?: string }>;
   NetworkSettings?: { Networks?: Record<string, unknown> }; Containers?: Record<string, unknown> | null; RepoTags?: string[] | null };
 
 function fromInspect(type: EngineType, o: Inspect): EngineResource {
@@ -176,6 +179,9 @@ function fromInspect(type: EngineType, o: Inspect): EngineResource {
   const r: EngineResource = { type, id, name, labels };
   if (type === 'container') {
     r.state = o.State?.Status ?? 'unknown';
+    const fin = Date.parse(String(o.State?.FinishedAt ?? ''));
+    // Docker writes 0001-01-01T00:00:00Z for a container that never exited.
+    if (Number.isFinite(fin) && fin > 0) r.finishedAt = fin;
     r.mounts = (o.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => ({ name: String(m.Name), destination: String(m.Destination ?? '') }));
     r.networks = Object.keys(o.NetworkSettings?.Networks ?? {});
   }
@@ -292,13 +298,18 @@ export interface ContainerResolver {
   guard(found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipGuard;
   report(): RuntimeOwnershipReport;
   adoptPreview(req: AdoptPreviewRequest, found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): AdoptPlan;
-  gcPlan(required: GcRequired, found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): GcPlan;
+  gcPlan(required: GcRequired, found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>, opts?: GcPlanOptions): GcPlan;
+  /** The owned running sidecars whose instance is neither required nor running (orphan candidates; refs). */
+  orphanSidecars(required: GcRequired, found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): string[];
   /** The D-4 claim inventory: classification, legacy claim, unreferenced ambiguous, GC dry run, from ONE discovery. */
   inventory(req: InventoryRequest): LegacyInventory;
 }
 
 /** The volume a container mounts at `/data` (the installation's data volume for a shell or a tool). */
 const dataVolumeOf = (e?: EngineResource): string | undefined => e?.mounts?.find((m) => m.destination === '/data')?.name;
+
+/** The runtime-side state of a GC plan: the consecutive reconcile misses per orphan candidate, and the clock. */
+export interface GcPlanOptions { misses?: ReadonlyMap<string, number>; now?: number }
 
 const WORKLOADS: ReadonlySet<RuntimeResourceKind> = new Set(['shell', 'instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater']);
 const strip = <T extends { engine: EngineResource }>(r: T): Omit<T, 'engine'> => { const { engine: _e, ...rest } = r; return rest; };
@@ -505,25 +516,45 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     };
   };
 
-  const gcPlan = (required: GcRequired, found = discover()): GcPlan => {
+  const orphanSidecars = (required: GcRequired, found = discover()): string[] => {
+    const reqInstances = new Set(required.instanceIds ?? []);
+    const runningInstances = new Set(found.filter((r) => isContainer(r) && r.class === 'owned' && r.kind === 'instance' && r.state === 'running' && r.logical)
+      .map((r) => r.logical as string));
+    return found.filter((r) => isContainer(r) && r.class === 'owned' && r.kind === 'sidecar' && r.state === 'running'
+      && r.parent && !reqInstances.has(r.parent) && !runningInstances.has(r.parent)).map((r) => r.ref);
+  };
+
+  const gcPlan = (required: GcRequired, found = discover(), opts: GcPlanOptions = {}): GcPlan => {
     const g = guard(found);
+    const retention = required.retention ?? GC_RETENTION_DEFAULTS;
+    const now = opts.now ?? Date.now();
     const reqInstances = new Set(required.instanceIds ?? []);
     const reqRefs = new Set(required.refs ?? []);
+    const orphans = new Set(orphanSidecars(required, found));
     const items: GcPlanItem[] = [];
     const kept: GcPlanItem[] = [];
     const entry = (r: OwnershipResource, reason: string): GcPlanItem => ({ ref: r.ref, name: r.name, kind: r.kind, ...(r.logical ? { logical: r.logical } : {}), reason });
     const runningMembers = new Set(found.filter((r) => r.engine.type === 'container' && r.state === 'running').map((r) => r.engine.id));
+    /** Old enough (retention); an unknown exit time is old enough only when the retention is 0 (fail safe). */
+    const aged = (e: EngineResource, ms: number) => (ms <= 0 ? true : e.finishedAt !== undefined && now - e.finishedAt >= ms);
     for (const r of found) {
       if (r.class !== 'owned') continue;
       if (reqRefs.has(r.ref)) { kept.push(entry(r, 'required')); continue; }
       if (r.kind === 'volume') { kept.push(entry(r, 'persistent-data')); continue; }
       if (r.kind === 'image') { kept.push(entry(r, 'release-records')); continue; }
-      if (r.kind === 'shell' || r.kind === 'session-broker') { kept.push(entry(r, 'infrastructure')); continue; }
+      if (r.kind === 'shell' || r.kind === 'session-broker' || r.kind === 'updater') { kept.push(entry(r, 'infrastructure')); continue; }
       if (WORKLOADS.has(r.kind)) {
         const instance = r.kind === 'instance' ? r.logical : r.parent;
-        if (r.state === 'running' || r.state === 'restarting' || r.state === 'paused') kept.push(entry(r, 'active'));
-        else if (instance && reqInstances.has(instance)) kept.push(entry(r, 'required-instance'));
-        else items.push(entry(r, 'exited-unreferenced'));
+        if (r.state === 'running' || r.state === 'restarting' || r.state === 'paused') {
+          if (!orphans.has(r.ref)) kept.push(entry(r, 'active'));
+          else if ((opts.misses?.get(r.ref) ?? 0) >= retention.orphanSidecarMisses) items.push(entry(r, 'orphan-sidecar'));
+          else kept.push(entry(r, 'orphan-grace'));
+        } else if (instance && reqInstances.has(instance)) kept.push(entry(r, 'required-instance'));
+        else if (r.kind === 'builder') {
+          if (aged(r.engine, retention.failedBuildTempHours * 3_600_000)) items.push(entry(r, 'failed-build-temp'));
+          else kept.push(entry(r, 'retention'));
+        } else if (aged(r.engine, retention.exitedWorkloadMinutes * 60_000)) items.push(entry(r, 'exited-unreferenced'));
+        else kept.push(entry(r, 'retention'));
         continue;
       }
       if (r.kind === 'network') {
@@ -531,6 +562,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
         if (k !== 'inst' || !id) kept.push(entry(r, k === 'term' ? 'user-network' : 'infrastructure'));
         else if (reqInstances.has(id)) kept.push(entry(r, 'required-instance'));
         else if ((r.engine.members ?? []).some((m) => runningMembers.has(m))) kept.push(entry(r, 'active'));
+        else if (!retention.unusedNetworks) kept.push(entry(r, 'retention'));
         else items.push(entry(r, 'unused-network'));
       }
     }
@@ -538,7 +570,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     // A non-ok guard collects nothing (D-7); the plan still shows what would be.
     const apply = g.state === 'ok' ? items : [];
     return {
-      planId: runtimeOwnershipDigest({ runtime: 'container', systemId, guard: g.state, items: apply.map((i) => i.ref), kept: kept.map((i) => [i.ref, i.reason]) }),
+      planId: runtimeOwnershipDigest({ runtime: 'container', systemId, guard: g.state, items: apply.map((i) => [i.ref, i.reason]), kept: kept.map((i) => [i.ref, i.reason]) }),
       runtime: 'container', systemId, guard: g.state, items: apply, protected: kept, skipped,
     };
   };
@@ -582,7 +614,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     physical: (input) => physical({ ...input, systemId } as OwnershipInput, scope),
     classify, discover,
     listOwned: (kind) => discover().filter((r) => r.class === 'owned' && (!kind || r.kind === kind)),
-    inspectOwned, collisions, assertCreatable, guard, report, adoptPreview, gcPlan, inventory,
+    inspectOwned, collisions, assertCreatable, guard, report, adoptPreview, gcPlan, orphanSidecars, inventory,
   };
 }
 
@@ -598,19 +630,27 @@ export interface ContainerOwnershipDeps {
   selfRole?: 'shell' | 'tool';
   /** The data dir whose persisted state is D-4 evidence (default `$AURA_DATA_DIR`, else `/data`). */
   dataDir?: () => string;
+  /** GC's mutating docker (default: the docker CLI; `rm`, `network rm` only). */
+  gcDocker?: GcDockerCli;
+  now?: () => number;
 }
 
 /** The container module's `ownership` group: every call resolves afresh (no cached ownership). */
 export function containerOwnership(deps: ContainerOwnershipDeps): RuntimeOwnership {
+  const engine = () => deps.engine ?? dockerOwnershipEngine();
   const resolver = () => createContainerResolver({
-    systemId: deps.systemId(), engine: deps.engine ?? dockerOwnershipEngine(),
+    systemId: deps.systemId(), engine: engine(),
     self: deps.self ? deps.self() : selfContainerId(), claims: deps.claims?.() ?? new Set(),
     ...(deps.selfRole ? { selfRole: deps.selfRole } : {}),
   });
+  // D-10: GC is this runtime's own member of the group (one instance per module: the orphan miss counts).
+  const collector = containerGc({ resolver, engine, ...(deps.gcDocker ? { docker: deps.gcDocker } : {}), ...(deps.now ? { now: deps.now } : {}) });
   return {
+    gc: collector.gc,
     report: async () => resolver().report(),
     adoptPreview: async (req) => resolver().adoptPreview(req),
-    gcPlan: async (required) => resolver().gcPlan(required),
+    // The dry run sees the same miss counts and clock as a run: its plan id is the one a run applies.
+    gcPlan: async (required) => resolver().gcPlan(required, undefined, { misses: collector.misses(), now: deps.now ? deps.now() : Date.now() }),
     // The kernel's live records plus the persisted ones: legacy survivors are not adopted (F1), so the
     // kernel's instance list alone never names them.
     inventory: async (req) => {

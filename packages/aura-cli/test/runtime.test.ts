@@ -51,7 +51,7 @@ test('the command tree: ls, show, set, enable, disable, default, check, override
   assert.deepEqual(rt.commands.map((c) => c.name()).sort(),
     ['adopt', 'check', 'default', 'disable', 'enable', 'gc', 'ls', 'migrate', 'override', 'ownership', 'set', 'show']);
   const gc = rt.commands.find((c) => c.name() === 'gc')!;
-  assert.ok(gc.options.some((o) => o.long === '--dry-run'), 'gc --dry-run');
+  assert.ok(gc.options.some((o) => o.long === '--dry-run') && gc.options.some((o) => o.long === '--apply'), 'gc --dry-run, --apply');
   const adopt = rt.commands.find((c) => c.name() === 'adopt')!;
   assert.deepEqual(adopt.options.map((o) => o.long).filter((l) => ['--preview', '--legacy', '--apply'].includes(l!)).sort(), ['--apply', '--legacy', '--preview']);
   // D121 O9/O11: the D-4 inventory runs read-only without a shell (the release ctl container).

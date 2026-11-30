@@ -23,7 +23,8 @@
  *                                           collisions and the duplicate-identity guard (read-only)
  *   aura runtime adopt --preview <ref…> | --legacy [-o json]   the read-only adopt plan (D-6, D-4);
  *                                           `--apply <plan-id>` is refused until Phase 8 stream 8.O
- *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; apply after 8.O
+ *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; `--apply <plan-id>` runs
+ *                                           exactly that plan (owner, fresh; D124 runtime.gc.run)
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
@@ -356,6 +357,7 @@ const indent = (t: string) => t.split('\n').map((l) => `  ${l}`).join('\n');
 function printGc(p: GcPlanView): void {
   console.log(color.bold(`GC dry run`) + color.dim(` (plan ${p.planId}, guard ${p.guard}): ${p.items.length} would be deleted, ${p.protected.length} kept; never collected: foreign ${p.skipped.foreign}, ambiguous ${p.skipped.ambiguous}`));
   if (p.items.length) console.log(indent(table(p.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, REF: shortRef(i.ref) })))));
+  if (p.items.length && p.guard === 'ok') console.log(color.dim(`  run it: aura runtime gc --apply ${p.planId} --runtime ${p.runtime}`));
   const kept: Record<string, number> = {};
   for (const i of p.protected) kept[i.reason] = (kept[i.reason] ?? 0) + 1;
   if (p.protected.length) console.log(color.dim(`  kept: ${Object.entries(kept).map(([k, n]) => `${k} ${n}`).join(', ')}`));
@@ -428,10 +430,23 @@ async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; r
   console.log(color.dim('\nA preview changes nothing. Applying a plan (owner approval bound to the plan id) lands with Phase 8 stream 8.O.'));
 }
 
-async function gc(o: { dryRun?: boolean; runtime?: string; output: string } & OfflineOpts): Promise<void> {
+interface GcResultView {
+  planId: string; runtime: string; cause: string; refused?: { code: string; message: string };
+  items: Array<{ ref: string; name: string; kind: string; reason: string; result: string; detail?: string }>;
+}
+
+async function gc(o: { dryRun?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts): Promise<void> {
   if (!o.dryRun) {
     if (o.offline) fail('--offline is read-only: aura runtime gc --dry-run --offline');
-    await change('gc', () => api.post(`${ROUTE}/ownership/gc`, { dryRun: false }));
+    if (!o.apply) fail('aura runtime gc --dry-run shows the plan; aura runtime gc --apply <plan-id> runs exactly that plan (owner, fresh)');
+    const r = await change('gc', () => api.post<{ results: GcResultView[] }>(`${ROUTE}/ownership/gc`, { planId: o.apply, ...(o.runtime ? { runtime: o.runtime } : {}) }));
+    if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+    for (const res of r.results) {
+      if (res.refused) { console.log(color.yellow(`${res.runtime}: ${res.refused.code}: ${res.refused.message}`)); process.exitCode = 1; continue; }
+      console.log(color.bold(res.runtime) + color.dim(` plan ${res.planId}: ${res.items.filter((i) => i.result === 'deleted').length} deleted`));
+      if (res.items.length) console.log(indent(table(res.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, RESULT: i.result, DETAIL: i.detail ?? '-' })))));
+      if (res.items.some((i) => i.result === 'failed')) process.exitCode = 1;
+    }
     return;
   }
   if (o.offline) {
@@ -578,11 +593,12 @@ export function registerRuntime(program: Command): void {
     .option('-o, --output <fmt>', 'table | json', 'table'))
     .action(async (refs: string[], o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => adopt(o, refs ?? []));
 
-  offlineOpts(rt.command('gc').description('D121: collect owned runtime resources nothing requires (exited workloads, unused instance networks). Never volumes, images, foreign or ambiguous resources.')
+  offlineOpts(rt.command('gc').description('D121: collect this installation\'s runtime resources nothing requires (exited workloads, orphaned sidecars, unused instance networks, failed build temps). Never volumes, images, foreign or ambiguous resources.')
     .option('--dry-run', 'Show what would be collected (read-only)')
+    .option('--apply <plan-id>', 'Collect exactly the plan the dry run showed (owner approval, fresh; a changed state refuses)')
     .option('--runtime <id>', 'Only this runtime')
     .option('-o, --output <fmt>', 'table | json', 'table'))
-    .action(async (o: { dryRun?: boolean; runtime?: string; output: string } & OfflineOpts) => gc(o));
+    .action(async (o: { dryRun?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => gc(o));
 
   rt.command('migrate').description('The open runtime migration decisions (D75): apps that do not start until you decide.')
     .option('--adopt-default <app>', 'Run the app on the default runtime (recommended)')

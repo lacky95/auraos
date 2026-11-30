@@ -359,16 +359,17 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/runtimes/migrate': {
     methods: { POST: ownerManages('A D75 runtime migration decision: the owner decides with the password (fresh).') },
   },
-  // D121 (O9/O10 skeleton): runtime resource ownership. Read-only: the report, the adopt preview, the GC dry run.
-  // The apply paths are refused until 8.O; they will be the owner's at `fresh`, bound to the plan id.
+  // D121 O9/O10: runtime resource ownership. The report and the adopt preview are reads; adopt apply is refused
+  // until its milestone; GC runs are the owner's at `fresh`, bound to the plan id.
   '/api/admin/runtimes/ownership': {
     methods: { GET: rule(OWNER, 'system', why('Owned / foreign / ambiguous runtime resources (`aura runtime ownership`): read-only, an owner view.')) },
   },
   '/api/admin/runtimes/ownership/adopt': {
     methods: { POST: rule(OWNER, 'system', why('The adopt preview (`aura runtime adopt --preview`): read-only; apply is refused until 8.O.')) },
   },
+  // The run itself: ownerAction (D124 `runtime.gc.run`, fresh), the owner's or the System Terminal's with the owner's approval.
   '/api/admin/runtimes/ownership/gc': {
-    methods: { POST: rule(OWNER, 'system', why('The runtime GC dry run (`aura runtime gc --dry-run`): read-only; apply is refused until 8.O.')) },
+    methods: { POST: ownerManages('The runtime GC dry run (`aura runtime gc --dry-run`, read-only) and the owner\'s run of exactly a previewed plan (fresh; permission runtime.gc.run).') },
   },
   // D29: the owner's trusted terminal acts for the owner, so `aura enable|disable app` works from it.
   '/api/admin/apps/enabled': {
