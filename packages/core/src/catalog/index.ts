@@ -10,6 +10,7 @@ export * from './types.js';
 export { CATALOG_KV_PREFIXES, ENABLED_KEY } from './keys.js';
 export { AppRegistry, type AppRegistryOptions } from './AppRegistry.js';
 export { AppCatalogService, type CatalogOptions, type InstallRecoveryOutcome } from './AppCatalog.js';
+export { appDisabledError } from './errors.js';
 export {
   MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, editManifestOverlay, manifestOverlayPath,
   mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, writeManifestOverlay,

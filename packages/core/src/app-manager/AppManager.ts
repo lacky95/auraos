@@ -58,7 +58,6 @@ import { AdminAudit } from '../auth/AdminAudit.js';
 import {
   CONTRACT_AUDIT_ACTIONS, declaredSetupKeys, operationalBlock, OperationalBlockError, operationalBlockOf, setupEngineMissing, setupGateBlock, type OperationalBlock,
 } from '../contract/types.js';
-import { AuraError } from '../errors/auraError.js';
 import type { SetupEngine, SetupGateDecision } from '../setup/ports.js';
 import type { AuthServices } from '../auth/services.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
@@ -108,7 +107,9 @@ import type { ScopeDefinition, ScopeId, ScopedManifest } from '../scopes/types.j
 import { readOriginId } from './AppIdentity.js';
 import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
 import { appSourceFingerprint } from '../app-hosts/sourceFingerprint.js';
-import { PREVIEW_IDLE_MS, previewTitle } from './preview.js';
+import { PREVIEW_IDLE_MS, createPreviewService, previewTitle, type PreviewService } from '../previews/index.js';
+import { createServiceSupervisor, type ServiceSupervisor } from '../supervisor/index.js';
+import { appDisabledError } from '../catalog/index.js';
 import type {
   MaintenanceReason, MaintenanceRefusal, MaintenanceSession, MaintenanceStartOptions, MaintenanceStartResult, StopReason,
   UpdateInstanceOptions, UpdateInstanceOutcome,
@@ -118,7 +119,6 @@ import type { AuraErrorBody } from '../errors/contracts.js';
 import { MOUNT_DIR_NAME } from './MountManager.js';
 import { layout as releaseLayout } from '../release/paths.js';
 
-const RECONCILE_INTERVAL_MS = 5_000;
 const ERROR_GRACE_MS        = 30_000;
 
 /** The latched identity of an adopted container from its `Config.User` (P5-3). */
@@ -196,15 +196,6 @@ export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'ru
   return { runAs: range === 'owner' || range === 'user' ? 'user' : 'app', uid, gid };
 }
 
-/** A disabled app refuses launches: 409 `app-disabled` with the way to enable it (D105 Pass B, review row 24). */
-function appDisabledError(appId: string): AuraError {
-  return new AuraError(409, {
-    error: 'app-disabled', category: 'conflict', target: appId,
-    message: `App ${appId} is disabled.`,
-    hint: `Enable it from Settings → Apps or run \`aura enable app ${appId}\`.`,
-  });
-}
-
 /** The auth services the kernel uses, as the composition point hands them in. */
 export type KernelAuthServices = Pick<AuthServices, 'grants' | 'identity' | 'users' | 'audit' | 'securityPolicy'>;
 
@@ -260,8 +251,8 @@ export class AppManager {
   private nextInstanceNum = new Map<string, number>();
   private activities = new Map<string, AppActivity>();
   private nextActivityNum = new Map<string, number>();
-  /** Previews (Track P) without a window: since when (reapIdlePreviews). */
-  private readonly previewIdleSince = new Map<string, number>();
+  /** D3: preview instances of patch workspaces (previews/). */
+  private readonly previews: PreviewService;
   readonly permissions: PermissionManager;
   readonly providers:   ContentProviderRegistry;
   readonly intents:     IntentResolver;
@@ -291,8 +282,8 @@ export class AppManager {
   /** PRoot's `/`. Kept so the lib restore pass can re-stage into it. */
   private baseRootfs: string;
   private scopeRegistry: ScopeRegistry;
-  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
-  private reconcileRunning = false;
+  /** D3: services, autostart, warm-pool refill and the reconciler timer (supervisor/). */
+  private readonly supervisor: ServiceSupervisor;
   /**
    * The boot scan for surviving containers failed: who survived is unknown.
    * Until a reconciler pass adopts them, nothing is reaped as an orphan.
@@ -306,11 +297,6 @@ export class AppManager {
   private sidecarAbsence = new Map<string, number>();
   /** Sidecars kept running across a restart/crash of their instance (sidecarParking.ts). */
   private readonly sidecarParking = new SidecarParking();
-  // Pool refills currently in flight per appId. The "pool" itself is just the
-  // subset of `instances` with `inPool === true`; we don't keep a separate
-  // queue (avoids stale instanceId references when a pool member dies). The
-  // refill counter prevents over-spawning when many slots open simultaneously.
-  private refillInFlight = new Map<string, number>();
   /** D5: installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
   private readonly catalog: AppCatalogService;
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
@@ -712,6 +698,59 @@ export class AppManager {
       },
       catalog: { getManifest: (appId) => this.registry.getById(appId) },
     }) : NO_FLIGHT;
+    // D3: previews and the supervisor over the state AppManager still owns (instances, pool membership, activities; D7 composes them).
+    const lookup = {
+      getInstance: (id: string) => this.getInstance(id),
+      getInstancesByApp: (appId: string) => this.getInstancesByApp(appId),
+      getAllInstances: () => this.getAllInstances(),
+      instanceHome: (id: string) => this.instanceHomes.get(id) ?? null,
+    };
+    this.previews = createPreviewService({
+      lifecycle: {
+        ...lookup,
+        spawnPreview: (appId, preview) => this.spawnInstance(appId, { inPool: false, preview }),
+        stop: (id, o) => this.stop(id, o),
+        forceKill: (id) => this.forceKill(id),
+        claimHostSlot: (appId, id) => this.claimHostSlot(appId, id),
+      },
+      activities: { getActivitiesByInstance: (id) => this.getActivitiesByInstance(id) },
+      catalog: {
+        getManifest: (appId) => this.catalog.getManifest(appId),
+        appDataDir: (appId) => {
+          const manifest = this.catalog.getManifest(appId);
+          return manifest ? join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId) : null;
+        },
+      },
+    });
+    this.supervisor = createServiceSupervisor({
+      lifecycle: {
+        ...lookup,
+        start: (appId, o) => this.start(appId, o),
+        stop: (id, o) => this.stop(id, o),
+        spawnService: (appId, o) => this.spawnInstance(appId, { inPool: false, userId: o.userId }),
+        spawnPoolMember: (appId) => this.spawnInstance(appId, { inPool: true }).catch((err) => {
+          if (err instanceof PrivateHomePoolSkip) return null;   // not a failure: such an app has no pool
+          throw err;
+        }),
+        refillPaused: (appId) => this.uninstalling.has(appId) || this.maintenanceBusy.has(appId),
+        // Pool membership is instance state (app-manager): the idle members of an app.
+        poolSize: (appId) => {
+          let n = 0;
+          for (const i of this.instances.values()) {
+            if (i.appId === appId && i.inPool) n++;
+          }
+          return n;
+        },
+        reconcileInstances: () => this.reconcileInstances(),
+      },
+      catalog: {
+        getManifests: () => this.catalog.getManifests(),
+        getManifest: (appId) => this.catalog.getManifest(appId),
+        isEnabled: (appId) => this.isEnabled(appId),
+      },
+      previews: { reapIdlePreviews: () => this.reapIdlePreviews() },
+      get setup() { return mgr.setup; },
+    });
     // services[].prePull: fetch template images as soon as an app is
     // installed (init() covers the apps already loaded at boot).
     OsEventBus.on('app:installed', ({ appId }) => {
@@ -1766,49 +1805,15 @@ export class AppManager {
     await this.migrateContext();
     // 5b RS (D73, D77): after the D75 migration and the Context migration, so a respawn resolves like any start.
     this.respawnFromRecord(respawn);
-    this.startReconciler();
+    this.supervisor.startReconciler();
     // Background, missing images only — never delays boot.
     for (const m of this.registry.getAll()) {
       if (m.services?.some((x) => x.prePull)) void this.osSidecars.prePull(m);
     }
-    // Kick off warm-pool fills for opted-in apps (non-blocking — init returns
-    // immediately, pool members spawn in the background). The reconciler tops
-    // up later if any of these fail or die.
-    for (const m of this.registry.getAll()) {
-      if (!this.isEnabled(m.id)) continue;
-      if (m.warmPool > 0 && m.instanceMode === 'multi') {
-        for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(m.id);
-      }
-    }
     // D108: the setup engine resumes runs a restart interrupted and watches for revoked authorizations.
     this.setup?.start();
-    // Auto-start every Service component. Independent of the warm-pool path —
-    // services aren't pre-staged copies of a user-facing app, they ARE the
-    // running backend. The reconciler crash-recovers them on the same loop it
-    // already uses for orphan reaping, so we don't need a dedicated supervisor.
-    for (const m of this.registry.getAll()) {
-      if (m.componentType !== 'service') continue;
-      if (!this.isEnabled(m.id)) { console.log(`[AppManager] skipping disabled service ${m.id}`); continue; }
-      if (this.skipBlocked(m, 'service')) continue;
-      console.log(`[AppManager] starting service ${m.id}`);
-      this.startService(m.id).catch((err) => {
-        console.error(`[AppManager] service ${m.id} failed to start: ${(err as Error).message}`);
-      });
-    }
-    // Auto-start non-service apps that declared autoStart=true (e.g. Settings,
-    // whose content providers /api/data/{theme,workspaces,layouts} are read
-    // by the shell SSR and every iframe-side OsClient). Without this they 404
-    // on every cold load until the user happens to open the app manually.
-    for (const m of this.registry.getAll()) {
-      if (m.componentType === 'service') continue; // already handled above
-      if (!m.autoStart) continue;
-      if (!this.isEnabled(m.id)) { console.log(`[AppManager] skipping disabled autoStart ${m.id}`); continue; }
-      if (this.skipBlocked(m, 'autoStart')) continue;
-      console.log(`[AppManager] auto-starting ${m.id}`);
-      this.start(m.id).catch((err) => {
-        console.error(`[AppManager] autoStart ${m.id} failed: ${(err as Error).message}`);
-      });
-    }
+    // D3: the warm-pool kick-off, every enabled service, then every autoStart app (supervisor/).
+    await this.supervisor.startServices();
 
     // The local OCI registry is seeded with @aura/* by the shell after init()
     // (packages/shell/src/lib/sdkBootstrap.ts — every boot, skips by digest,
@@ -1998,10 +2003,7 @@ export class AppManager {
    * fresh instance against the latest @aura/core code.
    */
   dispose(): void {
-    if (this.reconcileTimer) {
-      clearInterval(this.reconcileTimer);
-      this.reconcileTimer = null;
-    }
+    this.supervisor.dispose();
   }
 
   /**
@@ -2151,67 +2153,13 @@ export class AppManager {
     try { return await run; } finally { if (this.maintenanceBusy.get(appId) === run) this.maintenanceBusy.delete(appId); }
   }
 
-  /**
-   * Start a preview (Track P): the prepared tree `appDir` (a patch workspace,
-   * `workspace` relative to the root dataDir) as a separate instance of
-   * `appId` for `owner`, with its own App Host slot, on a copy of that user's
-   * data of the app. The running app and its data are untouched; nothing is
-   * installed. A preview of the same app and user is replaced.
-   */
-  async startPreview(appId: string, opts: { appDir: string; workspace: string; owner: string }): Promise<string> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    for (const old of this.previewsOf(appId, opts.owner)) await this.stopPreview(old.instanceId);
-    const instanceId = await this.spawnInstance(appId, { inPool: false, preview: { ...opts, dataFrom: this.previewDataSource(appId, opts.owner) } });
-    await this.claimHostSlot(appId, instanceId);
-    return instanceId;
-  }
+  async startPreview(appId: string, opts: { appDir: string; workspace: string; owner: string }): Promise<string> { return this.previews.startPreview(appId, opts); }
 
-  /** Running previews of an app (of one user). */
-  previewsOf(appId: string, owner?: string): AppInstance[] {
-    return this.getInstancesByApp(appId).filter((i) => i.preview && (owner === undefined || i.owner === owner));
-  }
+  previewsOf(appId: string, owner?: string): AppInstance[] { return this.previews.previewsOf(appId, owner); }
 
-  /** Stop a preview and remove its copy of the data. */
-  async stopPreview(instanceId: string): Promise<void> {
-    const inst = this.instances.get(instanceId);
-    if (!inst?.preview) throw new Error(`${instanceId} is not a preview`);
-    const manifest = this.registry.getById(inst.appId);
-    this.previewIdleSince.delete(instanceId);
-    try { await this.stop(instanceId); } catch { this.forceKill(instanceId); }
-    if (this.instances.has(instanceId)) this.forceKill(instanceId);
-    if (manifest) {
-      const dataDir = join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', inst.appId, instanceId);
-      rmSync(dataDir, { recursive: true, force: true });
-    }
-  }
+  async stopPreview(instanceId: string): Promise<void> { return this.previews.stopPreview(instanceId); }
 
-  /** Previews without a window since `idleMs` are stopped. Run by the reconciler. */
-  async reapIdlePreviews(now = Date.now(), idleMs = PREVIEW_IDLE_MS): Promise<string[]> {
-    const reaped: string[] = [];
-    for (const inst of [...this.instances.values()]) {
-      if (!inst.preview) continue;
-      if (this.getActivitiesByInstance(inst.instanceId).length > 0) { this.previewIdleSince.delete(inst.instanceId); continue; }
-      const since = this.previewIdleSince.get(inst.instanceId);
-      if (since === undefined) { this.previewIdleSince.set(inst.instanceId, now); continue; }
-      if (now - since < idleMs) continue;
-      await this.stopPreview(inst.instanceId).catch((err: unknown) => console.warn(`[AppManager] could not reap preview ${inst.instanceId}: ${(err as Error).message}`));
-      reaped.push(inst.instanceId);
-    }
-    return reaped;
-  }
-
-  /** The data a preview starts from: this user's instance of the app (not a preview or pool member), else the singleton's. */
-  private previewDataSource(appId: string, owner: string): string | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    const appData = join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId);
-    const mine = this.getInstancesByApp(appId).find((i) => !i.preview && !i.inPool && i.owner === owner);
-    for (const id of [mine?.instanceId, appId]) {
-      if (id && existsSync(join(appData, id))) return join(appData, id);
-    }
-    return null;
-  }
+  async reapIdlePreviews(now = Date.now(), idleMs = PREVIEW_IDLE_MS): Promise<string[]> { return this.previews.reapIdlePreviews(now, idleMs); }
 
   private async launch(appId: string, userId?: string): Promise<string> {
     const manifest = this.registry.getById(appId);
@@ -2459,45 +2407,9 @@ export class AppManager {
 
   // -------- Service component (Android Service equivalent) --------
 
-  /**
-   * Start a `componentType: 'service'` app's headless backend. Idempotent:
-   * if a service instance is already running we return its id. Services
-   * always use instanceMode='single' in practice — the registry rejects
-   * activity-style multi-instance for services via the Zod refinement —
-   * so the singleton check is sufficient.
-   *
-   * Crash recovery is handled by the existing reconciler tick (marks the
-   * stale instance 'error', then init/auto-restart logic kicks in via the
-   * usual orphan-reap + state transition path).
-   */
-  async startService(appId: string, opts: LaunchUser = {}): Promise<string> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    if (manifest.componentType !== 'service') {
-      throw new Error(`startService called for non-service app ${appId} (componentType='${manifest.componentType}')`);
-    }
-    if (!this.isEnabled(appId)) throw appDisabledError(appId);
-    const existing = this.getInstancesByApp(appId).find(
-      (i) => i.state !== 'destroyed' && i.state !== 'error',
-    );
-    if (existing) return existing.instanceId;
-    return this.spawnInstance(appId, { inPool: false, userId: opts.userId });
-  }
+  async startService(appId: string, opts: LaunchUser = {}): Promise<string> { return this.supervisor.startService(appId, opts); }
 
-  /**
-   * Stop a service instance. Thin wrapper over `stop()` that asserts the
-   * underlying app is actually a service — accidentally calling this on an
-   * activity-style app would skip its window-cleanup path and confuse the UI.
-   */
-  async stopService(instanceId: string): Promise<void> {
-    const inst = this.instances.get(instanceId);
-    if (!inst) return;
-    const manifest = this.registry.getById(inst.appId);
-    if (manifest && manifest.componentType !== 'service') {
-      throw new Error(`stopService called for non-service instance ${instanceId} (app=${inst.appId})`);
-    }
-    await this.stop(instanceId);
-  }
+  async stopService(instanceId: string): Promise<void> { return this.supervisor.stopService(instanceId); }
 
   /**
    * Spawn a fresh app instance and run the full lifecycle chain
@@ -3011,44 +2923,11 @@ export class AppManager {
       : { manifest: base, digest: null, declares: true };
   }
 
-  /**
-   * The supervisor loops (boot services, autoStart, warm pools, enable, respawn) skip an app the
-   * start gate refuses, instead of spawning it to fail (D108 A2). The gate itself is in `spawnContext`.
-   */
-  private skipBlocked(manifest: AppManifest, loop: string): boolean {
-    const blocked = operationalBlock(manifest) ?? (this.setup ? this.setup.knownBlock(manifest.id) : setupEngineMissing(manifest));
-    if (blocked) console.log(`[AppManager] ${loop}: skipping ${manifest.id} (${blocked.error}): ${blocked.message}`);
-    return blocked !== null;
-  }
+  /** D3: the supervisor's A2 skip, for the facade and lifecycle loops (enable, respawn). */
+  private skipBlocked(manifest: AppManifest, loop: string): boolean { return this.supervisor.skipBlocked(manifest, loop); }
 
-  private scheduleRefill(appId: string): void {
-    // Never top up the warm pool for an app that is being uninstalled — else
-    // the reconciler respawns instances after we've killed them all.
-    if (this.uninstalling.has(appId) || this.maintenanceBusy.has(appId)) return;
-    const manifest = this.registry.getById(appId);
-    if (!manifest || manifest.warmPool <= 0 || manifest.instanceMode !== 'multi'
-      // D107-a: an app with its user's Private Home has no pool (known once its gate validated it).
-      || this.setup?.effectiveHome?.(appId) === 'private' || this.skipBlocked(manifest, 'pool refill')) return;
-    const target   = manifest.warmPool;
-    const inPool   = this.countPool(appId);
-    const inFlight = this.refillInFlight.get(appId) ?? 0;
-    if (inPool + inFlight >= target) return;
-
-    this.refillInFlight.set(appId, inFlight + 1);
-    void this.spawnInstance(appId, { inPool: true })
-      .then((instanceId) => {
-        console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
-      })
-      .catch((err) => {
-        if (err instanceof PrivateHomePoolSkip) return;   // not a failure: such an app has no pool
-        console.warn(`[AppManager] pool: refill spawn for ${appId} failed: ${(err as Error).message}`);
-      })
-      .finally(() => {
-        const n = (this.refillInFlight.get(appId) ?? 1) - 1;
-        if (n <= 0) this.refillInFlight.delete(appId);
-        else this.refillInFlight.set(appId, n);
-      });
-  }
+  /** D3: a warm-pool refill request from the lifecycle paths (start, the pool hand-off, enable). */
+  private scheduleRefill(appId: string): void { this.supervisor.scheduleRefill(appId); }
 
   /**
    * Which instances are idle warm-pool members, kept across shell restarts
@@ -3092,14 +2971,7 @@ export class AppManager {
     } catch { return new Set(); }
   }
 
-  /** Number of currently-idle pool members for an app. Used by Process Manager. */
-  countPool(appId: string): number {
-    let n = 0;
-    for (const i of this.instances.values()) {
-      if (i.appId === appId && i.inPool) n++;
-    }
-    return n;
-  }
+  countPool(appId: string): number { return this.supervisor.countPool(appId); }
 
   async endUserSessions(userId: string): Promise<UserSessionsEnded> { return this.sessions.endUserSessions(userId); }
 
@@ -3956,29 +3828,16 @@ export class AppManager {
     };
   }
 
-  // ============================== Reconciler ==============================
-  // A 5s heartbeat that converges AppManager state to the OS reality. Without
-  // this loop, leaks/crashes/squatters can drift state silently and the proxy
-  // ends up routing requests to whoever happens to own the port. Three checks
-  // per tick — keep them cheap so we can run them often.
+  // ======================== Reconciler (per instance) ========================
+  // The supervisor's 5s heartbeat (supervisor/) calls this once per tick: it
+  // converges the instance table to the OS reality. Without it, leaks,
+  // crashes and squatters drift state silently and the proxy ends up routing
+  // requests to whoever happens to own the port.
 
-  private startReconciler(): void {
-    if (this.reconcileTimer) return;
-    this.reconcileTimer = setInterval(() => {
-      if (this.reconcileRunning) return;
-      this.reconcileRunning = true;
-      this.reconcileOnce()
-        .catch((err) => console.error('[AppManager] reconcile failed:', err))
-        .finally(() => { this.reconcileRunning = false; });
-    }, RECONCILE_INTERVAL_MS);
-    if (typeof this.reconcileTimer.unref === 'function') this.reconcileTimer.unref();
-  }
-
-  private async reconcileOnce(): Promise<void> {
+  private async reconcileInstances(): Promise<void> {
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();
-    await this.reapIdlePreviews().catch((err: unknown) => console.warn(`[AppManager] preview reaper failed: ${(err as Error).message}`));
     // 1) Tracked-instance liveness: any pid we believe is alive but isn't
     //    must be flagged error, port released, view dropped.
     //
@@ -4103,18 +3962,7 @@ export class AppManager {
       } catch { /* health probe failed entirely — covered by liveness check next tick */ }
     }
 
-    // 4) Pool top-up — re-fill any opted-in app's warm pool back to its
-    //    target after crashes, claims that haven't been refilled yet, or
-    //    failed init-time refills. scheduleRefill is idempotent against the
-    //    cap so calling it slack-times is safe.
-    for (const m of this.registry.getAll()) {
-      if (m.warmPool <= 0 || m.instanceMode !== 'multi') continue;
-      if (this.uninstalling.has(m.id) || this.maintenanceBusy.has(m.id)) continue;   // don't respawn mid-uninstall or mid-update
-      const inPool   = this.countPool(m.id);
-      const inFlight = this.refillInFlight.get(m.id) ?? 0;
-      const slack = m.warmPool - (inPool + inFlight);
-      for (let i = 0; i < slack; i++) this.scheduleRefill(m.id);
-    }
+    // 4) Pool top-up: the supervisor's, after this pass.
 
     // 5) Orphan-activity prune — activities whose parent instance is gone
     //    (typical aftermath of a partially-recovered crash or an external
