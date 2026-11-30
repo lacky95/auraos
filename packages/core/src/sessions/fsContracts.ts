@@ -617,7 +617,8 @@ export function resolveFsContext(
     if (!opts.jumpSupported) return { refused: 'context-unsupported', message: `this Terminal session is inside ${s.instanceId} (aura jump); the filesystem API does not reach jump sessions yet` };
     return { context: 'jump', session: s };
   }
-  if (mine.some((s) => !s.binding)) {
+  // A binding that names another instance binds nothing: such a session counts as unbound.
+  if (mine.some((s) => !s.binding || s.binding.terminalInstance !== terminalInstance)) {
     return { refused: 'context-unknown', message: 'a session this Terminal opened (aura jump) is not linked to a Terminal session, so the environment of this one is unknown; end that session or open it again from an up-to-date aura CLI' };
   }
   return { context: 'terminal' };
