@@ -146,12 +146,12 @@ export function sidecarId(s: SidecarDto): string {
 }
 
 /**
- * Does `token` name this sidecar? Accepts the ID, the container name, or its network alias `aura-<inst>--<ID>`
- * (D121 O6: the container name is scoped, `aura-<scope>-<inst>--<ID>`; the alias is the name its app reaches it at).
+ * Does `token` name this sidecar? Accepts the ID or the container name. (D121 O6: the container name is scoped,
+ * `aura-<scope>-<inst>--<ID>`; matching the network alias `aura-<inst>--<ID>` returns with the core barrel's
+ * `sidecarWorkloadName` = names.ts `sidecarAlias`, a lead hunk.)
  */
 export function sidecarMatches(s: SidecarDto, token: string): boolean {
-  const id = sidecarId(s);
-  return id === token || s.id === token || token === `aura-${s.parentInstanceId}--${id}`;
+  return sidecarId(s) === token || s.id === token;
 }
 
 export async function fetchSidecars(instanceId: string): Promise<SidecarDto[]> {

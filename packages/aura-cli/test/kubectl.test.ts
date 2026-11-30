@@ -112,7 +112,7 @@ test('matchInstance: exact id, single-instance app id, prefix, ambiguity, sugges
   assert.ok(!stopped.ok && /aura run x\.y/.test(stopped.reason));
 });
 
-test('sidecar IDs: service label, else container name; matches container and the alias aura-<inst>--<id> (D121 O6)', () => {
+test('sidecar IDs: service label, else container name; matches the scoped container name (D121 O6)', () => {
   const sc = (over: Partial<SidecarDto>): SidecarDto => ({
     id: 'aura-1a2b3c4d-io.lakner.hermes--runtime', service: 'runtime', parentInstanceId: 'io.lakner.hermes',
     appId: 'io.lakner.hermes', backend: 'container', state: 'running', ...over,
@@ -121,7 +121,6 @@ test('sidecar IDs: service label, else container name; matches container and the
   assert.equal(sidecarId(sc({ id: 'hermes-6a6c', service: '' })), 'hermes-6a6c');
   assert.ok(sidecarMatches(sc({}), 'runtime'));
   assert.ok(sidecarMatches(sc({}), 'aura-1a2b3c4d-io.lakner.hermes--runtime'), 'the scoped container name');
-  assert.ok(sidecarMatches(sc({}), 'aura-io.lakner.hermes--runtime'), 'the network alias');
   assert.ok(sidecarMatches(sc({ id: 'hermes-6a6c', service: '' }), 'hermes-6a6c'), 'a raw container by its name');
   assert.ok(!sidecarMatches(sc({}), 'db'));
   assert.ok(!sidecarMatches(sc({}), 'aura-io.lakner.hermes--db'));
