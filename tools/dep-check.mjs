@@ -508,12 +508,16 @@ Object.assign(RULES, {
   'no-install-data': 'No installation-specific data (the owner\'s app ids io.lakner.*, at.oebb.*, the lakner.io domains) in the code of @aura/core src or the shell server layer; it belongs in configuration, the install, docs and tests (philosophy audit N1, Phase 8). Comments do not count.',
 });
 const INSTALL_TERMS = /(?<![A-Za-z0-9_-])(io\.lakner|at\.oebb|lakner\.io)(?![A-Za-z0-9_])/g;
+// The one declared table of the product's built-in public defaults (D94): AuraOS's official Nexus index lives on the
+// product domain, which is product data, not this installation's. Only that file and only that term are exempt
+// (owner, 2026-11-30, Phase 8 debt I3); an app id or another domain there is still a violation.
+const PRODUCT_DEFAULTS = new Map([['core/src/infra/endpoints.ts', new Set(['lakner.io'])]]);
 for (const f of files.values()) {
   if (!(/^core\/src\//.test(f.rel) || (f.pkg === 'shell' && (f.layer === 'server' || f.layer === 'shared')))) continue;
   const code = stripComments(readFileSync(f.path, 'utf8'));
   const seen = new Set();
   for (const m of code.matchAll(INSTALL_TERMS)) {
-    if (seen.has(m[1])) continue;
+    if (seen.has(m[1]) || PRODUCT_DEFAULTS.get(f.rel)?.has(m[1])) continue;
     seen.add(m[1]);
     add('no-install-data', `${f.rel} -> ${m[1]}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `installation data '${m[1]}' in kernel or shell server code` });
   }

@@ -606,6 +606,12 @@ export interface RuntimeDiagnostics {
    * libraries on `LD_LIBRARY_PATH`). `skipped`: the probe could not run here.
    */
   probeTools?(probe: { script: string; binDir: string; libDir: string }): { stdout: string } | { skipped: string; missing?: string };
+  /**
+   * The runtime's handle of this installation's data store as its own workloads mount it (container: the resolved
+   * app-data volume), for kernel tooling that starts such a workload itself (system patches' builder). Throws when it
+   * is not resolved: there is no guessed default (D121 F7: a guessed name can be another installation's store).
+   */
+  dataVolume?(): string;
 }
 
 /**

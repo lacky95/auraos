@@ -63,6 +63,13 @@ export interface ContainerRuntimeDeps {
   audit?: GuardAudit;
 }
 
+/**
+ * D121 O4: while the guard is verified clear, the reconcile tick re-checks the daemon only every this-many ticks
+ * (~30 s at the 5 s tick); a blocked or unverified guard is re-checked on every tick. A duplicate that starts while
+ * clear is therefore detected within one throttle period; every mutating operation stays gated by the last verdict.
+ */
+export const GUARD_CLEAR_EVERY = 6;
+
 /** Wraps the named members so each refuses first while `gate` throws (D121 O4: mutating operations fail closed). */
 function gated<T extends object>(group: T, members: ReadonlyArray<keyof T>, gate: () => void): T {
   const out = { ...group };
@@ -92,6 +99,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     ...(deps.audit ? { audit: deps.audit } : {}),
   });
   const gate = () => guard.assertMutable();
+  let clearTicks = 0;
   if ('ownershipGate' in runner) runner.ownershipGate = gate;
   // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned.
   if ('ownedBy' in runner) runner.ownedBy = { systemId };
@@ -252,7 +260,18 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
         self: selfId,
       }),
-      revalidate: () => guard.evaluate(),
+      // D121 F6: a guard that blocked at boot (or later) and clears on a tick joins this installation's networks then,
+      // before the reconciler adopts Terminals the shell could not reach otherwise (init's join was skipped). Idempotent.
+      // Throttled while verified clear (two `docker ps` per tick otherwise): a full check every
+      // GUARD_CLEAR_EVERY-th tick; a blocked (or never verified) guard is checked on every tick.
+      revalidate: async () => {
+        const wasBlocked = guard.blocked();
+        if (!wasBlocked && guard.state() === 'ok' && ++clearTicks % GUARD_CLEAR_EVERY !== 0) return null;
+        clearTicks = 0;
+        const verdict = await guard.evaluate();
+        if (wasBlocked && !guard.blocked()) runner.joinOwnedNetworks?.();
+        return verdict;
+      },
     },
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',

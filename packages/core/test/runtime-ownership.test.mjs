@@ -665,3 +665,51 @@ test('O4 guard: the candidates are two filtered `docker ps` and one inspect (asy
   assertReadOnly(calls.filter((a) => a[0] !== 'ps'));
   assert.deepEqual(await runningShellCandidates(async () => ''), []);
 });
+
+// ── F6 follow-up: the networks are joined when the guard clears after a blocked boot (lead 8) ──────────
+
+import { containerRuntime, GUARD_CLEAR_EVERY } from '../dist/runtimes/container/index.js';
+
+test('F6: init joins the owned networks only when the guard passes; a guard that clears on a later tick joins them then (once per clear)', async () => {
+  let d = daemon({ duplicate: true });
+  const engine = { list: (k) => dockerOwnershipEngine(recordingDocker(d).cli).list(k), inspect: (k, id) => dockerOwnershipEngine(recordingDocker(d).cli).inspect(k, id) };
+  let joins = 0;
+  const m = containerRuntime({ capabilities: () => ({}), joinOwnedNetworks: () => { joins++; } },
+    { systemId: () => OWN, ownershipEngine: engine, selfContainerId: () => SELF });
+  await m.init();
+  assert.equal(m.health().status, 'unavailable');
+  assert.equal(joins, 0, 'a blocked guard joins nothing at boot');
+  await m.ownership.revalidate();
+  assert.equal(joins, 0, 'still blocked: still nothing');
+  d = daemon();
+  assert.equal((await m.ownership.revalidate()).state, 'ok');
+  assert.equal(joins, 1, 'the blocked → clear transition joins the networks before the reconciler adopts');
+  await m.ownership.revalidate();
+  assert.equal(joins, 1, 'a clear tick after a clear tick joins nothing again');
+  // Throttle: while verified clear only every GUARD_CLEAR_EVERY-th tick checks the daemon; a duplicate that starts
+  // meanwhile is found within that many ticks, and from then on every tick checks until it clears.
+  d = daemon({ duplicate: true });
+  let seen = 0;
+  for (let i = 0; i < GUARD_CLEAR_EVERY && m.health().status !== 'unavailable'; i++) { await m.ownership.revalidate(); seen = i + 1; }
+  assert.equal(m.health().status, 'unavailable', `found within ${GUARD_CLEAR_EVERY} clear ticks`);
+  assert.ok(seen > 1, 'the clear ticks before it were throttled');
+  d = daemon();
+  assert.equal((await m.ownership.revalidate())?.state, 'ok', 'a blocked guard is checked on the very next tick');
+  assert.equal(joins, 2, 'every later clear transition joins again (idempotent)');
+
+  let joins2 = 0;
+  const clean = containerRuntime({ capabilities: () => ({}), joinOwnedNetworks: () => { joins2++; } },
+    { systemId: () => OWN, ownershipEngine: dockerOwnershipEngine(recordingDocker(daemon()).cli), selfContainerId: () => SELF });
+  await clean.init();
+  await clean.ownership.revalidate();
+  assert.equal(joins2, 1, 'a clean boot joins in init and not again on a tick');
+});
+
+test('F7: diagnostics.dataVolume is the runtime-resolved app-data volume; unresolved it throws (no fallback name; system patches read it through the registry)', () => {
+  const resolved = containerRuntime({ capabilities: () => ({}), sidecarRuntime: () => ({ appDataVolume: 'aura-1a2b3c4d-app-data' }) }, { systemId: () => OWN });
+  assert.equal(resolved.diagnostics.dataVolume(), 'aura-1a2b3c4d-app-data');
+  const fromEnv = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: { AURA_APP_DATA_VOLUME: 'explicit-vol' } });
+  assert.equal(fromEnv.diagnostics.dataVolume(), 'explicit-vol', 'the explicit override');
+  const none = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: {} });
+  assert.throws(() => none.diagnostics.dataVolume(), /no fallback name/);
+});
