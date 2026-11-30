@@ -168,7 +168,7 @@ test('private: the user\'s uid/gid and Private Home, passwd with the user and th
   assert.match(c.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/alice:\/bin\/bash$/m);
   assert.match(c.passwd, /^app-inst1:x:200001:200001:AuraOS app:\/home\/aura:\/bin\/bash$/m);
   assert.ok(!/^node:/m.test(c.passwd), 'the owner\'s uid 1000 replaces the image\'s node');
-  assert.deepEqual([c.env.HOME, c.env.USER, c.home.path, c.env.TMPDIR], ['/home/alice', 'alice', '/home/alice', '/run/aura-session']);
+  assert.deepEqual([c.env.HOME, c.env.USER, c.home.path, c.env.TMPDIR, c.env.XDG_RUNTIME_DIR], ['/home/alice', 'alice', '/home/alice', '/run/aura-session', '/run/aura-session'], 'D116 Q8: the session\'s own runtime dir');
   assert.equal(c.dockerSocket, undefined);
   const e = await m.ctx('ephemeral', OWNER);
   assert.deepEqual([e.kind, e.home.mode, e.home.hostPath, e.uid], ['user', 'ephemeral', null, 1000]);

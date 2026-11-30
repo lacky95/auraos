@@ -162,7 +162,7 @@ const SESSION_ENV = ['TERM', 'COLORTERM', 'LANG', 'LC_ALL'] as const;
 const ENV_VALUE = /^[A-Za-z0-9_.:@+-]{0,64}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Keys a caller never sets in a session: the kernel's. */
-const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'AURA_SESSION', 'PATH', 'SHELL']);
+const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'AURA_SESSION', 'PATH', 'SHELL']);
 const HOME_MODES: readonly JumpHomeMode[] = ['private', 'app', 'ephemeral'];
 /** An interactive jump without argv: bash if the image has it, else sh. */
 export const DEFAULT_JUMP_ARGV = ['sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash -i || exec sh -i'];

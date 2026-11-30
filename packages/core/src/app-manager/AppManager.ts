@@ -2911,7 +2911,7 @@ export class AppManager {
     // container, so the infrastructure defaults this instance was started with (and whose render it
     // has mounted) come along; an instance adopted after a shell restart gets them at its next start.
     // Non-secret only; a user's own credentials stay theirs (BT-I).
-    const base = { ...infraEnvFor(this.instanceInfra?.get(instanceId)), HOME: APP_HOME_PATH, SHELL: '/bin/bash', TMPDIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
+    const base = { ...infraEnvFor(this.instanceInfra?.get(instanceId)), HOME: APP_HOME_PATH, SHELL: '/bin/bash', TMPDIR: '/run/aura-session', XDG_RUNTIME_DIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
     const files = (accounts: PasswdEntry[]) => ({
       passwd: renderPasswd(BASE_PASSWD, accounts),
       group: renderGroup(BASE_GROUP, accounts.map((a) => ({ name: a.name, gid: a.gid }))),

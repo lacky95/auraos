@@ -145,6 +145,9 @@ for (const { who, identity } of SESSION_USERS) {
       '-e', `AURA_SESSION_UID=${uid}`,
       '--label', `${SESSION_IDENTITY_LABEL}=${uid}:${gid}`,
       '--tmpfs', `${TERMINAL_RUN_DIR}/${uid}:rw,nosuid,nodev,noexec,mode=0700,uid=${uid},gid=${gid}`,
+      // D116 Q8: the user's XDG_RUNTIME_DIR, 0700 of the effective uid.
+      '--tmpfs', `/run/aura-session:rw,nosuid,nodev,noexec,mode=0700,uid=${uid},gid=${gid}`,
+      '-e', 'XDG_RUNTIME_DIR=/run/aura-session',
       '--tmpfs', `${TERMINAL_SERVER_RUN_DIR}:rw,nosuid,nodev,noexec,mode=0711,uid=${TERMINAL_SERVICE_UID},gid=${TERMINAL_SERVICE_GID}`,
       '-e', 'AURA_SESSION_HOST=1',
       '-e', `AURA_TERM_TMUX_BIN=${TERM_TMUX_BIN}`,
