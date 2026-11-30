@@ -13,18 +13,18 @@
 //       then adoption, then reconcileSurvivors, the tokenless survivors and the sidecar reconcile.
 // Run via: node tools/run-tests.mjs --only=core
 
-import { after, mock } from 'node:test';
+import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { caseFactory } from './harness.mjs';
 import { LifecycleEngine } from '../../dist/app-manager/LifecycleEngine.js';
 import { mockProvider } from '../ari-conformance/mock.mjs';
 import { createInstanceRestart } from '../../dist/app-manager/restart.js';
 import { OsEventBus } from '../../dist/ipc/OsEventBus.js';
 
-const contractCase = caseFactory('lifecycle');
+// The cases call `test()` here (not the harness's caseFactory), so the runner attributes them to this file.
+const contractCase = (_key, title, fn) => test(`[lifecycle contract] ${title}`, fn);
 const ROOT = mkdtempSync(join(tmpdir(), 'aura-lifecycle-contract-'));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 

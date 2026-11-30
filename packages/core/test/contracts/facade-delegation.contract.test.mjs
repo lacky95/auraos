@@ -28,6 +28,8 @@ const TARGET = {
   unregisterInterface: 'interfaces.unregister',
   saveCustomInterfaces: 'customInterfaces.save',
 };
+/** Delegations of a void member (no `return`): the module's result is not passed on, as before the move. */
+const VOID = new Set(['reloadManifest', 'reloadScopedApp', 'setEnabledState']);
 /** Coordinations and config values, checked one by one below. */
 const OWN_CASE = new Set(['init', 'dispose', 'setEnabled', 'listInterfaces', 'resolveInterface', 'getDataDir', 'rootDataDir']);
 
@@ -77,7 +79,8 @@ for (const m of methods) {
     assert.equal(call.path, TARGET[m.name] ?? `${HANDLE[PLAN.public[m.name].module]}.${m.name}`);
     assert.equal(call.args.length, args.length, 'every argument forwarded');
     args.forEach((a, i) => assert.equal(call.args[i], a, `argument ${i} unchanged`));
-    assert.equal(ret, await call.ret, 'the module\'s result');
+    if (VOID.has(m.name)) assert.equal(ret, undefined, 'void, as before');
+    else assert.equal(ret, await call.ret, 'the module\'s result');
   });
 }
 
