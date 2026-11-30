@@ -23,10 +23,18 @@ function volumeHome(home: ResolvedHome | undefined): ResolvedHome & { hostPath: 
   return home as ResolvedHome & { hostPath: string; volumeSubpath: string };
 }
 
-/** `--mount` of the resolved home, a subpath of the app-data volume. */
+/**
+ * `--mount` of the resolved home, a subpath of the app-data volume. A person's home (a Private Home: their
+ * Terminal, a setup profile's home.private) gets an empty tmpfs /home under it (D116 Q5, as session-enter does
+ * for a session): /home holds only that person's home, never the image's own account dirs (e.g. /home/node,
+ * owned by uid 1000, which may be a person's uid here).
+ */
 export function containerHomeMount(o: { appDataVolume: string; home: ResolvedHome | undefined }): string[] {
   const h = volumeHome(o.home);
-  return ['--mount', `type=volume,source=${o.appDataVolume},target=${h.logicalPath},volume-subpath=${h.volumeSubpath}`];
+  return [
+    ...(h.kind === 'private' ? ['--mount', 'type=tmpfs,destination=/home,tmpfs-mode=0755,tmpfs-size=1m'] : []),
+    '--mount', `type=volume,source=${o.appDataVolume},target=${h.logicalPath},volume-subpath=${h.volumeSubpath}`,
+  ];
 }
 
 /** `-e HOME=…`, after the context env so a context key can't move it. */

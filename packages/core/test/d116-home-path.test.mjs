@@ -18,7 +18,10 @@ test('the App Home path is one constant; the runners take the target from the re
   assert.equal(SHARED_HOME_PATH, APP_HOME_PATH);
   const h = home('/home/lukas');
   assert.deepEqual(containerHomeMount({ appDataVolume: 'vol', home: h }),
-    ['--mount', 'type=volume,source=vol,target=/home/lukas,volume-subpath=aura/home/u1']);
+    ['--mount', 'type=tmpfs,destination=/home,tmpfs-mode=0755,tmpfs-size=1m', '--mount', 'type=volume,source=vol,target=/home/lukas,volume-subpath=aura/home/u1'],
+    'a person\'s home: an empty /home under it (D116 Q5), so /home holds only that home');
+  assert.deepEqual(containerHomeMount({ appDataVolume: 'vol', home: { ...h, kind: 'app-global', logicalPath: '/home/aura', volumeSubpath: 'aura/apphomes/x' } }),
+    ['--mount', 'type=volume,source=vol,target=/home/aura,volume-subpath=aura/apphomes/x'], 'an App Home: unchanged');
   assert.deepEqual(containerHomeEnv(h), ['-e', 'HOME=/home/lukas']);
   assert.equal(prootHomeBind({ home: h }), '--bind=/data/aura/home/u1:/home/lukas');
 });
