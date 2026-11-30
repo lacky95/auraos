@@ -53,26 +53,18 @@ export function registerStatus(program: Command): void {
       const toolchainBins = countBinaries(join(toolchain, 'bin'));
       // D60: the system mode (the owner's view; '-' for a caller that may not read it).
       let systemMode = '-';
-      if (shellOk) {
-        try {
-          const m = await api.get<{ mode: string; normalEnforced?: boolean }>('/api/admin/system-mode');
-          systemMode = m.mode === 'developer' ? color.yellow('developer') : `normal${m.normalEnforced ? '' : color.dim(' (recorded; enforced from Phase 6)')}`;
-        } catch { /* not the owner's */ }
-      }
-      // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
       let accessLine = '-';
       if (shellOk) {
         try {
-          const r = await api.get<{ options: Array<{ id: string; value: unknown; effectiveSource: string }> }>('/api/admin/security-options');
-          const o = r.options.find((x) => x.id === 'access-enforce');
-          if (o) {
-            accessLine = o.value === 'enforce'
-              ? color.green('enforce')
-              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — any signed-in caller or app token reaches routes without their own check; aura admin security set access-enforce enforce`);
+          const m = await api.get<{ mode: string; normalEnforced?: boolean; accessEnforce?: string }>('/api/admin/system-mode');
+          // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
+          if (m.accessEnforce) {
+            accessLine = m.accessEnforce === 'enforce' ? color.green('enforce')
+              : color.red(`${m.accessEnforce.toUpperCase()}: NOT ENFORCED — any signed-in caller or app token reaches routes without their own check (anonymous stays refused); aura admin security set access-enforce enforce`);
           }
+          systemMode = m.mode === 'developer' ? color.yellow('developer') : `normal${m.normalEnforced ? '' : color.dim(' (recorded; enforced from Phase 6)')}`;
         } catch { /* not the owner's */ }
       }
-
       console.log(color.bold('AuraOS') + ' ' + color.dim('v0.1.0'));
       console.log('  Shell:        ' + (shellOk ? color.green(shellUrl()) : color.red(`${shellUrl()} (unreachable)`)));
       console.log(`  System mode:  ${systemMode}`);

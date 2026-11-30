@@ -6,11 +6,14 @@ import { json } from '../../../lib/approvals/service.ts';
 import {
   exportPatches, moveToDevBranch, systemModeState, workspaceTree, writeSystemMode, type WorkspaceTree,
 } from '../../../lib/systemMode.ts';
+import { accessMode } from '../../../../server/access-mode.mjs';
 
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, workspaceMounts }
+ *   GET             → { mode, configured, env, default, normalEnforced, workspaceMounts, accessEnforce }
+ *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
+ *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
  *   PUT { mode: 'developer' }
  *        → the owner confirms with the password (`fresh`): in the shell's
@@ -74,6 +77,7 @@ const differs = (t: WorkspaceTree): string[] => [
 export const GET: APIRoute = ({ url }) => json({
   ...systemModeState(),
   workspaceMounts: workspaceMounts(),
+  accessEnforce: accessMode(),
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 
