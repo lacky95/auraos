@@ -28,6 +28,11 @@ function container(name, { env = {}, labels = {}, ip = '172.26.0.9' } = {}) {
   }));
 }
 const appEnv = (appId, instanceId, port = 4001) => ({ APP_ID: appId, APP_INSTANCE_ID: instanceId, APP_PORT: String(port) });
+// D121 F1: the ownership labels a survivor of this installation carries (spawn writes them).
+const OWN = '11111111-2222-4333-8444-555555555555';
+const OTHER = '99999999-8888-4777-8666-555555555555';
+const owned = (appId, instanceId, extra = {}, systemId = OWN) => ({ 'aura.system-id': systemId, 'aura.managed-by': 'auraos', 'aura.kind': 'instance',
+  'aura.logical': instanceId, 'aura.contract': '1', 'aura.app': appId, ...extra });
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), 'readopt-scan-'));
@@ -46,20 +51,27 @@ esac
   process.env.PATH = `${dir}:${savedPath}`;
 
   container('aura-shell', { env: appEnv('x', 'x') });
-  container('aura-com.aura.terminal-3', { env: appEnv('com.aura.terminal', 'com.aura.terminal-3'), labels: { 'aura.owner': 'default', 'aura.token.nonce': 'n3' } });
+  container('aura-com.aura.terminal-3', { env: appEnv('com.aura.terminal', 'com.aura.terminal-3'), labels: owned('com.aura.terminal', 'com.aura.terminal-3', { 'aura.owner': 'default', 'aura.token.nonce': 'n3' }) });
   // A warm-pool member is spawned without an owner; docker labels never change on claim.
-  container('aura-com.aura.terminal-4', { env: appEnv('com.aura.terminal', 'com.aura.terminal-4') });
-  container('aura-io.ex.board', { env: appEnv('io.ex.board', 'io.ex.board', 4013), labels: { 'aura.owner': 'default' } });
+  container('aura-com.aura.terminal-4', { env: appEnv('com.aura.terminal', 'com.aura.terminal-4'), labels: owned('com.aura.terminal', 'com.aura.terminal-4') });
+  container('aura-io.ex.board', { env: appEnv('io.ex.board', 'io.ex.board', 4013), labels: owned('io.ex.board', 'io.ex.board', { 'aura.owner': 'default' }) });
+  // D121: never adopted: another installation's instance with the same id, a legacy unlabelled one, a half-labelled
+  // one of this systemId, one whose env disagrees with its labels.
+  container('aura-9f9f9f9f-io.ex.board', { env: appEnv('io.ex.board', 'io.ex.board', 4013), labels: owned('io.ex.board', 'io.ex.board', { 'aura.token.nonce': 'theirs' }, OTHER) });
+  container('aura-io.legacy.app-1', { env: appEnv('io.legacy.app', 'io.legacy.app-1'), labels: { 'aura.owner': 'default', 'aura.token.nonce': 'old' } });
+  container('aura-io.half.app-1', { env: appEnv('io.half.app', 'io.half.app-1'), labels: { 'aura.system-id': OWN, 'aura.token.nonce': 'half' } });
+  container('aura-io.lie.app-1', { env: appEnv('io.lie.app', 'io.other-1'), labels: owned('io.lie.app', 'io.lie.app-1') });
   container('aura-io.ex.board--db', { env: appEnv('io.ex.board', 'io.ex.board'), labels: { 'aura.parent': 'io.ex.board' } });
   container('aura-aura-base-1', { labels: { 'com.docker.compose.project': 'aura' } });
   writeFileSync(join(dir, 'ps.out'), [
     'aura-shell', 'aura-com.aura.terminal-3', 'aura-com.aura.terminal-4',
     'aura-io.ex.board', 'aura-io.ex.board--db', 'aura-aura-base-1', 'aura-gone',
+    'aura-9f9f9f9f-io.ex.board', 'aura-io.legacy.app-1', 'aura-io.half.app-1', 'aura-io.lie.app-1',
   ].join('\n') + '\n');
 });
 after(() => { process.env.PATH = savedPath; rmSync(dir, { recursive: true, force: true }); });
 
-const runner = () => Object.create(ContainerRunner.prototype);
+const runner = () => Object.assign(Object.create(ContainerRunner.prototype), { ownedBy: { systemId: () => OWN } });
 
 test('the scan lists names only: no {{json .}}, which makes docker compute container sizes', async () => {
   rmSync(join(dir, 'ps.log'), { force: true });
@@ -67,6 +79,20 @@ test('the scan lists names only: no {{json .}}, which makes docker compute conta
   const args = psLog();
   assert.match(args, /--format \{\{\.Names\}\}/);
   assert.doesNotMatch(args, /json|Size/);
+  // D121 F1: candidates by this installation's labels, never by a name prefix.
+  assert.match(args, new RegExp(`--filter label=aura.system-id=${OWN} --filter label=aura.kind=instance`));
+  assert.doesNotMatch(args, /name=aura-/);
+});
+
+test('D121 F1: only instances whose ownership labels verify for this systemId are adopted; foreign, legacy, half-labelled and env-disagreeing ones are not (and nothing of theirs is read)', async () => {
+  const recs = await runner().listOrphanRecords();
+  const ids = recs.map((r) => r.instanceId);
+  for (const not of ['io.legacy.app-1', 'io.half.app-1', 'io.lie.app-1', 'io.other-1']) assert.ok(!ids.includes(not), not);
+  assert.equal(recs.filter((r) => r.instanceId === 'io.ex.board').length, 1, 'the foreign instance with the same id is not a second survivor');
+  assert.ok(!recs.some((r) => ['theirs', 'old', 'half'].includes(r.tokenNonce)), 'no token nonce from a resource that is not owned (F8)');
+  // No ownership identity: the survivors are unknown, never "none".
+  assert.equal(await Object.create(ContainerRunner.prototype).listOrphanRecords(), null);
+  assert.equal(await Object.assign(Object.create(ContainerRunner.prototype), { ownedBy: { systemId: () => { throw new Error('no system.json'); } } }).listOrphanRecords(), null);
 });
 
 test('every app container is found from its env; the shell, sidecars and foreign containers are not', async () => {
@@ -335,4 +361,19 @@ test('build copies: dropped on both destroy paths and with a dead record; no pru
   const svc = readFileSync(new URL('../src/builds/BuildService.ts', import.meta.url), 'utf-8');
   const build = svc.slice(svc.indexOf('async buildApp('), svc.indexOf('async ensureProductionBuild('));
   assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.lifecycle\.adoptionPending\(\) && this\.lifecycle\.getInstancesByApp\(appId\)\.length === 0 \}\)/);
+});
+
+test('D121 F1: every instance is spawned with the ownership labels adoption verifies (system ownership + app); none without an identity', async () => {
+  const args = runner().ownershipLabelArgs({ kind: 'instance', logical: 'io.ex.board-2', app: 'io.ex.board' });
+  const labels = Object.fromEntries(args.filter((_, i) => i % 2 === 1).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
+  assert.deepEqual(labels, owned('io.ex.board', 'io.ex.board-2'));
+  assert.ok(args.filter((_, i) => i % 2 === 0).every((a) => a === '--label'));
+  assert.deepEqual(Object.create(ContainerRunner.prototype).ownershipLabelArgs({ kind: 'instance', logical: 'x', app: 'x' }), []);
+  const src = readFileSync(new URL('../src/app-manager/ContainerRunner.ts', import.meta.url), 'utf-8');
+  const build = src.slice(src.indexOf('private buildDockerArgs('), src.indexOf('private buildDockerEnvFile('));
+  assert.match(build, /this\.ownershipLabelArgs\(\{ kind: 'instance', logical: instanceId, app: appId \}\)/);
+  const spawn = src.slice(src.indexOf('async spawn(instanceId'), src.indexOf('public appDataVolumeMountpoint('));
+  assert.match(spawn, /if \(!this\.ownedBy\) throw/);
+  await assert.rejects(Object.create(ContainerRunner.prototype).spawn.call(Object.assign(Object.create(ContainerRunner.prototype), { ownershipGate: () => {}, ownedBy: null }), 'io.x-1', 'io.x', 4001, {}, {}),
+    /no ownership identity/);
 });

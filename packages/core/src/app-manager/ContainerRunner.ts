@@ -17,6 +17,7 @@ import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
 import { containerName, sidecarContainerName } from '../runtimes/container/names.js';
+import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
 import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeWorkloadExec } from '../runtimes/ari.js';
@@ -356,6 +357,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * entry point the kernel calls directly runs it first; running workloads are never touched by it.
    */
   public ownershipGate: () => void = () => {};
+  /**
+   * D121: this installation's identity (set by the container module): every workload it creates carries the D-11
+   * ownership labels of this systemId, and survivors are adopted only when those labels verify (F1). Null: unset;
+   * nothing is spawned unlabelled and nothing is adopted.
+   */
+  public ownedBy: { systemId: () => string } | null = null;
 
   /**
    * The `aura-base` image every container spawn waits for (`whenReady`). The
@@ -498,6 +505,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   // ─── Spawn ────────────────────────────────────────────────────────────
   async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number> {
     this.ownershipGate();
+    // D121: never create a workload this installation could not verify as its own later.
+    if (!this.ownedBy) throw new Error(`${instanceId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
     await this.baseImage.whenReady();
@@ -859,6 +868,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...(ctx.owner ? ['--label', `${OWNER_LABEL}=${ctx.owner}`] : []),
       // A preview (Track P) is known again after a shell restart, and reaped.
       ...(ctx.preview ? ['--label', `${PREVIEW_LABEL}=${ctx.preview}`] : []),
+      // D121 (F1): the ownership labels adoption verifies (system ownership + app association).
+      ...this.ownershipLabelArgs({ kind: 'instance', logical: instanceId, app: appId }),
       '--workdir', `/workspace/apps/${appId}`,
       // Per-app slice of /workspace. Sibling apps in apps/<other> are not
       // visible — the individual app folder is bound directly, with no parent
@@ -1053,8 +1064,16 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return containerName(instanceId);
   }
 
+  /** `--label k=v` for a resource of this installation (D-11 metadata, generated in one place); none while unset. */
+  private ownershipLabelArgs(input: Omit<OwnershipInput, 'systemId'>): string[] {
+    if (!this.ownedBy) return [];
+    const labels = ownershipMetadata({ ...input, systemId: this.ownedBy.systemId() } as OwnershipInput);
+    return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
+  }
+
   /**
-   * Find every running `aura-*` container that survived the shell's last
+   * Find every running instance container of THIS installation (D121 F1: labelled
+   * with its systemId and verified on inspect; never by name) that survived the shell's last
    * lifetime. AppManager.init() calls this so a docker-compose-restart of
    * aura-shell doesn't strand the user's container-mode apps as orphans
    * (no `getInstancesByApp` hit → no /aura/my-tools refresh on cap grant,
@@ -1222,12 +1241,22 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       Config: { Env: string[]; Labels?: Record<string, string>; User?: string }; State: { Pid: number };
       NetworkSettings?: { Networks?: DockerNetworks };
     };
+    // F1 (D121): only workloads labelled as this installation's instances are candidates; a name or prefix is
+    // never ownership. Unset ownership: the survivors are unknown (null), nothing is adopted.
+    if (!this.ownedBy) return null;
+    let systemId: string;
+    try { systemId = this.ownedBy.systemId(); } catch (err) {
+      console.warn(`[ContainerRunner] adoption scan: no system identity: ${(err as Error).message}`);
+      return null;
+    }
     let psOut: string;
     try {
       // Names only. `{{json .}}` made the daemon compute every container's
       // disk size (the `Size` column): 2-11 s on a busy host, over the
       // timeout at boot, and a failed scan adopted nothing.
-      ({ stdout: psOut } = await execFileAsync('docker', ['ps', '--filter', 'name=aura-', '--format', '{{.Names}}'], {
+      ({ stdout: psOut } = await execFileAsync('docker', ['ps',
+        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--filter', `label=${OWNERSHIP_KEYS.kind}=instance`,
+        '--format', '{{.Names}}'], {
         encoding: 'utf-8',
         timeout: 15_000,
       }));
@@ -1238,15 +1267,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
     const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
     for (const name of names) {
-      if (!name.startsWith('aura-')) continue;
-      // Skip aura-shell itself — it's not an app instance, just the
-      // controller container that owns this runner.
-      if (name === 'aura-shell') continue;
-      // A survivor whose inspect fails is not "no survivor": skipped, it kept
-      // running untracked and its port went to the next spawn (two instances
-      // on one port after the following restart, live 0.0.51). One retry with
-      // more time (a busy daemon at boot); still unreadable: the scan is
-      // incomplete (null, the reconciler retries). Gone since `ps`: skipped.
       let inspect: DockerInspect | null = null;
       for (const timeout of [3_000, 10_000]) {
         try {
@@ -1261,19 +1281,28 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         }
       }
       if (!inspect) continue;
-      // App-spawned SIBLING runtime containers (labelled `aura.parent`) are not
-      // AppManager instances — they belong to an app and are managed via
-      // reapSiblings, not adopted as instances.
-      if (inspect.Config?.Labels?.['aura.parent']) continue;
+      // Re-verified on the inspect (the name may have been retaken since `ps`): owned instances of this
+      // systemId only (F1, F8: its token nonce, owner and lifecycle secret are read from owned resources only).
+      const labels = inspect.Config?.Labels ?? {};
+      const verdict = classifyOwnership(labels, systemId, { expectKind: 'instance' });
+      if (verdict.class !== 'owned') {
+        console.warn(`[ContainerRunner] adoption scan: ${name} is ${verdict.class} (${verdict.reason}): not adopted, not touched`);
+        continue;
+      }
       const env: Record<string, string> = {};
       for (const kv of inspect.Config?.Env ?? []) {
         const i = kv.indexOf('=');
         if (i > 0) env[kv.slice(0, i)] = kv.slice(i + 1);
       }
-      const appId      = env['APP_ID'];
-      const instanceId = env['APP_INSTANCE_ID'];
+      // The identity is the labels' (D121); the env must agree with them, else the container is not adopted.
+      const instanceId = labels[OWNERSHIP_KEYS.logical];
+      const appId      = labels[ASSOCIATION_KEYS.app];
       const portStr    = env['APP_PORT'];
       if (!appId || !instanceId || !portStr) continue;
+      if (env['APP_INSTANCE_ID'] !== instanceId || env['APP_ID'] !== appId) {
+        console.warn(`[ContainerRunner] adoption scan: ${name}: its env disagrees with its ownership labels: not adopted`);
+        continue;
+      }
       const port = parseInt(portStr, 10);
       if (!Number.isFinite(port) || port <= 0) continue;
       // A Terminal listens on its private network (D58): dial it there.
