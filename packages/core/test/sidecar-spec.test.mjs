@@ -58,7 +58,10 @@ test('names: default, suffix, explicit; invalid and conflicting', () => {
 });
 
 test('override whitelist: anything but name/suffix/env/envInherit/command/mounts/image/… is refused', () => {
-  for (const key of ['volumes', 'privileged', 'capabilities', 'devices', 'publish', 'inheritDockerSocket', 'user', 'restart']) {
+  // D121 (lead 8 gate item 2): the ownership labels of an SDK-spawned sibling are the kernel's (own systemId, the
+  // calling instance as parent, its app); a request can name none of them.
+  for (const key of ['volumes', 'privileged', 'capabilities', 'devices', 'publish', 'inheritDockerSocket', 'user', 'restart',
+    'labels', 'label', 'systemId', 'owner', 'parent', 'app', 'instanceId']) {
     rejects(() => parseSpawnRequest({ template: 'box', [key]: true }), 400, new RegExp(`'${key}' cannot be set per request`));
   }
   rejects(() => parseSpawnRequest({}), 400, /template is required/);
