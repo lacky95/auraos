@@ -7,6 +7,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assertPlain, isolationGuard } from './harness.mjs';
+import { memoryKvPort } from './fakes/memory-kvport.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,12 +24,8 @@ const ROOT = mkdtempSync(join(tmpdir(), 'aura-catalog-contract-'));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 let n = 0;
 
-/**
- * Known product gaps (cases run as todo). `persisted`: the enable state is
- * written through `defaultKv()`; the catalog has no KV port until stream B
- * hands one in.
- */
-const gaps = { persisted: 'no KvPort in CatalogPorts yet (stream B)' };
+/** Known product gaps (cases run as todo): none since 8.B handed the catalog its KvPort. */
+const gaps = {};
 
 function fakes() {
   const base = join(ROOT, String(n++));
@@ -65,8 +62,8 @@ function fakes() {
 //     fakes()          fresh scopes per case: { scopes: ScopeDefinition[], putApp(scopeId, id, extra?), dropApp(scopeId, id) }
 //     factory(ports, scopes)   AppCatalog & InstallationBinding over `ports` (CatalogPorts)
 //
-// State: `os:app-enabled` only, written through the catalog (persistence has
-// no KV port yet: a known seam gap, see `gaps`).
+// State: `os:app-enabled` only, written through the catalog's storage port
+// (CatalogPorts.kv, an in-memory KvPort here).
 function runCatalogContract(factory, fakes, { gaps = {}, onEvent } = {}) {
   const guard = isolationGuard('catalog');
   // Registered here, not through harness `caseFactory`, so the runner attributes the cases to this file.
@@ -78,6 +75,7 @@ function runCatalogContract(factory, fakes, { gaps = {}, onEvent } = {}) {
       setup: null,
       appHosts: () => { throw new Error('no App Host services in this case'); },
       projections: ['intents', 'keymap', 'interfaces'].map((name) => ({ name, reload: (all) => reloads.push([name, all.map((m) => m.id).sort()]) })),
+      kv: memoryKvPort(),
     };
     // Descriptors, not a spread: a late-bound `setup` getter stays a getter.
     Object.defineProperties(ports, Object.getOwnPropertyDescriptors(over));
@@ -153,8 +151,20 @@ function runCatalogContract(factory, fakes, { gaps = {}, onEvent } = {}) {
     assert.deepEqual(state, { [APP]: false, [SYS]: true }, 'every known app, explicit');
   });
 
-  contractCase('persisted', 'enable state: setEnabled / forgetEnabledState persist os:app-enabled through the catalog only', () => {
-    assert.fail('the catalog persists through defaultKv(): no KvPort to observe yet');
+  contractCase('persisted', 'enable state: setEnabled / forgetEnabledState persist os:app-enabled through the catalog only', async () => {
+    const { f, catalog, ports } = setup();
+    f.putApp('user', APP);
+    catalog.reloadManifest(APP);
+    assert.deepEqual(await catalog.setEnabled(APP, false), { persisted: true });
+    assert.deepEqual(await ports.kv.getValue('os', 'app-enabled'), { [APP]: false }, 'the whole map, explicit');
+    // A fresh catalog over the same port reads it back (init's hydrate).
+    const again = factory({ ...ports, kv: ports.kv }, f.scopes);
+    again.reloadManifest(APP);
+    await again.hydrateEnabledState();
+    assert.equal(again.isEnabled(APP), false);
+    await catalog.forgetEnabledState(APP);
+    assert.deepEqual(await ports.kv.getValue('os', 'app-enabled'), {}, 'a removed app leaves the map');
+    assert.deepEqual([...new Set(ports.kv.writes.map((w) => `${w.ns}:${w.key}`))], ['os:app-enabled'], 'only its own key');
   });
 
   if (onEvent) {

@@ -13,7 +13,6 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultKv } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { AppManifest } from '../types/manifest.js';
 import type { AppGrantBinding } from '../auth/types.js';
@@ -287,11 +286,8 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
    */
   async hydrateEnabledState(): Promise<void> {
     try {
-      const kv = defaultKv();
-      try {
-        const state = await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key);
-        if (state) this.setEnabledState(state);
-      } finally { await kv.close().catch(() => undefined); }
+      const state = await this.ports.kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key);
+      if (state) this.setEnabledState(state);
     } catch (err) {
       console.warn(`[AppManager] could not hydrate the enabled state: ${(err as Error).message}`);
     }
@@ -300,16 +296,14 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
   /** Persist the whole map (idempotent if the KV ever drifted). False when the KV write failed. */
   private async persistEnabledState(mutate?: (map: Record<string, boolean>) => void): Promise<boolean> {
     try {
-      const kv = defaultKv();
-      try {
-        if (mutate) {
-          const map = (await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key)) ?? {};
-          mutate(map);
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, map);
-        } else {
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, this.getEnabledState());
-        }
-      } finally { await kv.close().catch(() => undefined); }
+      const kv = this.ports.kv;
+      if (mutate) {
+        const map = (await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key)) ?? {};
+        mutate(map);
+        await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, map);
+      } else {
+        await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, this.getEnabledState());
+      }
       return true;
     } catch (err) {
       console.warn(`[AppManager] could not persist the enabled state: ${(err as Error).message}`);
