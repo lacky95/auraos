@@ -134,7 +134,9 @@ test('registry: every option has a title, a description, a source and the fresh 
     assert.ok(!ids.has(o.id), `unique id ${o.id}`);
     ids.add(o.id);
     assert.ok(o.title.length > 3 && o.description.length > 20, `${o.id} explains itself`);
-    assert.ok(['policy', 'env', 'record', 'file', 'reserved'].includes(o.source), o.id);
+    assert.ok(['policy', 'env', 'record', 'file', 'reserved', 'fixed'].includes(o.source), o.id);
+    // D117/D120: an invariant is `fixed` (never writable), and only an invariant is.
+    assert.equal(o.source === 'fixed', o.class === 'invariant', `${o.id}: fixed <=> invariant`);
     // Every security option needs the password; the shell mode's switch is one click (D57).
     assert.equal(o.change, o.id === 'shell-mode' ? 'session' : 'fresh', `${o.id}: the change level`);
     // The one file option without a host variable: the 5-main deploy window, which an env value would

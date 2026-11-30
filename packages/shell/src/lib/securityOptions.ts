@@ -64,6 +64,7 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     return json({ error: 'own-setting', message: `${option.title} keeps its own switch (/data/${option.file}) and is changed where it always was.` }, 409);
   }
   if (option.source === 'reserved') return json({ error: 'not-yet-available' }, 409);
+  if (option.source === 'fixed') return json({ error: 'invariant', message: `${option.title} is an invariant: documented and tested, never changed.` }, 409);
   if (option.env && (deps.env[option.env] ?? '').trim() !== '') {
     return json({ error: 'set-on-host', message: `${option.env} on the host decides it; remove it there first.` }, 409);
   }
