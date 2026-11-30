@@ -16,8 +16,12 @@
  * `start()` cannot serve (it routes a service to `startService`), are the
  * lifecycle's `SupervisorSpawnPort`. The pool port is narrowed to `poolSize`
  * (the hand-off, `claimPoolMember`, is the activities' concern, D1/D7).
+ * Behaviour-preserving order (coordinator, D57): init's pool kick-off is its own
+ * member (`startPools`; the setup engine starts between it and `startServices`),
+ * and a tick interleaves the lifecycle's steps with the supervisor's as before
+ * the move (`SupervisorTickPort`).
  *
- * dep-check:ports ServiceSupervisor SupervisorPorts SupervisorSpawnPort
+ * dep-check:ports ServiceSupervisor SupervisorPorts SupervisorSpawnPort SupervisorTickPort
  */
 import type { DesiredStateReconciler } from '../app-manager/desired-state-types.js';
 import type { InstanceLifecycle, InstanceLivenessPort, InstanceLookupPort, InstancePoolPort, LaunchUser } from '../app-manager/lifecycle-types.js';
@@ -36,6 +40,8 @@ export interface ServiceSupervisor {
   startService(appId: string, opts?: LaunchUser): Promise<string>;
   stopService(instanceId: string): Promise<void>;
   countPool(appId: string): number;
+  /** init()'s warm-pool kick-off: every enabled multi-instance app's pool, filled in the background (before the setup engine starts). */
+  startPools(): void;
   /** init()'s autostart pass: every enabled service, then every `autoStart` app (the boot-order golden's last two steps). Blocked apps are skipped (A2). */
   startServices(): Promise<void>;
   /** Starts the reconciler timer (idempotent). */
@@ -58,13 +64,24 @@ export interface SupervisorSpawnPort {
   refillPaused(appId: string): boolean;
 }
 
+/**
+ * The lifecycle's steps of a reconciler tick, in today's order: `reconcileAdoption` (0: the adoption
+ * retry), the supervisor's preview reap, `reconcileInstances` (1-3: liveness, the interface projection,
+ * orphan reap, identity drift), the supervisor's pool top-up (4), `reconcileLeftovers` (5-6: orphan
+ * activities, parked and orphaned sidecars). A step that throws ends the tick.
+ */
+export interface SupervisorTickPort {
+  reconcileAdoption(): Promise<void>;
+  reconcileLeftovers(): Promise<void>;
+}
+
 export interface SupervisorPorts {
-  lifecycle: Pick<InstanceLifecycle, 'start' | 'stop'> & InstanceLookupPort & Pick<InstancePoolPort, 'poolSize'> & InstanceLivenessPort & SupervisorSpawnPort;
+  lifecycle: Pick<InstanceLifecycle, 'start' | 'stop'> & InstanceLookupPort & Pick<InstancePoolPort, 'poolSize'> & InstanceLivenessPort & SupervisorSpawnPort & SupervisorTickPort;
   catalog: { getManifests(): AppManifest[]; getManifest(appId: string): AppManifest | undefined; isEnabled(appId: string): boolean };
   previews: Pick<PreviewService, 'reapIdlePreviews'>;
   /** A4: the supervisor loops skip an app the gate last refused (`knownBlock`), instead of logging spawn errors. */
   setup: SetupBoundary | null;
-  /** D100 (8.DS): sidecar and mount desired state reconciled once per tick. */
+  /** D100 (8.DS): sidecar and mount desired state reconciled once per tick (none is handed in yet; for now it runs last, 8.DS sets its place). */
   desiredState?: DesiredStateReconciler;
   timing?: SupervisorTiming;
 }

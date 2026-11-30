@@ -753,7 +753,9 @@ export class AppManager {
           }
           return n;
         },
+        reconcileAdoption: () => this.reconcileAdoption(),
         reconcileInstances: () => this.reconcileInstances(),
+        reconcileLeftovers: () => this.reconcileLeftovers(),
       },
       catalog: {
         getManifests: () => this.catalog.getManifests(),
@@ -1296,9 +1298,11 @@ export class AppManager {
     for (const m of this.registry.getAll()) {
       if (m.services?.some((x) => x.prePull)) void this.osSidecars.prePull(m);
     }
+    // D3: the warm-pool kick-off (supervisor/).
+    this.supervisor.startPools();
     // D108: the setup engine resumes runs a restart interrupted and watches for revoked authorizations.
     this.setup?.start();
-    // D3: the warm-pool kick-off, every enabled service, then every autoStart app (supervisor/).
+    // D3: every enabled service, then every autoStart app (supervisor/).
     await this.supervisor.startServices();
 
     // The local OCI registry is seeded with @aura/* by the shell after init()
@@ -2678,15 +2682,21 @@ export class AppManager {
   }
 
   // ======================== Reconciler (per instance) ========================
-  // The supervisor's 5s heartbeat (supervisor/) calls this once per tick: it
-  // converges the instance table to the OS reality. Without it, leaks,
-  // crashes and squatters drift state silently and the proxy ends up routing
-  // requests to whoever happens to own the port.
+  // The supervisor's 5s heartbeat (supervisor/) converges the instance table
+  // to the OS reality through the three lifecycle steps below, interleaved
+  // with its own (preview reap after step 0, pool top-up after step 3).
+  // Without it, leaks, crashes and squatters drift state silently and the
+  // proxy ends up routing requests to whoever happens to own the port.
 
-  private async reconcileInstances(): Promise<void> {
+  /** Step 0 of a tick. */
+  private async reconcileAdoption(): Promise<void> {
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();
+  }
+
+  /** Steps 1-3 of a tick. */
+  private async reconcileInstances(): Promise<void> {
     // 1) Tracked-instance liveness: any pid we believe is alive but isn't
     //    must be flagged error, port released, view dropped.
     //
@@ -2810,9 +2820,10 @@ export class AppManager {
         }
       } catch { /* health probe failed entirely — covered by liveness check next tick */ }
     }
+  }
 
-    // 4) Pool top-up: the supervisor's, after this pass.
-
+  /** Steps 5-6 of a tick (4, the pool top-up, is the supervisor's). */
+  private async reconcileLeftovers(): Promise<void> {
     // 5) Orphan-activity prune — activities whose parent instance is gone (activities/).
     this.activities.pruneOrphanActivities();
 

@@ -30,8 +30,8 @@ class Supervisor implements ServiceSupervisor {
 
   constructor(private readonly ports: SupervisorPorts) {}
 
-  /** init()'s autostart pass (D3: the warm-pool kick-off, the services, then the autoStart apps). */
-  async startServices(): Promise<void> {
+  /** init()'s warm-pool kick-off (before the setup engine starts; `startServices` after it). */
+  startPools(): void {
     // Kick off warm-pool fills for opted-in apps (non-blocking — init returns
     // immediately, pool members spawn in the background). The reconciler tops
     // up later if any of these fail or die.
@@ -41,6 +41,10 @@ class Supervisor implements ServiceSupervisor {
         for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(m.id);
       }
     }
+  }
+
+  /** init()'s autostart pass: every enabled service, then every autoStart app. */
+  async startServices(): Promise<void> {
     // Auto-start every Service component. Independent of the warm-pool path —
     // services aren't pre-staged copies of a user-facing app, they ARE the
     // running backend. The reconciler crash-recovers them on the same loop it
@@ -185,14 +189,12 @@ class Supervisor implements ServiceSupervisor {
     }
   }
 
-  /** One tick, in the contract's order: preview reap, the lifecycle's per-instance pass, desired state, pool top-up. */
+  /** One tick, in the order before the move: lifecycle step 0, the preview reap, lifecycle 1-3, the pool top-up (4), lifecycle 5-6. */
   private async reconcileOnce(): Promise<void> {
+    const { lifecycle } = this.ports;
+    await lifecycle.reconcileAdoption();
     await this.ports.previews.reapIdlePreviews().catch((err: unknown) => console.warn(`[AppManager] preview reaper failed: ${(err as Error).message}`));
-    // Adoption retry, liveness, the interface projection, orphan reap, identity drift,
-    // orphan activities and sidecars (app-manager `reconcileInstances`).
-    await this.ports.lifecycle.reconcileInstances();
-    // D100 (8.DS): the sidecar and mount desired state, once per tick (none is handed in yet).
-    if (this.ports.desiredState) await this.ports.desiredState.reconcile();
+    await lifecycle.reconcileInstances();
 
     // 4) Pool top-up — re-fill any opted-in app's warm pool back to its
     //    target after crashes, claims that haven't been refilled yet, or
@@ -200,12 +202,16 @@ class Supervisor implements ServiceSupervisor {
     //    cap so calling it slack-times is safe.
     for (const m of this.ports.catalog.getManifests()) {
       if (m.warmPool <= 0 || m.instanceMode !== 'multi') continue;
-      if (this.ports.lifecycle.refillPaused(m.id)) continue;   // don't respawn mid-uninstall or mid-update
+      if (lifecycle.refillPaused(m.id)) continue;   // don't respawn mid-uninstall or mid-update
       const inPool   = this.countPool(m.id);
       const inFlight = this.refillInFlight.get(m.id) ?? 0;
       const slack = m.warmPool - (inPool + inFlight);
       for (let i = 0; i < slack; i++) this.scheduleRefill(m.id);
     }
+
+    await lifecycle.reconcileLeftovers();
+    // D100 (8.DS): the sidecar and mount desired state, once per tick (none is handed in yet).
+    if (this.ports.desiredState) await this.ports.desiredState.reconcile();
   }
 }
 

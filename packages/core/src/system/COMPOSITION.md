@@ -40,11 +40,12 @@ lifecycle.migrateRuntimes()          ← await this.migrateRuntimes()
 migrateContext()                     ← await this.migrateContext()    (unassigned: facade boot step or context port)
 lifecycle.respawnFromRecord(respawn) ← this.respawnFromRecord(respawn)
 supervisor.startReconciler()         ← this.startReconciler()            (D3: done)
+supervisor.startPools()              ← the warm-pool kick-off loop          (D3: done)
 setup.start()                        ← this.setup?.start()
-supervisor.startServices()           ← the pool refill, this.startService(m.id) / this.start(m.id) loops (D3: done; pools, services, autoStart)
+supervisor.startServices()           ← this.startService(m.id) / this.start(m.id) loops (D3: done; services first, then autoStart)
 ```
 
-D3 moved `setup.start()` from between the pool refill and the services to just before `startServices()` (the refill is part of it); the refill decisions read only the engine's memory, which its start does not change synchronously. `migrateGrantInstallations` keeps its place between `migrateAppHosts` and `migrateRuntimes` (it is not in today's golden; D7 adds it).
+`setup.start()` keeps its place (after the pool refill, before services). `migrateGrantInstallations` keeps its place between `migrateAppHosts` and `migrateRuntimes` (it is not in today's golden; D7 adds it).
 
 ## Golden extension (proposal for D7)
 
