@@ -114,7 +114,11 @@ export async function reconfirmSecurityPolicy(ctx: Ctx, deps: SecurityOptionsDep
   let result: Awaited<ReturnType<core.SecurityPolicyStore['reconfirm']>>;
   try { result = await deps.store.reconfirm(); }
   catch (err) {
-    if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'conflict', message: err.message }, 409);
+    if (err instanceof core.SecurityOptionError) {
+      return json({ error: err.code, category: 'conflict', message: err.code === 'policy-usable'
+        ? 'The security configuration is valid: there is nothing to reconfirm.'
+        : 'The security configuration changed meanwhile. Try again.' }, 409);
+    }
     throw err;
   }
   await deps.audit(actor, core.SECURITY_AUDIT_ACTIONS.policyReconfirmed, {
@@ -173,7 +177,8 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
   try { result = await deps.store.set(option.id, value); }
   catch (err) {
     if (err instanceof core.SecurityOptionError && err.code === 'policy-failed-closed') {
-      return json({ error: err.code, category: 'conflict', policy: option.id, message: err.message,
+      return json({ error: err.code, category: 'conflict', policy: option.id,
+        message: 'The security configuration is failed closed (missing, tampered or unreadable): no option is changed until it is reconfirmed.',
         hint: 'aura admin security reconfirm (your password), then set it again.' }, 409);
     }
     if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'invalid-input', policy: option.id, message: err.message }, 400);
