@@ -34,7 +34,7 @@ async function managerFor(w, raw, extra = {}) {
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
   const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system');
   mgr.registry.loadManifestFile(join(root, 'apps', w.appId, 'app.manifest.json'), sys);
   mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => w.installationId;
   return mgr;

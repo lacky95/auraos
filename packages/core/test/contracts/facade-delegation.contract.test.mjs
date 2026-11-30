@@ -22,11 +22,11 @@ const HANDLE = {
   'app-manager': 'lifecycle', catalog: 'catalog', activities: 'activities', sessions: 'sessions', builds: 'builds',
   flight: 'flight', previews: 'previews', supervisor: 'supervisor', interfaces: 'interfaces',
 };
-/** The members whose module method has another name (§5 R1: the registry's writer and custom store). */
+/** The members whose module method has another name (§5 R1: the facade's interface writes over the writer and custom store). */
 const TARGET = {
-  registerInterface: 'interfaces.register',
-  unregisterInterface: 'interfaces.unregister',
-  saveCustomInterfaces: 'customInterfaces.save',
+  registerInterface: 'interfaceWrites.register',
+  unregisterInterface: 'interfaceWrites.unregister',
+  saveCustomInterfaces: 'interfaceWrites.saveCustom',
 };
 /** Delegations of a void member (no `return`): the module's result is not passed on, as before the move. */
 const VOID = new Set(['reloadManifest', 'reloadScopedApp', 'setEnabledState']);
@@ -53,8 +53,8 @@ function facade(results = {}) {
     cache.set(path, p);
     return p;
   };
-  const modules = { dataDir: '/data-under-test' };
-  for (const name of ['appHosts', 'migrateContext', 'scopeRegistry', 'catalog', 'interfaces', 'customInterfaces', 'builds', 'lifecycle',
+  const modules = {};
+  for (const name of ['catalog', 'interfaces', 'interfaceWrites', 'builds', 'lifecycle',
     'setup', 'sessions', 'execBridge', 'rootGrants', 'activities', 'flight', 'previews', 'supervisor']) modules[name] = handle(name);
   return { mgr: new AppManager(modules), calls, modules };
 }
@@ -110,11 +110,11 @@ test(`${label} dispose: through the supervisor (the reconciler timer)`, () => {
   assert.deepEqual(calls.map((c) => c.path), ['supervisor.dispose']);
 });
 
-test(`${label} getDataDir / rootDataDir: the config value handed in`, () => {
-  const { mgr, calls } = facade();
+test(`${label} getDataDir / rootDataDir: the catalog's scope registry's root data dir`, () => {
+  const { mgr, calls } = facade({ 'catalog.getScopeRegistry': () => ({ getRootDataDir: () => '/data-under-test' }) });
   assert.equal(mgr.getDataDir(), '/data-under-test');
   assert.equal(mgr.rootDataDir, '/data-under-test');
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls.map((c) => c.path), ['catalog.getScopeRegistry', 'catalog.getScopeRegistry']);
 });
 
 test(`${label} init: the boot order as module calls (the boot-order golden, run)`, async () => {
@@ -135,7 +135,7 @@ test(`${label} init: the boot order as module calls (the boot-order golden, run)
     'catalog.migrateAppHosts',
     'catalog.migrateGrantInstallations',
     'lifecycle.migrateRuntimes',
-    'migrateContext',
+    'lifecycle.migrateContext',
     'lifecycle.respawnFromRecord',
     'supervisor.startReconciler',
     'lifecycle.prePullAll',
@@ -154,6 +154,10 @@ test(`${label} the handles: the public fields are the modules' (stored, never bu
   assert.equal(mgr.setup, modules.setup);
   assert.equal(mgr.execBridge, modules.execBridge);
   assert.equal(mgr.rootGrants, modules.rootGrants);
+  // §3.3: the module handles for new code (public, read-only), plus flight and the interface writes.
+  for (const f of ['lifecycle', 'activities', 'catalog', 'supervisor', 'previews', 'builds', 'sessions', 'flight', 'interfaceWrites']) {
+    assert.equal(mgr[f], modules[f], `${f}: the module handed in`);
+  }
   for (const f of ['runtimes', 'runtimeSettings', 'permissions', 'tokens', 'providers', 'mounts', 'portExpose', 'osSidecars']) {
     assert.equal(mgr[f], modules.lifecycle[f], `${f}: the lifecycle's`);
   }

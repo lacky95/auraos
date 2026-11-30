@@ -21,7 +21,7 @@ import {
 import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
 import { containerIdentityArgs, sidecarIdentityArgs, requireProotIdentity } from '../dist/runtimes/spawn/identityArgs.js';
-import { adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { adoptedIdentity } from '../dist/app-manager/LifecycleEngine.js';
 import { composeAppManager } from '../dist/system/compose.js';
 import { NexusManager } from '../dist/nexus/NexusManager.js';
 import { installExposure } from '../dist/nexus/PermissionDiff.js';

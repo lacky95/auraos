@@ -204,7 +204,7 @@ const gateWorld = async (apps) => {
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
   const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc') });
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system');
   for (const id of Object.keys(apps)) mgr.registry.loadManifestFile(join(root, 'apps', id, 'app.manifest.json'), sys);
   /** The spawn choke point with a resolved installation: the gate sits right after the run-as migration block. */
   const spawnContext = (id) => mgr.lifecycle.spawnContext(id, `${id}-1`, {

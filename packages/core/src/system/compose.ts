@@ -82,7 +82,7 @@ import { SetupConfigStore, tamperAuditInput, vaultHandleRevoker } from '../setup
 import { localSystemId } from './systemIdentity.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
 import { createCustomInterfaceStore, type CustomInterfaceStore } from '../interfaces/custom.js';
-import type { InterfaceCatalog, InterfaceRegistryWriter } from '../interfaces/types.js';
+import type { InterfaceCatalog, InterfaceRegistryWriter, InterfaceWrites } from '../interfaces/types.js';
 import type { AppInstance } from '../types/instance.js';
 
 function registry() {
@@ -625,6 +625,11 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     builds,
     interfaceWriter: interfaces,
     restart,
+    // Stream C (Q7): the Context migration, run by init() after the runtime migration (the lifecycle's migrateContext).
+    contextMigration: contextMigrationStep({
+      dataDir, auth, contractScan: opts.contractScan ?? null,
+      apps: () => mgr().registry, installationIdOf: (appId) => mgr().installationIdOf(appId),
+    }),
     // Built below (read at call time, never in the constructor).
     late: () => ({ setup, activities, supervisor, sessions }),
   });
@@ -747,13 +752,17 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     if (m?.services?.some((x) => x.prePull)) void mgr().osSidecars.prePull(m);
     void mgr().syncAppHost(appId);
   });
+  // R1 (§5): the facade's interface writes, over the writer and the custom store (the writer stays internal).
+  const customInterfaces = opts.customInterfaces ?? null;
+  const interfaceWrites: InterfaceWrites = {
+    register: (instanceId, iface) => interfaces.register(instanceId, iface),
+    unregister: (instanceId, name) => interfaces.unregister(instanceId, name),
+    saveCustom: (entries) => customInterfaces
+      ? customInterfaces.save(entries)
+      : Promise.reject(new Error('AppManager: no custom-interface store was handed in (initAppManager opts.customInterfaces)')),
+  };
   built = make({
-    dataDir, appHosts, scopeRegistry,
-    migrateContext: contextMigrationStep({
-      dataDir, auth, contractScan: opts.contractScan ?? null,
-      apps: () => mgr().registry, installationIdOf: (appId) => mgr().installationIdOf(appId),
-    }),
-    catalog, interfaces, customInterfaces: opts.customInterfaces ?? null, builds, lifecycle,
+    catalog, interfaces, interfaceWrites, builds, lifecycle,
     setup, sessions, execBridge, rootGrants: new RootGrants(), activities, flight, previews, supervisor,
   });
   return built;

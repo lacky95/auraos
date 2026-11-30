@@ -136,35 +136,24 @@
     "getSidecars": { "module": "app-manager", "basis": "inferred", "via": "delegate", "note": "sidecars (runtime capability)" },
     "getInstanceUsage": { "module": "app-manager", "basis": "inferred", "via": "delegate", "note": "usage (runtime capability)" },
     "prepareStagedTree": { "module": "builds", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): 7a staged-tree validate (provision + build in the builder)" },
-    "navigateBackTo": { "module": "activities", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): breadcrumb navigation (D97 A2), with the other navigate members" }
+    "navigateBackTo": { "module": "activities", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): breadcrumb navigation (D97 A2), with the other navigate members" },
+    "activities": { "module": "activities", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "previews": { "module": "previews", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "sessions": { "module": "sessions", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "builds": { "module": "builds", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "supervisor": { "module": "supervisor", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "catalog": { "module": "catalog", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "flight": { "module": "flight", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand; flight: the D2 module handle (not in the §3.3 list): the facade holds module handles only (facade-thin)" },
+    "lifecycle": { "module": "app-manager", "via": "handle", "note": "D7 (coordinator 2026-11-30): public read-only module handle (§3.3), added to the facade-surface golden by hand" },
+    "interfaceWrites": { "module": "interfaces", "via": "handle", "note": "D7 (facade-thin): the facade's interface writes (register, unregister, saveCustom; interfaces/types.ts InterfaceWrites), built by system/compose.ts over the writer and the custom store; the writer stays internal (R1)" }
   },
   "private": {
-    "appHosts": { "module": "port:app-hosts" },
-    "activities": { "module": "activities" },
-    "dataDir": { "module": "facade", "note": "config handed to every module" },
-    "scopeRegistry": { "module": "catalog" },
-    "migrateContext": { "module": "facade", "note": "coordinator decision 2026-11-29 (S0 accepted): the one-time Context migration (stream C); a boot step of init, or the context module behind a port (a boot step of init); D7: a boot step built by system/compose.ts contextMigrationStep, stored as a handle, run by init() at the same place", "basis": "coordinator" },
     "skipBlocked": { "module": "supervisor" },
     "scheduleRefill": { "module": "supervisor" },
-    "withUpstream": { "module": "facade", "note": "§5 coordination of listInterfaces/resolveInterface" },
-    "interfaceWriter": { "module": "interfaces", "note": "R1: the registry writer (bootSystem); D7 hands it to the lifecycle" },
-    "customInterfaces": { "module": "interfaces", "note": "R1: the custom-interface store (bootSystem)" },
-    "previews": { "module": "previews", "via": "handle", "note": "D3: the PreviewService handle; built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "sessions": { "module": "sessions", "via": "handle", "note": "D6: the ExecutionContexts handle; built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "builds": { "module": "builds", "via": "handle", "note": "D4: the BuildService handle; built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "supervisor": { "module": "supervisor", "via": "handle", "note": "D3: the ServiceSupervisor handle; built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "catalog": { "module": "catalog", "via": "handle", "note": "D5: the AppCatalogService handle; built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "flight": { "module": "flight", "via": "handle", "note": "D2: the FlightTracker handle (desktop) or the presentation-unavailable stub (server); built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" },
-    "lifecycle": { "module": "app-manager", "via": "handle", "note": "D7: the lifecycle engine handle (LifecycleEngine.ts); built by system/compose.ts composeAppManager, stored by the constructor (public or private: the open coordinator decision, facade-surface golden vs facade-thin)" }
+    "withUpstream": { "module": "facade", "note": "§5 coordination of listInterfaces/resolveInterface" }
   },
   "declarations": {
     "LaunchUser": { "module": "app-manager", "note": "lifecycle-types.ts re-declares it; AppManager.ts keeps exporting it" },
-    "ownerHomeAwaitsOwnership": { "module": "app-manager", "note": "spawnContext (System Terminal)" },
-    "retireForeignSessionData": { "module": "app-manager", "note": "spawnInstance" },
-    "TERMINAL_ROOT_TRANSITION_FILE": { "module": "app-manager" },
-    "TERMINAL_ROOT_TRANSITION_MS": { "module": "app-manager" },
-    "terminalRootTransitionOpen": { "module": "app-manager" },
-    "adoptedIdentity": { "module": "app-manager" },
     "KernelAuthServices": { "module": "facade", "note": "the auth port type" },
     "AppManager": { "module": "facade" },
     "GLOBAL_KEY": { "module": "facade" },
@@ -297,7 +286,13 @@
       "installRecovery": { "module": "catalog", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): 7a install recovery at boot (composition input); with the installation group" },
       "pullCredential": { "module": "catalog", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): the registry credential resolver (port), with pullCredentialFor" },
       "infraView": { "module": "app-manager", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): D94 infrastructure spawn view read at start (lifecycle spawn input)" },
-      "instanceInfra": { "module": "app-manager", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): D94 per-instance infra defaults, instance state next to instances" }
+      "instanceInfra": { "module": "app-manager", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): D94 per-instance infra defaults, instance state next to instances" },
+      "appHosts": { "module": "port:app-hosts", "note": "D7 (facade-thin): dropped; syncAppHost/ensureInstallation pass undefined to the catalog, whose default is the same accessor" },
+      "dataDir": { "module": "facade", "note": "D7 (facade-thin): dropped; rootDataDir/getDataDir read the catalog's scope registry (getRootDataDir, the same value)" },
+      "scopeRegistry": { "module": "catalog", "note": "D7 (facade-thin): dropped (unused; the catalog holds it, getScopeRegistry)" },
+      "migrateContext": { "module": "facade", "note": "D7 (facade-thin): the Context migration boot step goes to the lifecycle (LifecycleModules.contextMigration, lifecycle.migrateContext(), same place in init)", "basis": "coordinator" },
+      "interfaceWriter": { "module": "interfaces", "note": "D7 (facade-thin): replaced by the interfaceWrites handle" },
+      "customInterfaces": { "module": "interfaces", "note": "D7 (facade-thin): behind the interfaceWrites handle (saveCustom)" }
     },
     "declarations": {
       "hookUser": { "module": "activities" },
@@ -318,7 +313,13 @@
       "normalizeFlight": { "module": "flight" },
       "cleanModes": { "module": "flight" },
       "cloneFlight": { "module": "flight" },
-      "appDisabledError": { "module": "app-manager", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): the launch refusal of a disabled app (start gate)" }
+      "appDisabledError": { "module": "app-manager", "basis": "lead", "note": "phase7/int rebuild (lead 2026-11-29): the launch refusal of a disabled app (start gate)" },
+      "ownerHomeAwaitsOwnership": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" },
+      "retireForeignSessionData": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" },
+      "TERMINAL_ROOT_TRANSITION_FILE": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" },
+      "TERMINAL_ROOT_TRANSITION_MS": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" },
+      "terminalRootTransitionOpen": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" },
+      "adoptedIdentity": { "module": "app-manager", "note": "D7 (facade-thin): exported from LifecycleEngine.ts, by name through the core barrel" }
     }
   }
 }

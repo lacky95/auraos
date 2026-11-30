@@ -31,8 +31,7 @@ import type { JumpHomeMode } from '../homes/types.js';
 import type { ActivityModule, Intent, IntentResolver, StartIntentResult } from '../activities/index.js';
 import type { PermissionManager } from '../permissions/PermissionManager.js';
 import type { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
-import type { CustomInterfaceStore } from '../interfaces/custom.js';
-import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceRegistryWriter, InterfaceView } from '../interfaces/types.js';
+import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceView, InterfaceWrites } from '../interfaces/types.js';
 import type { CustomInterface, ProvidedInterface } from '../types/manifest.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
@@ -41,45 +40,10 @@ import { PREVIEW_IDLE_MS, type PreviewService } from '../previews/index.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
 import type { MaintenanceStartOptions, MaintenanceStartResult, StopReason, UpdateInstanceOptions, UpdateInstanceOutcome } from './maintenance.js';
 import type { AppManagerModules } from './facadeModules.js';
-import {
-  type LifecycleEngine, type KernelAuthServices as EngineKernelAuthServices, adoptedIdentity as engineAdoptedIdentity, ownerHomeAwaitsOwnership as engineOwnerHomeAwaitsOwnership, retireForeignSessionData as engineRetireForeignSessionData, terminalRootTransitionOpen as engineTerminalRootTransitionOpen, TERMINAL_ROOT_TRANSITION_FILE as ENGINE_TERMINAL_ROOT_TRANSITION_FILE, TERMINAL_ROOT_TRANSITION_MS as ENGINE_TERMINAL_ROOT_TRANSITION_MS,
-} from './LifecycleEngine.js';
+import type { LifecycleEngine, KernelAuthServices as EngineKernelAuthServices } from './LifecycleEngine.js';
 
 /** The verified user a launch or hook call is for (D46). Absent: the OS itself, which acts for the local owner. */
 export interface LaunchUser { userId?: string }
-
-// The spawn helpers moved with the lifecycle (LifecycleEngine.ts); kept here with their signatures (facade-surface golden).
-
-/** Stream T: whether a System Terminal for the owner must wait for the ownership apply (LifecycleEngine.ts). */
-export function ownerHomeAwaitsOwnership(
-  home: { kind: string; hostPath: string | null } | null | undefined, userId: string | undefined,
-  stat: Parameters<typeof engineOwnerHomeAwaitsOwnership>[2] = undefined,
-): boolean {
-  return engineOwnerHomeAwaitsOwnership(home, userId, stat);
-}
-
-/** Stream T: a System Terminal instance's data dir left by another user is moved aside (LifecycleEngine.ts). */
-export function retireForeignSessionData(dir: string, id: { uid: number; gid: number }, now = Date.now()): string | null {
-  return engineRetireForeignSessionData(dir, id, now);
-}
-
-/** The switch file of the 5-main deploy's migration window (security option `terminal-root-transition`). */
-export const TERMINAL_ROOT_TRANSITION_FILE = ENGINE_TERMINAL_ROOT_TRANSITION_FILE;
-/** How long a written switch file opens the window. */
-export const TERMINAL_ROOT_TRANSITION_MS = ENGINE_TERMINAL_ROOT_TRANSITION_MS;
-
-/** Stream T: whether the 5-main deploy's migration window is open (LifecycleEngine.ts). */
-export function terminalRootTransitionOpen(
-  dataDir: string, now = Date.now(),
-  io: Parameters<typeof engineTerminalRootTransitionOpen>[2] = undefined,
-): boolean {
-  return engineTerminalRootTransitionOpen(dataDir, now, io);
-}
-
-/** The latched identity of an adopted container from its `Config.User` (P5-3; LifecycleEngine.ts). */
-export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'runAs' | 'uid' | 'gid' | 'approvedRoot'> {
-  return engineAdoptedIdentity(user);
-}
 
 /** The auth services the kernel uses, as the composition point hands them in. */
 export type KernelAuthServices = EngineKernelAuthServices;
@@ -98,19 +62,17 @@ export class AppManager {
   readonly runtimes: RuntimeRegistry;
   /** The Runtime Settings record (`user:policy:runtimes`, ARI §9.7). */
   readonly runtimeSettings: RuntimeSettingsStore;
-  /** D1: the activity table, back stacks, activity state and intents (activities/). */
-  private readonly activities: ActivityModule;
-  /** D3: preview instances of patch workspaces (previews/). */
-  private readonly previews: PreviewService;
+  /** D1 (§3.3 module handle): the activity table, back stacks, activity state and intents (activities/). */
+  readonly activities: ActivityModule;
+  /** D3 (§3.3 module handle): preview instances of patch workspaces (previews/). */
+  readonly previews: PreviewService;
   readonly permissions: PermissionManager;
   readonly providers:   ContentProviderRegistry;
   readonly intents:     IntentResolver;
   /** Who provides/consumes which interfaces — catalog + live (see InterfaceRegistry). Read-only (R1). */
   readonly interfaces:  InterfaceCatalog;
-  /** R1: the same registry's writer, for the lifecycle calls (spawn/stop/reconcile), the reload projection and the facade's mutators. */
-  private readonly interfaceWriter: InterfaceRegistryWriter;
-  /** R1: the custom-interface store (`interfaces/custom.ts`), built over the writer by `bootSystem()`. */
-  private readonly customInterfaces: CustomInterfaceStore | null;
+  /** R1 (§5): the interface writes this facade offers, built by `bootSystem()` over the writer and the custom store (the writer stays internal). */
+  readonly interfaceWrites: InterfaceWrites;
   /** Cross-app filesystem mounts (container sandboxes only). */
   readonly mounts:      MountManager;
   readonly portExpose:  PortManager;
@@ -124,37 +86,28 @@ export class AppManager {
   readonly execBridge: ExecBridge;
   /** Stream J.6: the single-use grants behind `aura root` tabs (rootTabs.ts). */
   readonly rootGrants: RootGrants;
-  /** D6: the execution contexts (sessions/): env and Context, App Homes, jump/exec/root sessions, run-as. */
-  private readonly sessions: ExecutionContexts & RunAsOwnership;
-  /** D4: app builds and toolchains (builds/): the toolchain mirror, instance tools, builds, provisioning, serve state. */
-  private readonly builds: BuildService & StagedTreeValidation & BuildLifecycleSteps;
-  private dataDir: string;
-  private scopeRegistry: ScopeRegistry;
-  /** D3: services, autostart, warm-pool refill and the reconciler timer (supervisor/). */
-  private readonly supervisor: ServiceSupervisor;
-  /** D5: installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
-  private readonly catalog: AppCatalogService;
-  /** Window flight (module `flight`, D2): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
-  private readonly flight: FlightTracker & FlightRules;
-  /** D7: the instance lifecycle engine (LifecycleEngine.ts): instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports. */
-  private readonly lifecycle: LifecycleEngine;
-  /** The App Host services (the catalog's installation-group defaults). */
-  private readonly appHosts: () => AppHostServices;
+  /** D6 (§3.3 module handle): the execution contexts (sessions/): env and Context, App Homes, jump/exec/root sessions, run-as. */
+  readonly sessions: ExecutionContexts & RunAsOwnership;
+  /** D4 (§3.3 module handle): app builds and toolchains (builds/): the toolchain mirror, instance tools, builds, provisioning, serve state. */
+  readonly builds: BuildService & StagedTreeValidation & BuildLifecycleSteps;
+  /** D3 (§3.3 module handle): services, autostart, warm-pool refill and the reconciler timer (supervisor/). */
+  readonly supervisor: ServiceSupervisor;
+  /** D5 (§3.3 module handle): installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
+  readonly catalog: AppCatalogService;
+  /** Window flight (module `flight`, D2; module handle): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
+  readonly flight: FlightTracker & FlightRules;
+  /** D7 (§3.3 module handle): the instance lifecycle (LifecycleEngine.ts): instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports, restart. */
+  readonly lifecycle: LifecycleEngine;
 
   /**
    * D7 (D97 §3.3): stores the module handles `bootSystem()` built (`system/compose.ts`
    * `composeAppManager`, in the order COMPOSITION.md and the construction golden pin); nothing more.
    */
   constructor(modules: AppManagerModules) {
-    this.dataDir = modules.dataDir;
-    this.appHosts = modules.appHosts;
-    this.scopeRegistry = modules.scopeRegistry;
-    this.migrateContext = modules.migrateContext;
     this.catalog = modules.catalog;
     this.registry = modules.catalog.registry;
     this.interfaces = modules.interfaces;
-    this.interfaceWriter = modules.interfaces;
-    this.customInterfaces = modules.customInterfaces;
+    this.interfaceWrites = modules.interfaceWrites;
     this.builds = modules.builds;
     this.lifecycle = modules.lifecycle;
     this.runtimes = modules.lifecycle.runtimes;
@@ -214,9 +167,9 @@ export class AppManager {
   async getInstanceUsage(instanceId: string): Promise<{ instance: ResourceUsage | null; sidecars: Array<SidecarInfo & { usage: ResourceUsage | null }>; }> { return this.lifecycle.getInstanceUsage(instanceId); }
 
 
-  async syncAppHost(appId: string, scope?: ScopeId, lifecycle: Pick<AppHostServices['lifecycle'], 'syncDiscovered'> = this.appHosts().lifecycle): Promise<string | null> { return this.catalog.syncAppHost(appId, scope, lifecycle); }
+  async syncAppHost(appId: string, scope?: ScopeId, lifecycle: Pick<AppHostServices['lifecycle'], 'syncDiscovered'> | undefined = undefined): Promise<string | null> { return this.catalog.syncAppHost(appId, scope, lifecycle); }
 
-  async ensureInstallation(appId: string, hosts: Pick<AppHostServices, 'registry' | 'lifecycle'> = this.appHosts()): Promise<{ installation: AppInstallation } | { installation: null; error: string }> { return this.catalog.ensureInstallation(appId, hosts); }
+  async ensureInstallation(appId: string, hosts: Pick<AppHostServices, 'registry' | 'lifecycle'> | undefined = undefined): Promise<{ installation: AppInstallation } | { installation: null; error: string }> { return this.catalog.ensureInstallation(appId, hosts); }
 
 
   async installationIdOf(appId: string, scope: string | undefined = this.registry.getScopeId(appId)): Promise<string | null> { return this.catalog.installationIdOf(appId, scope); }
@@ -224,12 +177,6 @@ export class AppManager {
   async appGrantBinding(appId: string, scope?: string): Promise<AppGrantBinding> { return this.catalog.appGrantBinding(appId, scope); }
 
 
-  /**
-   * Stream C (Q7), in kernel init after the runtime migration (D78): the
-   * Context migration, a boot step the composition root builds
-   * (`system/compose.ts` `contextMigrationStep`). Idempotent; never fatal.
-   */
-  private readonly migrateContext: () => Promise<void>;
 
   /** Keep /os/toolchain/bin and its mirror in the aura-app-data volume in sync, both ways (builds/BuildService.ts). */
   syncToolchainMirror(): number { return this.builds.syncToolchainMirror(); }
@@ -330,7 +277,7 @@ export class AppManager {
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
     await this.lifecycle.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
-    await this.migrateContext();
+    await this.lifecycle.migrateContext();
     // 5b RS (D73, D77): after the D75 migration and the Context migration, so a respawn resolves like any start.
     this.lifecycle.respawnFromRecord(respawn);
     this.supervisor.startReconciler();
@@ -413,7 +360,7 @@ export class AppManager {
 
   /** All three scope definitions. Used by NexusManager singleton. */
   /** The root dataDir (`/data`): scopes, mounts and patch workspaces live under it. */
-  get rootDataDir(): string { return this.dataDir; }
+  get rootDataDir(): string { return this.catalog.getScopeRegistry().getRootDataDir(); }
 
   sourceModeOf(appId: string): SourceModeInfo | null { return this.catalog.sourceModeOf(appId); }
 
@@ -427,7 +374,7 @@ export class AppManager {
 
   /** Per-instance data dir root. Mirror of the constructor arg. */
   getDataDir(): string {
-    return this.dataDir;
+    return this.catalog.getScopeRegistry().getRootDataDir();
   }
 
 
@@ -447,16 +394,13 @@ export class AppManager {
   }
 
   /** R1 (§5): an interface an instance opened at runtime (`POST /api/interfaces`); the shell never holds the writer. */
-  registerInterface(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult { return this.interfaceWriter.register(instanceId, iface); }
+  registerInterface(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult { return this.interfaceWrites.register(instanceId, iface); }
 
   /** R1 (§5): drop a runtime registration (`DELETE /api/interfaces/<name>`). */
-  unregisterInterface(instanceId: string, name: string): boolean { return this.interfaceWriter.unregister(instanceId, name); }
+  unregisterInterface(instanceId: string, name: string): boolean { return this.interfaceWrites.unregister(instanceId, name); }
 
   /** R1 (§5): persist the custom interfaces and refresh the registry's custom layer (the custom store). */
-  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> {
-    if (!this.customInterfaces) return Promise.reject(new Error('AppManager: no custom-interface store was handed in (initAppManager opts.customInterfaces)'));
-    return this.customInterfaces.save(entries);
-  }
+  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> { return this.interfaceWrites.saveCustom(entries); }
 
   private withUpstream(view: InterfaceView): InterfaceView {
     if (view.status !== 'live' || !view.instanceId) return view;

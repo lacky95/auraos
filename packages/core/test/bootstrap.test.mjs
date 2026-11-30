@@ -61,7 +61,7 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     'await this.catalog.migrateAppHosts()',
     'await this.catalog.migrateGrantInstallations()',
     'await this.lifecycle.migrateRuntimes()',
-    'await this.migrateContext()',
+    'await this.lifecycle.migrateContext()',
     'this.lifecycle.respawnFromRecord(respawn)',
     // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
     // (pools, then the setup engine's recovery, then services and autoStart apps).

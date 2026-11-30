@@ -15,7 +15,7 @@
  *
  * The view types are declared here (R1); the class imports them.
  *
- * dep-check:ports InterfaceCatalog InterfaceRegistryWriter
+ * dep-check:ports InterfaceCatalog InterfaceRegistryWriter InterfaceWrites
  */
 import type { AppInstance } from '../types/instance.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
@@ -121,6 +121,20 @@ export interface InterfaceCatalog {
   resolve(ref: string | InterfaceRef): InterfaceView | null;
   consumers(filter?: { appId?: string }): ConsumerView[];
   snapshot(): InterfaceSnapshot;
+}
+
+/**
+ * R1 (§5): the interface writes the AppManager facade offers (`registerInterface`, `unregisterInterface`,
+ * `saveCustomInterfaces`), built by `bootSystem()` over the writer and the custom-interface store. The facade's
+ * handle for them (Phase 8 D7): the writer itself stays internal.
+ */
+export interface InterfaceWrites {
+  /** An interface an instance opened at runtime (the writer's `register`). */
+  register(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult;
+  /** Drop a runtime registration (the writer's `unregister`). */
+  unregister(instanceId: string, name: string): boolean;
+  /** Persist the custom interfaces and refresh the registry's custom layer (the custom store's `save`). */
+  saveCustom(entries: CustomInterface[]): Promise<void>;
 }
 
 /** The internal writer. Not exported from the core barrel; never handed to the shell. */

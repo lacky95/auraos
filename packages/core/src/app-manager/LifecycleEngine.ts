@@ -249,6 +249,8 @@ export interface LifecycleModules {
   interfaceWriter: Pick<InterfaceRegistryWriter, 'registerInstance' | 'unregisterInstance' | 'reconcile'>;
   /** D7: the restart orchestration (`restart.ts` `createInstanceRestart`, built by the composition root over the facade). */
   restart: InstanceRestart;
+  /** Stream C (Q7): the Context migration, a boot step the composition root builds (`system/compose.ts` `contextMigrationStep`). */
+  contextMigration: () => Promise<void>;
   /** The modules built after the engine (read at call time, never in the constructor). */
   late: () => {
     setup: SetupEngine | null;
@@ -265,6 +267,7 @@ export class LifecycleEngine {
   private readonly builds: LifecycleModules['builds'];
   private readonly interfaceWriter: LifecycleModules['interfaceWriter'];
   private readonly restarts: InstanceRestart;
+  private readonly contextMigration: () => Promise<void>;
   private readonly late: LifecycleModules['late'];
   /** D108: the setup engine (late-bound: it is built over the facade). */
   private get setup(): SetupEngine | null { return this.late().setup; }
@@ -351,6 +354,7 @@ export class LifecycleEngine {
     this.builds = modules.builds;
     this.interfaceWriter = modules.interfaceWriter;
     this.restarts = modules.restart;
+    this.contextMigration = modules.contextMigration;
     this.late = modules.late;
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -933,6 +937,13 @@ export class LifecycleEngine {
       registry: this.runtimes, record: await this.runtimeSettings.get(), env: processLegacyEnv(this.baseRootfs), dataDir: this.dataDir,
     });
   }
+
+  /**
+   * Stream C (Q7), in kernel init after the runtime migration (D78): the Context migration, so the first
+   * spawn already gets only granted keys. Idempotent; never fatal (the boot step handles its own errors).
+   * D7: the facade's `init()` runs it here, at the same place in the boot order.
+   */
+  migrateContext(): Promise<void> { return this.contextMigration(); }
 
   /**
    * D75, in kernel init after the App Host migration (D78): record every

@@ -33,7 +33,7 @@ test('liveContextReadDeps.declared and the Authorizer follow the setup\'s effect
     appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'),
     setup: () => engine as never,
   }, core.initAppManager);
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system')!;
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system')!;
   mgr.registry.loadManifestFile(join(root, 'apps', appId, 'app.manifest.json'), sys);
 
   const deps = liveContextReadDeps({ get: async () => null, resolveEnv: async () => ({}) } as never, () => undefined);

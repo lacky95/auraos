@@ -10,26 +10,16 @@ import type { ActivityModule } from '../activities/index.js';
 import type { FlightRules, FlightTracker } from '../flight/index.js';
 import type { PreviewService } from '../previews/index.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
-import type { InterfaceCatalog, InterfaceRegistryWriter } from '../interfaces/types.js';
-import type { CustomInterfaceStore } from '../interfaces/custom.js';
+import type { InterfaceCatalog, InterfaceWrites } from '../interfaces/types.js';
 import type { SetupEngine } from '../setup/ports.js';
-import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
-import type { AppHostServices } from '../app-hosts/services.js';
 import type { LifecycleEngine } from './LifecycleEngine.js';
 
 export interface AppManagerModules {
-  /** The root data dir (`/data`). */
-  dataDir: string;
-  /** The App Host services (the catalog's installation-group defaults). */
-  appHosts: () => AppHostServices;
-  /** Stream C (Q7): the one-time Context migration, a boot step `init()` runs (`contextMigrationStep`). */
-  migrateContext: () => Promise<void>;
-  scopeRegistry: ScopeRegistry;
   /** catalog (D5). */
   catalog: AppCatalogService;
-  /** the Interface Registry (R1): the catalog view and its writer; the custom store (null: refused). */
-  interfaces: InterfaceCatalog & InterfaceRegistryWriter;
-  customInterfaces: CustomInterfaceStore | null;
+  /** the Interface Registry (R1): the catalog view; the facade's writes (the writer and the custom store behind them). */
+  interfaces: InterfaceCatalog;
+  interfaceWrites: InterfaceWrites;
   /** builds (D4). */
   builds: BuildService & StagedTreeValidation & BuildLifecycleSteps;
   /** the lifecycle engine (D7). */

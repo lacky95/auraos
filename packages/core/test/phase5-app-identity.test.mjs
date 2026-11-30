@@ -33,7 +33,7 @@ import {
 import {
   ASTRO_START_SHELL, BUILDER_CACHE_PATH, RAW_START_SHELL, builderProvisionEnv, builderProvisionShell, PROVISION_BEGIN,
 } from '../dist/builds/provisioning.js';
-import { adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { adoptedIdentity } from '../dist/app-manager/LifecycleEngine.js';
 import { composeAppManager } from '../dist/system/compose.js';
 import { securityOption } from '../dist/security/options.js';
 

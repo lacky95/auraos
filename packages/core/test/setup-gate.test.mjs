@@ -35,7 +35,7 @@ async function gateWorld(apps, engine) {
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
   const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), ...(engine ? { setup: () => engine } : {}) });
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system');
   for (const id of Object.keys(apps)) mgr.registry.loadManifestFile(join(root, 'apps', id, 'app.manifest.json'), sys);
   mgr.installationIdOf = mgr.lifecycle.installationIdOf = async (id) => `inst-${id}`;
   const spawnContext = (id, extra = {}) => mgr.lifecycle.spawnContext(id, `${id}-1`, {

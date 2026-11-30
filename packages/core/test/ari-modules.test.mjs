@@ -195,11 +195,11 @@ test('RS (M5): a shutdown announced without restoring empties the record; one wi
   const mgr = mgrOf();
   mgr.lifecycle['respawnFromRecord']([]);
   const entry = { installationId: 'inst-1', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed' };
-  writeRespawnRecord(mgr.dataDir, { v: 1, entries: [entry] });
+  writeRespawnRecord(mgr.getDataDir(), { v: 1, entries: [entry] });
   OsEventBus.emit('os:shuttingDown', { restore: true, graceMs: 0 });
-  assert.deepEqual(readRespawnRecord(mgr.dataDir).entries, [entry], 'a restart that restores brings PRoot work back');
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries, [entry], 'a restart that restores brings PRoot work back');
   OsEventBus.emit('os:shuttingDown', { restore: false, graceMs: 0 });
-  assert.deepEqual(readRespawnRecord(mgr.dataDir).entries, [], 'aura restart os --no-restore (or restore off): nothing comes back');
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries, [], 'aura restart os --no-restore (or restore off): nothing comes back');
 });
 
 // ── 5b-2 D: the moved groups, driven by the kernel over the reference mock (no Docker) ─────────────
