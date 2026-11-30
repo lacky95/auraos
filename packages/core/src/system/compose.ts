@@ -38,6 +38,8 @@ import type { MaintenanceStarter } from '../app-manager/maintenance.js';
 import { createBuildService, runtimeBuilder, serveState, toolchainMirrorBin } from '../builds/index.js';
 import type { AppManagerModules } from '../app-manager/facadeModules.js';
 import { LifecycleEngine, PrivateHomePoolSkip, type LifecycleEngineOptions } from '../app-manager/LifecycleEngine.js';
+import { createInstanceRestart } from '../app-manager/restart.js';
+import type { RestartPlacementPort } from './types.js';
 import { effectiveSourceMode, installRecordPath } from '../app-manager/contracts.js';
 import { readOriginId } from '../app-manager/AppIdentity.js';
 import { AppCatalogService, appDisabledError } from '../catalog/index.js';
@@ -525,6 +527,8 @@ export type AppManagerOptions = LifecycleEngineOptions & {
   interfaces?: InterfaceCatalog & InterfaceRegistryWriter;
   /** R1: its custom-interface store (`createInterfaces`); absent: `saveCustomInterfaces` refuses. */
   customInterfaces?: CustomInterfaceStore;
+  /** D7: the Web Shell's window placement around a restart (`desktop` only, BootOptions `restartPlacement`); absent: none. */
+  restartPlacement?: RestartPlacementPort;
 };
 
 /**
@@ -602,12 +606,25 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     },
     paths: { toolchainDir: opts.toolchainDir, baseRootfs: opts.baseRootfs, dataDir: opts.dataDir },
   });
+  // D7: the restart orchestration (moved from the shell's lib/appRestart.ts): over the facade, as the shell called it.
+  const restart = createInstanceRestart({
+    getManifest: (appId) => mgr().getManifest(appId),
+    getInstancesByApp: (appId) => mgr().getInstancesByApp(appId),
+    stop: (id, o) => mgr().stop(id, o),
+    stopAll: (appId, o) => mgr().stopAll(appId, o),
+    start: (appId, o) => mgr().start(appId, o),
+    getActivitiesByInstance: (id) => mgr().getActivitiesByInstance(id),
+    openActivity: (id, data, o) => mgr().openActivity(id, data, o),
+    localOwnerId: () => DEFAULT_OWNER_ID,
+    placement: opts.restartPlacement ?? null,
+  });
   // D7: the lifecycle engine (instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports).
   lifecycle = new LifecycleEngine(opts, {
     catalog,
     scopeRegistry,
     builds,
     interfaceWriter: interfaces,
+    restart,
     // Built below (read at call time, never in the constructor).
     late: () => ({ setup, activities, supervisor, sessions }),
   });

@@ -98,7 +98,7 @@ import type {
 import { UPDATE_HOOK_TIMEOUT_MS, runInstanceUpdate } from './instanceUpdate.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
 import { MOUNT_DIR_NAME } from './MountManager.js';
-import type { LaunchUser } from './lifecycle-types.js';
+import type { InstanceRestart, InstanceRestartResult, LaunchUser } from './lifecycle-types.js';
 import type { ActivityInstanceHooks } from '../activities/index.js';
 
 const ERROR_GRACE_MS        = 30_000;
@@ -247,6 +247,8 @@ export interface LifecycleModules {
   builds: Pick<BuildService & BuildLifecycleSteps, 'provisionApp' | 'provisionInBuilder' | 'ensureProductionBuild'>;
   /** interfaces (R1): the internal writer, for spawn, stop and reconcile. */
   interfaceWriter: Pick<InterfaceRegistryWriter, 'registerInstance' | 'unregisterInstance' | 'reconcile'>;
+  /** D7: the restart orchestration (`restart.ts` `createInstanceRestart`, built by the composition root over the facade). */
+  restart: InstanceRestart;
   /** The modules built after the engine (read at call time, never in the constructor). */
   late: () => {
     setup: SetupEngine | null;
@@ -262,6 +264,7 @@ export class LifecycleEngine {
   private readonly catalog: LifecycleModules['catalog'];
   private readonly builds: LifecycleModules['builds'];
   private readonly interfaceWriter: LifecycleModules['interfaceWriter'];
+  private readonly restarts: InstanceRestart;
   private readonly late: LifecycleModules['late'];
   /** D108: the setup engine (late-bound: it is built over the facade). */
   private get setup(): SetupEngine | null { return this.late().setup; }
@@ -347,6 +350,7 @@ export class LifecycleEngine {
     this.catalog = modules.catalog;
     this.builds = modules.builds;
     this.interfaceWriter = modules.interfaceWriter;
+    this.restarts = modules.restart;
     this.late = modules.late;
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -1972,6 +1976,12 @@ export class LifecycleEngine {
   }
 
   /** Stop ALL instances of an app. */
+  /**
+   * D7 (`InstanceRestart`): restart `instanceIds` of `appId` (all user-owned instances when omitted) into a fresh
+   * instance per user and restore their activities and windows (`restart.ts`; emits `app:restarting|restarted|restartFailed`).
+   */
+  restart(appId: string, instanceIds?: string[]): Promise<InstanceRestartResult> { return this.restarts.restart(appId, instanceIds); }
+
   async stopAll(appId: string, opts: { reason?: StopReason } = {}): Promise<void> {
     const instances = this.getInstancesByApp(appId);
     await Promise.all(instances.map((i) => this.stop(i.instanceId, opts)));

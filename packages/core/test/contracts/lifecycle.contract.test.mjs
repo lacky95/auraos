@@ -13,7 +13,7 @@
 //       then adoption, then reconcileSurvivors, the tokenless survivors and the sidecar reconcile.
 // Run via: node tools/run-tests.mjs --only=core
 
-import { after } from 'node:test';
+import { after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import { caseFactory } from './harness.mjs';
 import { LifecycleEngine } from '../../dist/app-manager/LifecycleEngine.js';
 import { mockProvider } from '../ari-conformance/mock.mjs';
+import { createInstanceRestart } from '../../dist/app-manager/restart.js';
+import { OsEventBus } from '../../dist/ipc/OsEventBus.js';
 
 const contractCase = caseFactory('lifecycle');
 const ROOT = mkdtempSync(join(tmpdir(), 'aura-lifecycle-contract-'));
@@ -120,4 +122,90 @@ contractCase('boot-init-inert', 'boot: a failing runtime init() is logged and ne
   assert.deepEqual(order, ['init', 'adoption.list', 'reconcileSurvivors']);
   assert.ok(engine.getInstance('org.owned.app-1'));
   assert.equal(engine.adoptionPending, false);
+});
+
+// ── restart (D7: InstanceRestart, moved from the shell's lib/appRestart.ts) ─────────────────────
+
+/** A restart over fakes: one app with `instances`, a `multi` activity manifest, the calls in order. */
+function restartOver({ placement = true, startFails = false, instances = [{ instanceId: 'io.ex.a-1', appId: 'io.ex.a', owner: 'u1', inPool: false }] } = {}) {
+  const order = [];
+  const acts = [{ activityId: 'io.ex.a-1#a1', instanceId: 'io.ex.a-1', path: '/doc', title: 'Doc', createdAt: new Date(0).toISOString() }];
+  let n = 0;
+  const ports = {
+    getManifest: (appId) => (appId === 'io.ex.a' ? { id: appId, activityMode: 'multi', componentType: 'activity' } : undefined),
+    getInstancesByApp: () => instances,
+    stop: async (id) => { order.push(`stop ${id}`); },
+    stopAll: async (appId) => { order.push(`stopAll ${appId}`); },
+    start: async (appId, o) => { order.push(`start ${appId} ${o.userId}`); if (startFails) throw new Error('no start'); return 'io.ex.a-2'; },
+    getActivitiesByInstance: (id) => acts.filter((a) => a.instanceId === id),
+    openActivity: async (id) => { order.push(`open ${id}`); return { activityId: `${id}#a${++n}`, instanceId: id, path: '/' }; },
+    localOwnerId: () => 'owner',
+    placement: placement ? {
+      snapshot: async (userId, viewIds) => { order.push(`snapshot ${userId} ${viewIds.join(',')}`); return { snap: true }; },
+      place: async (userId, restored, dropped, snap) => { order.push(`place ${userId} ${restored.map((r) => `${r.from}>${r.to}`).join(',')} ${snap?.snap}`); return true; },
+    } : null,
+  };
+  const events = (name) => (e) => order.push(`${name} ${e.appId}`);
+  const on = { restarting: events('app:restarting'), restarted: events('app:restarted'), failed: events('app:restartFailed') };
+  OsEventBus.on('app:restarting', on.restarting);
+  OsEventBus.on('app:restarted', on.restarted);
+  OsEventBus.on('app:restartFailed', on.failed);
+  const off = () => { OsEventBus.off('app:restarting', on.restarting); OsEventBus.off('app:restarted', on.restarted); OsEventBus.off('app:restartFailed', on.failed); };
+  return { restart: createInstanceRestart(ports), order, off };
+}
+
+contractCase('restart-order', 'restart: placement snapshot, app:restarting, stop, start, activities re-opened, placed, app:restarted; placed again 3 s later', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const r = restartOver();
+  try {
+    const result = await r.restart.restart('io.ex.a');
+    assert.deepEqual(r.order, [
+      'snapshot u1 io.ex.a-1#a1', 'app:restarting io.ex.a', 'stopAll io.ex.a', 'start io.ex.a u1', 'open io.ex.a-2',
+      'place u1 io.ex.a-1#a1>io.ex.a-2#a1 true', 'app:restarted io.ex.a',
+    ]);
+    assert.equal(result.instanceId, 'io.ex.a-2');
+    assert.equal(result.workspacesUpdated, true);
+    assert.deepEqual(result.restored.map((x) => [x.from, x.to, x.path, x.title]), [['io.ex.a-1#a1', 'io.ex.a-2#a1', '/doc', 'Doc']]);
+    mock.timers.tick(3_000);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(r.order.at(-1), 'place u1 io.ex.a-1#a1>io.ex.a-2#a1 true', 'the 3 s re-place');
+  } finally { r.off(); mock.timers.reset(); }
+});
+
+contractCase('restart-no-placement', 'restart: without the Web Shell placement (server) nothing is placed, the rest unchanged', async () => {
+  const r = restartOver({ placement: false });
+  try {
+    const result = await r.restart.restart('io.ex.a');
+    assert.deepEqual(r.order, ['app:restarting io.ex.a', 'stopAll io.ex.a', 'start io.ex.a u1', 'open io.ex.a-2', 'app:restarted io.ex.a']);
+    assert.equal(result.workspacesUpdated, false);
+  } finally { r.off(); }
+});
+
+contractCase('restart-failed', 'restart: a failed start emits app:restartFailed and rejects; nothing placed', async () => {
+  const r = restartOver({ startFails: true });
+  try {
+    await assert.rejects(r.restart.restart('io.ex.a'), /no start/);
+    assert.deepEqual(r.order, ['snapshot u1 io.ex.a-1#a1', 'app:restarting io.ex.a', 'stopAll io.ex.a', 'start io.ex.a u1', 'app:restartFailed io.ex.a']);
+  } finally { r.off(); }
+});
+
+contractCase('restart-unknown-app', 'restart: an unknown app is refused before anything happens', async () => {
+  const r = restartOver();
+  try {
+    await assert.rejects(r.restart.restart('io.ex.none'), /App not found: io\.ex\.none/);
+    assert.deepEqual(r.order, []);
+  } finally { r.off(); }
+});
+
+contractCase('restart-per-user', 'restart: several users\' instances are never merged: each restarts into its own instance, the local owner first', async () => {
+  const r = restartOver({ placement: false, instances: [
+    { instanceId: 'io.ex.a-1', appId: 'io.ex.a', owner: 'member', inPool: false },
+    { instanceId: 'io.ex.a-3', appId: 'io.ex.a', owner: 'owner', inPool: false },
+  ] });
+  try {
+    const result = await r.restart.restart('io.ex.a');
+    assert.equal(result.userId, 'owner');
+    assert.equal(result.others?.[0]?.userId, 'member');
+    assert.deepEqual(r.order.filter((x) => x.startsWith('st')), ['stop io.ex.a-3', 'start io.ex.a owner', 'stop io.ex.a-1', 'start io.ex.a member']);
+  } finally { r.off(); }
 });

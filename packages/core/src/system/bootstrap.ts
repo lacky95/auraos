@@ -343,6 +343,8 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     probeIdmappedMounts: true,
     // D2 (D97): presentation only in `desktop`: the window-flight tracker and the manifest keymap hook.
     ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
+    // D7: the Web Shell's window placement around a restart, likewise `desktop` only.
+    ...(state.opts.composition === 'desktop' && state.opts.restartPlacement ? { restartPlacement: state.opts.restartPlacement } : {}),
     interfaces: interfaces.registry,
     customInterfaces: interfaces.custom,
     // D4: container spawns wait for the process-wide base image.

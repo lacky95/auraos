@@ -18,7 +18,7 @@
  * of tearing them down, and `app:restarted` carries the mapping so they swap
  * each window in place.
  */
-import { getAppManager, OsEventBus, readUserPref, writeUserPref } from '@aura/core';
+import { getAppManager, OsEventBus, readUserPref, writeUserPref, type RestartPlacementPort } from '@aura/core';
 import { localOwnerId } from './userContext.js';
 import { defaultKv } from '@aura/kv-store';
 import { remapWorkspaceIds } from './workspaceRemap.js';
@@ -290,3 +290,13 @@ async function placeWindows(
   });
   return true;
 }
+
+/**
+ * Phase 8 D7: this file's window placement as the lifecycle's desktop-only port (core `RestartPlacementPort`,
+ * handed to `bootSystem()` as `restartPlacement` by lib/bootHooks.ts): the same snapshot and placement
+ * `doRestart` uses above, for the lifecycle's `restart` once the routes call it.
+ */
+export const webShellRestartPlacement: RestartPlacementPort = {
+  snapshot: async (userId, viewIds) => placementsOf(await readWorkspaces(userId).catch(() => null), viewIds),
+  place: (userId, restored, dropped, snapshot) => placeWindows(userId, restored, dropped, snapshot as Map<string, Placement>),
+};

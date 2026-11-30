@@ -93,6 +93,7 @@ test('golden: the facade composition (D7, COMPOSITION.md): the modules in constr
     'new AppCatalogService(',
     'opts.interfaces ?? new InterfaceRegistry(',
     'createBuildService(',
+    'createInstanceRestart(',
     'new LifecycleEngine(',
     'createActivityService(',
     'createExecutionContexts(',
@@ -110,6 +111,8 @@ test('golden: the facade composition (D7, COMPOSITION.md): the modules in constr
   const region = boot.slice(boot.indexOf('// ── D7 composition region'), boot.indexOf('// ── end of the D7 composition region ──'));
   assert.match(region, /const mgr = composeAppManager\(\{[\s\S]*\}, initAppManager\);/);
   assert.match(region, /state\.opts\.composition === 'desktop' \? \{ flight: createFlightTracker, projections: \[desktopKeymap\] \} : \{\}/);
+  // D7: the Web Shell's restart placement likewise reaches the lifecycle in `desktop` only.
+  assert.match(region, /state\.opts\.composition === 'desktop' && state\.opts\.restartPlacement \? \{ restartPlacement: state\.opts\.restartPlacement \} : \{\}/);
 });
 
 test('the facade constructor only stores the module handles (D7, facade-thin): no module is built in AppManager.ts', () => {

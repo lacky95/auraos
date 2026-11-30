@@ -119,5 +119,10 @@ export function bootShell(entry: BootEntry): SystemHandle {
     systemMode: () => systemMode(),
     accessMode: () => accessMode(),
     handleSignals: true,
+    // D7: the Web Shell's window placement around a lifecycle restart (the kernel uses it in `desktop` only).
+    restartPlacement: {
+      snapshot: async (userId, viewIds) => (await import('./appRestart.js')).webShellRestartPlacement.snapshot(userId, viewIds),
+      place: async (userId, restored, dropped, snapshot) => (await import('./appRestart.js')).webShellRestartPlacement.place(userId, restored, dropped, snapshot),
+    },
   });
 }
