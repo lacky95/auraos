@@ -38,7 +38,7 @@ async function gateWorld(apps, engine) {
   const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
   for (const id of Object.keys(apps)) mgr.registry.loadManifestFile(join(root, 'apps', id, 'app.manifest.json'), sys);
   mgr.installationIdOf = async (id) => `inst-${id}`;
-  const spawnContext = (id, extra = {}) => mgr.spawnContext(id, `${id}-1`, {
+  const spawnContext = (id, extra = {}) => mgr.lifecycle.spawnContext(id, `${id}-1`, {
     manifest: mgr.registry.getById(id), runtime: { runtime: 'container', module: { runner: {} }, settings: {} }, installation: { installationId: `inst-${id}` }, ...extra,
   });
   return { mgr, spawnContext };
@@ -77,7 +77,7 @@ test('the engine\'s own maintenance start is passed on; a spawn built from a sta
   assert.deepEqual(engine.calls.at(-1), ['check', 'io.setup.app', 'inst-io.setup.app', 'setup']);
   await assert.rejects(w.spawnContext('io.setup.app', { setupDigest: null }), (e) => e.name === 'OperationalBlockError' && e.code === 'setup-required',
     'a manifest view that is not the validated configuration never starts');
-  const view = await w.mgr.setupView('io.setup.app', w.mgr.registry.getById('io.setup.app'));
+  const view = await w.mgr.lifecycle.setupView('io.setup.app', w.mgr.registry.getById('io.setup.app'));
   assert.deepEqual([view.declares, view.digest, view.manifest.tools.includes('from-profile')], [true, DIGEST, true], 'the spawn uses the effective view');
 });
 

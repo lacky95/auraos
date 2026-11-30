@@ -43,7 +43,9 @@ test('CR: one containerName(); the runtime modules import no app-manager code at
 });
 
 test('CR: AppManager reaches adoption, sessions, workloads and usage only through the groups', () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  // D7: the lifecycle engine (LifecycleEngine.ts) holds the runner now; the facade has none.
+  assert.doesNotMatch(readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8'), /this\.container\b/);
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /this\.container\.(listOrphanRecords|registerAdopted|measureAdopted|killAllForApp|reapSiblingsOf|listSidecars|removeSidecars|usage|openSessions|endSession|clearMountRoot|onExit)\b/);
   // What stays on the runner: the managers' wiring and the D80 idmap probe of the mount backend
   // (5b G; both move behind the `mounts` group with D-M), and (D4) the process-wide base image it waits for.
@@ -96,7 +98,7 @@ test('CR: cap status: tools applied per instance by its runtime; unsupported whe
   const mgr = mgrOf({ runtimes: [mock] });
   mgr.registry.getById = (id) => ({ id, tools: ['git'] });
   mgr.getInstancesByApp = () => [{ instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock' }];
-  mgr.instances.set('org.mock.app-1', { instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock', state: 'resumed' });
+  mgr.lifecycle.instances.set('org.mock.app-1', { instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock', state: 'resumed' });
   const [r] = mgr.applyInstanceTools('org.mock.app');
   assert.equal(r.state, 'unsupported');
   assert.equal(r.error.category, 'unsupported-feature');
@@ -227,7 +229,7 @@ test('D-B, D-P: builds and port exposure go through the groups; the container mo
   const withBuild = mgr.runtimes.list().filter((m) => m.build).map((m) => m.descriptor.id);
   const withEndpoints = mgr.runtimes.list().filter((m) => m.endpoints).map((m) => m.descriptor.id);
   assert.deepEqual([withBuild, withEndpoints], [['container', 'mock'], ['container']]);
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /this\.container\.(buildApp|provisionApp)\b/, 'builds never call the concrete runner (D-B)');
   const pm = readFileSync(new URL('../src/app-manager/PortManager.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(pm, /execFile|['"]docker['"]/, 'PortManager holds no Docker mechanism (D-P)');

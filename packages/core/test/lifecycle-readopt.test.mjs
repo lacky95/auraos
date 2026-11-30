@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 
 const HEADER = 'x-aura-lifecycle';
 function listen(handler) {
@@ -84,8 +84,8 @@ test('AppManager records the adopted instance\'s status', async () => {
     instances: new Map([[ID, inst]]),
     moduleOf: () => ({ adoption }),
   };
-  await AppManager.prototype.measureAdopted.call(fake, ID);
+  await LifecycleEngine.prototype.measureAdopted.call(fake, ID);
   assert.deepEqual(inst.lifecycle, { identity: 'match', guard: '401' });
   adoption.measure = async () => { throw new Error('boom'); };
-  await AppManager.prototype.measureAdopted.call(fake, ID); // never throws
+  await LifecycleEngine.prototype.measureAdopted.call(fake, ID); // never throws
 });

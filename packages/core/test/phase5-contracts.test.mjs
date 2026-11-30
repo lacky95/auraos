@@ -14,7 +14,7 @@ import {
 } from '../dist/identity/types.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { RuntimeRegistry } from '../dist/runtimes/registry.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 
@@ -126,10 +126,10 @@ test('AppManager spawn seam: homes and identities are asked, with the runner cap
   };
   const caps = ContainerRunner.prototype.capabilities.call({});
   const manifest = AppManifestSchema.parse({ ...base, environmentScope: 'user' });
-  fake.homeRequest = AppManager.prototype.homeRequest;
-  fake.poolHomeUser = AppManager.prototype.poolHomeUser;
+  fake.homeRequest = LifecycleEngine.prototype.homeRequest;
+  fake.poolHomeUser = LifecycleEngine.prototype.poolHomeUser;
   const installation = { installationId: 'inst-1', runAs: 'app' };
-  const ctx = await AppManager.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-1', { manifest, runtime: { capabilities: caps }, owner: 'u1', installation });
+  const ctx = await LifecycleEngine.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-1', { manifest, runtime: { capabilities: caps }, owner: 'u1', installation });
   assert.equal(ctx.home.kind, 'app-user');
   assert.equal(ctx.identity.uid, 200001);
   // Stream H: the App Home of the installation, owned by the identity the app runs as.
@@ -139,15 +139,15 @@ test('AppManager spawn seam: homes and identities are asked, with the runner cap
   });
   assert.deepEqual(asked.identity, { appId: 'org.p5.app', installationId: 'inst-1', runAs: 'app', userId: 'u1' });
   // A pool member of a user-scope app is warmed for the owner (only the owner claims it).
-  await AppManager.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-2', { manifest, runtime: { capabilities: caps }, inPool: true, installation });
+  await LifecycleEngine.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-2', { manifest, runtime: { capabilities: caps }, inPool: true, installation });
   assert.equal(asked.home.userId, 'default');
   // A global app's pool member asks for no user.
   const global = AppManifestSchema.parse({ ...base });
-  await AppManager.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-3', { manifest: global, runtime: { capabilities: caps }, inPool: true, installation });
+  await LifecycleEngine.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-3', { manifest: global, runtime: { capabilities: caps }, inPool: true, installation });
   assert.equal('userId' in asked.home, false);
   // No recorded installation: no App Home, no start (fail closed, never the shared home).
   await assert.rejects(
-    AppManager.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-4', { manifest, runtime: { capabilities: caps }, owner: 'u1', installation: null }),
+    LifecycleEngine.prototype.spawnContext.call(fake, 'org.p5.app', 'org.p5.app-4', { manifest, runtime: { capabilities: caps }, owner: 'u1', installation: null }),
     (e) => e instanceof HomeDeniedError && e.reason === 'installation-unresolved');
 });
 
@@ -157,13 +157,13 @@ test('AppManager runner selection: a latched runtime id that is not installed is
   const caps = () => ({ ...ProotRunner.prototype.capabilities.call({}, {}), hostFilesystem: false });
   runtimes.register({ descriptor: { id: 'proot', version: '1.0.0', ari: 1, settingsVersion: 1, settingsSchema: { type: 'object', properties: {} } }, runner: p, capabilities: caps });
   runtimes.register({ descriptor: { id: 'container', version: '1.0.0', ari: 1, settingsVersion: 1, settingsSchema: { type: 'object', properties: {} } }, runner: c, capabilities: caps });
-  const self = { runtimes, instances: new Map([['a-1', { sandbox: 'proot' }], ['b-1', { sandbox: 'container' }], ['g-1', { sandbox: 'gvisor' }], ['n-1', {}]]), moduleOf: AppManager.prototype.moduleOf };
-  assert.equal(AppManager.prototype.runnerOf.call(self, 'a-1'), p);
-  assert.equal(AppManager.prototype.runnerOf.call(self, 'b-1'), c);
-  assert.throws(() => AppManager.prototype.runnerOf.call(self, 'g-1'),
+  const self = { runtimes, instances: new Map([['a-1', { sandbox: 'proot' }], ['b-1', { sandbox: 'container' }], ['g-1', { sandbox: 'gvisor' }], ['n-1', {}]]), moduleOf: LifecycleEngine.prototype.moduleOf };
+  assert.equal(LifecycleEngine.prototype.runnerOf.call(self, 'a-1'), p);
+  assert.equal(LifecycleEngine.prototype.runnerOf.call(self, 'b-1'), c);
+  assert.throws(() => LifecycleEngine.prototype.runnerOf.call(self, 'g-1'),
     (e) => e instanceof RuntimeUnavailableError && e.code === 'runtime-not-installed' && e.runtime === 'gvisor');
-  assert.throws(() => AppManager.prototype.runnerOf.call(self, 'n-1'), /has no runtime/, 'no latched runtime: no fallback');
-  assert.throws(() => AppManager.prototype.runnerOf.call(self, 'unknown-1'), /has no runtime/);
+  assert.throws(() => LifecycleEngine.prototype.runnerOf.call(self, 'n-1'), /has no runtime/, 'no latched runtime: no fallback');
+  assert.throws(() => LifecycleEngine.prototype.runnerOf.call(self, 'unknown-1'), /has no runtime/);
 });
 
 test('R10: system.provider.* is reserved; no built-in or grantable permission is in it', async () => {

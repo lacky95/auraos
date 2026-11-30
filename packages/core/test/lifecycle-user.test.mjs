@@ -4,7 +4,7 @@
 // small fake `this` that records lifecycle calls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { DEFAULT_OWNER_ID } from '../dist/auth/identityContracts.js';
 
 const VIEW = 'aura.intent.action.VIEW';
@@ -40,7 +40,7 @@ function fake(manifests, instances = []) {
     }),
   };
   for (const name of ['claimFromPool', 'claimPoolMember', 'notifyAssigned', 'launch', 'instanceAlive']) {
-    f[name] = AppManager.prototype[name].bind(f);
+    f[name] = LifecycleEngine.prototype[name].bind(f);
   }
   return f;
 }

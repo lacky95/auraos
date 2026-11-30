@@ -58,8 +58,8 @@ test('item 1: a profile\'s permission, tool and Context key count only while the
   });
   const appId = w.appId;
   const instanceId = `${appId}-1`;
-  mgr.instances.set(instanceId, { instanceId, appId, state: 'started', sandbox: 'container', owner: 'default' });
-  mgr.moduleOf = () => ({ tools: { apply: (id, { tools }) => { applied.push([...tools]); return { state: 'applied', target: { instanceId: id } }; } } });
+  mgr.lifecycle.instances.set(instanceId, { instanceId, appId, state: 'started', sandbox: 'container', owner: 'default' });
+  mgr.lifecycle.moduleOf = () => ({ tools: { apply: (id, { tools }) => { applied.push([...tools]); return { state: 'applied', target: { instanceId: id } }; } } });
   mgr.osSidecars.refreshTools = () => undefined;
   // compose.ts createAuthServices: `declared` = AppManager.effectiveManifest(appId).permissions.
   const authz = new Authorizer({ grants: h.grants, declared: (id) => mgr.effectiveManifest(id)?.permissions, appBinding: async () => ({ scope: 'system', installationId: w.installationId }) });
@@ -221,9 +221,9 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   assert.equal(mgr.getInstancesByApp(w.appId).length, 0, 'no pool member');
   assert.equal(mgr.supervisor.refillInFlight.get(w.appId) ?? 0, 0, 'no refill left in flight (D3: the supervisor counts them)');
   assert.equal(svc.effectiveHome(w.appId), 'private', 'its gate validated it on the way');
-  await assert.rejects(mgr.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
+  await assert.rejects(mgr.lifecycle.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
   let spawns = 0;
-  mgr.spawnInstance = async () => { spawns++; throw new Error('should not spawn'); };
+  mgr.lifecycle.spawnInstance = async () => { spawns++; throw new Error('should not spawn'); };
   mgr.scheduleRefill(w.appId);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(spawns, 0, 'known private: the refill is not even tried');

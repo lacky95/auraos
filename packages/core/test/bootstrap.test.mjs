@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src/system/bootstrap.ts', import.meta.url));
 const APP_MANAGER = fileURLToPath(new URL('../src/app-manager/AppManager.ts', import.meta.url));
+const LIFECYCLE = fileURLToPath(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url));
 const SYSTEM_KEY = Symbol.for('aura.system');
 
 /** The calls in source order inside one function body. */
@@ -50,26 +51,37 @@ test('golden boot order, step 0 (D94 IC-5, acceptance 4): infrastructure is load
 test('golden: AppManager.init, the boot reconciliation order (enable state, adoption, reconcile, sidecars, migrations, respawn, reconciler, starts)', () => {
   // ari-gap-review §5.4 (Phase 6 K): adoption, then each group's actual state against the kernel's
   // desired state, then reapply; the PRoot respawn (5b RS) from the record read before anything changed it.
+  // D7: the same order as module calls; the lifecycle's adoption steps are its bootAdopt (next golden).
   const golden = [
     'await this.catalog.hydrateEnabledState()',
-    'readRespawnRecord(this.dataDir)',
+    'this.lifecycle.readRespawn()',
     'await this.registry.init()',
-    'this.adoptOrphans()',
-    'await this.reconcileSurvivors()',
-    'await this.stopTokenlessSurvivors()',
-    'await this.syncSidecars(1)',
+    'await this.lifecycle.bootAdopt()',
     'await this.catalog.migrateAppHosts()',
-    'await this.migrateRuntimes()',
+    'await this.catalog.migrateGrantInstallations()',
+    'await this.lifecycle.migrateRuntimes()',
     'await this.migrateContext()',
-    'this.respawnFromRecord(respawn)',
+    'this.lifecycle.respawnFromRecord(respawn)',
     // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
     // (pools, then the setup engine's recovery, then services and autoStart apps).
     'this.supervisor.startReconciler()',
+    'this.lifecycle.prePullAll()',
     'this.supervisor.startPools()',
     'this.setup?.start()',
     'await this.supervisor.startServices()',
   ];
   assert.deepEqual(order(APP_MANAGER, '  async init(): Promise<void> {', golden), golden);
+});
+
+test('golden: the lifecycle boot adoption (D7): the runtimes\' init first (D121 O4 seam), then adoption, survivors, tokenless survivors, sidecars', () => {
+  const golden = [
+    'await this.initRuntimes()',
+    'this.adoptOrphans()',
+    'await this.reconcileSurvivors()',
+    'await this.stopTokenlessSurvivors()',
+    'await this.syncSidecars(1)',
+  ];
+  assert.deepEqual(order(LIFECYCLE, '  async bootAdopt(): Promise<void> {', golden), golden);
 });
 
 function fresh() {
