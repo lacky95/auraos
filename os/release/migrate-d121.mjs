@@ -48,7 +48,6 @@
 //   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted
 //   migrate-d121.mjs report   --data D --id J                         the acceptance report (written to the new volume)
 //   migrate-d121.mjs finalize --data D --id J                         only after the kernel's acceptance record
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,6 +57,7 @@ import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import { assertReleaseId, layout, newJobId } from './layout.mjs';
 import { LockError, acquireLock } from './lock.mjs';
 import { writeJsonDurable } from './durable.mjs';
+import { run as runProc } from './proc.mjs';
 
 export const MIGRATION_KIND = 'd121-switch';
 /** Relative to a data root (legacy: the journal; new: its mirror, the report, the kernel's acceptance record). */
@@ -97,7 +97,7 @@ export function scopedVolumeName(legacyName, legacyProject, scope) {
 /**
  * The switch plan from a D-4 inventory (`release-ctl.sh inventory -o json`): only the CLAIM (adoptable items
  * with evidence) moves; ambiguous resources nothing references are listed, never touched (OQ-13).
- * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, inspect(id) }.
+ * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, await inspect(id) }.
  */
 export function planFrom(inventory, ctx) {
   const inv = Array.isArray(inventory?.inventories) ? inventory.inventories.find((i) => i.runtime === 'container') : inventory;
@@ -160,11 +160,12 @@ export function planFrom(inventory, ctx) {
 // ── Docker operations (all by exact id; the helper never gets the socket) ──
 
 /** The default operations: the docker CLI, a clock, a sleep. Tests hand in fakes. */
-export function dockerOps() {
+export function dockerOps({ docker = 'docker' } = {}) {
   return {
-    docker: (args, { input, timeoutMs = 600_000 } = {}) => {
-      const r = spawnSync('docker', args, { encoding: 'utf8', input, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024 });
-      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    // The release tooling's one docker CLI runner (proc.mjs; outputs are small: ids, inspect JSON, a manifest line).
+    docker: async (args, { input, timeoutMs = 600_000 } = {}) => {
+      const r = await runProc(docker, args, { timeoutMs, ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+      return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -176,20 +177,20 @@ function must(r, what) {
   return r.stdout;
 }
 
-function inspect(ops, type, id) {
-  const r = ops.docker(type === 'container' ? ['container', 'inspect', id] : [type, 'inspect', id]);
+async function inspect(ops, type, id) {
+  const r = await ops.docker(type === 'container' ? ['container', 'inspect', id] : [type, 'inspect', id]);
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout)[0] ?? null; } catch { return null; }
 }
 
 /** Runs `script` (sh) in a throwaway helper of the release image with the named volume mounts. */
-function helper(ops, plan, step, mounts, script, { input, capAdd = [] } = {}) {
+async function helper(ops, plan, step, mounts, script, { input, capAdd = [] } = {}) {
   const args = throwawayArgs({
     name: `aura-${plan.scope}-migrate-${step}-${process.pid}`, image: plan.target.imageId, network: 'none',
     limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts,
     labels: ownershipLabels(plan.systemId, 'helper', `migration-d121-${step}`), entrypoint: 'sh',
   });
-  return ops.docker([...args, '-c', script], { input });
+  return await ops.docker([...args, '-c', script], { input });
 }
 
 const COPY_CAPS = ['CHOWN', 'DAC_OVERRIDE', 'DAC_READ_SEARCH', 'FOWNER', 'FSETID', 'MKNOD', 'SETFCAP', 'SYS_ADMIN'];
@@ -224,8 +225,8 @@ const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0')
 console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length }));
 `;
 
-export function manifestOf(ops, plan, volume, step) {
-  const r = helper(ops, plan, step, [{ type: 'volume', source: volume, target: '/v', readonly: true }],
+export async function manifestOf(ops, plan, volume, step) {
+  const r = await helper(ops, plan, step, [{ type: 'volume', source: volume, target: '/v', readonly: true }],
     `exec node -e ${sq(MANIFEST_SCRIPT)} /v ${sq(JSON.stringify(VOLATILE))}`, { capAdd: ['DAC_READ_SEARCH'] });
   const out = must(r, `the manifest of ${volume}`).trim().split('\n').pop();
   const m = JSON.parse(out);
@@ -233,24 +234,24 @@ export function manifestOf(ops, plan, volume, step) {
   return m;
 }
 
-function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
+async function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
   if (rel.split('/').includes('..')) throw new Error(`not a relative path: ${rel}`);
-  const r = helper(ops, plan, 'write', [{ type: 'volume', source: volume, target: '/v' }],
+  const r = await helper(ops, plan, 'write', [{ type: 'volume', source: volume, target: '/v' }],
     `set -e; f=/v/${rel}; mkdir -p "$(dirname "$f")"; cat > "$f.tmp"; chmod ${mode} "$f.tmp"; mv -f "$f.tmp" "$f"; sync`, { input: content });
   must(r, `writing ${rel} to ${volume}`);
 }
 
-function readFromVolume(ops, plan, volume, rel) {
-  const r = helper(ops, plan, 'read', [{ type: 'volume', source: volume, target: '/v', readonly: true }], `cat /v/${rel} 2>/dev/null || true`);
+async function readFromVolume(ops, plan, volume, rel) {
+  const r = await helper(ops, plan, 'read', [{ type: 'volume', source: volume, target: '/v', readonly: true }], `cat /v/${rel} 2>/dev/null || true`);
   return r.status === 0 && r.stdout ? r.stdout : null;
 }
 
 const running = (ins) => ins?.State?.Running === true;
-const findNewShell = (ops, plan) => must(ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`, '--filter', 'label=com.docker.compose.service=aura-os']), 'listing the new shell').trim().split('\n').filter(Boolean)[0] ?? null;
-const ownedContainers = (ops, plan) => must(ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos']), 'listing owned containers').trim().split('\n').filter(Boolean);
+const findNewShell = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`, '--filter', 'label=com.docker.compose.service=aura-os']), 'listing the new shell').trim().split('\n').filter(Boolean)[0] ?? null;
+const ownedContainers = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos']), 'listing owned containers').trim().split('\n').filter(Boolean);
 
-function healthOf(ops, shellId, since) {
-  const r = ops.docker(['exec', shellId, 'node', '/os/release/activate.mjs', 'health', '--data', '/data', ...(since ? ['--since', since] : [])], { timeoutMs: 60_000 });
+async function healthOf(ops, shellId, since) {
+  const r = await ops.docker(['exec', shellId, 'node', '/os/release/activate.mjs', 'health', '--data', '/data', ...(since ? ['--since', since] : [])], { timeoutMs: 60_000 });
   try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return { ok: false, waiting: ['the new kernel'] }; }
 }
 
@@ -272,59 +273,59 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     {
       id: 'quiesce',
       capture: async () => ({
-        shell: { id: plan.legacy.shell.id, running: running(inspect(ops, 'container', plan.legacy.shell.id)) },
+        shell: { id: plan.legacy.shell.id, running: running(await inspect(ops, 'container', plan.legacy.shell.id)) },
         // The full inspect JSON: a `--rm` workload is gone once stopped; this is its record.
-        workloads: plan.workloads.map((w) => { const ins = inspect(ops, 'container', w.id); return { id: w.id, running: running(ins), inspect: ins }; }),
-        ownedBefore: ownedContainers(ops, plan),
+        workloads: await Promise.all(plan.workloads.map(async (w) => { const ins = await inspect(ops, 'container', w.id); return { id: w.id, running: running(ins), inspect: ins }; })),
+        ownedBefore: await ownedContainers(ops, plan),
       }),
       apply: async (p) => {
         // The kernel first (its shutdown sequence: Valkey saved, respawn record frozen; no reconcile restarts a
         // stopped workload behind our back), then each claimed workload by id.
-        if (!inspect(ops, 'container', p.shell.id)) throw new Error(`the legacy shell ${p.shell.id.slice(0, 12)} is gone: it is the rollback point`);
-        must(ops.docker(['stop', '-t', '180', p.shell.id], { timeoutMs: 240_000 }), 'stopping the legacy shell');
+        if (!await inspect(ops, 'container', p.shell.id)) throw new Error(`the legacy shell ${p.shell.id.slice(0, 12)} is gone: it is the rollback point`);
+        must(await ops.docker(['stop', '-t', '180', p.shell.id], { timeoutMs: 240_000 }), 'stopping the legacy shell');
         const gone = [];
         for (const w of p.workloads) {
           if (!w.running) continue;
-          const r = ops.docker(['stop', '-t', '30', w.id], { timeoutMs: 90_000 });
-          if (r.status !== 0) { if (inspect(ops, 'container', w.id)) throw new Error(`stopping ${w.id.slice(0, 12)} failed`); gone.push(w.id); }
+          const r = await ops.docker(['stop', '-t', '30', w.id], { timeoutMs: 90_000 });
+          if (r.status !== 0) { if (await inspect(ops, 'container', w.id)) throw new Error(`stopping ${w.id.slice(0, 12)} failed`); gone.push(w.id); }
         }
         return { stopped: p.workloads.filter((w) => w.running).map((w) => w.id), gone };
       },
-      verify: async () => [plan.legacy.shell.id, ...plan.workloads.map((w) => w.id)].every((id) => !running(inspect(ops, 'container', id))),
+      verify: async () => (await Promise.all([plan.legacy.shell.id, ...plan.workloads.map((w) => w.id)].map((id) => inspect(ops, 'container', id)))).every((ins) => !running(ins)),
       revert: async (p) => {
-        if (p.shell.running && !running(inspect(ops, 'container', p.shell.id))) must(ops.docker(['start', p.shell.id]), 'starting the legacy shell');
-        for (const w of p.workloads) if (w.running && inspect(ops, 'container', w.id) && !running(inspect(ops, 'container', w.id))) ops.docker(['start', w.id]);
+        if (p.shell.running && !running(await inspect(ops, 'container', p.shell.id))) must(await ops.docker(['start', p.shell.id]), 'starting the legacy shell');
+        for (const w of p.workloads) if (w.running && await inspect(ops, 'container', w.id) && !running(await inspect(ops, 'container', w.id))) await ops.docker(['start', w.id]);
       },
     },
     {
       id: 'copy-volumes',
       capture: async () => ({
-        volumes: plan.volumes.map((v) => {
-          const from = inspect(ops, 'volume', v.from);
+        volumes: await Promise.all(plan.volumes.map(async (v) => {
+          const from = await inspect(ops, 'volume', v.from);
           if (!from) throw new Error(`the legacy volume ${v.from} is gone`);
-          const to = inspect(ops, 'volume', v.to);
+          const to = await inspect(ops, 'volume', v.to);
           return { ...v, existed: Boolean(to), toSystemId: to?.Labels?.['aura.system-id'] ?? null };
-        }),
+        })),
       }),
       apply: async (p) => {
         const out = [];
         for (const v of p.volumes) {
-          const to = inspect(ops, 'volume', v.to);
+          const to = await inspect(ops, 'volume', v.to);
           if (to && to.Labels?.['aura.system-id'] !== plan.systemId) throw new Error(`${v.to} exists and is not this installation's: never written`);
           if (!to) {
             const labels = ownershipLabels(plan.systemId, 'volume', v.to === plan.target.dataVolume ? 'aura-app-data' : v.to.replace(/^aura-[0-9a-f]{8}[-_]/, ''));
-            must(ops.docker(['volume', 'create', ...Object.entries(labels).flatMap(([k, x]) => ['--label', `${k}=${x}`]), v.to]), `creating ${v.to}`);
+            must(await ops.docker(['volume', 'create', ...Object.entries(labels).flatMap(([k, x]) => ['--label', `${k}=${x}`]), v.to]), `creating ${v.to}`);
           }
           // Idempotent: the target is emptied, then the whole source copied again (the source is quiesced).
           const tarFlags = '--numeric-owner --xattrs --xattrs-include=\'*\' --acls --sparse';
-          must(helper(ops, plan, 'copy', [
+          must(await helper(ops, plan, 'copy', [
             { type: 'volume', source: v.from, target: '/from', readonly: true }, { type: 'volume', source: v.to, target: '/to' },
           ], `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
 find /to -mindepth 1 -delete
 cd /from && tar ${tarFlags} ${excludes} -cpf - . | (cd /to && tar ${tarFlags} -xpf -)
 sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
-          const a = manifestOf(ops, plan, v.from, 'manifest');
-          const b = manifestOf(ops, plan, v.to, 'manifest');
+          const a = await manifestOf(ops, plan, v.from, 'manifest');
+          const b = await manifestOf(ops, plan, v.to, 'manifest');
           if (a.digest !== b.digest || a.entries !== b.entries) throw new Error(`verification failed: the manifest of ${v.to} differs from ${v.from} (${b.entries}/${a.entries} entries)`);
           out.push({ from: v.from, to: v.to, digest: a.digest, entries: a.entries, xattrBlocks: a.xattrBlocks });
         }
@@ -334,23 +335,23 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       revert: async (p) => {
         for (const v of [...p.volumes].reverse()) {
           if (v.existed) continue; // not ours to remove: it was there before this job
-          const to = inspect(ops, 'volume', v.to);
-          if (to && to.Labels?.['aura.system-id'] === plan.systemId) must(ops.docker(['volume', 'rm', v.to]), `removing ${v.to}`);
+          const to = await inspect(ops, 'volume', v.to);
+          if (to && to.Labels?.['aura.system-id'] === plan.systemId) must(await ops.docker(['volume', 'rm', v.to]), `removing ${v.to}`);
         }
       },
     },
     {
       id: 'retag-images',
-      capture: async () => ({ tagged: inspect(ops, 'image', plan.target.shellImage)?.Id ?? null }),
+      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null }),
       apply: async () => {
-        const cur = inspect(ops, 'image', plan.target.shellImage)?.Id ?? null;
+        const cur = (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null;
         if (cur === plan.target.imageId) return { ref: plan.target.shellImage, id: cur };
-        if (!inspect(ops, 'image', plan.target.imageId)) throw new Error(`image ${plan.target.imageId.slice(7, 19)} is gone`);
-        must(ops.docker(['tag', plan.target.imageId, plan.target.shellImage]), `tagging ${plan.target.shellImage}`);
+        if (!await inspect(ops, 'image', plan.target.imageId)) throw new Error(`image ${plan.target.imageId.slice(7, 19)} is gone`);
+        must(await ops.docker(['tag', plan.target.imageId, plan.target.shellImage]), `tagging ${plan.target.shellImage}`);
         return { ref: plan.target.shellImage, id: plan.target.imageId };
       },
       revert: async (p) => {
-        if (p.tagged === null && inspect(ops, 'image', plan.target.shellImage)?.Id === plan.target.imageId) must(ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
+        if (p.tagged === null && (await inspect(ops, 'image', plan.target.shellImage))?.Id === plan.target.imageId) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
       },
     },
     {
@@ -359,9 +360,9 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       apply: async () => {
         const q = pre('quiesce');
         const vol = plan.target.dataVolume;
-        writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
+        await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
         const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
-        writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
+        await writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
         // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
         // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
         let rec = { v: 1, entries: [] };
@@ -372,42 +373,42 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           if (w.kind !== 'instance' || w.pool || !w.app || !w.instanceId || !ran.has(w.id) || have.has(w.instanceId)) continue;
           rec.entries.push({ installationId: null, appId: w.app, formerInstanceId: w.instanceId, state: 'started', ...(w.owner ? { owner: w.owner } : {}) });
         }
-        writeToVolume(ops, plan, vol, 'aura/runtime-respawn.json', JSON.stringify(rec), '644');
-        writeToVolume(ops, plan, vol, `${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify({ v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks }, null, 1)}\n`);
+        await writeToVolume(ops, plan, vol, 'aura/runtime-respawn.json', JSON.stringify(rec), '644');
+        await writeToVolume(ops, plan, vol, `${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify({ v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks }, null, 1)}\n`);
         return { respawn: rec.entries.length };
       },
       revert: async () => { /* everything it wrote is on the new volume, which copy-volumes' revert removes */ },
     },
     {
       id: 'first-boot',
-      capture: async () => ({ legacyName: (inspect(ops, 'container', plan.legacy.shell.id)?.Name ?? '').replace(/^\//, '') }),
+      capture: async () => ({ legacyName: ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') }),
       apply: async (p) => {
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
-        if (plan.target.renameLegacyShell && (inspect(ops, 'container', plan.legacy.shell.id)?.Name ?? '').replace(/^\//, '') === plan.target.containerName) {
-          must(ops.docker(['rename', plan.legacy.shell.id, legacyAside]), 'moving the legacy shell aside');
+        if (plan.target.renameLegacyShell && ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') === plan.target.containerName) {
+          must(await ops.docker(['rename', plan.legacy.shell.id, legacyAside]), 'moving the legacy shell aside');
         }
         const since = new Date(ops.now()).toISOString();
-        let id = findNewShell(ops, plan);
-        if (!id || !running(inspect(ops, 'container', id))) {
+        let id = await findNewShell(ops, plan);
+        if (!id || !running(await inspect(ops, 'container', id))) {
           const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
           writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
           const file = join(layout(dataDir).release(plan.release), 'docker-compose.release.yml');
-          if (ops.docker(['network', 'inspect', 'aura-net']).status !== 0) must(ops.docker(['network', 'create', '--driver', 'bridge', 'aura-net']), 'creating aura-net');
-          must(ops.docker(['compose', '-p', plan.target.project, '--env-file', envFile, '-f', file, 'up', '-d', '--no-build', 'aura-os'], { timeoutMs: 600_000 }), 'starting the new shell');
-          id = findNewShell(ops, plan);
+          if ((await ops.docker(['network', 'inspect', 'aura-net'])).status !== 0) must(await ops.docker(['network', 'create', '--driver', 'bridge', 'aura-net']), 'creating aura-net');
+          must(await ops.docker(['compose', '-p', plan.target.project, '--env-file', envFile, '-f', file, 'up', '-d', '--no-build', 'aura-os'], { timeoutMs: 600_000 }), 'starting the new shell');
+          id = await findNewShell(ops, plan);
         }
         if (!id) throw new Error('the new shell did not appear');
-        await wait('the new kernel', bootTimeoutMs, async () => { const h = healthOf(ops, id, p.started ?? since); return h.failed ? (() => { throw new Error(h.failed); })() : { ok: h.ok, why: (h.waiting ?? []).join(', ') }; });
+        await wait('the new kernel', bootTimeoutMs, async () => { const h = await healthOf(ops, id, p.started ?? since); return h.failed ? (() => { throw new Error(h.failed); })() : { ok: h.ok, why: (h.waiting ?? []).join(', ') }; });
         return { shellId: id, legacyAside: plan.target.renameLegacyShell ? legacyAside : null };
       },
       revert: async (p, post) => {
-        const id = post?.shellId ?? findNewShell(ops, plan);
+        const id = post?.shellId ?? await findNewShell(ops, plan);
         if (id && id !== plan.legacy.shell.id) {
-          ops.docker(['stop', '-t', '60', id], { timeoutMs: 120_000 });
-          if (inspect(ops, 'container', id)) must(ops.docker(['rm', id]), 'removing the new shell');
+          await ops.docker(['stop', '-t', '60', id], { timeoutMs: 120_000 });
+          if (await inspect(ops, 'container', id)) must(await ops.docker(['rm', id]), 'removing the new shell');
         }
-        const cur = (inspect(ops, 'container', plan.legacy.shell.id)?.Name ?? '').replace(/^\//, '');
-        if (p.legacyName && cur && cur !== p.legacyName) must(ops.docker(['rename', plan.legacy.shell.id, p.legacyName]), 'giving the legacy shell its name back');
+        const cur = ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '');
+        if (p.legacyName && cur && cur !== p.legacyName) must(await ops.docker(['rename', plan.legacy.shell.id, p.legacyName]), 'giving the legacy shell its name back');
       },
     },
     {
@@ -422,8 +423,8 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       apply: async (p) => {
         const got = await wait('recreating the claimed instances', recreateTimeoutMs, async () => {
           const have = {};
-          for (const id of ownedContainers(ops, plan)) {
-            const ins = inspect(ops, 'container', id);
+          for (const id of await ownedContainers(ops, plan)) {
+            const ins = await inspect(ops, 'container', id);
             const l = ins?.Config?.Labels ?? {};
             if (!running(ins) || l['aura.kind'] !== 'instance') continue;
             const k = `${l['aura.app'] ?? ''}|${l['aura.owner'] ?? ''}`;
@@ -432,7 +433,8 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           const missing = Object.entries(p.expected).filter(([k, n]) => (have[k]?.length ?? 0) < n).map(([k, n]) => `${k.replace(/\|$/, '')} (${have[k]?.length ?? 0}/${n})`);
           return { ok: missing.length === 0, why: `missing ${missing.join(', ')}`, have };
         });
-        const legacyRunning = plan.workloads.filter((w) => running(inspect(ops, 'container', w.id))).map((w) => w.id);
+        const legacyRunning = [];
+        for (const w of plan.workloads) if (running(await inspect(ops, 'container', w.id))) legacyRunning.push(w.id);
         if (legacyRunning.length) throw new Error(`legacy workloads run again: ${legacyRunning.map((x) => x.slice(0, 12)).join(', ')}`);
         return { recreated: Object.fromEntries(Object.keys(p.expected).map((k) => [k, got.have[k] ?? []])) };
       },
@@ -440,12 +442,12 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         // R-a: the new shell is stopped first (it would recreate them), then every workload this installation
         // created since the job began is removed by id; the legacy code would otherwise adopt them by prefix.
         const before = new Set(pre('quiesce')?.ownedBefore ?? []);
-        const shell = findNewShell(ops, plan);
-        if (shell && shell !== plan.legacy.shell.id) ops.docker(['stop', '-t', '60', shell], { timeoutMs: 120_000 });
-        for (const id of ownedContainers(ops, plan)) {
+        const shell = await findNewShell(ops, plan);
+        if (shell && shell !== plan.legacy.shell.id) await ops.docker(['stop', '-t', '60', shell], { timeoutMs: 120_000 });
+        for (const id of await ownedContainers(ops, plan)) {
           if (before.has(id) || id === shell || id === plan.legacy.shell.id) continue;
-          const kind = inspect(ops, 'container', id)?.Config?.Labels?.['aura.kind'];
-          if (WORKLOAD_KINDS.has(kind)) must(ops.docker(['rm', '-f', id]), `removing ${id.slice(0, 12)}`);
+          const kind = (await inspect(ops, 'container', id))?.Config?.Labels?.['aura.kind'];
+          if (WORKLOAD_KINDS.has(kind)) must(await ops.docker(['rm', '-f', id]), `removing ${id.slice(0, 12)}`);
         }
       },
     },
@@ -487,17 +489,17 @@ export function savePlan(dataDir, made) {
 }
 
 /** Mirrors the journal onto the new data volume (best effort while it does not exist yet). */
-function mirror(ops, plan, view) {
+async function mirror(ops, plan, view) {
   try {
-    if (!inspect(ops, 'volume', plan.target.dataVolume)) return;
-    writeToVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${view.id}.json`, `${JSON.stringify(view, null, 1)}\n`);
+    if (!await inspect(ops, 'volume', plan.target.dataVolume)) return;
+    await writeToVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${view.id}.json`, `${JSON.stringify(view, null, 1)}\n`);
   } catch (e) { console.error(`migrate-d121: journal mirror: ${e.message}`); }
 }
 
 /** The kernel's acceptance record on the new volume, or null. */
-export function acceptanceOf(ops, plan, id) {
-  if (!inspect(ops, 'volume', plan.target.dataVolume)) return null;
-  const t = readFromVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${id}.accepted.json`);
+export async function acceptanceOf(ops, plan, id) {
+  if (!await inspect(ops, 'volume', plan.target.dataVolume)) return null;
+  const t = await readFromVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${id}.accepted.json`);
   try { return t ? JSON.parse(t) : null; } catch { return null; }
 }
 
@@ -509,12 +511,12 @@ export async function run(dataDir, { id, planDigest, ops = dockerOps(), lock = t
   let j;
   try { j = StepJournal.open(dir, id); } catch { j = StepJournal.create(dir, { kind: MIGRATION_KIND, id, planDigest: made.planDigest, steps: [...STEPS] }); }
   // A finished job resumed again is a no-op (the mirror may have missed its last state).
-  if (j.view().state === 'applied' || j.view().state === 'finalized') { mirror(ops, made.plan, j.view()); return j.view(); }
+  if (j.view().state === 'applied' || j.view().state === 'finalized') { await mirror(ops, made.plan, j.view()); return j.view(); }
   const held = lock ? takeLock(dataDir, id) : null;
   try {
     const defs = steps(made.plan, ops, { journal: () => j.view(), dataDir, ...opts });
     try { return await j.run(made.planDigest, defs); }
-    finally { mirror(ops, made.plan, j.view()); }
+    finally { await mirror(ops, made.plan, j.view()); }
   } finally { held?.release(); }
 }
 
@@ -523,13 +525,13 @@ export async function rollback(dataDir, { id, ops = dockerOps(), lock = true, ..
   const { StepJournal } = await journalModule();
   const j = StepJournal.open(dirOf(dataDir), id);
   if (j.view().state === 'finalized') refuse('accepted', `migration ${id} is accepted and finalized: roll forward (a fix release); a D70 restore is the last resort`);
-  const acc = acceptanceOf(ops, made.plan, id);
+  const acc = await acceptanceOf(ops, made.plan, id);
   if (acc) refuse('accepted', `the owner accepted migration ${id} (${acc.acceptedAt}): no rollback after acceptance (roll forward; D70 restore as the last resort)`);
   const held = lock ? takeLock(dataDir, id) : null;
   try {
     const defs = steps(made.plan, ops, { journal: () => j.view(), dataDir, ...opts });
     const out = await j.rollback(defs);
-    mirror(ops, made.plan, out);
+    await mirror(ops, made.plan, out);
     return out;
   } finally { held?.release(); }
 }
@@ -552,21 +554,24 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   const copied = step('copy-volumes')?.post?.volumes ?? [];
   check('integrity', copied.length === plan.volumes.length && copied.every((v) => /^[0-9a-f]{64}$/.test(v.digest)),
     copied.map((v) => `${v.from} → ${v.to}: manifest ${v.digest?.slice(0, 12)} (${v.entries} entries) equal on both sides`).join('; ') || 'no verified copy');
-  const shellId = step('first-boot')?.post?.shellId ?? findNewShell(ops, plan);
-  const shell = shellId ? inspect(ops, 'container', shellId) : null;
-  const legacyRunning = plan.workloads.filter((w) => running(inspect(ops, 'container', w.id))).map((w) => w.name);
+  const shellId = step('first-boot')?.post?.shellId ?? await findNewShell(ops, plan);
+  const shell = shellId ? await inspect(ops, 'container', shellId) : null;
+  const legacyRunning = [];
+  for (const w of plan.workloads) if (running(await inspect(ops, 'container', w.id))) legacyRunning.push(w.name);
   const rec = step('recreate')?.post?.recreated ?? null;
-  check('ownership', rec !== null && !legacyRunning.length && !running(inspect(ops, 'container', plan.legacy.shell.id)),
+  check('ownership', rec !== null && !legacyRunning.length && !running(await inspect(ops, 'container', plan.legacy.shell.id)),
     rec === null ? 'the claimed workloads are not recreated' : legacyRunning.length ? `legacy workloads run: ${legacyRunning.join(', ')}`
       : `recreated under ${plan.systemId}: ${Object.entries(rec).map(([k, v]) => `${k.replace(/\|$/, '')} ×${v.length}`).join(', ') || 'none ran'}; legacy stopped`);
-  const h = shell && running(shell) ? healthOf(ops, shellId, null) : { ok: false, waiting: ['the new shell is not running'] };
+  const h = shell && running(shell) ? await healthOf(ops, shellId, null) : { ok: false, waiting: ['the new shell is not running'] };
   check('readiness', h.ok, h.ok ? `kernel ready (systemId ${h.systemId ?? '?'})` : `waiting: ${(h.waiting ?? []).join(', ')}${h.failed ? `; ${h.failed}` : ''}`);
-  const legacyShell = inspect(ops, 'container', plan.legacy.shell.id);
-  const legacyVols = plan.volumes.map((v) => ({ v, here: Boolean(inspect(ops, 'volume', v.from)) }));
+  const legacyShell = await inspect(ops, 'container', plan.legacy.shell.id);
+  const legacyVols = [];
+  for (const v of plan.volumes) legacyVols.push({ v, here: Boolean(await inspect(ops, 'volume', v.from)) });
   let intact = legacyVols.every((x) => x.here);
   let detail = intact ? 'legacy volumes present' : `legacy volumes missing: ${legacyVols.filter((x) => !x.here).map((x) => x.v.from).join(', ')}`;
   if (intact && !quick) {
-    const changed = copied.filter((v) => manifestOf(ops, plan, v.from, 'manifest').digest !== v.digest).map((v) => v.from);
+    const changed = [];
+    for (const v of copied) if ((await manifestOf(ops, plan, v.from, 'manifest')).digest !== v.digest) changed.push(v.from);
     intact = !changed.length;
     detail = intact ? 'legacy volumes unchanged since the copy (manifest re-verified)' : `legacy volumes changed since the copy: ${changed.join(', ')}`;
   }
@@ -581,21 +586,21 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   const out = { ...body, reportDigest: digestOf(body) };
   const text = `${JSON.stringify(out, null, 1)}\n`;
   writeJsonDurable(join(dirOf(dataDir), `${id}.report.json`), out, { mode: 0o600 });
-  if (inspect(ops, 'volume', plan.target.dataVolume)) writeToVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${id}.report.json`, text);
+  if (await inspect(ops, 'volume', plan.target.dataVolume)) await writeToVolume(ops, plan, plan.target.dataVolume, `${MIGRATION_DIR}/${id}.report.json`, text);
   return out;
 }
 
 /** Ends the rollback window: only with the kernel's acceptance record for exactly this plan (never inferred). */
 export async function finalize(dataDir, { id, ops = dockerOps() }) {
   const made = readPlan(dataDir, id);
-  const acc = acceptanceOf(ops, made.plan, id);
+  const acc = await acceptanceOf(ops, made.plan, id);
   if (!acc) refuse('not-accepted', `migration ${id} has no owner acceptance: aura runtime migration accept ${id} (fresh authentication) first`);
   if (acc.journalId !== id || acc.planDigest !== made.planDigest) refuse('acceptance-mismatch', `the acceptance record names another plan (${acc.planDigest})`);
   const { StepJournal } = await journalModule();
   const j = StepJournal.open(dirOf(dataDir), id);
   if (j.view().state === 'finalized') return j.view();
   const out = j.finalize();
-  mirror(ops, made.plan, out);
+  await mirror(ops, made.plan, out);
   return out;
 }
 
@@ -634,12 +639,20 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
         const composeEnv = Object.fromEntries(envText.split('\n').map((l) => /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]));
         const ptr = (() => { try { return JSON.parse(readFileSync(layout(dataDir).pointer, 'utf8')); } catch { return null; } })();
         const nm = composeEnv.COMPOSE_PROJECT_NAME ? `${composeEnv.COMPOSE_PROJECT_NAME}_aura-node-modules` : null;
+        // The claimed containers' labels (app, owner), read once before the (pure) plan.
+        const inspected = new Map();
+        for (const inv of Array.isArray(inventory?.inventories) ? inventory.inventories : [inventory]) {
+          for (const i of inv?.claim?.items ?? []) {
+            const cid = String(i.ref ?? '').replace(/^container:/, '');
+            if (String(i.ref ?? '').startsWith('container:')) inspected.set(cid, await inspect(ops, 'container', cid));
+          }
+        }
         const made = planFrom(inventory, {
           release, releaseRecord, legacyCurrent: ptr?.current ?? null, composeEnv,
           composeFile: readFileSync(join(relDir, 'docker-compose.release.yml'), 'utf8'),
-          imageId: inspect(ops, 'image', releaseRecord?.images?.shell ?? '')?.Id ?? null,
-          inspect: (cid) => inspect(ops, 'container', cid),
-          nodeModulesVolume: nm && inspect(ops, 'volume', nm) ? nm : null,
+          imageId: (await inspect(ops, 'image', releaseRecord?.images?.shell ?? ''))?.Id ?? null,
+          inspect: (cid) => inspected.get(cid) ?? null,
+          nodeModulesVolume: nm && await inspect(ops, 'volume', nm) ? nm : null,
         });
         print(savePlan(dataDir, made));
         return 0;
