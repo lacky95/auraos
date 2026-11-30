@@ -349,7 +349,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     class: 'deployment', decisions: ['D75', 'D92'], secure: false, failClosed: false,
     weakens: 'The proot runtime runs apps; the shell needs seccomp unconfined and SYS_PTRACE (deploy.shell-hardening).',
     title: 'PRoot on this host',
-    description: 'Whether the proot runtime can run apps at all. true (set in docker-compose): PRoot apps run wrapped in PRoot '
+    description: 'Whether the proot runtime can run apps at all, a deployment decision (D117.7, RQ3): the Normal layout takes it '
+      + 'from the install (install.sh --proot; compose.env AURA_PROOT_HOST, off for a new install, an older install keeps the '
+      + 'PRoot it had, recorded), the Developer layout from its docker-compose.yml. true: PRoot apps run wrapped in PRoot '
       + 'under their own app identity, with a narrowed view (no /workspace beyond the shared packages, no /run/context, no '
       + 'socket, their App Home, their own /tmp). Unset or false (default): the proot runtime is unavailable and a PRoot app '
       + 'start fails closed; PRoot never runs an app unwrapped in the AuraOS container (D75, D92).',

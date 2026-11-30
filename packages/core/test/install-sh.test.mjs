@@ -185,11 +185,15 @@ test('Normal Mode (default): the release builder builds the verified release, th
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
-  const up = lines.findIndex((l) => /^docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME=auraos -e AURA_APP_DATA_VOLUME=auraos_aura-app-data -v auraos_aura-app-data:\/data -v \S+:\/var\/run\/docker\.sock aura-shell:\S+ \/os\/release-ctl\.sh up$/.test(l));
+  // D117.6/D117.7: unattended = this host only and no PRoot, handed to release-ctl.sh (compose.env's one writer).
+  const up = lines.findIndex((l) => /^docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME=auraos -e AURA_APP_DATA_VOLUME=auraos_aura-app-data -e AURA_BIND=127\.0\.0\.1 -e AURA_PROOT_HOST=false -v auraos_aura-app-data:\/data -v \S+:\/var\/run\/docker\.sock aura-shell:\S+ \/os\/release-ctl\.sh up$/.test(l));
   assert.ok(up > firstBuild, r.calls);
   assert.doesNotMatch(r.calls, /docker compose .* up/, 'no compose from the host: release-ctl.sh starts it');
   assert.match(r.out, /AuraOS is ready\./);
   assert.match(r.out, new RegExp(`running \\(Normal Mode, release 0\\.1\\.0-[0-9a-f]{12}-[0-9a-f]{8}, channel signed, stable, signed by key ${key.keyId} \\(pinned with --trusted-key\\)\\)`));
+  assert.match(r.out, /Port binding: this host only \(127\.0\.0\.1; unattended default\)/);
+  assert.match(r.out, /at http:\/\/127\.0\.0\.1:3000/);
+  assert.match(r.out, /PRoot on this host: off/);
   assert.match(r.out, /Host recovery \(no shell needed\): docker run --rm -v auraos_aura-app-data:\/data .*\/os\/release-ctl\.sh status/);
   // The release and the first pointer are on the data volume; no staging copy on the host.
   const ptr = JSON.parse(readFileSync(join(fake.data, 'aura/release/pointer.json'), 'utf8'));
@@ -197,6 +201,16 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.ok(existsSync(join(fake.data, 'releases', ptr.current, '.complete')));
   assert.equal(JSON.parse(readFileSync(join(fake.data, 'releases', ptr.current, 'release.json'), 'utf8')).provenance, 'upstream-signed');
   assert.deepEqual(readdirSync(r.state).filter((n) => n.startsWith('staging-')), []);
+});
+
+test('D117.6/D117.7: --bind and --proot are validated before anything runs; the Developer layout refuses them', () => {
+  for (const [args, re] of [[['--bind', '1.2.3'], /--bind must be loopback, all or an IPv4 address/], [['--bind', '256.0.0.1'], /--bind must be/],
+    [['--developer', '--bind', 'all'], /Normal layout settings/], [['--developer', '--proot'], /Normal layout settings/]]) {
+    const r = install(args);
+    assert.equal(r.status, 64, r.out);
+    assert.match(r.out, re);
+    assert.doesNotMatch(r.calls, /docker (run|buildx|compose)/, 'nothing ran');
+  }
 });
 
 test('an existing aura-shell: the preflight warns, an install refuses before it writes anything', () => {
