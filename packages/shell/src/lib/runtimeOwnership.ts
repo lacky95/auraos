@@ -198,7 +198,7 @@ export async function postMigrationAccept(ctx: Ctx, deps: OwnershipDeps = liveRu
     ],
   });
   if (actor instanceof Response) return actor;
-  let rec: core.MigrationAcceptance & { again?: boolean };
+  let rec: core.RuntimeMigrationAcceptance & { again?: boolean };
   try {
     rec = await target.group.acceptMigration!({ journalId, reportDigest, decisions: decided as Record<string, core.AmbiguousDecision>, actor: actor.by.kind === 'user' ? `user:${actor.by.userId}` : 'operator' });
   } catch (e) {

@@ -516,10 +516,10 @@ export const RUNTIME_OWNERSHIP_PERMISSIONS = Object.freeze({
 export const AMBIGUOUS_DECISIONS = Object.freeze(['adopt', 'manual-removal'] as const);
 export type AmbiguousDecision = typeof AMBIGUOUS_DECISIONS[number];
 
-export interface MigrationCheck { id: string; ok: boolean; detail: string }
+export interface RuntimeMigrationCheck { id: string; ok: boolean; detail: string }
 
 /** The acceptance report (completion, integrity, ownership, readiness, rollback availability + ambiguous items). */
-export interface MigrationReport {
+export interface RuntimeMigrationReport {
   v: 1;
   journalId: string;
   planDigest: string;
@@ -527,14 +527,14 @@ export interface MigrationReport {
   systemId: string;
   release: string;
   generatedAt: string;
-  checks: MigrationCheck[];
+  checks: RuntimeMigrationCheck[];
   ok: boolean;
   ambiguous: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: string; why: string; state?: string; decisions: AmbiguousDecision[] }>;
   /** `runtimeOwnershipDigest` of every other field: what the owner's approval binds. */
   reportDigest: string;
 }
 
-export interface MigrationAcceptance {
+export interface RuntimeMigrationAcceptance {
   v: 1;
   journalId: string;
   planDigest: string;
@@ -546,17 +546,17 @@ export interface MigrationAcceptance {
   decisions: Record<string, AmbiguousDecision>;
 }
 
-export interface MigrationStatus {
+export interface RuntimeMigrationStatus {
   journalId: string;
   /** The switch journal's state as mirrored (`applied`, `failed`, `rolled-back`, `finalized`, …). */
   state: string;
   planDigest: string;
   steps: string[];
-  report: MigrationReport | null;
-  acceptance: MigrationAcceptance | null;
+  report: RuntimeMigrationReport | null;
+  acceptance: RuntimeMigrationAcceptance | null;
 }
 
-export interface MigrationAcceptRequest {
+export interface RuntimeMigrationAcceptRequest {
   journalId: string;
   reportDigest: string;
   decisions: Record<string, AmbiguousDecision>;
@@ -659,13 +659,13 @@ export interface RuntimeOwnership {
    */
   revalidate?(): Promise<OwnershipGuard | null>;
   /** D-4 switch journals found on this installation's data (with their report and acceptance), read-only. */
-  migrations?(): Promise<MigrationStatus[]>;
+  migrations?(): Promise<RuntimeMigrationStatus[]>;
   /**
    * The owner's explicit acceptance of exactly one report (O11, OQ-11 (a)): refused unless the journal is
    * applied, the report digest is the one given and recomputes, every check passed, the guard is ok and every
    * ambiguous item has a decision. Idempotent for the same report. The caller authorizes (D124) and audits.
    */
-  acceptMigration?(req: MigrationAcceptRequest): Promise<MigrationAcceptance>;
+  acceptMigration?(req: RuntimeMigrationAcceptRequest): Promise<RuntimeMigrationAcceptance>;
 }
 
 /** A stable digest of plain data (sorted keys): plan ids. */

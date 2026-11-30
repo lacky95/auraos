@@ -119,7 +119,7 @@ test('D121 O11 migration acceptance (D124): checked before asking, then the owne
   const { d, seen } = deps();
   const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
   const report = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true,
-    checks: [{ id: 'completion', ok: true, detail: '' }], ambiguous: [{ ref: 'container:zz', name: 'aura-old', kind: 'instance', reason: 'unlabelled', why: 'w', decisions: ['adopt', 'manual-removal'] }], reportDigest: DIG } as core.MigrationReport;
+    checks: [{ id: 'completion', ok: true, detail: '' }], ambiguous: [{ ref: 'container:zz', name: 'aura-old', kind: 'instance', reason: 'unlabelled', why: 'w', decisions: ['adopt', 'manual-removal'] }], reportDigest: DIG } as core.RuntimeMigrationReport;
   group.migrations = async () => [{ journalId: J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null }];
   group.acceptMigration = async (req) => { seen.push({ op: 'accept', arg: req }); return { v: 1, journalId: J, planDigest: 'p'.repeat(32), reportDigest: req.reportDigest, acceptedAt: 't', actor: req.actor, permission: 'runtime.migration.accept', decisions: req.decisions }; };
   const got = await (await getMigrations(ctx(), d)).json() as { runtimes: Array<{ runtime: string; migrations: unknown[] }> };
