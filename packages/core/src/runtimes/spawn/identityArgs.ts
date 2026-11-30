@@ -143,12 +143,20 @@ function sessionHostFlags(): string[] {
   ];
 }
 
-/** The passwd and group mounts of an instance's identity files. */
+/**
+ * The passwd and group mounts of an instance's identity files: file subpaths
+ * of the app-data volume, read-only, over the image's own files.
+ * `volume-nocopy`: Docker's copy-up of the image's content into a volume is
+ * for directories; Engine < 29.5 tried it for a file subpath over an existing
+ * image file too and failed every such start ("open /var/lib/docker/tmp/
+ * safe-mountNNN: not a directory", moby#52546, fixed by moby#52584). The
+ * mount itself (resolved safely, read-only) is the same on every version.
+ */
 function identityFileMounts(appDataVolume: string, instanceId: string): string[] {
   const sub = identityFilesSubpath(instanceId);
   return [
-    '--mount', `type=volume,source=${appDataVolume},target=/etc/passwd,volume-subpath=${sub}/passwd,readonly`,
-    '--mount', `type=volume,source=${appDataVolume},target=/etc/group,volume-subpath=${sub}/group,readonly`,
+    '--mount', `type=volume,source=${appDataVolume},target=/etc/passwd,volume-subpath=${sub}/passwd,readonly,volume-nocopy`,
+    '--mount', `type=volume,source=${appDataVolume},target=/etc/group,volume-subpath=${sub}/group,readonly,volume-nocopy`,
   ];
 }
 
