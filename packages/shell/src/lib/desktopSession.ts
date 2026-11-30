@@ -497,7 +497,7 @@ function readWorkspaces(userId: string): Promise<RemapState | null> {
 /** Store one user's workspace document and tell the browsers (same events as a KV PUT). */
 async function writeWorkspaces(userId: string, next: RemapState): Promise<void> {
   const stored = await withKv((kv) => core.writeUserPref(kv, userId, 'workspaces', next));
-  core.OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: stored.value, userId });
+  core.emitKvChanged({ namespace: 'os', key: 'workspaces', value: stored.value, userId });
   core.OsEventBus.emit('workspaces:changed', {
     workspaces: next.workspaces.map((w) => ({
       id: String(w.id ?? ''),

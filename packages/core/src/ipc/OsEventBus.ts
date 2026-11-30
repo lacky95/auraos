@@ -62,7 +62,7 @@ export type NotificationBusEventName = typeof NOTIFICATION_BUS_EVENTS[number];
  *   ui:                     shell
  *   workspaces:             shell
  *   workspace:              shell
- *   kv:changed              shell
+ *   kv:changed              core/ipc
  *   user:changed            shell
  *   context:                core/context
  *   nexus:                  core/nexus

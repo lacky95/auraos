@@ -13,6 +13,7 @@
 export * from './types/index.js';
 export * from './ipc/OsEventBus.js';
 export * from './ipc/topicMatcher.js';
+export * from './ipc/kvChanged.js';
 export { AppManager, getAppManager, initAppManager } from './app-manager/AppManager.js';
 export { prodCapability, buildFailureReason, serveState, serveLabel } from './builds/appBuild.js';
 export * from './capabilities/tool-allowlist.js';

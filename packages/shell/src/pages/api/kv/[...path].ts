@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import {
-  OsEventBus, ThemeManager, appStorageNamespace, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
+  OsEventBus, emitKvChanged, ThemeManager, appStorageNamespace, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
   type ColorMode,
 } from '@aura/core';
 import { isValidKey, isValidNamespace, type KvNamespace } from '@aura/kv-store';
@@ -131,7 +131,7 @@ export const ALL: APIRoute = async ({ params, request, locals }) => {
         return jsonResponse({ error: `Stale write to ${namespace}:${key}`, current: result.conflict }, 409);
       }
       const { previous, stored } = result;
-      OsEventBus.emit('kv:changed', {
+      emitKvChanged({
         namespace: namespace as 'os' | `app/${string}`,
         key,
         value: stored.value,
@@ -155,7 +155,7 @@ export const ALL: APIRoute = async ({ params, request, locals }) => {
       // The caller's own value only: an old shared value stays for the fallback (F0).
       const removed = await kv.del(store, key);
       if (removed) {
-        OsEventBus.emit('kv:changed', { namespace: namespace as 'os' | `app/${string}`, key, value: null, ...scope });
+        emitKvChanged({ namespace: namespace as 'os' | `app/${string}`, key, value: null, ...scope });
       }
       return jsonResponse({ removed });
     }

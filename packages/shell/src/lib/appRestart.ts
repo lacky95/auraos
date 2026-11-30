@@ -8,7 +8,7 @@
  * viewId into the user's `os:workspaces` KV document where its old one was. It reaches the lifecycle as the
  * `desktop` composition's `RestartPlacementPort` (`webShellRestartPlacement`, wired by lib/bootHooks.ts).
  */
-import { OsEventBus, readUserPref, writeUserPref, type RestartPlacementPort } from '@aura/core';
+import { OsEventBus, emitKvChanged, readUserPref, writeUserPref, type RestartPlacementPort } from '@aura/core';
 import { defaultKv } from '@aura/kv-store';
 import { remapWorkspaceIds } from './workspaceRemap.js';
 
@@ -123,7 +123,7 @@ async function placeWindows(
 
   const stored = await writeUserPref(defaultKv(), userId, 'workspaces', next);
   // Same events the KV route emits for a browser-side PUT.
-  OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: stored.value, userId });
+  emitKvChanged({ namespace: 'os', key: 'workspaces', value: stored.value, userId });
   OsEventBus.emit('workspaces:changed', {
     workspaces: next.workspaces.map((w) => ({
       id: String(w.id ?? ''),
