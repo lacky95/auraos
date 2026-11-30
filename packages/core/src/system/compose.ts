@@ -6,7 +6,7 @@
  * every `@aura/core` consumer (the shell, the CLI's library calls, tests) gets
  * the same wiring; nothing else imports it.
  */
-import { defaultRedis } from '@aura/kv-store';
+import { defaultKv, defaultRedis } from '@aura/kv-store';
 import { AppManager, getAppManager } from '../app-manager/AppManager.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
 import { AdminAudit, IDENTITY_AUDIT_ACTIONS, operatorAttribution } from '../auth/AdminAudit.js';
@@ -51,7 +51,8 @@ import type { ScopedManifest } from '../scopes/types.js';
 import { layout as releaseLayout } from '../release/paths.js';
 import { CONTRACT_AUDIT_ACTIONS } from '../contract/types.js';
 import { ContextStore } from '../context/ContextStore.js';
-import type { ContextMigrationDeps } from '../context/migratePhase5.js';
+import { migratePhase5Context, type ContextMigrationApp, type ContextMigrationDeps } from '../context/migratePhase5.js';
+import type { AppRegistry } from '../catalog/index.js';
 import { appSourceFingerprint } from '../app-hosts/sourceFingerprint.js';
 import type { AppManifest } from '../types/manifest.js';
 import type { InstallOrigin } from '../nexus/RegistryAuth.js';
@@ -730,11 +731,69 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     void mgr().syncAppHost(appId);
   });
   built = make({
-    dataDir, auth, appHosts, contractScan: opts.contractScan ?? null, scopeRegistry,
+    dataDir, appHosts, scopeRegistry,
+    migrateContext: contextMigrationStep({
+      dataDir, auth, contractScan: opts.contractScan ?? null,
+      apps: () => mgr().registry, installationIdOf: (appId) => mgr().installationIdOf(appId),
+    }),
     catalog, interfaces, customInterfaces: opts.customInterfaces ?? null, builds, lifecycle,
     setup, sessions, execBridge, rootGrants: new RootGrants(), activities, flight, previews, supervisor,
   });
   return built;
+}
+
+/**
+ * Stream C (Q7), in kernel init after the runtime migration (D78): the
+ * Context migration (context/migratePhase5.ts: continuity grants, owner
+ * keys to the owner's vault, a report). Idempotent; never fatal: on an
+ * error the next boot retries, and until then apps get only what is
+ * already granted (no broadcast fallback). D7: a boot step built here
+ * (it left the facade); `AppManager.init()` runs it at the same place.
+ */
+export function contextMigrationStep(deps: {
+  dataDir: string;
+  auth: () => Pick<AuthServices, 'grants' | 'audit'>;
+  contractScan: AppManagerOptions['contractScan'] | null;
+  apps: () => Pick<AppRegistry, 'getAll' | 'getById' | 'getScopeId'>;
+  installationIdOf: (appId: string) => Promise<string | null>;
+}): () => Promise<void> {
+  return async () => {
+    const contractScan = deps.contractScan;
+    if (!contractScan) {
+      // Never recorded without the scan: the report would miss source readers for good.
+      console.warn('[AppManager] context migration waits: no contract scanner was handed in (initAppManager opts.contractScan)');
+      return;
+    }
+    try {
+      const auth = deps.auth();
+      const apps: ContextMigrationApp[] = [];
+      for (const m of deps.apps().getAll()) {
+        apps.push({
+          appId: m.id, scope: String(deps.apps().getScopeId(m.id) ?? m.scopeId), dir: m.appDir, context: m.context ?? [],
+          installationId: await deps.installationIdOf(m.id),
+        });
+      }
+      const r = await migratePhase5Context({
+        dataDir: deps.dataDir,
+        kv: () => defaultKv() as never,
+        store: new ContextStore(deps.dataDir),
+        vault: new CredentialVault({ dataDir: deps.dataDir }),
+        grants: auth.grants,
+        apps: () => apps,
+        scan: (app, keys) => {
+          const m = deps.apps().getById(app.appId);
+          return m ? contractScan(app.dir, m, keys) : [];
+        },
+        audit: (entry) => auth.audit.record(entry),
+      });
+      if (r.ran) {
+        for (const l of r.losers) console.log(`[AppManager] context migration: ${l.appId} no longer gets ${l.keys.join(', ')}`);
+        console.log(`[AppManager] context migration recorded: ${r.reportFile}`);
+      }
+    } catch (err) {
+      console.warn(`[AppManager] context migration failed: ${(err as Error).message}`);
+    }
+  };
 }
 
 // ─── Window flight outside the `desktop` composition (D2) ───────────────────

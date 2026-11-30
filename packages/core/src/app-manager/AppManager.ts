@@ -23,11 +23,6 @@ import type { SetupEngine } from '../setup/ports.js';
 import type { ResolvedHome } from '../homes/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
 import type { AppRunAs } from '../identity/types.js';
-import { ContextStore } from '../context/ContextStore.js';
-import { CredentialVault } from '../context/CredentialVault.js';
-import { migratePhase5Context } from '../context/migratePhase5.js';
-import type { ContextMigrationApp } from '../context/migratePhase5.js';
-import { defaultKv } from '@aura/kv-store';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { AppGrantBinding } from '../auth/types.js';
@@ -103,15 +98,6 @@ export class AppManager {
   readonly runtimes: RuntimeRegistry;
   /** The Runtime Settings record (`user:policy:runtimes`, ARI §9.7). */
   readonly runtimeSettings: RuntimeSettingsStore;
-  /**
-   * The identity, user, grant and audit services, handed in by the
-   * composition point (the shell's kernel init; Phase 6 `bootSystem()`), so
-   * Execution never imports `auth/services` (5b K: the AppManager <-> auth
-   * cycle is gone). Absent (unit tests): any use is a clear error.
-   */
-  private readonly auth: () => KernelAuthServices;
-  /** Stream C: the Context migration's app-source scanner, from the composition point (opts.contractScan). */
-  private readonly contractScan: AppManagerModules['contractScan'];
   /** D1: the activity table, back stacks, activity state and intents (activities/). */
   private readonly activities: ActivityModule;
   /** D3: preview instances of patch workspaces (previews/). */
@@ -161,10 +147,9 @@ export class AppManager {
    */
   constructor(modules: AppManagerModules) {
     this.dataDir = modules.dataDir;
-    this.auth = modules.auth;
     this.appHosts = modules.appHosts;
     this.scopeRegistry = modules.scopeRegistry;
-    this.contractScan = modules.contractScan;
+    this.migrateContext = modules.migrateContext;
     this.catalog = modules.catalog;
     this.registry = modules.catalog.registry;
     this.interfaces = modules.interfaces;
@@ -241,49 +226,10 @@ export class AppManager {
 
   /**
    * Stream C (Q7), in kernel init after the runtime migration (D78): the
-   * Context migration (context/migratePhase5.ts: continuity grants, owner
-   * keys to the owner's vault, a report). Idempotent; never fatal: on an
-   * error the next boot retries, and until then apps get only what is
-   * already granted (no broadcast fallback).
+   * Context migration, a boot step the composition root builds
+   * (`system/compose.ts` `contextMigrationStep`). Idempotent; never fatal.
    */
-  private async migrateContext(): Promise<void> {
-    const contractScan = this.contractScan;
-    if (!contractScan) {
-      // Never recorded without the scan: the report would miss source readers for good.
-      console.warn('[AppManager] context migration waits: no contract scanner was handed in (initAppManager opts.contractScan)');
-      return;
-    }
-    try {
-      const auth = this.auth();
-      const apps: ContextMigrationApp[] = [];
-      for (const m of this.registry.getAll()) {
-        apps.push({
-          appId: m.id, scope: String(this.registry.getScopeId(m.id) ?? m.scopeId), dir: m.appDir, context: m.context ?? [],
-          installationId: await this.installationIdOf(m.id),
-        });
-      }
-      const r = await migratePhase5Context({
-        dataDir: this.dataDir,
-        kv: () => defaultKv() as never,
-        store: new ContextStore(this.dataDir),
-        vault: new CredentialVault({ dataDir: this.dataDir }),
-        grants: auth.grants,
-        apps: () => apps,
-        scan: (app, keys) => {
-          const m = this.registry.getById(app.appId);
-          return m ? contractScan(app.dir, m, keys) : [];
-        },
-        audit: (entry) => auth.audit.record(entry),
-      });
-      if (r.ran) {
-        for (const l of r.losers) console.log(`[AppManager] context migration: ${l.appId} no longer gets ${l.keys.join(', ')}`);
-        console.log(`[AppManager] context migration recorded: ${r.reportFile}`);
-      }
-    } catch (err) {
-      console.warn(`[AppManager] context migration failed: ${(err as Error).message}`);
-    }
-  }
-
+  private readonly migrateContext: () => Promise<void>;
 
   /** Keep /os/toolchain/bin and its mirror in the aura-app-data volume in sync, both ways (builds/BuildService.ts). */
   syncToolchainMirror(): number { return this.builds.syncToolchainMirror(); }

@@ -15,19 +15,15 @@ import type { CustomInterfaceStore } from '../interfaces/custom.js';
 import type { SetupEngine } from '../setup/ports.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { AppHostServices } from '../app-hosts/services.js';
-import type { AppManifest } from '../types/manifest.js';
-import type { ContextMigrationDeps } from '../context/migratePhase5.js';
-import type { LifecycleEngine, KernelAuthServices } from './LifecycleEngine.js';
+import type { LifecycleEngine } from './LifecycleEngine.js';
 
 export interface AppManagerModules {
   /** The root data dir (`/data`). */
   dataDir: string;
-  /** The identity, user, grant and audit services (the composition root's accessor). */
-  auth: () => KernelAuthServices;
   /** The App Host services (the catalog's installation-group defaults). */
   appHosts: () => AppHostServices;
-  /** Stream C: the Context migration's app-source scanner (null: the migration waits). */
-  contractScan: ((appDir: string, manifest: AppManifest, keys: readonly string[]) => ReturnType<ContextMigrationDeps['scan']>) | null;
+  /** Stream C (Q7): the one-time Context migration, a boot step `init()` runs (`contextMigrationStep`). */
+  migrateContext: () => Promise<void>;
   scopeRegistry: ScopeRegistry;
   /** catalog (D5). */
   catalog: AppCatalogService;
