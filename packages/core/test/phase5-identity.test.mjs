@@ -407,7 +407,7 @@ test('createUser: a member with a generated id, no password, an index entry and 
   const check = await users.checkAccounts();
   assert.deepEqual(check.findings, []);
   assert.deepEqual({ users: check.users, owners: check.owners, members: check.members }, { users: 2, owners: 1, members: 1 });
-  assert.deepEqual((await users.listUsers()).map((u) => u.id), ['default', bob.id]);
+  assert.deepEqual((await users.listUsers()).map((u) => u.id).sort(), ['default', bob.id].sort(), 'D116 Q0: a UUIDv7 member id may sort before `default`');
   const created = (await audit.list()).find((e) => e.action === 'auth.user-created');
   assert.equal(created.target, `user:${bob.id}`);
 });

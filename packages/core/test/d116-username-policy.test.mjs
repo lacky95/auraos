@@ -57,13 +57,13 @@ test('Q2: the Linux account of a personal environment: the username, else user-<
 });
 
 test('Q2/Q3 in the spawn identity files: passwd, group, USER all use the one account name', () => {
-  const id = (account, uid = 1000) => ({ uid, gid: uid, range: uid === 1000 ? 'owner' : 'user', userId: 'u', account });
+  const id = (account, uid = 1000) => ({ uid, gid: uid, range: uid === 1000 ? 'owner' : 'user', userId: 'u', account, home: `/home/user-${uid}` });
   assert.equal(identityAccountName(id('lukas'), null), 'lukas');
   assert.equal(identityAccountName(id('l.lakner'), null), 'user-1000', 'a legacy name keeps working through user-<uid>');
   assert.equal(identityAccountName(id('node'), null), 'user-1000', 'never the base image\'s node account');
   assert.equal(identityAccountName(id('nogroup', 100002), null), 'user-100002', 'never a base group name');
   const f = renderIdentityFiles(id('l.lakner'), null);
-  assert.match(f.passwd, /^user-1000:x:1000:1000:AuraOS user:/m);
+  assert.match(f.passwd, /^user-1000:x:1000:1000:AuraOS user:\/home\/user-1000:/m);
   assert.match(f.group, /^user-1000:x:1000:/m);
 });
 

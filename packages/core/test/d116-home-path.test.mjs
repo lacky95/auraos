@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { containerHomeEnv, containerHomeMount, prootHomeBind, HomeMountError } from '../dist/runtimes/spawn/homeArgs.js';
-import { APP_HOME_PATH, LOGICAL_HOME_PATH, isMountableHomePath } from '../dist/homes/types.js';
+import { APP_HOME_PATH, isMountableHomePath } from '../dist/homes/types.js';
 import { SHARED_HOME_PATH } from '../dist/app-manager/tool-provision.js';
 
 const home = (logicalPath) => ({
@@ -16,7 +16,6 @@ const home = (logicalPath) => ({
 test('the App Home path is one constant; the runners take the target from the resolved home', () => {
   assert.equal(APP_HOME_PATH, '/home/aura');
   assert.equal(SHARED_HOME_PATH, APP_HOME_PATH);
-  assert.equal(LOGICAL_HOME_PATH, APP_HOME_PATH);
   const h = home('/home/lukas');
   assert.deepEqual(containerHomeMount({ appDataVolume: 'vol', home: h }),
     ['--mount', 'type=volume,source=vol,target=/home/lukas,volume-subpath=aura/home/u1']);

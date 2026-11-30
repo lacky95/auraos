@@ -737,10 +737,9 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       const userId = key.slice('ident:user:home:'.length);
       const raw = await r.get(key);
       if (!raw) continue;
+      // Not counted: the report counts account records; an entry that verifies with neither key stays (and fails closed).
       const path = await this.homePathOf(userId);
-      if (path) await swap(key, raw, next.homeEntry(userId, path));
-      else if (await next.homePathOf(userId)) counts.rekeyed++;
-      else counts.unverified++;
+      if (path && (await r.eval(SET_IF_UNCHANGED, 1, key, raw, next.homeEntry(userId, path))) !== 1) throw new Error(`${key} changed during the rekey`);
     }
     return counts;
   }

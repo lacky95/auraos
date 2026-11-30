@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {
   RUNTIME_ID_PATTERN, RuntimeUnavailableError, RuntimeCapabilityError, missingCapabilities, requireCapabilities,
 } from '../dist/runtimes/types.js';
-import { HomeDeniedError, LOGICAL_HOME_PATH } from '../dist/homes/types.js';
+import { HomeDeniedError } from '../dist/homes/types.js';
 import {
   LINUX_ID_RANGES, OWNER_UID, linuxIdRangeOf, formatPrincipalRef, parsePrincipalRef, ROOT_IDENTITY_PROVIDER,
 } from '../dist/identity/types.js';
