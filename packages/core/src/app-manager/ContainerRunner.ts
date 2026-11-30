@@ -17,7 +17,7 @@ import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
 import { OWNERSHIP_PS_COLUMNS, containerName, ownedFilterArgs, sidecarContainerName } from '../runtimes/container/names.js';
-import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
+import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
@@ -140,6 +140,39 @@ export function pickVolumeByDestination(mounts: DockerMount[], destination: stri
 // matches the sources) is shared with ProotRunner: provisioning.ts
 // ASTRO_START_SHELL, chosen per start via AURA_SERVE (appBuild.ts serveState).
 const SYNTHESISED_ENTRYPOINT = ASTRO_START_SHELL;
+
+/** `docker ps --format` of an owned sweep: id, name, the keep label, the service, then the ownership columns. */
+export const SWEEP_PS_FORMAT = `{{.ID}}\t{{.Names}}\t{{.Label "${KEEP_RESTART_LABEL}"}}\t{{.Label "aura.service"}}\t${OWNERSHIP_PS_COLUMNS}`;
+/** What a stop sweep (`aura.parent`) removes: an instance's children. */
+const STOP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['sidecar', 'forwarder', 'helper']);
+/** What an uninstall sweep (`aura.app`) removes: the app's instances and their children. */
+const APP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['instance', 'sidecar', 'forwarder', 'helper']);
+
+/**
+ * D121 (F3): the rows of an owned sweep (`SWEEP_PS_FORMAT`) that may be removed: classified owned on their own
+ * labels, of one of `kinds`, matching the sweep's label (`match`); with `keep`, the opted-in ones are kept. Every
+ * other row (foreign, ambiguous, another kind) is reported in `skipped` and never removed.
+ */
+export function ownedSweepTargets(stdout: string, systemId: string, opts: { kinds: readonly RuntimeResourceKind[]; match: (labels: Record<string, string>) => boolean; keep?: KeepSiblings }): {
+  remove: Array<{ id: string; name: string }>; kept: string[]; skipped: string[];
+} {
+  const out = { remove: [] as Array<{ id: string; name: string }>, kept: [] as string[], skipped: [] as string[] };
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const [id, name, keepLabel, service, ...own] = line.trim().split('\t');
+    if (!id) continue;
+    const labels = ownershipFromFields(own);
+    const v = classifyOwnership(labels, systemId);
+    const kind = labels[OWNERSHIP_KEYS.kind] as RuntimeResourceKind | undefined;
+    if (v.class !== 'owned' || !kind || !opts.kinds.includes(kind) || !opts.match(labels)) {
+      out.skipped.push(`${name ?? id} (${v.class === 'owned' ? `kind ${kind}` : `${v.class}, ${v.reason}`})`);
+      continue;
+    }
+    if (opts.keep && keptAcrossRestart(keepLabel, service, opts.keep)) { out.kept.push(name ?? id); continue; }
+    out.remove.push({ id, name: name ?? id });
+  }
+  return out;
+}
 
 /** What `docker inspect` says about a container name; null when no such container. */
 export interface ContainerNameState { id: string; status: string; labels?: Record<string, string> }
@@ -1111,85 +1144,63 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * sanitisation ever changes.
    */
   /**
-   * Belt-and-braces uninstall cleanup: remove every host container belonging to
-   * this app — the single-instance `aura-<id>` and any multi `aura-<id>-<n>`
-   * siblings — including ones AppManager no longer tracks. Anchored name match
-   * so it never touches another app's containers.
+   * Belt-and-braces uninstall cleanup: remove every container of this app that belongs to THIS installation (D121
+   * F3): its instances (single and multi), the OS sidecars, forwarders and helpers labelled with its app, including
+   * ones AppManager no longer tracks. Found by `aura.app` plus this systemId and verified on their own labels; a
+   * name or prefix is never used, and a foreign or ambiguous container (another installation's, a pre-D121
+   * unlabelled one, an app-SDK sibling without ownership labels) is never removed.
    */
   public async killAllForApp(appId: string): Promise<void> {
     this.ownershipGate();
-    const base = 'aura-' + appId.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    let names: string[] = [];
-    try {
-      const out = execSync(`docker ps -a --filter "name=${base}" --format "{{.Names}}"`, {
-        stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8',
-      });
-      names = out.split('\n').map((s) => s.trim()).filter(Boolean);
-    } catch (err) {
-      console.warn(`[ContainerRunner] killAllForApp: docker ps failed: ${(err as Error).message}`);
-      return;
-    }
-    // `--filter name=` is a substring match — keep only this app's exact
-    // containers (base, or base-<n>), not e.g. `aura-<id>.other`.
-    const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(-\\d+)?$');
-    for (const n of names.filter((n) => re.test(n))) {
-      try {
-        execSync(`docker rm -f ${n}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] killAllForApp: removed ${n} (app=${appId})`);
-      } catch { /* already gone */ }
-    }
-    // Also reap any SIBLING runtime containers this app spawned (via the
-    // @aura/app-sdk sidecar manager or hand-rolled `docker run`). They carry
-    // an `aura.app=<appId>` label so we can find them even though their names
-    // don't follow the `aura-<id>` scheme. Without this, a bring-your-own-
-    // runtime app's siblings (e.g. `nousresearch/hermes-agent`) would leak on
-    // uninstall.
-    this.reapSiblings('aura.app', appId);
+    const n = this.reapSiblings('aura.app', appId);
+    if (n.removed) console.log(`[ContainerRunner] killAllForApp: removed ${n.removed} (app=${appId})`);
   }
 
   /**
-   * Reap app-spawned sibling containers by label. Siblings are `docker run`
-   * by an app (with the host socket) OUTSIDE AppManager's tracking; they are
-   * labelled `aura.parent=<instanceId>` / `aura.app=<appId>` / `aura.service`
-   * by the SDK so the OS can find and remove them. Idempotent.
+   * The owned sweep behind a stop (`aura.parent`) and an uninstall (`aura.app`), D121 F3: the containers labelled
+   * `labelKey=labelVal` AND this installation's systemId, each classified on its own labels (owned, one of the
+   * sweep's kinds, the label still `labelVal`); removed by their container id. With `keep` (a restart stop), the
+   * ones that opted in are left running. No identity: nothing is removed. Returns how many were kept and removed.
    */
-  /** Remove the containers with `labelKey=labelVal`. With `keep` (a restart
-   *  stop), the ones that opted in are left running; returns how many. */
-  private reapSiblings(labelKey: 'aura.parent' | 'aura.app', labelVal: string, keep?: KeepSiblings): number {
-    let ids: string[] = [];
-    let kept = 0;
+  private reapSiblings(labelKey: 'aura.parent' | 'aura.app', labelVal: string, keep?: KeepSiblings): { kept: number; removed: number } {
+    if (!this.ownedBy) {
+      console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: no ownership identity; nothing removed (D121)`);
+      return { kept: 0, removed: 0 };
+    }
+    let targets: ReturnType<typeof ownedSweepTargets>;
     try {
-      const out = execSync(`docker ps -a --filter "label=${labelKey}=${labelVal}" --format '{{.ID}}\t{{.Names}}\t{{.Label "${KEEP_RESTART_LABEL}"}}\t{{.Label "aura.service"}}'`, {
+      const systemId = this.ownedBy.systemId();
+      const out = execFileSync('docker', ['ps', '-a', '--filter', `label=${labelKey}=${labelVal}`,
+        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--format', SWEEP_PS_FORMAT], {
         stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8',
       });
-      for (const line of out.split('\n')) {
-        const [id, name, keepLabel, service] = line.trim().split('\t');
-        if (!id) continue;
-        if (keep && keptAcrossRestart(keepLabel, service, keep)) {
-          kept++;
-          console.log(`[ContainerRunner] parked sibling ${name ?? id} (${labelKey}=${labelVal}, survives the restart)`);
-          continue;
-        }
-        ids.push(id);
-      }
+      targets = ownedSweepTargets(out, systemId, {
+        kinds: labelKey === 'aura.app' ? APP_SWEEP_KINDS : STOP_SWEEP_KINDS,
+        match: (labels) => labels[labelKey === 'aura.app' ? ASSOCIATION_KEYS.app : ASSOCIATION_KEYS.parent] === labelVal,
+        ...(keep ? { keep } : {}),
+      });
     } catch (err) {
       console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: docker ps failed: ${(err as Error).message}`);
-      return 0;
+      return { kept: 0, removed: 0 };
     }
-    for (const id of ids) {
+    for (const name of targets.kept) console.log(`[ContainerRunner] parked sibling ${name} (${labelKey}=${labelVal}, survives the restart)`);
+    for (const s of targets.skipped) console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: ${s}: not this installation's; not removed`);
+    let removed = 0;
+    for (const { id, name } of targets.remove) {
       try {
-        execSync(`docker rm -f ${id}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] reaped sibling ${id} (${labelKey}=${labelVal})`);
+        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
+        removed++;
+        console.log(`[ContainerRunner] reaped sibling ${name} (${id}, ${labelKey}=${labelVal})`);
       } catch { /* already gone */ }
     }
-    return kept;
+    return { kept: targets.kept.length, removed };
   }
 
   /** Remove sibling containers belonging to a specific instance. Public so
    *  AppManager can reap on graceful stop AND unexpected-exit (crash). */
   public reapSiblingsOf(instanceId: string, opts: { keep?: KeepSiblings } = {}): number {
     this.ownershipGate();
-    return this.reapSiblings('aura.parent', instanceId, opts.keep);
+    return this.reapSiblings('aura.parent', instanceId, opts.keep).kept;
   }
 
   // ─── Sidecars (OS abstraction; container encoding in ./sidecars.ts) ───
