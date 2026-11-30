@@ -22,7 +22,10 @@
 //   build-inputs --state-dir S [--config F]                      the release builder's D94 inputs (JSON; paths, never values)
 //   runner-plan --root R [--config F] [--node-image I]           RUNNER_TAG/RUNNER_NODE/RUNNER_CLI KEY=value lines
 //   redact      [--config F --credentials-dir D]                 stdin → stdout with secrets redacted
-import { createHash } from 'node:crypto';
+//   identity    --data D [--volume-label ID] [--mint]             D121 D-9: SYSTEM_ID=<id> SYSTEM_ID_SOURCE=<src>: the
+//                 systemId this data volume already has (system.json, else compose.env, else the volume's own
+//                 aura.system-id label), or a new one with --mint when it has none; sources that disagree fail (exit 3)
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -447,6 +450,40 @@ function cmdRedact(a) {
   return 0;
 }
 
+const SYSTEM_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * D121 D-9: the installation's systemId, decided BEFORE any infrastructure exists and never minted twice: an
+ * upgrade, a retry or a reinstall onto an existing data volume keeps the id it already has. Sources, in order:
+ * `aura/system.json` (authoritative once the shell booted), `aura/release/compose.env` AURA_SYSTEM_ID (written at
+ * the first start), the data volume's own `aura.system-id` label (written when the installer created it). Two
+ * sources that disagree fail closed (code `identity-mismatch`); none and `mint` gives a new random id.
+ */
+export function installIdentity({ data, volumeLabel = null, mint = false }) {
+  const found = [];
+  try {
+    const sys = JSON.parse(readFileSync(join(data, 'aura', 'system.json'), 'utf8'));
+    if (typeof sys.systemId === 'string' && SYSTEM_ID_RE.test(sys.systemId)) found.push(['system.json', sys.systemId]);
+    else throw Object.assign(new Error('aura/system.json is not a valid system identity: move it aside or reidentify'), { code: 'identity-invalid' });
+  } catch (e) { if (e.code === 'identity-invalid') throw e; }
+  try {
+    const m = /^AURA_SYSTEM_ID=(.*)$/m.exec(readFileSync(join(data, 'aura', 'release', 'compose.env'), 'utf8'));
+    if (m && m[1]) {
+      if (!SYSTEM_ID_RE.test(m[1])) throw Object.assign(new Error('compose.env declares an invalid AURA_SYSTEM_ID'), { code: 'identity-invalid' });
+      found.push(['compose.env', m[1]]);
+    }
+  } catch (e) { if (e.code === 'identity-invalid') throw e; }
+  if (volumeLabel) {
+    if (!SYSTEM_ID_RE.test(volumeLabel)) throw Object.assign(new Error('the data volume carries an invalid aura.system-id label'), { code: 'identity-invalid' });
+    found.push(['volume-label', volumeLabel]);
+  }
+  const ids = new Set(found.map(([, id]) => id));
+  if (ids.size > 1) throw Object.assign(new Error(`the data volume's identity sources disagree (${found.map(([s, id]) => `${s} ${id}`).join(', ')}): fail closed`), { code: 'identity-mismatch' });
+  if (found.length) return { systemId: found[0][1], source: found[0][0] };
+  if (!mint) return { systemId: null, source: 'none' };
+  return { systemId: randomUUID(), source: 'minted' };
+}
+
 export function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv);
   const [cmd, ...rest] = a._;
@@ -468,7 +505,14 @@ export function main(argv = process.argv.slice(2)) {
       case 'build-inputs': need('state-dir'); say(JSON.stringify(buildInputs({ stateDir: a['state-dir'], config: a.config }))); return 0;
       case 'redact': return cmdRedact(a);
       case 'node-ok': return 0;
-      default: fail('usage: installer.mjs validate|endpoints|net-config|stage|select|tree|fingerprint|requirements|audit-public|write-data|build-inputs|runner-plan|redact (see the file header)'); return 64;
+      case 'identity': {
+        need('data');
+        try {
+          const r = installIdentity({ data: a.data, volumeLabel: typeof a['volume-label'] === 'string' ? a['volume-label'] : null, mint: a.mint === true });
+          say(`SYSTEM_ID=${r.systemId ?? ''}`); say(`SYSTEM_ID_SOURCE=${r.source}`); return 0;
+        } catch (e) { if (e.code === 'identity-mismatch' || e.code === 'identity-invalid') { fail(e.message); return 3; } throw e; }
+      }
+      default: fail('usage: installer.mjs validate|endpoints|net-config|stage|select|tree|fingerprint|requirements|audit-public|write-data|build-inputs|runner-plan|redact|identity (see the file header)'); return 64;
     }
   } catch (e) {
     if (e instanceof InfraConfigError) { fail(`infrastructure config is invalid:\n${e.errors.map((x) => `  ${x.path || '(root)'}: ${x.message}`).join('\n')}`); return 1; }
