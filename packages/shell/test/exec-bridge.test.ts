@@ -319,7 +319,7 @@ function bindingDeps(opts: { system?: boolean; owner?: string; attested?: string
 async function jumpWith(t: { after(fn: () => void): void }, principal: Principal, claim: unknown, opts: Parameters<typeof bindingDeps>[0] = {}) {
   const b = bindingDeps(opts);
   const r = await rig(t, { principal, reason: 'owner' }, b.deps);
-  await connect(r.url, '/api/instances/com.acme.notes-1/session', [open(claim ? { terminalSession: claim } : {}), stdin('exit\n')]);
+  await connect(r.url, '/api/instances/com.acme.notes-1/session', [open(claim ? { terminalSession: claim } : {})], { then: [stdin('exit\n')] });
   return { r, asked: b.asked, caller: r.opened[0]?.caller ?? {}, req: r.opened[0]?.req ?? {} };
 }
 
