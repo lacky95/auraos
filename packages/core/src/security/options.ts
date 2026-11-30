@@ -355,6 +355,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'available: in the alpha only the installer, the system builders and the updater use them; apps never do.',
     type: 'enum', values: ['none'], default: 'none', source: 'reserved',
     restartRequired: false, change: 'fresh', since: '2026-11-27', phase: 'beta (BT-I)',
+  },
+  {
     id: CONTEXT_PROTECTED_KEYS_INVARIANT,
     class: 'invariant',
     title: 'Protected Context keys (never granted per installation)',
