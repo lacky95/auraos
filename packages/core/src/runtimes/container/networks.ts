@@ -115,13 +115,13 @@ function listOwnedNetworks(docker: DockerCli, systemId: string, label: string, n
     .split('\n').map((s) => s.trim()).filter((n) => nameRe.test(n));
 }
 
-/** `container` joins `name` unless it is on it already (`tag`: the log prefix). */
-function joinNetwork(docker: DockerCli, container: string, name: string, tag: string, who: string): void {
+/** `container` joins `name` unless it is on it already (`tag`: the log prefix; `alias`: its network alias there, D121 O6). */
+function joinNetwork(docker: DockerCli, container: string, name: string, tag: string, who: string, alias?: string): void {
   const joined = docker(['inspect', '-f', '{{json .NetworkSettings.Networks}}', container]);
   const nets = JSON.parse(joined.trim() || '{}') as Record<string, unknown> | null;
   if (nets && Object.hasOwn(nets, name)) return;
   try {
-    docker(['network', 'connect', name, container]);
+    docker(['network', 'connect', ...(alias ? ['--alias', alias] : []), name, container]);
     console.log(`[${tag}] ${who} joined ${name}`);
   } catch (err) {
     if (!/already exists|already attached/i.test(errText(err))) throw new Error(`${who} cannot join ${name}: ${errText(err).trim()}`);
@@ -250,12 +250,12 @@ export class InstanceNetworks {
 
   /**
    * The instance's network, created when missing, with the shell and the
-   * instance's own container (`instanceContainer`) joined. Throws (the
+   * instance's own container (`instanceContainer`) joined, at its alias (D121 O6: `instanceAlias`). Throws (the
    * workload is then not created: fail closed, never put on the shared
    * network) when it can't be made, belongs to another instance, or either
    * can't join.
    */
-  ensure(instanceId: string, instanceContainer: string): string {
+  ensure(instanceId: string, instanceContainer: string, instanceAlias?: string): string {
     const name = instanceNetworkName(instanceId);
     const systemId = ownerId(this.owner, name);
     const logical = `inst/${instanceId}`;
@@ -276,7 +276,7 @@ export class InstanceNetworks {
     const shell = this.shellRef();
     if (!shell) throw new Error(`the shell's own container is unknown; cannot join ${name}`);
     joinNetwork(this.docker, shell, name, 'InstanceNetworks', 'the shell');
-    joinNetwork(this.docker, instanceContainer, name, 'InstanceNetworks', instanceContainer);
+    joinNetwork(this.docker, instanceContainer, name, 'InstanceNetworks', instanceContainer, instanceAlias);
     return name;
   }
 

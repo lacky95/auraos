@@ -29,7 +29,8 @@ import {
   type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
   type OwnershipGuard, type OwnershipInput, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
 } from '../ownership.js';
-import { containerName, sidecarContainerName } from './names.js';
+// D121 O6: the pre-O6 (legacy) names are today's network aliases: the claim mapping and the evidence match them.
+import { instanceAlias as containerName, sidecarAlias as sidecarContainerName } from './names.js';
 import { RuntimeOwnershipError } from '../types.js';
 
 // ─── Scope and physical names (D-3) ──────────────────────────────────────────

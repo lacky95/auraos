@@ -166,12 +166,14 @@ test('F3: the uninstall sweep (aura.app) removes the app\'s owned instances and 
 
 // ── D121 F8: a session's identity is read only from this installation's own container of that instance ──
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
+const ownedBy = { systemId: () => OWN, scope: () => deriveScope(OWN) };
 
 test('F8: openSession refuses a container under the instance name that is not this installation\'s instance', async () => {
   const runner = new ContainerRunner({
     baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
   });
-  runner.ownedBy = { systemId: () => OWN };
+  runner.ownedBy = ownedBy;
   runner.containers.set('io.x.app-1', { containerId: 'c1', appId: 'io.x.app', port: 4001, logTail: null, pid: 0, exitCb: null, expectingKill: false });
   let labels;
   const opened = [];
@@ -187,7 +189,8 @@ test('F8: openSession refuses a container under the instance name that is not th
   await runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {});
   assert.equal(opened.length, 1);
   runner.ownedBy = null;
-  await assert.rejects(runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {}), /not this installation's instance/);
+  // D121 O6: without an identity the instance's (scoped) container name is unknown: refused before any inspect.
+  await assert.rejects(runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {}), /no ownership identity/);
 });
 
 // ── D121 C10: builders carry this installation's ownership labels; without an identity nothing is built ──
@@ -198,8 +201,10 @@ test('C10: build and provision builders are labelled (kind builder, logical buil
   Object.assign(runner, { appDataVolume: 'vol', nodeModulesVolume: 'nm' });
   await assert.rejects(runner.buildApp('io.x.app', '/nonexistent'), /no ownership identity/);
   await assert.rejects(runner.provisionApp('io.x.app', '/nonexistent', 'raw'), /no ownership identity/);
-  runner.ownedBy = { systemId: () => OWN };
+  runner.ownedBy = ownedBy;
   const build = runner.buildAppArgs('io.x.app', '/nonexistent');
   for (const l of [`aura.system-id=${OWN}`, 'aura.kind=builder', 'aura.logical=build/io.x.app', 'aura.app=io.x.app']) assert.ok(build.includes(l), l);
   assert.ok(runner.provisionAppArgs('io.x.app', '/nonexistent', 'raw').includes('aura.logical=provision/io.x.app'));
+  // D121 O6: builders are named in this installation's physical scope.
+  assert.equal(build[build.indexOf('--name') + 1], `aura-${deriveScope(OWN)}-build-io.x.app`);
 });

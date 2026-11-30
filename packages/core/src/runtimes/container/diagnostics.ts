@@ -10,12 +10,15 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeDiagnostics } from '../ari.js';
 import { containerName } from './names.js';
+import { deriveScope } from './ownership.js';
 
 const execFileAsync = promisify(execFile);
 
 export interface ContainerDiagnosticsOpts {
   /** The image every app container runs (BaseImage `BASE_IMAGE`). */
   baseImage: string;
+  /** D121: this installation's systemId (O6: its containers are named in its physical scope). */
+  systemId: () => string;
   /** The named volume holding `/data` (the toolchain store is under `aura/toolchain/` in it). */
   appDataVolume: () => string;
 }
@@ -31,11 +34,11 @@ export function containerDiagnostics(opts: ContainerDiagnosticsOpts): RuntimeDia
   };
   return {
     async inspectWrites(instanceId) {
-      const s = await docker(['diff', containerName(instanceId)]);
+      const s = await docker(['diff', containerName(deriveScope(opts.systemId()), instanceId)]);
       return s === null ? null : s.split('\n').filter(Boolean);
     },
     async workloadMounts(instanceId) {
-      const s = await docker(['inspect', '-f', '{{json .Mounts}}', containerName(instanceId)]);
+      const s = await docker(['inspect', '-f', '{{json .Mounts}}', containerName(deriveScope(opts.systemId()), instanceId)]);
       if (s === null) return null;
       try {
         const mounts = JSON.parse(s) as Array<{ Destination?: string; RW?: boolean }>;

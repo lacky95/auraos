@@ -2,7 +2,7 @@
   "mount:add-idmap": [
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "execFileSync",
@@ -50,7 +50,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2",
+        "aura-6cd3d3e7-io.test.app-2",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -61,7 +61,7 @@
     ],
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2--box"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "execFileSync",
@@ -105,7 +105,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2--box",
+        "aura-6cd3d3e7-io.test.app-2--box",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -118,7 +118,7 @@
   "mount:add-ro-rw-remove-fanout": [
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "execFileSync",
@@ -162,7 +162,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2",
+        "aura-6cd3d3e7-io.test.app-2",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -173,7 +173,7 @@
     ],
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2--box"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "execFileSync",
@@ -217,7 +217,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2--box",
+        "aura-6cd3d3e7-io.test.app-2--box",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -228,7 +228,7 @@
     ],
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "execFileSync",
@@ -272,7 +272,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2",
+        "aura-6cd3d3e7-io.test.app-2",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -283,7 +283,7 @@
     ],
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2--box"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "execFileSync",
@@ -327,7 +327,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2--box",
+        "aura-6cd3d3e7-io.test.app-2--box",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -480,7 +480,7 @@
   "mount:legacy-root": [
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "execFileSync",
@@ -524,7 +524,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2",
+        "aura-6cd3d3e7-io.test.app-2",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -535,7 +535,7 @@
     ],
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2--box"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "execFileSync",
@@ -579,7 +579,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2--box",
+        "aura-6cd3d3e7-io.test.app-2--box",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -630,7 +630,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2",
+        "aura-6cd3d3e7-io.test.app-2",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -713,7 +713,7 @@
   "mount:sidecar-no-cat-pid-fallback": [
     [
       "execSync",
-      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-io.test.app-2--box"
+      "docker inspect -f '{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}' aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "execFileSync",
@@ -757,7 +757,7 @@
       "docker",
       [
         "exec",
-        "aura-io.test.app-2--box",
+        "aura-6cd3d3e7-io.test.app-2--box",
         "cat",
         "/proc/self/mountinfo"
       ],
@@ -786,7 +786,7 @@
         "aura.contract=1",
         "--label",
         "aura.parent=io.test.app-2",
-        "--pid=container:aura-io.test.app-2--box",
+        "--pid=container:aura-6cd3d3e7-io.test.app-2--box",
         "aura-base",
         "cat",
         "/proc/1/mountinfo"
@@ -818,7 +818,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeforeign"
+        "aura-6cd3d3e7-io.test.app-2--homeforeign"
       ],
       [
         "ps",
@@ -847,7 +847,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeforeign"
+        "aura-6cd3d3e7-io.test.app-2--homeforeign"
       ],
       [
         "create",
@@ -856,9 +856,11 @@
           "HOME=/home/aura"
         ],
         "--name",
-        "aura-io.test.app-2--homeforeign",
+        "aura-6cd3d3e7-io.test.app-2--homeforeign",
         "--network",
         "aura-inst-io.test.app-2",
+        "--network-alias",
+        "aura-io.test.app-2--homeforeign",
         "--restart",
         "unless-stopped",
         "--cap-drop",
@@ -956,7 +958,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeforeign-root"
+        "aura-6cd3d3e7-io.test.app-2--homeforeign-root"
       ],
       [
         "ps",
@@ -985,7 +987,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeforeign-root"
+        "aura-6cd3d3e7-io.test.app-2--homeforeign-root"
       ],
       [
         "image",
@@ -1013,7 +1015,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeuser-root"
+        "aura-6cd3d3e7-io.test.app-2--homeuser-root"
       ],
       [
         "ps",
@@ -1042,7 +1044,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--homeuser-root"
+        "aura-6cd3d3e7-io.test.app-2--homeuser-root"
       ],
       [
         "volume",
@@ -1138,7 +1140,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "ps",
@@ -1167,13 +1169,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "create",
@@ -1191,9 +1193,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--box",
+      "aura-6cd3d3e7-io.test.app-2--box",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--box",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -1246,7 +1250,7 @@
       "logs",
       "--tail",
       "20",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "rm",
@@ -1274,7 +1278,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "ps",
@@ -1303,13 +1307,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "create",
@@ -1327,9 +1331,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--box",
+      "aura-6cd3d3e7-io.test.app-2--box",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--box",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -1432,7 +1438,7 @@
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-        "aura-io.test.app-2--priv"
+        "aura-6cd3d3e7-io.test.app-2--priv"
       ],
       [
         "ps",
@@ -1489,7 +1495,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "ps",
@@ -1518,13 +1524,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "create",
@@ -1542,9 +1548,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--kid",
+      "aura-6cd3d3e7-io.test.app-2--kid",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--kid",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -1612,7 +1620,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "ps",
@@ -1641,13 +1649,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "create",
@@ -1665,9 +1673,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--grandkid",
+      "aura-6cd3d3e7-io.test.app-2--grandkid",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--grandkid",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -1720,7 +1730,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "exec",
@@ -1733,7 +1743,7 @@
       "root",
       "--workdir",
       "/tmp",
-      "aura-io.test.app-2--kid",
+      "aura-6cd3d3e7-io.test.app-2--kid",
       "echo",
       "hi"
     ],
@@ -1741,7 +1751,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "logs",
@@ -1750,7 +1760,7 @@
       "--since",
       "10m",
       "--timestamps",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "ps",
@@ -1772,7 +1782,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "ps",
@@ -1803,7 +1813,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "ps",
@@ -1831,7 +1841,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "ps",
@@ -1853,7 +1863,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "rm",
@@ -1864,7 +1874,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "rm",
@@ -1892,7 +1902,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "ps",
@@ -1921,13 +1931,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--box"
+      "aura-6cd3d3e7-io.test.app-2--box"
     ],
     [
       "create",
@@ -1945,9 +1955,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--box",
+      "aura-6cd3d3e7-io.test.app-2--box",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--box",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2017,7 +2029,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "ps",
@@ -2046,13 +2058,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "create",
@@ -2070,9 +2082,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--kid",
+      "aura-6cd3d3e7-io.test.app-2--kid",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--kid",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2140,7 +2154,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "ps",
@@ -2169,13 +2183,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--grandkid"
+      "aura-6cd3d3e7-io.test.app-2--grandkid"
     ],
     [
       "create",
@@ -2193,9 +2207,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--grandkid",
+      "aura-6cd3d3e7-io.test.app-2--grandkid",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--grandkid",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2263,7 +2279,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "volume",
@@ -2284,13 +2300,13 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "rm",
@@ -2308,13 +2324,13 @@
       "inspect",
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
-      "aura-io.test.app-2"
+      "aura-6cd3d3e7-io.test.app-2"
     ],
     [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--kid"
+      "aura-6cd3d3e7-io.test.app-2--kid"
     ],
     [
       "create",
@@ -2333,9 +2349,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--kid",
+      "aura-6cd3d3e7-io.test.app-2--kid",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--kid",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2405,7 +2423,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--home"
+      "aura-6cd3d3e7-io.test.app-2--home"
     ],
     [
       "ps",
@@ -2434,7 +2452,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--home"
+      "aura-6cd3d3e7-io.test.app-2--home"
     ],
     [
       "create",
@@ -2450,9 +2468,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--home",
+      "aura-6cd3d3e7-io.test.app-2--home",
       "--network",
       "aura-inst-io.test.app-2",
+      "--network-alias",
+      "aura-io.test.app-2--home",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2530,7 +2550,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--inh"
+      "aura-6cd3d3e7-io.test.app-2--inh"
     ],
     [
       "ps",
@@ -2559,7 +2579,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--inh"
+      "aura-6cd3d3e7-io.test.app-2--inh"
     ],
     [
       "image",
@@ -2571,9 +2591,11 @@
     [
       "create",
       "--name",
-      "aura-io.test.app-2--inh",
+      "aura-6cd3d3e7-io.test.app-2--inh",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--inh",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2647,7 +2669,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--iso"
+      "aura-6cd3d3e7-io.test.app-2--iso"
     ],
     [
       "ps",
@@ -2700,14 +2722,16 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--iso"
+      "aura-6cd3d3e7-io.test.app-2--iso"
     ],
     [
       "create",
       "--name",
-      "aura-io.test.app-2--iso",
+      "aura-6cd3d3e7-io.test.app-2--iso",
       "--network",
       "aura-inst-io.test.app-2",
+      "--network-alias",
+      "aura-io.test.app-2--iso",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2768,7 +2792,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--iso"
+      "aura-6cd3d3e7-io.test.app-2--iso"
     ],
     [
       "volume",
@@ -2789,7 +2813,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--homeshared"
+      "aura-6cd3d3e7-io.test.app-2--homeshared"
     ],
     [
       "ps",
@@ -2818,7 +2842,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--homeshared"
+      "aura-6cd3d3e7-io.test.app-2--homeshared"
     ],
     [
       "create",
@@ -2827,9 +2851,11 @@
         "HOME=/home/aura"
       ],
       "--name",
-      "aura-io.test.app-2--homeshared",
+      "aura-6cd3d3e7-io.test.app-2--homeshared",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--homeshared",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2899,7 +2925,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--legacy"
+      "aura-6cd3d3e7-io.test.app-2--legacy"
     ],
     [
       "ps",
@@ -2928,14 +2954,16 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--legacy"
+      "aura-6cd3d3e7-io.test.app-2--legacy"
     ],
     [
       "create",
       "--name",
-      "aura-io.test.app-2--legacy",
+      "aura-6cd3d3e7-io.test.app-2--legacy",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--legacy",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -2999,7 +3027,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--worker"
+      "aura-6cd3d3e7-io.test.app-2--worker"
     ],
     [
       "ps",
@@ -3028,7 +3056,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--worker"
+      "aura-6cd3d3e7-io.test.app-2--worker"
     ],
     [
       "image",
@@ -3050,9 +3078,11 @@
         "AURA_INSTANCE_TOKEN=<TOKEN>"
       ],
       "--name",
-      "aura-io.test.app-2--worker",
+      "aura-6cd3d3e7-io.test.app-2--worker",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--worker",
       "--restart",
       "unless-stopped",
       "--cap-drop",
@@ -3130,7 +3160,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--net"
+      "aura-6cd3d3e7-io.test.app-2--net"
     ],
     [
       "ps",
@@ -3159,14 +3189,16 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--net"
+      "aura-6cd3d3e7-io.test.app-2--net"
     ],
     [
       "create",
       "--name",
-      "aura-io.test.app-2--net",
+      "aura-6cd3d3e7-io.test.app-2--net",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--net",
       "--restart",
       "always",
       "--label",
@@ -3245,7 +3277,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--db"
+      "aura-6cd3d3e7-io.test.app-2--db"
     ],
     [
       "ps",
@@ -3304,7 +3336,7 @@
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
-      "aura-io.test.app-2--db"
+      "aura-6cd3d3e7-io.test.app-2--db"
     ],
     [
       "create",
@@ -3313,9 +3345,11 @@
         "POSTGRES_PASSWORD=x"
       ],
       "--name",
-      "aura-io.test.app-2--db",
+      "aura-6cd3d3e7-io.test.app-2--db",
       "--network",
       "aura-net",
+      "--network-alias",
+      "aura-io.test.app-2--db",
       "--restart",
       "unless-stopped",
       "--cap-drop",

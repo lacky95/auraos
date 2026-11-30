@@ -39,7 +39,7 @@ import type {
 } from '../ari.js';
 import type { ResolvedSidecarSpec } from '../../app-manager/sidecar-spec.js';
 import type { SidecarRuntimeFacts } from './backends.js';
-import { containerName, sidecarContainerName } from './names.js';
+import { containerName, sidecarAlias, sidecarContainerName } from './names.js';
 import { rawSocketArgs } from '../spawn/networkArgs.js';
 import { SidecarHomeError, isRootInstallation, sidecarIdentityArgs, verifiedNonRootUser } from '../spawn/identityArgs.js';
 import { containerHomeMount } from '../spawn/homeArgs.js';
@@ -50,6 +50,7 @@ import { envFileLines, withEnvFile } from './envFile.js';
 import { OWNERSHIP_PS_COLUMNS, labelArgs, ownedFilterArgs } from './names.js';
 import { OWNERSHIP_KEYS, ASSOCIATION_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type RuntimeResourceKind } from '../ownership.js';
 import { RuntimeOwnershipError } from '../types.js';
+import { deriveScope } from './ownership.js';
 
 /** What the sidecar mechanism needs of the container runner. */
 export interface ContainerSidecarFacts {
@@ -232,13 +233,15 @@ export async function sidecarCreateArgs(
     await rootHomeUser(req);
     throw SidecarHomeError.escalation(appId, spec.template, 'container', HOME_NOSUID_UNAVAILABLE);
   }
-  const container = sidecarContainerName(instanceId, spec.name);
+  // D121 O6: named in this installation's physical scope; its instance reaches it at its alias (`aura-<inst>--<name>`).
+  const container = sidecarContainerName(deriveScope(facts.systemId), instanceId, spec.name);
   const consumer = `${instanceId}--${spec.name}`;
   // inheritHome: the parent's App Home (D65) the kernel resolved; never a Private Home.
   const homeMount = spec.inheritHome && req.home ? containerHomeMount({ appDataVolume: rt.appDataVolume, home: req.home }) : [];
   const a: string[] = [
     // D107: an isolated sidecar is on its instance's own network only (`facts.network`), else the shared one.
-    'create', '--name', container, '--network', facts.network ?? rt.network, '--restart', spec.restart,
+    'create', '--name', container, '--network', facts.network ?? rt.network, '--network-alias', sidecarAlias(instanceId, spec.name),
+    '--restart', spec.restart,
     // No raw sockets unless the template's reviewed privileged/NET_RAW asks (spawn/networkArgs.ts, D88 S1).
     ...rawSocketArgs(spec),
     // D121 (F2): system ownership, the lifecycle parent (aura.parent) and the app (aura.app); throws when invalid.
@@ -334,7 +337,8 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
     return rows;
   };
   return {
-    ref: sidecarContainerName,
+    ref: (instanceId, name) => sidecarContainerName(deriveScope(opts.systemId()), instanceId, name),
+    host: sidecarAlias,
     async listOf(instanceId) {
       const rows = await listOwned(['--filter', `label=aura.parent=${instanceId}`]);
       if (!rows) throw new Error('docker ps: the sidecar list failed');
@@ -374,7 +378,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       await pull;
     },
     async instanceEnv(instanceId) {
-      const r = await docker(['inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', containerName(instanceId)]);
+      const r = await docker(['inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', containerName(deriveScope(opts.systemId()), instanceId)]);
       const env: Record<string, string> = {};
       for (const line of r.stdout.split('\n')) {
         const i = line.indexOf('=');
@@ -401,7 +405,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       // D107: mandatory isolation is this runtime's to enforce (its feature says so), or the create is refused.
       const network = req.spec.network === 'instance' ? runner.isolatedNetwork(req.instanceId) : undefined;
       const systemId = opts.systemId();
-      const name = sidecarContainerName(req.instanceId, req.spec.name);
+      const name = sidecarContainerName(deriveScope(systemId), req.instanceId, req.spec.name);
       // D121 (F2): a name held by a container this installation does not own is a collision, never replaced.
       const holder = await inspectRaw(name);
       if (holder && !isOwned(holder.tags, systemId, 'sidecar')) throw notOwned(name, holder, systemId, 'sidecar', 'the sidecar is not created');

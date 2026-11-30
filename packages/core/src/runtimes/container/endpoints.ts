@@ -36,8 +36,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import type { RuntimeEndpoints, RuntimeExposure } from '../ari.js';
-import { OWNERSHIP_PS_COLUMNS, containerName as instanceContainer, labelArgs, ownedFilterArgs } from './names.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, labelArgs, ownedFilterArgs } from './names.js';
 import { OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata } from '../ownership.js';
+import { deriveScope } from './ownership.js';
 import { RuntimeOwnershipError } from '../types.js';
 
 /** The runtime facts a forwarder is created with (the container runner's). */
@@ -68,9 +69,10 @@ function sanitizeToken(s: string): string {
   return s.replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
-function forwarderName(kind: RuntimeExposure['kind'], ownerInstanceId: string, bindAddr: string, port: number): string {
-  if (kind === 'host') return `aura-porth--${sanitizeToken(bindAddr)}--${port}`;
-  return `aura-port--${sanitizeToken(ownerInstanceId)}--${port}`;
+/** A forwarder's container, in this installation's physical scope (D121 O6): `aura-<scope>-port--<owner>--<port>`, `aura-<scope>-porth--<addr>--<port>`. */
+function forwarderName(scope: string, kind: RuntimeExposure['kind'], ownerInstanceId: string, bindAddr: string, port: number): string {
+  if (kind === 'host') return containerName(scope, `porth--${sanitizeToken(bindAddr)}--${port}`);
+  return containerName(scope, `port--${sanitizeToken(ownerInstanceId)}--${port}`);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -157,14 +159,14 @@ export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId
       const { image, network, rawSocketArgs } = facts();
       const { id, kind, ownerInstanceId, port } = req;
       const bindAddr = req.bindAddr ?? '127.0.0.1';
-      const containerName = forwarderName(kind, ownerInstanceId, bindAddr, port);
+      const name = forwarderName(deriveScope(deps.systemId()), kind, ownerInstanceId, bindAddr, port);
       const record: RuntimeExposure = {
         id, kind, ownerInstanceId,
         sourceAppId: req.sourceAppId, sourceInstanceId: req.sourceInstanceId,
         sourcePort: req.sourcePort, port,
         ...(kind === 'host' ? { bindAddr } : {}),
         sticky: req.sticky,
-        containerName,
+        containerName: name,
         createdAt: new Date().toISOString(),
       };
       const labels = [
@@ -174,15 +176,16 @@ export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId
         '--label', `aura.port.spec=${JSON.stringify(record)}`,
       ];
       const env = [
-        '-e', `PF_TARGET_HOST=${instanceContainer(req.sourceInstanceId)}`,
+        // D121 O6: the source instance's network alias (DNS), its container's own name is scoped.
+        '-e', `PF_TARGET_HOST=${instanceAlias(req.sourceInstanceId)}`,
         '-e', `PF_TARGET_PORT=${req.sourcePort}`,
       ];
 
       let args: string[];
       if (kind === 'into') {
         args = [
-          'create', '--name', containerName,
-          '--network', `container:${instanceContainer(ownerInstanceId)}`,
+          'create', '--name', name,
+          '--network', `container:${containerName(deriveScope(deps.systemId()), ownerInstanceId)}`,
           ...rawSocketArgs,
           '--restart', 'unless-stopped',
           ...labels,
@@ -197,7 +200,7 @@ export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId
         // host NIC addresses with EADDRNOTAVAIL (and missing real host conflicts).
         // Let Docker's atomic bind operation be the authority.
         args = [
-          'create', '--name', containerName,
+          'create', '--name', name,
           '--network', network,
           ...rawSocketArgs,
           '-p', `${bindAddr}:${port}:5000`,

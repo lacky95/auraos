@@ -29,8 +29,10 @@ const mgrOf = (extra = {}) => {
 // ── CR: names, the module boundary ─────────────────────────────────────────
 
 test('CR: one containerName(); the runtime modules import no app-manager code at runtime (D97)', () => {
-  assert.equal(containerName('com.aura.terminal-3'), 'aura-com.aura.terminal-3');
-  assert.equal(containerName('a:b/c'), 'aura-a_b_c');
+  // D121 O6: scoped by the installation's physical scope (`aura-<scope>-<id>`).
+  assert.equal(containerName('0123abcd', 'com.aura.terminal-3'), 'aura-0123abcd-com.aura.terminal-3');
+  assert.equal(containerName('0123abcd', 'a:b/c'), 'aura-0123abcd-a_b_c');
+  assert.throws(() => containerName('aura', 'x'), /not a physical scope/);
   for (const f of ['container/index.ts', 'container/diagnostics.ts', 'container/endpoints.ts', 'container/networks.ts', 'proot/index.ts', 'proot/actions.ts',
     'proot/diagnostics.ts', 'proot/host.ts', 'proot/orphans.ts', 'hostTools.ts', 'respawn.ts', 'spawnSpec.ts', 'builtins/index.ts',
     'container/sidecars.ts', 'container/mounts.ts', 'spawn/networkArgs.ts', 'spawn/identityArgs.ts', 'spawn/homeArgs.ts', 'spawn/contextArgs.ts', 'spawn/sessionArgs.ts',

@@ -28,11 +28,12 @@ export function terminalNetworkUser(appId: string, ctx: { appDir: string; owner?
  * and outgoing traffic (the internal network has no gateway anyway). The
  * label tells adoption which network the Terminal listens on.
  */
-export function containerNetworkArgs(o: { network: string; term?: TermNetwork | null }): string[] {
-  if (!o.term) return ['--network', o.network];
+export function containerNetworkArgs(o: { network: string; term?: TermNetwork | null; /** D121 O6: its network alias, on each network. */ alias?: string }): string[] {
+  const alias = o.alias ? `,alias=${o.alias}` : '';
+  if (!o.term) return ['--network', o.network, ...(o.alias ? ['--network-alias', o.alias] : [])];
   return [
-    '--network', `name=${o.term.name}`,
-    '--network', `name=${o.network},gw-priority=1`,
+    '--network', `name=${o.term.name}${alias}`,
+    '--network', `name=${o.network},gw-priority=1${alias}`,
     '--label', `${TERM_NETWORK_CONTAINER_LABEL}=${o.term.name}`,
   ];
 }

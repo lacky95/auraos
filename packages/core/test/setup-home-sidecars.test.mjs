@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { SidecarManager } from '../dist/app-manager/SidecarManager.js';
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 const APP = 'io.test.webui';
 const OWNER = 'default';
@@ -86,7 +87,7 @@ test('SidecarManager: an authorized owner-environment sidecar of a private insta
   const res = await mgr.spawn(INST, { template: 'terminal' }, { instanceId: INST });
   assert.equal(res.created, true);
   assert.deepEqual(asked, ['terminal']);
-  const { args, env } = containers.get(`aura-${INST}--terminal`);
+  const { args, env } = containers.get(`aura-${deriveScope('11111111-2222-4333-8444-555555555555')}-${INST}--terminal`);
   const at = (f) => args.flatMap((a, i) => (args[i - 1] === f ? [a] : []));
   assert.deepEqual(at('--user'), ['1000:1000']);
   assert.ok(at('--cap-drop').includes('ALL'));

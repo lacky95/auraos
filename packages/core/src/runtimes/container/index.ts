@@ -30,7 +30,7 @@ import { containerEndpoints } from './endpoints.js';
 import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
-import { containerOwnership, selfContainerId, type OwnershipEngine } from './ownership.js';
+import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine } from './ownership.js';
 import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
@@ -91,6 +91,8 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   // tick another (`ownership.revalidate`); while it blocks, the runtime is unavailable, adoption reports its survivors
   // unknown and every mutating member refuses with the D105 error. Running workloads are left alone.
   const systemId = deps.systemId ?? (() => localSystemId(deps.dataDir));
+  // D121 O6 (D-3): the physical scope of every container name this runtime gives (derived, never stored).
+  const scope = (): string => deriveScope(systemId());
   let self: string | null | undefined;
   const selfId = () => (self === undefined ? (self = deps.selfContainerId ? deps.selfContainerId() : selfContainerId()) : self);
   const guard = createContainerGuard({
@@ -101,8 +103,9 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   const gate = () => guard.assertMutable();
   let clearTicks = 0;
   if ('ownershipGate' in runner) runner.ownershipGate = gate;
-  // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned.
-  if ('ownedBy' in runner) runner.ownedBy = { systemId };
+  // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned;
+  // O6: it names them in this installation's physical scope (`aura-<scope>-…`).
+  if ('ownedBy' in runner) runner.ownedBy = { systemId, scope };
   // Build/check workloads take enforced resource limits, each of them (D106, `limits.ts`); app instances don't (BT-M2).
   const featureOverrides = (): RuntimeFeatureOverrides => ({
     'build.execute': { support: 'supported' },
@@ -275,6 +278,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     },
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',
+      systemId,
       // The runner's resolved app-data volume (override, else discovered from the shell's mounts); D121 F7: never a
       // guessed name (it could be another installation's volume): unresolved, the probe refuses.
       appDataVolume: () => {

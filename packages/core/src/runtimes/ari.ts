@@ -512,8 +512,10 @@ export interface RuntimeWorkloads {
   logs: RuntimeLogs;
 
   // OS sidecars (Phase 6 D-S).
-  /** The ref of an instance's sidecar `name` (also its address). */
+  /** The ref of an instance's sidecar `name` (also its address, unless `host` names one). */
   ref(instanceId: string, name: string): string;
+  /** Where the instance reaches its sidecar `name` (a name on its network, D121 O6); absent: its ref. */
+  host?(instanceId: string, name: string): string;
   /** The OS-managed workloads of an instance, with state and record; throws when they can't be read. */
   listOf(instanceId: string): Promise<RuntimeManagedWorkload[]>;
   /** Every OS-managed workload (reconcile after a kernel restart); null when they can't be read. */
