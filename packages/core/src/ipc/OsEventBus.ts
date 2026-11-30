@@ -44,6 +44,7 @@ export type NotificationBusEventName = typeof NOTIFICATION_BUS_EVENTS[number];
  *   app:removed             core/catalog
  *   app:enabledChanged      core/catalog
  *   app:build               core/builds
+ *   app:mruChanged          shell
  *   app:                    core/app-manager
  *   activity:flightChanged  core/flight
  *   activity:flightClosing  core/flight
