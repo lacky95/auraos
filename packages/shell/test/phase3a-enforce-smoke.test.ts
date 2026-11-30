@@ -20,7 +20,7 @@ import { createSetupTicket, defaultSetupTicketDir, FileSetupTickets, operatorReq
 import { GATEWAY_IDENTITY_HEADER, OWNER_SSR_HEADER } from '@aura/core/host-rules';
 import { signGatewayClaim, signOwnerSsrClaim } from '../server/gateway-identity.mjs';
 import { stripShellCredentials } from '../server/shell-credentials.mjs';
-import { ACCESS_MODE_ENV } from '../server/access-mode.mjs';
+
 import { createDecide } from '../src/lib/access/decide.ts';
 import { accessGate, reportBodyVariant, type GateDeps } from '../src/lib/access/enforce.ts';
 import { enforceGateway } from '../src/lib/access/gatewayCaller.ts';
@@ -29,6 +29,7 @@ import type { ObserverManager } from '../src/lib/access/observer.ts';
 import { installGate } from '../src/lib/approvals/nexus.ts';
 import { resolveCaller, type AuthDeps } from '../src/lib/auth.ts';
 import { localSystemId } from '@aura/core/system-identity';
+import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 /** The test data dir's own system id (D47): every resolved principal carries it. */
 const SYS = localSystemId();
 
@@ -96,12 +97,12 @@ let dataDir = '';
 let tickets: FileSetupTickets;
 
 before(() => {
-  process.env[ACCESS_MODE_ENV] = 'enforce';
+  setAccessPolicy('enforce');
   dataDir = mkdtempSync(join(tmpdir(), 'aura-enforce-smoke-'));
   tickets = new FileSetupTickets({ dir: defaultSetupTicketDir(dataDir) });
 });
 after(() => {
-  delete process.env[ACCESS_MODE_ENV];
+  setAccessPolicy(undefined);
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -351,8 +352,8 @@ test('a fresh approval over HTTP says to use HTTPS or the host (D18)', async () 
 
 /** The same request with AURA_ACCESS_ENFORCE=report. */
 async function inReport(c: Call): Promise<string> {
-  process.env[ACCESS_MODE_ENV] = 'report';
-  try { return await middleware(c); } finally { process.env[ACCESS_MODE_ENV] = 'enforce'; }
+  setAccessPolicy('report');
+  try { return await middleware(c); } finally { setAccessPolicy('enforce'); }
 }
 
 const CONTEXT: Call = { path: '/api/os/context', route: '/api/os/context' };
@@ -409,7 +410,7 @@ test('enforce: apps send intents; only the System Terminal and the owner carry a
   assert.equal(await middleware(view), '401 unauthenticated');
   // Report mode: the command variant holds in every mode, so the gate reads
   // the body and hands the report the variant it settled.
-  process.env[ACCESS_MODE_ENV] = 'report';
+  setAccessPolicy('report');
   try {
     const settled = async (c: Call, headers: Record<string, string>) => {
       const r = await accessGate(ctx({ ...c, headers }), gateDeps());
@@ -422,7 +423,7 @@ test('enforce: apps send intents; only the System Terminal and the owner carry a
     // Steel's live view: an explicit intent to itself, no extras (io.lakner.steelaibrowser src/lib/live-view.ts).
     assert.deepEqual(await settled(selfIntent, bearer('aura1.counter')), ['pass', null]);
   } finally {
-    process.env[ACCESS_MODE_ENV] = 'enforce';
+    setAccessPolicy('enforce');
   }
   assert.equal(await middleware({ ...selfIntent, headers: bearer('aura1.counter') }), 'pass');
   // A gateway call is decided at the gateway; the report still gets the settled variant (else: ambiguous-rule).

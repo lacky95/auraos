@@ -17,6 +17,7 @@ import KeyboardOverlay from '../components/shell/keyboard/KeyboardOverlay.astro'
 import FlightLayer from '../components/shell/flight/FlightLayer.astro';
 import ClientSession from '../components/shell/ClientSession.astro';
 import DeveloperModeBadge from '../components/shell/DeveloperModeBadge.astro';
+import AccessModeWarning from '../components/shell/AccessModeWarning.astro';
 import { ThemeManager, readUserPrefValue } from '@aura/core';
 import { localOwnerId, requestUserId } from '../lib/userContext';
 import type { AppManifest, ColorMode } from '@aura/core';
@@ -563,6 +564,8 @@ const activeThemeId   = activeTheme.id;
   <!-- D3, D60: the permanent Developer mode indicator (z 1870, no pointer events; below the
        system modals and the lock screen, and the trusted dialogs are in the top layer). -->
   <DeveloperModeBadge />
+  <!-- 2026-11-30: the access policy is not enforced (access-enforce report|off); z 1871, no pointer events. -->
+  <AccessModeWarning />
   <OwnerPasswordDialog />
   <TerminalShareDialog />
   <LastWindowDialog />

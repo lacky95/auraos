@@ -18,7 +18,9 @@
  *             Listed here, changed where it always was.
  *   reserved  declared for the future; not yet available.
  *
- * An `envOverride` wins over the policy record.
+ * An `envOverride` wins over the policy record, except for an option with
+ * `envStricterOnly` (access-enforce): there the host variable may only make
+ * the value stricter (later in `values`), never weaker.
  */
 
 import { readFileSync } from 'node:fs';
@@ -46,6 +48,13 @@ export interface SecurityOption {
   record?: string;
   /** `file` options: the switch file, relative to the data dir (`AURA_DATA_DIR`, /data). */
   file?: string;
+  /**
+   * `policy` enums whose `values` run weakest to strictest: the host variable
+   * (`env`) applies only when it is stricter than the stored value; a weaker
+   * or unknown one is ignored (`envIgnored`). The sealed record is the
+   * authority, so nothing on the host can quietly weaken it.
+   */
+  envStricterOnly?: true;
   /** A change takes effect only after `aura restart os`. */
   restartRequired: boolean;
   /**
@@ -60,6 +69,9 @@ export interface SecurityOption {
 
 /** The writable option behind D63: fresh confirmations over plain HTTP. */
 export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
+
+/** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
+export const ACCESS_ENFORCE_OPTION = 'access-enforce';
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
@@ -95,13 +107,18 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     since: '2026-11-24', phase: '3a',
   },
   {
-    id: 'access-enforce',
+    id: ACCESS_ENFORCE_OPTION,
     title: 'Access enforcement',
-    description: 'What the route access manifest does. off: no access report. report (default): every decision is counted in '
-      + '`aura admin access-report`, nothing is refused because of it. enforce: what the manifest denies is refused. '
-      + 'App Host gateway calls are enforced in every mode.',
-    type: 'enum', values: ['off', 'report', 'enforce'], default: 'report', source: 'env', env: 'AURA_ACCESS_ENFORCE',
-    restartRequired: true, change: 'fresh', since: '2026-11-24', phase: '3a',
+    description: 'What the route access manifest does. enforce (default): what the manifest denies is refused. '
+      + 'report: every decision is counted in `aura admin access-report`, nothing is refused because of it. off: no access '
+      + 'report either. report and off turn the access policy\'s authorization off for everyone (any signed-in caller or app '
+      + 'token reaches routes without their own check); authentication stays: anonymous callers are refused outside the '
+      + 'public routes in every mode. The desktop, `aura status` and the diagnostics warn while it is not enforce. Fail-closed: no or a damaged record, an update, a restart or a recreated '
+      + 'container is enforce. The host variable AURA_ACCESS_ENFORCE may only make it stricter. App Host gateway calls '
+      + 'and the security, approval and password routes are protected in every mode. `aura admin security set access-enforce`.',
+    type: 'enum', values: ['off', 'report', 'enforce'], default: 'enforce', source: 'policy', env: 'AURA_ACCESS_ENFORCE',
+    envStricterOnly: true, restartRequired: false, change: 'fresh',
+    since: '2026-11-24', phase: '3a; owner policy, fail-closed, since the 2026-11-30 hotfix',
   },
   {
     id: 'lifecycle-strict',
@@ -383,6 +400,11 @@ export function parseOptionValue(option: SecurityOption, raw: unknown): boolean 
     }
     return undefined;
   }
+  // `aura admin security set <id> off|on` sends a boolean: an enum with an `off`/`on` value takes it.
+  if (option.type === 'enum' && typeof raw === 'boolean') {
+    const v = raw ? 'on' : 'off';
+    return option.values?.includes(v) ? v : undefined;
+  }
   if (option.type === 'enum' && typeof raw === 'string') {
     const v = raw.trim().toLowerCase();
     return option.values?.includes(v) ? v : undefined;
@@ -439,6 +461,8 @@ export interface EffectiveSecurityOption extends SecurityOption {
   writable: boolean;
   /** An env value that is not one of `values`: the default applies (its read point logs it). */
   invalidEnv?: true;
+  /** `envStricterOnly`: a host value that was not applied (weaker than the stored value, or unknown). */
+  envIgnored?: true;
 }
 
 /** A `file` option's switch file, or null when it is missing or unreadable. */
@@ -459,6 +483,7 @@ export function resolveSecurityOptions(
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {
     const writable = o.source === 'policy';
+    if (o.envStricterOnly) return stricterOnly(o, policy, env, writable);
     if (o.env && (env[o.env] ?? '').trim() !== '') {
       const { value, valid } = envOptionValue(o, env[o.env]);
       return { ...o, value, effectiveSource: `env ${o.env}`, writable, ...(valid ? {} : { invalidEnv: true as const }) };
@@ -476,7 +501,24 @@ export function resolveSecurityOptions(
   });
 }
 
-/** The effective value of one `policy` option (a host variable wins). */
+/** A policy option whose host variable may only tighten it (`envStricterOnly`). */
+function stricterOnly(
+  o: SecurityOption, policy: SecurityPolicy, env: Record<string, string | undefined>, writable: boolean,
+): EffectiveSecurityOption {
+  const values = o.values ?? [];
+  const stored = policy[o.id];
+  const base = stored !== undefined && values.includes(stored as string)
+    ? { ...o, value: stored as string, effectiveSource: 'policy', writable }
+    : { ...o, value: o.default, effectiveSource: 'default', writable };
+  const raw = (o.env ? env[o.env] ?? '' : '').trim();
+  if (raw === '') return base;
+  const v = raw.toLowerCase();
+  if (!values.includes(v)) return { ...base, invalidEnv: true, envIgnored: true };
+  if (values.indexOf(v) > values.indexOf(base.value as string)) return { ...o, value: v, effectiveSource: `env ${o.env}`, writable };
+  return values.indexOf(v) < values.indexOf(base.value as string) ? { ...base, envIgnored: true } : base;
+}
+
+/** The effective value of one `policy` option (a host variable wins; `envStricterOnly`: only when stricter). */
 export function securityPolicyValue(
   policy: SecurityPolicy, id: string, env: Record<string, string | undefined> = process.env,
 ): SecurityOptionValue {

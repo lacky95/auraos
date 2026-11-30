@@ -37,13 +37,19 @@ test('every option is declared with its default, source and the fresh change lev
 });
 
 test('values: parsed strictly; a record with an unknown or env id is refused whole', () => {
+  // access-enforce is a policy option since the 2026-11-30 hotfix; lifecycle-strict stays an env option.
   const fresh = securityOption(FRESH_AUTH_REQUIRE_HTTPS);
   assert.equal(parseOptionValue(fresh, 'on'), true);
   assert.equal(parseOptionValue(fresh, 'OFF'), false);
   assert.equal(parseOptionValue(fresh, 'maybe'), undefined);
   assert.equal(parseOptionValue(fresh, 1), undefined);
   assert.deepEqual(parseSecurityPolicy({ [FRESH_AUTH_REQUIRE_HTTPS]: true }), { [FRESH_AUTH_REQUIRE_HTTPS]: true });
-  assert.equal(parseSecurityPolicy({ 'access-enforce': 'off' }), null);
+  assert.equal(parseSecurityPolicy({ 'lifecycle-strict': 'warn' }), null);
+  assert.deepEqual(parseSecurityPolicy({ 'access-enforce': 'report' }), { 'access-enforce': 'report' });
+  assert.equal(parseSecurityPolicy({ 'access-enforce': 'nope' }), null);
+  const ae = securityOption('access-enforce');
+  assert.equal(parseOptionValue(ae, false), 'off', '`aura admin security set access-enforce off` sends false');
+  assert.equal(parseOptionValue(ae, true), undefined);
   assert.equal(parseSecurityPolicy({ nope: true }), null);
   assert.equal(parseSecurityPolicy([]), null);
 });
@@ -56,7 +62,7 @@ test('effective values: env, then policy, then default', () => {
   assert.equal(by['lifecycle-strict'].value, 'strict');
   assert.equal(by['lifecycle-strict'].effectiveSource, 'env AURA_LIFECYCLE_STRICT');
   assert.deepEqual(by['trusted-proxies'].value, ['10.0.0.1', '10.0.0.2']);
-  assert.equal(by['access-enforce'].effectiveSource, 'default');
+  assert.deepEqual([by['access-enforce'].value, by['access-enforce'].effectiveSource], ['enforce', 'default'], 'fail-closed default');
 });
 
 test('lifecycle strict mode is read through the registry', () => {
