@@ -124,6 +124,10 @@ export const UPDATE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'recreate', label: 'Master container recreated' },
   { key: 'restart',  label: 'Master container restarted' },
   { key: 'verify',   label: 'New shell answered a health check' },
+  // The deployment security gate (access-enforcement incident, 2026-11-30):
+  // a shell that answers but does not enforce its access policy is a failed
+  // deploy, never a healthy one.
+  { key: 'security', label: 'Access policy enforced (deployment security gate)' },
   { key: 'rollback', label: 'Rollback (only if the update failed)' },
   // Written by the updater as its LAST act, on every exit path. Its purpose
   // is not to restate the phase: it is the backend acknowledging that the
@@ -150,6 +154,7 @@ export const RELEASE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'restore',  label: 'Data snapshot restored (only when chosen)' },
   { key: 'start',    label: 'Master container started on the release' },
   { key: 'health',   label: 'Release healthy (kernel, services, probe)' },
+  { key: 'security', label: 'Access policy enforced (deployment security gate)' },
   { key: 'accept',   label: 'Accepting writes' },
   { key: 'rollback', label: 'Automatic rollback (only if the release failed before accepting writes)' },
   { key: 'complete', label: 'Done — process finished and acknowledged' },
@@ -382,7 +387,7 @@ export class SelfUpdater {
    * container. Returns null with a reason when self-update can't work here —
    * the caller turns that into a plain message rather than a half-attempt.
    */
-  probe(): { ok: true; image: string; project: string; composeFile: string; workDir: string; appDataVolume: string; network: string }
+  probe(): { ok: true; image: string; project: string; composeFiles: string[]; workDir: string; appDataVolume: string; network: string }
        | { ok: false; reason: string } {
     if (!existsSync('/var/run/docker.sock')) {
       return { ok: false, reason: 'No docker socket — self-update needs /var/run/docker.sock bound into the shell.' };
@@ -400,9 +405,13 @@ export class SelfUpdater {
     }
     const labels = info.Config?.Labels ?? {};
     const project     = labels['com.docker.compose.project'] ?? '';
-    const composeFile = (labels['com.docker.compose.project.config_files'] ?? '').split(',')[0] ?? '';
+    // EVERY config file, in order: compose recorded the base file and each
+    // override it merged (docker-compose.override.yml, -f …). Recreating
+    // with only the first silently drops the rest — and with it any setting
+    // an override holds (the 2026-11-30 incident: AURA_ACCESS_ENFORCE).
+    const composeFiles = composeConfigFiles(labels['com.docker.compose.project.config_files']);
     const workDir     = labels['com.docker.compose.project.working_dir'] ?? '';
-    if (!project || !composeFile) {
+    if (!project || !composeFiles.length) {
       return { ok: false, reason: 'The shell was not started by docker compose — self-update rebuilds via compose.' };
     }
     const appDataVolume = (info.Mounts ?? [])
@@ -416,7 +425,7 @@ export class SelfUpdater {
     // present by default or self-provisioned, never a prerequisite the user
     // has to satisfy by hand.
     const network = Object.keys(info.NetworkSettings?.Networks ?? {})[0] ?? 'bridge';
-    return { ok: true, image, project, composeFile, workDir, appDataVolume, network };
+    return { ok: true, image, project, composeFiles, workDir, appDataVolume, network };
   }
 
   /**
@@ -588,7 +597,7 @@ export class SelfUpdater {
       mode,
       branch, dryRun,
       project: probed.project,
-      composeFile: probed.composeFile,
+      composeFiles: probed.composeFiles,
       workDir: probed.workDir,
     });
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script);
@@ -648,7 +657,7 @@ export class SelfUpdater {
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode,
       from, to, restoreSnapshot, fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
-      project: probed.project, composeFile: probed.composeFile, workDir: probed.workDir,
+      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script);
@@ -699,7 +708,7 @@ export class SelfUpdater {
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode: 'to-normal',
       from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
-      project: probed.project, composeFile: probed.composeFile, workDir: probed.workDir, confirmInsecure: '',
+      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, confirmInsecure: '',
       dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
       sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
       ...(opts.infra ? { infra: opts.infra } : {}),
@@ -771,6 +780,10 @@ export class SelfUpdater {
       // it at /workspace instead would make `.:/workspace` bind the updater's
       // view — a path that doesn't exist on the host — into the new shell.
       '-v', `${probed.workDir}:${probed.workDir}`,
+      // A compose file outside the checkout (an explicit -f elsewhere) at its
+      // host path too, read-only: compose must read every file the shell was
+      // created from. The script refuses to recreate when one is missing.
+      ...composeFileDirs(probed.composeFiles, probed.workDir).flatMap((d) => ['-v', `${d}:${d}:ro`]),
       '-v', `${probed.appDataVolume}:/data`,
       '-w', probed.workDir,
       // The image's HOME (/home/master) is a symlink its CMD creates, and we
@@ -826,6 +839,78 @@ function updaterHome(): string {
   } catch { /* no home to resolve */ }
   return '/root';
 }
+
+/**
+ * The compose config files a container label lists (`a.yml,b.yml`), in
+ * order, empty entries dropped. Exported for tests.
+ */
+export function composeConfigFiles(label: string | undefined): string[] {
+  return (label ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+}
+
+/** The directories of compose files outside `workDir`, deduplicated. */
+function composeFileDirs(files: readonly string[], workDir: string): string[] {
+  const inside = (f: string) => workDir !== '' && (f === workDir || f.startsWith(workDir.endsWith('/') ? workDir : `${workDir}/`));
+  return [...new Set(files.filter((f) => !inside(f)).map((f) => f.slice(0, Math.max(f.lastIndexOf('/'), 1))))];
+}
+
+/** Bash single quotes for a value in a generated program. */
+const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+
+/** The compose file variables of a generated program: every file, in order, as -f arguments. */
+const composeVars = (files: readonly string[]) => `# Every compose file the shell was created from, in order (the container's
+# com.docker.compose.project.config_files label). Never only the first.
+COMPOSE_FILES=(${files.map(shq).join(' ')})
+COMPOSE_LABEL=${shq(files.join(','))}
+COMPOSE_ARGS=(); for f in "\${COMPOSE_FILES[@]}"; do COMPOSE_ARGS+=(-f "$f"); done`;
+
+/**
+ * The deployment security gate both programs share (access-enforcement
+ * incident, 2026-11-30): access-enforce as the NEW shell resolves it, as the
+ * host operator reads it (\`aura admin security -o json\`, no approval), and
+ * anonymous GET /api/os/context (the Context key list, kept from anonymous
+ * callers only by the access policy) must be refused. report/off pass only
+ * as the owner's sealed choice (source "policy"), with a warning. Marks the
+ * "security" step; sets HEALTH_REASON on a failure.
+ */
+const ACCESS_GATE = `OWNER_PROBE=\${SHELL_URL:-http://aura-shell:3000}/api/os/context
+access_state() {
+  timeout 90 docker exec aura-shell aura admin security -o json </dev/null 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => {
+      try {
+        const o = JSON.parse(s).find((x) => x.id === "access-enforce");
+        if (o) process.stdout.write(String(o.value) + " " + String(o.effectiveSource).split(" ")[0]);
+      } catch {}
+    });'
+}
+access_gate() {
+  local state mode source code
+  state=$(access_state); mode=\${state%% *}; source=\${state#* }
+  [ "$state" = "$mode" ] && source=""
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$OWNER_PROBE" 2>/dev/null || echo 000)
+  if [ "$mode" = enforce ] && { [ "$code" = 401 ] || [ "$code" = 403 ]; }; then
+    step security done "access-enforce enforce ($source); anonymous GET /api/os/context -> $code"
+    return 0
+  fi
+  if { [ "$mode" = report ] || [ "$mode" = off ]; } && [ "$source" = policy ]; then
+    step security done "access-enforce $mode: the owner's sealed choice; anonymous GET /api/os/context -> $code"
+    say verifying "WARNING: the access policy is NOT enforced ($mode, set by the owner): routes without their own check are reachable without authentication"
+    return 0
+  fi
+  step security failed "access-enforce \${mode:-unreadable} (\${source:-?}); anonymous GET /api/os/context -> $code (must be enforce and 401/403)"
+  say verifying "SECURITY GATE FAILED: the shell does not enforce its access policy (access-enforce \${mode:-unreadable}, source \${source:-?}, anonymous owner route -> $code)"
+  HEALTH_REASON="the access policy is not enforced (deployment security gate: access-enforce \${mode:-unreadable}, anonymous owner route -> $code)"
+  return 1
+}
+# The compose files the recreated container records: the same list, in order.
+compose_files_kept() {
+  local now
+  now=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' aura-shell 2>/dev/null || echo)
+  if [ "$now" != "$COMPOSE_LABEL" ]; then
+    say verifying "compose files changed across the recreate: was '$COMPOSE_LABEL', now '$now'"
+    return 1
+  fi
+}`;
 
 /** The rendered infrastructure config for an updater container (the system's own: no infra-inherit). */
 function updaterInfraView(dataDir: string): InfraSpawnView | null {
@@ -907,12 +992,12 @@ fail() {
  */
 export function renderUpdaterScript(o: {
   jobFile: string; logFile: string; fetchUrl: string; mode: UpdateMode; branch: string; dryRun: boolean;
-  project?: string; composeFile?: string; workDir?: string; composeUrl?: string | null;
+  project?: string; composeFiles?: string[]; workDir?: string; composeUrl?: string | null;
 }): string {
   return updaterScript({
     composeUrl: COMPOSE_PLUGIN_URL,
     project: 'aura',
-    composeFile: '/workspace/docker-compose.yml',
+    composeFiles: ['/workspace/docker-compose.yml'],
     workDir: '/workspace',
     ...o,
   });
@@ -925,7 +1010,7 @@ export function renderUpdaterScript(o: {
  */
 function updaterScript(o: {
   jobFile: string; logFile: string; fetchUrl: string; mode: UpdateMode; branch: string; dryRun: boolean;
-  project: string; composeFile: string; workDir: string;
+  project: string; composeFiles: string[]; workDir: string;
   /** The compose plugin URL without its architecture suffix; null = refused (infra-public-fallback=deny). */
   composeUrl: string | null;
 }): string {
@@ -946,7 +1031,7 @@ FROM_REV=none
 TO_REV=none
 DRY=${dry}
 PROJECT=${JSON.stringify(o.project)}
-COMPOSE_FILE=${JSON.stringify(o.composeFile)}
+${composeVars(o.composeFiles)}
 # The public, minimal health probe (the route access manifest allows it
 # without a credential; /api/os/about is the owner's).
 HEALTH=http://aura-shell:3000/api/auth/status
@@ -963,6 +1048,7 @@ STALL_LIMIT=36     # 36 x 10s = 6 min with no new container output = stuck
 GONE_LIMIT=6       # 6 x 10s = 1 min of the container not running at all
 
 ${JOB_HELPERS}
+${ACCESS_GATE}
 # Every git call goes through g(): -C for the repo, and safe.directory inline
 # rather than via a global git config, which writes to $HOME — and $HOME in
 # this container is a symlink the image's CMD creates, which never ran because
@@ -1046,7 +1132,7 @@ chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 
 if [ "$FROM_REV" = "$TO_REV" ]; then
   step forward done "already at \${TO_REV:0:12}"
-  for k in compose build recreate restart verify rollback; do step "$k" skipped "nothing to update"; done
+  for k in compose build recreate restart verify security rollback; do step "$k" skipped "nothing to update"; done
   step complete done "nothing to do"
   say done "already up to date at \${TO_REV:0:12} — nothing to build"
   exit 0
@@ -1056,9 +1142,9 @@ say pulling "updated \${FROM_REV:0:12} → \${TO_REV:0:12}"
 fi   # end MODE=update git section
 
 if [ "$DRY" = "1" ]; then
-  for k in compose build recreate restart verify rollback; do step "$k" skipped "dry run"; done
+  for k in compose build recreate restart verify security rollback; do step "$k" skipped "dry run"; done
   step complete done "dry run finished"
-  say done "dry run: would $MODE '$PROJECT' from $COMPOSE_FILE"
+  say done "dry run: would $MODE '$PROJECT' from $COMPOSE_LABEL"
   exit 0
 fi
 
@@ -1081,7 +1167,7 @@ ensure_compose() {
 }
 rebuild() {
   # Full build output to the transcript, last lines to the job summary.
-  docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --project-directory "$WS" up -d --build aura-os 2>&1 \
+  docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --build aura-os 2>&1 \
     | tee -a "$LOGFILE" | tail -5
 }
 # Final "it worked" line, phrased for the mode that ran: only an update has a
@@ -1162,8 +1248,9 @@ if [ "$MODE" = "restart" ]; then
   say verifying "waiting for the shell to come back"
   if healthy; then
     step verify done "answered after the restart"
+    if ! access_gate; then fail "aura-shell restarted but does not enforce its access policy (deployment security gate)"; fi
     step complete done "restart finished"
-    say done "aura-shell restarted and healthy"
+    say done "aura-shell restarted, healthy and enforcing"
     exit 0
   fi
   step verify failed "no response after the restart"
@@ -1176,7 +1263,10 @@ step compose running
 if ! ensure_compose; then
   fail "docker compose is unavailable and could not be downloaded — cannot rebuild."
 fi
-step compose done "$(docker compose version --short 2>/dev/null || echo available)"
+for f in "\${COMPOSE_FILES[@]}"; do
+  [ -f "$f" ] || fail "compose file $f (recorded on aura-shell) is not readable here — refusing to recreate without it"
+done
+step compose done "$(docker compose version --short 2>/dev/null || echo available); files: $COMPOSE_LABEL"
 
 # Container identity BEFORE the rebuild. Comparing it afterwards is what
 # turns "compose exited 0" into "the master container was really replaced" —
@@ -1197,7 +1287,7 @@ say rolling-back "build failed — restoring \${FROM_REV:0:12}"
   g reset --hard "$FROM_REV" >/dev/null 2>&1
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
   rebuild || true
-  if healthy; then
+  if healthy && access_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
   step complete done "finished — build failed, previous revision restored"
   say rolled-back "build failed; restored \${FROM_REV:0:12}"
@@ -1217,55 +1307,71 @@ elif [ "$NEW_ID" = "$OLD_ID" ]; then
   # Same container: compose decided nothing changed. The new code is on disk
   # but is NOT running, so say so instead of implying a restart happened.
   step recreate failed "container unchanged (\${OLD_ID:0:12}) — compose did not replace it"
+elif ! compose_files_kept; then
+  step recreate failed "recreated without the same compose files"
 else
   step recreate done "\${OLD_ID:0:12} → \${NEW_ID:0:12}"
 fi
 
 step verify running
 say verifying "waiting for the new shell — a first boot installs deps and builds every package, so this can take several minutes"
+GATE_FAILED=0
 if healthy; then
   step verify done "answered on the new revision"
-  step rollback skipped "not needed"
-  step complete done "$MODE finished"
-  finish_ok
-  exit 0
-fi
-
-# LAST GUARD BEFORE ROLLING BACK. healthy() already refuses to give up while
-# the container is producing output, but rolling back a good build is the most
-# expensive mistake this script can make — so before touching anything, sit
-# for one more grace period and look again. If the container so much as logs a
-# line, or comes up, in that window, we were early: keep waiting.
-if ! confirm_stuck; then
-  say verifying "still working after all — resuming the wait"
-  if healthy; then
-    step verify done "answered on the new revision (after a longer wait)"
+  if access_gate; then
     step rollback skipped "not needed"
     step complete done "$MODE finished"
     finish_ok
     exit 0
   fi
-  confirm_stuck || true
+  GATE_FAILED=1
+else
+  # LAST GUARD BEFORE ROLLING BACK. healthy() already refuses to give up while
+  # the container is producing output, but rolling back a good build is the most
+  # expensive mistake this script can make — so before touching anything, sit
+  # for one more grace period and look again. If the container so much as logs a
+  # line, or comes up, in that window, we were early: keep waiting.
+  if ! confirm_stuck; then
+    say verifying "still working after all — resuming the wait"
+    if healthy; then
+      step verify done "answered on the new revision (after a longer wait)"
+      if access_gate; then
+        step rollback skipped "not needed"
+        step complete done "$MODE finished"
+        finish_ok
+        exit 0
+      fi
+      GATE_FAILED=1
+    else
+      confirm_stuck || true
+    fi
+  fi
 fi
 
-step verify failed "no response from the new shell"
+if [ "$GATE_FAILED" = 1 ]; then
+  REASON="the new shell does not enforce its access policy (deployment security gate)"
+else
+  step verify failed "no response from the new shell"
+  step security skipped "the new shell never answered"
+  REASON="the rebuilt shell never answered"
+fi
 if [ "$MODE" != "update" ]; then
   step rollback skipped "nothing to roll back to — the checkout was not changed"
-  fail "the rebuilt shell never answered; the checkout is unchanged, so there is nothing to revert"
+  fail "$REASON; the checkout is unchanged, so there is nothing to revert"
 fi
 step rollback running
-say rolling-back "\${TO_REV:0:12} never became healthy — restoring \${FROM_REV:0:12}"
+say rolling-back "\${TO_REV:0:12}: $REASON — restoring \${FROM_REV:0:12}"
 g reset --hard "$FROM_REV" >/dev/null 2>&1
 chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 rebuild || true
-if healthy; then
+if healthy && access_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
   step complete done "finished — update reverted"
-  say rolled-back "restored \${FROM_REV:0:12}; the update to \${TO_REV:0:12} was reverted"
+  say rolled-back "restored \${FROM_REV:0:12}; the update to \${TO_REV:0:12} was reverted ($REASON)"
 else
-  step rollback failed "restore did not come up either"
-  step complete failed "finished — neither revision is up"
-  say failed "neither \${TO_REV:0:12} nor \${FROM_REV:0:12} came up — manual attention needed"
+  step rollback failed "restore did not come up enforcing either"
+  step complete failed "finished — neither revision is up and enforcing"
+  say failed "neither \${TO_REV:0:12} nor \${FROM_REV:0:12} came up enforcing its access policy — manual attention needed"
 fi
 exit 1
 `;
@@ -1276,7 +1382,7 @@ exit 1
 interface ReleaseScriptInput {
   jobFile: string; logFile: string; jobId: string; mode: UpdateMode;
   from: string; to: string; restoreSnapshot: string | null; fromImage: string; toImage: string;
-  project: string; composeFile: string; workDir: string; confirmInsecure: string;
+  project: string; composeFiles: string[]; workDir: string; confirmInsecure: string;
   /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
@@ -1288,8 +1394,8 @@ interface ReleaseScriptInput {
 }
 
 /** Render the release program (exported for tests, like renderUpdaterScript: it is generated shell). */
-export function renderReleaseScript(o: Omit<ReleaseScriptInput, 'project' | 'composeFile' | 'workDir'> & Partial<ReleaseScriptInput>): string {
-  return releaseScript({ project: 'aura', composeFile: '/workspace/docker-compose.yml', workDir: '/workspace', ...o });
+export function renderReleaseScript(o: Omit<ReleaseScriptInput, 'project' | 'composeFiles' | 'workDir'> & Partial<ReleaseScriptInput>): string {
+  return releaseScript({ project: 'aura', composeFiles: ['/workspace/docker-compose.yml'], workDir: '/workspace', ...o });
 }
 
 /**
@@ -1333,7 +1439,7 @@ RELEASE_CTL=${JSON.stringify(o.releaseCtl ?? '/os/release-ctl.sh')}
 SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
 PROJECT=${JSON.stringify(o.project)}
-COMPOSE_FILE=${JSON.stringify(o.composeFile)}
+${composeVars(o.composeFiles)}
 WS=${JSON.stringify(o.workDir)}
 POLL=${o.poll ?? 5}
 # No build at boot in Normal mode: a release that is not healthy in 5 min is not (plan §5 U step 9).
@@ -1342,6 +1448,7 @@ SNAP=""
 mkdir -p "$(dirname "$LOGFILE")"; : > "$LOGFILE"
 
 ${JOB_HELPERS}
+${ACCESS_GATE}
 act() { node "$ACT" "$@" --data "$DATA" 2>>"$LOGFILE"; }
 field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(v==null?"":String(v));}catch{}})' "$1"; }
 ping_ok() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$HEALTH" 2>/dev/null)" = 200 ]; }
@@ -1369,7 +1476,7 @@ start_shell() {
     docker rm -f aura-shell >/dev/null 2>&1 || true
     if [ "$id" = developer ]; then
       # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
-      (cd "$WS" && docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
+      (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
     else
       ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
     fi
@@ -1495,8 +1602,7 @@ start_shell "$TO_IMAGE" "$TO"
 step start done "$(running_image)"
 step health running
 say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
-if wait_healthy "$SINCE"; then
-  step health done "kernel ready, services resumed"
+if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; access_gate; }; then
   if [ "$MODE" = "rollback" ]; then
     step complete done "rolled back to $TO"
     say done "rolled back to $TO"
@@ -1524,7 +1630,7 @@ if wait_healthy "$SINCE"; then
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
 else
-  step health failed "$HEALTH_REASON"
+  case "$HEALTH_REASON" in "the access policy is not enforced"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
 if [ "$MODE" = "rollback" ]; then
@@ -1546,7 +1652,7 @@ act release-hold >/dev/null
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 FAILED_REASON="$HEALTH_REASON"
 start_shell "$FROM_IMAGE" "$FROM"
-if wait_healthy "$SINCE"; then
+if wait_healthy "$SINCE" && access_gate; then
   step rollback done "$FROM restored with its data ($SNAP)"
   step complete done "finished — $TO rolled back"
   say rolled-back "$TO failed before accepting writes ($FAILED_REASON); $FROM and its data are back"

@@ -1,0 +1,39 @@
+---
+import { accessMode } from '../../../server/access-mode.mjs';
+
+/**
+ * The permanent warning while the access policy is not enforced
+ * (access-enforcement incident, owner 2026-11-30): shown whenever
+ * access-enforce is report or off, which only the owner's sealed policy can
+ * set (`aura admin security set access-enforce`). Rendered with the desktop,
+ * so a change shows on the next load; `aura status` and
+ * diagnose/access-enforced say the same. Not movable and not dismissable.
+ * `data-access-mode` is the mode the desktop shows (auraos-e2e).
+ */
+const mode = accessMode();
+---
+<div id="aura-access-mode-warning" class="access-mode-warning" role="alert" data-access-mode={mode} hidden={mode === 'enforce'}>
+  Access policy {mode === 'off' ? 'OFF' : 'NOT ENFORCED (report)'}: routes without their own check are reachable without authentication.
+  Restore with <code>aura admin security set access-enforce enforce</code>.
+</div>
+
+<style>
+  .access-mode-warning {
+    position: fixed;
+    z-index: 1871;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    max-width: calc(100% - 32px);
+    padding: 3px 12px 4px;
+    border-radius: 4px 4px 0 0;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-align: center;
+    color: var(--aura-color-bg);
+    background: var(--aura-color-danger);
+    pointer-events: none;
+  }
+  .access-mode-warning code { font-size: 0.65rem; }
+  .access-mode-warning[hidden] { display: none; }
+</style>
