@@ -32,44 +32,40 @@ don't trust, turn on **Require HTTPS for password confirmations**
 need `aura approve <id>` on the host. See
 [Security options](/docs/security-options).
 
-## 1. Install an AI agent
+## 1. Install the tools you use
 
-Agents are capabilities — shared CLI tools apps can be granted. In the
+Tools are capabilities: shared CLI tools that apps can be granted. In the
 Terminal:
 
 ```sh
-aura cap install claude   # or: codex
+aura get caps              # what you can install
+aura cap install <tool>    # install one
 ```
 
-Done when `claude` or `codex` is in the toolchain.
+Done after your first install. Whatever a tool keeps in your home (logins,
+settings) lands in your **Private Home** (`~` in your Terminal sessions),
+which no app can read: every app has its own **App Home** instead (see
+[Homes](/docs/core-concepts#homes)). A tool an app needs with its own login
+gets it in that App Home: `aura jump <app> --home app`, then log in there.
 
-## 2. Log in to your agent
-
-Run `claude` (or `codex`) in the Terminal and sign in. The login lands in
-your **Private Home** (`~` in your Terminal sessions), which no app can read:
-every app has its own **App Home** instead (see
-[Homes](/docs/core-concepts#homes)). Done when the agent's login file exists in
-your home. An app that needs its own login (the Improvement Board) gets it in
-its App Home: `aura jump <app> --home app`, then `claude` / `codex login`.
-
-## 3. Pick a theme
+## 2. Pick a theme
 
 **Settings → Theme**, or `aura set theme <name>` (`aura get themes`
 lists them). Done once the theme differs from the default.
 
-## 4. Build your first app
+## 3. Build your first app
 
 ```sh
 aura dev new
 ```
 
 The wizard scaffolds an app in the `user` scope. Every new
-app gets its own `AGENTS.md` (read by any coding agent; `CLAUDE.md` points
-to it) — read it before changing the app. See
+app gets its own `AGENTS.md` (read by any coding agent) — read it before
+changing the app. See
 [Develop an App](/docs/develop-an-app). Done as soon as a user-scope app
 exists.
 
-## 5. Read the docs
+## 4. Read the docs
 
 Open **Aura Docs** — this site. For agents, the docs also have an MCP
 server:
@@ -78,8 +74,7 @@ server:
 aura get iface com.aura.docs/mcp     # its URL, relative to $OS_API_BASE
 ```
 
-New installs have it preconfigured for Claude Code and Codex. Any MCP
-client connects the same way: `$OS_API_BASE` + that URL, with
+Any MCP client connects the same way: `$OS_API_BASE` + that URL, with
 `Authorization: Bearer $AURA_INSTANCE_TOKEN` written into its config **by
 reference**, never the token itself (every app shares the home the configs
 live in). See [Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool).

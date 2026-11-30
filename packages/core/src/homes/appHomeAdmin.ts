@@ -17,9 +17,15 @@
  * path component is ever resolved through a symlink; symlinks and special
  * files are reported, never copied; an existing target entry is never
  * overwritten; created entries get the App Home's owner, without setuid or
- * setgid bits. Personal logins (ssh keys, Claude, gh, glab, npm tokens) are
- * copied only when the owner asks for them (D66 prefers a fresh login in the
- * app).
+ * setgid bits.
+ *
+ * Private Home protection (owner D96 §7/§10, binding for R1): ALL Private Home
+ * content is personal. Nothing is copied unless each item is explicitly
+ * selected (a path; never the whole home, never a whole XDG base directory
+ * such as `.config`) and the copy is explicitly confirmed (`confirmPersonal`).
+ * The marker file is a hint only: inside a selected directory, an entry it
+ * marks is additionally left out unless selected by its own path. Unknown
+ * files are never assumed safe. D66 prefers a fresh login in the app.
  */
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync,
@@ -35,8 +41,11 @@ const MAX_FILES = 50_000;
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/** Generic home containers (XDG base directories): never imported whole; select a resource inside them. */
+const HOME_CONTAINERS = new Set(['.config', '.local', '.local/share', '.local/state', '.cache']);
+
 export class AppHomeAdminError extends Error {
-  constructor(readonly code: 'invalid-path' | 'unsafe' | 'not-found', message: string) {
+  constructor(readonly code: 'invalid-path' | 'unsafe' | 'not-found' | 'confirm-required', message: string) {
     super(message);
     this.name = 'AppHomeAdminError';
   }
@@ -58,7 +67,7 @@ export interface ImportItem {
   type?: 'file' | 'dir';
   files: number;
   bytes: number;
-  /** Entries inside it left out: links, special files, existing targets, personal logins. */
+  /** Entries inside it left out: links, special files, existing targets, entries the markers hint at. */
   skipped: string[];
 }
 
@@ -100,7 +109,8 @@ function openRel(rootFd: number, rel: string, create?: { owner: LinuxIdentity })
 interface CopyCtx {
   apply: boolean;
   owner: LinuxIdentity;
-  includePersonal: boolean;
+  /** The explicitly selected paths: a marker-hinted entry inside a directory is copied only when selected itself. */
+  selected: ReadonlySet<string>;
   markers: Pick<HomeImportMarkers, 'personal'>;
   item: ImportItem;
   budget: { files: number; bytes: number };
@@ -141,7 +151,7 @@ function copyDirAt(srcFd: number, dstFd: number | null, rel: string, ctx: CopyCt
   try { names = readdirSync(`/proc/self/fd/${srcFd}`).sort(); } catch { ctx.item.skipped.push(`${rel}: cannot list`); return; }
   for (const name of names) {
     const r = `${rel}/${name}`;
-    if (!ctx.includePersonal && isPersonalHomePath(r, ctx.markers)) { ctx.item.skipped.push(`${r}: a personal login (not asked for)`); continue; }
+    if (!ctx.selected.has(r) && isPersonalHomePath(r, ctx.markers)) { ctx.item.skipped.push(`${r}: a login (marker hint): select it by its own path`); continue; }
     let st;
     try { st = lstatSync(`/proc/self/fd/${srcFd}/${name}`); } catch { continue; }
     if (st.isSymbolicLink()) { ctx.item.skipped.push(`${r}: a symbolic link, not copied`); continue; }
@@ -162,14 +172,25 @@ function copyDirAt(srcFd: number, dstFd: number | null, rel: string, ctx: CopyCt
 /**
  * Copies `paths` (relative to the homes) from `source` into the App Home
  * `target` (which must exist: the Home Resolver creates it). `apply: false`
- * only measures what would be copied.
+ * only measures what would be copied. Everything in the source is personal:
+ * `apply` needs `confirmPersonal` (the owner's explicit confirmation of these
+ * selected items), else it throws `confirm-required`; a dry run without it
+ * measures and reports each item as `personal`.
  */
 export function importIntoAppHome(opts: {
-  source: string; target: string; paths: readonly string[]; owner: LinuxIdentity; apply: boolean; includePersonal?: boolean;
-  /** The personal-login markers (importMarkers.ts, data): what is skipped unless `includePersonal`. */
+  source: string; target: string; paths: readonly string[]; owner: LinuxIdentity; apply: boolean; confirmPersonal?: boolean;
+  /** Login hints (importMarkers.ts, data): never the boundary; inside a selected directory they leave entries out. */
   markers: Pick<HomeImportMarkers, 'personal'>;
 }): ImportResult {
   const rels = [...new Set(opts.paths.map(normalizeHomePath))].sort();
+  for (const rel of rels) {
+    if (HOME_CONTAINERS.has(rel)) throw new AppHomeAdminError('invalid-path', `${rel} is a home container: select the resources inside it, one path each`);
+  }
+  const confirmed = opts.confirmPersonal === true;
+  if (opts.apply && !confirmed) {
+    throw new AppHomeAdminError('confirm-required', 'all Private Home content is personal: confirm the copy of the selected items explicitly');
+  }
+  const selected = new Set(rels);
   const out: ImportResult = { apply: opts.apply, source: opts.source, target: opts.target, items: [], copiedFiles: 0, copiedBytes: 0 };
   const budget = { files: 0, bytes: 0 };
   let srcRoot: number;
@@ -182,7 +203,6 @@ export function importIntoAppHome(opts: {
     for (const rel of rels) {
       const item: ImportItem = { path: rel, action: 'copy', files: 0, bytes: 0, skipped: [] };
       out.items.push(item);
-      if (!opts.includePersonal && isPersonalHomePath(rel, opts.markers)) { item.action = 'personal'; continue; }
       const parent = posix.dirname(rel) === '.' ? '' : posix.dirname(rel);
       const name = posix.basename(rel);
       let sp: number | null;
@@ -204,7 +224,7 @@ export function importIntoAppHome(opts: {
           let exists = false;
           if (dpFd !== null) { try { lstatSync(`/proc/self/fd/${dpFd}/${name}`); exists = true; } catch { exists = false; } }
           if (exists && item.type === 'file') { item.action = 'exists'; continue; }
-          const ctx: CopyCtx = { apply: opts.apply, owner: opts.owner, includePersonal: !!opts.includePersonal, markers: opts.markers, item, budget };
+          const ctx: CopyCtx = { apply: opts.apply, owner: opts.owner, selected, markers: opts.markers, item, budget };
           if (item.type === 'file') { copyFileAt(spFd, dpFd, name, rel, ctx); continue; }
           if (exists) item.action = 'exists'; // copies only what the App Home lacks inside it
           let src: number;
@@ -223,6 +243,8 @@ export function importIntoAppHome(opts: {
     closeSync(srcRoot);
     if (dstRoot !== null) closeSync(dstRoot);
   }
+  // Unconfirmed (a dry run only, see above): what would be copied is personal data awaiting the owner's confirmation.
+  if (!confirmed) for (const i of out.items) if (i.action === 'copy') i.action = 'personal';
   out.copiedFiles = out.items.reduce((n, i) => n + i.files, 0);
   out.copiedBytes = out.items.reduce((n, i) => n + i.bytes, 0);
   return out;

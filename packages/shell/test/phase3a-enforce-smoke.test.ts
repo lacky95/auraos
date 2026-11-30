@@ -437,18 +437,17 @@ test('enforce: apps send intents; only the System Terminal and the owner carry a
   assert.equal(await reportBodyVariant(ctx({ path: '/api/apps', route: '/api/apps', headers: gatewayClaim(COUNTER, 'GET', '/api/apps') })), undefined);
 });
 
-test('enforce: TerminalX\'s agent watch by its list grant; another app none, in report mode too', async () => {
+test('enforce: a watcher\'s session events by its list grant; another app none, in report mode too', async () => {
   const events: Call = { path: `/api/terminal/sessions/events?instance=${TERMINAL}-1`, route: '/api/terminal/sessions/events' };
-  const hooks: Call = { method: 'POST', path: `/api/terminal/agent-hooks?instance=${TERMINAL}-1`, route: '/api/terminal/agent-hooks' };
   const instancesOf = (id: string): Call => ({ path: `/api/apps/${id}/instances`, route: '/api/apps/[id]/instances', params: { id } });
-  for (const c of [events, hooks, instancesOf(TERMINAL)]) {
+  for (const c of [events, instancesOf(TERMINAL)]) {
     assert.equal(await middleware({ ...c, headers: bearer('aura1.terminalx') }), 'pass', c.path);
     assert.equal(await middleware({ ...c, headers: gatewayClaim(TERMINALX, c.method ?? 'GET', c.path) }), 'pass', `gateway ${c.path}`);
     assert.equal(await middleware({ ...c, headers: bearer('aura1.terminal') }), 'pass', `System Terminal ${c.path}`);
     assert.equal(await middleware({ ...c, headers: bearer('aura1.counter') }), '403 access-denied', `Counter ${c.path}`);
   }
   assert.equal(await middleware({ ...instancesOf(COUNTER), headers: bearer('aura1.terminalx') }), '403 access-denied', 'the grant names the Terminal only');
-  for (const c of [events, hooks]) {
+  for (const c of [events]) {
     assert.equal(await inReport({ ...c, headers: bearer('aura1.counter') }), '403 access-denied', `report: ${c.path} is new, held to its rule`);
     assert.equal(await inReport(c), '401 unauthenticated');
     assert.equal(await inReport({ ...c, headers: bearer('aura1.terminalx') }), 'pass');

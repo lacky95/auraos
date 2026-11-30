@@ -44,7 +44,7 @@
     "packages/shell/src/lib/securityOptions.ts": {
       "raw-error": 1
     },
-    "packages/shell/src/lib/terminalAgents.ts": {
+    "packages/shell/src/lib/terminalEvents.ts": {
       "raw-error": 1
     },
     "packages/shell/src/lib/terminalScreen.ts": {

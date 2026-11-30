@@ -423,6 +423,19 @@ test('rename: stored desktopModal grants migrate to systemModal (subject, scope,
   await grants.revoke(subject, 'notifications.systemModal');
 });
 
+test('D96 RC1: the retired terminal.agent.transcript.read grants nothing, cannot be granted, and a stored grant is removed once', async () => {
+  const subject = { kind: 'app', id: 'com.example.embedder' };
+  const perm = 'terminal.agent.transcript.read';
+  assert.ok(!PRIVILEGED_PERMISSIONS.includes(perm) && !ENFORCED_PERMISSIONS.includes(perm));
+  await assert.rejects(grants.grant(subject, perm, { by, appScope: 'user', installationId: 'inst-1' }), /cannot be granted/);
+  // A grant stored before the removal (the manifest still requests it).
+  const old = { subject, permission: perm, scope: { kind: 'os' }, appScope: 'user', installationId: 'inst-1', grantedAt: 1, grantedBy: { kind: 'system' } };
+  await redis.multi().hset('grant:app:com.example.embedder', `os|${perm}`, JSON.stringify(old)).sadd('grant:idx', 'grant:app:com.example.embedder').exec();
+  assert.deepEqual(await grants.migrateLegacy(), [{ subject, from: perm, to: null }]);
+  assert.deepEqual(await grants.migrateLegacy(), [], 'idempotent');
+  assert.equal(await redis.hget('grant:app:com.example.embedder', `os|${perm}`), null, 'removed');
+});
+
 test('terminal.embed, terminal.sessions.list and terminal.screen.read: requested AND owner-granted, per app, revocable', async () => {
   const BY = userAttribution(OWNER);
   const app = { kind: 'app', id: 'com.example.embedder' };
@@ -439,8 +452,8 @@ test('terminal.embed, terminal.sessions.list and terminal.screen.read: requested
   assert.equal((await authz.authorize(inst('com.example.embedder'), 'terminal.screen.read')).allow, true);
   await grants.revoke(app, 'terminal.screen.read');
   assert.equal((await authz.authorize(inst('com.example.embedder'), 'terminal.screen.read')).allow, false);
-  // 5.16 programmatic input and the agent transcript: each its own grant, revocable.
-  for (const perm of ['terminal.sessions.input', 'terminal.agent.transcript.read']) {
+  // 5.16 programmatic input: its own grant, revocable.
+  for (const perm of ['terminal.sessions.input']) {
     assert.ok(PRIVILEGED_PERMISSIONS.includes(perm) && ENFORCED_PERMISSIONS.includes(perm), perm);
     assert.equal((await authz.authorize(inst('com.example.embedder'), perm)).allow, false, `${perm} before the grant`);
     assert.equal((await authz.authorize(inst('com.example.basic'), perm)).allow, false, `${perm} not requested`);

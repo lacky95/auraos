@@ -234,40 +234,51 @@ function importFixture() {
   return d;
 }
 
-test('import: a dry run measures, the apply copies (app-owned, modes kept), never links, never personal logins unless asked', async () => {
+test('import (owner D96 §7): all Private Home content is personal; only explicitly selected, confirmed items are copied; markers are hints', async () => {
   const d = importFixture();
   const home = await resolver(d).resolve(req({}));
   const src = join(d, 'aura/home/default');
+  // An unknown product's login, which no marker names: never assumed safe.
+  mkdirSync(join(src, '.unknown-agent'));
+  writeFileSync(join(src, '.unknown-agent/token'), 'unknown-secret');
+  mkdirSync(join(src, '.config/tool'), { recursive: true });
+  writeFileSync(join(src, '.config/tool/state'), 's');
   const paths = ['.claude.json', '.claude', '.ssh', '.missing', '../etc'];
   assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths, owner: APP, markers: MARKERS, apply: false }), AppHomeAdminError);
-  const dry = importIntoAppHome({ source: src, target: home.hostPath, paths: paths.slice(0, 4), owner: APP, markers: MARKERS, apply: false });
-  assert.deepEqual(dry.items.map((i) => [i.path, i.action]), [['.claude', 'copy'], ['.claude.json', 'copy'], ['.missing', 'missing'], ['.ssh', 'personal']]);
-  assert.equal(dry.copiedFiles, 3, '.claude.json, settings.json, projects/a.jsonl');
-  assert.deepEqual(readdirSync(home.hostPath), [], 'a dry run copies nothing');
+  for (const whole of ['.', '', '.config', '.local/share', '.cache']) {
+    assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths: [whole], owner: APP, markers: MARKERS, apply: false }), AppHomeAdminError, `${JSON.stringify(whole)} is not a resource`);
+  }
+  // Unconfirmed: a dry run measures and reports every item personal; an apply refuses and copies nothing.
+  const dry = importIntoAppHome({ source: src, target: home.hostPath, paths: [...paths.slice(0, 4), '.unknown-agent'], owner: APP, markers: MARKERS, apply: false });
+  assert.deepEqual(dry.items.map((i) => [i.path, i.action]), [['.claude', 'personal'], ['.claude.json', 'personal'], ['.missing', 'missing'], ['.ssh', 'personal'], ['.unknown-agent', 'personal']]);
+  assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths: ['.unknown-agent'], owner: APP, markers: MARKERS, apply: true }), (e) => e.code === 'confirm-required');
+  assert.deepEqual(readdirSync(home.hostPath), [], 'nothing copied without the confirmation');
   const claude = dry.items.find((i) => i.path === '.claude');
-  assert.ok(claude.skipped.some((s) => s.includes('.credentials.json') && s.includes('personal')));
+  assert.ok(claude.skipped.some((s) => s.includes('.credentials.json') && s.includes('marker hint')), 'inside a selected dir, a hinted login is left out');
   assert.ok(claude.skipped.some((s) => s.includes('link') && s.includes('symbolic link')));
 
-  const done = importIntoAppHome({ source: src, target: home.hostPath, paths: paths.slice(0, 4), owner: APP, markers: MARKERS, apply: true });
-  assert.equal(done.copiedFiles, 3);
+  // Confirmed: exactly the selected items (a resource inside .config is fine; the hinted login inside .claude stays out).
+  const done = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude', '.config/tool'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
+  assert.equal(done.copiedFiles, 4, '.claude.json, settings.json, projects/a.jsonl, .config/tool/state');
   assert.equal(readFileSync(join(home.hostPath, '.claude.json'), 'utf-8'), '{"projects":{}}');
   assert.equal(owner(join(home.hostPath, '.claude.json')), '200001:200001');
   assert.equal(mode(join(home.hostPath, '.claude.json')), 0o600);
   assert.equal(owner(join(home.hostPath, '.claude/projects')), '200001:200001');
   assert.equal(existsSync(join(home.hostPath, '.claude/.credentials.json')), false);
   assert.equal(existsSync(join(home.hostPath, '.claude/link')), false);
-  assert.equal(existsSync(join(home.hostPath, '.ssh')), false);
+  assert.equal(existsSync(join(home.hostPath, '.ssh')), false, 'not selected, not copied');
+  assert.equal(existsSync(join(home.hostPath, '.unknown-agent')), false, 'not selected, not copied');
   assert.ok(existsSync(join(src, '.claude.json')), 'copied, never moved');
 
   // Never overwritten; a second run copies only what is new.
   writeFileSync(join(home.hostPath, '.claude.json'), 'mine');
-  const again = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude'], owner: APP, markers: MARKERS, apply: true });
+  const again = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
   assert.equal(readFileSync(join(home.hostPath, '.claude.json'), 'utf-8'), 'mine');
   assert.deepEqual(again.items.map((i) => [i.path, i.action]), [['.claude', 'exists'], ['.claude.json', 'exists']]);
   assert.equal(again.copiedFiles, 0);
-  // Asked for, a personal login is copied.
-  const personal = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude/.credentials.json'], owner: APP, markers: MARKERS, apply: true, includePersonal: true });
-  assert.equal(personal.copiedFiles, 1);
+  // A hinted login is copied only when selected by its own path (and confirmed).
+  const own = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude/.credentials.json'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
+  assert.equal(own.copiedFiles, 1);
 });
 
 test('import: a link planted in the App Home (by the app) or the source is never followed', async () => {
@@ -277,7 +288,7 @@ test('import: a link planted in the App Home (by the app) or the source is never
   const victim = join(d, 'victim');
   mkdirSync(victim);
   symlinkSync(victim, join(home.hostPath, '.claude'));
-  const r = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude'], owner: APP, markers: MARKERS, apply: true });
+  const r = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
   assert.equal(r.items[0].action, 'unsafe');
   assert.deepEqual(readdirSync(victim), []);
   mkdirSync(join(src, 'sub'));

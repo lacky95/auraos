@@ -1,12 +1,12 @@
 /**
- * The per-session agent-hook token (Phase 5 stream T, D69).
+ * The per-session hook token (Phase 5 stream T, D69).
  *
  * Each session's shell gets `AURA_TERM_HOOK_TOKEN` in its own environment
- * (tmux `new-session -e`, never the server's env), and agent-hook.sh sends it
- * with every event (`x-aura-hook-token`). `POST /api/sessions/events`
- * refuses an event without the token of the session it names, so neither
- * another app nor another session can report agent state for a session
- * (the tokenless hook forgery).
+ * (tmux `new-session -e`, never the server's env), and a program in the
+ * session sends it with every event (`x-aura-hook-token`).
+ * `POST /api/sessions/events` (session-events.ts) refuses an event without the
+ * token of the session it names, so neither another app nor another session
+ * can post events for a session (the tokenless hook forgery).
  *
  *   token = HMAC-SHA256(key, sessionId), key = HMAC-SHA256(secret, "aura-term-hook-v1")
  *

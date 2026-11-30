@@ -73,11 +73,6 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *   nexus.update       update an app: same binding as install
  *   os.context.write   write Aura Context (`/api/os/context`, needs-fresh-auth)
  *   user.confirm       an app asks the owner to confirm (D49, `osClient.user.confirm`)
- *   app.adapter-change an app asks a system app's adapter to change files in
- *                      the owner's home (the Terminal's session hooks,
- *                      `/api/terminal/agent-hooks`). Generic (philosophy audit
- *                      #1): the adapter names the files it changes, the shell
- *                      shows them and the owner decides; no product in the kind
  *   credential.store   an app or the CLI asks the owner for a secret (D56,
  *                      `osClient.credentials.request`, `aura secret ask`); the
  *                      owner types it into the shell's dialog, which stores
@@ -139,7 +134,7 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      plain values only needs no approval at all
  */
 export const APPROVAL_ACTIONS = [
-  'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
+  'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm',
   'credential.store', 'credential.read', 'apps.view',
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
   'app.patch.activate', 'app.source.open', 'app.create', 'app.setup.apply',
@@ -165,7 +160,6 @@ export const APPROVAL_CLASS: Readonly<Record<ApprovalAction, ApprovalClass>> = {
   'user.confirm': 'forced',
   'admin.change': 'forced',
   'os.context.write': 'deferrable',
-  'app.adapter-change': 'deferrable',
   'credential.store': 'deferrable',
   'credential.read': 'deferrable',
   'admin.grant': 'deferrable',

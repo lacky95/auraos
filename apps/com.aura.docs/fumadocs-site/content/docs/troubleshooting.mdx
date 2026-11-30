@@ -202,4 +202,33 @@ docker restart aura-shell
 Shell-side caches re-seed from disk on boot; the app shows up
 immediately after.
 
+## Old Terminal agent hooks in your home
+
+Earlier releases could install "agent hooks" from the Terminal: a script at
+`~/.local/share/aura-terminal/agent-hook.sh`, entries that call it in an agent
+CLI's own settings file (for example the `hooks` block of
+`~/.claude/settings.json`) and a `notify` line in another CLI's config (for
+example `~/.codex/config.toml`). The System Terminal no longer installs,
+refreshes or reads any of these (D96: AuraOS knows no agent product), and
+`terminal.agent.transcript.read` is retired: a stored grant of it is removed
+when the shell starts.
+
+AuraOS never changes or deletes these files for you: they are yours. Left
+alone they are harmless. The script still posts each event to the Terminal's
+generic session-event relay (`/api/sessions/events`, the session's hook
+token), which only passes it on to apps you granted `terminal.sessions.list`;
+it gives up after 2 s and always exits 0, so no agent waits on it.
+
+To remove them by hand (optional):
+
+1. In the agent CLI's settings file, delete each hook entry whose command
+   names `aura-terminal/agent-hook.sh`, and the `notify` line that names it in
+   the other CLI's config. The Terminal left backups next to the files it
+   changed (`*.bak-aura-terminal`); compare before you restore one, since you
+   may have changed the file since.
+2. Delete `~/.local/share/aura-terminal/agent-hook.sh`.
+
+An app that integrates a specific agent (TerminalX, for example) installs its
+own hooks with your consent and documents them.
+
 For the full command set, see the [CLI Reference](/docs/cli-reference).

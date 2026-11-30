@@ -33,9 +33,9 @@ import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts
 
 /**
  * Seed a Private Home from os/home-seed (homeSeed.ts): the onboarding
- * AGENTS.md and whatever convention files and optional client adapters the
- * seed ships (D96: the core copies files, it never reads or depends on a
- * product's format). Only missing files are copied, as the home's owner
+ * AGENTS.md and whatever convention files the seed ships (D96: the core
+ * copies files, it never reads or depends on a product's format; the
+ * distribution ships no product adapter). Only missing files are copied, as the home's owner
  * (`seedHomeAs`); an existing ~/AGENTS.md gets new marked sections appended
  * once. Only Private Homes are seeded (D65): App Homes start empty (Q15),
  * and the master home is the OS's own.

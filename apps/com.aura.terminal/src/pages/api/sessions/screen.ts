@@ -11,11 +11,11 @@ export const GET: APIRoute = async ({ request }) => {
   try {
     // `?styled=1`: the grid with its escape sequences (TM-16/17), for the MCP on another instance.
     if (p.get('styled') === '1') return Response.json({ id, styled: await styledLocal(id) });
-    // `?facts=1`: only `{id, busy, agent}`, never the rows (the shell's
+    // `?facts=1`: only `{id, busy}`, never the rows (the shell's
     // /api/terminal/sessions/screen for apps holding terminal.screen.read).
     if (p.get('facts') === '1') {
       const v = await screenLocal(id);
-      return Response.json({ id, ...screenFacts({ command: v.command, title: v.title, screen: v.screen }) });
+      return Response.json({ id, ...screenFacts({ screen: v.screen }) });
     }
     return Response.json(await screenLocal(id, {
       scrollback: intOr(p.get('scrollback')),

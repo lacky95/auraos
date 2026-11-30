@@ -13,7 +13,7 @@ const TX = 'io.lakner.terminalx';
 const COUNTER = 'io.example.counter';
 const SESSION = 'com.aura.terminal-2#a3';
 // What the Terminal app derives (its screen-summary.ts screenFacts); a stray field never passes.
-const FACTS = { busy: true, agent: null, screen: ['secret: hunter2'] } as never;
+const FACTS = { busy: true, agent: 'some-agent', screen: ['secret: hunter2'] } as never;
 
 function route(opts: { grants?: Record<string, string[]>; listed?: string[] | null; now?: () => number } = {}) {
   const grants = opts.grants ?? { [TX]: ['terminal.sessions.list', 'terminal.screen.read'] };
@@ -49,13 +49,11 @@ test('with both grants: the derived facts of a listed session, never its rows', 
   const r = route();
   const { status, body } = await r.call(TX);
   assert.equal(status, 200);
-  assert.deepEqual(body, { id: SESSION, busy: true, agent: null });
+  assert.deepEqual(body, { id: SESSION, busy: true });
   assert.ok(!JSON.stringify(body).includes('hunter2'));
-  // An agent label is forwarded as is, plus its one-release per-agent flag; never over a field.
-  assert.deepEqual(screenState('x#a1', { busy: false, agent: 'some-agent' }), { id: 'x#a1', busy: false, agent: 'some-agent', 'some-agent': true });
-  assert.deepEqual(screenState('x#a1', { busy: false, agent: 'busy' }), { id: 'x#a1', busy: false, agent: 'busy' });
-  assert.deepEqual(screenState('x#a1', { busy: 'yes', agent: 7 } as never), { id: 'x#a1', busy: false, agent: null });
-  assert.deepEqual(screenState('x#a1', { busy: true, agent: '__proto__' }), { id: 'x#a1', busy: true, agent: null });
+  // Only `busy` passes, whatever else a Terminal sends (D96: no agent field, no per-agent flag).
+  assert.deepEqual(screenState('x#a1', { busy: false, agent: 'some-agent' } as never), { id: 'x#a1', busy: false });
+  assert.deepEqual(screenState('x#a1', { busy: 'yes' } as never), { id: 'x#a1', busy: false });
 });
 
 test('refused without terminal.screen.read, without the list grant, and for another app', async () => {

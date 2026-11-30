@@ -17,9 +17,6 @@
  *   terminal.sessions.input privileged, separate (5.16 programmatic input): with
  *                           the list grant, type text and keys into a listed
  *                           session, as the owner; audited (lib/terminalInput.ts).
- *   terminal.agent.transcript.read  privileged, separate: with the list grant,
- *                           the raw Claude Code transcript of a listed session's
- *                           agent, found by the shell (lib/terminalTranscript.ts).
  *
  * The System Terminal itself (system scope) keeps full control. A caller that
  * is not a verified app (the owner's desktop, the CLI, an agent, anyone who
@@ -103,8 +100,6 @@ export function createTerminalAccess(deps) {
   const mayReadScreens = (appId) => holdsListAnd(appId, 'terminal.screen.read');
   /** Whether `appId` may type into the sessions it may list (both grants). */
   const maySendInput = (appId) => holdsListAnd(appId, 'terminal.sessions.input');
-  /** Whether `appId` may read the agent transcript of the sessions it may list (both grants). */
-  const mayReadTranscripts = (appId) => holdsListAnd(appId, 'terminal.agent.transcript.read');
 
   /**
    * Whether `appId` may show and close this one session: its app grant, plus
@@ -122,7 +117,7 @@ export function createTerminalAccess(deps) {
     }
   }
 
-  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession };
+  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession };
 }
 
 const core = () => import('@aura/core');
@@ -207,7 +202,7 @@ const live = createTerminalAccess({
   sessionLife: (sessionId) => instanceLife(terminalSessionInstance(sessionId)),
 });
 export const {
-  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession,
+  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession,
 } = live;
 
 /**

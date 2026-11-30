@@ -26,17 +26,17 @@ test('the release registry validates whole; no entry carries a shell command', (
   }
 });
 
-test('D96: aliases, tags and login probes are validated data; binary_path is never tied to one architecture', () => {
-  const def = parseCapabilityDefinition('agent-a', {
-    source: 'npm', package: 'agent-a', binary: 'a', aliases: ['a-cli'], tags: ['agent'], login_probe: ['.a/creds.json'],
-    binary_path: '/usr/local/lib/node_modules/agent-a/node_modules/agent-a-linux-*/bin/a',
+test('D96: aliases are validated data; no field classifies a tool (tags, login probes); binary_path is never tied to one architecture', () => {
+  const def = parseCapabilityDefinition('tool-a', {
+    source: 'npm', package: 'tool-a', binary: 'a', aliases: ['a-cli'],
+    binary_path: '/usr/local/lib/node_modules/tool-a/node_modules/tool-a-linux-*/bin/a',
   });
-  assert.deepEqual([def.aliases, def.tags, def.login_probe], [['a-cli'], ['agent'], ['.a/creds.json']]);
+  assert.deepEqual(def.aliases, ['a-cli']);
+  bad('x1', { source: 'npm', package: 'x', tags: ['agent'] });
+  bad('x1', { source: 'npm', package: 'x', login_probe: ['.a/creds.json'] });
   bad('x1', { source: 'npm', package: 'x', aliases: ['x1'] });
   bad('x1', { source: 'npm', package: 'x', aliases: ['a b'] });
   bad('x1', { source: 'npm', package: 'x', aliases: 'x2' });
-  for (const p of ['/abs', '../x', '.a/../../etc/shadow', 'a//b', 'a/', '$(id)']) bad('x1', { source: 'npm', package: 'x', login_probe: [p] });
-  bad('x1', { source: 'npm', package: 'x', tags: ['Agent!'] });
   for (const p of ['/usr/local/**/x', '/usr/local/lib/../x', 'usr/x', '/usr/local/lib/x?']) bad('x1', { source: 'npm', package: 'x', binary_path: p });
   // The release registry: no x86-only path for a binary.
   const text = readFileSync(new URL('../../../.aura/capabilities.yaml', import.meta.url), 'utf8');

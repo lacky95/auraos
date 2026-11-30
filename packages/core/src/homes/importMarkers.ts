@@ -4,9 +4,11 @@
  * login. Data (`os/home-import/markers.json`), never kernel code: a new app,
  * tool or agent product changes the data file, not the kernel.
  *
- * Fail closed: without a readable, valid marker file the import report and
- * the import refuse (`HomeImportMarkersError`), so a personal login is never
- * copied because its marker was missing.
+ * Hints only, never the boundary (owner D96 §7): all Private Home content is
+ * personal, and the import copies only explicitly selected, confirmed items
+ * (homes/appHomeAdmin.ts). The `personal` hints additionally leave entries out
+ * inside a selected directory. Without a readable, valid marker file the
+ * import report and the import still refuse (`HomeImportMarkersError`).
  */
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -15,7 +17,7 @@ export interface HomeImportMarkers {
   apps: Readonly<Record<string, readonly string[]>>;
   /** Tool (capability) name → home-relative paths it keeps its state in. */
   tools: Readonly<Record<string, readonly string[]>>;
-  /** Home-relative paths whose contents are a personal login (prefix match). */
+  /** Home-relative paths that hold a login (prefix match): a hint inside selected directories, not the boundary. */
   personal: readonly string[];
 }
 

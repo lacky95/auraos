@@ -2,7 +2,7 @@
 // server (the service uid) starts `node user-files.mjs <op>` through the
 // session launcher (src/user-files.ts). Input: JSON on stdin; output: one JSON
 // line, { ok, value } or { ok: false, error }. The operations are
-// src/user-file-ops.ts (agent hooks, quick commands), loaded from source.
+// src/user-file-ops.ts (the Terminal's own files), loaded from source.
 const { USER_FILE_OPS, isUserFileOp } = await import('./src/user-file-ops.ts');
 const op = process.argv[2] ?? '';
 let input = '';
