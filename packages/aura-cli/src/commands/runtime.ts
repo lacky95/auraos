@@ -19,6 +19,11 @@
  *   aura runtime migrate [--adopt-default <app> | --keep <app> <runtime>]   the open D75 decisions
  *   aura runtime migrate --report [-o json] the D75 report, read-only: the dry-run classification,
  *                                           the recorded state and what a start does now
+ *   aura runtime ownership [-o json]        D121: owned / foreign / ambiguous resources per runtime,
+ *                                           collisions and the duplicate-identity guard (read-only)
+ *   aura runtime adopt --preview <ref…> | --legacy [-o json]   the read-only adopt plan (D-6, D-4);
+ *                                           `--apply <plan-id>` is refused until Phase 8 stream 8.O
+ *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; apply after 8.O
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
@@ -270,6 +275,87 @@ async function report(json: boolean): Promise<void> {
   if (open) console.log(color.yellow(`\n${open} decision(s) open: aura runtime migrate`));
 }
 
+// ── D121 runtime resource ownership (O9/O10 skeleton) ──────────────────────
+
+interface OwnershipResourceView { ref: string; kind: string; kindKnown: boolean; name: string; class: string; reason: string; systemId?: string; state?: string }
+interface OwnershipReportView {
+  runtime: string; systemId: string; scope?: string; basis: string; counts: Record<string, number>;
+  resources: OwnershipResourceView[]; collisions: Array<{ resource: OwnershipResourceView; detail: string }>;
+  guard: { state: string; conflicts: OwnershipResourceView[]; selfUnknown?: boolean };
+}
+interface Unavailable { runtime: string; error: string; message: string }
+interface AdoptPlanView {
+  planId: string; runtime: string; guard: string; adoptable: number; notFound: string[];
+  items: Array<{ ref: string; name: string; kind: string; current: { class: string; reason: string; systemId?: string }; evidence: string[]; dependencies: string[]; change: string; refusal?: { code: string; message: string } }>;
+}
+interface GcPlanView {
+  planId: string; runtime: string; guard: string; skipped: { foreign: number; ambiguous: number };
+  items: Array<{ ref: string; name: string; kind: string; reason: string }>; protected: Array<{ ref: string; name: string; kind: string; reason: string }>;
+}
+const isUnavailable = (x: object): x is Unavailable => 'error' in x;
+const shortRef = (ref: string) => ref.replace(/^(\w+):([0-9a-f]{12})[0-9a-f]{52}$/, '$1:$2');
+const classText = (c: string) => (c === 'owned' ? color.green(c) : c === 'foreign' ? c : color.yellow(c));
+const guardText = (g: string) => (g === 'ok' ? 'ok' : color.yellow(g));
+
+async function ownership(json: boolean): Promise<void> {
+  const r = await api.get<{ runtimes: Array<OwnershipReportView | Unavailable> }>(`${ROUTE}/ownership`);
+  if (json) { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const rep of r.runtimes) {
+    if (isUnavailable(rep)) { console.log(color.yellow(`${rep.runtime}: ${rep.message}`)); process.exitCode = 1; continue; }
+    console.log(color.bold(`${rep.runtime}`) + color.dim(` (systemId ${rep.systemId}${rep.scope ? `, scope ${rep.scope}` : ''}, by ${rep.basis})`));
+    console.log(`  owned ${rep.counts['owned'] ?? 0}, foreign ${rep.counts['foreign'] ?? 0}, ambiguous ${rep.counts['ambiguous'] ?? 0}; guard ${guardText(rep.guard.state)}${rep.guard.selfUnknown ? color.dim(' (own shell not identified)') : ''}`);
+    for (const c of rep.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+    for (const c of rep.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
+    if (rep.resources.length) {
+      console.log(table(rep.resources.map((x) => ({
+        CLASS: classText(x.class), KIND: x.kindKnown ? x.kind : `${x.kind}?`, NAME: x.name, STATE: x.state ?? '-', REASON: x.reason, REF: shortRef(x.ref),
+      }))).split('\n').map((l) => `  ${l}`).join('\n'));
+    }
+  }
+  console.log(color.dim('\nForeign resources are informational; foreign and ambiguous ones are never touched. Claim own legacy resources with: aura runtime adopt --legacy --preview'));
+}
+
+async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string }, refs: string[]): Promise<void> {
+  if (o.apply) {
+    await change('adopt', () => api.post(`${ROUTE}/ownership/adopt`, { apply: o.apply }));
+    return;
+  }
+  if (!o.preview) fail('aura runtime adopt --preview <ref…> | --legacy   (apply: --apply <plan-id>)');
+  if (!refs.length && !o.legacy) fail('name the resource refs (aura runtime ownership) or --legacy');
+  const r = await change('adopt preview', () => api.post<{ plans: Array<AdoptPlanView | Unavailable> }>(`${ROUTE}/ownership/adopt`, {
+    preview: { ...(refs.length ? { refs } : {}), ...(o.legacy ? { legacy: true } : {}), ...(o.runtime ? { runtime: o.runtime } : {}) },
+  }));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const p of r.plans) {
+    if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; continue; }
+    if (!p.items.length && !p.notFound.length) continue;
+    console.log(color.bold(p.runtime) + color.dim(` plan ${p.planId}, guard ${p.guard}: ${p.adoptable} adoptable of ${p.items.length}`));
+    if (p.items.length) {
+      console.log(table(p.items.map((i) => ({
+        NAME: i.name, KIND: i.kind, NOW: `${i.current.class}/${i.current.reason}`, CHANGE: i.change,
+        EVIDENCE: i.evidence.join(', ') || '-', RESULT: i.refusal ? color.yellow(`${i.refusal.code}: ${i.refusal.message}`) : 'adopt',
+      }))));
+    }
+    for (const n of p.notFound) console.log(color.yellow(`  not found: ${n}`));
+  }
+  console.log(color.dim('\nA preview changes nothing. Applying a plan (owner approval bound to the plan id) lands with Phase 8 stream 8.O.'));
+}
+
+async function gc(o: { dryRun?: boolean; runtime?: string; output: string }): Promise<void> {
+  if (!o.dryRun) {
+    await change('gc', () => api.post(`${ROUTE}/ownership/gc`, { dryRun: false }));
+    return;
+  }
+  const r = await change('gc --dry-run', () => api.post<{ plans: Array<GcPlanView | Unavailable> }>(`${ROUTE}/ownership/gc`, { dryRun: true, ...(o.runtime ? { runtime: o.runtime } : {}) }));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const p of r.plans) {
+    if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; continue; }
+    console.log(color.bold(p.runtime) + color.dim(` plan ${p.planId}, guard ${p.guard}: ${p.items.length} to collect, ${p.protected.length} kept; never collected: foreign ${p.skipped.foreign}, ambiguous ${p.skipped.ambiguous}`));
+    if (p.items.length) console.log(table(p.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, REF: shortRef(i.ref) }))));
+  }
+  console.log(color.dim('\nA dry run changes nothing; persistent volumes, images, foreign and ambiguous resources are never collected.'));
+}
+
 export function registerRuntime(program: Command): void {
   const rt = program
     .command('runtime')
@@ -287,6 +373,9 @@ export function registerRuntime(program: Command): void {
       '  aura runtime override set io.example.notes container',
       '  aura runtime migrate --report',
       '  aura runtime migrate --adopt-default io.example.old',
+      '  aura runtime ownership',
+      '  aura runtime adopt --legacy --preview',
+      '  aura runtime gc --dry-run',
     ].join('\n'));
 
   rt.command('ls').description('List the runtimes: enabled, default, health, apps and instances.')
@@ -379,6 +468,24 @@ export function registerRuntime(program: Command): void {
       await change('override rm', () => api.del(`${ROUTE}/overrides/${encodeURIComponent(o.installationId)}`));
       ok(`removed the ${o.source} override of ${o.appId ?? o.installationId} (${o.runtime}); applies at its next start`);
     });
+
+  rt.command('ownership').description('D121: the runtime resources each runtime sees, classified owned / foreign / ambiguous by their ownership metadata (never by name); collisions and the duplicate-identity guard. Read-only.')
+    .option('-o, --output <fmt>', 'table | json', 'table')
+    .action(async (o: { output: string }) => ownership(o.output === 'json'));
+
+  rt.command('adopt [refs...]').description('D121: make foreign or ambiguous resources this installation\'s. --preview shows the plan (evidence, dependencies, changes; read-only); applying it needs owner approval bound to the plan id.')
+    .option('--preview', 'Show the plan only (read-only)')
+    .option('--legacy', 'Every unlabelled Aura-shaped resource, with the evidence from this installation\'s state (the D-4 claim)')
+    .option('--apply <plan-id>', 'Apply a previewed plan (lands with Phase 8 stream 8.O; refused until then)')
+    .option('--runtime <id>', 'Only this runtime')
+    .option('-o, --output <fmt>', 'table | json', 'table')
+    .action(async (refs: string[], o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string }) => adopt(o, refs ?? []));
+
+  rt.command('gc').description('D121: collect owned runtime resources nothing requires (exited workloads, unused instance networks). Never volumes, images, foreign or ambiguous resources.')
+    .option('--dry-run', 'Show what would be collected (read-only)')
+    .option('--runtime <id>', 'Only this runtime')
+    .option('-o, --output <fmt>', 'table | json', 'table')
+    .action(async (o: { dryRun?: boolean; runtime?: string; output: string }) => gc(o));
 
   rt.command('migrate').description('The open runtime migration decisions (D75): apps that do not start until you decide.')
     .option('--adopt-default <app>', 'Run the app on the default runtime (recommended)')

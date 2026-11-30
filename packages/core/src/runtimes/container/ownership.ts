@@ -74,7 +74,7 @@ function logicalSegment(kind: RuntimeResourceKind, logical: string): string {
     case 'network': {
       // `net` (the installation network), `term/<userId>` (D58), `inst/<instanceId>` (D107).
       const [k, id] = logical.split('/', 2);
-      return id === undefined ? k : `${k}-${id.replace(DOCKER_NAME, '_')}`;
+      return id === undefined ? (k ?? '') : `${k}-${id.replace(DOCKER_NAME, '_')}`;
     }
     default: return logical.replace(DOCKER_NAME, '_');
   }
@@ -237,7 +237,7 @@ export function guessKind(r: EngineResource): RuntimeResourceKind {
 const engineRef = (r: Pick<EngineResource, 'type' | 'id'>): string => `${r.type}:${r.id}`;
 const parseRef = (ref: string): { type: EngineType; id: string } | null => {
   const m = /^(container|network|volume|image):(.+)$/.exec(ref);
-  return m ? { type: m[1] as EngineType, id: m[2] } : null;
+  return m ? { type: m[1] as EngineType, id: m[2] ?? '' } : null;
 };
 
 export interface ContainerResolverDeps {
@@ -520,9 +520,11 @@ export function readRuntimeOwnerRecord(dataDir: string, read: (f: string) => str
  * `no-resources`: nothing of this systemId on the daemon. `copy`: they belong to
  * the original (its recorded shell exists and is not this one, or mounts another
  * data volume). `original`: they are this installation's. `indistinguishable`:
- * no usable record (fail closed).
+ * no usable record (fail closed). `not-inspected`: no runtime is reachable from
+ * here (an offline copy, e.g. a `--network none` one-off container) and the
+ * `/data` carries no owner record: nothing binds it to a runtime.
  */
-export type ReidentifyVerdict = 'no-resources' | 'copy' | 'original' | 'indistinguishable';
+export type ReidentifyVerdict = 'no-resources' | 'copy' | 'original' | 'indistinguishable' | 'not-inspected';
 
 export interface ReidentifyPreview {
   systemId: string;
@@ -578,7 +580,7 @@ export interface ReidentifyDecision { allowed: boolean; code?: 'runtime-reidenti
  * freshly. A copy is never blocked by the original's resources.
  */
 export function reidentifyDecision(p: ReidentifyPreview, opts: { orphanRuntime?: boolean; approvedPlanId?: string; freshAuth?: boolean } = {}): ReidentifyDecision {
-  if (p.verdict === 'no-resources' || p.verdict === 'copy') return { allowed: true, message: p.detail };
+  if (p.verdict === 'no-resources' || p.verdict === 'copy' || p.verdict === 'not-inspected') return { allowed: true, message: p.detail };
   const n = p.resources.length;
   if (opts.orphanRuntime && opts.freshAuth && opts.approvedPlanId === p.planId) {
     return { allowed: true, message: `${n} runtime resource(s) of ${p.systemId} are orphaned on purpose (plan ${p.planId}); they keep their metadata and are never relabelled` };
@@ -590,4 +592,34 @@ export function reidentifyDecision(p: ReidentifyPreview, opts: { orphanRuntime?:
       ? `--orphan-runtime needs fresh owner authentication bound to plan ${p.planId}`
       : `aura system reidentify --preview lists them; reidentify the copy instead, or pass --orphan-runtime --plan ${p.planId} with owner authentication`,
   };
+}
+
+/**
+ * The host-side check `aura system reidentify` runs before it touches `/data`
+ * (D-8): the current systemId from `system.json`, the owner record, and the
+ * daemon as this process sees it. A daemon that cannot be read is
+ * `not-inspected` when `/data` has no owner record, else `indistinguishable`
+ * (fail closed: this `/data` belongs to a runtime we cannot see).
+ */
+export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: OwnershipEngine; self?: string | null; read?: (f: string) => string } = {}): ReidentifyPreview | null {
+  const read = deps.read ?? ((f: string) => readFileSync(f, 'utf-8'));
+  let systemId: string | null = null;
+  try {
+    const o = JSON.parse(read(`${dataDir.replace(/\/+$/, '')}/aura/system.json`)) as { systemId?: unknown };
+    if (typeof o.systemId === 'string' && SYSTEM_ID_PATTERN.test(o.systemId)) systemId = o.systemId;
+  } catch { /* no identity yet */ }
+  if (!systemId) return null;
+  const record = readRuntimeOwnerRecord(dataDir, read);
+  try {
+    return reidentifyPreview({ systemId, engine: deps.engine ?? dockerOwnershipEngine(), self: deps.self === undefined ? selfContainerId() : deps.self, record });
+  } catch {
+    const verdict: ReidentifyVerdict = record && record.systemId === systemId ? 'indistinguishable' : 'not-inspected';
+    return {
+      systemId, verdict, resources: [], unlabelled: 0,
+      detail: verdict === 'not-inspected'
+        ? 'no container runtime is reachable from here and this /data names no owning shell: nothing on a daemon was checked'
+        : 'this /data names an owning shell, but no container runtime is reachable from here to tell the original from a copy',
+      planId: runtimeOwnershipDigest({ systemId, verdict }),
+    };
+  }
 }

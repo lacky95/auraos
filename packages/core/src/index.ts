@@ -72,7 +72,7 @@ export * from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
 export { containerName, sidecarContainerName as sidecarWorkloadName } from './runtimes/container/names.js';
 export {
-  reidentifyPreview, reidentifyDecision, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
+  reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
   type ReidentifyPreview, type ReidentifyDecision, type ReidentifyVerdict, type RuntimeOwnerRecord,
 } from './runtimes/container/ownership.js';
 export * from './runtimes/proot/index.js';

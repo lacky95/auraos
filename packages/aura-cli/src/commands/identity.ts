@@ -4,7 +4,7 @@ import { shellUrl } from '../lib/client.js';
 import { inSandbox, isRunnerShellUrl, isTrustedShellUrl, resolveIdentity, shellFetch } from '../lib/identity.js';
 import { issueSetupCode, SetupCodeRefused, type SetupTicketInput } from '../lib/setup-ticket.js';
 import { registerSystemPatch } from './systemPatch.js';
-import type { ReidentifyReport } from '@aura/core';
+import type { ReidentifyPreview, ReidentifyReport } from '@aura/core';
 
 export type WhoamiResult =
   | { state: 'verified'; identity: Record<string, string>; login?: Record<string, string> }
@@ -133,8 +133,28 @@ export function registerIdentity(program: Command): void {
     .command('reidentify')
     .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped.')
     .option('--yes', 'do not ask; for scripts (the test-instance copy runs it this way)')
-    .action(async (opts: { yes?: boolean }) => {
-      if (inSandbox()) fail('this is a host command. Run it from the host: docker exec -it aura-shell aura system reidentify');
+    .option('--preview', 'D121: list the runtime resources of the current systemId on this daemon and what reidentify would do (read-only)')
+    .option('--orphan-runtime', 'D121: reidentify although resources of the current systemId would be orphaned (needs --plan and fresh owner authentication)')
+    .option('--plan <id>', 'with --orphan-runtime: the plan id the preview printed')
+    .action(async (opts: { yes?: boolean; preview?: boolean; orphanRuntime?: boolean; plan?: string }) => {
+      // It runs with the shell stopped, so not through the shell's own container: a one-off container of the shell image.
+      if (inSandbox()) fail('this is a host command for a stopped installation: run it on the host in a one-off container of the shell image with the copy\'s data volume at /data (AURA_DATA_DIR=/data)');
+      const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
+      // D121 D-8: never orphan this installation's runtime resources silently; a copy is never blocked by the original's.
+      const { reidentifyRuntimeCheck, reidentifyDecision } = await import('@aura/core');
+      const preview = reidentifyRuntimeCheck(dataDir);
+      if (opts.preview) {
+        for (const line of reidentifyPreviewLines(preview)) console.log(line);
+        return;
+      }
+      if (preview) {
+        // The host path has no fresh owner authentication yet: --orphan-runtime stays refused (fail closed).
+        const d = reidentifyDecision(preview, { orphanRuntime: Boolean(opts.orphanRuntime), ...(opts.plan ? { approvedPlanId: opts.plan } : {}), freshAuth: false });
+        if (!d.allowed) {
+          for (const line of reidentifyPreviewLines(preview)) console.error(line);
+          fail(`${d.code}: ${d.message}${d.hint ? `\n  ${d.hint}` : ''}${opts.orphanRuntime ? '\n  fresh owner authentication for --orphan-runtime is not available on the host path in this release: adopt or remove the resources first' : ''}`);
+        }
+      }
       if (!opts.yes) {
         if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
         process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
@@ -146,13 +166,24 @@ export function registerIdentity(program: Command): void {
       const { reidentifyData } = await import('@aura/core');
       let report: ReidentifyReport;
       try {
-        report = await reidentifyData(process.env['AURA_DATA_DIR'] ?? '/data');
+        report = await reidentifyData(dataDir);
       } catch (err) {
         fail(`reidentify: ${(err as Error).message}`);
       }
       for (const line of reidentifyLines(report)) console.log(line);
       console.log('Start the shell for it to take effect.');
     });
+}
+
+/** The D121 reidentify preview as text (D-8): the verdict and each resource of the current systemId. */
+export function reidentifyPreviewLines(p: ReidentifyPreview | null): string[] {
+  if (!p) return ['no system identity in this /data yet: nothing to orphan'];
+  return [
+    `systemId ${p.systemId}: ${p.verdict} (${p.detail})`,
+    `runtime resources of this systemId on this daemon: ${p.resources.length}${p.unlabelled ? `; unlabelled Aura resources (legacy, not counted): ${p.unlabelled}` : ''}`,
+    ...p.resources.map((r) => `  ${r.kind.padEnd(14)} ${r.name}  ${r.state ?? ''}`.trimEnd()),
+    `plan ${p.planId}`,
+  ];
 }
 
 /** The report as text: categories and counts only. */

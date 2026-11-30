@@ -12,7 +12,7 @@ import {
 import {
   deriveScope, SCOPE_DERIVATIONS, DEFAULT_SCOPE_DERIVATION, hostnameOf, physicalName, legacyName, physical, composeProject,
   createContainerResolver, dockerOwnershipEngine, READ_ONLY_DOCKER_VERBS, selfContainerId, isAuraShaped,
-  reidentifyPreview, reidentifyDecision, readRuntimeOwnerRecord,
+  reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord,
 } from '../dist/runtimes/container/ownership.js';
 import { OWN, OTHER, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
 
@@ -291,4 +291,18 @@ test('D121 helpers: self container id from mountinfo; discovery shape', () => {
   assert.equal(selfContainerId(() => 'nothing'), null);
   assert.equal(isAuraShaped({ type: 'image', id: 'x', name: 'aura-base', labels: {} }), false, 'shared base images are no installation resource');
   assert.equal(isAuraShaped({ type: 'volume', id: 'v', name: 'myproj_aura-app-data', labels: {} }), true);
+});
+
+test('D121 reidentify host check: no identity → nothing to check; no reachable runtime → not-inspected, unless /data names its shell', () => {
+  const sys = JSON.stringify({ v: 1, systemId: OWN, publicKey: 'k' });
+  const dead = { list: () => { throw new Error('docker: not found'); }, inspect: () => null };
+  assert.equal(reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: () => { throw new Error('ENOENT'); } }), null);
+  const offline = reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: (f) => { if (f.endsWith('system.json')) return sys; throw new Error('ENOENT'); } });
+  assert.equal(offline.verdict, 'not-inspected');
+  assert.equal(reidentifyDecision(offline).allowed, true, 'an offline copy (the copy-live one-off container) is not blocked');
+  const bound = reidentifyRuntimeCheck('/d', { engine: dead, self: null, read: (f) => (f.endsWith('system.json') ? sys : JSON.stringify(RECORD)) });
+  assert.equal(bound.verdict, 'indistinguishable');
+  assert.equal(reidentifyDecision(bound).allowed, false);
+  const live = reidentifyRuntimeCheck('/d', { engine: dockerOwnershipEngine(recordingDocker(daemon()).cli), self: SELF, read: (f) => (f.endsWith('system.json') ? sys : JSON.stringify(RECORD)) });
+  assert.equal(live.verdict, 'original');
 });
