@@ -30,6 +30,7 @@ export function lifecycleStrictMode(): LifecycleStrictMode {
     console.warn(`[lifecycle] AURA_LIFECYCLE_STRICT=${raw} is not warn|strict; using warn`);
   }
   // The security options registry (D64) parses it, so the list shows what runs.
+  // @security-control lifecycle-strict
   cachedMode = securityEnvValue('lifecycle-strict') === 'strict' ? 'strict' : 'warn';
   return cachedMode;
 }
@@ -42,6 +43,7 @@ export function lifecycleStrictMode(): LifecycleStrictMode {
  * so only an explicit `warn` relaxes it.
  */
 export function relayStrictMode(env: Record<string, string | undefined> = process.env): LifecycleStrictMode {
+  // @security-control relay-strict
   return securityEnvValue('relay-strict', env) === 'warn' ? 'warn' : 'strict';
 }
 

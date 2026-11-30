@@ -23,7 +23,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { defaultKv, type KvNamespace } from '@aura/kv-store';
-import { open, resolveMasterKey, seal } from './seal.js';
+import { ensureMasterKey, hasSealedContext, open, seal } from './seal.js';
 
 /** Credential names are Context key names, so `osClient.context.get(NAME)` can read a granted one. */
 export const CREDENTIAL_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
@@ -139,13 +139,17 @@ function summary(name: string, s: StoredCredential): CredentialSummary {
 
 export class CredentialVault {
   private readonly kv: () => VaultKv;
-  private readonly sealKey: () => Buffer;
+  private readonly sealKey: () => Promise<Buffer>;
   private readonly now: () => number;
 
   constructor(opts: CredentialVaultOptions = {}) {
     this.kv = opts.kv ?? (() => defaultKv() as unknown as VaultKv);
     const dataDir = opts.dataDir ?? process.env['AURA_DATA_DIR'] ?? '/data';
-    this.sealKey = opts.key ? () => opts.key! : () => resolveMasterKey(dataDir);
+    // D117.2 (Q8): the Context master key, generated only on a fresh install with no sealed Context.
+    this.sealKey = opts.key ? async () => opts.key! : () => ensureMasterKey(dataDir, async () => {
+      const kv = defaultKv();
+      try { return await hasSealedContext(kv); } finally { await kv.close().catch(() => undefined); }
+    });
     this.now = opts.now ?? Date.now;
   }
 
@@ -183,7 +187,7 @@ export class CredentialVault {
       if (!held) consumers[opts.consumer] = { handle, since: at };
       const label = typeof opts.label === 'string' ? opts.label.slice(0, MAX_LABEL) : prev?.credential.label;
       const entry: StoredCredential = {
-        kind: 'secret', sealed: seal(value, this.sealKey()), inject: [],
+        kind: 'secret', sealed: seal(value, await this.sealKey()), inject: [],
         credential: {
           ...(label ? { label } : {}),
           createdAt: prev?.credential.createdAt ?? at,
@@ -251,7 +255,7 @@ export class CredentialVault {
     return this.with(async (kv) => {
       const s = await this.load(kv, userId, name);
       if (!s) return null;
-      const value = open(s.sealed, this.sealKey());
+      const value = open(s.sealed, await this.sealKey());
       s.credential.lastUsedAt = this.now();
       s.credential.lastUsedBy = appId;
       await kv.set(credentialNamespace(userId), name, s);

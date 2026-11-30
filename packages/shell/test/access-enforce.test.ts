@@ -3,6 +3,7 @@
 // moved from the routes into the manifest (D36), per access mode.
 //
 //   cd packages/shell && npx tsx --test test/access-enforce.test.ts
+// @security-test access-enforce
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

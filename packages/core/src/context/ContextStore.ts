@@ -31,9 +31,11 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultKv, type KvNamespace } from '@aura/kv-store';
+import { defaultKv, type KvClient, type KvNamespace } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
-import { open, resolveMasterKey, seal } from './seal.js';
+import {
+  contextKeyCustody, ensureMasterKey, hasSealedContext, open, reinitializeContextKey, seal, type ContextKeyCustody,
+} from './seal.js';
 
 /** KV namespace for the v1 global context. */
 const SYSTEM_NS: KvNamespace = 'context:system';
@@ -80,14 +82,21 @@ export function normaliseInject(raw: unknown): InjectTarget[] {
 
 export class ContextStore {
   private readonly dataDir: string;
-  private readonly key: Buffer;
   /** The master's `/run/context` (File-injected entries; no app mounts it). */
   readonly systemDir: string;
 
   constructor(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data') {
     this.dataDir = dataDir;
     this.systemDir = join(dataDir, 'context', 'system');
-    this.key = resolveMasterKey(dataDir);
+  }
+
+  /**
+   * The master key, resolved on use (D117.2): an unusable key refuses Context
+   * (`context-key-unavailable`) without failing the OS, and a key is
+   * generated only on a fresh install with no sealed Context (Q8).
+   */
+  private key(kv: KvClient): Promise<Buffer> {
+    return ensureMasterKey(this.dataDir, () => hasSealedContext(kv));
   }
 
   static isValidKey(key: string): boolean {
@@ -105,17 +114,17 @@ export class ContextStore {
    * legacy shapes: a bare sealed string (pre-`kind`), or an object without
    * `inject` (pre-`inject`) — both default to a `secret` injected everywhere.
    */
-  private decode(raw: unknown): { kind: ContextKind; inject: InjectTarget[]; plaintext: string } | null {
+  private decode(raw: unknown, key: Buffer): { kind: ContextKind; inject: InjectTarget[]; plaintext: string } | null {
     if (raw == null) return null;
     if (typeof raw === 'string') {
-      return { kind: 'secret', inject: [...ALL_TARGETS], plaintext: open(raw, this.key) };
+      return { kind: 'secret', inject: [...ALL_TARGETS], plaintext: open(raw, key) };
     }
     const s = raw as Partial<StoredContext>;
     if (typeof s.sealed === 'string') {
       return {
         kind: s.kind === 'variable' ? 'variable' : 'secret',
         inject: normaliseInject(s.inject),
-        plaintext: open(s.sealed, this.key),
+        plaintext: open(s.sealed, key),
       };
     }
     return null;
@@ -180,10 +189,11 @@ export class ContextStore {
     const kv = defaultKv();
     try {
       const keys = await kv.list(SYSTEM_NS, { limit: 1000 });
+      const master = keys.length ? await this.key(kv) : null;
       const out: Array<{ key: string; kind: ContextKind; inject: InjectTarget[]; plaintext: string; updatedAt: number }> = [];
       for (const key of keys) {
         const entry = await kv.get(SYSTEM_NS, key);
-        const dec = this.decode(entry?.value);
+        const dec = this.decode(entry?.value, master!);
         if (dec) out.push({ key, ...dec, updatedAt: entry?.updatedAt ?? 0 });
       }
       return out;
@@ -215,7 +225,8 @@ export class ContextStore {
     const kv = defaultKv();
     try {
       const entry = await kv.get(SYSTEM_NS, key);
-      return this.decode(entry?.value)?.plaintext ?? null;
+      if (entry?.value == null) return null;
+      return this.decode(entry.value, await this.key(kv))?.plaintext ?? null;
     } finally {
       await kv.close().catch(() => undefined);
     }
@@ -232,7 +243,7 @@ export class ContextStore {
     const targets = normaliseInject(inject);
     const kv = defaultKv();
     try {
-      const payload: StoredContext = { kind, sealed: seal(value, this.key), inject: targets };
+      const payload: StoredContext = { kind, sealed: seal(value, await this.key(kv)), inject: targets };
       const stored = await kv.set(SYSTEM_NS, key, payload);
       // Only materialise a file when `file` is a target; otherwise make sure a
       // stale file from a previous config is removed (e.g. toggled to env-only).
@@ -274,7 +285,9 @@ export class ContextStore {
     try {
       for (const key of new Set(keys)) {
         if (!KEY_PATTERN.test(key)) continue;
-        const dec = this.decode((await kv.get(SYSTEM_NS, key))?.value);
+        const raw = (await kv.get(SYSTEM_NS, key))?.value;
+        if (raw == null) continue;
+        const dec = this.decode(raw, await this.key(kv));
         if (dec?.inject.includes('env')) env[key] = dec.plaintext;
       }
       return env;
@@ -317,4 +330,51 @@ export class ContextStore {
   private removeFile(key: string): void {
     try { rmSync(join(this.systemDir, key), { force: true }); } catch { /* already gone */ }
   }
+}
+
+/** The sealed namespaces (system, per-app, the users' vaults); `context:volumes` holds no ciphertext. */
+const SEALED_MATCHES = ['context:system:*', 'context:app:*', 'context:user:*'];
+/** A raw KV key `<namespace>:<key>`: Context keys and credential names never hold a colon. */
+const splitRaw = (raw: string): [string, string] => [raw.slice(0, raw.lastIndexOf(':')), raw.slice(raw.lastIndexOf(':') + 1)];
+
+/**
+ * D117.2 (Q8): the owner's re-initialization of Context with a new master
+ * key, for an unusable key only (`reinitializeContextKey`): every sealed
+ * value is archived under `<dataDir>/context/archive/` before it leaves
+ * Valkey; nothing is deleted. The caller has the owner's fresh approval.
+ */
+export function reinitializeContext(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<{ archived: number; archiveDir: string }> {
+  return reinitializeContextKey(dataDir, {
+    async collect() {
+      const kv = defaultKv();
+      try {
+        const out: Record<string, unknown> = {};
+        for (const match of SEALED_MATCHES) {
+          for (const raw of await kv.scan(match)) out[raw] = (await kv.get(...splitRaw(raw)))?.value ?? null;
+        }
+        return out;
+      } finally { await kv.close().catch(() => undefined); }
+    },
+    async remove(keys) {
+      const kv = defaultKv();
+      try { for (const raw of keys) await kv.del(...splitRaw(raw)); } finally { await kv.close().catch(() => undefined); }
+    },
+  });
+}
+
+/**
+ * The key custody (`contextKeyCustody`) plus Valkey: no key and no
+ * fingerprint while sealed values exist is `missing` too (an install from
+ * before D117.2 that lost its key file). For diagnose and `aura status`.
+ */
+export async function contextKeyStatus(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<ContextKeyCustody> {
+  const custody = contextKeyCustody(dataDir);
+  if (custody.problem !== null || custody.origin !== 'none') return custody;
+  let kv: KvClient | null = null;
+  try {
+    kv = defaultKv();
+    return (await hasSealedContext(kv)) ? { ...custody, problem: 'missing' } : custody;
+  } catch {
+    return { ...custody, problem: 'unverifiable' };
+  } finally { await kv?.close().catch(() => undefined); }
 }

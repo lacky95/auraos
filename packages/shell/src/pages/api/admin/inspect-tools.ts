@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getAppManager, currentToolsMode, toolchainMirrorBin, listToolchainBinaries, readSidecarMap, sidecarNames, INSTANCE_LIB_DIR } from '@aura/core';
+import { getAppManager, currentToolsMode, toolAllowlistProblem, toolchainMirrorBin, listToolchainBinaries, readSidecarMap, sidecarNames, INSTANCE_LIB_DIR } from '@aura/core';
 import { join } from 'node:path';
 import { TERMINAL_APP_ID } from '../../../../server/terminal-embed.mjs';
 
@@ -44,6 +44,8 @@ export const GET: APIRoute = ({ url }) => {
   const helpers = sidecarNames(sidecars);
   return new Response(JSON.stringify({
     mode,
+    // D117.3 (Q7): why tool grants can't be enforced right now (a start with grants is then refused), or null.
+    problem: toolAllowlistProblem(dataDir),
     toolBinDir: mirrorBin,
     storeEntries: listToolchainBinaries(mirrorBin).filter((n) => !helpers.has(n)),
     sidecars,

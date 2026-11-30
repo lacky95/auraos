@@ -4,6 +4,7 @@
 // validation, the D75 migration (idempotent, fail closed for the insecure
 // cases) and a test-only runtime registered with no AppManager edit.
 // Run via: node tools/run-tests.mjs --only=core
+// @security-test proot-host
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

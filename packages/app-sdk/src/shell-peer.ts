@@ -208,6 +208,7 @@ export const checkShellRelay = createShellRelay({
   peerKind: (peer) => fromShell.peerKind(peer),
   lifecycleToken: () => lifecycleSecret(),
   instanceId: () => process.env['APP_INSTANCE_ID'] || process.env['AURA_INSTANCE_ID'] || undefined,
+  // @security-control relay-strict
   mode: () => process.env['AURA_RELAY_STRICT'],
   report: reportRelay,
 });

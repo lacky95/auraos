@@ -3,6 +3,7 @@
 // through the proxy), the bootstrap credential import and host binding, the O2 policy seed, the
 // D64 entries and refusals, AuraOS's own endpoints, the doctor (categories, never a value) and
 // install-time mTLS (adapter + the image build helper).
+// @security-test infra-public-fallback
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

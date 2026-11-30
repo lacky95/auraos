@@ -151,6 +151,7 @@ let cached: { file: string; configured: SystemMode | null; at: number } | null =
 /** The mode in effect (the switch file cached briefly). */
 export function systemMode(now = Date.now()): SystemMode {
   const file = systemModeFile();
+  // @security-control system-mode
   if (runningRelease()) return 'normal';
   if (!cached || cached.file !== file || now - cached.at >= CACHE_MS) cached = { file, configured: readConfigured(), at: now };
   return readEnv() ?? cached.configured ?? DEFAULT_SYSTEM_MODE;

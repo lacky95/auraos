@@ -12,7 +12,7 @@ import { accessMode } from '../../../../server/access-mode.mjs';
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce }
+ *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem }
  *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
  *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
@@ -80,10 +80,12 @@ const differs = (t: WorkspaceTree): string[] => [
   ...(t.counts.localCommits ? [`${t.counts.localCommits} local commit(s) not in ${t.release?.ref ?? 'the release'}`] : []),
 ];
 
-export const GET: APIRoute = ({ url }) => json({
+export const GET: APIRoute = async ({ url }) => json({
   ...systemModeState(),
   workspaceMounts: workspaceMounts(),
   accessEnforce: accessMode(),
+  // D117.2: why Context is refused, if it is (never the key); `aura status` warns.
+  contextKeyProblem: (await core.contextKeyStatus()).problem,
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 

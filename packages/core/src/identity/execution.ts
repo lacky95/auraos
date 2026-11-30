@@ -128,6 +128,7 @@ export function executionDecision(
   const runAs = installation.runAs ?? 'root';
   if (config) {
     if (policy !== 'approve') {
+      // @security-control app-root-execution
       return { kind: 'refused', reason: 'policy', message: `${appId} requests root execution, and root execution is turned off on this AuraOS `
         + `(security option ${APP_ROOT_EXECUTION_OPTION} = refuse): root execution not approved; not started` };
     }
