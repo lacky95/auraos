@@ -145,12 +145,12 @@ test('listenerOwnership: none, own (incl. a grandchild), foreign, unknown', asyn
 
 test('inspectSpawned binds to the created container: its pid and its own address on the shared network', () => {
   const calls = [];
-  const ok = inspectSpawned('abc123', (args) => { calls.push(args); return '4242 {"aura-net":{"IPAddress":"172.18.0.9"},"other":{"IPAddress":"10.1.1.1"}}\n'; });
+  const ok = inspectSpawned('abc123', (args) => { calls.push(args); return '4242 {"aura-net":{"IPAddress":"172.18.0.9"},"other":{"IPAddress":"10.1.1.1"}}\n'; }, 'aura-net');
   assert.deepEqual(ok, { pid: 4242, address: '172.18.0.9', addresses: ['172.18.0.9', '10.1.1.1'] });
   assert.equal(calls[0].at(-1), 'abc123', 'inspected by the id docker run returned, not the name');
-  assert.deepEqual(inspectSpawned('x', () => '7 {"bridge":{"IPAddress":"172.17.0.2"}}'), { pid: 7, address: null, addresses: ['172.17.0.2'] });
-  assert.deepEqual(inspectSpawned('x', () => '7 {"aura-net":{"IPAddress":""}}'), { pid: 7, address: null, addresses: [] });
-  assert.deepEqual(inspectSpawned('x', () => { throw new Error('gone'); }), { pid: 0, address: null, addresses: [] });
+  assert.deepEqual(inspectSpawned('x', () => '7 {"bridge":{"IPAddress":"172.17.0.2"}}', 'aura-net'), { pid: 7, address: null, addresses: ['172.17.0.2'] });
+  assert.deepEqual(inspectSpawned('x', () => '7 {"aura-net":{"IPAddress":""}}', 'aura-net'), { pid: 7, address: null, addresses: [] });
+  assert.deepEqual(inspectSpawned('x', () => { throw new Error('gone'); }, 'aura-net'), { pid: 0, address: null, addresses: [] });
 });
 
 test('inspectSpawned binds a System Terminal to its private network (D58)', () => {

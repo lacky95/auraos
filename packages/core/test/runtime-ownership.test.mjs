@@ -734,4 +734,66 @@ test('D121 adopt preview (O6, H-O6-3): a legacy sidecar\'s dependency is its par
   const side = plan.items.find((i) => i.name === `aura-${parent}--db`);
   assert.ok(side, 'the legacy sidecar is a claim target');
   assert.ok(side.dependencies.includes(`container:${'9'.repeat(64)}`), 'its owned, scoped parent is its dependency');
+// ── The master target (OQ-7, container/master.ts) ───────────────────────────
+import { resolveMasterTarget, LEGACY_MASTER_NAME } from '../dist/runtimes/container/master.js';
+
+const masterDocker = (d) => {
+  const r = recordingDocker(d);
+  // The fixture serves inspect by id; the legacy path inspects by name; `--format {{.State.Pid}}` gets a pid.
+  const cli = (args) => {
+    if (args[0] === 'inspect' && args.includes('--format')) { r.calls.push(args); return '4242\n'; }
+    if (args[0] === 'inspect') {
+      const byName = d.containers.find((c) => c.Name === `/${args[args.length - 1]}`);
+      if (byName) return r.cli([...args.slice(0, -1), byName.Id]);
+    }
+    return r.cli(args);
+  };
+  return { cli, calls: r.calls };
+};
+
+test('master: by full systemId and verified labels; the exact id, re-verified, read-only', () => {
+  const { cli, calls } = masterDocker(daemon());
+  const m = resolveMasterTarget({ systemId: OWN, docker: cli });
+  assert.deepEqual(m, { containerId: SELF, pid: 4242, systemId: OWN, name: 'aura-1a2b3c4d-shell', via: 'label' });
+  assert.equal(resolveMasterTarget({ systemId: OTHER, docker: cli }).containerId, '6'.repeat(64), 'the other installation by its systemId');
+  assert.ok(calls.some((a) => a[0] === 'ps' && a.includes('label=aura.kind=shell')), 'server-side shell pre-filter');
+  assertReadOnly(calls);
+});
+
+test('master: two installations without a systemId, a duplicate identity, none, or an invalid id fail closed (D105)', () => {
+  const code = (fn) => { try { fn(); return 'ok'; } catch (e) { return e.code; } };
+  assert.equal(code(() => resolveMasterTarget({ docker: masterDocker(daemon()).cli })), 'runtime-ownership-ambiguous');
+  assert.equal(code(() => resolveMasterTarget({ systemId: OWN, docker: masterDocker(daemon({ duplicate: true })).cli })), 'runtime-duplicate-identity');
+  assert.equal(code(() => resolveMasterTarget({ systemId: '22222222-2222-4222-8222-222222222222', docker: masterDocker(daemon()).cli })), 'runtime-master-unresolved');
+  assert.equal(code(() => resolveMasterTarget({ systemId: 'not-a-uuid', docker: masterDocker(daemon()).cli })), 'runtime-master-unresolved');
+  assert.equal(CATEGORY_OF_CODE['runtime-master-unresolved'], 'runtime-unavailable');
+});
+
+test('master: the legacy aura-shell only on request and only while no shell on the daemon is labelled; never for a name', () => {
+  const legacy = masterDocker(daemon({ legacyOnly: true })).cli;
+  const code = (fn) => { try { fn(); return 'ok'; } catch (e) { return e.code; } };
+  assert.equal(code(() => resolveMasterTarget({ systemId: OWN, docker: legacy })), 'runtime-master-unresolved', 'the kernel path never falls back');
+  const m = resolveMasterTarget({ legacy: true, docker: legacy });
+  assert.equal(m.via, 'legacy'); assert.equal(m.name, LEGACY_MASTER_NAME); assert.equal(m.containerId, SELF);
+  // A labelled but unverifiable shell disables the legacy path (a name is no proof).
+  const d = daemon({ legacyOnly: true });
+  d.containers.push({ Id: 'f'.repeat(64), Name: '/aura-x-shell', Config: { Labels: { 'aura.kind': 'shell' } }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  assert.equal(code(() => resolveMasterTarget({ legacy: true, docker: masterDocker(d).cli })), 'runtime-master-unresolved');
+});
+
+test('O3: the installation-scoped names of names.ts equal the resolver\'s physicalName (one rule; O11 and install.sh use them)', () => {
+  const sc = deriveScope(OWN);
+  assert.equal(names.sharedNetworkName(sc), physicalName('network', 'net', sc));
+  assert.equal(names.termNetworkName(sc, 'default'), physicalName('network', 'term/default', sc));
+  assert.equal(names.instanceNetworkName(sc, 'io.x.app-1'), physicalName('network', 'inst/io.x.app-1', sc));
+  assert.equal(names.shellContainerName(sc), physicalName('shell', 'shell', sc));
+  assert.equal(names.sessionBrokerName(sc), physicalName('session-broker', 'session-broker', sc));
+  assert.equal(names.volumeName(sc, 'app-data'), physicalName('volume', 'app-data', sc));
+  assert.equal(names.composeProjectName(sc), composeProject(sc));
+  assert.equal(names.imageRepository(sc, 'shell'), physicalName('image', 'shell', sc));
+  assert.equal(names.scopeOfName(`aura-${sc}-shell`), sc);
+  assert.equal(names.scopeOfName('aura-shell'), null);
+  for (const bad of ['', 'ABCDEF12', '1a2b3c4', '*']) {
+    assert.throws(() => names.sharedNetworkName(bad)); assert.throws(() => names.composeProjectName(bad)); assert.throws(() => names.imageRepository(bad, 'shell'));
+  }
 });

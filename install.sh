@@ -186,6 +186,9 @@ helper() {
   fi
 }
 
+# Running or stopped shells of any D121 installation on this daemon (by label, never by name).
+other_shells() { docker ps -a --filter label=aura.kind=shell --filter label=aura.managed-by=auraos --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+
 # Docker pull diagnosis (D94 §6.5): the daemon's own trust, proxy and login are operator-owned.
 pull_diagnosis() {
   case $(cat "$1") in
@@ -213,6 +216,8 @@ preflight() {
   ok "Docker daemon reachable"
   if docker container inspect aura-shell >/dev/null 2>&1; then
     warn "an AuraOS shell (container aura-shell) already exists on this host: an install refuses until it is removed (this installer installs fresh; update an existing install from Settings or aura release)"
+  elif [ -n "$(other_shells)" ]; then
+    warn "an AuraOS installation (a shell labelled aura.kind=shell) already runs on this Docker daemon: an install refuses (several installations per daemon come with the beta, D121 D-14)"
   fi
   v=$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 0)
   if ver_ge "$v" "$MIN_DOCKER"; then ok "Docker Engine $v"; else check_fail docker "Docker Engine $v" "upgrade to Docker Engine >= $MIN_DOCKER (volume-subpath mounts)"; fi
@@ -352,10 +357,12 @@ if [ "$FAILS" -gt 0 ]; then
 fi
 say "Preflight passed."
 [ "$CHECK_ONLY" = 1 ] && exit 0
-# A fresh install only: the Normal and the Developer layout both name the shell container
-# aura-shell, and replacing a running install is an update (or a deliberate removal), not this.
+# A fresh install only: replacing a running install is an update (or a deliberate removal), not this.
+# The pre-D121 shell is named aura-shell; a D121 one is found by its ownership label (never by a name).
 docker container inspect aura-shell >/dev/null 2>&1 \
   && die 1 "an AuraOS shell (container aura-shell) already exists on this host: nothing was changed. Remove it first (docker rm -f aura-shell; its data volume stays), or update the existing install"
+[ -z "$(other_shells)" ] \
+  || die 1 "an AuraOS installation already runs on this Docker daemon (shell $(other_shells)): nothing was changed. One installation per daemon in the alpha (D121 D-14); update it, or remove it first"
 
 # ── 2. config before any download or build (D94 §6.2) ───────────────────────
 mkdir -p "$STATE_DIR"; chmod 750 "$STATE_DIR"; hmount "$STATE_DIR"
@@ -470,14 +477,57 @@ compose_files() {
   [ -f "$STATE_DIR/compose.secrets.yml" ] && printf -- ' -f %s/compose.secrets.yml' "$STATE_DIR"
   return 0
 }
-# Compose's own project name for a directory (its default; volumes are named after it).
-project_of() { basename "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-'; }
+# ── D121 O3: install-time identity (D-9) ──────────────────────────────────────
+# The systemId exists BEFORE any installation-owned resource: minted once, journaled in the state dir
+# (identity.env) so a retry reuses it, written into the new data volume as aura/system.json by a one-off
+# container, and handed to compose as AURA_SYSTEM_ID (a derived reference; system.json stays authoritative,
+# a mismatch fails the shell's boot closed). Every installation-owned name is aura-<scope>-<logical>
+# (scope = OQ-3 derivation, installer.mjs `identity`): project aura-<scope>, network aura-<scope>-net,
+# volumes aura-<scope>-app-data / -node-modules, shell aura-<scope>-shell, image aura-<scope>-shell.
+ID_FILE=
+SYSTEM_ID=; SCOPE=; P=; VOL=; NET=; SHELL_CTR=
+install_identity() {
+  ID_FILE="$STATE_DIR/identity.env"
+  if [ -f "$ID_FILE" ]; then
+    SYSTEM_ID=$(sed -n 's/^AURA_SYSTEM_ID=\([0-9a-f-]*\)$/\1/p' "$ID_FILE")
+    [ -n "$SYSTEM_ID" ] || die 3 "$ID_FILE names no valid systemId: fix or remove it (nothing was changed)"
+    say "Reusing this install's systemId $SYSTEM_ID ($ID_FILE: a retry never mints a second identity)"
+  fi
+  helper identity --data "$TMP/no-data" ${SYSTEM_ID:+--volume-label "$SYSTEM_ID"} $([ -z "$SYSTEM_ID" ] && echo --mint) > "$TMP/identity" 2>>"$LOG" \
+    || die 3 "the install identity could not be derived (see the log): nothing was changed"
+  SYSTEM_ID=$(sed -n 's/^SYSTEM_ID=\([0-9a-f-]*\)$/\1/p' "$TMP/identity")
+  SCOPE=$(sed -n 's/^SCOPE=\([0-9a-f]\{8\}\)$/\1/p' "$TMP/identity")
+  [ -n "$SYSTEM_ID" ] && [ -n "$SCOPE" ] || die 1 "the install identity is incomplete (see the log)"
+  P="aura-$SCOPE"; VOL="aura-$SCOPE-app-data"; NET="aura-$SCOPE-net"; SHELL_CTR="aura-$SCOPE-shell"
+  # The journal: written once, before any resource exists; the scoped data volume must agree with it.
+  if [ ! -f "$ID_FILE" ]; then
+    printf 'AURA_SYSTEM_ID=%s\nAURA_SCOPE=%s\nCOMPOSE_PROJECT_NAME=%s\n' "$SYSTEM_ID" "$SCOPE" "$P" > "$ID_FILE.tmp" && mv "$ID_FILE.tmp" "$ID_FILE" \
+      || die 1 "cannot write $ID_FILE"
+    ok "systemId $SYSTEM_ID (scope $SCOPE) created before any infrastructure"
+  fi
+  # A scope held by a resource that is not this installation's fails closed (OQ-3 collision).
+  for spec in "container $SHELL_CTR .Config.Labels" "network $NET .Labels" "volume $VOL .Labels"; do
+    set -- $spec
+    docker "$1" inspect "$2" >/dev/null 2>&1 || continue
+    sid=$(docker "$1" inspect -f "{{index $3 \"aura.system-id\"}}" "$2" 2>/dev/null | sed 's/<no value>//')
+    [ "$sid" = "$SYSTEM_ID" ] || die 3 "the $1 $2 exists but is not this installation's (aura.system-id '${sid:-none}'): scope collision, nothing was changed (D121 OQ-3)"
+  done
+}
+# Labels of an installation-owned resource (D-11; the same set core ownershipMetadata generates).
+own_labels() { printf -- '--label aura.system-id=%s --label aura.managed-by=auraos --label aura.kind=%s --label aura.logical=%s --label aura.contract=1' "$SYSTEM_ID" "$1" "$2"; }
+# The shared installation network, labelled (the shell, release-ctl and the runtime join only an owned one).
+ensure_network() {
+  docker network inspect "$NET" >/dev/null 2>&1 && return 0
+  # shellcheck disable=SC2046
+  logged docker network create --driver bridge $(own_labels network net) "$NET" || die 1 "cannot create network $NET"
+}
 
-# write_data PROJECT: the first-boot handoff into the data volume (infra seed, mode, source record, log).
+# write_data: the first-boot handoff into the installation's data volume (identity, infra seed, mode, source record, log).
 write_data() {
-  vol="${1}_aura-app-data"
-  docker volume inspect "$vol" >/dev/null 2>&1 || logged docker volume create \
-    --label com.docker.compose.project="$1" --label com.docker.compose.volume=aura-app-data "$vol" || die 1 "cannot create volume $vol"
+  vol="$VOL"
+  # shellcheck disable=SC2046
+  docker volume inspect "$vol" >/dev/null 2>&1 || logged docker volume create $(own_labels volume app-data) \
+    --label com.docker.compose.project="$P" --label com.docker.compose.volume=aura-app-data "$vol" || die 1 "cannot create volume $vol"
   seedargs=
   [ -d "$STATE_DIR/seed" ] && seedargs="--seed $STATE_DIR/seed"
   # D94 IC-5: the bootstrap credentials for the first boot's import into the System Context (then deleted there).
@@ -487,7 +537,7 @@ write_data() {
   # shellcheck disable=SC2086
   logged docker run --rm --network none -e HOME=/tmp -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$STATE_DIR:$STATE_DIR:ro" \
     -v "$TMP:$TMP:ro" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
-    --system-mode "$MODE" --source-json "$TMP/source.json" || die 1 "writing the first-boot handoff into $vol failed (see the log)"
+    --system-mode "$MODE" --source-json "$TMP/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
 }
 
 wait_ready() {
@@ -495,12 +545,12 @@ wait_ready() {
   start=$(date +%s)
   while :; do
     # Phase 6 K: status.json.kernelReadyAt; before K: the auth status route answers.
-    if docker exec aura-shell sh -c 'grep -q "\"kernelReadyAt\": *\"" /data/aura/boot/status.json 2>/dev/null || curl -fsS -o /dev/null http://127.0.0.1:3000/api/auth/status' >/dev/null 2>&1; then
+    if docker exec "$SHELL_CTR" sh -c 'grep -q "\"kernelReadyAt\": *\"" /data/aura/boot/status.json 2>/dev/null || curl -fsS -o /dev/null http://127.0.0.1:3000/api/auth/status' >/dev/null 2>&1; then
       say "AuraOS is ready."; return 0
     fi
-    state=$(docker inspect -f '{{.State.Status}}' aura-shell 2>/dev/null || echo missing)
-    case $state in exited|dead|missing) docker logs --tail 40 aura-shell 2>&1 | redact | tee -a "$LOG"; die 1 "the shell container is $state (see above)" ;; esac
-    [ $(( $(date +%s) - start )) -lt "$READY_TIMEOUT" ] || die 1 "not ready after $READY_TIMEOUT s: docker logs aura-shell"
+    state=$(docker inspect -f '{{.State.Status}}' "$SHELL_CTR" 2>/dev/null || echo missing)
+    case $state in exited|dead|missing) docker logs --tail 40 "$SHELL_CTR" 2>&1 | redact | tee -a "$LOG"; die 1 "the shell container is $state (see above)" ;; esac
+    [ $(( $(date +%s) - start )) -lt "$READY_TIMEOUT" ] || die 1 "not ready after $READY_TIMEOUT s: docker logs $SHELL_CTR"
     sleep 10
   done
 }
@@ -509,7 +559,7 @@ wait_ready() {
 finish_credentials() {
   [ -d "$STATE_DIR/credentials" ] || return 0
   if [ "$KEEP_CREDS" = 1 ]; then say "Bootstrap credentials kept in $STATE_DIR/credentials (--keep-bootstrap-credentials)."; return 0; fi
-  if docker exec aura-shell grep -q '"credentialsImported": *true' /data/aura/boot/status.json 2>/dev/null; then
+  if docker exec "$SHELL_CTR" grep -q '"credentialsImported": *true' /data/aura/boot/status.json 2>/dev/null; then
     rm -rf "$STATE_DIR/credentials"; say "Bootstrap credentials imported by AuraOS and deleted from $STATE_DIR (D94 O3)."
   else
     say "Bootstrap credentials kept in $STATE_DIR/credentials: this release does not import them into the vault yet (D94 IC-5)."
@@ -587,8 +637,7 @@ if [ "$MODE" = normal ]; then
   # archive and checks the staged tree, builds the images (BuildKit, the D94 secrets as secret
   # mounts only), installs and builds in throwaway containers, runs server.mjs --check and
   # writes the read-only release and the first pointer.
-  P=$(project_of "$DIR")
-  VOL="${P}_aura-app-data"
+  install_identity
   SOCK=/var/run/docker.sock
   case ${DOCKER_HOST:-} in
     "") ;;
@@ -610,7 +659,8 @@ if [ "$MODE" = normal ]; then
     fi
     ok "release builder runner $RUNNER_TAG built"
   fi
-  write_data "$P"
+  write_data
+  ensure_network
   ok "first-boot handoff written (system-mode normal, source.json${CONFIG:+, infrastructure seed})"
   helper build-inputs --state-dir "$STATE_DIR" ${CONFIG:+--config "$CONFIG"} > "$TMP/infra.json" || die 1 "rendering the build inputs failed"
   SERIES_ARGS=
@@ -619,7 +669,8 @@ if [ "$MODE" = normal ]; then
   [ "$CHANNEL" = main ] && BREF=$REL_COMMIT
   say "Building release $REL_VERSION ($REL_COMMIT) with the release builder (this takes a while)"
   # shellcheck disable=SC2086
-  { brc=0; docker run --rm --network none --name aura-release-builder -e HOME=/tmp \
+  # shellcheck disable=SC2046
+  { brc=0; docker run --rm --network none --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
       -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \
@@ -644,8 +695,9 @@ if [ "$MODE" = normal ]; then
   REL_IMAGE=$(sed -n 's/^ *"shell": "\([^"]*\)".*/\1/p' "$TMP/build.json" | head -1)
   case $REL_IMAGE in aura-shell:*) ;; *) die 1 "the release builder named no shell image for $REL_ID (see the log)" ;; esac
   say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
-  if ! logged docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
-      -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
+  # shellcheck disable=SC2046
+  if ! logged docker run --rm --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
+      -e AURA_SYSTEM_ID="$SYSTEM_ID" -e AURA_SCOPE="$SCOPE" -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
     tail -20 "$LOG"
     die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
   fi
@@ -653,7 +705,7 @@ if [ "$MODE" = normal ]; then
   finish_credentials
   say ""
   say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at http://<this host>:3000"
-  say "Owner setup code: docker exec aura-shell aura setup-code"
+  say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
   say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
   exit 0
 fi
@@ -667,12 +719,15 @@ logged git -C "$DIR" checkout -q -B main "$REL_COMMIT" || die 1 "checkout failed
 [ "$(git -C "$DIR" rev-parse 'HEAD^{tree}')" = "$REL_TREE" ] || die 3 "the checkout's tree is not the verified tree"
 [ -z "$(git -C "$DIR" status --porcelain)" ] || die 3 "the checkout is not clean"
 ok "checkout = verified tree $REL_TREE"
-P=$(project_of "$DIR")
-write_data "$P"
+install_identity
+# The checkout's compose reads the identity from its .env (untracked): later `make up` / compose runs keep it.
+{ grep -v '^\(AURA_SYSTEM_ID\|AURA_SCOPE\|COMPOSE_PROJECT_NAME\)=' "$DIR/.env" 2>/dev/null; cat "$ID_FILE"; } > "$TMP/dotenv" && cp "$TMP/dotenv" "$DIR/.env" \
+  || die 1 "cannot write $DIR/.env"
+write_data
 ok "first-boot handoff written (system-mode developer, source.json${CONFIG:+, infrastructure seed})"
 say "Building and starting AuraOS (docker compose; BuildKit)"
 # shellcheck disable=SC2046
-if ! AURA_HOST_WORKSPACE="$DIR" DOCKER_BUILDKIT=1 logged docker compose -p "$P" --project-directory "$DIR" $(compose_files "$DIR") up -d --build; then
+if ! AURA_HOST_WORKSPACE="$DIR" AURA_SYSTEM_ID="$SYSTEM_ID" AURA_SCOPE="$SCOPE" DOCKER_BUILDKIT=1 logged docker compose -p "$P" --project-directory "$DIR" $(compose_files "$DIR") up -d --build; then
   tail -30 "$LOG"
   die 1 "docker compose up failed (see above)"
 fi
@@ -681,6 +736,6 @@ wait_ready
 finish_credentials
 say ""
 say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at http://<this host>:3000"
-say "Owner setup code: docker exec aura-shell aura setup-code"
+say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
 [ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR -f $DIR/docker-compose.yml -f $STATE_DIR/compose.infra.yml up -d --build"
 exit 0

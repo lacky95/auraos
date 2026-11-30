@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { brokerRunArgs, enterSpec, SESSION_BROKER_NAME } from '../dist/sessions/SessionBroker.js';
+import { brokerRunArgs, enterSpec } from '../dist/sessions/SessionBroker.js';
 import { createExecutionContexts } from '../dist/sessions/index.js';
 import { appJumpPermission } from '../dist/auth/GrantStore.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -46,10 +46,11 @@ const spec = (o = {}) => ({
 // ─── broker and launcher input ────────────────────────────────────────────
 
 test('the broker: one privileged launcher container, the data volume at the shell\'s path, sleep only (J.2)', () => {
-  assert.deepEqual(brokerRunArgs({ appDataVolume: 'aura_aura-app-data', dataDir: '/data', image: 'aura-base' }), [
-    'run', '-d', '--name', SESSION_BROKER_NAME, '--label', 'aura.helper=session-broker',
+  // D121 O3/C9: the scoped name and the installation's ownership labels, handed in by the container runtime.
+  assert.deepEqual(brokerRunArgs({ appDataVolume: 'aura-0123abcd-app-data', dataDir: '/data', image: 'aura-base', name: 'aura-0123abcd-session-broker', labels: ['--label', 'aura.system-id=x'] }), [
+    'run', '-d', '--name', 'aura-0123abcd-session-broker', '--label', 'aura.helper=session-broker', '--label', 'aura.system-id=x',
     '--privileged', '--pid=host', '--cgroupns=host', '--network', 'none', '--restart', 'unless-stopped',
-    '--mount', 'type=volume,source=aura_aura-app-data,target=/data',
+    '--mount', 'type=volume,source=aura-0123abcd-app-data,target=/data',
     '-v', '/var/run/docker.sock:/var/run/docker.sock',
     '--entrypoint', 'sleep', 'aura-base', 'infinity',
   ]);

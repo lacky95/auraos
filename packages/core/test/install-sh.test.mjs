@@ -277,21 +277,34 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(r.out, /ok +release builder runner aura-release-runner:[0-9a-f]{16} built/);
   assert.match(r.calls, /docker buildx build --load -t aura-release-runner:[0-9a-f]{16} --build-arg NODE_IMAGE=node:22\.23\.5-bookworm --build-arg DOCKER_CLI_IMAGE=docker:29\.3\.1-cli -f \S+os\/release\/runner\/Dockerfile \S+\/os$/m);
   const runner = r.calls.split('\n').find((l) => / aura-release-runner:\S+ node \S+os\/release\/builder\.mjs build /.test(l));
-  assert.match(runner, /^docker run --rm --network none --name aura-release-builder .*-v \S+:\/var\/run\/docker\.sock -v aura[a-z0-9_-]*_aura-app-data:\/data /);
-  assert.match(runner, /--data-root \/data --data-volume \S+_aura-app-data .*--expect-commit [0-9a-f]{40} .*--first-install/);
+  // D121 O3: the identity exists before any resource; every installation-owned name is aura-<scope>-<logical>.
+  const id = readFileSync(join(r.state, 'identity.env'), 'utf8');
+  const sid = /^AURA_SYSTEM_ID=([0-9a-f-]{36})$/m.exec(id)?.[1];
+  const sc = /^AURA_SCOPE=([0-9a-f]{8})$/m.exec(id)?.[1];
+  assert.ok(sid && sc, id);
+  assert.equal(sc, createHash('sha256').update(`aura-scope/1:${sid}`).digest('hex').slice(0, 8), 'OQ-3 scope');
+  assert.match(id, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${sc}$`, 'm'));
+  assert.match(runner, new RegExp(`^docker run --rm --network none --name aura-${sc}-release-builder --label aura\\.system-id=${sid} .*-v \\S+:/var/run/docker\\.sock -v aura-${sc}-app-data:/data `));
+  assert.match(runner, new RegExp(`--data-root /data --data-volume aura-${sc}-app-data .*--expect-commit [0-9a-f]{40} .*--first-install`));
+  assert.match(r.calls, new RegExp(`^docker volume create --label aura\\.system-id=${sid} --label aura\\.managed-by=auraos --label aura\\.kind=volume --label aura\\.logical=app-data --label aura\\.contract=1 --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data$`, 'm'));
+  assert.match(r.calls, new RegExp(`^docker network create --driver bridge --label aura\\.system-id=${sid} .*--label aura\\.kind=network --label aura\\.logical=net .*aura-${sc}-net$`, 'm'));
   assert.match(r.out, /stage: staged tree = verified tree/);
   assert.match(r.out, /release (0\.1\.0-[0-9a-f]{12}-[0-9a-f]{8}) built \(read-only, current\)/);
   const lines = r.calls.split('\n');
-  const handoff = lines.findIndex((l) => / write-data --data \/data .*--system-mode normal --source-json /.test(l));
+  const handoff = lines.findIndex((l) => / write-data --data \/data .*--system-mode normal --source-json \S+ --system-id [0-9a-f-]{36}$/.test(l));
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
-  const up = lines.findIndex((l) => /^docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME=auraos -e AURA_APP_DATA_VOLUME=auraos_aura-app-data -v auraos_aura-app-data:\/data -v \S+:\/var\/run\/docker\.sock aura-shell:\S+ \/os\/release-ctl\.sh up$/.test(l));
+  const up = lines.findIndex((l) => new RegExp(`^docker run --rm --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
   assert.ok(up > firstBuild, r.calls);
   assert.doesNotMatch(r.calls, /docker compose .* up/, 'no compose from the host: release-ctl.sh starts it');
   assert.match(r.out, /AuraOS is ready\./);
   assert.match(r.out, new RegExp(`running \\(Normal Mode, release 0\\.1\\.0-[0-9a-f]{12}-[0-9a-f]{8}, channel signed, stable, signed by key ${key.keyId} \\(pinned with --trusted-key\\)\\)`));
-  assert.match(r.out, /Host recovery \(no shell needed\): docker run --rm -v auraos_aura-app-data:\/data .*\/os\/release-ctl\.sh status/);
+  assert.match(r.out, new RegExp(`Host recovery \\(no shell needed\\): docker run --rm -v aura-${sc}-app-data:/data .*/os/release-ctl\\.sh status`));
+  assert.match(r.out, new RegExp(`Owner setup code: docker exec aura-${sc}-shell aura setup-code`));
+  // A retry reuses the journaled identity: never a second systemId (D-9).
+  const again = install(['--source', `file://${src.dir}`, '--trusted-key', keyFile], { fake, env: { STATE: r.state } });
+  assert.match(again.out, new RegExp(`Reusing this install's systemId ${sid}`));
   // The release and the first pointer are on the data volume; no staging copy on the host.
   const ptr = JSON.parse(readFileSync(join(fake.data, 'aura/release/pointer.json'), 'utf8'));
   assert.equal(ptr.previous, null);
@@ -365,10 +378,14 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.equal(git(dir, 'remote', 'get-url', 'origin'), src.url);
   const lines = r.calls.split('\n');
   const handoff = lines.findIndex((l) => / write-data --data \/data --seed .* --system-mode developer --source-json /.test(l));
-  const up = lines.findIndex((l) => /^docker compose -p aura-dev --project-directory .* -f .*compose\.infra\.yml -f .*compose\.secrets\.yml up -d --build$/.test(l));
+  const id = readFileSync(join(r.state, 'identity.env'), 'utf8');
+  const sid = /^AURA_SYSTEM_ID=([0-9a-f-]{36})$/m.exec(id)?.[1];
+  const sc = /^AURA_SCOPE=([0-9a-f]{8})$/m.exec(id)?.[1];
+  assert.equal(readFileSync(join(dir, '.env'), 'utf8'), id, 'the checkout\'s compose reads the identity from its .env');
+  const up = lines.findIndex((l) => new RegExp(`^docker compose -p aura-${sc} --project-directory .* -f .*compose\\.infra\\.yml -f .*compose\\.secrets\\.yml up -d --build$`).test(l));
   assert.ok(handoff >= 0 && up > handoff, r.calls);
   assert.match(lines[handoff], /--network none/);
-  assert.match(r.calls, /docker volume create --label com\.docker\.compose\.project=aura-dev --label com\.docker\.compose\.volume=aura-app-data aura-dev_aura-app-data/);
+  assert.match(r.calls, new RegExp(`docker volume create --label aura\\.system-id=${sid} .* --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data`));
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
   assert.match(r.out, /AuraOS 0\.1\.0-alpha\.1 is running \(Developer Mode, locally-modified\)/);
   assert.match(r.out, /kept in .*credentials: this release does not import them/);

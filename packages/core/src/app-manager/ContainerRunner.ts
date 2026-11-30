@@ -16,7 +16,7 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
-import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sidecarAlias } from '../runtimes/container/names.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/container/names.js';
 import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
@@ -59,7 +59,6 @@ import { relayKey } from '../app-hosts/relayClaim.js';
 
 /** The container's part of the one lifecycle client (lifecycleClient.ts): a 60 s boot budget (spawn adds ~100 ms), 5 s probes. */
 const LIFECYCLE: LifecycleTraits = { name: '[ContainerRunner]', bootBudgetMs: 60_000, probeTimeoutMs: 5_000 };
-const SHARED_NETWORK = process.env['AURA_DOCKER_NETWORK'] ?? 'aura-net';
 
 const execFileAsync = promisify(execFile);
 
@@ -267,7 +266,7 @@ async function dockerInspectState(name: string): Promise<ContainerNameState | nu
  * `addresses` are its addresses on every network (network identity, D28).
  */
 export function inspectSpawned(
-  containerId: string, run: (args: string[]) => string = dockerOut, network: string = SHARED_NETWORK,
+  containerId: string, run: (args: string[]) => string, network: string,
 ): { pid: number; address: string | null; addresses: string[] } {
   try {
     const out = run(['inspect', '-f', '{{.State.Pid}} {{json .NetworkSettings.Networks}}', containerId]).trim();
@@ -454,7 +453,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       this.osApiBase = this.osApiBase.replace(/(127\.0\.0\.1|localhost)/, this.shellHostname);
     }
     void opts.baseRootfs; // unused — containers bring their own rootfs via the image
-    this.ensureNetwork();
     this.resolveVolumeNames();
     this.systemTree = resolveSystemTree({ dataVolume: this.appDataVolume, nodeModulesVolume: this.nodeModulesVolume });
     if (this.systemTree.kind === 'release') console.log(`[ContainerRunner] system tree = release ${this.systemTree.releaseId} (read-only, ${this.appDataVolume})`);
@@ -556,7 +554,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return {
       dataDir: this.dataDir,
       appDataVolume: this.appDataVolume,
-      network: SHARED_NETWORK,
+      network: this.sharedNetwork(),
       osApiBase: this.osApiBase,
       shellHostname: this.shellHostname,
       systemTree: this.systemTree,
@@ -657,7 +655,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // accounting) and the address the lifecycle calls are bound to. No
     // address on the shared network = the destination can't be bound to this
     // container, so the token is never sent and the start fails.
-    const dialNetwork = term?.name ?? SHARED_NETWORK;
+    const dialNetwork = term?.name ?? this.sharedNetwork();
     const { pid, address, addresses } = inspectSpawned(containerId, dockerOut, dialNetwork);
 
     const tracked: TrackedContainer = {
@@ -935,7 +933,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // env (read by bashrc.aura.sh below) keeps the override discoverable
       // even when something resets `hostname`.
       '--hostname', appId,
-      ...containerNetworkArgs({ network: SHARED_NETWORK, term, alias: hostname }),
+      ...containerNetworkArgs({ network: this.sharedNetwork(), term, alias: hostname }),
       // No raw sockets: its address can't be forged on a shell network (D28, D88 S1).
       ...rawSocketArgs(),
       // Lets InstanceTokens re-learn the nonce of a container adopted after a
@@ -998,7 +996,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '-e', `APP_INSTANCE_ID=${instanceId}`,
       '-e', `APP_PORT=${port}`,
       // A Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8).
-      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname })}`,
+      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() })}`,
       '-e', `AURA_LAYER_TAG=[ctnr]`,
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
@@ -1056,7 +1054,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // D89 B4: a strict relay mode (app-sdk shell-peer); nothing in the default `warn`.
       ...Object.entries(relayStrictEnv()).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       // A Terminal's private listen subnet and shell peer (spawn/networkArgs.ts, D58).
-      ...containerNetworkEnv({ term, shellHostname: this.shellHostname }),
+      ...containerNetworkEnv({ term, shellName: this.shellName() }),
       // The process identity (spawn/identityArgs.ts): root, or the installation's app uid (P5-3).
       ...containerIdentityArgs(ctx.identity, { appDataVolume, instanceId }),
       // A System Terminal is its user's session host (spawn/sessionArgs.ts, stream T, D69).
@@ -1135,6 +1133,21 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // a misconfigured scope; the bind will probably fail at container start.
     console.warn(`[ContainerRunner] unrecognised appDir prefix for ${appId}: ${ctxAppDir} — falling back to plain bind`);
     return ['-v', `${ctxAppDir}:${target}${ro ? ':ro' : ''}`];
+  }
+
+  /**
+   * D121 O3: this installation's network, `aura-<scope>-net` (created with its ownership labels by the installer /
+   * compose / release-ctl, never by the runner); throws without an ownership identity: nothing joins a guessed network.
+   */
+  private sharedNetwork(): string {
+    if (!this.ownedBy) throw new Error('the container runner has no ownership identity: no shared network (D121)');
+    return sharedNetworkName(this.ownedBy.scope());
+  }
+
+  /** D121 O3: the shell's own container name, `aura-<scope>-shell` (its DNS name on a Terminal network). */
+  private shellName(): string {
+    if (!this.ownedBy) throw new Error('the container runner has no ownership identity: no shell name (D121)');
+    return shellContainerName(this.ownedBy.scope());
   }
 
   /** D121 O6: the instance's scoped container name (its docker handle); throws without an ownership identity. */
@@ -1398,7 +1411,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         ownerLabel: inspect.Config?.Labels?.[OWNER_LABEL],
         // The survivor's own address and lifecycle secret, read from the very
         // container inspected here (absent on containers from before tokens).
-        address: networks?.[termNet ?? SHARED_NETWORK]?.IPAddress || undefined,
+        address: networks?.[termNet ?? this.sharedNetwork()]?.IPAddress || undefined,
         addresses: networkAddresses(networks),
         ...(termNet ? { dialByAddress: true } : {}),
         // A session host has none in its env: the kernel's own copy (spawn/sessionArgs.ts).
@@ -1765,7 +1778,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       'run', '--rm', '--name', builderName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
       // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `provision/${appId}`, app: appId }),
-      '--network', SHARED_NETWORK, ...rawSocketArgs(),
+      '--network', this.sharedNetwork(), ...rawSocketArgs(),
       // Install scripts run here (option C): they gain nothing from a setuid binary of the image.
       '--security-opt', 'no-new-privileges',
       ...limitArgs(limits),
@@ -1804,7 +1817,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
 
   /** What a port forwarder is created with (the module's `endpoints`, 5b-2 D-P). */
   forwarderFacts(): ForwarderFacts {
-    return { image: BASE_IMAGE, network: SHARED_NETWORK, rawSocketArgs: rawSocketArgs() };
+    return { image: BASE_IMAGE, network: this.sharedNetwork(), rawSocketArgs: rawSocketArgs() };
   }
 
   /** A process in a running associated workload (`workloads.exec`, 5b-2 D-X): an Engine exec in its container. */
@@ -1831,6 +1844,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.broker ??= new SessionBroker({
       engine: this.engineClient, engineSession, image: BASE_IMAGE, dataDir: this.dataDir, appDataVolume: this.appDataVolume,
       dockerCli: () => { const p = join(toolchainMirrorBin(this.dataDir), 'docker'); return existsSync(p) ? p : null; },
+      // D121 O3/C9: the broker's scoped name and ownership labels (kind session-broker); none without an identity.
+      name: () => { if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)'); return sessionBrokerName(this.ownedBy.scope()); },
+      owner: () => {
+        if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)');
+        return { systemId: this.ownedBy.systemId(), labels: this.ownershipLabelArgs({ kind: 'session-broker', logical: 'session-broker' }) };
+      },
     });
     return { engine: this.engineClient, broker: this.broker };
   }
@@ -1899,20 +1918,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   onExit(instanceId: string, cb: (code: number | null) => void): void {
     const tracked = this.containers.get(instanceId);
     if (tracked) tracked.exitCb = cb;
-  }
-
-  // ─── One-time setup: ensure the shared docker network exists ──────────
-  private ensureNetwork(): void {
-    try {
-      execSync(`docker network inspect ${SHARED_NETWORK}`, { stdio: 'ignore', timeout: 5_000 });
-    } catch {
-      try {
-        execSync(`docker network create ${SHARED_NETWORK}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] created shared docker network: ${SHARED_NETWORK}`);
-      } catch (err) {
-        console.warn(`[ContainerRunner] could not create ${SHARED_NETWORK}: ${(err as Error).message}. Set AURA_DOCKER_NETWORK or create it manually.`);
-      }
-    }
   }
 
   // ─── Volume-name resolution ───────────────────────────────────────────

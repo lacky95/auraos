@@ -258,11 +258,13 @@ export type RuntimeRefusalCode =
  * installation blocks the operation, named in `resource`. `duplicate-identity`:
  * another workload of this systemId runs on the same infrastructure (D-7).
  * `reidentify-would-orphan`: reidentify refused (D-8). `adopt-active-owner`:
- * the resource belongs to another active Aura (D-6).
+ * the resource belongs to another active Aura (D-6). `master-unresolved`: no single
+ * running, verified master of this systemId (OQ-7, `container/master.ts`).
  */
 export type RuntimeOwnershipCode =
   | 'runtime-ownership-foreign' | 'runtime-ownership-ambiguous' | 'runtime-ownership-collision'
-  | 'runtime-duplicate-identity' | 'runtime-reidentify-would-orphan' | 'runtime-adopt-active-owner';
+  | 'runtime-duplicate-identity' | 'runtime-reidentify-would-orphan' | 'runtime-adopt-active-owner'
+  | 'runtime-master-unresolved';
 
 /** The resource an ownership refusal names (display name and opaque ref; never proof of anything). */
 export interface RuntimeRefusalResource { ref: string; name: string; kind: string; class: string; reason: string; systemId?: string }
@@ -299,6 +301,7 @@ export const CATEGORY_OF_CODE: Readonly<Record<RuntimeRefusalCode, RuntimeErrorC
   'runtime-duplicate-identity': 'runtime-unavailable',
   'runtime-reidentify-would-orphan': 'conflict',
   'runtime-adopt-active-owner': 'conflict',
+  'runtime-master-unresolved': 'runtime-unavailable',
 });
 
 /**

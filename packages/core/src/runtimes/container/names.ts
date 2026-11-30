@@ -61,3 +61,44 @@ export function instanceAlias(instanceId: string): string {
 export function sidecarAlias(instanceId: string, name: string): string {
   return `aura-${instanceId}--${name}`;
 }
+
+// ─── Installation-scoped names of the bootstrap and shared resources (D121 O3, D-3/D-9) ─────────────────────
+// The one place for them (O11's rename step, install.sh/compose, release-ctl, the updater use the same rule):
+// each equals the ownership resolver's `physicalName(kind, logical, scope)` (tested). Names are handles, never
+// proof of ownership: every use still verifies the D-11 labels.
+
+/** The installation network every workload and the shell join, `aura-<scope>-net` (= `physicalName('network', 'net', …)`). */
+export const sharedNetworkName = (scope: string): string => scoped(scope, 'net');
+
+/** A user's private Terminal network (D58), `aura-<scope>-term-<userId>` (logical `term/<userId>`). */
+export const termNetworkName = (scope: string, userId: string): string => scoped(scope, `term-${userId}`);
+
+/** An instance's workload network (D107), `aura-<scope>-inst-<instanceId>` (logical `inst/<instanceId>`). */
+export const instanceNetworkName = (scope: string, instanceId: string): string => scoped(scope, `inst-${instanceId}`);
+
+/** The master (shell) container, `aura-<scope>-shell`. A handle for host tools after `resolveMasterTarget` verified it. */
+export const shellContainerName = (scope: string): string => scoped(scope, 'shell');
+
+/** The session broker container (C9), `aura-<scope>-session-broker`. */
+export const sessionBrokerName = (scope: string): string => scoped(scope, 'session-broker');
+
+/** An installation-owned volume, `aura-<scope>-<logical>` (`app-data`, `node-modules`). */
+export const volumeName = (scope: string, logical: string): string => scoped(scope, logical);
+
+/** The Compose project of the installation, `aura-<scope>` (= ownership.ts `composeProject`). */
+export const composeProjectName = (scope: string): string => {
+  if (!SCOPE.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
+  return `aura-${scope}`;
+};
+
+/** An installation-specific image repository, `aura-<scope>-<logical>` (lower-case; `shell`, `app-<appId>`). Shared base images stay unscoped (D-10). */
+export const imageRepository = (scope: string, logical: string): string => {
+  if (!SCOPE.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
+  return `aura-${scope}-${logical.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')}`;
+};
+
+/** The physical scope a name of this installation starts with (`aura-<scope>-…`), or null. Parsing only, never proof. */
+export function scopeOfName(name: string): string | null {
+  const m = /^aura-([0-9a-f]{8})-/.exec(name);
+  return m ? m[1]! : null;
+}

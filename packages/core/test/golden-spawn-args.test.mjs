@@ -59,7 +59,7 @@ const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'golden', 'spawn-ar
 const SOCKET = '/var/run/docker.sock';
 
 // Module-level constants (network name) are read at import: set the env first.
-process.env['AURA_DOCKER_NETWORK'] = 'golden-net';
+// D121 O3: the shared network is aura-<scope>-net from the ownership identity (AURA_DOCKER_NETWORK is not read).
 process.env['AURA_APP_DATA_VOLUME'] = 'golden_app-data';
 process.env['AURA_NODE_MODULES_VOLUME'] = 'golden_node-modules';
 process.env['AURA_SHELL_HOSTNAME'] = 'golden-shell';
@@ -142,7 +142,7 @@ const FIXTURES = [
     ctx: { owner: 'default', home: privateHome('default') },
     contextEnv: { AURA_LISTEN_SUBNET: '0.0.0.0/0' },
     volumes: [],
-    term: { name: 'aura-term-default', subnet: '172.30.0.0/16' },
+    term: { name: `aura-${deriveScope(GOLDEN_SYSTEM_ID)}-term-default`, subnet: '172.30.0.0/16' },
   },
   {
     // Stream T (D69): the System Terminal as its user's session host: the
@@ -154,7 +154,7 @@ const FIXTURES = [
     ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' }, home: privateHome('default') },
     contextEnv: {},
     volumes: [],
-    term: { name: 'aura-term-default', subnet: '172.30.0.0/16' },
+    term: { name: `aura-${deriveScope(GOLDEN_SYSTEM_ID)}-term-default`, subnet: '172.30.0.0/16' },
   },
   {
     // Stream A (P5-3): an installation with runAs: app. --user, cap-drop ALL,

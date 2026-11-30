@@ -11,14 +11,16 @@ import { spawnSync } from 'node:child_process';
 
 import { InstanceNetworks, TermNetworks, termNetworkName, TERM_NETWORK_CONTAINER_LABEL } from '../dist/runtimes/container/networks.js';
 import {
-  TERMINAL_APP_ID, containerNetworkArgs, containerNetworkEnv, containerShellBase, terminalNetworkUser,
+  TERMINAL_APP_ID, containerNetworkArgs, containerNetworkEnv, containerShellBase, hostSafeTermNetwork, terminalNetworkUser,
 } from '../dist/runtimes/spawn/networkArgs.js';
 import { LISTEN_HOST_SHELL } from '../dist/builds/provisioning.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ownershipMetadata } from '../dist/runtimes/ownership.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 /** D121: this installation's systemId, and another installation's. */
 const SID = '11111111-2222-4333-8444-555555555555';
+const SC = deriveScope(SID);
 const OTHER = '99999999-2222-4333-8444-555555555555';
 const OWNER = { systemId: () => SID };
 /** A Terminal network of installation `systemId` for `user` (D121 F6 labels). */
@@ -60,19 +62,20 @@ function fakeDocker({ networks = {}, shellNets = ['aura-net'], failCreate = null
   return { docker, calls, networks, shellNets };
 }
 
-test('termNetworkName: aura-term-<userId>, only for a valid user id', () => {
-  assert.equal(termNetworkName('default'), 'aura-term-default');
-  assert.equal(termNetworkName('u-2.x'), 'aura-term-u-2.x');
-  for (const bad of ['', 'Owner', '../x', 'a b', '-x', 'x'.repeat(65)]) assert.throws(() => termNetworkName(bad));
+test('termNetworkName: aura-<scope>-term-<userId> (D121 O3), only for a valid user id and scope', () => {
+  assert.equal(termNetworkName(SC, 'default'), `aura-${SC}-term-default`);
+  assert.equal(termNetworkName(SC, 'u-2.x'), `aura-${SC}-term-u-2.x`);
+  for (const bad of ['', 'Owner', '../x', 'a b', '-x', 'x'.repeat(65)]) assert.throws(() => termNetworkName(SC, bad));
+  for (const bad of ['', '*', 'ABCDEF12', '1a2b3c4', '../x']) assert.throws(() => termNetworkName(bad, 'default'));
 });
 
 test('ensure creates the user network --internal and labelled, and the shell joins it', () => {
   const f = fakeDocker();
   const nets = new TermNetworks(() => 'shell-id', f.docker, OWNER);
-  assert.deepEqual(nets.ensure('default'), { name: 'aura-term-default', subnet: '172.30.0.0/16' });
+  assert.deepEqual(nets.ensure('default'), { name: `aura-${SC}-term-default`, subnet: '172.30.0.0/16' });
   assert.ok(f.calls.includes(`network create --internal --label aura.term.user=default --label aura.system-id=${SID} --label aura.managed-by=auraos `
-    + '--label aura.kind=network --label aura.logical=term/default --label aura.contract=1 --label aura.owner=default aura-term-default'));
-  assert.ok(f.calls.includes('network connect aura-term-default shell-id'));
+    + `--label aura.kind=network --label aura.logical=term/default --label aura.contract=1 --label aura.owner=default aura-${SC}-term-default`));
+  assert.ok(f.calls.includes(`network connect aura-${SC}-term-default shell-id`));
   // Again: nothing created or connected twice.
   const before = f.calls.length;
   nets.ensure('default');
@@ -91,46 +94,46 @@ test('ensure fails closed on a network it must not use', () => {
     [owned({ internal: true, user: 'default', subnets: ['172.30.0.0/16'] }, 'u2'), /another logical resource/],
   ];
   for (const [net, re] of cases) {
-    const f = fakeDocker({ networks: { 'aura-term-default': net } });
+    const f = fakeDocker({ networks: { [`aura-${SC}-term-default`]: net } });
     assert.throws(() => new TermNetworks(() => 'shell', f.docker, OWNER).ensure('default'), re);
     assert.ok(!f.calls.some((c) => c.startsWith('network connect')), 'the shell never joins a refused network');
   }
   const noShell = fakeDocker();
   assert.throws(() => new TermNetworks(() => null, noShell.docker, OWNER).ensure('default'), /own container is unknown/);
   const createFails = fakeDocker({ failCreate: 'permission denied' });
-  assert.throws(() => new TermNetworks(() => 'shell', createFails.docker, OWNER).ensure('default'), /cannot create aura-term-default/);
+  assert.throws(() => new TermNetworks(() => 'shell', createFails.docker, OWNER).ensure('default'), new RegExp(`cannot create aura-${SC}-term-default`));
   const noIdentity = fakeDocker();
   assert.throws(() => new TermNetworks(() => 'shell', noIdentity.docker).ensure('default'), /no ownership identity/);
   assert.ok(!noIdentity.calls.some((c) => c.startsWith('network create')), 'nothing is created unlabelled');
 });
 
 test('ensure tolerates a concurrent create of the same network', () => {
-  const f = fakeDocker({ failCreate: 'network with name aura-term-default already exists' });
+  const f = fakeDocker({ failCreate: `network with name aura-${SC}-term-default already exists` });
   // The racing creator made it: the inspect after the failed create finds it.
   const docker = (args) => {
-    if (args[0] === 'network' && args[1] === 'create') f.networks['aura-term-default'] = owned({ internal: true, user: 'default', subnets: ['172.31.0.0/16'] });
+    if (args[0] === 'network' && args[1] === 'create') f.networks[`aura-${SC}-term-default`] = owned({ internal: true, user: 'default', subnets: ['172.31.0.0/16'] });
     return f.docker(args);
   };
-  assert.deepEqual(new TermNetworks(() => 'shell', docker, OWNER).ensure('default'), { name: 'aura-term-default', subnet: '172.31.0.0/16' });
+  assert.deepEqual(new TermNetworks(() => 'shell', docker, OWNER).ensure('default'), { name: `aura-${SC}-term-default`, subnet: '172.31.0.0/16' });
 });
 
 test('joinExisting: at boot the shell joins every internal Terminal network it is not on', () => {
   const f = fakeDocker({
     networks: {
-      'aura-term-default': owned({ internal: true, user: 'default', subnets: ['172.30.0.0/16'] }),
-      'aura-term-u2': owned({ internal: true, user: 'u2', subnets: ['172.31.0.0/16'] }),
-      'aura-term-open': owned({ internal: false, user: 'open', subnets: ['172.32.0.0/16'] }),
+      [`aura-${SC}-term-default`]: owned({ internal: true, user: 'default', subnets: ['172.30.0.0/16'] }),
+      [`aura-${SC}-term-u2`]: owned({ internal: true, user: 'u2', subnets: ['172.31.0.0/16'] }),
+      [`aura-${SC}-term-open`]: owned({ internal: false, user: 'open', subnets: ['172.32.0.0/16'] }),
       // D121 (F6): never joined: another installation's, a legacy unlabelled one, and a half-labelled own one.
-      'aura-term-other': owned({ internal: true, user: 'other', subnets: ['172.33.0.0/16'] }, 'other', OTHER),
-      'aura-term-legacy': { internal: true, user: 'legacy', subnets: ['172.34.0.0/16'] },
-      'aura-term-half': (() => { const n = owned({ internal: true, user: 'half', subnets: ['172.35.0.0/16'] }); delete n.labels['aura.contract']; return n; })(),
+      [`aura-${SC}-term-other`]: owned({ internal: true, user: 'other', subnets: ['172.33.0.0/16'] }, 'other', OTHER),
+      [`aura-${SC}-term-legacy`]: { internal: true, user: 'legacy', subnets: ['172.34.0.0/16'] },
+      [`aura-${SC}-term-half`]: (() => { const n = owned({ internal: true, user: 'half', subnets: ['172.35.0.0/16'] }); delete n.labels['aura.contract']; return n; })(),
     },
-    shellNets: ['aura-net', 'aura-term-u2'],
+    shellNets: ['aura-net', `aura-${SC}-term-u2`],
   });
   new TermNetworks(() => 'shell', f.docker, OWNER).joinExisting();
-  assert.deepEqual(f.calls.filter((c) => c.startsWith('network connect')), ['network connect aura-term-default shell']);
+  assert.deepEqual(f.calls.filter((c) => c.startsWith('network connect')), [`network connect aura-${SC}-term-default shell`]);
   // Without an identity nothing is listed or joined.
-  const g = fakeDocker({ networks: { 'aura-term-default': owned({ internal: true, user: 'default', subnets: ['172.30.0.0/16'] }) } });
+  const g = fakeDocker({ networks: { [`aura-${SC}-term-default`]: owned({ internal: true, user: 'default', subnets: ['172.30.0.0/16'] }) } });
   new TermNetworks(() => 'shell', g.docker).joinExisting();
   assert.equal(g.calls.filter((c) => c.startsWith('network connect')).length, 0);
 });
@@ -147,22 +150,22 @@ test('only the built-in System Terminal gets a private network; an unclaimed poo
 
 test('network argv: two networks, the shared one with gateway priority; env after the context env', () => {
   assert.deepEqual(containerNetworkArgs({ network: 'aura-net' }), ['--network', 'aura-net']);
-  assert.deepEqual(containerNetworkEnv({ shellHostname: 'aura-shell' }), []);
-  const term = { name: 'aura-term-default', subnet: '172.30.0.0/16' };
+  assert.deepEqual(containerNetworkEnv({ shellName: `aura-${SC}-shell` }), []);
+  const term = { name: `aura-${SC}-term-default`, subnet: '172.30.0.0/16' };
   assert.deepEqual(containerNetworkArgs({ network: 'aura-net', term }), [
-    '--network', 'name=aura-term-default',
+    '--network', `name=aura-${SC}-term-default`,
     '--network', 'name=aura-net,gw-priority=1',
-    '--label', `${TERM_NETWORK_CONTAINER_LABEL}=aura-term-default`,
+    '--label', `${TERM_NETWORK_CONTAINER_LABEL}=aura-${SC}-term-default`,
   ]);
   // D121 O6: the instance's alias on each of its networks (its container name is scoped).
   assert.deepEqual(containerNetworkArgs({ network: 'aura-net', alias: 'aura-x-1' }), ['--network', 'aura-net', '--network-alias', 'aura-x-1']);
   assert.deepEqual(containerNetworkArgs({ network: 'aura-net', term, alias: 'aura-x-1' }).slice(0, 4), [
-    '--network', 'name=aura-term-default,alias=aura-x-1',
+    '--network', `name=aura-${SC}-term-default,alias=aura-x-1`,
     '--network', 'name=aura-net,gw-priority=1,alias=aura-x-1',
   ]);
-  assert.deepEqual(containerNetworkEnv({ term, shellHostname: 'aura-shell' }), [
+  assert.deepEqual(containerNetworkEnv({ term, shellName: `aura-${SC}-shell` }), [
     '-e', 'AURA_LISTEN_SUBNET=172.30.0.0/16',
-    '-e', 'AURA_SHELL_PEERS=aura-shell.aura-term-default',
+    '-e', `AURA_SHELL_PEERS=aura-${SC}-shell.aura-${SC}-term-default`,
   ]);
 });
 
@@ -231,12 +234,19 @@ test('adoption after a shell restart keeps the Terminal dialled at its private a
 
 
 test('D89 B8: a Terminal names the shell by its private-network name; every other app keeps OS_API_BASE', () => {
-  const term = { name: 'aura-term-default', subnet: '172.30.0.0/16' };
-  assert.equal(containerShellBase({ osApiBase: 'http://aura-shell:3000', shellHostname: 'aura-shell' }), 'http://aura-shell:3000');
-  assert.equal(containerShellBase({ osApiBase: 'http://aura-shell:3000', term, shellHostname: 'aura-shell' }), 'http://aura-shell.aura-term-default:3000');
-  // A base that does not name the shell (a custom setup) is left alone; so is a network the shell's host policy would refuse.
-  assert.equal(containerShellBase({ osApiBase: 'http://aura-shell:3000', term: { name: 'aura-term-u.x', subnet: term.subnet }, shellHostname: 'aura-shell' }), 'http://aura-shell:3000');
-  assert.equal(containerShellBase({ osApiBase: 'http://10.0.0.5:3000', term, shellHostname: 'aura-shell' }), 'http://10.0.0.5:3000');
+  const term = { name: `aura-${SC}-term-default`, subnet: '172.30.0.0/16' };
+  const o = { osApiBase: 'http://aura-shell:3000', shellHostname: 'aura-shell', shellName: `aura-${SC}-shell` };
+  assert.equal(containerShellBase(o), 'http://aura-shell:3000');
+  assert.equal(containerShellBase({ ...o, term }), `http://aura-${SC}-shell.aura-${SC}-term-default:3000`);
+  // A base that does not name the shell (a custom setup) is left alone; so is a network the shell's host policy would refuse:
+  // a dot, another installation's scope, the legacy unscoped name, a shell name that is not scoped (D121 O3).
+  for (const name of [`aura-${SC}-term-u.x`, 'aura-9f9f9f9f-term-default', 'aura-term-default']) {
+    assert.equal(containerShellBase({ ...o, term: { name, subnet: term.subnet } }), 'http://aura-shell:3000', name);
+  }
+  assert.equal(containerShellBase({ ...o, term, shellName: 'aura-shell' }), 'http://aura-shell:3000');
+  assert.equal(containerShellBase({ ...o, osApiBase: 'http://10.0.0.5:3000', term }), 'http://10.0.0.5:3000');
+  assert.equal(hostSafeTermNetwork(`aura-${SC}-shell`, `aura-${SC}-term-default`), true);
+  assert.equal(hostSafeTermNetwork(`aura-${SC}-shell`, `aura-${SC}-inst-default`), false);
 });
 
 test('D121 O6: an instance joins its own workload network at its alias; the shell joins it plainly', () => {
@@ -258,5 +268,6 @@ test('D121 O6: an instance joins its own workload network at its alias; the shel
   };
   const name = new InstanceNetworks(() => 'shell-ctr', docker, OWNER).ensure('io.x.app-1', 'aura-0123abcd-io.x.app-1', 'aura-io.x.app-1');
   const connects = calls.filter((a) => a[0] === 'network' && a[1] === 'connect').map((a) => a.slice(2));
+  assert.equal(name, `aura-${SC}-inst-io.x.app-1`, 'D121 O3: the scoped instance network');
   assert.deepEqual(connects, [[name, 'shell-ctr'], ['--alias', 'aura-io.x.app-1', name, 'aura-0123abcd-io.x.app-1']]);
 });

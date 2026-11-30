@@ -1,4 +1,4 @@
-.PHONY: aura-base up down restart logs ps
+.PHONY: aura-base identity up down restart logs ps
 
 ## aura-base — build the sibling-container image that ContainerRunner spawns
 ## from (the `aura-base` stage of the Dockerfile). `docker compose up` builds
@@ -7,8 +7,13 @@
 aura-base:
 	docker compose build aura-base
 
+## identity — D121 O3: the installation identity in .env (AURA_SYSTEM_ID, AURA_SCOPE, COMPOSE_PROJECT_NAME=aura-<scope>),
+## created once before any installation-owned resource; the compose file names everything aura-<scope>-<logical>.
+identity:
+	@sh os/install/identity-env.sh .env
+
 ## up — bring AuraOS up; compose builds aura-base first (depends_on).
-up:
+up: identity
 	docker compose up -d --build aura-os
 
 down:

@@ -90,6 +90,7 @@ export const RUNTIME_CODE_TEXT = {
   'runtime-duplicate-identity': { why: 'Another Aura with the same systemId runs on this runtime infrastructure (a copy that was not reidentified). The runtime is unavailable; running workloads keep running (D121 D-7).', fix: 'On the COPY: `aura system reidentify`, then restart it.' },
   'runtime-reidentify-would-orphan': { why: 'Runtime resources of the current systemId exist on this infrastructure; reidentifying would orphan them (D121 D-8).', fix: '`aura system reidentify --preview` lists them. Reidentify the copy instead, or pass `--orphan-runtime` with owner authentication.' },
   'runtime-adopt-active-owner': { why: 'The resource belongs to another Aura installation that is still active (D121 D-6).', fix: 'Release it on that installation, or decommission it, before adopting.' },
+  'runtime-master-unresolved': { why: 'No single running master (shell container) verifies for this systemId by its ownership labels (D121 OQ-7); a name is never used.', fix: 'Check the installation runs; on a daemon with several installations pass `--system-id <id>`; `aura runtime ownership` lists what verifies.' },
 };
 
 /** Every setup code (core setup/contracts.ts `SETUP_ERROR_CODES`, D108). */

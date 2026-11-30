@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import {
-  ensureSystemIdentity, localSystemId, qualifiedRef, reidentifySystem, resetSystemIdCache, systemIdentityFile, systemKeyFile,
+  ensureSystemIdentity, declaredSystemId, SystemIdentityMismatchError, localSystemId, qualifiedRef, reidentifySystem, resetSystemIdCache, systemIdentityFile, systemKeyFile,
 } from '../dist/system/systemIdentity.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -303,4 +303,20 @@ test('reidentify refuses, changing nothing, while a Valkey serves the data dir o
   } finally { await kv.close(); }
   assert.deepEqual(file(orig.dir, 'aura', 'secrets', 'identity.key'), before);
   assert.equal(existsSync(nextIdentityKeyFile(defaultIdentityKeyFile(orig.dir))), false);
+});
+
+test('D121 D-9: a declared systemId is used at first boot (nothing minted), kept, and a mismatch fails closed', () => {
+  const dir = fresh();
+  const D = '11111111-2222-4333-8444-555555555555';
+  assert.equal(ensureSystemIdentity(dir, Date.now, D).systemId, D, 'created under the declared id');
+  assert.equal(ensureSystemIdentity(dir, Date.now, D).systemId, D, 'a retry or restart keeps it');
+  assert.equal(ensureSystemIdentity(dir, Date.now, null).systemId, D, 'no declaration: the persisted id');
+  assert.throws(() => ensureSystemIdentity(dir, Date.now, '99999999-8888-4777-8666-555555555555'),
+    (e) => e instanceof SystemIdentityMismatchError && e.code === 'system-identity-mismatch' && e.persisted === D);
+  assert.equal(JSON.parse(readFileSync(systemIdentityFile(dir), 'utf8')).systemId, D, 'nothing was overwritten');
+  assert.equal(declaredSystemId({}), null);
+  assert.equal(declaredSystemId({ AURA_SYSTEM_ID: '' }), null);
+  assert.equal(declaredSystemId({ AURA_SYSTEM_ID: D }), D);
+  assert.throws(() => declaredSystemId({ AURA_SYSTEM_ID: 'aura' }), SystemIdentityMismatchError);
+  rmSync(dir, { recursive: true, force: true });
 });
