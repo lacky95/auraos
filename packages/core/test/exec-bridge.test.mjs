@@ -153,6 +153,7 @@ function defaultContext(req) {
   };
 }
 
+const BROKER_SID = '11111111-2222-4333-8444-555555555555';
 function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = [], log = null, context = defaultContext } = {}) {
   const instances = new Map([['io.test.app-1', { appId: 'io.test.app', instanceId: 'io.test.app-1', state: 'resumed' }]]);
   const dir = mkdtempSync(join(tmpdir(), 'broker-'));
@@ -161,8 +162,11 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
   const docker = [];
   const broker = engine ? new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'aura_aura-app-data',
-    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? 'true session-broker' : ''; },
+    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? `true session-broker ${BROKER_SID}` : ''; },
     helperBinary: async () => helper,
+    // D121 O3/C9: the scoped name and the installation's labels, handed in by the container runtime.
+    name: () => 'aura-0123abcd-session-broker',
+    owner: () => ({ systemId: BROKER_SID, labels: ['--label', `aura.system-id=${BROKER_SID}`] }),
   }) : null;
   // The container module's groups over the engine (5b-2 D-X): the bridge holds no engine itself.
   const container = sandbox === 'container' && engine;
@@ -210,7 +214,7 @@ test('TTY session: in the running app as the user, with the Private Home (D74, J
   let out = '';
   const s = await bridge.openSession('io.test.app-1', open, (ch, d) => { assert.equal(ch, 1); out += d; }, owner);
   const e = enterOf(eng);
-  assert.equal(e.container, 'aura-session-broker', 'one exec in the broker, never a new container');
+  assert.equal(e.container, 'aura-0123abcd-session-broker', 'one exec in the (scoped) broker, never a new container');
   assert.equal(e.spec.User, '0');
   assert.equal(e.spec.Tty, true);
   assert.equal(e.spec.Cmd.length, 3);

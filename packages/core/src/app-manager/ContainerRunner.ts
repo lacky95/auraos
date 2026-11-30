@@ -16,7 +16,7 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
-import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/container/names.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/container/names.js';
 import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
@@ -1844,6 +1844,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.broker ??= new SessionBroker({
       engine: this.engineClient, engineSession, image: BASE_IMAGE, dataDir: this.dataDir, appDataVolume: this.appDataVolume,
       dockerCli: () => { const p = join(toolchainMirrorBin(this.dataDir), 'docker'); return existsSync(p) ? p : null; },
+      // D121 O3/C9: the broker's scoped name and ownership labels (kind session-broker); none without an identity.
+      name: () => { if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)'); return sessionBrokerName(this.ownedBy.scope()); },
+      owner: () => {
+        if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)');
+        return { systemId: this.ownedBy.systemId(), labels: this.ownershipLabelArgs({ kind: 'session-broker', logical: 'session-broker' }) };
+      },
     });
     return { engine: this.engineClient, broker: this.broker };
   }
