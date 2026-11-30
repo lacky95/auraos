@@ -2,8 +2,8 @@
 // user about a background process left without a window. Only the last
 // activity of THAT instance counts (every window and flight of it); an app
 // without a background process still stops with its last window, and a
-// flight takeoff or landing is no close at all. As intent-dispatch and
-// app-preview do, the prototype methods run against a small fake `this`.
+// flight takeoff or landing is no close at all. The activities module (D1)
+// runs over fake lifecycle ports, the flight module (D2) over its flight port.
 //
 //   node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AppManager } from '../dist/app-manager/AppManager.js';
+import { createActivityService } from '../dist/activities/index.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
 import { createFlightTracker } from '../dist/flight/index.js';
 
@@ -21,36 +22,35 @@ const FG = { id: 'io.fg.app', name: 'Fg', componentType: 'activity', activityMod
 
 function fakeManager() {
   const running = new Set();
-  const fake = {
-    activities: new Map(),
-    stops: [],
-    registry: { getById: (id) => [BG, FG].find((m) => m.id === id) },
-    runnerOf: () => ({ callOptionalLifecycle: async () => undefined, isRunning: (id) => running.has(id) }),
-    async stop(id) { fake.stops.push(id); running.delete(id); },
-    run(id) { running.add(id); },
-    open(activityId, appId, instanceId) {
-      fake.activities.set(activityId, { activityId, appId, parentInstanceId: instanceId, path: '/', presentation: 'window', createdAt: new Date(), lastTransitionAt: new Date(), taskId: instanceId });
+  const manifests = (id) => [BG, FG].find((m) => m.id === id);
+  const stops = [];
+  // The activities module (D1) over fake lifecycle ports, and the flight module (D2) over its flight port, as the AppManager wires them.
+  const activities = createActivityService({
+    lifecycle: {
+      // Instance `<appId>-<n>` of the app; a plain user-owned instance.
+      getInstance: (id) => ({ instanceId: id, appId: id.replace(/-\d+$/, ''), state: 'resumed', inPool: false }),
+      getInstancesByApp: () => [],
+      callOptionalLifecycle: async () => undefined,
+      isRunning: (id) => running.has(id),
+      async stop(id) { stops.push(id); running.delete(id); },
     },
-  };
-  // The flight module (D2) over the fake's activity table, as the AppManager wires it.
-  fake.flight = createFlightTracker({
-    activities: {
-      getActivity: (id) => fake.activities.get(id),
-      getAllActivities: () => [...fake.activities.values()],
-      setFlight: (id, flight) => {
-        const a = fake.activities.get(id);
-        if (!a) return false;
-        if (flight) { a.presentation = 'flight'; a.flight = flight; } else { a.presentation = 'window'; delete a.flight; }
-        return true;
-      },
-      setTitle: (id, title) => { const a = fake.activities.get(id); if (a) a.title = title; return !!a; },
-    },
-    catalog: { getManifest: (id) => fake.registry.getById(id) },
+    catalog: { getManifest: manifests },
+    services: {}, previews: {}, flight: null,
   });
-  for (const name of ['closeActivity', 'getActivitiesByInstance', 'getActivity', 'takeOffActivity', 'landFlight']) {
-    fake[name] = AppManager.prototype[name].bind(fake);
-  }
-  return fake;
+  const flight = createFlightTracker({ activities: activities.flightPort, catalog: { getManifest: manifests } });
+  return {
+    stops,
+    run(id) { running.add(id); },
+    // A window opened as the shell does (its id is the instance's next one).
+    async open(activityId, appId, instanceId) {
+      const a = await activities.openActivity(instanceId);
+      assert.deepEqual([a.activityId, a.appId], [activityId, appId]);
+    },
+    closeActivity: (id) => activities.closeActivity(id),
+    getActivitiesByInstance: (id) => activities.getActivitiesByInstance(id),
+    takeOffActivity: (id, init) => flight.takeOffActivity(id, init),
+    landFlight: (id) => flight.landFlight(id),
+  };
 }
 
 function closedEvents() {
@@ -63,7 +63,7 @@ function closedEvents() {
 test('the last window of a background app: last of its instance, the instance keeps running', async () => {
   const m = fakeManager();
   m.run('io.bg.app-1');
-  m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
+  await m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
   const ev = closedEvents();
   const r = await m.closeActivity('io.bg.app-1#a1');
   ev.off();
@@ -79,7 +79,7 @@ test('the last window of a background app: last of its instance, the instance ke
 test('an app without a background process still stops with its last window (unchanged)', async () => {
   const m = fakeManager();
   m.run('io.fg.app-1');
-  m.open('io.fg.app-1#a1', FG.id, 'io.fg.app-1');
+  await m.open('io.fg.app-1#a1', FG.id, 'io.fg.app-1');
   const r = await m.closeActivity('io.fg.app-1#a1');
   assert.equal(r.lastOfInstance, true);
   assert.equal(r.instanceStopped, true);
@@ -90,9 +90,9 @@ test('an app without a background process still stops with its last window (unch
 test('not the last: another window of the same instance remains; windows of another instance do not count', async () => {
   const m = fakeManager();
   m.run('io.bg.app-1'); m.run('io.bg.app-2');
-  m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
-  m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
-  m.open('io.bg.app-2#a1', BG.id, 'io.bg.app-2');
+  await m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
+  await m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
+  await m.open('io.bg.app-2#a1', BG.id, 'io.bg.app-2');
   const first = await m.closeActivity('io.bg.app-1#a1');
   assert.equal(first.lastOfInstance, false);
   const second = await m.closeActivity('io.bg.app-1#a2');
@@ -103,8 +103,8 @@ test('not the last: another window of the same instance remains; windows of anot
 test('a flight is a window of its instance: takeoff and landing are no close, and a flight keeps the instance open', async () => {
   const m = fakeManager();
   m.run('io.bg.app-1');
-  m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
-  m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
+  await m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
+  await m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
   const ev = closedEvents();
   m.takeOffActivity('io.bg.app-1#a2', { rect: { x: 0, y: 0, w: 300, h: 200 } });
   assert.equal(m.getActivitiesByInstance('io.bg.app-1').length, 2, 'takeoff keeps the activity');

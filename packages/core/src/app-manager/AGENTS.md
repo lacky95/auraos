@@ -34,7 +34,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 
 ## State
 
-- **In memory:** instances, activities and flights.
+- **In memory:** instances (activities: `activities/`, Phase 8 D1).
 - **Valkey:** `os:sidecars` (the limit).
 - **Containers:** labels (`aura.token.nonce` and others).
 - `os:app-enabled` is the catalog's (`catalog/keys.ts`, Phase 8 D5).
@@ -43,5 +43,5 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 
 - **Suites:** `node tools/run-tests.mjs --only=core`. Relevant files:
   - `lifecycle-*`, `instance-tokens`, `sidecar-*`, `mount-manager`, `port-manager`, `container-*`;
-  - `intent-dispatch` (12 known failures: it uses a fake `this`, because nothing can construct AppManager in a test yet).
+  - activities and intents: `test/contracts/activities*.contract.test.mjs` (D1).
 - **Goldens:** spawn argv in `test/golden-spawn-args.test.mjs` (from 5-pre). It must stay byte-identical through refactors.

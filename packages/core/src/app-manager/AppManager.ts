@@ -6,11 +6,6 @@ import { adoptedInstanceOwner } from './instanceOwner.js';
 
 /** The verified user a launch or hook call is for (D46). Absent: the OS itself, which acts for the local owner. */
 export interface LaunchUser { userId?: string }
-
-/** The user a hook call is for: the verified caller's, else the instance's owner. */
-function hookUser(instances: ReadonlyMap<string, { owner?: string }>, instanceId: string, userId?: string): string | undefined {
-  return userId ?? instances.get(instanceId)?.owner;
-}
 import { mkdirSync, readdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, copyFileSync, cpSync, renameSync, rmSync, unlinkSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname, basename } from 'node:path';
@@ -20,7 +15,6 @@ import type { AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
 import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState } from '../types/activity.js';
 import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
-import { ACTIVITY_STATE_MAX_BYTES } from '../types/activity.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { AppCatalogService, type AppRegistry } from '../catalog/index.js';
 import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
@@ -92,10 +86,7 @@ import { ExecBridge, RootGrants, createExecutionContexts, seedPrivateHome, type 
 import type { JumpHomeMode } from '../homes/types.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
-import {
-  INTENT_FLAGS, IntentError, IntentResolver, intentPayload, parseIntentRejection,
-  type Intent, type IntentMatch, type IntentRejection,
-} from './IntentResolver.js';
+import { createActivityService, type ActivityModule, type Intent, type IntentResolver, type StartIntentResult } from '../activities/index.js';
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
@@ -258,8 +249,8 @@ export class AppManager {
   private readonly instanceInfra = new Map<string, InfraSpawnView>();
   private instances = new Map<string, AppInstance>();
   private nextInstanceNum = new Map<string, number>();
-  private activities = new Map<string, AppActivity>();
-  private nextActivityNum = new Map<string, number>();
+  /** D1: the activity table, back stacks, activity state and intents (activities/). */
+  private readonly activities: ActivityModule;
   /** Previews (Track P) without a window: since when (reapIdlePreviews). */
   private readonly previewIdleSince = new Map<string, number>();
   readonly permissions: PermissionManager;
@@ -546,7 +537,28 @@ export class AppManager {
     this.permissions = new PermissionManager({ getById: (id: string) => this.effectiveManifest(id) });
     this.tokens      = new InstanceTokens(instanceTokenKeyFile(opts.dataDir));
     this.providers   = new ContentProviderRegistry();
-    this.intents     = new IntentResolver();
+    // D1: the activity model (activities/) over the lifecycle state AppManager still owns (D7 composes it).
+    this.activities  = createActivityService({
+      lifecycle: {
+        getInstance: (id) => this.getInstance(id),
+        getInstancesByApp: (appId) => this.getInstancesByApp(appId),
+        callOptionalLifecycle: (id, hook, body) => this.runnerOf(id).callOptionalLifecycle(id, hook, body),
+        claimPoolMember: (id, userId) => this.claimPoolMember(id, userId),
+        start: (appId, o) => this.start(appId, o),
+        stop: (id, o) => this.stop(id, o),
+        resume: (id) => this.resume(id),
+        isRunning: (id) => this.runnerOf(id).isRunning(id),
+        refuseDisabled: (appId) => { if (!this.isEnabled(appId)) throw appDisabledError(appId); },
+        startGate: (appId, manifest, o) => this.startGate(appId, manifest, o),
+        installationIdOf: (appId) => this.installationIdOf(appId),
+      },
+      catalog: { getManifest: (appId) => this.registry.getById(appId) },
+      services: { startService: (appId, o) => this.startService(appId, o) },
+      previews: { previewTitle },
+      // Built below (D2); read at call time.
+      get flight() { return mgr.flight; },
+    });
+    this.intents     = this.activities.intents;
     // Reads liveness through the CURRENT instance record: upsertInstance
     // replaces instance objects on every transition, so a held reference
     // would go stale immediately.
@@ -693,23 +705,7 @@ export class AppManager {
     this.setup = opts.setup ? opts.setup(this) : null;
     // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).
     this.flight = opts.flight ? opts.flight({
-      activities: {
-        getActivity: (activityId) => this.activities.get(activityId),
-        getAllActivities: () => this.getAllActivities(),
-        setFlight: (activityId, flight) => {
-          const a = this.activities.get(activityId);
-          if (!a) return false;
-          if (flight) { a.presentation = 'flight'; a.flight = flight; } else { a.presentation = 'window'; delete a.flight; }
-          a.lastTransitionAt = new Date();
-          return true;
-        },
-        setTitle: (activityId, title) => {
-          const a = this.activities.get(activityId);
-          if (!a) return false;
-          a.title = title;
-          return true;
-        },
-      },
+      activities: this.activities.flightPort,
       catalog: { getManifest: (appId) => this.registry.getById(appId) },
     }) : NO_FLIGHT;
     // services[].prePull: fetch template images as soon as an app is
@@ -2276,186 +2272,8 @@ export class AppManager {
 
   // -------- Intent dispatch (Android startActivity(intent) equivalent) --------
 
-  /**
-   * Resolve and start an intent. An explicit intent (`intent.appId` set)
-   * goes straight to that app — no filter match needed, `noHandler` only when
-   * the app isn't installed. An implicit intent is resolved against the
-   * `intentFilters`: exactly one top-scored handler is auto-started; several
-   * top-tied ones return `disambiguation` so the shell can present a chooser
-   * (re-send with `appId` set to the pick); none returns `noHandler`.
-   *
-   * Which instance receives it (`pickIntentInstance`):
-   *   • `intent.instanceId` — exactly that running instance of the app;
-   *   • `flags: ['NEW_INSTANCE']` — a fresh one (`instanceMode: 'multi'` only);
-   *   • otherwise what the launcher does on an icon click: a running instance
-   *     is reused when the app reuses instances (single-instance apps, and
-   *     multi/multi apps with `defaultLaunch: 'new-activity'`), else `start()`.
-   * A bad combination or an unknown instance throws `IntentError`.
-   *
-   * Every handler receives the intent; how depends on its shape:
-   *   • `activityMode: 'multi'` — a new activity is opened; `extras` arrive as
-   *     `onActivityCreate`'s `data` (unchanged contract) and the full intent
-   *     rides along as the additive `intent` field.
-   *   • everything else (`activityMode: 'none'` apps, `componentType:
-   *     'service'`) — the instance is started (services via `startService`)
-   *     or reused when already running, then `onIntent { intent, newInstance }`
-   *     is posted to it. Android's `onNewIntent` / `onStartCommand`: a
-   *     running single instance receives every later intent the same way.
-   *
-   * The handler's reply may also carry
-   *   • `rejected: { code, message, hint?, status? }` — it declines the intent
-   *     (bad extras, a thing they name doesn't exist): no activity is opened,
-   *     an instance started only for this intent is stopped again, and the
-   *     result is `{ kind: 'rejected' }`;
-   *   • `noActivity: true` (onActivityCreate only) — it handled the intent
-   *     without a window (Android's `Theme.NoDisplay` trampoline): the
-   *     activity is not registered and the result has no `activityId`;
-   *   • `result: {…}` — returned to the caller as `result` (e.g. the id of
-   *     what the handler created, so a later intent can address it).
-   *
-   * `intentDelivered` reports whether the app answered that lifecycle call
-   * (false = hook not implemented or it failed; the app is still started).
-   */
-  async startIntent(intent: Intent, opts: LaunchUser = {}): Promise<
-    | { kind: 'started'; appId: string; instanceId: string; activityId?: string; intentDelivered: boolean; result?: Record<string, unknown> }
-    | { kind: 'rejected'; appId: string; instanceId: string; code: string; message: string; hint?: string; status: number }
-    | { kind: 'disambiguation'; candidates: IntentMatch[] }
-    | { kind: 'noHandler' }
-    | { kind: 'setup-required'; appId: string; state: OperationalBlock['details']['state']; error: OperationalBlock }
-  > {
-    let chosen: { appId: string };
-    if (intent.appId !== undefined) {
-      chosen = { appId: intent.appId };
-    } else {
-      const ranked = this.intents.resolve(intent);
-      if (ranked.length === 0) return { kind: 'noHandler' };
-
-      // Multiple equally-scored top candidates → ask the user.
-      const topScore = ranked[0]!.score;
-      const top = ranked.filter((m) => m.score === topScore);
-      if (top.length > 1) {
-        return { kind: 'disambiguation', candidates: top };
-      }
-      chosen = top[0]!;
-    }
-    const manifest = this.registry.getById(chosen.appId);
-    if (!manifest) return { kind: 'noHandler' };
-    // D108 A2: an app that may not start is an answer (show its setup or why), not a failed spawn.
-    // Only an app that declares setup/profiles reads anything more (the engine's gate).
-    const blocked = operationalBlock(manifest) ?? (declaredSetupKeys(manifest).length ? await this.setupRefusal(chosen.appId, manifest) : null);
-    if (blocked) return { kind: 'setup-required', appId: chosen.appId, state: blocked.details.state, error: blocked };
-
-    // Snapshot the app's instances first so the handler can tell a cold
-    // start (Android onCreate + intent) from a re-delivery (onNewIntent).
-    const before = new Set(this.getInstancesByApp(chosen.appId).map((i) => i.instanceId));
-    // …and the user-owned ones: a warm-pool member claimed for this intent is
-    // as new to the user as a fresh spawn, so a rejection hands it back too.
-    const beforeOwned = new Set(this.getInstancesByApp(chosen.appId).filter((i) => !i.inPool).map((i) => i.instanceId));
-    const instanceId = await this.pickIntentInstance(manifest, intent, opts.userId);
-    const userId = hookUser(this.instances, instanceId, opts.userId);
-
-    const rejected = async (r: IntentRejection) => {
-      // An instance that exists only because of this intent must not outlive
-      // its refusal — it would sit there with no window and no purpose.
-      if (!beforeOwned.has(instanceId) && this.getActivitiesByInstance(instanceId).length === 0) {
-        await this.stop(instanceId).catch((err: unknown) => {
-          console.warn(`[AppManager] intent rejected; stopping ${instanceId} failed: ${(err as Error).message}`);
-        });
-      }
-      return { kind: 'rejected' as const, appId: chosen.appId, instanceId, ...r };
-    };
-
-    if (manifest.activityMode === 'multi') {
-      const opened = await this.openActivityAndReport(instanceId, intent.extras, { intent, userId });
-      if (opened.rejected) return rejected(opened.rejected);
-      return {
-        kind: 'started', appId: chosen.appId, instanceId,
-        ...(opened.activity ? { activityId: opened.activity.activityId } : {}),
-        intentDelivered: opened.hookAnswered,
-        ...(opened.result ? { result: opened.result } : {}),
-      };
-    }
-    const reply = await this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onIntent', {
-      intent: intentPayload(intent),
-      newInstance: !before.has(instanceId),
-      ...(userId ? { userId } : {}),
-    });
-    const rejection = parseIntentRejection(reply);
-    if (rejection) return rejected(rejection);
-    const result = replyResult(reply);
-    return {
-      kind: 'started', appId: chosen.appId, instanceId,
-      intentDelivered: reply !== null && reply !== undefined,
-      ...(result ? { result } : {}),
-    };
-  }
-
-  /**
-   * The instance an intent lands on — see `startIntent`. Validates the
-   * intent-level launch fields first so a bad intent never starts anything.
-   */
-  private async pickIntentInstance(manifest: AppManifest, intent: Intent, userId?: string): Promise<string> {
-    const appId = manifest.id;
-    const flags = intent.flags ?? [];
-    const unknown = flags.filter((f) => !(INTENT_FLAGS as readonly string[]).includes(f));
-    if (unknown.length > 0) {
-      throw new IntentError(400, 'unknown-flag', `Unknown intent flag(s): ${unknown.join(', ')}`,
-        `Known flags: ${INTENT_FLAGS.join(', ')}.`);
-    }
-    const newInstance = flags.includes('NEW_INSTANCE');
-    if (newInstance && intent.instanceId !== undefined) {
-      throw new IntentError(400, 'conflicting-target',
-        'An intent cannot both target instanceId and ask for NEW_INSTANCE.',
-        'Drop one: instanceId reuses that instance, NEW_INSTANCE starts a fresh one.');
-    }
-
-    if (intent.instanceId !== undefined) {
-      const inst = this.instances.get(intent.instanceId);
-      if (!inst || inst.appId !== appId) {
-        throw new IntentError(404, 'no-such-instance',
-          `No instance "${intent.instanceId}" of ${appId}.`,
-          `List running instances with GET /api/apps/${appId}, or omit instanceId to let the OS pick.`);
-      }
-      if (inst.state === 'destroyed' || inst.state === 'error' || inst.state === 'destroying') {
-        throw new IntentError(409, 'instance-not-running',
-          `Instance "${intent.instanceId}" is ${inst.state}.`,
-          'Omit instanceId to let the OS pick, or send NEW_INSTANCE.');
-      }
-      if (!this.isEnabled(appId)) throw appDisabledError(appId);
-      if (inst.state === 'paused' || inst.state === 'stopped') await this.resume(inst.instanceId);
-      return inst.instanceId;
-    }
-
-    if (manifest.componentType === 'service') {
-      if (newInstance) {
-        throw new IntentError(409, 'single-instance',
-          `${appId} is a service; services run one instance, so NEW_INSTANCE cannot be honoured.`);
-      }
-      return this.startService(appId, { userId });
-    }
-    if (newInstance) {
-      if (manifest.instanceMode !== 'multi') {
-        throw new IntentError(409, 'single-instance',
-          `${appId} is single-instance (instanceMode='${manifest.instanceMode}'); NEW_INSTANCE cannot be honoured.`);
-      }
-      return this.start(appId, { userId });   // multi: always a fresh instance (warm-pool claim or spawn)
-    }
-    // Default: what the launcher does on an icon click (shell auraLaunchApp).
-    // A multi/multi app that launches into new activities reuses the first
-    // user-owned instance; warm-pool members are skipped (start() claims them
-    // properly). Single-instance reuse is start()'s own rule.
-    if (manifest.activityMode === 'multi' && manifest.instanceMode === 'multi' && manifest.defaultLaunch === 'new-activity') {
-      const reuse = this.getInstancesByApp(appId).find(
-        (i) => !i.inPool && i.state !== 'destroyed' && i.state !== 'error' && i.state !== 'destroying',
-      );
-      if (reuse) {
-        if (!this.isEnabled(appId)) throw appDisabledError(appId);
-        if (reuse.state === 'paused' || reuse.state === 'stopped') await this.resume(reuse.instanceId);
-        return reuse.instanceId;
-      }
-    }
-    return this.start(appId, { userId });
-  }
+  /** Resolve and start an intent (module `activities`: the resolution, the instance an intent lands on, its delivery). */
+  async startIntent(intent: Intent, opts: LaunchUser = {}): Promise<StartIntentResult> { return this.activities.startIntent(intent, opts); }
 
   // -------- Service component (Android Service equivalent) --------
 
@@ -2934,6 +2752,30 @@ export class AppManager {
       .catch(() => undefined);
   }
 
+  /**
+   * Defensive auto-claim (the activities `claimPoolMember` port): opening an
+   * activity on a pool member is an implicit hand-off. Without this flip the
+   * Process Manager would hide the parent (inPool filter) and the activity
+   * would appear orphaned. Also schedules a refill so the pool stays at target
+   * size. False when the instance is not a pool member.
+   */
+  private async claimPoolMember(instanceId: string, userId?: string): Promise<boolean> {
+    const inst = this.instances.get(instanceId);
+    const manifest = inst ? this.registry.getById(inst.appId) : undefined;
+    if (!inst?.inPool || !manifest) return false;
+    inst.inPool = false;
+    inst.owner = userId ?? DEFAULT_OWNER_ID;
+    this.savePoolIds();
+    this.providers.registerInstance(inst, manifest);
+    this.interfaceWriter.registerInstance(inst, manifest);
+    OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: inst.state, port: inst.port });
+    this.noteRespawn();
+    console.log(`[AppManager] pool: auto-claimed ${inst.instanceId} (activity open on pool member)`);
+    this.scheduleRefill(inst.appId);
+    await this.notifyAssigned(inst);
+    return true;
+  }
+
   private claimFromPool(appId: string, userId?: string): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
@@ -2993,12 +2835,6 @@ export class AppManager {
       return { ok: false, block: setupGateBlock(appId, 'setup-required', 'setup-required', `${appId}: its installation record is unavailable, so its setup can't be checked; not started`, `try again in a moment`) };
     }
     return this.setup.check(appId, manifest, { installationId: opts.installationId, ...(opts.maintenance ? { maintenance: opts.maintenance } : {}) });
-  }
-
-  /** The setup gate's refusal of a declaring app (startIntent), or null. */
-  private async setupRefusal(appId: string, manifest: AppManifest): Promise<OperationalBlock | null> {
-    const d = await this.startGate(appId, manifest, { installationId: await this.installationIdOf(appId) });
-    return d.ok ? null : d.block;
   }
 
   /** The manifest a spawn uses (D108): the gate-validated effective view of a declaring app, else the base. */
@@ -3121,7 +2957,7 @@ export class AppManager {
     this.interfaceWriter.unregisterInstance(inst);
 
     // Close all activities first (purely OS-side cleanup — app's onDestroy will run anyway)
-    this.purgeActivitiesOfInstance(instanceId);
+    this.activities.purgeActivitiesOfInstance(instanceId);
 
     this.transition(instanceId, appId, 'pausing', port);
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onPause', { reason }).catch(() => undefined);
@@ -3156,7 +2992,7 @@ export class AppManager {
     this.instanceHomes.delete(instanceId);
     this.instanceInfra?.delete(instanceId);
     this.fsm.delete(instanceId);
-    this.nextActivityNum.delete(instanceId);
+    this.activities.forgetInstance(instanceId);
   }
 
   /** Stop ALL instances of an app. */
@@ -3213,7 +3049,7 @@ export class AppManager {
     const port = this.runnerOf(instanceId).getPort(instanceId);
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
     this.interfaceWriter.unregisterInstance(inst);
-    this.purgeActivitiesOfInstance(instanceId);
+    this.activities.purgeActivitiesOfInstance(instanceId);
     // A force-kill runs no lifecycle hooks, so this is the only chance to
     // detach mounts before the instance record is dropped.
     this.mounts.forget(instanceId);
@@ -3236,7 +3072,7 @@ export class AppManager {
     this.instanceHomes.delete(instanceId);
     this.instanceInfra?.delete(instanceId);
     this.fsm.delete(instanceId);
-    this.nextActivityNum.delete(instanceId);
+    this.activities.forgetInstance(instanceId);
     this.noteRespawn();
   }
 
@@ -3388,349 +3224,13 @@ export class AppManager {
 
   async execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<{ instanceId: string; stdout: string; stderr: string }> { return this.sessions.execInApp(appId, argv, opts); }
 
-  // ----- Activity API -----
+  // ----- Activity API (module `activities`) -----
 
-  /**
-   * Open a new activity on an existing instance (Android-style: one app process,
-   * many UI screens). The OS allocates the activityId and may pass optional launch
-   * `data` to the app's `onActivityCreate` hook; the app can return an initial
-   * `path` (where the iframe should land) and `title`.
-   *
-   * Apps without the hook get activities transparently (default path `/`).
-   */
-  async openActivity(
-    instanceId: string,
-    data?: Record<string, unknown>,
-    opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
-  ): Promise<AppActivity> {
-    // No `intent` in opts ⇒ never declined/window-less, so always an activity.
-    return (await this.openActivityAndReport(instanceId, data, opts)).activity as AppActivity;
-  }
-
-  /**
-   * `openActivity` plus whether the app answered `onActivityCreate`
-   * (`startIntent` reports that as `intentDelivered`). `opts.intent` is set
-   * only for intent launches and is forwarded as the additive `intent` field.
-   */
-  private async openActivityAndReport(
-    instanceId: string,
-    data?: Record<string, unknown>,
-    opts?: { stackParent?: string; intent?: Intent; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
-  ): Promise<{ activity: AppActivity; hookAnswered: boolean; rejected?: undefined; result?: Record<string, unknown> }
-    | { activity: null; hookAnswered: true; rejected?: IntentRejection; result?: Record<string, unknown> }> {
-    const inst = this.instances.get(instanceId);
-    if (!inst) throw new Error(`Instance not found: ${instanceId}`);
-    const manifest = this.registry.getById(inst.appId);
-    if (!manifest) throw new Error(`Manifest gone for ${inst.appId}`);
-    // Services are headless by contract — refusing openActivity here is the
-    // same invariant the Zod refinement enforces at manifest load (service ⇒
-    // activityMode='none'). The error message is callable-friendly: callers
-    // up the stack translate `service instances` to HTTP 409.
-    if (manifest.componentType === 'service') {
-      throw new Error(`service instances do not host activities (app=${inst.appId})`);
-    }
-    if (manifest.activityMode !== 'multi') {
-      throw new Error(`App ${inst.appId} does not support activities (activityMode='${manifest.activityMode}')`);
-    }
-    // Defensive auto-claim: opening an activity on a pool member is an
-    // implicit hand-off. Without this flip the Process Manager would hide
-    // the parent (inPool filter) and the activity would appear orphaned.
-    // Also schedules a refill so the pool stays at target size.
-    if (inst.inPool) {
-      inst.inPool = false;
-      inst.owner = opts?.userId ?? DEFAULT_OWNER_ID;
-      this.savePoolIds();
-      this.providers.registerInstance(inst, manifest);
-      this.interfaceWriter.registerInstance(inst, manifest);
-      OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: inst.state, port: inst.port });
-      this.noteRespawn();
-      console.log(`[AppManager] pool: auto-claimed ${inst.instanceId} (activity open on pool member)`);
-      this.scheduleRefill(inst.appId);
-      await this.notifyAssigned(inst);
-    }
-    // A flight is asked for explicitly (opts.flight) or comes back as one
-    // after an OS restart. Flights have their own cap and don't count
-    // against maxActivitiesPerInstance (an app's popup is not a window).
-    const flightReq = opts?.flight ?? (opts?.restore?.presentation === 'flight' ? opts.restore.flight ?? {} : undefined);
-    if (flightReq) this.flight.assertMayFly(inst.appId, manifest);
-    if (
-      !flightReq &&
-      manifest.maxActivitiesPerInstance > 0 &&
-      this.getActivitiesByInstance(instanceId).filter((a) => a.presentation !== 'flight').length >= manifest.maxActivitiesPerInstance
-    ) {
-      throw new Error(`Instance ${instanceId} reached maxActivitiesPerInstance=${manifest.maxActivitiesPerInstance}`);
-    }
-
-    const restore = opts?.restore;
-    const activityId = this.allocateActivityId(instanceId, restore?.activityId);
-    const now = new Date();
-
-    // Optional notification to the app. 404 / errors are silently ignored.
-    // `restore` (desktop session restore after an OS restart) carries the
-    // activity's previous id and the state the app saved for it.
-    const forUser = hookUser(this.instances, instanceId, opts?.userId);
-    const result = await this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onActivityCreate', {
-      activityId,
-      data,
-      ...(forUser ? { userId: forUser } : {}),
-      ...(opts?.intent ? { intent: intentPayload(opts.intent) } : {}),
-      ...(restore ? { restore: { previousActivityId: restore.previousActivityId, state: restore.savedState ?? null } } : {}),
-      ...(flightReq ? { presentation: 'flight' } : {}),
-    });
-    // Only an INTENT launch may be declined or handled window-less: a plain
-    // openActivity (launcher, "+ new window") always gets its window.
-    if (opts?.intent) {
-      const rejection = parseIntentRejection(result);
-      if (rejection) return { activity: null, hookAnswered: true, rejected: rejection };
-      if (result && typeof result === 'object' && (result as { noActivity?: unknown }).noActivity === true) {
-        const handled = replyResult(result);
-        return { activity: null, hookAnswered: true, ...(handled ? { result: handled } : {}) };
-      }
-    }
-    const handled = opts?.intent ? replyResult(result) : null;
-    // The caller's start path (e.g. a flight's own page); the app's hook wins.
-    let path = typeof opts?.path === 'string' && opts.path ? (opts.path.startsWith('/') ? opts.path : `/${opts.path}`) : '/';
-    let title: string | undefined;
-    let metadata: Record<string, unknown> | undefined;
-    let minimizable = false;
-    // Breadcrumb mode mirrors the `minimizable` pattern — app declares it
-    // per-activity via the lifecycle return. Default 'os' = OS chrome shows
-    // the trail; apps that want to render their own (or no) header set 'off'.
-    let breadcrumb: 'os' | 'off' = 'os';
-    if (result && typeof result === 'object' && !Array.isArray(result)) {
-      const obj = result as { path?: unknown; title?: unknown; metadata?: unknown; minimizable?: unknown; breadcrumb?: unknown };
-      if (typeof obj.path === 'string' && obj.path.length > 0) path = obj.path;
-      if (typeof obj.title === 'string') title = obj.title;
-      if (obj.metadata && typeof obj.metadata === 'object') metadata = obj.metadata as Record<string, unknown>;
-      if (obj.minimizable === true) minimizable = true;
-      if (obj.breadcrumb === 'off' || obj.breadcrumb === 'os') breadcrumb = obj.breadcrumb;
-    }
-    // Even if the app declares minimizable=true, the OS only honors it for
-    // apps that keep running with no visible windows. Otherwise minimizing
-    // would orphan an activity onto a backend that's about to auto-stop.
-    if (minimizable && !manifest.backgroundService) {
-      minimizable = false;
-    }
-    // A restored activity comes back where it was. The app's own answer wins
-    // for metadata (it knows its restored state best); location, title,
-    // history and breadcrumb are the OS's record of the activity.
-    if (restore) {
-      if (typeof restore.path === 'string' && restore.path) path = restore.path;
-      if (typeof restore.title === 'string') title = restore.title;
-      if (restore.breadcrumb === 'os' || restore.breadcrumb === 'off') breadcrumb = restore.breadcrumb;
-      if (metadata === undefined && restore.metadata) metadata = restore.metadata;
-    }
-
-    // Stack parent is validated: must belong to the same instance — cross-
-    // instance back-stacks are deferred until we add Android-style task
-    // affinity. Silently drop a bogus parent rather than throwing — the
-    // caller (proxy or intent dispatcher) probably has a stale id.
-    let stackParent: string | undefined;
-    if (opts?.stackParent) {
-      const parent = this.activities.get(opts.stackParent);
-      if (parent && parent.parentInstanceId === instanceId) {
-        stackParent = opts.stackParent;
-      }
-    }
-
-    // A preview's window says so (`aura dev patch preview`).
-    if (inst.preview) title = previewTitle(title, manifest.name);
-    const activity: AppActivity = {
-      activityId,
-      parentInstanceId: instanceId,
-      appId: inst.appId,
-      path,
-      createdAt: now,
-      lastTransitionAt: now,
-      taskId: instanceId,
-      breadcrumb,
-      ...(title       !== undefined ? { title }       : {}),
-      ...(metadata    !== undefined ? { metadata }    : {}),
-      ...(minimizable ?               { minimizable: true } : {}),
-      ...(stackParent ?               { stackParentId: stackParent } : {}),
-      ...(restore?.history?.length ?  { history: restore.history.map((h) => ({ ...h })) } : {}),
-      ...(restore && restore.savedState !== undefined && restore.savedState !== null ? { savedState: restore.savedState } : {}),
-      ...(flightReq ? { presentation: 'flight' as const, flight: this.flight.normalize(flightReq, manifest.flight) } : {}),
-    };
-    this.activities.set(activityId, activity);
-    OsEventBus.emit('activity:opened', {
-      activityId,
-      parentInstanceId: instanceId,
-      appId: inst.appId,
-      path,
-      ...(title !== undefined ? { title } : {}),
-      ...(minimizable ?         { minimizable: true } : {}),
-      ...(stackParent ?         { stackParentId: stackParent } : {}),
-      ...(restore ?             { restored: true } : {}),
-      ...(activity.flight ?     { presentation: 'flight' as const, flight: this.flight.clone(activity.flight) } : {}),
-    });
-    return { activity, hookAnswered: result !== null && result !== undefined, ...(handled ? { result: handled } : {}) };
-  }
-
-  /**
-   * Android-style back navigation. Resolution order:
-   *
-   *   1. **In-activity history non-empty** → pop the top URL off
-   *      `activity.history` and emit `activity:navigated { fromHistory:
-   *      true }`. The iframe stays mounted; only its `src` changes. This
-   *      is the canonical "navigate" launch mode, populated by
-   *      `navigateActivity()`.
-   *   2. **`stackParentId` set** → close this activity, refocus the
-   *      parent. Original Android-stack semantics for activities that
-   *      were launched on top of another.
-   *   3. **Otherwise** → plain `closeActivity` (no auto-focus). Apps
-   *      that want different Back semantics intercept earlier via
-   *      `osClient.nav.onBack` (SDK), or the shell's `aura.nav.back`
-   *      chain falls through to Nav mode.
-   *
-   * Idempotent: unknown activityId is a no-op.
-   */
-  async goBack(activityId: string): Promise<void> {
-    const activity = this.activities.get(activityId);
-    if (!activity) return;
-
-    // 1) In-activity history pop. Update path AND title together so the
-    //    OS chrome shows the right crumb after the pop. The popped entry's
-    //    title becomes the new `activity.title` so the breadcrumb trail is
-    //    a coherent walk backwards through the stack.
-    if (activity.history && activity.history.length > 0) {
-      const previous = activity.history[activity.history.length - 1]!;
-      activity.history.pop();
-      activity.path = previous.path;
-      activity.title = previous.title;
-      activity.lastTransitionAt = new Date();
-      OsEventBus.emit('activity:navigated', {
-        activityId:       activity.activityId,
-        parentInstanceId: activity.parentInstanceId,
-        appId:            activity.appId,
-        path:             activity.path,
-        history:          [...activity.history],
-        breadcrumb:       activity.breadcrumb ?? 'os',
-        fromHistory:      true,
-        ...(activity.title !== undefined ? { title: activity.title } : {}),
-      });
-      return;
-    }
-
-    // 2) Stacked activity → close + refocus parent (original behavior).
-    const parentToFocus = activity.stackParentId ?? null;
-    await this.closeActivity(activityId);
-    if (parentToFocus && this.activities.has(parentToFocus)) {
-      const parent = this.activities.get(parentToFocus)!;
-      OsEventBus.emit('activity:focus', {
-        activityId: parent.activityId,
-        parentInstanceId: parent.parentInstanceId,
-        appId: parent.appId,
-      });
-    }
-  }
-
-  /**
-   * "Navigate" launch mode — change the activity's iframe path in place.
-   *
-   * Modes:
-   *   • `pushHistory: true` (default) — push the OLD path onto
-   *     `activity.history` so OS Back returns to it.
-   *   • `pushHistory: false` — replace the URL without recording the
-   *     old one (use for redirects, error pages, anything where the
-   *     prior step shouldn't be reachable via Back).
-   *
-   * The shell listens for `activity:navigated` and updates the existing
-   * slot's iframe `src` + title without remounting — switching panels in
-   * a single-activity app like Settings becomes a same-iframe transition
-   * rather than a new layout slot.
-   *
-   * Returns true on success, false when the activity id is unknown.
-   */
-  navigateActivity(
-    activityId: string,
-    path: string,
-    opts?: { title?: string; pushHistory?: boolean },
-  ): boolean {
-    const activity = this.activities.get(activityId);
-    if (!activity) return false;
-    const pushHistory = opts?.pushHistory !== false;
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    if (pushHistory && normalizedPath !== activity.path) {
-      // Snapshot the OLD path+title onto history so the breadcrumb trail can
-      // re-label that prior step when rendered. Apps that omit title on
-      // navigate just leave the prior entry's title undefined — the OS
-      // chrome falls back to the path tail in that case.
-      const entry: { path: string; title?: string } = { path: activity.path };
-      if (activity.title !== undefined) entry.title = activity.title;
-      activity.history = [...(activity.history ?? []), entry];
-    }
-    activity.path = normalizedPath;
-    if (opts?.title !== undefined) {
-      // A preview's window stays marked "Preview" (Track P).
-      const inst = this.instances.get(activity.parentInstanceId);
-      activity.title = inst?.preview ? previewTitle(opts.title, this.registry.getById(inst.appId)?.name ?? inst.appId) : opts.title;
-    }
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:navigated', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      path:             activity.path,
-      history:          [...(activity.history ?? [])],
-      breadcrumb:       activity.breadcrumb ?? 'os',
-      fromHistory:      false,
-      ...(activity.title !== undefined ? { title: activity.title } : {}),
-    });
-    return true;
-  }
-
-  /**
-   * Breadcrumb jump: the history entry at `index` becomes the current path;
-   * the entries after it are dropped (D97 A2: the route calls this, the
-   * kernel emits `activity:navigated`). An index past the history is a
-   * no-op (click spam); an unknown activity is null.
-   */
-  navigateBackTo(activityId: string, index: number): { ok: true; noop?: 'index-past-history'; historyLength: number } | null {
-    const activity = this.activities.get(activityId);
-    if (!activity) return null;
-    const history = activity.history ?? [];
-    if (index >= history.length) return { ok: true, noop: 'index-past-history', historyLength: history.length };
-    const target = history[index]!;
-    activity.history = history.slice(0, index);
-    activity.path = target.path;
-    activity.title = target.title;
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:navigated', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      path:             target.path,
-      history:          [...activity.history],
-      breadcrumb:       activity.breadcrumb ?? 'os',
-      fromHistory:      true,
-      ...(target.title !== undefined ? { title: target.title } : {}),
-    });
-    return { ok: true, historyLength: activity.history.length };
-  }
-
-  /**
-   * Runtime toggle for the OS-rendered breadcrumb chrome. Apps call this
-   * via `osClient.activity.setBreadcrumb('off')` when they decide to take
-   * over rendering (or back on with `'os'`). The chrome reacts to the
-   * `activity:breadcrumbChanged` event without a navigation occurring.
-   *
-   * Returns true on success, false when the activity id is unknown.
-   */
-  setActivityBreadcrumb(activityId: string, mode: 'os' | 'off'): boolean {
-    const activity = this.activities.get(activityId);
-    if (!activity) return false;
-    if (activity.breadcrumb === mode) return true;
-    activity.breadcrumb = mode;
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:breadcrumbChanged', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      breadcrumb:       mode,
-    });
-    return true;
-  }
+  async openActivity(instanceId: string, data?: Record<string, unknown>, opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string }): Promise<AppActivity> { return this.activities.openActivity(instanceId, data, opts); }
+  async goBack(activityId: string): Promise<void> { return this.activities.goBack(activityId); }
+  navigateActivity(activityId: string, path: string, opts?: { title?: string; pushHistory?: boolean }): boolean { return this.activities.navigateActivity(activityId, path, opts); }
+  navigateBackTo(activityId: string, index: number): { ok: true; noop?: 'index-past-history'; historyLength: number } | null { return this.activities.navigateBackTo(activityId, index); }
+  setActivityBreadcrumb(activityId: string, mode: 'os' | 'off'): boolean { return this.activities.setActivityBreadcrumb(activityId, mode); }
 
   // ─── Free-flight activities (module `flight`) ───────────────────────────
 
@@ -3740,147 +3240,13 @@ export class AppManager {
   takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState { return this.flight.takeOffActivity(activityId, init, by); }
   getFlights(): AppActivity[] { return this.flight.getFlights(); }
 
-  /**
-   * Close a single activity. If it was the last activity of its parent
-   * AND the manifest does not declare `backgroundService`, the parent instance
-   * is also stopped (Auto-Stop). The result says whether it was the last one
-   * and whether the instance keeps running: for a background process the
-   * shell may then ask the user whether to stop it (D101).
-   */
-  async closeActivity(activityId: string): Promise<ActivityCloseResult> {
-    const activity = this.activities.get(activityId);
-    if (!activity) {
-      return { closed: false, activityId, parentInstanceId: null, appId: null, lastOfInstance: false, instanceStopped: false, instanceRunning: false };
-    }
-    const { parentInstanceId, appId } = activity;
-
-    await this.runnerOf(parentInstanceId).callOptionalLifecycle(parentInstanceId, `onActivityDestroy/${encodeURIComponent(activityId)}`);
-
-    this.activities.delete(activityId);
-    OsEventBus.emit('activity:closed', { activityId, parentInstanceId, appId });
-
-    // Auto-Stop: last activity closed and instance is not a background service
-    const manifest = this.registry.getById(appId);
-    const lastOfInstance = this.getActivitiesByInstance(parentInstanceId).length === 0;
-    let instanceStopped = false;
-    if (
-      manifest &&
-      !manifest.backgroundService &&
-      lastOfInstance &&
-      this.runnerOf(parentInstanceId).isRunning(parentInstanceId)
-    ) {
-      await this.stop(parentInstanceId);
-      instanceStopped = true;
-    }
-    return {
-      closed: true, activityId, parentInstanceId, appId, lastOfInstance, instanceStopped,
-      instanceRunning: !instanceStopped && this.runnerOf(parentInstanceId).isRunning(parentInstanceId),
-    };
-  }
-
-  /**
-   * Next activity id for an instance. Seeded past every id the instance
-   * already has, so an adopted instance (counter lost with the old shell)
-   * never mints an id that is still in use. `preferred` (desktop restore)
-   * is taken when it belongs to this instance and is free.
-   */
-  private allocateActivityId(instanceId: string, preferred?: string): string {
-    const prefix = `${instanceId}#a`;
-    let max = this.nextActivityNum.get(instanceId) ?? 0;
-    for (const id of this.activities.keys()) {
-      if (!id.startsWith(prefix)) continue;
-      const n = Number(id.slice(prefix.length));
-      if (Number.isInteger(n) && n > max) max = n;
-    }
-    if (preferred && preferred.startsWith(prefix) && !this.activities.has(preferred)) {
-      const n = Number(preferred.slice(prefix.length));
-      if (Number.isInteger(n) && n > 0) {
-        this.nextActivityNum.set(instanceId, Math.max(max, n));
-        return preferred;
-      }
-    }
-    this.nextActivityNum.set(instanceId, max + 1);
-    return `${prefix}${max + 1}`;
-  }
-
-  /**
-   * Store the app-defined state of an activity (`savedState`). `null` clears
-   * it. Throws on an unknown activity or state larger than the limit.
-   */
-  setActivityState(activityId: string, state: unknown): void {
-    const activity = this.activities.get(activityId);
-    if (!activity) throw new Error(`Activity not found: ${activityId}`);
-    if (state === null || state === undefined) {
-      delete activity.savedState;
-    } else {
-      const json = JSON.stringify(state);
-      if (json === undefined) throw new Error('state must be JSON');
-      if (Buffer.byteLength(json) > ACTIVITY_STATE_MAX_BYTES) {
-        throw new Error(`state is larger than ${ACTIVITY_STATE_MAX_BYTES / 1024} KB`);
-      }
-      activity.savedState = JSON.parse(json);
-    }
-    OsEventBus.emit('activity:stateSaved', {
-      activityId, parentInstanceId: activity.parentInstanceId, appId: activity.appId,
-    });
-  }
-
-  /**
-   * Before a planned restart: ask every instance with activities for their
-   * state (optional `onSaveState` hook, `{ activityIds }` →
-   * `{ states: { [activityId]: json } }`) and store what comes back as
-   * `savedState`. All instances in parallel, each bounded by `timeoutMs`; an
-   * app without the hook (404) or a slow one just keeps its last saved state.
-   */
-  async collectActivityStates(timeoutMs = 2_000): Promise<{ asked: number; saved: number }> {
-    const byInstance = new Map<string, string[]>();
-    for (const a of this.activities.values()) {
-      const list = byInstance.get(a.parentInstanceId) ?? [];
-      list.push(a.activityId);
-      byInstance.set(a.parentInstanceId, list);
-    }
-    let saved = 0;
-    await Promise.all([...byInstance].map(async ([instanceId, activityIds]) => {
-      const call = this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onSaveState', { activityIds })
-        .catch(() => null);
-      const reply = await Promise.race([call, new Promise<null>((r) => setTimeout(() => r(null), timeoutMs))]);
-      const states = (reply as { states?: unknown } | null)?.states;
-      if (!states || typeof states !== 'object') return;
-      for (const [id, state] of Object.entries(states as Record<string, unknown>)) {
-        if (!activityIds.includes(id)) continue;
-        try { this.setActivityState(id, state); saved++; } catch { /* too large / gone: keep the old one */ }
-      }
-    }));
-    return { asked: byInstance.size, saved };
-  }
-
-  getActivity(activityId: string): AppActivity | undefined {
-    return this.activities.get(activityId);
-  }
-
-  getActivitiesByInstance(instanceId: string): AppActivity[] {
-    return Array.from(this.activities.values()).filter((a) => a.parentInstanceId === instanceId);
-  }
-
-  getActivitiesByApp(appId: string): AppActivity[] {
-    return Array.from(this.activities.values()).filter((a) => a.appId === appId);
-  }
-
-  getAllActivities(): AppActivity[] {
-    return Array.from(this.activities.values());
-  }
-
-  /** Remove all activities of an instance without calling the app — for stop/forceKill. */
-  private purgeActivitiesOfInstance(instanceId: string): void {
-    for (const activity of this.getActivitiesByInstance(instanceId)) {
-      this.activities.delete(activity.activityId);
-      OsEventBus.emit('activity:closed', {
-        activityId: activity.activityId,
-        parentInstanceId: instanceId,
-        appId: activity.appId,
-      });
-    }
-  }
+  async closeActivity(activityId: string): Promise<ActivityCloseResult> { return this.activities.closeActivity(activityId); }
+  setActivityState(activityId: string, state: unknown): void { return this.activities.setActivityState(activityId, state); }
+  async collectActivityStates(timeoutMs = 2_000): Promise<{ asked: number; saved: number }> { return this.activities.collectActivityStates(timeoutMs); }
+  getActivity(activityId: string): AppActivity | undefined { return this.activities.getActivity(activityId); }
+  getActivitiesByInstance(instanceId: string): AppActivity[] { return this.activities.getActivitiesByInstance(instanceId); }
+  getActivitiesByApp(appId: string): AppActivity[] { return this.activities.getActivitiesByApp(appId); }
+  getAllActivities(): AppActivity[] { return this.activities.getAllActivities(); }
 
   reloadScopedApp(appId: string): void { this.catalog.reloadScopedApp(appId); }
 
@@ -4003,7 +3369,7 @@ export class AppManager {
           if (releasedPort) this.releasePort(releasedPort, inst.instanceId);
           this.providers.unregisterInstance(inst, this.registry.getById(inst.appId));
           this.interfaceWriter.unregisterInstance(inst);
-          this.purgeActivitiesOfInstance(inst.instanceId);
+          this.activities.purgeActivitiesOfInstance(inst.instanceId);
           // Also drop the runner-side entry so the ProotRunner doesn't keep a
           // stale ChildProcess reference. If the OS process is somehow still
           // alive (e.g. we mis-diagnosed liveness), this also SIGKILLs the
@@ -4027,7 +3393,7 @@ export class AppManager {
         this.instanceHomes.delete(inst.instanceId);
         this.instanceInfra?.delete(inst.instanceId);
         this.fsm.delete(inst.instanceId);
-        this.nextActivityNum.delete(inst.instanceId);
+        this.activities.forgetInstance(inst.instanceId);
       }
     }
 
@@ -4116,22 +3482,8 @@ export class AppManager {
       for (let i = 0; i < slack; i++) this.scheduleRefill(m.id);
     }
 
-    // 5) Orphan-activity prune — activities whose parent instance is gone
-    //    (typical aftermath of a partially-recovered crash or an external
-    //    force-kill). Without this they linger in `this.activities`, get
-    //    surfaced by /api/apps and the Process Manager, and the iframes the
-    //    shell built from them point at a non-existent instance → 503/500
-    //    cascades. Cheap O(n) sweep, runs every 5s.
-    for (const act of Array.from(this.activities.values())) {
-      if (this.instances.has(act.parentInstanceId)) continue;
-      console.warn(`[AppManager] reconcile: orphan activity ${act.activityId} (parent ${act.parentInstanceId} is gone) — dropping`);
-      this.activities.delete(act.activityId);
-      OsEventBus.emit('activity:closed', {
-        activityId: act.activityId,
-        parentInstanceId: act.parentInstanceId,
-        appId: act.appId,
-      });
-    }
+    // 5) Orphan-activity prune — activities whose parent instance is gone (activities/).
+    this.activities.pruneOrphanActivities();
 
     // 6) Sidecars — refresh the cache the Process Manager reads, and reap
     //    sidecars whose parent instance is gone. Two consecutive misses are
@@ -4243,7 +3595,7 @@ export class AppManager {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));
       this.interfaceWriter.unregisterInstance(inst);
     }
-    this.purgeActivitiesOfInstance(instanceId);
+    this.activities.purgeActivitiesOfInstance(instanceId);
     // A crashed app never runs its onDestroy, so any sibling runtime containers
     // it spawned (with `--restart unless-stopped`) would keep running orphaned.
     // Reap them by label; a respawn re-creates fresh ones via the SDK.
@@ -4302,13 +3654,6 @@ export function initAppManager(opts: ConstructorParameters<typeof AppManager>[0]
   const instance = new AppManager(opts);
   (globalThis as GlobalWithAura)[GLOBAL_KEY] = instance;
   return instance;
-}
-
-/** A hook reply's `result` object (handed back to the intent's caller), or null. */
-function replyResult(reply: unknown): Record<string, unknown> | null {
-  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return null;
-  const r = (reply as { result?: unknown }).result;
-  return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null;
 }
 
 // ─── Window flight outside the `desktop` composition (D2) ───────────────────

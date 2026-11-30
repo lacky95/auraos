@@ -7,12 +7,12 @@
  * Every method has the name, parameters and result of the AppManager member it
  * serves (tools/arch/appmanager-plan.json, module `activities`).
  *
- * dep-check:ports ActivityService ActivityPorts ActivityFlightPort
+ * dep-check:ports ActivityService ActivityPorts ActivityFlightPort ActivityLifecyclePort ActivityInstanceHooks
  */
-import type { IntentMatch, Intent } from '../app-manager/IntentResolver.js';
-import type { InstanceExitPort, InstanceHookPort, InstanceLifecycle, InstanceLookupPort, InstancePoolPort, LaunchUser } from '../app-manager/lifecycle-types.js';
+import type { IntentMatch, Intent } from './IntentResolver.js';
+import type { InstallationPort, InstanceHookPort, InstanceLifecycle, InstanceLookupPort, InstancePoolPort, LaunchUser } from '../app-manager/lifecycle-types.js';
 import type { OperationalBlock } from '../contract/types.js';
-import type { SetupBoundary } from '../setup/boundary.js';
+import type { SetupGateDecision } from '../setup/ports.js';
 import type { ActivityCloseResult, ActivityRestoreSeed, AppActivity, FlightState } from '../types/activity.js';
 import type { AppManifest } from '../types/manifest.js';
 
@@ -50,6 +50,8 @@ export interface ActivityService {
   closeActivity(activityId: string): Promise<ActivityCloseResult>;
   goBack(activityId: string): Promise<void>;
   navigateActivity(activityId: string, path: string, opts?: { title?: string; pushHistory?: boolean }): boolean;
+  /** Phase 8 D1, 2026-11-30: added (a 7a/7b train member after Stage 0: the breadcrumb jump, D97 A2). */
+  navigateBackTo(activityId: string, index: number): { ok: true; noop?: 'index-past-history'; historyLength: number } | null;
   setActivityBreadcrumb(activityId: string, mode: 'os' | 'off'): boolean;
   setActivityState(activityId: string, state: unknown): void;
   collectActivityStates(timeoutMs?: number): Promise<{ asked: number; saved: number }>;
@@ -77,14 +79,50 @@ export interface ActivityFlightPort {
   setTitle(activityId: string, title: string): boolean;
 }
 
+/**
+ * What activities need of the lifecycle (Phase 8 D1, 2026-11-30: narrowed to what the moved code calls, and
+ * extended by what it called on AppManager that the Stage 0 ports did not name):
+ *   - `resume`: a paused instance an intent targets is resumed (`pickIntentInstance`);
+ *   - `isRunning`: the runner's view, for `closeActivity`'s auto-stop and its result;
+ *   - `refuseDisabled`: the lifecycle's 409 `app-disabled` (the check `launch` makes), thrown for a disabled app;
+ *   - `startGate` + `installationIdOf`: the D108 start gate as `spawnContext` runs it (`setupRefusal`, verbatim:
+ *     startIntent asked the lifecycle's gate, not `SetupBoundary.knownBlock`);
+ *   - `claimPoolMember`: the pool hand-off of `openActivity` on a pool member stays the lifecycle's code;
+ *   - no `InstanceExitPort` yet: the exit purge stays a direct call at the lifecycle's teardown points
+ *     (`ActivityInstanceHooks`), where it runs today; D7 makes it the `onExit` subscription.
+ */
+export interface ActivityLifecyclePort
+  extends Pick<InstanceLookupPort, 'getInstance' | 'getInstancesByApp'>, InstanceHookPort, Pick<InstancePoolPort, 'claimPoolMember'>,
+    Pick<InstanceLifecycle, 'start' | 'stop' | 'resume'>, Pick<InstallationPort, 'installationIdOf'> {
+  isRunning(instanceId: string): boolean;
+  refuseDisabled(appId: string): void;
+  startGate(appId: string, manifest: AppManifest, opts: { installationId: string | null }): Promise<SetupGateDecision>;
+}
+
+/**
+ * What the lifecycle calls on the activity table at its teardown points (stop, force-kill, an unexpected exit,
+ * the reconciler), in the order it does today (Phase 8 D1, 2026-11-30; D7 turns these into the exit subscription).
+ */
+export interface ActivityInstanceHooks {
+  /** Remove all activities of an instance without calling the app (`activity:closed` each). */
+  purgeActivitiesOfInstance(instanceId: string): void;
+  /** Forget the instance's activity-id counter (its record is gone). */
+  forgetInstance(instanceId: string): void;
+  /** Drop activities whose parent instance is gone (the reconciler's orphan prune). */
+  pruneOrphanActivities(): void;
+}
+
 /** What `bootSystem()` hands the activities module. */
 export interface ActivityPorts {
-  lifecycle: InstanceLookupPort & InstanceExitPort & InstanceHookPort & InstancePoolPort & Pick<InstanceLifecycle, 'start' | 'stop'>;
-  catalog: { getManifest(appId: string): AppManifest | undefined; getManifests(): AppManifest[] };
-  /** A4: startIntent's `setup-required` variant asks the setup boundary. */
-  setup: SetupBoundary | null;
+  lifecycle: ActivityLifecyclePort;
+  catalog: { getManifest(appId: string): AppManifest | undefined };
+  /** Phase 8 D1, 2026-11-30: services start through the supervisor (`pickIntentInstance` for a service handler). */
+  services: { startService(appId: string, opts?: LaunchUser): Promise<string> };
+  /** Phase 8 D1, 2026-11-30: a preview's window title (`previews`; `previewTitle` of app-manager/preview.ts until D3 moves it). */
+  previews: { previewTitle(title: string | undefined, appName: string): string };
   /**
-   * The flight rules (limits, normalization, copy) for `openActivity({ flight })`; null in the `server` composition.
+   * The flight rules (limits, normalization, copy) for `openActivity({ flight })`; null in the `server` composition
+   * (a flight request then answers `presentation-unavailable`).
    * Phase 8 D2, 2026-11-29: `normalize` takes the manifest's `flight` defaults, and `clone` was added (the
    * `activity:opened` copy), both as in `flight/types.ts` `FlightRules`.
    */
