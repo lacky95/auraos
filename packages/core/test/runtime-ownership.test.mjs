@@ -449,7 +449,7 @@ test('O4 guard: the candidates are two filtered `docker ps` and one inspect (asy
 
 // ── F6 follow-up: the networks are joined when the guard clears after a blocked boot (lead 8) ──────────
 
-import { containerRuntime } from '../dist/runtimes/container/index.js';
+import { containerRuntime, GUARD_CLEAR_EVERY } from '../dist/runtimes/container/index.js';
 
 test('F6: init joins the owned networks only when the guard passes; a guard that clears on a later tick joins them then (once per clear)', async () => {
   let d = daemon({ duplicate: true });
@@ -467,10 +467,15 @@ test('F6: init joins the owned networks only when the guard passes; a guard that
   assert.equal(joins, 1, 'the blocked → clear transition joins the networks before the reconciler adopts');
   await m.ownership.revalidate();
   assert.equal(joins, 1, 'a clear tick after a clear tick joins nothing again');
+  // Throttle: while verified clear only every GUARD_CLEAR_EVERY-th tick checks the daemon; a duplicate that starts
+  // meanwhile is found within that many ticks, and from then on every tick checks until it clears.
   d = daemon({ duplicate: true });
-  await m.ownership.revalidate();
+  let seen = 0;
+  for (let i = 0; i < GUARD_CLEAR_EVERY && m.health().status !== 'unavailable'; i++) { await m.ownership.revalidate(); seen = i + 1; }
+  assert.equal(m.health().status, 'unavailable', `found within ${GUARD_CLEAR_EVERY} clear ticks`);
+  assert.ok(seen > 1, 'the clear ticks before it were throttled');
   d = daemon();
-  await m.ownership.revalidate();
+  assert.equal((await m.ownership.revalidate())?.state, 'ok', 'a blocked guard is checked on the very next tick');
   assert.equal(joins, 2, 'every later clear transition joins again (idempotent)');
 
   let joins2 = 0;
