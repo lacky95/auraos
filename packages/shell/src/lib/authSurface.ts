@@ -450,7 +450,7 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   if (!(await svc.setupTickets.claim(code, 'setup'))) return setupRejected();
   let owner: UserAccount | null;
   try { owner = await svc.users.createOwner({ username, password }); }
-  catch (err) { return usernameError(err); }
+  catch (err) { return usernameError(err, username); }
   if (!owner) return setupRejected();
   // The code came from the host, so the operator is the actor.
   await audit(svc, 'setup', () => core.operatorAttribution(), `user:${owner.id}`);
@@ -587,7 +587,7 @@ export async function authRenameUsername(ctx: AuthContext, deps: AuthSurfaceDeps
     let result: Awaited<ReturnType<AuthSurfaceServices['users']['renameOwnAccount']>>;
     try {
       result = await svc.users.renameOwnAccount(userId, password, username, { rateLimitKey: clientRateKey(ctx, deps.env) });
-    } catch (err) { return usernameError(err); }
+    } catch (err) { return usernameError(err, username); }
     if (!result.ok) return result.reason === 'invalid' || result.reason === 'rate-limited' || result.reason === 'conflict' ? credentialRefused(result.reason) : json({ error: result.reason }, 404);
     return json({ ok: true, username: result.user.username, changed: result.changed });
   };
@@ -618,12 +618,26 @@ async function terminalUser(p: CallerPrincipal): Promise<string | null> {
   return inst && inst.appId === p.appId && SESSION_HOST_APPS.has(p.appId) && inst.owner ? inst.owner : null;
 }
 
-/** A refused username (D116 Q3/Q6/Q7): the one policy's clear message, never a suggested name. */
-export function usernameError(err: unknown): Response {
-  if (err instanceof core.UserStoreError && (err.code === 'invalid-username' || err.code === 'username-taken' || err.code === 'home-path-taken')) {
-    return json({ error: err.code, message: err.message }, err.code === 'invalid-username' ? 400 : 409);
+/**
+ * A refused username (D116 Q3/Q6/Q7): the one policy's clear message, rebuilt from the code and
+ * the name asked for (never an error's own text), never a suggested name.
+ */
+export function usernameError(err: unknown, asked: unknown): Response {
+  const refusal = usernameRefusal(err, asked);
+  return refusal ?? policyError(err);
+}
+
+/** The answer to a refused username, or null when `err` is not one. */
+export function usernameRefusal(err: unknown, asked: unknown): Response | null {
+  if (!(err instanceof core.UserStoreError)) return null;
+  const name = typeof asked === 'string' ? core.normalizeUsername(asked) : '';
+  if (err.code === 'invalid-username') {
+    const c = core.validateNewUsername(asked);
+    return json({ error: err.code, message: c.ok ? 'choose another username' : c.message }, 400);
   }
-  return policyError(err);
+  if (err.code === 'username-taken') return json({ error: err.code, message: `the username "${name}" is taken; choose another username` }, 409);
+  if (err.code === 'home-path-taken') return json({ error: err.code, message: `the home path /home/${name} is assigned to another account; choose another username` }, 409);
+  return null;
 }
 
 /** The owner sets the password policy, confirmed with the password in the shell's dialog. */

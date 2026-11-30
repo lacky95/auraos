@@ -23,6 +23,7 @@
  * username, never a hash; audit entries by id (C6).
  */
 import * as core from '@aura/core';
+import { usernameRefusal } from './authSurface.js';
 import type { APIContext } from 'astro';
 import { membersAllowed } from '../../server/access-mode.mjs';
 import { ownerUiApp } from '../../server/gateway-identity.mjs';
@@ -104,7 +105,8 @@ async function renameAccount(account: core.UserAccount, username: unknown): Prom
   let r: Awaited<ReturnType<ReturnType<typeof core.getAuthServices>['users']['renameUser']>>;
   try { r = await core.getAuthServices().users.renameUser(account.id, username, core.operatorAttribution()); }
   catch (err) {
-    if (err instanceof core.UserStoreError) return json({ error: err.code, message: err.message }, err.code === 'invalid-username' ? 400 : 409);
+    const refusal = usernameRefusal(err, username);
+    if (refusal) return refusal;
     throw err;
   }
   if (!r.ok) return json({ error: r.reason }, r.reason === 'no-user' ? 404 : 409);
