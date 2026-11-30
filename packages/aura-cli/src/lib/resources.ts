@@ -622,9 +622,56 @@ const notifPerms: ResourceDef<NotifPermRow> = {
   ],
 };
 
+interface CtxGrantRow { app: string; user: string; selector: string; mode: string; keys: string; installation: string; counts: boolean; status: string }
+
+/**
+ * D120: Context key grants per installation and user (metadata only, never a
+ * value), the running instances that still hold a revoked key, and the
+ * migration suggestions (a declared-key grant the manifest no longer declares).
+ */
+const ctxGrants: ResourceDef<CtxGrantRow> = {
+  name: 'ctx-grants',
+  aliases: ['ctx-grant', 'ctx', 'context-grants'],
+  description: 'Context key grants per app installation and user (exact or PREFIX_*); restart-required instances; migration suggestions',
+  verbs: ['get', 'grant', 'revoke'],
+  scopes: ['app'],
+  nameOf: (r) => `${r.app}:${r.selector}`,
+  list: async (ctx) => {
+    const d = await api.get<{
+      grants: Array<{ appId: string; installationId: string | null; userId: string; selector: string; mode: string; keys?: string[]; counts: boolean }>;
+      instances: Array<{ instanceId: string; appId: string; userId: string; keys: string[]; revoked: string[] }>;
+      suggestions: Array<{ appId: string; userId: string; key: string; command: string }>;
+    }>('/api/admin/grants?view=context');
+    const mine = <T extends { appId: string }>(xs: T[]) => xs.filter((x) => !ctx.app || x.appId === ctx.app);
+    return [
+      ...mine(d.grants).map((g) => ({
+        app: g.appId, user: g.userId, selector: g.selector, mode: g.mode, keys: g.keys?.join(',') ?? (g.mode === 'future' ? '(all matching)' : g.selector),
+        installation: g.installationId ?? '-', counts: g.counts, status: g.counts ? 'granted' : 'inactive (other installation)',
+      })),
+      ...mine(d.instances).filter((i) => i.revoked.length).map((i) => ({
+        app: i.appId, user: i.userId, selector: i.instanceId, mode: '-', keys: i.revoked.join(','), installation: '-', counts: false,
+        status: `credentials revoked — restart required (aura restart inst ${i.instanceId})`,
+      })),
+      ...mine(d.suggestions).map((x) => ({
+        app: x.appId, user: x.userId, selector: x.key, mode: '-', keys: x.key, installation: '-', counts: false,
+        status: `suggested (manifest no longer declares it): ${x.command}`,
+      })),
+    ];
+  },
+  columns: [
+    { header: 'APP', value: (r) => r.app },
+    { header: 'USER', value: (r) => r.user },
+    { header: 'KEY', value: (r) => r.selector },
+    { header: 'MODE', value: (r) => r.mode },
+    { header: 'KEYS', value: (r) => r.keys },
+    { header: 'STATUS', value: (r) => (r.counts ? color.green(r.status) : color.dim(r.status)) },
+    { header: 'INSTALLATION', value: (r) => r.installation, wide: true },
+  ],
+};
+
 /** Display order for help, api-resources and completion. */
 export const RESOURCES: ResourceDef[] = [
-  apps, instances, sidecars, activities, capabilities, services, mounts, ports, hosts, interfaces, scopes, themes, permissions, notifPerms,
+  apps, instances, sidecars, activities, capabilities, services, mounts, ports, hosts, interfaces, scopes, themes, permissions, notifPerms, ctxGrants,
 ];
 
 /** Look a resource up by any of its names (`inst`, `instance`, `instances`). */
