@@ -87,6 +87,8 @@ test('a container start always carries its AURA_RELAY_STRICT mode (strict by def
     mkdirSync(instDir, { recursive: true });
     writeFileSync(join(appDir, 'server.mjs'), '');
     const runner = new ContainerRunner({ baseRootfs: root, toolchainDir: join(root, 'tc'), appsDir: join(root, 'apps'), dataDir, osApiBase: 'http://aura-shell:3000' });
+    // D121 O3: the shared network and the shell's name come from the ownership identity (its scope).
+    runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
     Object.assign(runner, { appDataVolume: 'aura_aura-app-data', nodeModulesVolume: 'aura_aura-node-modules' });
     const manifest = { id: 'com.aura.terminal', entrypoint: 'server.mjs', tools: ['*'], sandbox: 'container' };
     const args = () => runner.buildDockerArgs('com.aura.terminal-1', 'com.aura.terminal', 4000, manifest, 'aura-com.aura.terminal-1',
