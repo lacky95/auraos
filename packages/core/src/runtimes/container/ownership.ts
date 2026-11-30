@@ -470,7 +470,10 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
       const deps: string[] = [];
       const parent = r.engine.labels[ASSOCIATION_KEYS.parent];
       if (parent) {
-        const p = found.find((x) => x.engine.type === 'container' && x.engine.name === containerName(parent));
+        // The parent under its legacy name (pre-O6 evidence) or its scoped physical name (O6).
+        let scoped: string | null = null;
+        try { scoped = physicalName('instance', parent, scope); } catch { /* a label value that names no instance */ }
+        const p = found.find((x) => x.engine.type === 'container' && (x.engine.name === containerName(parent) || x.engine.name === scoped));
         if (p) deps.push(p.ref);
       }
       for (const m of r.engine.mounts ?? []) { const v = found.find((x) => x.engine.type === 'volume' && x.engine.id === m.name); if (v) deps.push(v.ref); }

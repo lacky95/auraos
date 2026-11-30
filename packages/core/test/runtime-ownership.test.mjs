@@ -721,3 +721,17 @@ test('F7: diagnostics.dataVolume is the runtime-resolved app-data volume; unreso
   const none = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: {} });
   assert.throws(() => none.diagnostics.dataVolume(), /no fallback name/);
 });
+
+test('D121 adopt preview (O6, H-O6-3): a legacy sidecar\'s dependency is its parent under the scoped physical name too', () => {
+  const d = daemon({ legacyOnly: true });
+  const scope = deriveScope(OWN);
+  const parent = 'io.x.app-9';
+  const c = (id, name, labels) => ({ Id: id, Name: `/${name}`, Config: { Labels: labels }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  d.containers.push(c('9'.repeat(64), physicalName('instance', parent, scope), { ...ownershipMetadata({ systemId: OWN, kind: 'instance', logical: parent }) }));
+  d.containers.push(c('8'.repeat(64), `aura-${parent}--db`, { 'aura.parent': parent }));
+  const { res } = resolverOn(d);
+  const plan = res.adoptPreview({ legacy: true, evidence: { instanceIds: [parent] } });
+  const side = plan.items.find((i) => i.name === `aura-${parent}--db`);
+  assert.ok(side, 'the legacy sidecar is a claim target');
+  assert.ok(side.dependencies.includes(`container:${'9'.repeat(64)}`), 'its owned, scoped parent is its dependency');
+});
