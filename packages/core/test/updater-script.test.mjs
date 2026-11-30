@@ -13,7 +13,7 @@
  */
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -37,6 +37,8 @@ case "$*" in
   *"{{.HostConfig.Memory}}"*)      if [ -f /tmp/rebuilt ] && [ ! -f /tmp/updated ]; then echo "\${STUB_LIMITS_AFTER:-$STUB_LIMITS}"; else echo "$STUB_LIMITS"; fi ;;
   update*)                         echo "$*" >> /tmp/limits-updates; [ -n "\${STUB_UPDATE_FAILS:-}" ] && exit 1; touch /tmp/updated ;;
   *"com.docker.compose.project.config_files"*) printf %s "\${STUB_LABEL:-}" ;;
+  *PortBindings*)                  printf '%s\n' "\${STUB_BINDINGS:-3000/tcp||3000}" ;;
+  *Config.Env*)                    printf '%s\n' "\${STUB_ENV:-AURA_USE_PROOT=true}" ;;
   *"inspect -f {{.Id}}"*)          [ -f /tmp/rebuilt ] && echo newidnewidnewid || echo oldidoldidoldid ;;
   *"inspect -f {{.State.Running}}"*) echo true ;;
   *"inspect -f {{.State.StartedAt}}"*) [ -f /tmp/restarted ] && echo 2026-01-01T00:00:01Z || echo 2026-01-01T00:00:00Z ;;
@@ -67,8 +69,14 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [] } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], devEnv = null } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
+  // D117.6/D117.7: a checkout with os/developer-env.sh (devEnv: the .env it starts with, '' = none).
+  if (devEnv !== null) {
+    mkdirSync(join(work, 'os'));
+    copyFileSync(new URL('../../../os/developer-env.sh', import.meta.url), join(work, 'os/developer-env.sh'));
+    if (devEnv) writeFileSync(join(work, '.env'), devEnv);
+  }
   const composeFiles = files.map((f) => join(work, f));
   for (const f of composeFiles) if (!missing.some((m) => f.endsWith(m))) writeFileSync(f, 'services: {}\n');
   const argsFile = join(work, 'compose-args');
@@ -86,6 +94,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
 
   const script = renderUpdaterScript({
     jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
+    ...(devEnv !== null ? { workDir: work } : {}),
   });
   const scriptFile = join(work, 'run.sh');
   writeFileSync(scriptFile, script);
@@ -109,8 +118,9 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   try { composeArgs = readFileSync(argsFile, 'utf-8'); } catch { /* compose never ran */ }
   let limitUpdates = '';
   try { limitUpdates = readFileSync('/tmp/limits-updates', 'utf-8'); } catch { /* none */ }
+  const dotEnv = existsSync(join(work, '.env')) ? readFileSync(join(work, '.env'), 'utf-8') : null;
   rmSync(work, { recursive: true, force: true });
-  return { status, job, composeFiles, composeArgs, limitUpdates, step: (k) => job.steps.find((s) => s.key === k) };
+  return { status, job, composeFiles, composeArgs, limitUpdates, dotEnv, step: (k) => job.steps.find((s) => s.key === k) };
 }
 
 for (const mode of ['update', 'rebuild', 'restart']) {
@@ -187,6 +197,23 @@ test('a recorded compose file that is missing stops the rebuild before compose r
   assert.equal(composeArgs, '', 'compose never ran');
   assert.equal(step('compose').status, 'failed');
   assert.match(step('complete').detail, /docker-compose\.override\.yml/);
+});
+
+test('D117.6/D117.7 Developer layout: a checkout without .env records the running shell\'s settings before compose runs', () => {
+  const r = runMode('rebuild', { devEnv: '' });
+  assert.equal(r.status, 0);
+  assert.match(r.dotEnv, /^AURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true$/m, 'live: all interfaces, PRoot on, recorded');
+  assert.match(r.dotEnv, /recorded from the running container aura-shell/);
+  assert.ok(r.composeArgs, 'compose ran after the record');
+  // Already recorded: kept byte for byte.
+  const kept = 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\nCOMPOSE_FILE=docker-compose.yml:docker-compose.no-proot.yml\n';
+  assert.equal(runMode('rebuild', { devEnv: kept }).dotEnv, kept);
+  // Cannot tell (an ambiguous binding): refused before compose, never a default.
+  const amb = runMode('rebuild', { devEnv: '', env: { STUB_BINDINGS: '3000/tcp|127.0.0.1|3000\n3000/tcp|10.0.0.5|3000' } });
+  assert.equal(amb.status, 1);
+  assert.equal(amb.composeArgs, '', 'compose never ran');
+  assert.equal(amb.step('compose').status, 'failed');
+  assert.equal(amb.dotEnv, null);
 });
 
 test('a recreated container that lost a compose file is a failed recreate', () => {

@@ -42,10 +42,12 @@ function install(args, { fake = fakeBin(), env = {} } = {}) {
 }
 
 /** A source repo with a signed release; returns { url, key, keyFile }. */
-function signedSource({ tamper = false, version = '0.1.0' } = {}) {
+function signedSource({ tamper = false, version = '0.1.0', preD1176 = false } = {}) {
   const key = throwawayKey();
   const dir = makeRepo();
-  write(dir, 'docker-compose.yml', 'services: {}\n');
+  // D117.6/D117.7: a checkout's compose names the deployment settings (preD1176: one from before, which ignores them).
+  write(dir, 'docker-compose.yml', preD1176 ? 'services: {}\n' : '# ports: ${AURA_BIND:?}:3000:3000, AURA_USE_PROOT: ${AURA_PROOT_HOST:?}\nservices: {}\n');
+  if (!preD1176) write(dir, 'docker-compose.no-proot.yml', 'services: {}\n');
   commitAll(dir);
   const r = release(dir, version, key);
   if (tamper) {
@@ -203,9 +205,9 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.deepEqual(readdirSync(r.state).filter((n) => n.startsWith('staging-')), []);
 });
 
-test('D117.6/D117.7: --bind and --proot are validated before anything runs; the Developer layout refuses them', () => {
+test('D117.6/D117.7: --bind and --proot are validated before anything runs (both layouts)', () => {
   for (const [args, re] of [[['--bind', '1.2.3'], /--bind must be loopback, all or an IPv4 address/], [['--bind', '256.0.0.1'], /--bind must be/],
-    [['--developer', '--bind', 'all'], /Normal layout settings/], [['--developer', '--proot'], /Normal layout settings/]]) {
+    [['--developer', '--bind', 'everywhere'], /--bind must be/]]) {
     const r = install(args);
     assert.equal(r.status, 64, r.out);
     assert.match(r.out, re);
@@ -278,8 +280,18 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.equal(git(dir, 'remote', 'get-url', 'origin'), src.url);
   const lines = r.calls.split('\n');
   const handoff = lines.findIndex((l) => / write-data --data \/data --seed .* --system-mode developer --source-json /.test(l));
-  const up = lines.findIndex((l) => /^docker compose -p aura-dev --project-directory .* -f .*compose\.infra\.yml -f .*compose\.secrets\.yml up -d --build$/.test(l));
+  // D117.7: PRoot off (the default) adds the overlay that drops its privileges.
+  const up = lines.findIndex((l) => /^docker compose -p aura-dev --project-directory \S+ -f \S+\/docker-compose\.yml -f \S+\/docker-compose\.no-proot\.yml -f .*compose\.infra\.yml -f .*compose\.secrets\.yml up -d --build$/.test(l));
   assert.ok(handoff >= 0 && up > handoff, r.calls);
+  // D117.6/D117.7 (owner option 1): the unattended choice is in the checkout's gitignored .env, before the compose up.
+  const env = readFileSync(join(dir, '.env'), 'utf8');
+  assert.match(env, /^AURA_BIND=127\.0\.0\.1$/m);
+  assert.match(env, /^AURA_PROOT_HOST=false$/m);
+  assert.match(env, /^COMPOSE_FILE=docker-compose\.yml:docker-compose\.no-proot\.yml$/m);
+  assert.match(env, /^# \S+ install: port 127\.0\.0\.1, PRoot off/m);
+  assert.match(r.out, /Port binding: this host only \(127\.0\.0\.1; unattended default\)/);
+  assert.match(r.out, /at http:\/\/127\.0\.0\.1:3000/);
+  assert.match(r.out, /PRoot on this host: off/);
   assert.match(lines[handoff], /--network none/);
   assert.match(r.calls, /docker volume create --label com\.docker\.compose\.project=aura-dev --label com\.docker\.compose\.volume=aura-app-data aura-dev_aura-app-data/);
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
@@ -287,6 +299,22 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.match(r.out, /kept in .*credentials: this release does not import them/);
   for (const v of Object.values(CANARY)) assert.ok(!r.calls.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]));
   assert.equal(existsSync(join(r.state, 'rendered/secrets')), false, 'build secrets removed after the build');
+});
+
+test('D117.6/D117.7 Developer layout: --bind all --proot are recorded; a checkout from before them is refused', () => {
+  const src = signedSource();
+  const dir = join(tmp(), 'aura-dev-open');
+  const r = install(['--source', src.url, '--trusted-key', src.keyFile, '--developer', '--dir', dir, '--bind', 'all', '--proot']);
+  assert.equal(r.status, 0, r.out);
+  assert.match(readFileSync(join(dir, '.env'), 'utf8'), /^AURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\n$/m);
+  assert.doesNotMatch(readFileSync(join(dir, '.env'), 'utf8'), /COMPOSE_FILE/);
+  assert.doesNotMatch(r.calls, /no-proot/);
+  assert.match(r.out, /PRoot on this host: on \(--proot\)/);
+  const old = signedSource({ preD1176: true });
+  const r2 = install(['--source', old.url, '--trusted-key', old.keyFile, '--developer', '--dir', join(tmp(), 'aura-old')]);
+  assert.equal(r2.status, 3, r2.out);
+  assert.match(r2.out, /predates the port binding and PRoot settings/);
+  assert.doesNotMatch(r2.calls, /docker compose .* up/);
 });
 
 test('main channel: unsigned revisions only on explicit opt-in, shown as such', () => {
