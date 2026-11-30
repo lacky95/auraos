@@ -189,3 +189,17 @@ test('F8: openSession refuses a container under the instance name that is not th
   runner.ownedBy = null;
   await assert.rejects(runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {}), /not this installation's instance/);
 });
+
+// ── D121 C10: builders carry this installation's ownership labels; without an identity nothing is built ──
+test('C10: build and provision builders are labelled (kind builder, logical build/<app>); no identity -> refused', async () => {
+  const runner = new ContainerRunner({
+    baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
+  });
+  Object.assign(runner, { appDataVolume: 'vol', nodeModulesVolume: 'nm' });
+  await assert.rejects(runner.buildApp('io.x.app', '/nonexistent'), /no ownership identity/);
+  await assert.rejects(runner.provisionApp('io.x.app', '/nonexistent', 'raw'), /no ownership identity/);
+  runner.ownedBy = { systemId: () => OWN };
+  const build = runner.buildAppArgs('io.x.app', '/nonexistent');
+  for (const l of [`aura.system-id=${OWN}`, 'aura.kind=builder', 'aura.logical=build/io.x.app', 'aura.app=io.x.app']) assert.ok(build.includes(l), l);
+  assert.ok(runner.provisionAppArgs('io.x.app', '/nonexistent', 'raw').includes('aura.logical=provision/io.x.app'));
+});

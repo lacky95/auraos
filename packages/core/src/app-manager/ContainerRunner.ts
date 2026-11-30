@@ -1643,6 +1643,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   buildAppArgs(appId: string, appDir: string, limits: ResourceLimits = DEFAULT_BUILD_LIMITS): string[] {
     return [
       'run', '--rm', '--name', builderName('build', appId),
+      // D121 (C10): a builder of this installation (labels only while its identity is set: buildApp requires it).
+      ...this.ownershipLabelArgs({ kind: 'builder', logical: `build/${appId}`, app: appId }),
       // D106: the one limits mapping (runtimes/container/limits.ts); the build profile unless the caller names one.
       ...limitArgs(limits),
       '--workdir', `/workspace/apps/${appId}`,
@@ -1660,6 +1662,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
 
   async buildApp(appId: string, appDir: string, opts: { timeoutMs?: number; limits?: ResourceLimits } = {}): Promise<{ ok: boolean; output: string }> {
     this.requireVolumes(`build ${appId}`);
+    if (!this.ownedBy) throw new Error(`build ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
     const name = builderName('build', appId);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
@@ -1675,7 +1678,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       child.stderr?.on('data', keep);
       const timer = setTimeout(() => {
         keep(Buffer.from(`\n[build] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
-        try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
+        this.removeOwnedBuilder(name, `build/${appId}`);
       }, timeoutMs);
       child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
       child.on('close', (code) => { clearTimeout(timer); untrack(); resolve({ ok: code === 0, output }); });
@@ -1695,6 +1698,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     appId: string, appDir: string, runtime: 'astro' | 'raw', opts: { timeoutMs?: number; onLine?: (line: string) => void; limits?: ResourceLimits } = {},
   ): Promise<{ ok: boolean; output: string }> {
     this.requireVolumes(`provision ${appId}`);
+    if (!this.ownedBy) throw new Error(`provision ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
@@ -1719,17 +1723,39 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       child.stderr?.on('data', keep);
       const timer = setTimeout(() => {
         keep(Buffer.from(`\n[provision] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
-        try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
+        this.removeOwnedBuilder(name, `provision/${appId}`);
       }, timeoutMs);
       child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
       child.on('close', (code) => { clearTimeout(timer); untrack(); resolve({ ok: code === 0, output }); });
     });
   }
 
+  /**
+   * D121 (C10): a timed-out builder is removed by its container id, and only when the container under its name
+   * verifies as this installation's builder of that logical id (a foreign holder of the name is never removed).
+   */
+  private removeOwnedBuilder(name: string, logical: string): void {
+    try {
+      const out = execFileSync('docker', ['inspect', '--type', 'container', '--format', '{{.Id}}\t{{json .Config.Labels}}', name],
+        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, encoding: 'utf-8' }).trim();
+      const tab = out.indexOf('\t');
+      const id = tab < 0 ? out : out.slice(0, tab);
+      const labels = (JSON.parse(tab < 0 ? 'null' : out.slice(tab + 1)) ?? {}) as Record<string, string>;
+      if (!id || !this.ownedBy || classifyOwnership(labels, this.ownedBy.systemId(), { expectKind: 'builder' }).class !== 'owned'
+        || labels[OWNERSHIP_KEYS.logical] !== logical) {
+        console.warn(`[ContainerRunner] ${name} is not this installation's builder ${logical}; not removed (D121)`);
+        return;
+      }
+      spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 20_000 });
+    } catch { /* gone */ }
+  }
+
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
   provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
     return [
       'run', '--rm', '--name', builderName('provision', appId), '--hostname', 'aura-builder',
+      // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
+      ...this.ownershipLabelArgs({ kind: 'builder', logical: `provision/${appId}`, app: appId }),
       '--network', SHARED_NETWORK, ...rawSocketArgs(),
       // Install scripts run here (option C): they gain nothing from a setuid binary of the image.
       '--security-opt', 'no-new-privileges',
