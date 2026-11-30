@@ -29,10 +29,11 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
   applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
+import { AppManager, ownerHomeAwaitsOwnership } from '../dist/app-manager/AppManager.js';
 import {
-  AppManager, sessionHostEffectiveIdentity, poolMemberIdentityMatches, refillBackoffDelay,
+  sessionHostEffectiveIdentity, poolMemberIdentityMatches, refillBackoffDelay,
   REFILL_BACKOFF_BASE_MS, REFILL_BACKOFF_MAX_MS, REFILL_MAX_FAILURES,
-} from '../dist/app-manager/AppManager.js';
+} from '../dist/app-manager/warmPool.js';
 
 const CONTAINER = ContainerRunner.prototype.capabilities.call({});
 const PROOT = ProotRunner.prototype.capabilities.call({});
@@ -555,12 +556,12 @@ test('pool (Finding A): a member latched to another identity is rejected and rep
 });
 
 test('pool (Finding A): inside the deploy window a root member fits only while the owner\'s Private Home is root\'s', () => {
-  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: '/nonexistent-home' }, () => true), OWNER_SESSION, 'home not root\'s: the session identity');
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, ownerHomeAwaitsOwnership({ kind: 'private', hostPath: '/nonexistent-home' }, (OWNER_SESSION).userId), () => true), OWNER_SESSION, 'home not root\'s: the session identity');
   const home = mkdtempSync(join(tmpdir(), 'pool-home-'));   // the tests run as root: a root-owned home
   if (statSync(home).uid !== 0) return;
-  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => false), null, 'window closed: not started');
-  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => true).uid, 0, 'window open: root');
-  assert.equal(sessionHostEffectiveIdentity({ ...OWNER_SESSION, userId: 'u-bob', range: 'user' }, { kind: 'private', hostPath: home }, () => true).uid, 1000, 'never a member\'s');
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, ownerHomeAwaitsOwnership({ kind: 'private', hostPath: home }, (OWNER_SESSION).userId), () => false), null, 'window closed: not started');
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, ownerHomeAwaitsOwnership({ kind: 'private', hostPath: home }, (OWNER_SESSION).userId), () => true).uid, 0, 'window open: root');
+  assert.equal(sessionHostEffectiveIdentity({ ...OWNER_SESSION, userId: 'u-bob', range: 'user' }, ownerHomeAwaitsOwnership({ kind: 'private', hostPath: home }, ({ ...OWNER_SESSION, userId: 'u-bob', range: 'user' }).userId), () => true).uid, 1000, 'never a member\'s');
   // A root member warmed in the window, claimed after the apply (window closed): rejected.
   const self = poolSelf([{ instanceId: 't-8', appId: 'com.aura.terminal', pid: 8, runAs: 'root', uid: 0, gid: 0 }]);
   self.poolHomes.set('t-8', 'default');

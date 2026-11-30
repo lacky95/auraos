@@ -18,6 +18,7 @@ import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
+import { poolMemberIdentityMatches, refillBackoffDelay, sessionHostEffectiveIdentity } from './warmPool.js';
 import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState } from '../types/activity.js';
 import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
 import { ACTIVITY_STATE_MAX_BYTES } from '../types/activity.js';
@@ -182,48 +183,6 @@ export function terminalRootTransitionOpen(
   if (!st || st.isSymbolicLink() || !st.isFile() || st.uid !== 0) return false;
   if (st.mtimeMs > now + 60_000 || now - st.mtimeMs > TERMINAL_ROOT_TRANSITION_MS) return false;
   return (io.read(file) ?? '').trim() === 'deploy';
-}
-
-/**
- * Stream T: the identity a System Terminal actually runs as for a user, given
- * the user's session identity and the Private Home it gets. The session
- * identity, except while the owner's Private Home is still root's: root inside
- * the deploy migration window (`windowOpen`), else null (not started). One
- * rule for a fresh start (spawnContext) and a warm-pool claim (Finding A).
- */
-export function sessionHostEffectiveIdentity(
-  identity: SpawnIdentity, home: { kind: string; hostPath: string | null } | null | undefined, windowOpen: () => boolean,
-): SpawnIdentity | null {
-  if (!isNonRootIdentity(identity) || !ownerHomeAwaitsOwnership(home, identity.userId)) return identity;
-  return windowOpen() ? { ...ROOT_SPAWN_IDENTITY, userId: identity.userId! } : null;
-}
-
-/**
- * Finding A: whether a warm-pool member's latched identity (its spawn's, or
- * read back from its container on adoption) is exactly `want`. A member
- * warmed under another identity (e.g. root, inside the deploy window) is never
- * handed out.
- */
-export function poolMemberIdentityMatches(inst: Pick<AppInstance, 'runAs' | 'uid' | 'gid'>, want: SpawnIdentity | null): boolean {
-  if (!want) return false;
-  const runAs = isSessionIdentity(want) ? 'user' : isNonRootIdentity(want) ? 'app' : 'root';
-  return (inst.runAs ?? 'root') === runAs && (inst.uid ?? 0) === want.uid && (inst.gid ?? 0) === want.gid;
-}
-
-/**
- * Warm-pool refill backoff: after `failures` consecutive failed refill spawns
- * of an app, the delay before the next one: 5 s doubling to at most 10 min;
- * from REFILL_MAX_FAILURES on, null: refills pause until a spawn of that app
- * succeeds (a user's start, or the next shell start). A spawn that fails every
- * time no longer runs every reconcile tick.
- */
-export const REFILL_BACKOFF_BASE_MS = 5_000;
-export const REFILL_BACKOFF_MAX_MS = 10 * 60_000;
-export const REFILL_MAX_FAILURES = 10;
-export function refillBackoffDelay(failures: number): number | null {
-  if (failures <= 0) return 0;
-  if (failures >= REFILL_MAX_FAILURES) return null;
-  return Math.min(REFILL_BACKOFF_BASE_MS * 2 ** (failures - 1), REFILL_BACKOFF_MAX_MS);
 }
 
 export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'runAs' | 'uid' | 'gid' | 'approvedRoot'> {
@@ -2640,7 +2599,7 @@ export class AppManager {
       // except inside the 5-main deploy's migration window (the
       // `terminal-root-transition` switch file, root-owned, < 6 h old), where
       // the owner's Terminal still starts as root. Never a member's.
-      const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
+      const effective = sessionHostEffectiveIdentity(identity, ownerHomeAwaitsOwnership(home, identity.userId), () => terminalRootTransitionOpen(this.dataDir));
       if (!effective) {
         throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `
           + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
@@ -3005,7 +2964,7 @@ export class AppManager {
   /** Finding A: `inst`'s latched identity is what `want` (poolClaimIdentity) becomes for its home now. */
   private poolMemberFits(inst: AppInstance, want: SpawnIdentity | null): boolean {
     const effective = want && isUserEnvironment({ appId: inst.appId })
-      ? sessionHostEffectiveIdentity(want, this.instanceHomes.get(inst.instanceId), () => terminalRootTransitionOpen(this.dataDir))
+      ? sessionHostEffectiveIdentity(want, ownerHomeAwaitsOwnership(this.instanceHomes.get(inst.instanceId), want.userId), () => terminalRootTransitionOpen(this.dataDir))
       : want;
     return poolMemberIdentityMatches(inst, effective);
   }
