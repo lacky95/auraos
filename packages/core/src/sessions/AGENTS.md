@@ -12,7 +12,7 @@ Ports: lifecycle lookups (`instanceHome`), `start`/`stop`/`resolveRuntime` and `
 Session records (broker): in memory for the open ones, and persisted per session in `<dataDir>/aura/runtime/session-broker/records/<sid>.json` (`SessionRecords.ts`, root 0600 in the broker's 0700 dir; facts only, never a spec, env or credential; ended ones kept 24 h with their reason). Root-tab grants.
 
 ## Security invariants
-Reconcile (D116 N14) never lists a session this kernel cannot reach and never leaves a launcher without a record. Fail closed without isolation; D74 jumps enter the real app environment; the uid drop; D89 identity from the token, never the address. Each is a contract case on top of the L5 checks.
+ARI `sessions.terminate|detach|reconcile` (D116 N13): a `conditional` one names its `prerequisites` (L1/L4); `requireSessionFeatures()` gates open and reattach, never a downgrade. Reconcile (D116 N14) never lists a session this kernel cannot reach and never leaves a launcher without a record. Fail closed without isolation; D74 jumps enter the real app environment; the uid drop; D89 identity from the token, never the address. Each is a contract case on top of the L5 checks.
 
 ## Tests
 `phase5-sessions`, `phase5-terminal-sessions`, `exec-bridge`, `home-seed` (move along); `core/test/contracts/sessions/`; L5 re-run.

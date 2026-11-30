@@ -88,7 +88,7 @@ const helper = (() => {
 const check = (input) => spawnSync(helper, ['check', typeof input === 'string' ? input : JSON.stringify(input)], { encoding: 'utf-8' });
 
 test('the launcher compiles warning-free and accepts what enterSpec builds', () => {
-  assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '2');
+  assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '3');
   const ok = check(enterSpec(spec(), { containerId: CID, pid: 4321 }));
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible$/m,
