@@ -137,6 +137,9 @@ async function grantAppAccess(verb: 'grant' | 'revoke', appId: string, permissio
   const r = await api.del<{ changed: boolean }>(`/api/admin/grants?${q}`);
   if (r.changed) ok(`revoked ${color.bold(permission)} from ${color.bold(appId)}${target ? ` for ${target}` : ' for every app'}; its open ${permission === 'apps.view' ? 'reads end' : 'frames and their sockets close'} now`);
   else info(`${appId} had no ${permission} grant${target ? ` for ${target}` : ''}`);
+}
+
+/**
  * D120: Context key grants for one app installation and one user
  * (`context.key:<KEY|PREFIX_*>`). A wildcard is `existing` (the keys that
  * match now, listed in the approval) unless `--future` (also keys created

@@ -396,6 +396,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'world-writable file, or by AURA_TEST_FAULT under NODE_ENV=test; never set it on a real installation.',
     type: 'list', default: [], source: 'file', file: 'aura/test-faults', env: 'AURA_TEST_FAULT', restartRequired: false, change: 'fresh',
     since: '2026-11-27', phase: '7a (Q23)',
+  },
+  {
     id: CONTEXT_PROTECTED_KEYS_INVARIANT,
     class: 'invariant',
     title: 'Protected Context keys (never granted per installation)',
