@@ -21,4 +21,5 @@ logs:
 	docker compose logs -f aura-os
 
 ps:
-	docker ps --filter 'name=aura-' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+	@# D121 (C14): Aura-managed workloads by their ownership label (never by a name prefix); the system-id column tells installations apart.
+	docker ps --filter 'label=aura.managed-by=auraos' --format 'table {{.Names}}\t{{.Label "aura.kind"}}\t{{.Label "aura.system-id"}}\t{{.Status}}\t{{.Ports}}'
