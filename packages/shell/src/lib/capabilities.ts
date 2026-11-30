@@ -35,7 +35,7 @@ import * as core from '@aura/core';
 import type { CapabilityDefinition, CapabilityRegistryStore } from '@aura/core';
 import { json } from './approvals/service.ts';
 import { auditPrivileged, livePrivilegedDeps, privilegedAction, UNVERIFIED_HINT, UNVERIFIED_RE, type PrivilegedDeps } from './privilegedExec.ts';
-import { liveCapabilityInstaller, STATE_PATH, type CapabilityInstaller } from './capabilityInstall.ts';
+import { liveCapabilityInstaller, STATE_PATH, type CapabilityInstaller, type TargetHome } from './capabilityInstall.ts';
 
 export const CAP_OPS = {
   install: 'capability.install',
@@ -58,6 +58,20 @@ export interface CapabilityDeps extends PrivilegedDeps {
   refresh(): string[];
   /** Regenerate the effective registry overlay from the release file and these entries (Phase 6 O). */
   writeOverlay?(owner: Record<string, CapabilityDefinition>): void;
+  /**
+   * D116 Q9: where a definition's home-relative (`~/.aura`) steps go for this install: the
+   * installing user's Private Home (the owner: capability installs are the owner's), with its owner.
+   */
+  installHomes?(): Promise<TargetHome[]>;
+}
+
+/** The owner's Private Home as a target home (D116 Q9): its host path and its Linux identity; none while unallocated. */
+export async function ownerInstallHomes(dataDir = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<TargetHome[]> {
+  const svc = core.getAuthServices();
+  const owner = await svc.users.getOwner();
+  const id = owner ? await svc.identity.getUser(owner.id) : null;
+  if (!owner || !id || id.state !== 'active') return [];
+  return [{ hostPath: core.userHomeDir(dataDir, owner.id), uid: id.uid, gid: id.gid }];
 }
 
 /** The release tree's registry file (the CLI reads the same path). */
@@ -201,7 +215,7 @@ export async function postCapability(ctx: Ctx, deps: CapabilityDeps = liveCapabi
     details: [
       `From the ${cap.origin === 'release' ? 'release registry' : 'capabilities you added'} (digest ${cap.digest.slice(0, 12)}…)`,
       ...describeDefinition(cap.definition),
-      action === 'install' ? 'Runs as root in the master; the tool lands in the shared toolchain.' : 'Removes it from the shared toolchain.',
+      action === 'install' ? 'Runs as root in the master; the tool lands in the shared toolchain, its home files (~/.aura) in your own home, owned by you.' : 'Removes it from the shared toolchain.',
     ],
   });
   if (actor instanceof Response) return actor;
@@ -217,7 +231,7 @@ export async function postCapability(ctx: Ctx, deps: CapabilityDeps = liveCapabi
       await auditPrivileged(deps, actor, operation, { target, outcome: 'ok', detail });
       return json({ ok: true, action, name });
     }
-    const result = await deps.installer.install(name, cap.definition, force);
+    const result = await deps.installer.install(name, cap.definition, force, await (deps.installHomes ?? ownerInstallHomes)());
     // Persisted at once, before anything else can fail: the binary is already
     // in the toolchain and its volume mirror (the installer checks both), so a
     // recreate from here on restores it with its record. Read fresh, so an

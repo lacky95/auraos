@@ -63,7 +63,7 @@ const RELEASE: Record<string, unknown> = {
 let approvals: MemoryApprovals;
 let caller: CallerPrincipal;
 let audits: Array<{ action: string; opts: any; actor: any }>;
-let installs: Array<{ op: string; name: string; def: CapabilityDefinition; force?: boolean }>;
+let installs: Array<{ op: string; name: string; def: CapabilityDefinition; force?: boolean; homes?: readonly unknown[] }>;
 let owned: Record<string, CapabilityRegistryEntry>;
 let overlays: string[][] = [];
 let release: Record<string, unknown>;
@@ -96,8 +96,8 @@ function deps(): CapabilityDeps {
     },
     writeOverlay: (o) => { overlays.push(Object.keys(o).sort()); },
     installer: {
-      install: async (name, def, force): Promise<InstallResult> => {
-        installs.push({ op: 'install', name, def, force });
+      install: async (name, def, force, homes): Promise<InstallResult> => {
+        installs.push({ op: 'install', name, def, force, homes });
         return { symlink: `/os/toolchain/bin/${name}`, version: '1.0', libsCopied: 0, libs: [], sidecars: [] };
       },
       remove: (name, def) => { installs.push({ op: 'remove', name, def }); },
@@ -105,6 +105,8 @@ function deps(): CapabilityDeps {
       saveState: () => undefined,
     },
     refresh: () => [],
+    // D116 Q9: the installing owner's Private Home, with its identity.
+    installHomes: async () => [{ hostPath: '/data/aura/home/default', uid: 1000, gid: 1000 }],
   };
 }
 
@@ -399,4 +401,37 @@ test('upgrade-proot: a rebuild needs the password and is audited; reporting an e
   assert.ok(ran.some((r) => r.startsWith('git clone --depth 1 --branch master -- https://github.com/proot-me/proot')));
   assert.ok(ran.some((r) => r.startsWith('install -m 0755 /tmp/proot-src/src/proot /usr/local/bin/proot')));
   assert.equal(audits.at(-1)?.action, PROOT_UPGRADE_OP);
+});
+
+test('D116 Q9: home-relative steps (~/.aura) run once per target home, owned by that home\'s identity; symlinks are relative; never without a home', async () => {
+  const { runStep, isHomeStep } = await import('../src/lib/capabilityInstall.ts');
+  const { mkdtempSync, lstatSync, readlinkSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const def = core.parseCapabilityDefinition('t', {
+    source: 'steps', binary_path: '/usr/local/bin/t', steps: [
+      { mkdir: ['~/.aura/t/data'] },
+      { symlink: { target: '~/.aura/t/data', path: '~/.aura/t/current' } },
+      { file: { path: '/usr/local/bin/t', mode: '0755', content: '#!/bin/sh\nexec "$HOME/.aura/t/current/x" "$@"\n' } },
+    ],
+  });
+  const steps = def.steps ?? [];
+  assert.deepEqual(steps.map(isHomeStep), [true, true, false]);
+  // Validation: no fixed home path, no traversal through ~.
+  assert.throws(() => core.parseCapabilityDefinition('u', { source: 'steps', binary_path: '/usr/local/bin/u', steps: [{ mkdir: ['/home/aura/.aura/u'] }] }));
+  assert.throws(() => core.parseCapabilityDefinition('u', { source: 'steps', binary_path: '/usr/local/bin/u', steps: [{ mkdir: ['~/.aura/../.ssh'] }] }));
+  assert.throws(() => core.parseCapabilityDefinition('u', { source: 'steps', binary_path: '/usr/local/bin/u', steps: [{ mkdir: ['~/.ssh/x'] }] }));
+  const home = mkdtempSync(join(tmpdir(), 'cap-home-'));
+  try {
+    const root = process.getuid?.() === 0;
+    const target = { hostPath: home, uid: root ? 100001 : process.getuid!(), gid: root ? 100001 : process.getgid!() };
+    for (const st of steps.slice(0, 2)) await runStep((() => { throw new Error('no program'); }) as never, st, target);
+    assert.equal(readlinkSync(join(home, '.aura/t/current')), 'data', 'relative: it resolves wherever the home is mounted');
+    for (const p of ['.aura', '.aura/t', '.aura/t/data', '.aura/t/current']) {
+      assert.equal(lstatSync(join(home, p)).uid, target.uid, `${p} is the home owner's`);
+    }
+    await assert.rejects(runStep((() => undefined) as never, steps[0]!), /needs its target home/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

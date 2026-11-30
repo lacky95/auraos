@@ -14,15 +14,15 @@
  * work against the container's apt cache, and the binary lands in the
  * toolchain dir every future sandbox binds.
  */
-import { accessSync, chmodSync, constants, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, lchownSync, constants, copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import {
   detectSidecars, findBinaryPath, readAliasMap, readSidecarMap, setAliases, setSidecars,
   readLinkage, stageLibs, stageIntoRootfs, setLibs, readLibMap, orphanedLibs, conflictingLibs,
   toolchainLibFor, toolchainMirrorLib, infraDownloadUrl, packageEntry, stagePackage, removePackage, setPackage,
-  type CapabilityDefinition, type CapabilityStep, type LibDep,
+  isHomePath, type CapabilityDefinition, type CapabilityStep, type LibDep,
 } from '@aura/core';
 import { aptInstallArgv, aptUpdateArgv, type RunCommand } from './privilegedExec.ts';
 
@@ -33,8 +33,16 @@ export interface State {
 
 export interface InstallResult { symlink: string; version: string | null; libsCopied: number; libs: LibDep[]; sidecars: string[] }
 
+/**
+ * D116 Q9: a home a capability's home-relative (`~/…`) steps are installed into: the installing
+ * user's Private Home or an app's App Home, as the host path the master sees, with the identity
+ * that owns it. Never a fixed `/home/...` path, never another home.
+ */
+export interface TargetHome { hostPath: string; uid: number; gid: number }
+
 export interface CapabilityInstaller {
-  install(name: string, def: CapabilityDefinition, force: boolean): Promise<InstallResult>;
+  /** `homes`: where the definition's `~/…` steps go (each with its owner); a definition with such steps and none is refused. */
+  install(name: string, def: CapabilityDefinition, force: boolean, homes?: readonly TargetHome[]): Promise<InstallResult>;
   remove(name: string, def: CapabilityDefinition): void;
   loadState(): State;
   saveState(s: State): void;
@@ -323,8 +331,66 @@ function writeFileAtomic(path: string, content: string | Buffer, mode: number): 
   renameSync(tmp, path);
 }
 
+/** The paths a step writes or reads, as written in the definition. */
+function stepPaths(step: CapabilityStep): string[] {
+  if ('mkdir' in step) return step.mkdir;
+  if ('readable' in step) return [step.readable];
+  if ('file' in step) return [step.file.path];
+  if ('symlink' in step) return [step.symlink.target, step.symlink.path];
+  if ('download' in step) return [step.download.to];
+  if ('extract' in step) return [step.extract.to, ...(step.extract.unless_exists ? [step.extract.unless_exists] : [])];
+  return [];
+}
+
+/** D116 Q9: does this step write into a home (`~/…`)? */
+export function isHomeStep(step: CapabilityStep): boolean {
+  return stepPaths(step).some(isHomePath);
+}
+
+/** `~/x` in the target home; any other path as is. A home path without a home is refused. */
+function inHome(p: string, home: TargetHome | undefined): string {
+  if (!isHomePath(p)) return p;
+  if (!home) throw new Error(`${p}: a home-relative step needs its target home`);
+  return join(home.hostPath, p.slice(2));
+}
+
+/** The written tree, owned by its home's identity (only what the step wrote; never a blanket chown). */
+function ownTree(path: string, home: TargetHome): void {
+  let st;
+  try { st = lstatSync(path); } catch { return; }
+  lchownSync(path, home.uid, home.gid);
+  if (st.isDirectory() && !st.isSymbolicLink()) for (const e of readdirSync(path)) ownTree(join(path, e), home);
+}
+
 /** One structured step. Each is argv or fs work on validated data; none is a shell command. */
-export async function runStep(run: RunCommand, step: CapabilityStep): Promise<void> {
+export async function runStep(run: RunCommand, raw: CapabilityStep, home?: TargetHome): Promise<void> {
+  const step = resolveStep(raw, home);
+  await runResolvedStep(run, step);
+  if (!home || !isHomeStep(raw)) return;
+  // `.aura` itself (the node only) and each path the step wrote: the home's identity.
+  const aura = join(home.hostPath, '.aura');
+  if (existsSync(aura)) lchownSync(aura, home.uid, home.gid);
+  const written = 'symlink' in step ? [step.symlink.path] : 'extract' in step ? [step.extract.to] : stepPaths(step);
+  for (const p of written) if (p.startsWith(`${aura}/`)) ownTree(p, home);
+}
+
+/** The step with its `~/…` paths in `home`; a symlink inside the home points relatively, so it works wherever the home is seen. */
+function resolveStep(step: CapabilityStep, home: TargetHome | undefined): CapabilityStep {
+  const r = (p: string) => inHome(p, home);
+  if ('mkdir' in step) return { mkdir: step.mkdir.map(r) };
+  if ('readable' in step) return { readable: r(step.readable) };
+  if ('file' in step) return { file: { ...step.file, path: r(step.file.path) } };
+  if ('symlink' in step) {
+    const path = r(step.symlink.path);
+    const target = r(step.symlink.target);
+    return { symlink: { path, target: isHomePath(step.symlink.target) && isHomePath(step.symlink.path) ? relative(dirname(path), target) : target } };
+  }
+  if ('download' in step) return { download: { ...step.download, to: r(step.download.to) } };
+  if ('extract' in step) return { extract: { ...step.extract, to: r(step.extract.to), ...(step.extract.unless_exists ? { unless_exists: r(step.extract.unless_exists) } : {}) } };
+  return step;
+}
+
+async function runResolvedStep(run: RunCommand, step: CapabilityStep): Promise<void> {
   if ('apt' in step) {
     run(aptUpdateArgv()[0]!, aptUpdateArgv().slice(1), { timeoutMs: 120_000 });
     run('apt-get', aptInstallArgv(step.apt).slice(1), { timeoutMs: 600_000 });
@@ -393,7 +459,7 @@ export function liveCapabilityInstaller(run: RunCommand): CapabilityInstaller {
       reconcileAliases(registry, TOOLCHAIN_BIN_DIRS);
       return state;
     },
-    async install(name, def, force) {
+    async install(name, def, force, homes = []) {
       const binaryName = def.binary ?? name;
       const link = join(TOOLCHAIN_BIN, binaryName);
       let version: string | null = null;
@@ -418,7 +484,12 @@ export function liveCapabilityInstaller(run: RunCommand): CapabilityInstaller {
           try { version = run('npm', ['view', '--', def.package!, 'version'], { timeoutMs: 30_000 }) || null; } catch { /* ignore */ }
           break;
         case 'steps':
-          for (const step of def.steps ?? []) await runStep(run, step);
+          // D116 Q9: master steps once; home-relative steps once per target home, as that home's identity.
+          for (const step of def.steps ?? []) {
+            if (!isHomeStep(step)) { await runStep(run, step); continue; }
+            if (!homes.length) throw new Error(`${name}: installs into a home (~/.aura) and no target home was given`);
+            for (const home of homes) await runStep(run, step, home);
+          }
           binary = findBinaryPath(def.binary_path);
           break;
       }
