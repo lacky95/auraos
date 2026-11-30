@@ -116,7 +116,7 @@ copies into every app); the `CLAUDE.md` files in the browser, docs and example a
 make up          # compose up: builds aura-base, then the shell (service aura-os → container aura-shell)
 make restart     # restart the shell container
 make logs        # follow shell logs (app logs are prefixed [<appId>])
-make ps          # running Aura-managed workloads (by ownership label, D121)
+make ps          # Aura workloads, by label
 ```
 
 The shell serves `http://localhost:3000`. Each app is its own Astro dev server
