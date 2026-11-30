@@ -115,15 +115,22 @@ export function followIdentity(identity, end) {
 
 /**
  * Whether a surface may go on: `{ subject, method, appId?, instanceId?, identity }`,
- * the same observation `reportSurface` takes. Outside `enforce` always yes
- * (the report counts it as before), unless `everyMode`: a surface whose rule
+ * the same observation `reportSurface` takes. Outside `enforce` yes (the report
+ * counts it as before) except for an unauthenticated caller (the authentication
+ * floor, owner Q5), unless `everyMode`: a surface whose rule
  * is its own guard (the exec bridge, which was never open) is decided in
  * every mode. Where it is decided, the observer decides on the surface's
  * manifest rule; a refusal, an observer that isn't loaded yet (or is off) or
  * any failure is a no. Never throws.
  */
 export async function surfaceGate(observation, { everyMode = false } = {}) {
-  if (!everyMode && accessMode() !== 'enforce') return true;
+  if (!everyMode && accessMode() !== 'enforce') {
+    // The authentication floor (owner Q5, lib/access/enforce.ts): outside enforce the manifest's authorization is
+    // off, authentication is not. An anonymous caller the observer refuses as unauthenticated stays refused; an
+    // authorization-level deny is served (and counted). No observer yet: as before outside enforce.
+    const d = await surfaceDecision(observation);
+    return !(d && d.outcome !== 'allow' && d.reason === 'unauthenticated');
+  }
   return (await surfaceDecision(observation))?.outcome === 'allow';
 }
 

@@ -894,7 +894,7 @@ access_gate() {
   fi
   if { [ "$mode" = report ] || [ "$mode" = off ]; } && [ "$source" = policy ]; then
     step security done "access-enforce $mode: the owner's sealed choice; anonymous GET /api/os/context -> $code"
-    say verifying "WARNING: the access policy is NOT enforced ($mode, set by the owner): routes without their own check are reachable without authentication"
+    say verifying "WARNING: the access policy is NOT enforced ($mode, set by the owner): any signed-in caller or app token reaches routes without their own check (anonymous stays refused)"
     return 0
   fi
   step security failed "access-enforce \${mode:-unreadable} (\${source:-?}); anonymous GET /api/os/context -> $code (must be enforce and 401/403)"

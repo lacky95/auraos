@@ -166,11 +166,31 @@ test('a guard facet never reaches further than its rule: the guard is part of th
 
 // ── per mode, an unguarded owner route ──────────────────────────────────────
 
-test('modes: off and report pass everything without a guard; enforce applies the rule', async () => {
+test('modes: off and report serve an authorization deny, never an unauthenticated caller (owner Q5 authentication floor)', async () => {
   const call = { path: '/api/scopes', route: '/api/scopes' };
   for (const mode of NON_ENFORCE) {
-    const callers: AccessPrincipal[] = [anon, inst('com.other.app'), owner];
-    for (const p of callers) assert.equal(await gate(mode, p, call), 'pass', `${mode} ${p.kind}`);
+    // Authorization is off: a verified caller the manifest would refuse is served (and counted in report).
+    for (const p of [inst('com.other.app'), owner, operator]) assert.equal(await gate(mode, p, call), 'pass', `${mode} ${p.kind}`);
+    // Authentication is not: anonymous (no or an invalid credential) is 401 on a non-public route, read or write.
+    assert.equal(await gate(mode, anon, call), '401 unauthenticated', `${mode} anonymous`);
+    assert.equal(await gate(mode, anon, { method: 'POST', path: '/api/apps/com.acme.notes/stop', route: '/api/apps/[id]/stop', params: { id: 'com.acme.notes' } }),
+      '401 unauthenticated', `${mode} anonymous write`);
+    // A route without a rule is not public either.
+    const none: RouteAccessManifest = { groups: {}, nonRoutes: {}, routes: {} };
+    assert.equal((await accessGate(ctx({ path: '/api/nope', route: '/api/nope' }), deps(mode, { principal: anon, via: 'none' }), none)).refused?.status, 401, `${mode} unclassified`);
+    // The public allowlist stays public.
+    assert.equal(await gate(mode, anon, { method: 'POST', path: '/api/auth/login', route: '/api/auth/login' }), 'pass', `${mode} login`);
+    assert.equal(await gate(mode, anon, { path: '/api/auth/status', route: '/api/auth/status' }), 'pass', `${mode} auth status`);
+    // Security management stays the owner's in every mode (guards): an app is refused, anonymous is 401.
+    for (const c of [
+      { method: 'PUT', path: '/api/admin/security-options', route: '/api/admin/security-options', body: { id: 'access-enforce', value: 'off' } },
+      { path: '/api/approvals', route: '/api/approvals' },
+      { method: 'POST', path: '/api/auth/password', route: '/api/auth/password' },
+      { path: '/api/admin/users', route: '/api/admin/users' },
+    ]) {
+      assert.equal(await gate(mode, anon, c), '401 unauthenticated', `${mode} anonymous ${c.method ?? 'GET'} ${c.path}`);
+      assert.match(await gate(mode, inst('com.other.app'), c), /^403 /, `${mode} app ${c.method ?? 'GET'} ${c.path}`);
+    }
   }
   assert.equal(await gate('enforce', anon, call), '401 unauthenticated');
   assert.equal(await gate('enforce', inst('com.other.app'), call), '403 access-denied');
@@ -178,6 +198,12 @@ test('modes: off and report pass everything without a guard; enforce applies the
   assert.equal(await gate('enforce', operator, call), 'pass');
   // Public routes stay public.
   assert.equal(await gate('enforce', anon, { method: 'POST', path: '/api/auth/login', route: '/api/auth/login' }), 'pass');
+});
+
+test('the authentication floor is its own boundary, not the enforce flag (a later control plugs in at deps)', async () => {
+  const call = { path: '/api/scopes', route: '/api/scopes' };
+  const r = await accessGate(ctx(call), { ...deps('report', { principal: anon, via: 'none' }), authenticationFloor: () => false });
+  assert.equal(r.refused, null, 'with the floor switched off by its own control, report serves as before');
 });
 
 test('enforce: the gateway already decided, so the gate only resolves the caller', async () => {

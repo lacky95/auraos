@@ -78,7 +78,7 @@ export function registerStatus(program: Command): void {
           if (o) {
             accessLine = o.value === 'enforce'
               ? color.green('enforce')
-              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — routes without their own check are reachable without authentication; aura admin security set access-enforce enforce`);
+              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — any signed-in caller or app token reaches routes without their own check; aura admin security set access-enforce enforce`);
           }
         } catch { /* not the owner's */ }
       }

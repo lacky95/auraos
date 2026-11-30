@@ -13,7 +13,7 @@ import { accessMode } from '../../../server/access-mode.mjs';
 const mode = accessMode();
 ---
 <div id="aura-access-mode-warning" class="access-mode-warning" role="alert" data-access-mode={mode} hidden={mode === 'enforce'}>
-  Access policy {mode === 'off' ? 'OFF' : 'NOT ENFORCED (report)'}: routes without their own check are reachable without authentication.
+  Access policy {mode === 'off' ? 'OFF' : 'NOT ENFORCED (report)'}: any signed-in caller or app token reaches routes without their own check (anonymous callers stay refused).
   Restore with <code>aura admin security set access-enforce enforce</code>.
 </div>
 
