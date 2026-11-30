@@ -44,12 +44,14 @@ test('ls rows: enabled, default, health, apps and instances per runtime', () => 
   assert.match(rows[1]!['HEALTH']!, /unavailable/);
 });
 
-test('the command tree: ls, show, set, enable, disable, default, check, override ls|rm, migrate; D121 ownership, adopt, gc', () => {
+test('the command tree: ls, show, set, enable, disable, default, check, override ls|rm, migrate; D121 ownership, adopt, gc, migration', () => {
   const program = new Command();
   registerRuntime(program);
   const rt = program.commands.find((c) => c.name() === 'runtime')!;
   assert.deepEqual(rt.commands.map((c) => c.name()).sort(),
-    ['adopt', 'check', 'default', 'disable', 'enable', 'gc', 'ls', 'migrate', 'override', 'ownership', 'set', 'show']);
+    ['adopt', 'check', 'default', 'disable', 'enable', 'gc', 'ls', 'migrate', 'migration', 'override', 'ownership', 'set', 'show']);
+  const mig = rt.commands.find((c) => c.name() === 'migration')!;
+  assert.ok(['--accept', '--report', '--decide'].every((f) => mig.options.some((o) => o.long === f)), 'migration --accept --report --decide');
   const gc = rt.commands.find((c) => c.name() === 'gc')!;
   assert.ok(gc.options.some((o) => o.long === '--dry-run') && gc.options.some((o) => o.long === '--apply'), 'gc --dry-run, --apply');
   const adopt = rt.commands.find((c) => c.name() === 'adopt')!;
