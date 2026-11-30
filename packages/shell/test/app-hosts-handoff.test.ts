@@ -11,6 +11,11 @@ import { browserDocumentRequest, hostListed, hostParses, hostPolicy } from '../s
 import { createAppHostAuth, safeReturnPath } from '../server/app-host-auth.mjs';
 import { POST as handoffRoute } from '../src/pages/api/app-hosts/handoff.ts';
 import { ALL as machineProxyRoute } from '../src/pages/api/proxy/[id]/[...path].ts';
+import { setAccessPolicy } from './helpers/accessPolicy.ts';
+
+// App Host routing and its own checks, not the access policy (that is access-enforce.test.ts): these ran in
+// `report`, the default before the fail-closed hotfix (2026-11-30), and keep running there explicitly.
+setAccessPolicy('report');
 
 const listen = (s: http.Server) =>
   new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
