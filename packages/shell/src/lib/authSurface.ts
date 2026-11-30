@@ -71,6 +71,8 @@ export interface AuthSurfaceServices {
   notify?: (notice: AuthNotice) => Promise<unknown>;
   /** D117.5 (RQ1): owner setup initializes the sealed security policy. */
   securityPolicy?: Pick<core.SecurityPolicyStore, 'initialize'>;
+  /** D117.5: owner setup seals the Runtime Settings too (AppManager; never throws, audits itself). */
+  initializeRuntimeSettings?: () => Promise<void>;
 }
 
 export interface AuthSurfaceDeps {
@@ -97,6 +99,7 @@ export function coreAuthServices(): AuthSurfaceServices | null {
   return {
     users: svc.users, loginSessions: svc.loginSessions, setupTickets: svc.setupTickets, audit: svc.audit,
     ...(svc.securityPolicy ? { securityPolicy: svc.securityPolicy } : {}),
+    initializeRuntimeSettings: async () => { await core.getAppManager().initializeRuntimeSettingsOnce('setup'); },
     notify: (notice) => core.getNotificationService().create(
       { type: 'simple', ...NOTICES[notice] } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
       core.SYSTEM_CALLER,
@@ -461,9 +464,14 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   try {
     const init = await svc.securityPolicy?.initialize('setup');
     if (init?.initialized) {
-      await svc.audit?.record({ by: core.operatorAttribution(), action: core.SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'ok', detail: { source: 'setup', state: init.state } });
+      await svc.audit?.record({ by: core.operatorAttribution(), action: core.SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'ok', detail: { source: 'setup', state: init.state, ...(init.values ? { values: init.values } : {}) } });
+    } else if (init && core.isPolicyFailedClosed(init.state)) {
+      // A bad record before setup is never sealed over: failed closed until the owner reconfirms.
+      await svc.audit?.record({ by: core.operatorAttribution(), action: core.SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'failed', detail: { source: 'setup', state: init.state, requires: 'aura admin security reconfirm' } });
     }
   } catch (err) { console.warn(`[auth] security policy initialization at setup failed (the boot migration retries): ${(err as Error).message}`); }
+  try { await svc.initializeRuntimeSettings?.(); }
+  catch (err) { console.warn(`[auth] Runtime Settings initialization at setup failed (the next start retries): ${(err as Error).message}`); }
   raiseNotice(svc, 'setup');
   return json({ ok: true });
 }

@@ -84,8 +84,12 @@ A host variable always wins over the stored value.
 
 Owner setup seals the first security configuration and leaves a marker beside
 the installation's identity key (`/data/aura/secrets/security-policy.initialized`);
-an existing installation gets both once at its first start after the update.
-From then on:
+an existing installation that has an owner gets both once at its first start
+after the update, audited as `security.policy-initialized`. That migration keeps
+the values exactly as they are: an existing valid record byte for byte, or the
+defaults that ran if there was none; nothing is strengthened, weakened or
+normalized. A record that fails its check is not sealed: it stays failed
+closed (below) until you reconfirm it. From then on:
 
 - **Missing, tampered or unreadable:** if the record is deleted, fails its
   integrity check, or cannot be checked because the identity key is unusable,
@@ -96,7 +100,8 @@ From then on:
   makes AuraOS look freshly installed. The desktop, `aura status`,
   `aura admin security` and the audit trail say so.
 - **Runtime Settings** (`runtimes`) are sealed the same way and written once
-  at the first start (`/data/aura/secrets/runtime-policy.initialized`).
+  once an owner exists, by the same rules (`/data/aura/secrets/runtime-policy.initialized`,
+  audited `runtime.policy-initialized`).
   Deleted, tampered or unreadable, **only the container runtime runs**: no
   other runtime, no per-app overrides; an app that needs another runtime is
   refused at its start, never moved. Changes are refused until
@@ -111,9 +116,14 @@ From then on:
   `aura admin infra doctor` (check `integrity`); re-apply the config to repair it.
 - **No silent repair:** `aura admin security set` is refused until you
   reconfirm. Nothing rewrites or resets the record by itself.
-- **Recovery:** `aura admin security reconfirm` (your password; with
-  `fresh-auth-require-https` failed closed on, over HTTP that is
-  `aura approve <id>` on the host, or the host runs the command directly). The
+- **Recovery:** `aura admin security reconfirm --reason "<why>"` (your
+  password; with `fresh-auth-require-https` failed closed on, over HTTP that is
+  `aura approve <id>` on the host, or the host operator runs the command on the
+  host, `docker exec -it aura-shell aura admin security reconfirm …`, until
+  `aura master` exists; `aura root` is disabled while failed closed). It is a
+  recovery only: on a valid configuration it changes nothing ("nothing to
+  reconfirm"), and two at once write once. The audit entry names who, where
+  (owner or host operator), the reason, the previous state and the result. The
   damaged record is kept for review under
   `/data/aura/secrets/security-policy.quarantine/`, and every option is written
   at its fail-closed value. Set the permissive options you want again on

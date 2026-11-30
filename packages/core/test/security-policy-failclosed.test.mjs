@@ -57,7 +57,7 @@ test('fresh install: before setup a missing record is the defaults (uninitialize
 test('setup initializes: the record is written, the marker created; deleting the record never looks fresh again', async () => {
   const { kv, store, dir } = fixture();
   const init = await store.initialize('setup');
-  assert.deepEqual(init, { initialized: true, state: 'ok' });
+  assert.deepEqual(init, { initialized: true, state: 'ok', values: 'defaults' });
   assert.ok(kv.data.has(SECURITY_POLICY_KEY));
   assert.ok(existsSync(join(dir, 'secrets', 'security-policy.initialized')));
   assert.deepEqual(await store.initialize('setup'), { initialized: false, state: 'ok' }, 'idempotent');
@@ -73,14 +73,41 @@ test('migration keeps an existing valid record (the owner\'s authorized choices)
   await a.store.set('aura-root', 'disabled');
   await a.store.set(FRESH_AUTH_REQUIRE_HTTPS, true);
   const before = a.kv.data.get(SECURITY_POLICY_KEY);
-  assert.deepEqual(await a.store.initialize('migration'), { initialized: true, state: 'ok' });
+  assert.deepEqual(await a.store.initialize('migration'), { initialized: true, state: 'ok', values: 'kept' });
   assert.equal(a.kv.data.get(SECURITY_POLICY_KEY), before, 'the record is kept byte for byte');
   assert.deepEqual(await a.store.get(), { 'aura-root': 'disabled', [FRESH_AUTH_REQUIRE_HTTPS]: true });
 
   const b = fixture();
   b.kv.data.set(SECURITY_POLICY_KEY, '{"v":1,"values":{"aura-root":"enabled"},"mac":"forged"}');
-  assert.deepEqual(await b.store.initialize('migration'), { initialized: true, state: 'tampered' });
+  assert.deepEqual(await b.store.initialize('migration'), { initialized: false, state: 'tampered' }, 'questionable state is never sealed');
   assert.equal(b.kv.data.get(SECURITY_POLICY_KEY), '{"v":1,"values":{"aura-root":"enabled"},"mac":"forged"}', 'never overwritten');
+  assert.equal(existsSync(join(b.dir, 'secrets', 'security-policy.initialized')), false, 'no marker: the owner intervenes');
+  assert.deepEqual((await b.store.state()).policy, failClosedPolicy(), 'failed closed meanwhile');
+  assert.deepEqual(await b.store.initialize('migration'), { initialized: false, state: 'tampered' }, 'every start: still refused');
+  // The owner's explicit recovery completes the initialization; then the migration has nothing to do.
+  await b.store.reconfirm();
+  assert.ok(existsSync(join(b.dir, 'secrets', 'security-policy.initialized')));
+  assert.deepEqual(await b.store.initialize('migration'), { initialized: false, state: 'ok' });
+});
+
+test('migration of an install without a record writes exactly the defaults that ran: nothing strengthened or weakened', async () => {
+  const { store } = fixture();
+  const before = await store.state();
+  assert.deepEqual(await store.initialize('migration'), { initialized: true, state: 'ok', values: 'defaults' });
+  const after = await store.state();
+  assert.deepEqual(after.policy, before.policy, 'the same (empty) policy: every option at the value it had');
+  assert.deepEqual(resolveSecurityOptions(after.policy, {}).map((o) => [o.id, o.value]), resolveSecurityOptions(before.policy, {}).map((o) => [o.id, o.value]));
+});
+
+test('initialization and reconfirm are concurrency-safe: one writer wins, the record is never overwritten twice', async () => {
+  const { kv, store } = fixture();
+  const [x, y] = await Promise.all([store.initialize('setup'), store.initialize('migration')].map((p) => p.catch((e) => e)));
+  assert.equal([x, y].filter((r) => r.initialized === true).length >= 1, true);
+  assert.equal((await store.state()).state, 'ok');
+  kv.data.set(SECURITY_POLICY_KEY, 'bad');
+  const results = await Promise.allSettled([store.reconfirm(), store.reconfirm()]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, 'exactly one recovery writes');
+  assert.equal((await store.state()).state, 'ok');
 });
 
 test('a tampered record is failed closed even before setup; set is refused while failed closed', async () => {

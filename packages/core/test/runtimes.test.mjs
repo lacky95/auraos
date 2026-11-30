@@ -193,7 +193,7 @@ test('D117.5 Runtime Settings: initialized once; deleted or tampered = container
   const { s, kv, keyFile } = store();
   // Before initialization: the built-in defaults (a fresh install); kernel init writes the record and the marker.
   assert.deepEqual((await s.get()).enabled, ['container', 'proot']);
-  assert.deepEqual(await s.initialize(), { initialized: true, state: 'ok' });
+  assert.deepEqual(await s.initialize(), { initialized: true, state: 'ok', values: 'defaults' });
   assert.ok(existsSync(join(dirname(keyFile), 'runtime-policy.initialized')));
   assert.deepEqual(await s.initialize(), { initialized: false, state: 'ok' }, 'idempotent');
   await s.setOverride({ installationId: 'inst-1', appId: 'org.r.app', manifest: app(), sourceMode: 'open' }, 'proot');
@@ -230,8 +230,11 @@ test('D117.5 Runtime Settings: initialization keeps a valid record and never ove
   assert.equal(kv.data.get(RUNTIME_POLICY_KEY), before, 'the authorized record, byte for byte');
   const t = store();
   t.kv.data.set(RUNTIME_POLICY_KEY, 'forged');
-  assert.equal((await t.s.initialize()).state, 'tampered');
+  assert.deepEqual(await t.s.initialize(), { initialized: false, state: 'tampered' }, 'never sealed over');
   assert.equal(t.kv.data.get(RUNTIME_POLICY_KEY), 'forged');
+  assert.equal(t.s.initialized(), false, 'no marker until the owner reconfirms');
+  await t.s.reconfirm();
+  assert.equal(t.s.initialized(), true);
 });
 
 test('Runtime Settings: compare-and-set never overwrites a concurrent change', async () => {

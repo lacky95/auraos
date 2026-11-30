@@ -5,7 +5,7 @@ import { registerAdminHomes } from './admin-homes.js';
 import { registerAdminUsers } from './admin-users.js';
 import { registerAdminApps } from './admin-apps.js';
 import { registerAdminOverlay } from './admin-overlay.js';
-import { api } from '../lib/client.js';
+import { api, type ShellError } from '../lib/client.js';
 import { shellFetch } from '../lib/identity.js';
 import { buildSystemDecisionPayload, describeDecision, releaseBody } from '../lib/system-decision.js';
 import { color, fail, info, ok, table, warn } from '../lib/format.js';
@@ -374,11 +374,22 @@ function registerAdminSecurity(admin: Command): void {
 
   security
     .command('reconfirm')
-    .description('Recover a missing, tampered or unreadable security configuration (D117.5): writes every option at its fail-closed value and keeps the damaged record for review. Needs the owner\'s password, or run it on the host.')
-    .action(async () => {
-      const r = await api.post<{ ok: boolean; previous: string }>('/api/admin/security-options/reconfirm', {});
-      ok(`security configuration reconfirmed (was ${r.previous}); every option is at its fail-closed value`);
-      warn('Set any permissive option again on purpose: aura admin security set <id> <value>.');
+    .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
+    .requiredOption('--reason <text>', 'why (audited with the recovery)')
+    .action(async (opts: { reason: string }) => {
+      let r: { ok: boolean; previous: string; runtimes?: { previous: string } };
+      try {
+        r = await api.post('/api/admin/security-options/reconfirm', { reason: opts.reason });
+      } catch (err) {
+        // Idempotent: a valid configuration has nothing to recover (it is never touched).
+        if ((err as ShellError).status === 409 && (err as ShellError).data?.error === 'policy-usable') {
+          info('the security configuration is valid: nothing to reconfirm');
+          return;
+        }
+        throw err;
+      }
+      ok(`security configuration reconfirmed (was ${r.previous}${r.runtimes ? `; Runtime Settings were ${r.runtimes.previous}` : ''}); the damaged record is kept for review`);
+      warn('Set any permissive option again on purpose: aura admin security set <id> <value> (aura runtime for runtimes).');
     });
 }
 

@@ -421,21 +421,41 @@ test('D117.5 route: a deleted record after setup is failed closed: GET says so w
   assert.equal(kv.data.has(core.SECURITY_POLICY_KEY), false, 'never silently rewritten');
 });
 
-test('D117.5 route: reconfirm needs the owner\'s password (fresh); the host operator acts directly; audited; refused when valid', async () => {
+test('D117.5 route: reconfirm needs a reason and the owner\'s password (fresh); the host operator acts directly; audited; refused when valid', async () => {
   const s = await initializedStore();
   kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
   const d = { ...deps(), store: s };
+  caller = OPERATOR;
+  const noReason = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([noReason.status, noReason.body.error], [400, 'invalid-request'], 'the reason is audited, so it is required');
+  assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), 'tampered');
   caller = SETTINGS;
-  const ask = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  const ask = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'valkey restored' }), d));
   assert.deepEqual([ask.status, ask.body.level], [202, 'fresh']);
   caller = OPERATOR;
-  const done = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  const done = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'valkey restored' }), d));
   assert.deepEqual([done.status, done.body.previous], [200, 'tampered']);
   assert.equal(option(done.body.options, 'aura-root').value, 'disabled');
   assert.equal(option(done.body.options, 'aura-root').failedClosed, undefined, 'a valid record again');
-  assert.deepEqual(audits.at(-1), { action: 'security.policy-reconfirmed', opts: { target: 'security:policy', detail: { previous: 'tampered', quarantined: true } } });
-  const again = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual(audits.at(-1), { action: 'security.policy-reconfirmed', opts: { target: 'security:policy', outcome: 'ok', detail: {
+    context: 'host-operator', reason: 'valkey restored', previous: 'tampered', quarantined: true, result: 'fail-closed-values-written' } } });
+  const valid = kv.data.get(core.SECURITY_POLICY_KEY);
+  const again = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'again' }), d));
   assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
+  assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), valid, 'a valid policy is never touched');
+});
+
+test('D117.5 route: a concurrent recovery that lost the race is audited as failed and changes nothing', async () => {
+  const s = await initializedStore();
+  kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
+  const raced = { ...s, state: () => s.state(), get: () => s.get(), set: (i: string, v: unknown) => s.set(i, v),
+    reconfirm: async () => { throw new core.SecurityOptionError('policy-failed-closed', 'changed meanwhile'); } };
+  caller = OPERATOR;
+  const r = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'race' }), { ...deps(), store: raced as never }));
+  assert.deepEqual([r.status, r.body.error], [409, 'conflict']);
+  assert.deepEqual(audits.at(-1), { action: 'security.policy-reconfirmed', opts: { target: 'security:policy', outcome: 'failed', detail: {
+    context: 'host-operator', reason: 'race', previous: 'tampered', result: 'changed-meanwhile' } } });
+  assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), 'tampered');
 });
 
 test('D117.5: the reconfirm route is an owner route in the access manifest', () => {
@@ -455,9 +475,10 @@ test('D117.5 route: tampered Runtime Settings (security policy valid) show with 
   assert.equal(r.body.policy.state, 'ok');
   assert.equal(r.body.runtimes.state, 'tampered');
   assert.match(r.body.runtimes.recovery, /only the container runtime[\s\S]*aura admin security reconfirm/);
-  const done = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  const done = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'runtimes damaged' }), d));
   assert.deepEqual([done.status, done.body.runtimes], [200, { previous: 'tampered' }]);
-  assert.deepEqual(audits.at(-1), { action: 'runtime.policy-reconfirmed', opts: { target: 'runtime:policy', detail: { previous: 'tampered', quarantined: true } } });
-  const again = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual(audits.at(-1), { action: 'runtime.policy-reconfirmed', opts: { target: 'runtime:policy', outcome: 'ok', detail: {
+    context: 'host-operator', reason: 'runtimes damaged', previous: 'tampered', quarantined: true, result: 'container-only-written' } } });
+  const again = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'again' }), d));
   assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
 });

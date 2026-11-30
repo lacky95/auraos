@@ -51,7 +51,7 @@ import {
 import { DEFAULT_BUILD_LIMITS } from '../runtimes/container/limits.js';
 import { moduleFeatures, operationResult, requireLimits, requireNetworkIsolation, type ResourceLimits, type RuntimeFeature, type RuntimeOperationResult, type RuntimeBuild, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeSessionInfo, type RuntimeToolsStatus } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
-import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
+import { isRuntimePolicyFailedClosed, RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
 import { defaultRedis } from '@aura/kv-store';
 import { AdminAudit } from '../auth/AdminAudit.js';
@@ -1919,9 +1919,8 @@ export class AppManager {
     // S1: app grants pinned to their installation, before the Context migration grants more.
     await this.migrateGrantInstallations();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
-    // D117.5 (RQ1): the Runtime Settings record exists from here on; a later deletion fails closed (container only).
-    try { await this.runtimeSettings.initialize(); }
-    catch (err) { console.warn(`[AppManager] Runtime Settings not initialized, retried at the next start: ${(err as Error).message}`); }
+    // D117.5 (RQ1): with an owner, the Runtime Settings record exists from here on; a later deletion fails closed (container only).
+    await this.initializeRuntimeSettingsOnce('boot');
     await this.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
     await this.migrateContext();
@@ -2092,6 +2091,33 @@ export class AppManager {
    * token. Reported once each, in the boot log. Never throws.
    */
   private readonly tokenlessSurvivors = new Set<string>();
+  /**
+   * D117.5 (owner migration decision 2026-11-30): the one-time sealing of the
+   * Runtime Settings, only once an owner exists and the marker is absent
+   * (kernel init of an existing install, or owner setup), audited
+   * `runtime.policy-initialized`. A bad record is not sealed: it stays failed
+   * closed (container only), audited as failed, until `aura admin security
+   * reconfirm`. Never throws: a failure is retried at the next start.
+   */
+  async initializeRuntimeSettingsOnce(source: 'boot' | 'setup'): Promise<void> {
+    try {
+      if (this.runtimeSettings.initialized() || !(await this.auth().users.hasOwner())) return;
+      const r = await this.runtimeSettings.initialize(source);
+      if (r.initialized) {
+        console.log(`[AppManager] Runtime Settings initialized (${source}: ${r.values === 'kept' ? 'the existing record kept' : 'the built-in defaults that ran'})`);
+      } else if (isRuntimePolicyFailedClosed(r.state)) {
+        console.warn(`[AppManager] Runtime Settings not initialized: the record is ${r.state}; only the container runtime runs until \`aura admin security reconfirm\``);
+      } else return;
+      await this.auth().audit.record({
+        by: { kind: 'system' }, action: RUNTIME_AUDIT_ACTIONS.policyInitialized, target: 'runtime:policy',
+        outcome: r.initialized ? 'ok' : 'failed',
+        detail: { source, state: r.state, ...(r.values ? { values: r.values } : { requires: 'aura admin security reconfirm' }) },
+      });
+    } catch (err) {
+      console.warn(`[AppManager] Runtime Settings not initialized, retried at the next start: ${(err as Error).message}`);
+    }
+  }
+
   private async stopTokenlessSurvivors(): Promise<void> {
     for (const instanceId of [...this.tokenlessSurvivors]) {
       this.tokenlessSurvivors.delete(instanceId);

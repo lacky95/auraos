@@ -23,7 +23,7 @@ import {
   type AuthServices,
 } from '../auth/services.js';
 import { LinuxIdentityStore, defaultHighWaterMarkFile } from '../identity/LinuxIdentityStore.js';
-import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { isPolicyFailedClosed, SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { infraValidatedRecord, noteValidatedInfra } from '../infra/validated.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
@@ -157,9 +157,17 @@ async function initializeSecurityPolicyOnce(svc: AuthServices): Promise<void> {
   try {
     if (svc.securityPolicy.initialized() || !(await svc.users.hasOwner())) return;
     const r = await svc.securityPolicy.initialize('migration');
-    if (!r.initialized) return;
-    console.log(`[auth] security policy initialized for this existing installation (state ${r.state})`);
-    await svc.audit.record({ by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'ok', detail: { source: 'migration', state: r.state } });
+    if (r.initialized) {
+      console.log(`[auth] security policy initialized for this existing installation (${r.values === 'kept' ? 'the existing record kept' : 'the defaults that ran'})`);
+    } else if (isPolicyFailedClosed(r.state)) {
+      // Owner decision: never seal questionable state; failed closed until the owner reconfirms.
+      console.warn(`[auth] security policy not initialized: the record is ${r.state}; every option runs at its fail-closed value until \`aura admin security reconfirm\``);
+    } else return;
+    await svc.audit.record({
+      by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy',
+      outcome: r.initialized ? 'ok' : 'failed',
+      detail: { source: 'migration', state: r.state, ...(r.values ? { values: r.values } : { requires: 'aura admin security reconfirm' }) },
+    });
   } catch (err) {
     console.warn(`[auth] security policy initialization failed, retried at the next start: ${(err as Error).message}`);
   }

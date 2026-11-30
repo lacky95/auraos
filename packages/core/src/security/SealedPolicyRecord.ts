@@ -132,8 +132,15 @@ export class SealedPolicyRecord<T> {
  */
 export const initMarker = {
   exists: (file: string): boolean => existsSync(file),
-  write(file: string, key: string, source: string, at: number): void {
+  /** False when another writer created it first (concurrent initialization): exactly one marker, never rewritten. */
+  write(file: string, key: string, source: string, at: number): boolean {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, `${JSON.stringify({ v: 1, key, source, at })}\n`, { mode: 0o600, flag: 'wx' });
+    try {
+      writeFileSync(file, `${JSON.stringify({ v: 1, key, source, at })}\n`, { mode: 0o600, flag: 'wx' });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw err;
+    }
   },
 };

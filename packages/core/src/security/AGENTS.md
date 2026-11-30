@@ -13,7 +13,7 @@ Read `packages/core/AGENTS.md` first. This module is the one list of AuraOS's se
 
 ## The policy record's states (D117.5, owner Q3, RQ1, RQ2)
 
-`SecurityPolicyStore.state()`: `uninitialized` (fresh, before owner setup: defaults), `ok`, or failed closed: `missing` (after setup), `tampered`, `unreadable`. Failed closed means `failClosedPolicy()` (every policy option with a `failClosed`/`secure` value at it). Setup and the one-time boot migration call `initialize()`, which writes the marker beside identity.key (never in Valkey). `set` is refused while failed closed; `reconfirm()` keeps the bad bytes (quarantine dir) and writes the fail-closed values. Never write the record any other way.
+`SecurityPolicyStore.state()`: `uninitialized` (fresh, before owner setup: defaults), `ok`, or failed closed: `missing` (after setup), `tampered`, `unreadable`. Failed closed means `failClosedPolicy()` (every policy option with a `failClosed`/`secure` value at it). Setup and the one-time boot migration (owner exists, marker absent) call `initialize()`: validate first, keep a valid record byte for byte or write `{}`, then the marker beside identity.key (never in Valkey); a bad record gets no marker and stays failed closed. `set` is refused while failed closed; `reconfirm()` keeps the bad bytes (quarantine dir) and writes the fail-closed values. Never write the record any other way.
 
 ## Annotations (linking the registry to code and tests)
 

@@ -39,6 +39,8 @@ export const RUNTIME_AUDIT_ACTIONS = {
   policyTampered: 'runtime.policy-tampered',
   /** D117.5: the failed-closed record was reconfirmed (container only written, the bad bytes kept). */
   policyReconfirmed: 'runtime.policy-reconfirmed',
+  /** D117.5: the record was initialized once (owner setup, or the boot migration of an install with an owner). */
+  policyInitialized: 'runtime.policy-initialized',
   /** ARI §4.3: a runtime's stored settings failed to migrate; it is disabled until they are fixed (kernel, once). */
   settingsInvalid: 'runtime.settings-invalid',
   /** ARI §4.3: a runtime module was refused at registration (ARI version, id, descriptor; kernel). */
@@ -268,18 +270,24 @@ export class RuntimeSettingsStore {
   }
 
   /**
-   * D117.5 (RQ1), once per installation at kernel init: the record is written
-   * if there is none (the built-in defaults that ran until now; a valid
-   * record, the owner's choices, is kept; a bad one stays failed closed),
-   * then the marker. Idempotent.
+   * D117.5 (RQ1, the owner's migration rules of 2026-11-30), once per
+   * installation with an owner (kernel init, or owner setup). Validates
+   * first: a valid record (the owner's choices) is kept byte for byte; none
+   * gets the built-in defaults that ran until now; then the marker. A bad
+   * record is never sealed over: no marker, it stays failed closed until
+   * `reconfirm`. Idempotent.
    */
-  async initialize(source: 'boot' | 'setup' = 'boot'): Promise<{ initialized: boolean; state: RuntimePolicyState }> {
+  async initialize(source: 'boot' | 'setup' = 'boot'): Promise<{ initialized: boolean; state: RuntimePolicyState; values?: 'kept' | 'defaults' }> {
     if (this.initialized()) return { initialized: false, state: (await this.read()).state };
     this.record.assertKey();
     const r = await this.record.read();
-    if (!r.stored) await this.record.compareAndSet(null, builtInRuntimeRecord(this.registry));
-    initMarker.write(this.initializedFile, RUNTIME_POLICY_KEY, source, this.now());
-    return { initialized: true, state: (await this.read()).state };
+    if (r.problem) return { initialized: false, state: r.problem };
+    const values = r.stored ? 'kept' : 'defaults';
+    if (!r.stored && !(await this.record.compareAndSet(null, builtInRuntimeRecord(this.registry)))) {
+      return { initialized: false, state: (await this.read()).state };
+    }
+    if (!initMarker.write(this.initializedFile, RUNTIME_POLICY_KEY, source, this.now())) return { initialized: false, state: (await this.read()).state };
+    return { initialized: true, state: (await this.read()).state, values };
   }
 
   /**

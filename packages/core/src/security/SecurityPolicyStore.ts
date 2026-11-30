@@ -94,6 +94,16 @@ export function failClosedPolicy(): SecurityPolicy {
   return out;
 }
 
+/**
+ * The outcome of `initialize`: `values` says what the sealed record holds:
+ * the existing valid record kept, or the defaults written because there was none.
+ */
+export interface SecurityPolicyInit {
+  initialized: boolean;
+  state: SecurityPolicyState;
+  values?: 'kept' | 'defaults';
+}
+
 export interface SecurityPolicyRead {
   state: SecurityPolicyState;
   /** What runs: the stored values, the defaults (`{}`) or the fail-closed values. */
@@ -172,19 +182,27 @@ export class SecurityPolicyStore {
   }
 
   /**
-   * RQ1: owner setup, or the one-time migration of an existing install.
-   * Writes the initial record only when there is none (a valid record, the
-   * owner's authorized choices, is kept as it is; a bad one is never
-   * overwritten and stays failed closed), then the marker. Idempotent:
-   * false when it was already initialized.
+   * RQ1: owner setup, or the one-time migration of an existing install
+   * (owner D117.5 migration decision, 2026-11-30). Validates first: a valid
+   * record (the owner's authorized choices) is kept byte for byte; no record
+   * gets `{}`, exactly the defaults that ran until now (nothing changed,
+   * strengthened, weakened or normalized); then the marker. A record that
+   * fails its check is never sealed over: no marker, it stays failed closed
+   * and the owner intervenes (`reconfirm`). Idempotent: `initialized` is
+   * false when it was already initialized or the record is bad.
    */
-  async initialize(source: 'setup' | 'migration'): Promise<{ initialized: boolean; state: SecurityPolicyState }> {
+  async initialize(source: 'setup' | 'migration'): Promise<SecurityPolicyInit> {
     if (this.initialized()) return { initialized: false, state: (await this.state()).state };
     this.record.assertKey();
     const read = await this.record.read();
-    if (!read.stored) await this.record.compareAndSet(null, {});
-    initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, source, this.now());
-    return { initialized: true, state: (await this.state()).state };
+    if (read.problem) return { initialized: false, state: read.problem };
+    const values = read.stored ? 'kept' : 'defaults';
+    if (!read.stored && !(await this.record.compareAndSet(null, {}))) {
+      // Written meanwhile (owner setup racing the migration): validated again at the next start.
+      return { initialized: false, state: (await this.state()).state };
+    }
+    if (!initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, source, this.now())) return { initialized: false, state: (await this.state()).state };
+    return { initialized: true, state: (await this.state()).state, values };
   }
 
   /**
@@ -203,6 +221,8 @@ export class SecurityPolicyStore {
     const policy = failClosedPolicy();
     const { written, quarantined } = await this.record.quarantineAndReplace(read.stored, policy, this.quarantineDir, this.now());
     if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    // A bad record found before initialization: the recovery completes it.
+    if (!this.initialized()) initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, 'reconfirm', this.now());
     return { previous: before.state, quarantined, policy };
   }
 }
