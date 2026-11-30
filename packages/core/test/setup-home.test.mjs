@@ -22,11 +22,12 @@ import { PROOT_CAPABILITIES } from '../dist/app-manager/ProotRunner.js';
 import { containerIdentityArgs, renderIdentityFiles, sidecarIdentityArgs } from '../dist/runtimes/spawn/identityArgs.js';
 import { appIdentityProvider, sessionHostIdentityProvider } from '../dist/identity/appIdentityProvider.js';
 import { kernelHomeResolver } from '../dist/homes/HomeResolver.js';
+import { resolveSidecarSpec, specHash } from '../dist/app-manager/sidecar-spec.js';
 
 const {
   GrantStore, GrantError, isPrivilegedPermission, HOME_PRIVATE_PERMISSION_RE, userScope,
   grantHomePrivate, homePrivateAuthorized, loadHomePrivateFacts, privateHomeSpawnPort, privateHomeTeardown,
-  HomePrivateError, HOME_PRIVATE_AUDIT, isUserEnvironment, resolveSidecarSpec, specHash,
+  HomePrivateError, HOME_PRIVATE_AUDIT, isUserEnvironment,
 } = core;
 
 const APP = 'io.test.webui';

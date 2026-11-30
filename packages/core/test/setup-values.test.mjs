@@ -20,10 +20,11 @@ import * as core from '../dist/index.js';
 import { SidecarManager } from '../dist/app-manager/SidecarManager.js';
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { resolveSidecarSpec, specHash, SpecError } from '../dist/app-manager/sidecar-spec.js';
 
 const {
   setupConfigView, setupEnvLiteral, sidecarSetupValues, secretReadableWithoutGrant, vaultSecretReader, generateSetupSecrets,
-  SetupValueError, resolveSidecarSpec, specHash, SpecError, CredentialVault, CREDENTIAL_HANDLE_RE, SETUP_SECRET_PREFIX, setupSecretName,
+  SetupValueError, CredentialVault, CREDENTIAL_HANDLE_RE, SETUP_SECRET_PREFIX, setupSecretName,
   vaultHandleRevoker,
 } = core;
 
