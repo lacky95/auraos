@@ -350,6 +350,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * the AppManager; spawns then never remove a running container by name (M6).
    */
   public survivorsUnknown: () => boolean = () => false;
+  /**
+   * D121 O4: throws the D105 refusal while the runtime's ownership guard blocks (duplicate identity, a conflicting
+   * installation, or not verified yet); set by the container module (`runtimes/container/guard.ts`). Every mutating
+   * entry point the kernel calls directly runs it first; running workloads are never touched by it.
+   */
+  public ownershipGate: () => void = () => {};
 
   /**
    * The `aura-base` image every container spawn waits for (`whenReady`). The
@@ -491,6 +497,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
 
   // ─── Spawn ────────────────────────────────────────────────────────────
   async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number> {
+    this.ownershipGate();
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
     await this.baseImage.whenReady();
@@ -1067,6 +1074,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * so it never touches another app's containers.
    */
   public async killAllForApp(appId: string): Promise<void> {
+    this.ownershipGate();
     const base = 'aura-' + appId.replace(/[^a-zA-Z0-9_.-]/g, '_');
     let names: string[] = [];
     try {
@@ -1137,6 +1145,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** Remove sibling containers belonging to a specific instance. Public so
    *  AppManager can reap on graceful stop AND unexpected-exit (crash). */
   public reapSiblingsOf(instanceId: string, opts: { keep?: KeepSiblings } = {}): number {
+    this.ownershipGate();
     return this.reapSiblings('aura.parent', instanceId, opts.keep);
   }
 
@@ -1155,6 +1164,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   removeSidecars(ids: string[]): void {
+    this.ownershipGate();
     for (const id of ids) {
       try {
         execSync(`docker rm -f ${JSON.stringify(id)}`, { stdio: 'ignore', timeout: 10_000 });
@@ -1408,6 +1418,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async kill(instanceId: string, opts: { keep?: KeepSiblings } = {}): Promise<void> {
     const tracked = this.containers.get(instanceId);
     if (!tracked) return;
+    this.ownershipGate();
     tracked.expectingKill = true;
     try { execSync(`docker stop -t 5 ${tracked.containerId}`, { stdio: 'ignore', timeout: 8_000 }); } catch { /* may already be dead */ }
     // Stop this instance's sibling runtime containers too (the app's own
@@ -1420,6 +1431,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   forceKill(instanceId: string): boolean {
     const tracked = this.containers.get(instanceId);
     if (!tracked) return false;
+    // D121 O4: refused while the ownership guard blocks; callers treat false as "not killed" (no throw on reconcile paths).
+    try { this.ownershipGate(); } catch (err) { console.warn(`[ContainerRunner] force-kill of ${instanceId} refused: ${(err as Error).message}`); return false; }
     tracked.expectingKill = true;
     try { execSync(`docker kill ${tracked.containerId}`, { stdio: 'ignore', timeout: 5_000 }); } catch { /* already gone */ }
     // A force-kill runs no lifecycle hooks by design, so the app's own

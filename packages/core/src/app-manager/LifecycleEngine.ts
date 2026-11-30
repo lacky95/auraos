@@ -396,6 +396,12 @@ export class LifecycleEngine {
       container: this.container, proot: new ProotRunner(runnerOpts), baseRootfs: opts.baseRootfs,
       toolsMode: () => currentToolsMode(opts.dataDir),
       baseImage: BASE_IMAGE,
+      // D121 O4: the identity the ownership guard checks, and its audit (`runtime.duplicate-identity.{detected,cleared}`).
+      dataDir: opts.dataDir,
+      audit: (action: string, outcome: 'ok' | 'failed', detail: Record<string, unknown>) => {
+        void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: 'runtime:container', outcome, detail })
+          .catch(() => undefined);
+      },
       // One read of the store per status: the mirror the allowlists link from and its library map.
       toolStore: () => {
         const mirrorBin = toolchainMirrorBin(opts.dataDir);
@@ -572,6 +578,14 @@ export class LifecycleEngine {
     for (const module of this.runtimes.list()) {
       try { await module.init?.(); }
       catch (err) { console.warn(`[AppManager] runtime ${module.descriptor.id} init failed: ${(err as Error).message}`); }
+    }
+  }
+
+  /** D121 O4: each runtime's ownership guard, re-checked (step 0 of every reconcile tick). Never throws. */
+  private async revalidateOwnership(): Promise<void> {
+    for (const module of this.runtimes.list()) {
+      try { await module.ownership?.revalidate?.(); }
+      catch (err) { console.warn(`[AppManager] runtime ${module.descriptor.id} ownership check failed: ${(err as Error).message}`); }
     }
   }
 
@@ -2234,6 +2248,10 @@ export class LifecycleEngine {
 
   /** Step 0 of a tick. */
   async reconcileAdoption(): Promise<void> {
+    // 0a) D121 O4: every runtime's ownership guard again (a duplicate identity that appeared since; a blocked
+    //     runtime leaves its state only after a check that finds no conflict). Before the adoption retry, which
+    //     adopts nothing while a guard blocks.
+    await this.revalidateOwnership();
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();

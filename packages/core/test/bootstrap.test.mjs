@@ -85,6 +85,11 @@ test('golden: the lifecycle boot adoption (D7): the runtimes\' init first (D121 
   assert.deepEqual(order(LIFECYCLE, '  async bootAdopt(): Promise<void> {', golden), golden);
 });
 
+test('golden: reconcile step 0 (D121 O4): the runtimes\' ownership guards are re-checked before the adoption retry', () => {
+  const golden = ['await this.revalidateOwnership()', 'await this.retryAdoption()'];
+  assert.deepEqual(order(LIFECYCLE, '  async reconcileAdoption(): Promise<void> {', golden), golden);
+});
+
 test('golden: the facade composition (D7, COMPOSITION.md): the modules in construction order, then the facade', () => {
   // Today's order, unchanged by D7 (D57): builds before the lifecycle (a spawn provisions and builds through them);
   // setup over the late-bound facade; flight only when the `desktop` composition hands its factory in.

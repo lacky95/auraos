@@ -352,3 +352,97 @@ test('D121 semantics: system ownership, user ownership, lifecycle parent and app
   const p = parseOwnershipMetadata(base);
   assert.deepEqual([p.systemId, p.user, p.parent, p.app], [OWN, 'alice', 'i', 'io.x']);
 });
+
+// ── O4: the duplicate-identity / conflicting-installation guard (D-7) ──────────
+
+import { createContainerGuard, runningShellCandidates, OWNERSHIP_GUARD_AUDIT } from '../dist/runtimes/container/guard.js';
+
+const shellsOf = (d) => async () => {
+  // As `runningShellCandidates` would hand them over: running containers only, parsed by the resolver's own parser.
+  const r = recordingDocker(d);
+  return dockerOwnershipEngine(r.cli).list('container').filter((c) => c.state === 'running');
+};
+
+test('O4 guard: unchecked gates nothing; a clean daemon is ok; a running copy of this systemId → duplicate-identity, audited once; cleared after a clean check', async () => {
+  const audits = [];
+  let d = daemon();
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), audit: (a, outcome, detail) => audits.push({ a, outcome, detail }), log: () => {} });
+  assert.equal(g.state(), 'unchecked');
+  assert.equal(g.blocked(), false);
+  assert.equal(g.healthCheck(), null);
+  g.assertMutable();
+  assert.equal((await g.evaluate()).state, 'ok', 'the foreign shell of another systemId is no conflict');
+  assert.deepEqual(g.healthCheck(), { id: 'ownership-guard', ok: true });
+  assert.deepEqual(audits, []);
+  d = daemon({ duplicate: true });
+  assert.equal((await g.evaluate()).state, 'duplicate-identity');
+  assert.equal(g.blocked(), true);
+  assert.throws(() => g.assertMutable(), (e) => {
+    const r = runtimeRefusal(e);
+    return r.code === 'runtime-duplicate-identity' && r.category === 'runtime-unavailable' && r.resource.ref === `container:${'f'.repeat(64)}` && /reidentify/.test(r.hint);
+  });
+  await g.evaluate();
+  assert.equal(audits.length, 1, 'the same verdict again is not audited again');
+  assert.equal(audits[0].a, OWNERSHIP_GUARD_AUDIT.detected);
+  assert.equal(audits[0].a, 'runtime.duplicate-identity.detected');
+  assert.equal(audits[0].outcome, 'failed');
+  assert.deepEqual(audits[0].detail.conflicts.map((c) => c.name), ['aura-1a2b3c4d-shell-copy']);
+  d = daemon();
+  assert.equal((await g.evaluate()).state, 'ok');
+  assert.equal(g.blocked(), false);
+  assert.equal(audits[1].a, 'runtime.duplicate-identity.cleared');
+  assert.equal(audits[1].outcome, 'ok');
+});
+
+test('O4 guard: a failed first check is unverified (fail closed); a failed later check keeps the last verified state; the state is left only by a clean check', async () => {
+  let mode = 'fail';
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, log: () => {},
+    candidates: async () => { if (mode === 'fail') throw new Error('Cannot connect to the Docker daemon'); return shellsOf(daemon({ duplicate: mode === 'dup' }))(); } });
+  assert.equal(await g.evaluate(), null);
+  assert.equal(g.state(), 'unverified');
+  assert.equal(g.blocked(), true);
+  const h = g.healthCheck();
+  assert.equal(h.ok, false);
+  assert.equal(h.code, 'runtime-ownership-ambiguous');
+  assert.match(h.detail, /Cannot connect/);
+  assert.throws(() => g.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-ownership-ambiguous');
+  mode = 'dup';
+  await g.evaluate();
+  assert.equal(g.state(), 'duplicate-identity');
+  mode = 'fail';
+  assert.equal(await g.evaluate(), null);
+  assert.equal(g.state(), 'duplicate-identity', 'a failed re-check never leaves a blocking state');
+  mode = 'ok';
+  await g.evaluate();
+  assert.equal(g.state(), 'ok');
+  mode = 'fail';
+  await g.evaluate();
+  assert.equal(g.state(), 'ok', 'a transient docker failure does not flap a verified runtime');
+});
+
+test('O4 guard: an unlabelled Aura shell that is not this one → conflicting-installation (D105 ambiguous); this unlabelled legacy shell alone is ok', async () => {
+  const legacy = daemon({ legacyOnly: true });
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: shellsOf(legacy), log: () => {} });
+  assert.equal((await g.evaluate()).state, 'ok', 'the own pre-D121 shell is self');
+  const other = { ...legacy, containers: legacy.containers.map((c) => (c.Id === SELF ? { ...c, Name: '/aura-1a2b3c4d-shell', Config: { Labels: { 'aura.system-id': OWN, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell', 'aura.contract': '1' } } } : c))
+    .concat([{ Id: 'e'.repeat(64), Name: '/aura-shell', Config: { Labels: {} }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } }]) };
+  const g2 = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: shellsOf(other), log: () => {} });
+  assert.equal((await g2.evaluate()).state, 'conflicting-installation');
+  assert.throws(() => g2.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-ownership-ambiguous' && runtimeRefusal(e).resource.name === 'aura-shell');
+});
+
+test('O4 guard: the candidates are two filtered `docker ps` and one inspect (async, read-only), parsed like the resolver', async () => {
+  const calls = [];
+  const d = daemon({ duplicate: true });
+  const docker = async (args) => {
+    calls.push(args);
+    if (args[0] === 'ps') return args.includes('label=aura.kind=shell') ? `${SELF}\n${'f'.repeat(64)}\n${'6'.repeat(64)}\n` : '';
+    if (args[0] === 'inspect') return JSON.stringify(args.slice(3).map((id) => d.containers.find((c) => c.Id === id)));
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  const found = await runningShellCandidates(docker);
+  assert.deepEqual(found.map((r) => r.name).sort(), ['aura-1a2b3c4d-shell', 'aura-1a2b3c4d-shell-copy', 'aura-9f9f9f9f-shell']);
+  assert.deepEqual(calls.map((a) => a.slice(0, 2)), [['ps', '-q'], ['ps', '-q'], ['inspect', '--type']]);
+  assertReadOnly(calls.filter((a) => a[0] !== 'ps'));
+  assert.deepEqual(await runningShellCandidates(async () => ''), []);
+});

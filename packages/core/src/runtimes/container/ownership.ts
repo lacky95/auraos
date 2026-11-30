@@ -184,6 +184,9 @@ function fromInspect(type: EngineType, o: Inspect): EngineResource {
   return r;
 }
 
+/** One `docker inspect` object as the resolver reads it (the O4 guard's async candidates use it too). */
+export const fromInspectJson = (type: EngineType, o: unknown): EngineResource => fromInspect(type, o as Inspect);
+
 /** The engine over the docker CLI: `ls` for ids, then batched `inspect` for full labels (values may hold commas). */
 export function dockerOwnershipEngine(docker: OwnershipDockerCli = readOnlyDocker): OwnershipEngine {
   const lsArgs: Record<EngineType, string[]> = {

@@ -8,6 +8,7 @@ import type { SandboxRunner } from '../../app-manager/SandboxRunner.js';
 import type { RuntimeModule } from '../ari.js';
 import { containerRuntime, type ContainerRunnerSurface } from '../container/index.js';
 import type { HostToolStore, ToolsMode } from '../hostTools.js';
+import type { GuardAudit } from '../container/guard.js';
 import { prootRuntime } from '../proot/index.js';
 
 /** What the built-ins are made from, handed in by the composition point (today's runners). */
@@ -22,12 +23,17 @@ export interface BuiltinRuntimeDeps {
   toolStore?: () => HostToolStore;
   /** The image app containers run (BaseImage `BASE_IMAGE`). */
   baseImage?: string;
+  /** D121: the data dir whose D47 identity is this installation's. */
+  dataDir?: string;
+  /** D121 O4: the audit port for runtime ownership-guard transitions. */
+  audit?: GuardAudit;
 }
 
 export const BUILTIN_RUNTIMES: ReadonlyArray<{ id: string; create(deps: BuiltinRuntimeDeps): RuntimeModule }> = Object.freeze([
   { id: 'container', create: (d: BuiltinRuntimeDeps) => containerRuntime(d.container, {
     ...(d.toolsMode ? { toolsMode: d.toolsMode } : {}), ...(d.toolStore ? { toolStore: d.toolStore } : {}),
     ...(d.baseImage ? { baseImage: d.baseImage } : {}), ...(d.env ? { env: d.env } : {}),
+    ...(d.dataDir ? { dataDir: d.dataDir } : {}), ...(d.audit ? { audit: d.audit } : {}),
   }) },
   { id: 'proot', create: (d: BuiltinRuntimeDeps) => prootRuntime(d.proot, {
     baseRootfs: d.baseRootfs, ...(d.env ? { env: d.env } : {}), ...(d.toolsMode ? { toolsMode: d.toolsMode } : {}),

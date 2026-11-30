@@ -67,7 +67,11 @@ export interface RuntimeHealth {
   status: 'ok' | 'degraded' | 'unavailable';
   checks: RuntimeHealthCheck[];
 }
-export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string }
+/**
+ * One health check. `code`/`hint`: a failed check that is a D105 refusal of its own (D121 O4: the ownership
+ * guard's `runtime-duplicate-identity` / `runtime-ownership-ambiguous`); `resolve` then refuses with it.
+ */
+export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string; code?: string; hint?: string }
 
 /**
  * Where to dial an instance (D88: an object, so a replica list can be added

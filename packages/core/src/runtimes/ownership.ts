@@ -416,6 +416,12 @@ export interface RuntimeOwnership {
   report(): Promise<RuntimeOwnershipReport>;
   adoptPreview(req: AdoptPreviewRequest): Promise<AdoptPlan>;
   gcPlan(required: GcRequired): Promise<GcPlan>;
+  /**
+   * D121 O4 (D-7): check the runtime's duplicate-identity / conflicting-installation guard again now and record
+   * the verdict (the lifecycle calls it on every reconcile tick; the runtime's `init()` runs the first check).
+   * Null when the check could not run (the last verified state stands). Absent: the runtime has no guard state.
+   */
+  revalidate?(): Promise<OwnershipGuard | null>;
 }
 
 /** A stable digest of plain data (sorted keys): plan ids. */
