@@ -114,6 +114,16 @@ export function legacyStoragePaths(userId: string, appHomeInstallations: readonl
   ];
 }
 
+/**
+ * A key name as the report shows it: a long opaque segment (a session id, a
+ * token, a hash) is masked to a short digest, so the report never carries a
+ * credential; UUIDs and ordinary names stay readable.
+ */
+export function redactKey(key: string): string {
+  return key.replace(/[A-Za-z0-9_.-]{20,}/g, (seg) => (UUID_ANY.test(seg) ? seg : `…${createHash('sha256').update(seg).digest('hex').slice(0, 8)}`));
+}
+const UUID_ANY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const UUIDV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -140,10 +150,10 @@ export async function userIdMigrationReport(input: UserIdMigrationInput): Promis
     const why = candidateWhy(k, legacyId);
     if (!why) continue;
     const fam = USER_ID_FAMILIES.find((f) => f.match.test(k.key));
-    if (!fam) { unclassified.push({ key: k.key, why }); continue; }
+    if (!fam) { unclassified.push({ key: redactKey(k.key), why }); continue; }
     const r = rows.get(fam.id) ?? { family: fam.id, owner: fam.owner, action: fam.action, keys: 0, sample: [] };
     r.keys++;
-    if (r.sample.length < 5) r.sample.push(k.key);
+    if (r.sample.length < 5) r.sample.push(redactKey(k.key));
     rows.set(fam.id, r);
   }
   const families = [...rows.values()].sort((a, b) => a.family.localeCompare(b.family));
@@ -163,4 +173,45 @@ export async function userIdMigrationReport(input: UserIdMigrationInput): Promis
   const body = { v: 1 as const, legacyId, families, unclassified, storage, members, blockers };
   const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
   return { ...body, digest };
+}
+
+/** The Valkey calls the scan needs (an ioredis client; tests fake it). */
+export interface KeyScanClient {
+  scan(cursor: string, ...args: Array<string | number>): Promise<[string, string[]]>;
+  type(key: string): Promise<string>;
+  strlen(key: string): Promise<number>;
+  get(key: string): Promise<string | null>;
+  hgetall(key: string): Promise<Record<string, string>>;
+  lrange(key: string, start: number, stop: number): Promise<string[]>;
+  smembers(key: string): Promise<string[]>;
+  zrange(key: string, start: number, stop: number): Promise<string[]>;
+}
+
+/** Values longer than this are not read (null text): only their key name is classified. */
+export const SCAN_VALUE_MAX = 256 * 1024;
+
+/**
+ * Every key in Valkey with a bounded text of its value (read-only: SCAN, TYPE
+ * and reads; never KEYS, never a write). A list or sorted set is read up to
+ * 1000 entries, a set or hash whole when small.
+ */
+export async function* scanValkeyKeys(redis: KeyScanClient, batch = 500): AsyncGenerator<ScannedKey> {
+  let cursor = '0';
+  do {
+    const [next, keys] = await redis.scan(cursor, 'COUNT', batch);
+    cursor = next;
+    for (const key of keys) {
+      const type = await redis.type(key);
+      let text: string | null = null;
+      try {
+        if (type === 'string') text = (await redis.strlen(key)) <= SCAN_VALUE_MAX ? await redis.get(key) : null;
+        else if (type === 'hash') text = JSON.stringify(await redis.hgetall(key));
+        else if (type === 'list') text = (await redis.lrange(key, 0, 999)).join('\n');
+        else if (type === 'set') text = (await redis.smembers(key)).slice(0, 1000).join('\n');
+        else if (type === 'zset') text = (await redis.zrange(key, 0, 999)).join('\n');
+      } catch { text = null; }
+      if (text !== null && text.length > SCAN_VALUE_MAX) text = text.slice(0, SCAN_VALUE_MAX);
+      yield { key, type, text };
+    }
+  } while (cursor !== '0');
 }

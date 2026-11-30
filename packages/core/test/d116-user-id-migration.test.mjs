@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StepJournal, StepJournalError } from '../dist/system/stepJournal.js';
-import { candidateWhy, legacyStoragePaths, userIdMigrationReport } from '../dist/system/userIdMigrationReport.js';
+import { candidateWhy, legacyStoragePaths, redactKey, scanValkeyKeys, userIdMigrationReport } from '../dist/system/userIdMigrationReport.js';
 
 function tmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'd116-mig-'));
@@ -147,4 +147,31 @@ test('report: families with owner and action, unclassified keys block, members c
   assert.equal(blocked.blockers.length, 2);
   const none = await userIdMigrationReport({ ...input, userIds: ['0190a0b0-0000-7000-8000-000000000001'] });
   assert.ok(none.blockers.some((b) => /nothing to migrate/.test(b)));
+});
+
+test('report: key names never carry a credential (long opaque segments masked); UUIDs stay readable', async () => {
+  const sid = 'Zk3n0pQ7rS2tU5vW8xY1zA4bC6dE9fG';
+  assert.match(redactKey(`usersess:${sid}`), /^usersess:…[0-9a-f]{8}$/);
+  assert.equal(redactKey('user:0190a0b0-0000-7000-8000-000000000001'), 'user:0190a0b0-0000-7000-8000-000000000001');
+  const r = await userIdMigrationReport({ keys: [k(`usersess:${sid}`, '{"userId":"default"}'), k(`mystery:default:${sid}`)], userIds: ['default'], paths: [], open: { approvals: 0, tickets: 0 } });
+  assert.ok(!JSON.stringify(r).includes(sid), 'no session id in the report');
+});
+
+test('scanValkeyKeys: SCAN to the end, every type read bounded, never a write', async () => {
+  const db = { a: ['string', 'default'], b: ['hash', { userId: 'default' }], c: ['list', ['x', 'user:default']], d: ['set', ['m']], e: ['zset', ['z']], f: ['stream', null] };
+  const calls = [];
+  const names = Object.keys(db);
+  const fake = new Proxy({}, { get: (_, op) => async (...a) => {
+    calls.push(op);
+    if (op === 'scan') return a[0] === '0' ? ['7', names.slice(0, 3)] : ['0', names.slice(3)];
+    const [type, v] = db[a[0]];
+    if (op === 'type') return type;
+    if (op === 'strlen') return v.length;
+    return v;
+  } });
+  const got = [];
+  for await (const x of scanValkeyKeys(fake)) got.push(x);
+  assert.deepEqual(got.map((x) => [x.key, x.type, x.text]), [
+    ['a', 'string', 'default'], ['b', 'hash', '{"userId":"default"}'], ['c', 'list', 'x\nuser:default'], ['d', 'set', 'm'], ['e', 'zset', 'z'], ['f', 'stream', null]]);
+  assert.ok(calls.every((c) => ['scan', 'type', 'strlen', 'get', 'hgetall', 'lrange', 'smembers', 'zrange'].includes(c)), 'read-only calls only');
 });
