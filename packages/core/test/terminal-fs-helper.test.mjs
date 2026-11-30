@@ -121,6 +121,7 @@ test('replace, truncate and delete act only on the approved facts (plan + expect
   assert.equal(readFileSync(join(h, 'r'), 'utf8'), 'xyz');
   // the same approval for the next change: the file changed, so it is stale
   err(fs(h, { op: 'write', intent: 'replace', path: '~/r', data: '123', expect: plan }), 'stale');
+  err(fs(h, { op: 'write', intent: 'truncate', path: '~/r', length: 1 }), 'stale');
   const tp = ok(fs(h, { op: 'write', intent: 'truncate', path: '~/r', length: 1, plan: true }));
   assert.equal(tp.length, 1);
   ok(fs(h, { op: 'write', intent: 'truncate', path: '~/r', length: 1, expect: tp }));

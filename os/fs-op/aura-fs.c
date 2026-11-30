@@ -855,7 +855,7 @@ static void op_write(const jv *req) {
     long long length = jgetn(req, "length", -1);
     if (length < 0) fail_code("missing-input", "length is required");
     struct statx sx; int rfd = target_file(pfd, name, &sx);
-    if (jget(req, "expect")) check_expect(req, pfd, name, path, "target");
+    check_expect(req, pfd, name, path, "target");   /* destructive: only with the approved facts */
     check_rev(rfd, &sx, want, rev);
     int fd = openat(pfd, name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) fail_errno(errno, name);
