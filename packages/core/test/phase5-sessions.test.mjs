@@ -292,7 +292,7 @@ test('J.6: a root tab only in the user\'s own Terminal instance, with the socket
 
 // ─── J.7 ──────────────────────────────────────────────────────────────────
 
-test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump -m` in a root tab', () => {
+test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for the master (`jump master`/`-m`, `exec master`) in a root tab or on the host', () => {
   assert.equal(toolsGrant(['*'], 'docker'), false);
   assert.equal(toolsGrant(['#'], 'docker'), false);
   assert.equal(toolsGrant(['*'], 'git'), true);
@@ -311,8 +311,9 @@ test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump 
     }
   };
   walk(cli);
-  assert.equal(hits.length, 1, hits.join(', '));
-  assert.match(hits[0], /^commands\/jump\.ts:/, 'only enterMasterContainer, which refuses without the socket');
+  // D121 OQ-7: the master's resolution (read-only docker ps/inspect by ownership labels) and its exec, both in jump.ts.
+  assert.ok(hits.length >= 1 && hits.length <= 2, hits.join(', '));
+  for (const h of hits) assert.match(h, /^commands\/jump\.ts:/, 'only the master paths, which refuse without the socket');
   assert.ok(!readFileSync(join(cli, 'lib', 'exec-client.ts'), 'utf-8').includes('AURA_EXEC_VIA'));
 });
 

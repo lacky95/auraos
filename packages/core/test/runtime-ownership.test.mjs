@@ -81,7 +81,7 @@ test('D121 scope (OQ-3): sha256("aura-scope/1:" + systemId), first 8 lowercase h
   assert.equal(deriveScope('00000000-0000-4000-8000-000000000000'), '1ed9012b');
   assert.equal(deriveScope(OWN), deriveScope(OWN));
   assert.throws(() => deriveScope('aura-shell'));
-  assert.throws(() => deriveScope(OWN.toUpperCase()), 'only the canonical (lower-case) systemId');
+  assert.throws(() => deriveScope('ab3be32e-0000-4000-8000-00000000000A'), 'only the canonical (lower-case) systemId');
 });
 
 test('D121 physical names are validated against Docker and DNS limits (OQ-3)', () => {
