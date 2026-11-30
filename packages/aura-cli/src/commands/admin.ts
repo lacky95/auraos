@@ -382,8 +382,11 @@ function registerAdminContextKey(admin: Command): void {
 
   ck.command('status', { isDefault: true })
     .description('Origin (env, file), fingerprint and problem of the Context master key. Never the key.')
-    .action(async () => {
-      const { custody } = await api.get<{ custody: { origin: string; fingerprinted: boolean; problem: string | null; fileMode?: string } }>('/api/admin/context-key');
+    .option('-o, --output <fmt>', 'json for the record')
+    .action(async (opts: { output?: string }) => {
+      const r = await api.get<{ custody: { origin: string; fingerprinted: boolean; problem: string | null; fileMode?: string } }>('/api/admin/context-key');
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      const { custody } = r;
       console.log(`  Origin:       ${custody.origin}${custody.fileMode ? color.dim(` (mode ${custody.fileMode})`) : ''}`);
       console.log(`  Fingerprint:  ${custody.fingerprinted ? 'recorded' : color.dim('none yet')}`);
       console.log(`  State:        ${custody.problem ? color.red(`UNAVAILABLE (${custody.problem}): Context is refused`) : color.green('usable')}`);
