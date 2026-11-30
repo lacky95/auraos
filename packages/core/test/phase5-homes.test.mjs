@@ -590,7 +590,8 @@ test('pool refill backoff: bounded exponential, then paused (no docker run per r
   // scheduleRefill: one failed spawn, then nothing until the delay passed, however often the reconciler asks.
   const spawns = [];
   const self = {
-    uninstalling: new Set(), refillInFlight: new Map(), refillBackoff: new Map(),
+    uninstalling: new Set(), maintenanceBusy: new Set(), refillInFlight: new Map(), refillBackoff: new Map(),
+    skipBlocked: () => false,
     registry: { getById: () => ({ id: 'com.aura.terminal', warmPool: 1, instanceMode: 'multi' }) },
     countPool: () => 0,
     spawnInstance: async (appId) => { spawns.push(appId); throw new Error('docker run failed (status=125)'); },
