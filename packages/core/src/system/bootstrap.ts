@@ -31,7 +31,7 @@ import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvSer
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
-import { composeKernel, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
+import { composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
@@ -46,8 +46,9 @@ import { getNotificationService } from '../notifications/NotificationService.js'
 import { ContextStore } from '../context/ContextStore.js';
 import { VolumeStore } from '../context/VolumeStore.js';
 import { scanContractSources } from '../contract/sourceScan.js';
-import { loadCustomInterfaces } from '../interfaces/custom.js';
 import { ThemeManager } from '../theme/ThemeManager.js';
+import { keymapRegistry } from '../keymap/index.js';
+import { createFlightTracker } from '../flight/index.js';
 import { DEFAULT_WORKSPACE_STATE } from '../types/workspace.js';
 import { migrateUserData } from '../users/userData.js';
 import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
@@ -73,6 +74,7 @@ import { SetupConfigStore } from '../setup/store.js';
 import { commitMasterKey, ensureNextMasterKey, masterKeyFile, masterKeyFromEnv, readMasterKeyFile } from '../context/seal.js';
 import { resealContextValues } from '../context/reseal.js';
 import { instanceTokenKeyFile, rotateInstanceTokenKey } from '../app-manager/InstanceTokens.js';
+import { BaseImage } from '../builds/index.js';
 
 const SYSTEM_KEY = Symbol.for('aura.system');
 /** Docker stops after 10 s; the kernel shutdown stays under it. */
@@ -162,6 +164,8 @@ export function bootSystem(options: BootOptions): SystemHandle {
       state.status.acceptingWritesAt = now();
       save(state);
     },
+    // D4: the one `aura-base` image of this process (was BaseImage's own globalThis pin).
+    baseImage: new BaseImage({ dataDir }),
   };
   g[SYSTEM_KEY] = state;
   // 0. D94 IC-5: infrastructure before any outbound call (synchronous: nothing else ran yet).
@@ -309,7 +313,10 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     catch (err) { console.warn(`[boot] context volumes ensure failed: ${(err as Error).message}`); }
   }
 
-  // 5. The app manager.
+  // 5. The app manager. R1: the Interface Registry first (the manager reads it as
+  // InterfaceCatalog; the writer reaches its lifecycle calls and the custom store).
+  let built: AppManager | null = null;
+  const interfaces = createInterfaces(() => built);
   const mgr = initAppManager({
     appsDir:      process.env['AURA_APPS_DIR']      ?? '/workspace/apps',
     dataDir,
@@ -332,18 +339,29 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     privateHome: privateHomeForSpawn(() => getAppManager()),
     ...(state.opts.developerMode ? { developerMode: state.opts.developerMode } : {}),
     probeIdmappedMounts: true,
+    // D2 (D97): presentation only in `desktop`: the window-flight tracker and the manifest keymap hook.
+    ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
+    interfaces: interfaces.registry,
+    customInterfaces: interfaces.custom,
+    // D4: container spawns wait for the process-wide base image.
+    baseImage: state.handle.baseImage,
   });
+  built = mgr;
   st.appManagers = 1;
   // D98 R2: the registry's built-ins come from the manifests; then the custom record.
-  try { mgr.interfaces.setCustom(await loadCustomInterfaces()); }
+  try { await interfaces.custom.hydrate(); }
   catch (err) { console.warn(`[boot] could not hydrate custom interfaces: ${(err as Error).message}`); }
   await mgr.init();
+  if (state.opts.composition === 'desktop') console.log(`[boot] keymap actions: ${keymapRegistry.list().length}`);
   st.kernelReadyAt = now();
   if (st.acceptingWrites) st.acceptingWritesAt ??= st.kernelReadyAt;
   delete st.error;
   refreshServices(state, mgr);
   console.log(`[boot] kernel ready (${state.opts.entry}, ${state.opts.composition})`);
 }
+
+/** The `desktop` keymap hook (D2): app keymap actions follow every manifest reload (the kernel never imports the keymap). */
+const desktopKeymap = { name: 'keymap', reload: (all: Parameters<typeof keymapRegistry.reloadFromManifests>[0]) => keymapRegistry.reloadFromManifests(all) };
 
 async function valkeyVersion(): Promise<string | null> {
   try {

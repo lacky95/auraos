@@ -30,7 +30,7 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AppRegistry } from './AppRegistry.js';
+import type { AppRegistry } from '../catalog/index.js';
 import type { ContainerPortBackend } from '../runtimes/container/backends.js';
 import type { RuntimeEndpoints, RuntimeExposure } from '../runtimes/ari.js';
 

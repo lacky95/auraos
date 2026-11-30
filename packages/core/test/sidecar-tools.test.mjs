@@ -5,7 +5,7 @@
 //   pnpm --filter @aura/core test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveSidecarTools, SIDECAR_TOOL_RE } from '../dist/app-manager/sidecar-tools.js';
+import { effectiveSidecarTools, SIDECAR_TOOL_RE } from '../dist/builds/sidecar-tools.js';
 
 const installed = ['bash', 'codex', 'codex-code-mode-host', 'git', 'jq', 'node', 'rg'];
 const helpers = { codex: ['codex-code-mode-host'] };

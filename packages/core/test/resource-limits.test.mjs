@@ -63,20 +63,21 @@ test('feature view: container supported for build workloads (instances unsupport
 test('the kernel build path: limits always passed (the default profile); a build runtime without enforced limits is refused (fail closed)', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-limits-'));
   const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
-  assert.equal(typeof mgr.builder().build, 'function', 'the container module: supported');
+  assert.equal(typeof mgr['builds']['builder']().build, 'function', 'the container module: supported');
   const container = mgr.runtimes.list().find((m) => m.descriptor.id === 'container');
   const without = { ...container, featureOverrides: () => ({ 'build.execute': { support: 'supported' } }) };
   mgr.runtimes.list = () => [without];
-  assert.throws(() => mgr.builder(), (e) => e.code === 'feature-unsupported'
+  assert.throws(() => mgr['builds']['builder'](), (e) => e.code === 'feature-unsupported'
     && JSON.stringify(e.missing) === JSON.stringify(['resources.limits.cpus', 'resources.limits.memoryBytes', 'resources.limits.pids'])
     && typeof e.hint === 'string', 'mandatory: refused naming every limit it cannot enforce');
   // Partial enforcement is a refusal too, and another runtime that enforces them is suggested.
   const partial = { ...container, featureOverrides: () => ({ 'build.execute': { support: 'supported' },
     'resources.limits': { support: 'supported', constraints: { cpus: 'supported', memoryBytes: 'supported', pids: 'unsupported' } } }) };
   mgr.runtimes.list = () => [partial, { ...mockProvider(), descriptor: { ...mockProvider().descriptor } }];
-  assert.throws(() => mgr.builder(), (e) => e.code === 'feature-unsupported' && JSON.stringify(e.missing) === '["resources.limits.pids"]'
+  assert.throws(() => mgr['builds']['builder'](), (e) => e.code === 'feature-unsupported' && JSON.stringify(e.missing) === '["resources.limits.pids"]'
     && JSON.stringify(e.suggest) === '["mock"]');
-  const src = (await import('node:fs')).readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  // D4: the build region is builds/BuildService.ts (AppManager's `builds`; the builder port is runtimeBuilder over its runtimes).
+  const src = (await import('node:fs')).readFileSync(new URL('../src/builds/BuildService.ts', import.meta.url), 'utf8');
   assert.match(src, /builder\(DEFAULT_BUILD_LIMITS\)\.build\(\{[^}]*limits: DEFAULT_BUILD_LIMITS/, 'the build passes the profile');
   assert.match(src, /builder\(DEFAULT_BUILD_LIMITS\)\.provision\(\{[^}]*limits: DEFAULT_BUILD_LIMITS/, 'the install passes the profile');
 });

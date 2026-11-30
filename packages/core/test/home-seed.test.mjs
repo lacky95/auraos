@@ -1,4 +1,4 @@
-// The user home seed (app-manager/homeSeed.ts): missing files are copied,
+// The user home seed (sessions/homeSeed.ts): missing files are copied,
 // new marked AGENTS.md sections reach homes seeded before they existed, user
 // edits are never overwritten, and the legacy ~/CLAUDE.md pointer goes once
 // ~/.claude/CLAUDE.md loads AGENTS.md everywhere.
@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seedHome, seedSections } from '../dist/app-manager/homeSeed.js';
+import { seedHome, seedSections } from '../dist/sessions/homeSeed.js';
 
 /** A file an older AuraOS seeded at ~/CLAUDE.md: the copy-only seeder never touches it (audit #2). */
 const OLD_HOME_POINTER = '# AuraOS\n\n@AGENTS.md\n';

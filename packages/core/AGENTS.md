@@ -38,7 +38,7 @@ presentation-contracts: theme layout keymap flight
 | **Execution** (`app-manager`, `scopes`, `runtimes`, `activities`, `supervisor`, `previews`, `sessions`) | the app, instance and activity lifecycle; supervision, services and pools; intents; sidecars, ports and mounts as runtime capabilities; the ARI and the runtime providers (`ContainerRunner`, `ProotRunner`); the spawn context | window flight and other presentation (debt); install and build policy |
 | **Identity & Security** (`auth`, `permissions`, `approvals`, `security`, `identity`) | users, sessions, principals; grants; the authorizer; the approval state machine; the D64 security options and policy records; the credential vault lives in `context/CredentialVault.ts` | transport-side enforcement, which is `packages/shell/src/lib/access` |
 | **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
-| **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
+| **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `release`, `infra`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`) | install and remove, sources, app contract checks, patch series, releases (incl. the 7a activation lock and crash points) and D94 infra, the self-updater, the capability registry, the `tools[]` allowlist (`capabilities/tool-allowlist.ts`, a leaf) and provisioning; app setup (D108); installed apps and builds (Phase 8) | grants (Identity & Security) |
 | **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
 | **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`) | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
@@ -70,14 +70,14 @@ presentation-contracts: theme layout keymap flight
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |
 | `os:sidecars` | `app-manager` (`SidecarManager`) | editable through `/api/kv/os/sidecars` |
-| `os:app-enabled` | `app-manager` (`AppManager`: hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState`) | Phase 6 K |
+| `os:app-enabled` | `catalog` (`keys.ts`; hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState`) | Phase 6 K |
 | `os:interfaces` | `interfaces` (`interfaces/custom.ts`) | hydrated by `bootSystem()` (D98 R2) |
 | `/data/aura/boot/status.json` | `system` (`status.ts`) | readiness |
-| Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`, `activity:*`: app-manager; shell emits left are baselined |
+| Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`: app-manager (`app:installed`/`removed`/`enabledChanged`: catalog); `activity:*`: activities; shell: baselined |
 | Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner`: auth, approvals, app-hosts, nexus (Phase 7); the rest in Phase 8 |
 
 **Singletons pinned on `globalThis`** (two copies of core exist: the Astro SSR bundle and the Node `dist`):
-- `AppManager`, `AuthServices`, `OsEventBus`, `BaseImage`, Nexus, `AppHostServices`;
+- `AppManager`, `AuthServices`, `OsEventBus`, Nexus, `AppHostServices`;
 - `LayoutStrategyRegistry`, `KeymapRegistry`, registry logins, the system identity cache;
 - `NotificationService` (plus its hooks and cache).
 

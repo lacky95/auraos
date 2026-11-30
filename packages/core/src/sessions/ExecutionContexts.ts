@@ -1,0 +1,391 @@
+/**
+ * The sessions module's implementation (D97 Phase 8, stream D6): the execution
+ * context region of AppManager.ts, moved verbatim behind the frozen contract
+ * (types.ts). AppManager keeps one delegation line per public member; the
+ * state it still owns (instances, `instanceHomes`, pool homes, runners) is
+ * read through `SessionPorts`.
+ *
+ * Security code (D74 in-environment jumps, J.5/J.6 root tabs, D89, the uid
+ * drop, D82 session ends): verbatim; only `this.<AppManager member>` became
+ * the port that serves it.
+ */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DEFAULT_OWNER_ID, type UserSessionsEnded } from '../auth/identityContracts.js';
+import { appJumpPermission } from '../auth/GrantStore.js';
+import { ContextStore } from '../context/ContextStore.js';
+import { grantedContextEnv } from '../context/grantedContext.js';
+import { HomeDeniedError, type JumpHomeMode, type ResolvedHome } from '../homes/types.js';
+import { installationAppHomes } from '../homes/appHomeAdmin.js';
+import { ownershipJournalPath } from '../identity/ownershipApply.js';
+import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/passwd.js';
+import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
+import type { AppRunAs } from '../identity/types.js';
+import type { AppRunAsMigration } from '../app-hosts/contracts.js';
+import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
+import type { RuntimeSessionInfo } from '../runtimes/ari.js';
+import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/spawn/identityArgs.js';
+import { infraEnvFor } from '../runtimes/spawn/infraArgs.js';
+import { isUserEnvironment } from '../system/systemApps.js';
+import type { SessionCaller, SessionContext } from './ExecBridge.js';
+import { seedHomeAs } from './homeSeed.js';
+import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts } from './types.js';
+
+/**
+ * Seed a Private Home from os/home-seed (homeSeed.ts): the onboarding
+ * AGENTS.md and whatever convention files and optional client adapters the
+ * seed ships (D96: the core copies files, it never reads or depends on a
+ * product's format). Only missing files are copied, as the home's owner
+ * (`seedHomeAs`); an existing ~/AGENTS.md gets new marked sections appended
+ * once. Only Private Homes are seeded (D65): App Homes start empty (Q15),
+ * and the master home is the OS's own.
+ */
+export function seedPrivateHome(target: string): void {
+  const seedDir = [process.env.AURA_HOME_SEED_DIR, '/os/home-seed', '/workspace/os/home-seed']
+    .find((dir): dir is string => !!dir && existsSync(dir));
+  if (!seedDir) return;
+  const r = seedHomeAs(seedDir, target, (msg) => console.warn(`[AppManager] ${msg}`));
+  if (r.copied.length) console.log(`[AppManager] seeded Private Home ${target} (${r.copied.join(', ')})`);
+  if (r.appended.length) console.log(`[AppManager] ${target}/AGENTS.md: added section(s) ${r.appended.join(', ')}`);
+}
+
+class SessionsModule implements ExecutionContexts, RunAsOwnership {
+  private readonly lifecycle: SessionPorts['lifecycle'];
+  private readonly catalog: SessionPorts['catalog'];
+  private readonly homes: SessionPorts['homes'];
+  private readonly identities: SessionPorts['identities'];
+  private readonly context: SessionPorts['context'];
+  private readonly auth: SessionPorts['auth'];
+  private readonly dataDir: string;
+
+  constructor(ports: SessionPorts) {
+    this.lifecycle = ports.lifecycle;
+    this.catalog = ports.catalog;
+    this.homes = ports.homes;
+    this.identities = ports.identities;
+    this.context = ports.context;
+    this.auth = ports.auth;
+    this.dataDir = ports.dataDir;
+  }
+
+  /**
+   * The Context keys a running instance's app holds now (sidecar `envInherit`,
+   * stream C): the same rule as its start, never every key. `known`: every
+   * Context key name the instance could be asked for (the system Context and
+   * its declaration), so an inherited name that is a Context key is never
+   * taken from the parent container's own env instead.
+   */
+  async instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }> {
+    const inst = this.lifecycle.getInstance(instanceId);
+    const manifest = inst ? this.catalog.effectiveManifest(inst.appId) : undefined;
+    const known = new Set<string>(manifest?.context ?? []);
+    try { for (const e of await new ContextStore(this.dataDir).list()) known.add(e.key); } catch { /* names only; best effort */ }
+    if (!inst || !manifest) return { env: {}, known };
+    const user = inst.owner ?? (inst.inPool ? this.lifecycle.poolHome(instanceId) || undefined : undefined);
+    const { env } = await grantedContextEnv({
+      appId: inst.appId, declared: manifest.context, ...(user ? { userId: user } : {}), instanceId,
+    }, this.context, 'sidecar-env');
+    return { env, known };
+  }
+
+  /**
+   * The App Home of an installed app (the owner's admin operations: import,
+   * reset): `global`, or `userId`'s for a `user`-scope app. Resolved (and
+   * created, empty) like a start would; throws when it can't be (fail closed).
+   */
+  async resolveAppHome(appId: string, opts: { userId?: string } = {}): Promise<{ installationId: string; home: ResolvedHome; running: string[] }> {
+    const manifest = this.catalog.getManifest(appId);
+    if (!manifest) throw new Error(`unknown app: ${appId}`);
+    if (isUserEnvironment({ appId })) throw new HomeDeniedError('private-home-not-allowed', `${appId} has no App Home: its instances are user sessions (D69)`);
+    const installation = await this.installationRunAs(appId);
+    if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
+    const identity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: installation.runAs ?? 'root' });
+    const runtime = await this.lifecycle.resolveRuntime(appId, manifest, { sourceMode: this.catalog.sourceModeOf(appId)?.mode ?? 'closed' });
+    const user = manifest.environmentScope === 'user' ? opts.userId ?? DEFAULT_OWNER_ID : undefined;
+    const home = await this.homes.resolve(this.lifecycle.homeRequest(appId, manifest, installation.installationId, identity, runtime.capabilities, user));
+    const running: string[] = [];
+    for (const inst of this.lifecycle.getAllInstances()) {
+      if (inst.appId !== appId) continue;
+      const h = this.lifecycle.instanceHome(inst.instanceId) ?? await this.appHomeOf(inst.instanceId);
+      if (!h || h.hostPath === home.hostPath) running.push(inst.instanceId);
+    }
+    return { installationId: installation.installationId, home, running };
+  }
+
+  /**
+   * Stream J (D74, D79, J.2–J.5): the kernel's decision for a session in a
+   * running instance: its identity, home, base env and account files. The
+   * runtime only executes it (SandboxRunner `openSession`).
+   *
+   *   no user (the instance itself)   `app` only, as the app's identity
+   *   private, ephemeral              the user's D70 uid/gid and only their own group
+ *                                   (no app group, owner answer 2); the Home Resolver
+   *                                   checks the runtime, the user and a
+   *                                   non-root target (J.5); a member needs
+   *                                   `app.jump:<installationId>`
+   *   app                             the app's uid/gid and App Home (D79): the
+   *                                   owner, or a member with `app.jump`; a root
+   *                                   instance is the owner's only
+   *   root tab                        uid 0 with Docker's default set, the user's
+   *                                   Private Home and the Docker socket, only in
+   *                                   the user's own Terminal instance (J.6; the
+   *                                   shell checked the approved grant)
+   *
+   * The target counts as root unless BOTH the running instance and its
+   * installation say `runAs: app` (the runtime flag `identity: enforced` is
+   * static, phase5b P-2).
+   */
+  async sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext> {
+    const inst = this.lifecycle.getInstance(instanceId);
+    const manifest = inst ? this.catalog.getManifest(inst.appId) : undefined;
+    if (!inst || !manifest) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${instanceId}`);
+    const installation = await this.installationRunAs(inst.appId);
+    if (!installation) throw new HomeDeniedError('installation-unresolved', `${inst.appId} has no recorded installation`);
+    const nonRoot = inst.runAs === 'app' && installation.runAs === 'app' && !!inst.uid && !!inst.gid;
+    const app = nonRoot ? { uid: inst.uid!, gid: inst.gid! } : { uid: 0, gid: 0 };
+    const appAccount: PasswdEntry[] = nonRoot ? [{ name: identityAccountName({ ...app, range: 'app' }, installation.installationId), uid: app.uid, gid: app.gid, gecos: 'AuraOS app' }] : [];
+    const runtime = this.lifecycle.runnerOf(instanceId).capabilities();
+    // D94 IC-5 (the H5-3 session hook): a session's env is built here, not inherited from the
+    // container, so the infrastructure defaults this instance was started with (and whose render it
+    // has mounted) come along; an instance adopted after a shell restart gets them at its next start.
+    // Non-secret only; a user's own credentials stay theirs (BT-I).
+    const base = { ...infraEnvFor(this.lifecycle.instanceInfra(instanceId)), HOME: '/home/aura', SHELL: '/bin/bash', TMPDIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
+    const files = (accounts: PasswdEntry[]) => ({
+      passwd: renderPasswd(BASE_PASSWD, accounts),
+      group: renderGroup(BASE_GROUP, accounts.map((a) => ({ name: a.name, gid: a.gid }))),
+    });
+
+    const user = req.caller.user;
+    if (!user) {
+      if (req.mode !== 'app' || req.caller.root) throw new HomeDeniedError('not-authorized', 'a session without a human user runs as the app only');
+      const name = appAccount[0]?.name ?? 'root';
+      return {
+        kind: 'app', home: { mode: 'app', hostPath: null }, uid: app.uid, gid: app.gid, groups: [],
+        env: { ...base, USER: name, LOGNAME: name }, ...(nonRoot ? files(appAccount) : {}),
+      };
+    }
+    const principal = { userId: user.userId, role: user.role };
+    const homeReq = {
+      installationId: installation.installationId, environmentScope: manifest.environmentScope ?? 'global',
+      userId: user.userId, principal, appIdentity: app, runtime,
+    } as const;
+
+    // A Terminal instance is its owner's session host (D69, P5-4): nobody else enters it, in any mode,
+    // whatever app.jump they hold (another user's sessions and Private Home live there).
+    if (isUserEnvironment(inst) && inst.owner !== user.userId) {
+      throw new HomeDeniedError('not-authorized', 'a Terminal instance is entered only by its own user');
+    }
+    if (req.caller.root) {
+      // J.6: only into the user's own Terminal instance, its session context (P5-4).
+      if (!isUserEnvironment(inst) || inst.owner !== user.userId || inst.inPool) {
+        throw new HomeDeniedError('not-authorized', 'a root tab opens only in your own Terminal instance');
+      }
+      const home = await this.homes.resolve({ ...homeReq, executionContext: 'user-environment' });
+      return {
+        kind: 'root', home: { mode: 'private', hostPath: home.hostPath }, uid: 0, gid: 0, groups: [],
+        env: { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
+      };
+    }
+
+    if (user.role !== 'owner' && !(await this.mayJumpApp(user.userId, installation.installationId))) {
+      throw new HomeDeniedError('not-authorized', `user ${user.userId} holds no app.jump grant for ${inst.appId}`);
+    }
+    const home = await this.homes.resolve({ ...homeReq, executionContext: 'jump', jumpHomeMode: req.mode });
+    if (req.mode === 'app') {
+      if (!nonRoot && user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'an app session into a root instance is the owner\'s only');
+      const name = appAccount[0]?.name ?? 'root';
+      return {
+        kind: 'app', home: { mode: 'app', hostPath: null }, uid: app.uid, gid: app.gid, groups: [],
+        env: { ...base, USER: name, LOGNAME: name }, ...(nonRoot ? files(appAccount) : {}), userId: user.userId,
+      };
+    }
+    const id = await this.userLinuxIdentity(user.userId);
+    if (!id) throw new HomeDeniedError('identity-unresolved', `user ${user.userId} has no active Linux identity`);
+    if (id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', 'a user identity is never root');
+    // The same passwd name as the user's own Terminal (stream T: the username, else user-<uid>).
+    const name = identityAccountName({ ...id, range: user.userId === DEFAULT_OWNER_ID ? 'owner' : 'user', userId: user.userId }, null);
+    const accounts: PasswdEntry[] = [...appAccount.filter((a) => a.uid !== id.uid), { name, uid: id.uid, gid: id.gid, gecos: 'AuraOS user' }];
+    return {
+      kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? home.hostPath : null },
+      // Owner answer 2: only the user's own group. Jump authorization never implies the app's group;
+      // --home app is the way to act as the app, and authorized access to app files is a mount (D80, 5b).
+      uid: id.uid, gid: id.gid, groups: [id.gid],
+      env: { ...base, USER: name, LOGNAME: name }, ...files(accounts), userId: user.userId,
+    };
+  }
+
+  /** A human user's active D70 identity and its account name (the username, stream T), or null. */
+  private async userLinuxIdentity(userId: string): Promise<{ uid: number; gid: number; account?: string } | null> {
+    const auth = this.auth();
+    const r = await auth.identity.getUser(userId);
+    if (!r || r.state !== 'active') return null;
+    const account = await auth.users.getUser(userId).catch(() => null);
+    return { uid: r.uid, gid: r.gid, ...(account?.username ? { account: account.username } : {}) };
+  }
+
+  /** The open in-environment sessions of every runtime with the `sessions` group (stream J; never persisted). */
+  openSessions(): RuntimeSessionInfo[] {
+    return this.lifecycle.sessionRuntimes().flatMap((m) => m.sessions.list());
+  }
+
+  /** Ends one open session through the runtime that holds it (also the D107-a teardown of a revoked Private Home). */
+  async endSession(sessionId: string): Promise<boolean> {
+    for (const m of this.lifecycle.sessionRuntimes()) {
+      if (!m.sessions.list().some((r) => r.sessionId === sessionId)) continue;
+      return m.sessions.end(sessionId).catch(() => false);
+    }
+    return false;
+  }
+
+  /** Ends the open root tabs of an instance (or every one): `aura root end`, Settings End. */
+  async endRootSessions(instanceId?: string): Promise<string[]> {
+    const ended: string[] = [];
+    for (const r of this.openSessions()) {
+      if (r.kind !== 'root' || (instanceId && r.instanceId !== instanceId)) continue;
+      if (await this.endSession(r.sessionId)) ended.push(r.sessionId);
+    }
+    return ended;
+  }
+
+  /** D79/D82: a member's `app.jump:<installationId>` grant (the owner needs none). */
+  private async mayJumpApp(userId: string, installationId: string): Promise<boolean> {
+    return !!(await this.auth().grants.get({ kind: 'user', id: userId }, appJumpPermission(installationId)));
+  }
+
+  /**
+   * The App Home of a running instance: what it was started with, or (adopted
+   * after a shell restart) what the resolver decides for it again. Null when
+   * it can't be resolved: callers fail closed.
+   */
+  async appHomeOf(instanceId: string): Promise<ResolvedHome | null> {
+    const known = this.lifecycle.instanceHome(instanceId);
+    if (known) return known;
+    const inst = this.lifecycle.getInstance(instanceId);
+    const manifest = inst ? this.catalog.getManifest(inst.appId) : undefined;
+    if (!inst || !manifest) return null;
+    try {
+      const installation = await this.installationRunAs(inst.appId);
+      if (!installation) return null;
+      const runtime = await this.lifecycle.resolveRuntime(inst.appId, manifest, { sourceMode: this.catalog.sourceModeOf(inst.appId)?.mode ?? 'closed' });
+      const identity = { uid: inst.uid ?? 0, gid: inst.gid ?? 0 };
+      const user = inst.owner ?? (inst.inPool ? this.lifecycle.poolHome(instanceId) || undefined : undefined);
+      // D107-a: an adopted instance that runs as its user (`runAs: user`) is a user environment (its Private Home).
+      const home = await this.homes.resolve(this.lifecycle.homeRequest(inst.appId, manifest, installation.installationId, identity, runtime.capabilities, user, !!inst.preview,
+        isUserEnvironment({ appId: inst.appId }) || inst.runAs === 'user'));
+      this.lifecycle.rememberInstanceHome(instanceId, home);
+      return home;
+    } catch (err) {
+      console.warn(`[AppManager] ${instanceId}: its home can't be resolved: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * The installation record a start reads its runAs (P5-3) and its App Home
+   * (D65) from. Null when the app has none (not migrated yet): the start then
+   * fails closed in `spawnContext`. A record that can't be READ fails the
+   * start too: an `app` installation must never start as root because Valkey
+   * hiccuped.
+   */
+  async installationRunAs(appId: string): Promise<InstallationRunAs | null> {
+    // An app discovered moments ago (scaffold, clone) gets its record from the
+    // background sync; `ensureInstallation` records it now rather than fail the first start (D65).
+    let inst;
+    try { inst = (await this.catalog.ensureInstallation(appId)).installation; }
+    catch (err) {
+      throw new Error(`${appId}: its installation record can't be read (${(err as Error).message}); not started, since how it runs is unknown`);
+    }
+    return inst ? {
+      installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
+      ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
+    } : null;
+  }
+
+  /**
+   * The inputs of the run-as migration of an installed app to `runAs`
+   * (identity/runAsOwnership.ts; owner decision 5-main, run-as reversible):
+   * its managed storage (instance data dirs, App Homes, dev caches) and both
+   * identities. The flip to `app` allocates the app identity, as its first
+   * app start would. A System Terminal is refused: its instances run as
+   * their user (stream T), never by runAs.
+   */
+  async runAsOwnershipInput(appId: string, runAs: AppRunAs): Promise<RunAsOwnershipInput & { runAsMigration?: AppRunAsMigration }> {
+    const manifest = this.catalog.getManifest(appId);
+    if (!manifest) throw new Error(`unknown app: ${appId}`);
+    if (isUserEnvironment({ appId })) throw new Error(`${appId}: its instances run as their user (stream T); run-as does not apply`);
+    const installation = await this.installationRunAs(appId);
+    if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
+    const current = installation.runAs ?? 'root';
+    const appIdentity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: 'app' });
+    const root = { uid: 0, gid: 0 };
+    const app = { uid: appIdentity.uid, gid: appIdentity.gid };
+    const previous = installation.runAsJournal ? ownershipJournalPath(this.dataDir, installation.runAsJournal) : null;
+    return {
+      appId, installationId: installation.installationId, runAs,
+      appDataRoot: join(this.catalog.getScopeRegistry().getById(manifest.scopeId).dataDir, 'apps', appId), appDir: manifest.appDir,
+      devServed: manifest.runtime !== 'raw' && this.lifecycle.serveState(manifest.appDir, manifest).mode !== 'prod',
+      appHomes: installationAppHomes(this.dataDir, installation.installationId),
+      from: current === 'app' ? app : root, to: runAs === 'app' ? app : root,
+      previousJournal: previous,
+      ...(installation.runAsMigration ? { runAsMigration: installation.runAsMigration } : {}),
+    };
+  }
+
+  /**
+   * D82 disable (I.2): end what a user still runs as an interactive session,
+   * outside the login store: their System Terminal instances (and pool
+   * members warmed for them, stream T) and their jump sessions (stream J).
+   * Their other app instances keep running and nothing is deleted (D83 §4,
+   * D86 M-Q1); with the login revoked nobody reaches them. Contract:
+   * `UserSessionEnders` (auth/identityContracts.ts).
+   */
+  async endUserSessions(userId: string): Promise<UserSessionsEnded> {
+    const terminals = [...this.lifecycle.getAllInstances()].filter((i) => isUserEnvironment(i)
+      && (i.owner === userId || (i.inPool && this.lifecycle.poolHome(i.instanceId) === userId)));
+    let stopped = 0;
+    for (const inst of terminals) {
+      try {
+        await this.lifecycle.stop(inst.instanceId);
+        stopped++;
+      } catch (err) {
+        console.warn(`[AppManager] could not stop ${inst.instanceId} of a disabled user: ${(err as Error).message}`);
+      }
+    }
+    return { terminals: stopped, terminalsFailed: terminals.length - stopped, jumpSessions: await this.endJumpSessionsOf(userId) };
+  }
+
+  /**
+   * The user's open jump sessions (stream J's session broker), ended: every
+   * session opened as that user, in any instance and home mode. The count of
+   * those the broker ended; one it could not end is logged (its instance's
+   * stop or the broker's reaper still ends it).
+   */
+  private async endJumpSessionsOf(userId: string): Promise<number | null> {
+    let ended = 0;
+    for (const r of this.openSessions()) {
+      if (r.userId !== userId) continue;
+      if (await this.endSession(r.sessionId)) ended++;
+      else console.warn(`[AppManager] could not end jump session ${r.sessionId} of a disabled user`);
+    }
+    return ended;
+  }
+
+  /**
+   * Run `argv` inside the sandbox of one of the app's running instances
+   * (SandboxRunner.exec) — the app's own tools, HOME and logins. Pool warmers
+   * are skipped: they belong to no user yet. Rejects when no instance is
+   * running or its runner cannot exec.
+   */
+  async execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<{ instanceId: string; stdout: string; stderr: string }> {
+    const inst = this.lifecycle.getInstancesByApp(appId).find((i) => !i.inPool && this.lifecycle.runnerOf(i.instanceId).isRunning(i.instanceId));
+    if (!inst) throw new Error(`${appId} has no running instance`);
+    const runner = this.lifecycle.runnerOf(inst.instanceId);
+    if (!runner.exec) throw new Error(`${inst.instanceId}: its sandbox cannot run commands`);
+    return { instanceId: inst.instanceId, ...await runner.exec(inst.instanceId, argv, opts) };
+  }
+}
+
+/** The sessions module (COMPOSITION.md step 6). */
+export function createExecutionContexts(ports: SessionPorts): ExecutionContexts & RunAsOwnership {
+  return new SessionsModule(ports);
+}

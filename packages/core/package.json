@@ -46,7 +46,7 @@
       "default": "./dist/identity/ownershipApplyWorker.js"
     },
     "./workers/home-seed": {
-      "default": "./dist/app-manager/homeSeedWorker.js"
+      "default": "./dist/sessions/homeSeedWorker.js"
     },
     "./system-apps": {
       "import": "./dist/system/systemApps.js",

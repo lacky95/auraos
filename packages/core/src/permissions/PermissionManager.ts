@@ -1,4 +1,4 @@
-import type { AppRegistry } from '../app-manager/AppRegistry.js';
+import type { AppRegistry } from '../catalog/index.js';
 
 /**
  * Permissions that are enforced FOR REAL, regardless of the MVP auto-grant.

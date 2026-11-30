@@ -79,6 +79,7 @@
     {"name":"refreshInstanceTools","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"refreshSdk","kind":"method","static":false,"async":true,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"refreshWildcardApps","kind":"method","static":false,"async":false,"readonly":false,"params":0,"required":0,"rest":false,"length":0},
+    {"name":"registerInterface","kind":"method","static":false,"async":false,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
     {"name":"registry","kind":"field","static":false,"async":false,"readonly":false,"params":0,"required":0,"rest":false,"length":0},
     {"name":"relayClaim","kind":"method","static":false,"async":false,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
     {"name":"reloadManifest","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
@@ -98,6 +99,7 @@
     {"name":"runtimes","kind":"field","static":false,"async":false,"readonly":true,"params":0,"required":0,"rest":false,"length":0},
     {"name":"runtimeSettings","kind":"field","static":false,"async":false,"readonly":true,"params":0,"required":0,"rest":false,"length":0},
     {"name":"runtimeViewOf","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
+    {"name":"saveCustomInterfaces","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"serveStateOf","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"sessionContext","kind":"method","static":false,"async":true,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
     {"name":"setActivityBreadcrumb","kind":"method","static":false,"async":false,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
@@ -120,6 +122,7 @@
     {"name":"takeOffActivity","kind":"method","static":false,"async":false,"readonly":false,"params":3,"required":1,"rest":false,"length":1},
     {"name":"tokens","kind":"field","static":false,"async":false,"readonly":true,"params":0,"required":0,"rest":false,"length":0},
     {"name":"toolsStatusOf","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
+    {"name":"unregisterInterface","kind":"method","static":false,"async":false,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
     {"name":"updateFlight","kind":"method","static":false,"async":false,"readonly":false,"params":3,"required":2,"rest":false,"length":3},
     {"name":"updateInstance","kind":"method","static":false,"async":true,"readonly":false,"params":2,"required":2,"rest":false,"length":2}
   ],

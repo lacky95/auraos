@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AppManifest } from '../types/manifest.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
-import { SHARED_HOME_PATH } from './tool-provision.js';
+import { SHARED_HOME_PATH } from '../builds/index.js';
 import { isEnvValueRef, type EnvValue, type SidecarHome } from '../types/setupManifest.js';
 
 /**

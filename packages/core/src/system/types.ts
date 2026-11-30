@@ -4,6 +4,7 @@
  * implementation; the server layer (the shell's `lib/bootHooks.ts`) composes
  * it with its hooks.
  */
+import type { BaseImage } from '../builds/index.js';
 import type { InfraBootStatus } from '../infra/types.js';
 
 /** The two build compositions of the one shell project (D76). */
@@ -115,6 +116,8 @@ export interface SystemHandle {
   noteFirstRequest(): void;
   /** Phase 6b U: the release verified, writes are accepted (`acceptingWritesAt`). Idempotent. */
   acceptWrites(): void;
+  /** D4: the process-wide `aura-base` image (builds/BaseImage.ts): container spawns wait for it, the onboarding card shows it. */
+  readonly baseImage: BaseImage;
 }
 
 /** What re-sealing one kind of record did (D47 reidentify). Counts only. */

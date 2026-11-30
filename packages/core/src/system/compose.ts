@@ -36,7 +36,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AppManager } from '../app-manager/AppManager.js';
 import type { MaintenanceStarter } from '../app-manager/maintenance.js';
-import { toolchainMirrorBin } from '../app-manager/tool-provision.js';
+import { toolchainMirrorBin } from '../builds/index.js';
 import { payloadHash } from '../approvals/state.js';
 import {
   appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
@@ -58,6 +58,10 @@ import { APP_PRIVATE_HOME_OPTION, HOME_PRIVATE_PERMISSION, declaresSetup, setupE
 import { SetupStateMachine } from '../setup/state.js';
 import { SetupConfigStore, tamperAuditInput, vaultHandleRevoker } from '../setup/store.js';
 import { localSystemId } from './systemIdentity.js';
+import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
+import { createCustomInterfaceStore, type CustomInterfaceStore } from '../interfaces/custom.js';
+import type { InterfaceCatalog, InterfaceRegistryWriter } from '../interfaces/types.js';
+import type { AppInstance } from '../types/instance.js';
 
 function registry() {
   try { return getAppManager().registry; } catch { return null; }
@@ -444,6 +448,22 @@ export function windowOwner(context: { kind: 'activity' | 'instance'; id: string
   try { mgr = getAppManager(); } catch { return null; }
   if (context.kind === 'activity') return mgr.getActivity(context.id)?.appId ?? null;
   return mgr.getInstance(context.id)?.appId ?? null;
+}
+
+/**
+ * R1 (D98/D99; COMPOSITION.md step 1): the Interface Registry, one object
+ * behind two contracts. Consumers get it as `InterfaceCatalog`
+ * (`AppManager.interfaces`); the writer goes only to the lifecycle (the
+ * manager's spawn/stop/reconcile), the catalog projection (`reload`) and the
+ * custom-interface store built over it here. The instance lookup is late-bound:
+ * the registry is built before the manager whose table it reads.
+ */
+export function createInterfaces(instances: () => { getInstance(instanceId: string): AppInstance | undefined } | null): {
+  registry: InterfaceCatalog & InterfaceRegistryWriter;
+  custom: CustomInterfaceStore;
+} {
+  const registry = new InterfaceRegistry((id) => instances()?.getInstance(id));
+  return { registry, custom: createCustomInterfaceStore(registry) };
 }
 
 let composed = false;

@@ -46,7 +46,7 @@ import { orasHostFromUrl, resolveByName, urlForHost } from './RegistryConfig.js'
 import type { OciSource, SourcesConfig } from './SourcesConfig.js';
 import { DEFAULT_APP_REPO_PREFIX, DEFAULT_SOURCES_CONFIG, loadSourcesConfig, ociRegistryView } from './SourcesConfig.js';
 import { loadRegistryCredentials } from './RegistryAuth.js';
-import { needsProvisioning } from '../app-manager/provisioning.js';
+import { needsProvisioning } from '../builds/index.js';
 import {
   APP_ID_PATTERN, classifyIdentity, rewriteAppIdentity, scanInstalledIdentities, suggestFreeAppId, tracksSource,
   type InstalledIdentity,

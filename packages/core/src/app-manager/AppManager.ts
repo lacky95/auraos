@@ -6,36 +6,25 @@ import { adoptedInstanceOwner } from './instanceOwner.js';
 
 /** The verified user a launch or hook call is for (D46). Absent: the OS itself, which acts for the local owner. */
 export interface LaunchUser { userId?: string }
-
-/** The user a hook call is for: the verified caller's, else the instance's owner. */
-function hookUser(instances: ReadonlyMap<string, { owner?: string }>, instanceId: string, userId?: string): string | undefined {
-  return userId ?? instances.get(instanceId)?.owner;
-}
-import { mkdirSync, readdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, copyFileSync, cpSync, renameSync, rmSync, unlinkSync, existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
-import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState, FlightRect, FlightBadge, FlightAction, FlightEdge, FlightEdgeSize, FlightMode } from '../types/activity.js';
-import { cleanNotice, patchOpensFlight, noticeClearsOnOpen } from './flight-notice.js';
-import { ACTIVITY_STATE_MAX_BYTES, FLIGHT_MODES } from '../types/activity.js';
+import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState } from '../types/activity.js';
+import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
-import { AppRegistry } from './AppRegistry.js';
-import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
-import { SHARED_HOME_PATH, currentToolsMode, healImageTools, toolchainMirrorBin } from './tool-provision.js';
-import { INSTANCE_LIB_DIR, readLibMap, replaceLibFile, restoreLibsFromStore, toolchainLibFor, toolchainMirrorLib } from './tool-libs.js';
-import { PACKAGE_DIR, syncPackages } from './tool-packages.js';
-import { masterHomeDir, userHomeDir } from '../scopes/home.js';
+import { AppCatalogService, type AppRegistry } from '../catalog/index.js';
 import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
-import { BASE_IMAGE } from './BaseImage.js';
 import { buildSpawnSpec, runnerContextOf } from '../runtimes/spawnSpec.js';
 import { ContainerRunner } from './ContainerRunner.js';
-import { appFingerprint, buildFailureReason, clearBuildSnapshot, discardBuildStaging, sweepBuildSnapshots, installBuild, prepareBuildStaging, prodCapability, sdkFingerprint, serveState, writeBuildStamp, type ServeState } from './appBuild.js';
-import { needsProvisioning, refreshAuraPackages } from './provisioning.js';
+import {
+  BASE_IMAGE, INSTANCE_LIB_DIR, clearBuildSnapshot, createBuildService, currentToolsMode, needsProvisioning, readLibMap, runtimeBuilder, serveState, sweepBuildSnapshots, toolchainMirrorBin,
+  type BaseImage, type BuildLifecycleSteps, type BuildResult, type BuildService, type ProvisionResult, type ServeState, type StagedTreeValidation,
+} from '../builds/index.js';
 import { MountManager } from './MountManager.js';
 import { PortManager, type ExposeSpec } from './PortManager.js';
 import { InstanceTokens, instanceTokenKeyFile } from './InstanceTokens.js';
@@ -48,8 +37,7 @@ import { RuntimeRegistry, type ResolvedRuntime, type RuntimeModule } from '../ru
 import {
   RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecord, type RespawnEntry,
 } from '../runtimes/respawn.js';
-import { DEFAULT_BUILD_LIMITS } from '../runtimes/container/limits.js';
-import { moduleFeatures, operationResult, requireLimits, requireNetworkIsolation, type ResourceLimits, type RuntimeFeature, type RuntimeOperationResult, type RuntimeBuild, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeSessionInfo, type RuntimeToolsStatus } from '../runtimes/ari.js';
+import { moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeOperationResult, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeSessionInfo, type RuntimeToolsStatus } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
@@ -58,7 +46,6 @@ import { AdminAudit } from '../auth/AdminAudit.js';
 import {
   CONTRACT_AUDIT_ACTIONS, declaredSetupKeys, operationalBlock, OperationalBlockError, operationalBlockOf, setupEngineMissing, setupGateBlock, type OperationalBlock,
 } from '../contract/types.js';
-import { AuraError } from '../errors/auraError.js';
 import type { SetupEngine, SetupGateDecision } from '../setup/ports.js';
 import type { AuthServices } from '../auth/services.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
@@ -73,7 +60,6 @@ import {
 } from '../identity/execution.js';
 import { securityPolicyValue } from '../security/options.js';
 import { infraSpawnView } from '../infra/policy.js';
-import { infraEnvFor } from '../runtimes/spawn/infraArgs.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { LINUX_ID_RANGES, ROOT_SPAWN_IDENTITY, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
 import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/appIdentityProvider.js';
@@ -84,35 +70,31 @@ import { migratePhase5Context } from '../context/migratePhase5.js';
 import type { ContextMigrationApp, ContextMigrationDeps } from '../context/migratePhase5.js';
 import { defaultKv } from '@aura/kv-store';
 import { appOwnershipSpecs, applyAppOwnership } from '../identity/appOwnership.js';
-import { ownershipJournalPath } from '../identity/ownershipApply.js';
 import { runAsMigrationBlock, type RunAsOwnershipInput } from '../identity/runAsOwnership.js';
-import { installationAppHomes } from '../homes/appHomeAdmin.js';
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import { RuntimeCapabilityError, RuntimeModuleError, runtimeErrorBody, runtimeRefusal } from '../runtimes/types.js';
-import { BASE_GROUP, BASE_PASSWD, identityAccountName, isNonRootIdentity, isSessionIdentity } from '../runtimes/spawn/identityArgs.js';
-import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/passwd.js';
-import type { SessionCaller, SessionContext } from './ExecBridge.js';
+import { isNonRootIdentity, isSessionIdentity } from '../runtimes/spawn/identityArgs.js';
+import { ExecBridge, RootGrants, createExecutionContexts, seedPrivateHome, type ExecutionContexts, type RunAsOwnership, type SessionCaller, type SessionContext } from '../sessions/index.js';
 import type { JumpHomeMode } from '../homes/types.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
-import {
-  INTENT_FLAGS, IntentError, IntentResolver, intentPayload, parseIntentRejection,
-  type Intent, type IntentMatch, type IntentRejection,
-} from './IntentResolver.js';
+import { createActivityService, type ActivityModule, type Intent, type IntentResolver, type StartIntentResult } from '../activities/index.js';
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
+import type { CustomInterfaceStore } from '../interfaces/custom.js';
 import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
-import type { InterfaceView } from '../interfaces/InterfaceRegistry.js';
-import { keymapRegistry } from '../keymap/KeymapRegistry.js';
+import type { InterfaceCatalog, InterfaceRegisterResult, InterfaceRegistryWriter, InterfaceView } from '../interfaces/types.js';
+import type { CustomInterface, ProvidedInterface } from '../types/manifest.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
-import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
+import type { ScopeDefinition, ScopeId, ScopedManifest } from '../scopes/types.js';
 import { readOriginId } from './AppIdentity.js';
 import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
 import { appSourceFingerprint } from '../app-hosts/sourceFingerprint.js';
-import { seedHomeAs } from './homeSeed.js';
-import { PREVIEW_IDLE_MS, previewTitle } from './preview.js';
+import { PREVIEW_IDLE_MS, createPreviewService, previewTitle, type PreviewService } from '../previews/index.js';
+import { createServiceSupervisor, type ServiceSupervisor } from '../supervisor/index.js';
+import { appDisabledError } from '../catalog/index.js';
 import type {
   MaintenanceReason, MaintenanceRefusal, MaintenanceSession, MaintenanceStartOptions, MaintenanceStartResult, StopReason,
   UpdateInstanceOptions, UpdateInstanceOutcome,
@@ -120,11 +102,8 @@ import type {
 import { UPDATE_HOOK_TIMEOUT_MS, runInstanceUpdate } from './instanceUpdate.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
 import { MOUNT_DIR_NAME } from './MountManager.js';
-import { ExecBridge } from './ExecBridge.js';
-import { RootGrants } from './rootTabs.js';
 import { layout as releaseLayout } from '../release/paths.js';
 
-const RECONCILE_INTERVAL_MS = 5_000;
 const ERROR_GRACE_MS        = 30_000;
 
 /** The latched identity of an adopted container from its `Config.User` (P5-3). */
@@ -202,15 +181,6 @@ export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'ru
   return { runAs: range === 'owner' || range === 'user' ? 'user' : 'app', uid, gid };
 }
 
-/** A disabled app refuses launches: 409 `app-disabled` with the way to enable it (D105 Pass B, review row 24). */
-function appDisabledError(appId: string): AuraError {
-  return new AuraError(409, {
-    error: 'app-disabled', category: 'conflict', target: appId,
-    message: `App ${appId} is disabled.`,
-    hint: `Enable it from Settings → Apps or run \`aura enable app ${appId}\`.`,
-  });
-}
-
 /** The auth services the kernel uses, as the composition point hands them in. */
 export type KernelAuthServices = Pick<AuthServices, 'grants' | 'identity' | 'users' | 'audit' | 'securityPolicy'>;
 
@@ -253,10 +223,6 @@ export class AppManager {
   private readonly appHosts: () => AppHostServices;
   /** Stream C: which Context keys a start gets (declared AND granted, context/grantedContext.ts). */
   private readonly context: GrantedContextDeps;
-  /** Phase 7a: install recovery at boot, from the composition point (opts.installRecovery). */
-  private readonly installRecovery: (() => Array<{ scope: string; appId: string; outcome: string; detail?: string }>) | null;
-  /** The registry credential resolver (nexus resolvePullCredential), from the composition root. */
-  private readonly pullCredential: ((origin: InstallOrigin | null, image: string, secret: (key: string) => Promise<string | null>) => Promise<PullCredential | null>) | null;
   /** Stream C: the Context migration's app-source scanner, from the composition point (opts.contractScan). */
   private readonly contractScan: NonNullable<ConstructorParameters<typeof AppManager>[0]['contractScan']> | null;
   /** 5b G: probe idmapped binds at init (opts.probeIdmappedMounts, the composition point only). */
@@ -268,15 +234,19 @@ export class AppManager {
   private readonly instanceInfra = new Map<string, InfraSpawnView>();
   private instances = new Map<string, AppInstance>();
   private nextInstanceNum = new Map<string, number>();
-  private activities = new Map<string, AppActivity>();
-  private nextActivityNum = new Map<string, number>();
-  /** Previews (Track P) without a window: since when (reapIdlePreviews). */
-  private readonly previewIdleSince = new Map<string, number>();
+  /** D1: the activity table, back stacks, activity state and intents (activities/). */
+  private readonly activities: ActivityModule;
+  /** D3: preview instances of patch workspaces (previews/). */
+  private readonly previews: PreviewService;
   readonly permissions: PermissionManager;
   readonly providers:   ContentProviderRegistry;
   readonly intents:     IntentResolver;
-  /** Who provides/consumes which interfaces — catalog + live (see InterfaceRegistry). */
-  readonly interfaces:  InterfaceRegistry;
+  /** Who provides/consumes which interfaces — catalog + live (see InterfaceRegistry). Read-only (R1). */
+  readonly interfaces:  InterfaceCatalog;
+  /** R1: the same registry's writer, for the lifecycle calls (spawn/stop/reconcile), the reload projection and the facade's mutators. */
+  private readonly interfaceWriter: InterfaceRegistryWriter;
+  /** R1: the custom-interface store (`interfaces/custom.ts`), built over the writer by `bootSystem()`. */
+  private readonly customInterfaces: CustomInterfaceStore | null;
   /** Cross-app filesystem mounts (container sandboxes only). */
   readonly mounts:      MountManager;
   readonly portExpose:  PortManager;
@@ -290,13 +260,16 @@ export class AppManager {
   readonly execBridge: ExecBridge;
   /** Stream J.6: the single-use grants behind `aura root` tabs (rootTabs.ts). */
   readonly rootGrants = new RootGrants();
+  /** D6: the execution contexts (sessions/): env and Context, App Homes, jump/exec/root sessions, run-as. */
+  private readonly sessions: ExecutionContexts & RunAsOwnership;
+  /** D4: app builds and toolchains (builds/): the toolchain mirror, instance tools, builds, provisioning, serve state. */
+  private readonly builds: BuildService & StagedTreeValidation & BuildLifecycleSteps;
   private dataDir: string;
-  private toolchainDir: string;
   /** PRoot's `/`. Kept so the lib restore pass can re-stage into it. */
   private baseRootfs: string;
   private scopeRegistry: ScopeRegistry;
-  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
-  private reconcileRunning = false;
+  /** D3: services, autostart, warm-pool refill and the reconciler timer (supervisor/). */
+  private readonly supervisor: ServiceSupervisor;
   /**
    * The boot scan for surviving containers failed: who survived is unknown.
    * Until a reconciler pass adopts them, nothing is reaped as an orphan.
@@ -310,24 +283,13 @@ export class AppManager {
   private sidecarAbsence = new Map<string, number>();
   /** Sidecars kept running across a restart/crash of their instance (sidecarParking.ts). */
   private readonly sidecarParking = new SidecarParking();
-  // Pool refills currently in flight per appId. The "pool" itself is just the
-  // subset of `instances` with `inPool === true`; we don't keep a separate
-  // queue (avoids stale instanceId references when a pool member dies). The
-  // refill counter prevents over-spawning when many slots open simultaneously.
-  private refillInFlight = new Map<string, number>();
-  /**
-   * Per-app enable/disable state. Stores ONLY the explicit `false` flags —
-   * absence means "enabled" (the default). That way a newly scaffolded app
-   * is implicitly enabled and we don't have to migrate this map on every
-   * `chokidar add`. Hydrated from KV at the start of `init()` (`hydrateEnabledState`);
-   * mutated via `setEnabled()` (which also stops running instances on disable).
-   */
-  private disabled = new Set<string>();
-  /** Set once the boot migration ran, so discovery events can sync hosts. */
-  private appHostsReady = false;
+  /** D5: installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
+  private readonly catalog: AppCatalogService;
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
    *  kill every instance without the reconciler respawning them. */
   private readonly uninstalling = new Set<string>();
+  /** Window flight (module `flight`, D2): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
+  private readonly flight: FlightTracker & FlightRules;
 
   constructor(opts: {
     appsDir: string;
@@ -401,14 +363,29 @@ export class AppManager {
      * Absent: an app that declares setup or profiles never starts (`setupEngineMissing`).
      */
     setup?: (mgr: AppManager) => SetupEngine;
+    /**
+     * D2 (D97): the window-flight tracker (`flight/` `createFlightTracker`), handed in by
+     * `bootSystem()` in the `desktop` composition only. Absent: `presentation-unavailable`.
+     */
+    flight?: CreateFlightTracker;
+    /** D2 (D97): manifest projections outside the kernel (the `desktop` keymap hook), after the built-in ones. */
+    projections?: ReadonlyArray<{ name: string; reload(all: AppManifest[]): void }>;
+    /** R1: the Interface Registry (`system/compose.ts` `createInterfaces`); default: one over this manager's table. */
+    interfaces?: InterfaceCatalog & InterfaceRegistryWriter;
+    /** R1: its custom-interface store (`createInterfaces`); absent: `saveCustomInterfaces` refuses. */
+    customInterfaces?: CustomInterfaceStore;
+    /** D4: the process-wide `aura-base` image (`bootSystem()` holds it); absent: the container runner checks its own. */
+    baseImage?: Pick<BaseImage, 'whenReady'>;
   }) {
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
     this.appHosts = opts.appHosts ?? getAppHostServices;
-    this.toolchainDir = opts.toolchainDir;
     this.baseRootfs = opts.baseRootfs;
     this.scopeRegistry = new ScopeRegistry({ systemAppsDir: opts.appsDir, dataDir: opts.dataDir });
-    this.registry = new AppRegistry(this.scopeRegistry.getAll(), {
+    // The catalog reads the setup engine at call time: it is built from this manager below (D108).
+    const mgr = this;
+    this.catalog = new AppCatalogService({
+      scopeRegistry: this.scopeRegistry,
       // Phase 6 O: the owner's grants (settings overlay), applied to every scope's manifests.
       overlayAppsDir: releaseLayout(opts.dataDir).overlayApps,
       // The start gate (D48, D108): the same audit style as a refused runtime module (`runtime.module-refused`).
@@ -417,7 +394,27 @@ export class AppManager {
           by: { kind: 'system' }, action: CONTRACT_AUDIT_ACTIONS.refused, target: `app:${b.target}`, outcome: 'failed', detail: { code: b.error, reason: b.message, stage: 'load' },
         }).catch(() => undefined);
       },
+      installRecovery: opts.installRecovery ?? null,
+      pullCredential: opts.pullCredential ?? null,
+      sources: {
+        effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint,
+        secret: (key) => new ContextStore(this.dataDir).get(key),
+      },
+      auth: () => this.auth(),
+      settleAdoptedSlots: () => this.settleAdoptedSlots(),
+      rebindMounts: (appId) => { void this.mounts.rebindTarget(appId); },
+    }, {
+      get setup() { return mgr.setup; },
+      appHosts: () => this.appHosts(),
+      // Rebuilt in this order on every manifest reload (was refreshManifestDerived).
+      projections: [
+        { name: 'intents', reload: (all) => this.intents.reload(all) },
+        { name: 'interfaces', reload: (all) => this.interfaceWriter.reload(all) },
+        // D2: the projections outside the kernel (the `desktop` keymap hook), after the built-in ones.
+        ...(opts.projections ?? []).map((p) => ({ name: p.name, reload: (all: readonly ScopedManifest[]) => p.reload([...all]) })),
+      ],
     });
+    this.registry = this.catalog.registry;
     this.ports = new PortAllocator(opts.portStart ?? 4001, opts.portEnd ?? 4999);
     this.fsm = new LifecycleStateMachine();
     // Both runners share the same opts. ContainerRunner rewrites osApiBase
@@ -437,6 +434,7 @@ export class AppManager {
     this.container = new ContainerRunner(runnerOpts);
     // M6: while adoption is pending a spawn never removes a running survivor by name.
     this.container.survivorsUnknown = () => this.adoptionPending;
+    if (opts.baseImage) this.container.baseImage = opts.baseImage;
     const runtimeAudit = (action: string, runtime: string, detail: Record<string, unknown>) => {
       void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${runtime}`, outcome: 'failed', detail })
         .catch(() => undefined);
@@ -480,6 +478,25 @@ export class AppManager {
           .catch(() => undefined);
       },
     });
+    // D4: the builds module over the state AppManager still owns (runtimes, instances, sidecars; D7 composes it before the lifecycle).
+    this.builds = createBuildService({
+      builder: runtimeBuilder(() => this.runtimes.list()),
+      catalog: {
+        getManifest: (appId) => this.registry.getById(appId),
+        getManifests: () => this.registry.getAll(),
+        effectiveManifest: (appId) => this.effectiveManifest(appId),
+      },
+      lifecycle: {
+        getInstance: (id) => this.getInstance(id),
+        getInstancesByApp: (appId) => this.getInstancesByApp(appId),
+        getAllInstances: () => this.getAllInstances(),
+        instanceHome: (id) => this.instanceHomes.get(id) ?? null,
+        toolsOf: (id) => this.moduleOf(id).tools,
+        refreshSidecarTools: (id) => this.osSidecars.refreshTools(id),
+        adoptionPending: () => this.adoptionPending,
+      },
+      paths: { toolchainDir: opts.toolchainDir, baseRootfs: opts.baseRootfs, dataDir: opts.dataDir },
+    });
     // D65: the kernel Home Resolver. App Homes for app processes, a Private Home only for a user's own session.
     this.homes      = opts.homes ?? kernelHomeResolver({
       dataDir: opts.dataDir,
@@ -508,8 +525,6 @@ export class AppManager {
     // Stream C (Q7): only declared AND granted Context keys reach an app; personal keys from its user's vault (D56).
     this.contractScan = opts.contractScan ?? null;
     this.probeIdmap = opts.probeIdmappedMounts === true;
-    this.installRecovery = opts.installRecovery ?? null;
-    this.pullCredential = opts.pullCredential ?? null;
     this.context = opts.context ?? (() => {
       const auth = async () => this.auth();
       return liveGrantedContextDeps({
@@ -524,11 +539,35 @@ export class AppManager {
     this.permissions = new PermissionManager({ getById: (id: string) => this.effectiveManifest(id) });
     this.tokens      = new InstanceTokens(instanceTokenKeyFile(opts.dataDir));
     this.providers   = new ContentProviderRegistry();
-    this.intents     = new IntentResolver();
+    // D1: the activity model (activities/) over the lifecycle state AppManager still owns (D7 composes it).
+    this.activities  = createActivityService({
+      lifecycle: {
+        getInstance: (id) => this.getInstance(id),
+        getInstancesByApp: (appId) => this.getInstancesByApp(appId),
+        callOptionalLifecycle: (id, hook, body) => this.runnerOf(id).callOptionalLifecycle(id, hook, body),
+        claimPoolMember: (id, userId) => this.claimPoolMember(id, userId),
+        start: (appId, o) => this.start(appId, o),
+        stop: (id, o) => this.stop(id, o),
+        resume: (id) => this.resume(id),
+        isRunning: (id) => this.runnerOf(id).isRunning(id),
+        refuseDisabled: (appId) => { if (!this.isEnabled(appId)) throw appDisabledError(appId); },
+        startGate: (appId, manifest, o) => this.startGate(appId, manifest, o),
+        installationIdOf: (appId) => this.installationIdOf(appId),
+      },
+      catalog: { getManifest: (appId) => this.registry.getById(appId) },
+      services: { startService: (appId, o) => this.startService(appId, o) },
+      previews: { previewTitle },
+      // Built below (D2); read at call time.
+      get flight() { return mgr.flight; },
+    });
+    this.intents     = this.activities.intents;
     // Reads liveness through the CURRENT instance record: upsertInstance
     // replaces instance objects on every transition, so a held reference
     // would go stale immediately.
-    this.interfaces  = new InterfaceRegistry((id) => this.instances.get(id));
+    const interfaces = opts.interfaces ?? new InterfaceRegistry((id) => this.instances.get(id));
+    this.interfaces  = interfaces;
+    this.interfaceWriter = interfaces;
+    this.customInterfaces = opts.customInterfaces ?? null;
     const liveMounts = this.runtimes.list().find((m) => m.mounts)?.mounts;
     this.mounts      = new MountManager({
       dataDir:       opts.dataDir,
@@ -570,6 +609,34 @@ export class AppManager {
         );
         return inst ? { instanceId: inst.instanceId } : null;
       },
+    });
+    // D6: the sessions module over the state AppManager still owns (instances, homes, pool, runners; D7 composes it).
+    this.sessions = createExecutionContexts({
+      lifecycle: {
+        getInstance: (id) => this.getInstance(id),
+        getInstancesByApp: (appId) => this.getInstancesByApp(appId),
+        getAllInstances: () => this.getAllInstances(),
+        instanceHome: (id) => this.instanceHomes.get(id) ?? null,
+        rememberInstanceHome: (id, home) => { this.instanceHomes.set(id, home); },
+        poolHome: (id) => this.poolHomes.get(id),
+        instanceInfra: (id) => this.instanceInfra?.get(id),
+        runnerOf: (id) => this.runnerOf(id),
+        sessionRuntimes: () => this.modulesWith('sessions'),
+        homeRequest: (...a) => this.homeRequest(...a),
+        serveState: (appDir, manifest) => serveState(appDir, manifest),
+        start: (appId, o) => this.start(appId, o),
+        stop: (id, o) => this.stop(id, o),
+        resolveRuntime: (appId, manifest, o) => this.resolveRuntime(appId, manifest, o),
+      },
+      catalog: {
+        getManifest: (appId) => this.registry.getById(appId),
+        effectiveManifest: (appId) => this.effectiveManifest(appId),
+        sourceModeOf: (appId) => this.sourceModeOf(appId),
+        getScopeRegistry: () => this.scopeRegistry,
+        ensureInstallation: (appId) => this.ensureInstallation(appId),
+      },
+      homes: this.homes, identities: this.identities, context: this.context, auth: () => this.auth(),
+      dataDir: this.dataDir,
     });
     this.execBridge  = new ExecBridge({
       instance: (id) => this.instances.get(id),
@@ -638,6 +705,66 @@ export class AppManager {
         await this.appGrantBinding(appId)),
     });
     this.setup = opts.setup ? opts.setup(this) : null;
+    // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).
+    this.flight = opts.flight ? opts.flight({
+      activities: this.activities.flightPort,
+      catalog: { getManifest: (appId) => this.registry.getById(appId) },
+    }) : NO_FLIGHT;
+    // D3: previews and the supervisor over the state AppManager still owns (instances, pool membership, activities; D7 composes them).
+    const lookup = {
+      getInstance: (id: string) => this.getInstance(id),
+      getInstancesByApp: (appId: string) => this.getInstancesByApp(appId),
+      getAllInstances: () => this.getAllInstances(),
+      instanceHome: (id: string) => this.instanceHomes.get(id) ?? null,
+    };
+    this.previews = createPreviewService({
+      lifecycle: {
+        ...lookup,
+        spawnPreview: (appId, preview) => this.spawnInstance(appId, { inPool: false, preview }),
+        stop: (id, o) => this.stop(id, o),
+        forceKill: (id) => this.forceKill(id),
+        claimHostSlot: (appId, id) => this.claimHostSlot(appId, id),
+      },
+      activities: { getActivitiesByInstance: (id) => this.getActivitiesByInstance(id) },
+      catalog: {
+        getManifest: (appId) => this.catalog.getManifest(appId),
+        appDataDir: (appId) => {
+          const manifest = this.registry.getById(appId);
+          return manifest ? join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId) : null;
+        },
+      },
+    });
+    this.supervisor = createServiceSupervisor({
+      lifecycle: {
+        ...lookup,
+        start: (appId, o) => this.start(appId, o),
+        stop: (id, o) => this.stop(id, o),
+        spawnService: (appId, o) => this.spawnInstance(appId, { inPool: false, userId: o.userId }),
+        spawnPoolMember: (appId) => this.spawnInstance(appId, { inPool: true }).catch((err) => {
+          if (err instanceof PrivateHomePoolSkip) return null;   // not a failure: such an app has no pool
+          throw err;
+        }),
+        refillPaused: (appId) => this.uninstalling.has(appId) || this.maintenanceBusy.has(appId),
+        // Pool membership is instance state (app-manager): the idle members of an app.
+        poolSize: (appId) => {
+          let n = 0;
+          for (const i of this.instances.values()) {
+            if (i.appId === appId && i.inPool) n++;
+          }
+          return n;
+        },
+        reconcileAdoption: () => this.reconcileAdoption(),
+        reconcileInstances: () => this.reconcileInstances(),
+        reconcileLeftovers: () => this.reconcileLeftovers(),
+      },
+      catalog: {
+        getManifests: () => this.catalog.getManifests(),
+        getManifest: (appId) => this.catalog.getManifest(appId),
+        isEnabled: (appId) => this.isEnabled(appId),
+      },
+      previews: { reapIdlePreviews: () => this.reapIdlePreviews() },
+      get setup() { return mgr.setup; },
+    });
     // services[].prePull: fetch template images as soon as an app is
     // installed (init() covers the apps already loaded at boot).
     OsEventBus.on('app:installed', ({ appId }) => {
@@ -650,33 +777,6 @@ export class AppManager {
   // ─── App Hosts ──────────────────────────────────────────────────────────
   // Never fatal: a Valkey problem must not stop an app starting on the proxy
   // route, and the boot migration repairs anything missed here.
-
-  /** Before the first manifest scan: load which protected hosts are accepted. */
-  private async prepareAppHostGuard(): Promise<void> {
-    try {
-      const hosts = this.appHosts();
-      hosts.manifestHostNames = () => this.registry.getAll().flatMap((m) => m.hosts.map((h) => h.name));
-      hosts.guard.setKnown(await hosts.registry.getKnownManifestHosts());
-      this.registry.setHostGuard(hosts.guard);
-    } catch (err) {
-      console.warn(`[AppManager] app host guard not loaded: ${(err as Error).message}`);
-    }
-  }
-
-  /** After adoption: installation + host for every app, dead slots freed, adopted instances' slots kept. */
-  private async migrateAppHosts(): Promise<void> {
-    try {
-      const { lifecycle } = this.appHosts();
-      const { apps, failed } = await lifecycle.migrate(this.getScopeDefinitions());
-      for (const f of failed) console.warn(`[AppManager] app host migration failed for ${f}`);
-      for (const m of this.registry.getAll()) await this.blockForeignHosts(m.id);
-      await this.settleAdoptedSlots();
-      this.appHostsReady = true;
-      console.log(`[AppManager] app hosts: ${apps} installation(s) checked`);
-    } catch (err) {
-      console.warn(`[AppManager] app host migration failed: ${(err as Error).message}`);
-    }
-  }
 
   /**
    * After adoption: free the slots of instances that did not survive, and give
@@ -700,74 +800,9 @@ export class AppManager {
     }
   }
 
-  /**
-   * An app discovered by clone, scaffold or a copied directory: its
-   * installation and host. The `app:installed` listener runs it; the clone,
-   * scaffold and origin routes await it, so they answer with the installation
-   * in place. `scope`: the scope the app landed in (default: the registry's
-   * winner); a copy shadowed by a higher scope is synced from its own
-   * manifest. Idempotent, and safe to run twice at once (the registry's writes
-   * are guarded). Resolves to why it failed, or null.
-   */
-  async syncAppHost(
-    appId: string,
-    scope?: ScopeId,
-    lifecycle: Pick<ReturnType<typeof getAppHostServices>['lifecycle'], 'syncDiscovered'> = this.appHosts().lifecycle,
-  ): Promise<string | null> {
-    // Before the boot migration ran, or when it failed: nothing has synced
-    // since, so say so (the migration covers it at the next shell start).
-    if (!this.appHostsReady) return 'app hosts are not ready (the boot migration has not completed)';
-    const m = this.registry.getById(appId);
-    const at = scope ?? m?.scopeId;
-    if (!at) return null;
-    try {
-      const def = this.scopeRegistry.getById(at);
-      const manifestPath = join(def.appsDir, appId, 'app.manifest.json');
-      if (m?.scopeId !== at && !existsSync(manifestPath)) return null;
-      const originId = m?.scopeId === at ? m.originId ?? null : readOriginId(manifestPath);
-      await lifecycle.syncDiscovered({ appId, originId, scope: at, source: appSourceFingerprint(def, appId) });
-      if (m?.scopeId === at) await this.blockForeignHosts(appId);
-      return null;
-    } catch (err) {
-      console.warn(`[AppManager] app host sync for ${appId} failed: ${(err as Error).message}`);
-      return (err as Error).message;
-    }
-  }
+  async syncAppHost(appId: string, scope?: ScopeId, lifecycle: Pick<AppHostServices['lifecycle'], 'syncDiscovered'> = this.appHosts().lifecycle): Promise<string | null> { return this.catalog.syncAppHost(appId, scope, lifecycle); }
 
-  /**
-   * The app's installation in the scope it resolves to, repaired when it is
-   * missing: found, else this app's boot-migration sync (`syncAppHost`),
-   * then found again. The one repair for every caller that needs the
-   * installation (a start, `aura dev` patching, run-as, App Home deletion,
-   * the identity reports), so a missing record is never a silent no-op.
-   * A record that can't be read throws; no record after the repair answers why.
-   */
-  async ensureInstallation(
-    appId: string,
-    hosts: Pick<ReturnType<typeof getAppHostServices>, 'registry' | 'lifecycle'> = this.appHosts(),
-  ): Promise<{ installation: AppInstallation } | { installation: null; error: string }> {
-    const scope = this.registry.getScopeId(appId);
-    if (!scope) return { installation: null, error: `${appId} is not installed` };
-    const found = await hosts.registry.findInstallation(appId, scope);
-    if (found) return { installation: found };
-    // Says why when it can't (also: the boot migration has not completed).
-    const why = await this.syncAppHost(appId, scope, hosts.lifecycle);
-    const repaired = await hosts.registry.findInstallation(appId, scope);
-    return repaired ? { installation: repaired }
-      : { installation: null, error: `${appId} has no installation record and it could not be created${why ? ` (${why})` : ''}` };
-  }
-
-  /** A manifest host equal to another app's generated label stops routing. */
-  private async blockForeignHosts(appId: string): Promise<void> {
-    const m = this.registry.getById(appId);
-    if (!m || m.scopeId === 'system' || m.hosts.length === 0) return;
-    const { lifecycle, guard } = this.appHosts();
-    let blocked = false;
-    for (const h of m.hosts) {
-      if (await lifecycle.isForeignLabel(appId, h.name)) { guard.block(appId, h.name); blocked = true; }
-    }
-    if (blocked) this.reloadManifest(appId);
-  }
+  async ensureInstallation(appId: string, hosts: Pick<AppHostServices, 'registry' | 'lifecycle'> = this.appHosts()): Promise<{ installation: AppInstallation } | { installation: null; error: string }> { return this.catalog.ensureInstallation(appId, hosts); }
 
   // ─── 5b RS: the kernel respawn of non-surviving runtimes (runtimes/respawn.ts) ──
 
@@ -1009,24 +1044,9 @@ export class AppManager {
     return { trackedPids: [...trackedPids], all, squatters };
   }
 
-  /** The app's current installation (App Host registry), or null when it cannot be read. */
-  async installationIdOf(appId: string, scope: string | undefined = this.registry.getScopeId(appId)): Promise<string | null> {
-    if (!scope) return null;
-    try { return (await this.appHosts().registry.findInstallation(appId, scope))?.installationId ?? null; }
-    catch { return null; }
-  }
+  async installationIdOf(appId: string, scope: string | undefined = this.registry.getScopeId(appId)): Promise<string | null> { return this.catalog.installationIdOf(appId, scope); }
 
-  /**
-   * What an app grant of `appId` counts for now (S1, auth/GrantStore.ts
-   * `appGrantCounts`): the install scope it resolves to (or `scope`, for a
-   * grant given to a copy in that scope) and that scope's installation.
-   * Read-only; an unreadable record is no installation, so the grant does
-   * not count (fail closed).
-   */
-  async appGrantBinding(appId: string, scope?: string): Promise<AppGrantBinding> {
-    const s = scope ?? this.registry.getScopeId(appId);
-    return { scope: s, installationId: await this.installationIdOf(appId, s) };
-  }
+  async appGrantBinding(appId: string, scope?: string): Promise<AppGrantBinding> { return this.catalog.appGrantBinding(appId, scope); }
 
   /**
    * The runtime a start of `appId` uses (stream R): the installation's
@@ -1091,47 +1111,6 @@ export class AppManager {
       }
     } catch (err) {
       console.warn(`[AppManager] runtime migration failed: ${(err as Error).message}`);
-    }
-  }
-
-  /**
-   * S1 (5-main), in kernel init after the App Host migration: every app
-   * grant from before 5-main is pinned to the installation it was given to
-   * (the app id's installation in the grant's `appScope`; GrantStore
-   * `attachInstallations`), audited `grant.migrated`. A grant whose app has
-   * no installation is pinned to none: it never counts and no future
-   * installation under that id inherits it (grant it again). Idempotent;
-   * never fatal: until it ran, those grants do not count (fail closed), and
-   * the next boot retries. Waits for the App Host migration.
-   */
-  private async migrateGrantInstallations(): Promise<void> {
-    if (!this.appHostsReady) {
-      console.warn('[AppManager] grant installation migration waits for the App Host migration: app grants from before 5-main do not count until it ran');
-      return;
-    }
-    try {
-      const auth = this.auth();
-      const hosts = this.appHosts().registry;
-      const pinned = await auth.grants.attachInstallations(async (appId, appScope) => {
-        const scope = appScope ?? this.registry.getScopeId(appId);
-        // Throws on a read error: nothing is pinned to none by a Valkey hiccup.
-        return scope ? (await hosts.findInstallation(appId, scope))?.installationId ?? null : null;
-      });
-      for (const p of pinned) {
-        const message = p.installationId
-          ? `pinned grant ${p.permission} of app ${p.subject.id} to installation ${p.installationId}`
-          : `grant ${p.permission} of app ${p.subject.id} has no installation${p.appScope ? ` in scope ${p.appScope}` : ''}: it no longer counts; grant it again`;
-        console.log(`[AppManager] ${message}`);
-        await auth.audit.record({
-          by: { kind: 'system' }, action: 'grant.migrated', target: `app:${p.subject.id}`, ...(p.installationId ? {} : { outcome: 'failed' }),
-          detail: {
-            subject: `app:${p.subject.id}`, permission: p.permission, scope: p.scope.kind === 'os' ? 'os' : `${p.scope.kind}:${p.scope.id}`,
-            appScope: p.appScope ?? null, installationId: p.installationId, message,
-          },
-        }).catch(() => undefined);
-      }
-    } catch (err) {
-      console.warn(`[AppManager] grant installation migration failed: ${(err as Error).message}`);
     }
   }
 
@@ -1202,385 +1181,17 @@ export class AppManager {
     return specs;
   }
 
-  /**
-   * Replace any toolchain entry that's currently a symlink with the real
-   * shim-script content. PRoot's ptrace-based bind cannot translate
-   * `readlink()` on bound symlinks — Node's `realpathSync` then throws
-   * EINVAL on entry-point resolution (see ProotRunner bind setup).
-   *
-   * The Dockerfile's dev CMD already installs the shim via `install -D`,
-   * but that only runs on container create. If the running image was built
-   * before that change, the toolchain entries are still symlinks. Healing
-   * here makes the fix work the moment the shell process starts, without
-   * needing a `docker compose up --build`.
-   *
-   * Tools handled today: `aura` (the CLI). Add more entries here if other
-   * tools ever ship as `#!/usr/bin/env node` scripts. Plain executables
-   * (bash, node, git, curl, claude) don't need a shim.
-   */
-  private healToolchainShims(): void {
-    const shimSource = '/workspace/os/aura-cli-shim.sh';
-    if (!existsSync(shimSource)) return; // dev-only path; skip silently in prod
-    let shimContent: string;
-    try { shimContent = readFileSync(shimSource, 'utf-8'); }
-    catch { return; }
+  /** Keep /os/toolchain/bin and its mirror in the aura-app-data volume in sync, both ways (builds/BuildService.ts). */
+  syncToolchainMirror(): number { return this.builds.syncToolchainMirror(); }
 
-    const targets = [
-      join(this.toolchainDir, 'bin', 'aura'),
-      '/usr/local/bin/aura',
-    ];
-    for (const target of targets) {
-      try {
-        let needsWrite = true;
-        if (existsSync(target)) {
-          const st = lstatSync(target);
-          if (st.isFile()) {
-            // Already a regular file — only rewrite if content drifted.
-            try { needsWrite = readFileSync(target, 'utf-8') !== shimContent; }
-            catch { needsWrite = true; }
-          } else {
-            // Symlink (or something else) — replace.
-            unlinkSync(target);
-          }
-        }
-        if (needsWrite) {
-          mkdirSync(dirname(target), { recursive: true });
-          writeFileSync(target, shimContent);
-          chmodSync(target, 0o755);
-          console.log(`[AppManager] healed toolchain shim → ${target}`);
-        }
-      } catch (err) {
-        console.warn(`[AppManager] could not heal ${target}: ${(err as Error).message}`);
-      }
-    }
+  /** Re-materialise the tool allowlist of every live instance of `appId` (after a `cap grant` / `cap revoke`). */
+  refreshInstanceTools(appId: string): string[] { return this.builds.refreshInstanceTools(appId); }
 
-    // Mirror /workspace/os/bashrc.aura.sh into the base-rootfs that every
-    // PRoot uses as its `/`. The Dockerfile dev CMD already does this on
-    // container create, but a workspace-side edit to the bashrc otherwise
-    // requires `docker compose up --build` to land — this self-heal makes
-    // every shell startup pick up the latest version.
-    const bashrcSource = '/workspace/os/bashrc.aura.sh';
-    const baseRootfsRoot = process.env['AURA_BASE_ROOTFS'] ?? '/os/base-rootfs';
-    if (existsSync(bashrcSource) && existsSync(baseRootfsRoot)) {
-      try {
-        const content = readFileSync(bashrcSource, 'utf-8');
-        for (const dst of [join(baseRootfsRoot, 'root', '.bashrc'), join(baseRootfsRoot, 'etc', 'profile.d', 'aura-prompt.sh')]) {
-          mkdirSync(dirname(dst), { recursive: true });
-          let drift = true;
-          try { drift = readFileSync(dst, 'utf-8') !== content; } catch { /* not present */ }
-          if (drift) {
-            writeFileSync(dst, content);
-            chmodSync(dst, 0o644);
-            console.log(`[AppManager] healed bashrc → ${dst}`);
-          }
-        }
-      } catch (err) {
-        console.warn(`[AppManager] bashrc heal failed: ${(err as Error).message}`);
-      }
-    }
+  /** The app's tool grant applied to every running instance through its runtime's `tools` group (D100 §5). */
+  applyInstanceTools(appId: string): RuntimeOperationResult[] { return this.builds.applyInstanceTools(appId); }
 
-    // The image's infrastructure tools (docker, oras) into /os/toolchain/bin,
-    // so syncToolchainMirror below takes them into the volume mirror: wildcard
-    // apps (the Terminal) need docker for `aura jump`, and the OS install
-    // workflow needs oras (tool-provision.ts IMAGE_TOOLS). Never gated by
-    // capabilities.json: these are not optional capabilities.
-    for (const name of healImageTools(this.toolchainDir)) {
-      console.log(`[AppManager] healed ${name} → ${join(this.toolchainDir, 'bin', name)}`);
-    }
-
-    // Pre-create the master's home (the OS's own, see scopes/home.ts). Private
-    // Homes and App Homes are created lazily by the Home Resolver, owned by
-    // their identity (D65): never pre-created here as root.
-    try {
-      mkdirSync(masterHomeDir(this.dataDir), { recursive: true });
-    } catch (err) {
-      console.warn(`[AppManager] could not pre-create the master home: ${(err as Error).message}`);
-    }
-    this.seedPrivateHome();
-
-    // Pre-create /aura/{all-tools,my-tools} as empty directories in the
-    // base-rootfs so PRoot's --bind has guaranteed mount points. PRoot can
-    // create missing dst paths in some versions but not others; pre-creating
-    // them removes the ambiguity and avoids the "binds silently dropped →
-    // /aura/my-tools doesn't exist in the proot → bashrc PATH guard skips →
-    // htop not found" failure mode.
-    if (existsSync(baseRootfsRoot)) {
-      // SHARED_HOME_PATH is in this list for the same reason: ProotRunner binds
-      // the volume-backed home there, and a missing mount point means the bind
-      // is silently dropped — every tool inside the proot would then write its
-      // state to the throwaway base-rootfs again.
-      for (const mountPoint of [
-        join(baseRootfsRoot, 'aura', 'all-tools'),
-        join(baseRootfsRoot, 'aura', 'my-tools'),
-        join(baseRootfsRoot, ...SHARED_HOME_PATH.split('/').filter(Boolean)),
-      ]) {
-        try { mkdirSync(mountPoint, { recursive: true }); }
-        catch (err) { console.warn(`[AppManager] could not pre-create ${mountPoint}: ${(err as Error).message}`); }
-      }
-    }
-
-    this.syncToolchainMirror();
-  }
-
-  /**
-   * Seed a Private Home from os/home-seed (homeSeed.ts): the onboarding
-   * AGENTS.md and whatever convention files and optional client adapters the
-   * seed ships (D96: the core copies files, it never reads or depends on a
-   * product's format). Only missing files are copied, as the home's owner
-   * (`seedHomeAs`); an existing ~/AGENTS.md gets new marked sections appended
-   * once. Only Private Homes are seeded (D65): App Homes start empty (Q15),
-   * and the master home is the OS's own.
-   */
-  private seedPrivateHome(target: string = userHomeDir(this.dataDir)): void {
-    const seedDir = [process.env.AURA_HOME_SEED_DIR, '/os/home-seed', '/workspace/os/home-seed']
-      .find((dir): dir is string => !!dir && existsSync(dir));
-    if (!seedDir) return;
-    const r = seedHomeAs(seedDir, target, (msg) => console.warn(`[AppManager] ${msg}`));
-    if (r.copied.length) console.log(`[AppManager] seeded Private Home ${target} (${r.copied.join(', ')})`);
-    if (r.appended.length) console.log(`[AppManager] ${target}/AGENTS.md: added section(s) ${r.appended.join(', ')}`);
-  }
-
-  /**
-   * Keep /os/toolchain/bin and its mirror in the aura-app-data named volume
-   * in sync — in BOTH directions.
-   *
-   * Three reasons this mirror exists:
-   *  1. Sibling containers' bind sources are resolved by the HOST docker
-   *     daemon, which cannot see paths that only exist inside the aura-shell
-   *     image (like /os/toolchain). A named-volume subpath can be mounted
-   *     into them; a shell-internal path cannot.
-   *  2. It is the only toolchain copy on the SAME filesystem as the
-   *     per-instance allowlist dirs (`<dataDir>/aura/runtime/<inst>/tools`),
-   *     which is what lets `provisionAllowlist` hardlink from it. /os/toolchain
-   *     lives on the shell image's overlay, so linking from there fails EXDEV.
-   *  3. It is the only copy that SURVIVES a container recreate. /os/toolchain
-   *     is an image layer, so every `cap install` addition to it is thrown
-   *     away with the old writable layer on `compose up --build` / recreate,
-   *     while `capabilities.json` (also on the volume) still reports the cap
-   *     as installed. The mirror keeps the binary; the restore pass below
-   *     copies it back so the two never drift apart again.
-   *
-   * The restore pass only ever ADDS names the mirror has and the toolchain
-   * lacks. `cap remove` unlinks from both dirs, so a mirror-only name can't
-   * be an uninstall we're resurrecting — it is always a lost binary.
-   *
-   * Shared libraries come back too. They are mirrored the same way (see
-   * `toolchainMirrorLib`), and because `.libs.json` records each one's ORIGINAL
-   * absolute path, the restore pass can put them back where the loader expects
-   * them — in /os/base-rootfs for PRoot, and in this container's own /usr/lib,
-   * which is the copy `apt-get install` wrote into the writable layer and the
-   * recreate threw away. Without that second restore a dynamically-linked cap
-   * breaks in `aura-shell` itself, since os/toolchain-path.sh puts the mirror
-   * on the master's PATH. Verify any time with `aura cap doctor`.
-   *
-   * Idempotent, and must run BEFORE any allowlist provisioning that expects a
-   * newly installed capability — in hardlink mode you cannot link a binary
-   * that hasn't reached the mirror yet. `cap install` calls this before
-   * refreshing running instances for exactly that reason.
-   *
-   * Returns the number of entries in the mirror afterwards (0 only when
-   * neither dir is usable, which leaves the OS in legacy symlink mode).
-   */
-  syncToolchainMirror(): number {
-    const srcBin    = join(this.toolchainDir, 'bin');
-    const mirrorBin = toolchainMirrorBin(this.dataDir);
-    try {
-      mkdirSync(mirrorBin, { recursive: true });
-      // The toolchain dir itself can be missing after a recreate if nothing
-      // in the image populated it — create it so the restore pass below has
-      // somewhere to put the binaries the mirror still holds.
-      try { mkdirSync(srcBin, { recursive: true }); }
-      catch (err) { console.warn(`[AppManager] could not create ${srcBin}: ${(err as Error).message}`); }
-      for (const name of existsSync(srcBin) ? readdirSync(srcBin) : []) {
-        // Package trees are directories; syncPackages below handles them.
-        if (name === PACKAGE_DIR) continue;
-        const src = join(srcBin, name);
-        const dst = join(mirrorBin, name);
-        let needsCopy = true;
-        try {
-          const sStat = lstatSync(src);
-          const dStat = lstatSync(dst);
-          // Skip when same size + dst mtime >= src mtime (good-enough idempotency
-          // for an image-shipped toolchain). Re-copy on size or mtime drift.
-          if (sStat.size === dStat.size && dStat.mtimeMs >= sStat.mtimeMs) needsCopy = false;
-        } catch { /* dst missing */ }
-        if (!needsCopy) continue;
-        try {
-          // copyFileSync truncates in place, preserving the inode — so any
-          // allowlist hardlinks already pointing at this binary see the new
-          // content instead of being left on an orphaned old version.
-          copyFileSync(src, dst);
-          chmodSync(dst, 0o755);
-        } catch (err) {
-          console.warn(`[AppManager] toolchain mirror ${src} → ${dst} failed: ${(err as Error).message}`);
-        }
-      }
-      // ─── restore pass: mirror → toolchain ────────────────────────────
-      // Anything the volume-backed mirror has that the image-layer toolchain
-      // lost (container recreate) is copied back, so /os/toolchain/bin,
-      // `cap list` and the sandboxes agree again. Symlink-mode instances
-      // enumerate the real store, so without this they'd silently lose caps
-      // that hardlink-mode instances still get.
-      const restored: string[] = [];
-      for (const name of readdirSync(mirrorBin)) {
-        if (name === PACKAGE_DIR) continue;
-        const dst = join(srcBin, name);
-        if (existsSync(dst)) continue;
-        try {
-          copyFileSync(join(mirrorBin, name), dst);
-          chmodSync(dst, 0o755);
-          restored.push(name);
-        } catch (err) {
-          console.warn(`[AppManager] toolchain restore ${name} → ${dst} failed: ${(err as Error).message}`);
-        }
-      }
-      if (restored.length) {
-        console.log(
-          `[AppManager] restored ${restored.length} lost toolchain binaries from the mirror ` +
-          `(${restored.join(', ')})`,
-        );
-      }
-      // Package trees (tool-packages.ts) both ways, adding only what is absent —
-      // the same rule as the binary passes above.
-      syncPackages(srcBin, mirrorBin);
-      const restoredPkgs = syncPackages(mirrorBin, srcBin);
-      if (restoredPkgs.length) {
-        console.log(`[AppManager] restored ${restoredPkgs.length} lost toolchain package(s) from the mirror (${restoredPkgs.join(', ')})`);
-      }
-      this.syncToolchainLibs(srcBin, mirrorBin);
-
-      const count = readdirSync(mirrorBin).length;
-      console.log(`[AppManager] toolchain mirrored → ${mirrorBin} (${count} entries)`);
-      return count;
-    } catch (err) {
-      console.warn(`[AppManager] toolchain mirror failed: ${(err as Error).message}`);
-      return 0;
-    }
-  }
-
-  /**
-   * Mirror the toolchain LIB store both ways, then put every recorded library
-   * back at its original absolute path wherever that path is now empty.
-   *
-   * Three trees need the same libraries and lose them for different reasons:
-   * `/os/toolchain/lib` and `/os/base-rootfs` are image layers, and the shell's
-   * own `/usr/lib` is a writable layer — a recreate discards all three, while
-   * the named volume keeps the store. `.libs.json` carries each library's
-   * origin path, so the restore is exact rather than a guess.
-   *
-   * Only ever ADDS absent paths, exactly like the binary restore pass above,
-   * so it can never overwrite a library the image legitimately ships.
-   */
-  private syncToolchainLibs(srcBin: string, mirrorBin: string): void {
-    const srcLib    = toolchainLibFor(srcBin);
-    const mirrorLib = toolchainMirrorLib(this.dataDir);
-    try {
-      mkdirSync(mirrorLib, { recursive: true });
-      try { mkdirSync(srcLib, { recursive: true }); }
-      catch (err) { console.warn(`[AppManager] could not create ${srcLib}: ${(err as Error).message}`); }
-
-      // Forward + restore, by soname. Same size+mtime idempotency as the bin
-      // pass, but NOT the same in-place copy: the bin pass may truncate
-      // because ETXTBSY protects a running executable, while a mapped `.so`
-      // has no such guard and truncation SIGBUSes every process using it.
-      // `replaceLibFile` swaps the dirent by rename instead; the stale
-      // per-instance hardlinks this leaves behind are re-linked by
-      // `materialiseLibs` on the next provision.
-      for (const [from, to] of [[srcLib, mirrorLib], [mirrorLib, srcLib]] as const) {
-        for (const name of existsSync(from) ? readdirSync(from) : []) {
-          const src = join(from, name);
-          const dst = join(to, name);
-          try {
-            const sStat = lstatSync(src);
-            try {
-              const dStat = lstatSync(dst);
-              if (sStat.size === dStat.size && dStat.mtimeMs >= sStat.mtimeMs) continue;
-            } catch { /* dst missing */ }
-            replaceLibFile(src, dst);
-          } catch (err) {
-            console.warn(`[AppManager] toolchain lib ${src} → ${dst} failed: ${(err as Error).message}`);
-          }
-        }
-      }
-
-      const map = readLibMap(mirrorBin);
-      const intoShell   = restoreLibsFromStore(map, mirrorLib, '/');
-      const intoRootfs  = restoreLibsFromStore(map, mirrorLib, this.baseRootfs);
-      const total = intoShell.length + intoRootfs.length;
-      if (total) {
-        console.log(
-          `[AppManager] restored ${total} shared librar${total === 1 ? 'y' : 'ies'} lost to a recreate ` +
-          `(${intoShell.length} in the shell, ${intoRootfs.length} in base-rootfs)`,
-        );
-      }
-    } catch (err) {
-      console.warn(`[AppManager] toolchain lib mirror failed: ${(err as Error).message}`);
-    }
-  }
-
-  /**
-   * Re-materialise the per-instance tool allowlist for every live instance
-   * of `appId`. Call after a `cap grant` / `cap revoke` so a running app
-   * picks up the change WITHOUT a backend respawn — the sandbox mount is at
-   * the directory level, so adding/removing entries is immediately visible
-   * inside a running instance (true for hardlinks and symlinks alike).
-   *
-   * Returns the list of affected instances (useful for endpoint responses
-   * that want to confirm what was refreshed).
-   */
-  refreshInstanceTools(appId: string): string[] {
-    return this.applyInstanceTools(appId).filter((r) => r.state === 'applied').map((r) => r.target.instanceId);
-  }
-
-  /**
-   * The app's tool grant applied to every running instance through its
-   * runtime's `tools` group (D100 §5): per instance, what the provider
-   * confirmed (`applied`, with `enforcement: enforced|advisory`), `failed`
-   * or `unsupported`. `aura cap grant|revoke` prints it.
-   */
-  applyInstanceTools(appId: string): RuntimeOperationResult[] {
-    // D108: the tools a ready setup approved (the effective view) are provisioned like declared ones.
-    const manifest = this.effectiveManifest(appId);
-    if (!manifest) return [];
-    const results: RuntimeOperationResult[] = [];
-    for (const inst of this.getInstancesByApp(appId)) {
-      const target = { instanceId: inst.instanceId };
-      let r: RuntimeOperationResult;
-      try {
-        const tools = this.moduleOf(inst.instanceId).tools;
-        r = tools
-          ? tools.apply(inst.instanceId, { tools: manifest.tools })
-          : operationResult('tools.liveGrant', target, 'unsupported', { error: { code: 'feature-unsupported', message: `runtime ${inst.sandbox} provisions no tools` } });
-        // OS sidecars with tools of their own hold (theirs ∩ the app's): a
-        // grant/revoke on the app, or a template edit, changes them too.
-        if (r.state === 'applied') this.osSidecars.refreshTools(inst.instanceId);
-      } catch (err) {
-        r = operationResult('tools.liveGrant', target, 'failed', { error: { code: 'provisioning-failed', message: (err as Error).message } });
-      }
-      if (r.state !== 'applied') console.warn(`[AppManager] refresh tools for ${inst.instanceId}: ${r.state}${r.error ? `: ${r.error.message}` : ''}`);
-      results.push(r);
-    }
-    return results;
-  }
-
-  /**
-   * After a successful `cap install`, refresh every running instance whose
-   * effective tool set depends on what's installed — wildcard (`'*'`) AND
-   * deny-list (`'#'`, all-except) apps both gain the new binary. Plain
-   * allow-list apps are unaffected — they only get what they name.
-   *
-   * Callers must run `syncToolchainMirror()` FIRST: allowlist entries are
-   * hardlinked from the mirror, so a cap that hasn't reached it yet has
-   * nothing to link from.
-   */
-  refreshWildcardApps(): string[] {
-    const refreshed: string[] = [];
-    for (const m of this.registry.getAll()) {
-      if (!toolsTrackInstalledCaps(m.tools)) continue;
-      refreshed.push(...this.refreshInstanceTools(m.id));
-    }
-    return refreshed;
-  }
+  /** After a `cap install`: refresh the instances of wildcard and deny-list apps (`syncToolchainMirror()` first). */
+  refreshWildcardApps(): string[] { return this.builds.refreshWildcardApps(); }
 
   // ─── Enable / disable apps ────────────────────────────────────────────────
   // Android-style component enable state. Default is "enabled"; storing only
@@ -1588,333 +1199,72 @@ export class AppManager {
   // migration. AppManager owns `os/app-enabled` (Phase 6 K): `init()`
   // hydrates it and `setEnabled` / `forgetEnabledState` persist it.
 
-  // ── Production builds (appBuild.ts) ──────────────────────────────────────
+  // ── Production builds (builds/, D4): one delegation per public member ───
 
   /** How `appId` starts next time (prod build or astro dev) and why; null if unknown. */
-  serveStateOf(appId: string): ServeState | null {
-    const manifest = this.registry.getById(appId);
-    return manifest ? serveState(manifest.appDir, manifest) : null;
-  }
+  serveStateOf(appId: string): ServeState | null { return this.builds.serveStateOf(appId); }
 
-  /**
-   * The runtime app builds and provisioning run on (5b-2 D-B, D100 owner
-   * decision 2): the first installed runtime with the `build` group (the
-   * container module today, as before). None: builds fail closed, never in
-   * the kernel or the app.
-   */
-  /**
-   * The runtime that runs build workloads, checked to enforce every limit of
-   * `limits` (D106: mandatory; refused with `feature-unsupported` naming the
-   * missing limits, never run without them).
-   */
-  private builder(limits: ResourceLimits = DEFAULT_BUILD_LIMITS): RuntimeBuild {
-    const m = this.runtimes.list().find((x) => x.build);
-    if (!m?.build) throw new Error('capability-missing: build.execute (no installed runtime builds apps)');
-    requireLimits(m, {}, limits, this.runtimes.list());
-    return m.build;
-  }
+  async buildApp(appId: string, opts: { force?: boolean } = {}): Promise<BuildResult> { return this.builds.buildApp(appId, opts); }
 
-  /** One app build at a time (each is a capped container, still heavy). */
-  private buildChain: Promise<unknown> = Promise.resolve();
-  /**
-   * `astro build` an app (ContainerRunner.buildApp — a throwaway container)
-   * and stamp the build with the fingerprint of the sources it was made from.
-   * Skips apps that can't run from a build, and — unless `force` — apps whose
-   * build is current. Running instances keep their mode until they restart,
-   * and keep loading their own chunks: each production start runs from its
-   * own copy of the build (appBuild.ts prepareServe), and the build is staged
-   * and merged in (installBuild), old files pruned only when no instance
-   * exists (instances adopted from before the copies, D12 R2).
-   */
-  async buildApp(appId: string, opts: { force?: boolean } = {}): Promise<{
-    appId: string; ok: boolean; built: boolean; skipped?: string; output?: string; ms: number; state: ServeState | null;
-  }> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    const t0 = Date.now();
-    const done = (r: { ok: boolean; built: boolean; skipped?: string; output?: string }) =>
-      ({ appId, ...r, ms: Date.now() - t0, state: serveState(manifest.appDir, manifest) });
-    const cap = prodCapability(manifest.appDir, manifest);
-    if (!cap.capable) return done({ ok: true, built: false, skipped: `${cap.reason}${cap.detail ? `: ${cap.detail}` : ''}` });
-    if (!opts.force && serveState(manifest.appDir, manifest).mode === 'prod') return done({ ok: true, built: false, skipped: 'build is current' });
-    if (!existsSync(join(manifest.appDir, 'node_modules'))) {
-      // The throwaway builder installs them (P5-3): never the app, never at its start.
-      const p = await this.provisionApp(appId);
-      if (!p.ok) return done({ ok: false, built: false, skipped: 'dependencies could not be installed', output: p.output });
-    }
-    const run = async () => {
-      const fingerprint = appFingerprint(manifest.appDir, manifest.build?.ignore ?? []);
-      console.log(`[AppManager] build: ${appId} …`);
-      OsEventBus.emit('app:build', { appId, phase: 'start' });
-      let res: { ok: boolean; output: string };
-      try {
-        prepareBuildStaging(manifest.appDir);
-        res = await this.builder(DEFAULT_BUILD_LIMITS).build({ appId, appDir: manifest.appDir, limits: DEFAULT_BUILD_LIMITS });
-        if (res.ok) {
-          // While the boot adoption scan is pending, survivors of the last shell are unknown: keep their files.
-          installBuild(manifest.appDir, { prune: !this.adoptionPending && this.getInstancesByApp(appId).length === 0 });
-          writeBuildStamp(manifest.appDir, fingerprint);
-        }
-      } catch (err) {
-        OsEventBus.emit('app:build', { appId, phase: 'failed' });
-        return done({ ok: false, built: false, output: `cannot install the build: ${(err as Error).message}` });
-      } finally {
-        try { discardBuildStaging(manifest.appDir); } catch { /* next build clears it */ }
-      }
-      console.log(`[AppManager] build: ${appId} ${res.ok ? 'ok' : 'FAILED'} (${Math.round((Date.now() - t0) / 1000)} s)`);
-      OsEventBus.emit('app:build', { appId, phase: res.ok ? 'done' : 'failed' });
-      return done({ ok: res.ok, built: res.ok, ...(res.ok ? {} : { output: res.output }) });
-    };
-    const next = this.buildChain.then(run, run);
-    this.buildChain = next.catch(() => undefined);
-    return next;
-  }
+  async provisionApp(appId: string, opts: { appDir?: string; onLine?: (line: string) => void } = {}): Promise<ProvisionResult> { return this.builds.provisionApp(appId, opts); }
 
-  /**
-   * Stream T: an app that may only run from its production build (a user's
-   * session host): build it now when its build is missing or stale
-   * (`buildApp`, staged and merged, so running instances keep their files),
-   * and fail visibly when it still isn't current. The serve decision never
-   * reads the system mode: Developer Mode does not make an app a dev server.
-   */
-  private async ensureProductionBuild(appId: string, manifest: AppManifest & { appDir: string }): Promise<void> {
-    if (serveState(manifest.appDir, manifest).mode === 'prod') return;
-    const r = await this.buildApp(appId);
-    const after = serveState(manifest.appDir, manifest);
-    if (after.mode !== 'prod') {
-      throw new Error(`${appId} runs only from its current production build, and it has none (${after.reason}`
-        + `${r.ok ? '' : `; the build failed: ${buildFailureReason(r)}`}): not started (never as a dev server)`);
-    }
-  }
+  async prepareStagedTree(appId: string, dir: string, manifest: AppManifest, opts: { onLine?: (line: string) => void } = {}): ReturnType<StagedTreeValidation['prepareStagedTree']> { return this.builds.prepareStagedTree(appId, dir, manifest, opts); }
 
-  /** One provisioning per app dir at a time; a second caller waits for the first. */
-  private readonly provisioning = new Map<string, Promise<{ ok: boolean; ran: boolean; output: string }>>();
+  async refreshSdk(appId: string): Promise<{ changed: boolean; warning?: string }> { return this.builds.refreshSdk(appId); }
 
-  /**
-   * Install an app's dependencies (npm/pnpm tree, `@aura/*` packages) in the
-   * throwaway builder container (P5-3): as root inside that container, with
-   * no app runtime, no socket, no home and no token, caches in
-   * `/data/aura/cache/builder`. Never in the shell, never in the app.
-   * `ok` means the app no longer needs provisioning. Before the first start
-   * of a non-root app, after an install, and before a build.
-   */
-  async provisionApp(appId: string, opts: { appDir?: string; onLine?: (line: string) => void } = {}): Promise<{ ok: boolean; ran: boolean; output: string }> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    const appDir = opts.appDir ?? manifest.appDir;
-    const runtime = manifest.runtime === 'raw' ? 'raw' : 'astro';
-    if (!needsProvisioning(appDir, runtime)) return { ok: true, ran: false, output: '' };
-    const running = this.provisioning.get(appDir);
-    if (running) return running;
-    const run = (async () => {
-      console.log(`[AppManager] provision: ${appId} in the builder …`);
-      const res = await this.builder(DEFAULT_BUILD_LIMITS).provision({ appId, appDir, runtime, limits: DEFAULT_BUILD_LIMITS, ...(opts.onLine ? { onLine: opts.onLine } : {}) });
-      const ok = res.ok && !needsProvisioning(appDir, runtime);
-      console.log(`[AppManager] provision: ${appId} ${ok ? 'ok' : 'FAILED'}`);
-      return { ok, ran: true, output: res.output };
-    })();
-    this.provisioning.set(appDir, run);
-    try { return await run; } finally { this.provisioning.delete(appDir); }
-  }
+  isEnabled(appId: string): boolean { return this.catalog.isEnabled(appId); }
 
-  /**
-   * Validate a staged tree before it is installed (Phase 7a, Q23 "validate
-   * before the swap", owner decision 2): its dependencies installed and, when
-   * it can run from a build, `astro build` run and stamped, all in the
-   * throwaway builder through the runtime build group (5b-2 D-B, D106 limits; no socket, no home, no secrets), in `dir` itself. The
-   * built tree is then installed as is, so the first start finds its build
-   * current (one build). The app need not be registered.
-   */
-  async prepareStagedTree(appId: string, dir: string, manifest: AppManifest, opts: { onLine?: (line: string) => void } = {}): Promise<{
-    ok: boolean; step?: 'provision' | 'build'; output: string; provisioned: boolean; built: boolean;
-    lockfileHash: string | null; builderImage: string | null;
-  }> {
-    const runtime = manifest.runtime === 'raw' ? 'raw' : 'astro';
-    const lockfileHash = (() => {
-      for (const f of ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']) {
-        try { return `${f}:${createHash('sha256').update(readFileSync(join(dir, f))).digest('hex')}`; } catch { /* next */ }
-      }
-      return null;
-    })();
-    const base = { lockfileHash, builderImage: BASE_IMAGE };
-    let provisioned = false;
-    if (needsProvisioning(dir, runtime)) {
-      const res = await this.builder(DEFAULT_BUILD_LIMITS).provision({ appId, appDir: dir, runtime, limits: DEFAULT_BUILD_LIMITS, ...(opts.onLine ? { onLine: opts.onLine } : {}) });
-      if (!res.ok || needsProvisioning(dir, runtime)) return { ok: false, step: 'provision', output: res.output, provisioned: false, built: false, ...base };
-      provisioned = true;
-    }
-    const cap = prodCapability(dir, manifest);
-    if (!cap.capable) return { ok: true, output: '', provisioned, built: false, ...base };
-    const run = async () => {
-      const fingerprint = appFingerprint(dir, manifest.build?.ignore ?? []);
-      try {
-        prepareBuildStaging(dir);
-        const res = await this.builder(DEFAULT_BUILD_LIMITS).build({ appId, appDir: dir, limits: DEFAULT_BUILD_LIMITS });
-        if (!res.ok) return { ok: false, step: 'build' as const, output: res.output, provisioned, built: false, ...base };
-        installBuild(dir, { prune: true });
-        writeBuildStamp(dir, fingerprint);
-        return { ok: true, output: '', provisioned, built: true, ...base };
-      } finally {
-        try { discardBuildStaging(dir); } catch { /* next build clears it */ }
-      }
-    };
-    // One app build at a time (buildApp's chain).
-    const next = this.buildChain.then(run, run);
-    this.buildChain = next.catch(() => undefined);
-    return next;
-  }
+  getEnabledState(): Record<string, boolean> { return this.catalog.getEnabledState(); }
 
-  /**
-   * Bring the registry copy of this app's @aura/* packages up to date
-   * (`aura sdk install` compares digests). `changed` says whether what the
-   * app builds against is different now.
-   */
-  async refreshSdk(appId: string): Promise<{ changed: boolean; warning?: string }> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    const before = sdkFingerprint(manifest.appDir);
-    const warning = await refreshAuraPackages(manifest.appDir);
-    return { changed: sdkFingerprint(manifest.appDir) !== before, ...(warning ? { warning } : {}) };
-  }
+  setEnabledState(state: Record<string, boolean>): void { this.catalog.setEnabledState(state); }
 
-  isEnabled(appId: string): boolean {
-    return !this.disabled.has(appId);
-  }
+  async forgetEnabledState(appId: string): Promise<void> { return this.catalog.forgetEnabledState(appId); }
 
-  /** Returns an explicit `{ appId → boolean }` map for every known app. */
-  getEnabledState(): Record<string, boolean> {
-    const out: Record<string, boolean> = {};
-    for (const m of this.registry.getAll()) out[m.id] = !this.disabled.has(m.id);
-    return out;
-  }
-
-  /** Bulk seed (tests; `init()` hydrates from the KV). Accepts `{ appId → boolean }`. */
-  setEnabledState(state: Record<string, boolean>): void {
-    this.disabled = new Set(Object.entries(state).filter(([, v]) => v === false).map(([k]) => k));
-  }
-
-  /**
-   * The kernel owns `os:app-enabled` (D97, Phase 6 K). Hydrated at the start
-   * of `init()`, so its autoStart / warmPool / service loops skip disabled
-   * apps from the first tick; missing keys mean enabled. Never throws.
-   */
-  private async hydrateEnabledState(): Promise<void> {
-    try {
-      const kv = defaultKv();
-      try {
-        const state = await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key);
-        if (state) this.setEnabledState(state);
-      } finally { await kv.close().catch(() => undefined); }
-    } catch (err) {
-      console.warn(`[AppManager] could not hydrate the enabled state: ${(err as Error).message}`);
-    }
-  }
-
-  /** Persist the whole map (idempotent if the KV ever drifted). False when the KV write failed. */
-  private async persistEnabledState(mutate?: (map: Record<string, boolean>) => void): Promise<boolean> {
-    try {
-      const kv = defaultKv();
-      try {
-        if (mutate) {
-          const map = (await kv.getValue<Record<string, boolean>>(ENABLED_KEY.ns, ENABLED_KEY.key)) ?? {};
-          mutate(map);
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, map);
-        } else {
-          await kv.set(ENABLED_KEY.ns, ENABLED_KEY.key, this.getEnabledState());
-        }
-      } finally { await kv.close().catch(() => undefined); }
-      return true;
-    } catch (err) {
-      console.warn(`[AppManager] could not persist the enabled state: ${(err as Error).message}`);
-      return false;
-    }
-  }
-
-  /** A removed app leaves the persisted enabled map (its next install starts enabled). */
-  async forgetEnabledState(appId: string): Promise<void> {
-    this.disabled.delete(appId);
-    await this.persistEnabledState((map) => { delete map[appId]; });
-  }
-
-  /**
-   * Flip the enabled flag. Disabling stops every running instance + clears
-   * the warm pool (matches Android's "force stop on disable" behaviour the
-   * user asked for). Enabling re-arms autoStart / warmPool by re-running
-   * the same init() side-effects, scoped to this app.
-   */
   async setEnabled(appId: string, enabled: boolean): Promise<{ persisted: boolean }> {
-    if (!this.registry.has(appId)) throw new Error(`Unknown app: ${appId}`);
-    // Critical OS-infrastructure apps (e.g. com.aura.registry) refuse the
-    // disable path. They can still be stopped/restarted via the normal
-    // lifecycle endpoints — the guard only blocks the persistent
-    // "user said no, don't auto-start this anymore" toggle.
-    if (!enabled) {
-      const m = this.registry.getById(appId);
-      if (m?.critical) {
-        throw new Error(
-          `App ${appId} is marked critical: true in its manifest and cannot be disabled. ` +
-          `Use \`aura stop app ${appId}\` for a one-shot stop instead.`,
-        );
-      }
-    }
-    const wasEnabled = !this.disabled.has(appId);
-    if (enabled === wasEnabled) return { persisted: await this.persistEnabledState() };
-    if (enabled) {
-      this.disabled.delete(appId);
-      // Re-arm: same code paths init() runs at boot, just for this app.
-      const m = this.registry.getById(appId);
-      if (m && !this.skipBlocked(m, 'enable')) {
-        if (m.componentType === 'service') {
-          this.startService(appId).catch((err) =>
-            console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
-          );
-        } else if (m.autoStart) {
-          this.start(appId).catch((err) =>
-            console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
-          );
+    // The catalog flips, persists and announces the state; (re)starting or stopping the app's instances is the facade's coordination.
+    return this.catalog.setEnabled(appId, enabled, async () => {
+      if (enabled) {
+        // Re-arm: same code paths init() runs at boot, just for this app.
+        const m = this.registry.getById(appId);
+        if (m && !this.skipBlocked(m, 'enable')) {
+          if (m.componentType === 'service') {
+            this.startService(appId).catch((err) =>
+              console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
+            );
+          } else if (m.autoStart) {
+            this.start(appId).catch((err) =>
+              console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
+            );
+          }
+          if (m.warmPool > 0 && m.instanceMode === 'multi') {
+            for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
+          }
         }
-        if (m.warmPool > 0 && m.instanceMode === 'multi') {
-          for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
+      } else {
+        // Kill everything we know about for this app (instances + pool members
+        // both live in `this.instances`).
+        for (const inst of this.getInstancesByApp(appId)) {
+          try { await this.stop(inst.instanceId); }
+          catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
         }
       }
-    } else {
-      this.disabled.add(appId);
-      // Kill everything we know about for this app (instances + pool members
-      // both live in `this.instances`).
-      for (const inst of this.getInstancesByApp(appId)) {
-        try { await this.stop(inst.instanceId); }
-        catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
-      }
-    }
-    // Persisted before the event, so a listener reading the KV sees the new state.
-    const persisted = await this.persistEnabledState();
-    OsEventBus.emit('app:enabledChanged', { appId, enabled });
-    return { persisted };
+    });
   }
 
   async init(): Promise<void> {
     mkdirSync(join(this.dataDir, 'apps'), { recursive: true });
-    await this.hydrateEnabledState();
+    await this.catalog.hydrateEnabledState();
     // 5b RS: what ran on a non-surviving runtime when the previous kernel ended, read before anything changes it.
     const respawn = readRespawnRecord(this.dataDir).entries;
-    this.healToolchainShims();
+    this.builds.healToolchainShims();
     // D80: probe idmapped binds in the background (never holds boot); false until it passes.
     if (this.probeIdmap) void this.container.probeIdmappedMounts().catch(() => undefined);
-    await this.prepareAppHostGuard();
+    await this.catalog.prepareAppHostGuard();
     // Before the scan: an install a crash interrupted is finished or undone (Phase 7a).
-    if (this.installRecovery) {
-      try {
-        for (const r of this.installRecovery()) {
-          const line = `[AppManager] install recovery: ${r.scope}/${r.appId} ${r.outcome}${r.detail ? ` (${r.detail})` : ''}`;
-          if (r.outcome === 'failed') console.error(line); else console.warn(line);
-        }
-      } catch (err) {
-        console.error(`[AppManager] install recovery failed: ${(err as Error).message}`);
-      }
-    }
+    this.catalog.recoverInstalls();
     await this.registry.init();
-    this.refreshManifestDerived();
-    console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}, keymap actions: ${keymapRegistry.list().length}`);
+    this.catalog.refreshProjections();
+    console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}`);
     // Adopt every sibling container that survived the last shell lifetime
     // (see adoptOrphans). One try here, so a failing Docker never holds boot
     // (and every first request) up; the reconciler retries it. Until it
@@ -1934,58 +1284,26 @@ export class AppManager {
     await this.syncSidecars(1).catch((err) => {
       console.warn(`[AppManager] sidecar reconcile failed: ${(err as Error).message}`);
     });
-    await this.migrateAppHosts();
+    await this.catalog.migrateAppHosts();
     // S1: app grants pinned to their installation, before the Context migration grants more.
-    await this.migrateGrantInstallations();
+    await this.catalog.migrateGrantInstallations();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
     await this.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
     await this.migrateContext();
     // 5b RS (D73, D77): after the D75 migration and the Context migration, so a respawn resolves like any start.
     this.respawnFromRecord(respawn);
-    this.startReconciler();
+    this.supervisor.startReconciler();
     // Background, missing images only — never delays boot.
     for (const m of this.registry.getAll()) {
       if (m.services?.some((x) => x.prePull)) void this.osSidecars.prePull(m);
     }
-    // Kick off warm-pool fills for opted-in apps (non-blocking — init returns
-    // immediately, pool members spawn in the background). The reconciler tops
-    // up later if any of these fail or die.
-    for (const m of this.registry.getAll()) {
-      if (!this.isEnabled(m.id)) continue;
-      if (m.warmPool > 0 && m.instanceMode === 'multi') {
-        for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(m.id);
-      }
-    }
+    // D3: the warm-pool kick-off (supervisor/).
+    this.supervisor.startPools();
     // D108: the setup engine resumes runs a restart interrupted and watches for revoked authorizations.
     this.setup?.start();
-    // Auto-start every Service component. Independent of the warm-pool path —
-    // services aren't pre-staged copies of a user-facing app, they ARE the
-    // running backend. The reconciler crash-recovers them on the same loop it
-    // already uses for orphan reaping, so we don't need a dedicated supervisor.
-    for (const m of this.registry.getAll()) {
-      if (m.componentType !== 'service') continue;
-      if (!this.isEnabled(m.id)) { console.log(`[AppManager] skipping disabled service ${m.id}`); continue; }
-      if (this.skipBlocked(m, 'service')) continue;
-      console.log(`[AppManager] starting service ${m.id}`);
-      this.startService(m.id).catch((err) => {
-        console.error(`[AppManager] service ${m.id} failed to start: ${(err as Error).message}`);
-      });
-    }
-    // Auto-start non-service apps that declared autoStart=true (e.g. Settings,
-    // whose content providers /api/data/{theme,workspaces,layouts} are read
-    // by the shell SSR and every iframe-side OsClient). Without this they 404
-    // on every cold load until the user happens to open the app manually.
-    for (const m of this.registry.getAll()) {
-      if (m.componentType === 'service') continue; // already handled above
-      if (!m.autoStart) continue;
-      if (!this.isEnabled(m.id)) { console.log(`[AppManager] skipping disabled autoStart ${m.id}`); continue; }
-      if (this.skipBlocked(m, 'autoStart')) continue;
-      console.log(`[AppManager] auto-starting ${m.id}`);
-      this.start(m.id).catch((err) => {
-        console.error(`[AppManager] autoStart ${m.id} failed: ${(err as Error).message}`);
-      });
-    }
+    // D3: every enabled service, then every autoStart app (supervisor/).
+    await this.supervisor.startServices();
 
     // The local OCI registry is seeded with @aura/* by the shell after init()
     // (packages/shell/src/lib/sdkBootstrap.ts — every boot, skips by digest,
@@ -2078,7 +1396,7 @@ export class AppManager {
           module.runner.onExit(o.instanceId, (code) => this.handleUnexpectedExit(o.instanceId, o.appId, code));
           if (!inst.preview && o.tokenNonce) {
             this.providers.registerInstance(inst, manifest);
-            this.interfaces.registerInstance(inst, manifest);
+            this.interfaceWriter.registerInstance(inst, manifest);
           }
         } else {
           // Manifest gone (app uninstalled mid-restart). Skip adoption — without
@@ -2135,7 +1453,7 @@ export class AppManager {
         console.log('[AppManager] reconcile: surviving containers adopted');
         await this.reconcileSurvivors();
         await this.stopTokenlessSurvivors();
-        if (this.appHostsReady) {
+        if (this.catalog.hostsReady) {
           await this.settleAdoptedSlots().catch((err) => console.warn(`[AppManager] app host slots after adoption: ${(err as Error).message}`));
         }
       } finally { this.adoptionRetry = null; }
@@ -2175,10 +1493,7 @@ export class AppManager {
    * fresh instance against the latest @aura/core code.
    */
   dispose(): void {
-    if (this.reconcileTimer) {
-      clearInterval(this.reconcileTimer);
-      this.reconcileTimer = null;
-    }
+    this.supervisor.dispose();
   }
 
   /**
@@ -2328,67 +1643,13 @@ export class AppManager {
     try { return await run; } finally { if (this.maintenanceBusy.get(appId) === run) this.maintenanceBusy.delete(appId); }
   }
 
-  /**
-   * Start a preview (Track P): the prepared tree `appDir` (a patch workspace,
-   * `workspace` relative to the root dataDir) as a separate instance of
-   * `appId` for `owner`, with its own App Host slot, on a copy of that user's
-   * data of the app. The running app and its data are untouched; nothing is
-   * installed. A preview of the same app and user is replaced.
-   */
-  async startPreview(appId: string, opts: { appDir: string; workspace: string; owner: string }): Promise<string> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    for (const old of this.previewsOf(appId, opts.owner)) await this.stopPreview(old.instanceId);
-    const instanceId = await this.spawnInstance(appId, { inPool: false, preview: { ...opts, dataFrom: this.previewDataSource(appId, opts.owner) } });
-    await this.claimHostSlot(appId, instanceId);
-    return instanceId;
-  }
+  async startPreview(appId: string, opts: { appDir: string; workspace: string; owner: string }): Promise<string> { return this.previews.startPreview(appId, opts); }
 
-  /** Running previews of an app (of one user). */
-  previewsOf(appId: string, owner?: string): AppInstance[] {
-    return this.getInstancesByApp(appId).filter((i) => i.preview && (owner === undefined || i.owner === owner));
-  }
+  previewsOf(appId: string, owner?: string): AppInstance[] { return this.previews.previewsOf(appId, owner); }
 
-  /** Stop a preview and remove its copy of the data. */
-  async stopPreview(instanceId: string): Promise<void> {
-    const inst = this.instances.get(instanceId);
-    if (!inst?.preview) throw new Error(`${instanceId} is not a preview`);
-    const manifest = this.registry.getById(inst.appId);
-    this.previewIdleSince.delete(instanceId);
-    try { await this.stop(instanceId); } catch { this.forceKill(instanceId); }
-    if (this.instances.has(instanceId)) this.forceKill(instanceId);
-    if (manifest) {
-      const dataDir = join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', inst.appId, instanceId);
-      rmSync(dataDir, { recursive: true, force: true });
-    }
-  }
+  async stopPreview(instanceId: string): Promise<void> { return this.previews.stopPreview(instanceId); }
 
-  /** Previews without a window since `idleMs` are stopped. Run by the reconciler. */
-  async reapIdlePreviews(now = Date.now(), idleMs = PREVIEW_IDLE_MS): Promise<string[]> {
-    const reaped: string[] = [];
-    for (const inst of [...this.instances.values()]) {
-      if (!inst.preview) continue;
-      if (this.getActivitiesByInstance(inst.instanceId).length > 0) { this.previewIdleSince.delete(inst.instanceId); continue; }
-      const since = this.previewIdleSince.get(inst.instanceId);
-      if (since === undefined) { this.previewIdleSince.set(inst.instanceId, now); continue; }
-      if (now - since < idleMs) continue;
-      await this.stopPreview(inst.instanceId).catch((err: unknown) => console.warn(`[AppManager] could not reap preview ${inst.instanceId}: ${(err as Error).message}`));
-      reaped.push(inst.instanceId);
-    }
-    return reaped;
-  }
-
-  /** The data a preview starts from: this user's instance of the app (not a preview or pool member), else the singleton's. */
-  private previewDataSource(appId: string, owner: string): string | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    const appData = join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId);
-    const mine = this.getInstancesByApp(appId).find((i) => !i.preview && !i.inPool && i.owner === owner);
-    for (const id of [mine?.instanceId, appId]) {
-      if (id && existsSync(join(appData, id))) return join(appData, id);
-    }
-    return null;
-  }
+  async reapIdlePreviews(now = Date.now(), idleMs = PREVIEW_IDLE_MS): Promise<string[]> { return this.previews.reapIdlePreviews(now, idleMs); }
 
   private async launch(appId: string, userId?: string): Promise<string> {
     const manifest = this.registry.getById(appId);
@@ -2453,228 +1714,14 @@ export class AppManager {
 
   // -------- Intent dispatch (Android startActivity(intent) equivalent) --------
 
-  /**
-   * Resolve and start an intent. An explicit intent (`intent.appId` set)
-   * goes straight to that app — no filter match needed, `noHandler` only when
-   * the app isn't installed. An implicit intent is resolved against the
-   * `intentFilters`: exactly one top-scored handler is auto-started; several
-   * top-tied ones return `disambiguation` so the shell can present a chooser
-   * (re-send with `appId` set to the pick); none returns `noHandler`.
-   *
-   * Which instance receives it (`pickIntentInstance`):
-   *   • `intent.instanceId` — exactly that running instance of the app;
-   *   • `flags: ['NEW_INSTANCE']` — a fresh one (`instanceMode: 'multi'` only);
-   *   • otherwise what the launcher does on an icon click: a running instance
-   *     is reused when the app reuses instances (single-instance apps, and
-   *     multi/multi apps with `defaultLaunch: 'new-activity'`), else `start()`.
-   * A bad combination or an unknown instance throws `IntentError`.
-   *
-   * Every handler receives the intent; how depends on its shape:
-   *   • `activityMode: 'multi'` — a new activity is opened; `extras` arrive as
-   *     `onActivityCreate`'s `data` (unchanged contract) and the full intent
-   *     rides along as the additive `intent` field.
-   *   • everything else (`activityMode: 'none'` apps, `componentType:
-   *     'service'`) — the instance is started (services via `startService`)
-   *     or reused when already running, then `onIntent { intent, newInstance }`
-   *     is posted to it. Android's `onNewIntent` / `onStartCommand`: a
-   *     running single instance receives every later intent the same way.
-   *
-   * The handler's reply may also carry
-   *   • `rejected: { code, message, hint?, status? }` — it declines the intent
-   *     (bad extras, a thing they name doesn't exist): no activity is opened,
-   *     an instance started only for this intent is stopped again, and the
-   *     result is `{ kind: 'rejected' }`;
-   *   • `noActivity: true` (onActivityCreate only) — it handled the intent
-   *     without a window (Android's `Theme.NoDisplay` trampoline): the
-   *     activity is not registered and the result has no `activityId`;
-   *   • `result: {…}` — returned to the caller as `result` (e.g. the id of
-   *     what the handler created, so a later intent can address it).
-   *
-   * `intentDelivered` reports whether the app answered that lifecycle call
-   * (false = hook not implemented or it failed; the app is still started).
-   */
-  async startIntent(intent: Intent, opts: LaunchUser = {}): Promise<
-    | { kind: 'started'; appId: string; instanceId: string; activityId?: string; intentDelivered: boolean; result?: Record<string, unknown> }
-    | { kind: 'rejected'; appId: string; instanceId: string; code: string; message: string; hint?: string; status: number }
-    | { kind: 'disambiguation'; candidates: IntentMatch[] }
-    | { kind: 'noHandler' }
-    | { kind: 'setup-required'; appId: string; state: OperationalBlock['details']['state']; error: OperationalBlock }
-  > {
-    let chosen: { appId: string };
-    if (intent.appId !== undefined) {
-      chosen = { appId: intent.appId };
-    } else {
-      const ranked = this.intents.resolve(intent);
-      if (ranked.length === 0) return { kind: 'noHandler' };
-
-      // Multiple equally-scored top candidates → ask the user.
-      const topScore = ranked[0]!.score;
-      const top = ranked.filter((m) => m.score === topScore);
-      if (top.length > 1) {
-        return { kind: 'disambiguation', candidates: top };
-      }
-      chosen = top[0]!;
-    }
-    const manifest = this.registry.getById(chosen.appId);
-    if (!manifest) return { kind: 'noHandler' };
-    // D108 A2: an app that may not start is an answer (show its setup or why), not a failed spawn.
-    // Only an app that declares setup/profiles reads anything more (the engine's gate).
-    const blocked = operationalBlock(manifest) ?? (declaredSetupKeys(manifest).length ? await this.setupRefusal(chosen.appId, manifest) : null);
-    if (blocked) return { kind: 'setup-required', appId: chosen.appId, state: blocked.details.state, error: blocked };
-
-    // Snapshot the app's instances first so the handler can tell a cold
-    // start (Android onCreate + intent) from a re-delivery (onNewIntent).
-    const before = new Set(this.getInstancesByApp(chosen.appId).map((i) => i.instanceId));
-    // …and the user-owned ones: a warm-pool member claimed for this intent is
-    // as new to the user as a fresh spawn, so a rejection hands it back too.
-    const beforeOwned = new Set(this.getInstancesByApp(chosen.appId).filter((i) => !i.inPool).map((i) => i.instanceId));
-    const instanceId = await this.pickIntentInstance(manifest, intent, opts.userId);
-    const userId = hookUser(this.instances, instanceId, opts.userId);
-
-    const rejected = async (r: IntentRejection) => {
-      // An instance that exists only because of this intent must not outlive
-      // its refusal — it would sit there with no window and no purpose.
-      if (!beforeOwned.has(instanceId) && this.getActivitiesByInstance(instanceId).length === 0) {
-        await this.stop(instanceId).catch((err: unknown) => {
-          console.warn(`[AppManager] intent rejected; stopping ${instanceId} failed: ${(err as Error).message}`);
-        });
-      }
-      return { kind: 'rejected' as const, appId: chosen.appId, instanceId, ...r };
-    };
-
-    if (manifest.activityMode === 'multi') {
-      const opened = await this.openActivityAndReport(instanceId, intent.extras, { intent, userId });
-      if (opened.rejected) return rejected(opened.rejected);
-      return {
-        kind: 'started', appId: chosen.appId, instanceId,
-        ...(opened.activity ? { activityId: opened.activity.activityId } : {}),
-        intentDelivered: opened.hookAnswered,
-        ...(opened.result ? { result: opened.result } : {}),
-      };
-    }
-    const reply = await this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onIntent', {
-      intent: intentPayload(intent),
-      newInstance: !before.has(instanceId),
-      ...(userId ? { userId } : {}),
-    });
-    const rejection = parseIntentRejection(reply);
-    if (rejection) return rejected(rejection);
-    const result = replyResult(reply);
-    return {
-      kind: 'started', appId: chosen.appId, instanceId,
-      intentDelivered: reply !== null && reply !== undefined,
-      ...(result ? { result } : {}),
-    };
-  }
-
-  /**
-   * The instance an intent lands on — see `startIntent`. Validates the
-   * intent-level launch fields first so a bad intent never starts anything.
-   */
-  private async pickIntentInstance(manifest: AppManifest, intent: Intent, userId?: string): Promise<string> {
-    const appId = manifest.id;
-    const flags = intent.flags ?? [];
-    const unknown = flags.filter((f) => !(INTENT_FLAGS as readonly string[]).includes(f));
-    if (unknown.length > 0) {
-      throw new IntentError(400, 'unknown-flag', `Unknown intent flag(s): ${unknown.join(', ')}`,
-        `Known flags: ${INTENT_FLAGS.join(', ')}.`);
-    }
-    const newInstance = flags.includes('NEW_INSTANCE');
-    if (newInstance && intent.instanceId !== undefined) {
-      throw new IntentError(400, 'conflicting-target',
-        'An intent cannot both target instanceId and ask for NEW_INSTANCE.',
-        'Drop one: instanceId reuses that instance, NEW_INSTANCE starts a fresh one.');
-    }
-
-    if (intent.instanceId !== undefined) {
-      const inst = this.instances.get(intent.instanceId);
-      if (!inst || inst.appId !== appId) {
-        throw new IntentError(404, 'no-such-instance',
-          `No instance "${intent.instanceId}" of ${appId}.`,
-          `List running instances with GET /api/apps/${appId}, or omit instanceId to let the OS pick.`);
-      }
-      if (inst.state === 'destroyed' || inst.state === 'error' || inst.state === 'destroying') {
-        throw new IntentError(409, 'instance-not-running',
-          `Instance "${intent.instanceId}" is ${inst.state}.`,
-          'Omit instanceId to let the OS pick, or send NEW_INSTANCE.');
-      }
-      if (!this.isEnabled(appId)) throw appDisabledError(appId);
-      if (inst.state === 'paused' || inst.state === 'stopped') await this.resume(inst.instanceId);
-      return inst.instanceId;
-    }
-
-    if (manifest.componentType === 'service') {
-      if (newInstance) {
-        throw new IntentError(409, 'single-instance',
-          `${appId} is a service; services run one instance, so NEW_INSTANCE cannot be honoured.`);
-      }
-      return this.startService(appId, { userId });
-    }
-    if (newInstance) {
-      if (manifest.instanceMode !== 'multi') {
-        throw new IntentError(409, 'single-instance',
-          `${appId} is single-instance (instanceMode='${manifest.instanceMode}'); NEW_INSTANCE cannot be honoured.`);
-      }
-      return this.start(appId, { userId });   // multi: always a fresh instance (warm-pool claim or spawn)
-    }
-    // Default: what the launcher does on an icon click (shell auraLaunchApp).
-    // A multi/multi app that launches into new activities reuses the first
-    // user-owned instance; warm-pool members are skipped (start() claims them
-    // properly). Single-instance reuse is start()'s own rule.
-    if (manifest.activityMode === 'multi' && manifest.instanceMode === 'multi' && manifest.defaultLaunch === 'new-activity') {
-      const reuse = this.getInstancesByApp(appId).find(
-        (i) => !i.inPool && i.state !== 'destroyed' && i.state !== 'error' && i.state !== 'destroying',
-      );
-      if (reuse) {
-        if (!this.isEnabled(appId)) throw appDisabledError(appId);
-        if (reuse.state === 'paused' || reuse.state === 'stopped') await this.resume(reuse.instanceId);
-        return reuse.instanceId;
-      }
-    }
-    return this.start(appId, { userId });
-  }
+  /** Resolve and start an intent (module `activities`: the resolution, the instance an intent lands on, its delivery). */
+  async startIntent(intent: Intent, opts: LaunchUser = {}): Promise<StartIntentResult> { return this.activities.startIntent(intent, opts); }
 
   // -------- Service component (Android Service equivalent) --------
 
-  /**
-   * Start a `componentType: 'service'` app's headless backend. Idempotent:
-   * if a service instance is already running we return its id. Services
-   * always use instanceMode='single' in practice — the registry rejects
-   * activity-style multi-instance for services via the Zod refinement —
-   * so the singleton check is sufficient.
-   *
-   * Crash recovery is handled by the existing reconciler tick (marks the
-   * stale instance 'error', then init/auto-restart logic kicks in via the
-   * usual orphan-reap + state transition path).
-   */
-  async startService(appId: string, opts: LaunchUser = {}): Promise<string> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`App not found: ${appId}`);
-    if (manifest.componentType !== 'service') {
-      throw new Error(`startService called for non-service app ${appId} (componentType='${manifest.componentType}')`);
-    }
-    if (!this.isEnabled(appId)) throw appDisabledError(appId);
-    const existing = this.getInstancesByApp(appId).find(
-      (i) => i.state !== 'destroyed' && i.state !== 'error',
-    );
-    if (existing) return existing.instanceId;
-    return this.spawnInstance(appId, { inPool: false, userId: opts.userId });
-  }
+  async startService(appId: string, opts: LaunchUser = {}): Promise<string> { return this.supervisor.startService(appId, opts); }
 
-  /**
-   * Stop a service instance. Thin wrapper over `stop()` that asserts the
-   * underlying app is actually a service — accidentally calling this on an
-   * activity-style app would skip its window-cleanup path and confuse the UI.
-   */
-  async stopService(instanceId: string): Promise<void> {
-    const inst = this.instances.get(instanceId);
-    if (!inst) return;
-    const manifest = this.registry.getById(inst.appId);
-    if (manifest && manifest.componentType !== 'service') {
-      throw new Error(`stopService called for non-service instance ${instanceId} (app=${inst.appId})`);
-    }
-    await this.stop(instanceId);
-  }
+  async stopService(instanceId: string): Promise<void> { return this.supervisor.stopService(instanceId); }
 
   /**
    * Spawn a fresh app instance and run the full lifecycle chain
@@ -2794,25 +1841,7 @@ export class AppManager {
     return { home, identity, contextEnv, ...(infra ? { infra } : {}) };
   }
 
-  /**
-   * The Context keys a running instance's app holds now (sidecar `envInherit`,
-   * stream C): the same rule as its start, never every key. `known`: every
-   * Context key name the instance could be asked for (the system Context and
-   * its declaration), so an inherited name that is a Context key is never
-   * taken from the parent container's own env instead.
-   */
-  async instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }> {
-    const inst = this.instances.get(instanceId);
-    const manifest = inst ? this.effectiveManifest(inst.appId) : undefined;
-    const known = new Set<string>(manifest?.context ?? []);
-    try { for (const e of await new ContextStore(this.dataDir).list()) known.add(e.key); } catch { /* names only; best effort */ }
-    if (!inst || !manifest) return { env: {}, known };
-    const user = inst.owner ?? (inst.inPool ? this.poolHomes.get(instanceId) || undefined : undefined);
-    const { env } = await grantedContextEnv({
-      appId: inst.appId, declared: manifest.context, ...(user ? { userId: user } : {}), instanceId,
-    }, this.context, 'sidecar-env');
-    return { env, known };
-  }
+  async instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }> { return this.sessions.instanceContext(instanceId); }
 
   /** The Home Resolver request of an app process (spawn, sidecars, the report). */
   private homeRequest(
@@ -2843,232 +1872,25 @@ export class AppManager {
     return isUserEnvironment({ appId }) || manifest.environmentScope === 'user' ? DEFAULT_OWNER_ID : undefined;
   }
 
-  /**
-   * The App Home of an installed app (the owner's admin operations: import,
-   * reset): `global`, or `userId`'s for a `user`-scope app. Resolved (and
-   * created, empty) like a start would; throws when it can't be (fail closed).
-   */
-  async resolveAppHome(appId: string, opts: { userId?: string } = {}): Promise<{ installationId: string; home: ResolvedHome; running: string[] }> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`unknown app: ${appId}`);
-    if (isUserEnvironment({ appId })) throw new HomeDeniedError('private-home-not-allowed', `${appId} has no App Home: its instances are user sessions (D69)`);
-    const installation = await this.installationRunAs(appId);
-    if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
-    const identity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: installation.runAs ?? 'root' });
-    const runtime = await this.resolveRuntime(appId, manifest, { sourceMode: this.sourceModeOf(appId)?.mode ?? 'closed' });
-    const user = manifest.environmentScope === 'user' ? opts.userId ?? DEFAULT_OWNER_ID : undefined;
-    const home = await this.homes.resolve(this.homeRequest(appId, manifest, installation.installationId, identity, runtime.capabilities, user));
-    const running: string[] = [];
-    for (const inst of this.instances.values()) {
-      if (inst.appId !== appId) continue;
-      const h = this.instanceHomes.get(inst.instanceId) ?? await this.appHomeOf(inst.instanceId);
-      if (!h || h.hostPath === home.hostPath) running.push(inst.instanceId);
-    }
-    return { installationId: installation.installationId, home, running };
-  }
+  async resolveAppHome(appId: string, opts: { userId?: string } = {}): Promise<{ installationId: string; home: ResolvedHome; running: string[] }> { return this.sessions.resolveAppHome(appId, opts); }
 
-  /**
-   * Stream J (D74, D79, J.2–J.5): the kernel's decision for a session in a
-   * running instance: its identity, home, base env and account files. The
-   * runtime only executes it (SandboxRunner `openSession`).
-   *
-   *   no user (the instance itself)   `app` only, as the app's identity
-   *   private, ephemeral              the user's D70 uid/gid and only their own group
- *                                   (no app group, owner answer 2); the Home Resolver
-   *                                   checks the runtime, the user and a
-   *                                   non-root target (J.5); a member needs
-   *                                   `app.jump:<installationId>`
-   *   app                             the app's uid/gid and App Home (D79): the
-   *                                   owner, or a member with `app.jump`; a root
-   *                                   instance is the owner's only
-   *   root tab                        uid 0 with Docker's default set, the user's
-   *                                   Private Home and the Docker socket, only in
-   *                                   the user's own Terminal instance (J.6; the
-   *                                   shell checked the approved grant)
-   *
-   * The target counts as root unless BOTH the running instance and its
-   * installation say `runAs: app` (the runtime flag `identity: enforced` is
-   * static, phase5b P-2).
-   */
-  async sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext> {
-    const inst = this.instances.get(instanceId);
-    const manifest = inst ? this.registry.getById(inst.appId) : undefined;
-    if (!inst || !manifest) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${instanceId}`);
-    const installation = await this.installationRunAs(inst.appId);
-    if (!installation) throw new HomeDeniedError('installation-unresolved', `${inst.appId} has no recorded installation`);
-    const nonRoot = inst.runAs === 'app' && installation.runAs === 'app' && !!inst.uid && !!inst.gid;
-    const app = nonRoot ? { uid: inst.uid!, gid: inst.gid! } : { uid: 0, gid: 0 };
-    const appAccount: PasswdEntry[] = nonRoot ? [{ name: identityAccountName({ ...app, range: 'app' }, installation.installationId), uid: app.uid, gid: app.gid, gecos: 'AuraOS app' }] : [];
-    const runtime = this.runnerOf(instanceId).capabilities();
-    // D94 IC-5 (the H5-3 session hook): a session's env is built here, not inherited from the
-    // container, so the infrastructure defaults this instance was started with (and whose render it
-    // has mounted) come along; an instance adopted after a shell restart gets them at its next start.
-    // Non-secret only; a user's own credentials stay theirs (BT-I).
-    const base = { ...infraEnvFor(this.instanceInfra?.get(instanceId)), HOME: '/home/aura', SHELL: '/bin/bash', TMPDIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
-    const files = (accounts: PasswdEntry[]) => ({
-      passwd: renderPasswd(BASE_PASSWD, accounts),
-      group: renderGroup(BASE_GROUP, accounts.map((a) => ({ name: a.name, gid: a.gid }))),
-    });
+  async sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext> { return this.sessions.sessionContext(instanceId, req); }
 
-    const user = req.caller.user;
-    if (!user) {
-      if (req.mode !== 'app' || req.caller.root) throw new HomeDeniedError('not-authorized', 'a session without a human user runs as the app only');
-      const name = appAccount[0]?.name ?? 'root';
-      return {
-        kind: 'app', home: { mode: 'app', hostPath: null }, uid: app.uid, gid: app.gid, groups: [],
-        env: { ...base, USER: name, LOGNAME: name }, ...(nonRoot ? files(appAccount) : {}),
-      };
-    }
-    const principal = { userId: user.userId, role: user.role };
-    const homeReq = {
-      installationId: installation.installationId, environmentScope: manifest.environmentScope ?? 'global',
-      userId: user.userId, principal, appIdentity: app, runtime,
-    } as const;
+  openSessions(): RuntimeSessionInfo[] { return this.sessions.openSessions(); }
 
-    // A Terminal instance is its owner's session host (D69, P5-4): nobody else enters it, in any mode,
-    // whatever app.jump they hold (another user's sessions and Private Home live there).
-    if (isUserEnvironment(inst) && inst.owner !== user.userId) {
-      throw new HomeDeniedError('not-authorized', 'a Terminal instance is entered only by its own user');
-    }
-    if (req.caller.root) {
-      // J.6: only into the user's own Terminal instance, its session context (P5-4).
-      if (!isUserEnvironment(inst) || inst.owner !== user.userId || inst.inPool) {
-        throw new HomeDeniedError('not-authorized', 'a root tab opens only in your own Terminal instance');
-      }
-      const home = await this.homes.resolve({ ...homeReq, executionContext: 'user-environment' });
-      return {
-        kind: 'root', home: { mode: 'private', hostPath: home.hostPath }, uid: 0, gid: 0, groups: [],
-        env: { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
-      };
-    }
+  async endSession(sessionId: string): Promise<boolean> { return this.sessions.endSession(sessionId); }
 
-    if (user.role !== 'owner' && !(await this.mayJumpApp(user.userId, installation.installationId))) {
-      throw new HomeDeniedError('not-authorized', `user ${user.userId} holds no app.jump grant for ${inst.appId}`);
-    }
-    const home = await this.homes.resolve({ ...homeReq, executionContext: 'jump', jumpHomeMode: req.mode });
-    if (req.mode === 'app') {
-      if (!nonRoot && user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'an app session into a root instance is the owner\'s only');
-      const name = appAccount[0]?.name ?? 'root';
-      return {
-        kind: 'app', home: { mode: 'app', hostPath: null }, uid: app.uid, gid: app.gid, groups: [],
-        env: { ...base, USER: name, LOGNAME: name }, ...(nonRoot ? files(appAccount) : {}), userId: user.userId,
-      };
-    }
-    const id = await this.userLinuxIdentity(user.userId);
-    if (!id) throw new HomeDeniedError('identity-unresolved', `user ${user.userId} has no active Linux identity`);
-    if (id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', 'a user identity is never root');
-    // The same passwd name as the user's own Terminal (stream T: the username, else user-<uid>).
-    const name = identityAccountName({ ...id, range: user.userId === DEFAULT_OWNER_ID ? 'owner' : 'user', userId: user.userId }, null);
-    const accounts: PasswdEntry[] = [...appAccount.filter((a) => a.uid !== id.uid), { name, uid: id.uid, gid: id.gid, gecos: 'AuraOS user' }];
-    return {
-      kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? home.hostPath : null },
-      // Owner answer 2: only the user's own group. Jump authorization never implies the app's group;
-      // --home app is the way to act as the app, and authorized access to app files is a mount (D80, 5b).
-      uid: id.uid, gid: id.gid, groups: [id.gid],
-      env: { ...base, USER: name, LOGNAME: name }, ...files(accounts), userId: user.userId,
-    };
-  }
-
-  /** A human user's active D70 identity and its account name (the username, stream T), or null. */
-  private async userLinuxIdentity(userId: string): Promise<{ uid: number; gid: number; account?: string } | null> {
-    const auth = this.auth();
-    const r = await auth.identity.getUser(userId);
-    if (!r || r.state !== 'active') return null;
-    const account = await auth.users.getUser(userId).catch(() => null);
-    return { uid: r.uid, gid: r.gid, ...(account?.username ? { account: account.username } : {}) };
-  }
-
-  /** The open in-environment sessions of every runtime with the `sessions` group (stream J; never persisted). */
-  openSessions(): RuntimeSessionInfo[] {
-    return this.modulesWith('sessions').flatMap((m) => m.sessions.list());
-  }
-
-  /** Ends one open session through the runtime that holds it (also the D107-a teardown of a revoked Private Home). */
-  async endSession(sessionId: string): Promise<boolean> {
-    for (const m of this.modulesWith('sessions')) {
-      if (!m.sessions.list().some((r) => r.sessionId === sessionId)) continue;
-      return m.sessions.end(sessionId).catch(() => false);
-    }
-    return false;
-  }
-
-  /** Ends the open root tabs of an instance (or every one): `aura root end`, Settings End. */
-  async endRootSessions(instanceId?: string): Promise<string[]> {
-    const ended: string[] = [];
-    for (const r of this.openSessions()) {
-      if (r.kind !== 'root' || (instanceId && r.instanceId !== instanceId)) continue;
-      if (await this.endSession(r.sessionId)) ended.push(r.sessionId);
-    }
-    return ended;
-  }
-
-  /** D79/D82: a member's `app.jump:<installationId>` grant (the owner needs none). */
-  private async mayJumpApp(userId: string, installationId: string): Promise<boolean> {
-    return !!(await this.auth().grants.get({ kind: 'user', id: userId }, appJumpPermission(installationId)));
-  }
+  async endRootSessions(instanceId?: string): Promise<string[]> { return this.sessions.endRootSessions(instanceId); }
 
   /** The home each running instance was started with (shell view; never in a public API). */
   private readonly instanceHomes = new Map<string, ResolvedHome>();
 
-  /**
-   * The App Home of a running instance: what it was started with, or (adopted
-   * after a shell restart) what the resolver decides for it again. Null when
-   * it can't be resolved: callers fail closed.
-   */
-  async appHomeOf(instanceId: string): Promise<ResolvedHome | null> {
-    const known = this.instanceHomes.get(instanceId);
-    if (known) return known;
-    const inst = this.instances.get(instanceId);
-    const manifest = inst ? this.registry.getById(inst.appId) : undefined;
-    if (!inst || !manifest) return null;
-    try {
-      const installation = await this.installationRunAs(inst.appId);
-      if (!installation) return null;
-      const runtime = await this.resolveRuntime(inst.appId, manifest, { sourceMode: this.sourceModeOf(inst.appId)?.mode ?? 'closed' });
-      const identity = { uid: inst.uid ?? 0, gid: inst.gid ?? 0 };
-      const user = inst.owner ?? (inst.inPool ? this.poolHomes.get(instanceId) || undefined : undefined);
-      // D107-a: an adopted instance that runs as its user (`runAs: user`) is a user environment (its Private Home).
-      const home = await this.homes.resolve(this.homeRequest(inst.appId, manifest, installation.installationId, identity, runtime.capabilities, user, !!inst.preview,
-        isUserEnvironment({ appId: inst.appId }) || inst.runAs === 'user'));
-      this.instanceHomes.set(instanceId, home);
-      return home;
-    } catch (err) {
-      console.warn(`[AppManager] ${instanceId}: its home can't be resolved: ${(err as Error).message}`);
-      return null;
-    }
-  }
+  async appHomeOf(instanceId: string): Promise<ResolvedHome | null> { return this.sessions.appHomeOf(instanceId); }
 
-  /**
-   * The installation record a start reads its runAs (P5-3) and its App Home
-   * (D65) from. Null when the app has none (not migrated yet): the start then
-   * fails closed in `spawnContext`. A record that can't be READ fails the
-   * start too: an `app` installation must never start as root because Valkey
-   * hiccuped.
-   */
   async installationRunAs(appId: string): Promise<{
     installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration; runAsJournal?: string;
-  } | null> {
-    // An app discovered moments ago (scaffold, clone) gets its record from the
-    // background sync; `ensureInstallation` records it now rather than fail the first start (D65).
-    let inst;
-    try { inst = (await this.ensureInstallation(appId)).installation; }
-    catch (err) {
-      throw new Error(`${appId}: its installation record can't be read (${(err as Error).message}); not started, since how it runs is unknown`);
-    }
-    return inst ? {
-      installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
-      ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
-    } : null;
-  }
+  } | null> { return this.sessions.installationRunAs(appId); }
 
-  /**
-   * The inputs of the run-as migration of an installed app to `runAs`
-   * (identity/runAsOwnership.ts; owner decision 5-main, run-as reversible):
-   * its managed storage (instance data dirs, App Homes, dev caches) and both
-   * identities. The flip to `app` allocates the app identity, as its first
-   * app start would. A System Terminal is refused: its instances run as
-   * their user (stream T), never by runAs.
-   */
   /**
    * The instances that mount `appId`'s data (a sidecar consumer counts as its
    * instance), the app's own instances left out: what a change of its data's
@@ -3079,27 +1901,7 @@ export class AppManager {
     return this.mounts.dataConsumers(appId);
   }
 
-  async runAsOwnershipInput(appId: string, runAs: AppRunAs): Promise<RunAsOwnershipInput & { runAsMigration?: AppRunAsMigration }> {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) throw new Error(`unknown app: ${appId}`);
-    if (isUserEnvironment({ appId })) throw new Error(`${appId}: its instances run as their user (stream T); run-as does not apply`);
-    const installation = await this.installationRunAs(appId);
-    if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
-    const current = installation.runAs ?? 'root';
-    const appIdentity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: 'app' });
-    const root = { uid: 0, gid: 0 };
-    const app = { uid: appIdentity.uid, gid: appIdentity.gid };
-    const previous = installation.runAsJournal ? ownershipJournalPath(this.dataDir, installation.runAsJournal) : null;
-    return {
-      appId, installationId: installation.installationId, runAs,
-      appDataRoot: join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId), appDir: manifest.appDir,
-      devServed: manifest.runtime !== 'raw' && serveState(manifest.appDir, manifest).mode !== 'prod',
-      appHomes: installationAppHomes(this.dataDir, installation.installationId),
-      from: current === 'app' ? app : root, to: runAs === 'app' ? app : root,
-      previousJournal: previous,
-      ...(installation.runAsMigration ? { runAsMigration: installation.runAsMigration } : {}),
-    };
-  }
+  async runAsOwnershipInput(appId: string, runAs: AppRunAs): Promise<RunAsOwnershipInput & { runAsMigration?: AppRunAsMigration }> { return this.sessions.runAsOwnershipInput(appId, runAs); }
 
   /** The last start of each app under `runAs: app` (the privilege review), since this shell started. */
   private readonly appStarts = new Map<string, { at: string; ok: boolean; error?: string }>();
@@ -3112,18 +1914,11 @@ export class AppManager {
    * dry-run report lists) are applied for the instance. Throws: a start that
    * can't be prepared fails visibly.
    */
-  /** The dependencies of an app that must not install them itself, by the throwaway builder. */
-  private async provisionInBuilder(appId: string, manifest: AppManifest, appDir: string): Promise<void> {
-    if (!needsProvisioning(appDir, manifest.runtime === 'raw' ? 'raw' : 'astro')) return;
-    const r = await this.provisionApp(appId, { appDir });
-    if (!r.ok) throw new Error(`${appId}: its dependencies could not be installed by the builder: ${r.output.trim().split('\n').slice(-5).join(' | ')}`);
-  }
-
   private async prepareNonRootStart(
     appId: string, manifest: AppManifest, appDir: string, instanceDataDir: string, identity: SpawnIdentity, installationId: string | null,
     home: ResolvedHome | undefined,
   ): Promise<void> {
-    await this.provisionInBuilder(appId, manifest, appDir);
+    await this.builds.provisionInBuilder(appId, manifest, appDir);
     // The System Terminal's data is its server's (stream T2, a Terminal refinement of the user environment):
     // the Terminal service uid, the user's gid (whose it is).
     const owner = appId === TERMINAL_APP_ID && isSessionIdentity(identity)
@@ -3200,7 +1995,7 @@ export class AppManager {
       });
       if (spawnCtx.home) this.instanceHomes.set(instanceId, spawnCtx.home);
       if (spawnCtx.infra) this.instanceInfra?.set(instanceId, spawnCtx.infra); else this.instanceInfra?.delete(instanceId);
-      if (spawnCtx.home?.kind === 'private' && spawnCtx.home.hostPath) this.seedPrivateHome(spawnCtx.home.hostPath);
+      if (spawnCtx.home?.kind === 'private' && spawnCtx.home.hostPath) seedPrivateHome(spawnCtx.home.hostPath);
       if (opts.inPool) this.poolHomes.set(instanceId, this.poolHomeUser(appId, manifest) ?? '');
       const appDir = opts.preview?.appDir ?? manifest.appDir;
       // A session host's data is its user's: never another user's (stream T).
@@ -3213,7 +2008,7 @@ export class AppManager {
       }
       if (spawnCtx.identity?.approvedRoot) {
         // Temporary build privileges stay in the throwaway builder: an approved root app never installs itself.
-        await this.provisionInBuilder(appId, manifest, appDir);
+        await this.builds.provisionInBuilder(appId, manifest, appDir);
       }
       if (isNonRootIdentity(spawnCtx.identity)) {
         nonRoot = spawnCtx.identity;
@@ -3228,7 +2023,7 @@ export class AppManager {
       // A user's session host runs from its current production build only (owner, 2026-11-26): built
       // here when it is not, through the one build path; never a dev server, Developer Mode or not.
       // The owner's explicit dev run of the Terminal is a Preview (its own workspace, its own caches).
-      if (isUserEnvironment({ appId }) && !opts.preview) await this.ensureProductionBuild(appId, manifest);
+      if (isUserEnvironment({ appId }) && !opts.preview) await this.builds.ensureProductionBuild(appId, manifest);
       const ident = spawnCtx.identity ?? { uid: 0, gid: 0 };
       this.upsertInstance(instanceId, appId, {
         runAs: isSessionIdentity(nonRoot) ? 'user' : nonRoot ? 'app' : 'root', uid: ident.uid, gid: ident.gid,
@@ -3313,7 +2108,7 @@ export class AppManager {
     // Called unconditionally: InterfaceRegistry applies the warm-pool rule
     // itself, so it is stated once instead of repeated at all four of its
     // register call sites.
-    if (spawned && !opts.preview) this.interfaces.registerInstance(spawned, manifest);
+    if (spawned && !opts.preview) this.interfaceWriter.registerInstance(spawned, manifest);
     // Register content providers ONLY for user-owned instances. If pool
     // members claimed /api/data/<authority>/* routes, multiple pool entries
     // would compete and the route would point at an instance the user
@@ -3356,6 +2151,30 @@ export class AppManager {
       .catch(() => undefined);
   }
 
+  /**
+   * Defensive auto-claim (the activities `claimPoolMember` port): opening an
+   * activity on a pool member is an implicit hand-off. Without this flip the
+   * Process Manager would hide the parent (inPool filter) and the activity
+   * would appear orphaned. Also schedules a refill so the pool stays at target
+   * size. False when the instance is not a pool member.
+   */
+  private async claimPoolMember(instanceId: string, userId?: string): Promise<boolean> {
+    const inst = this.instances.get(instanceId);
+    const manifest = inst ? this.registry.getById(inst.appId) : undefined;
+    if (!inst?.inPool || !manifest) return false;
+    inst.inPool = false;
+    inst.owner = userId ?? DEFAULT_OWNER_ID;
+    this.savePoolIds();
+    this.providers.registerInstance(inst, manifest);
+    this.interfaceWriter.registerInstance(inst, manifest);
+    OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: inst.state, port: inst.port });
+    this.noteRespawn();
+    console.log(`[AppManager] pool: auto-claimed ${inst.instanceId} (activity open on pool member)`);
+    this.scheduleRefill(inst.appId);
+    await this.notifyAssigned(inst);
+    return true;
+  }
+
   private claimFromPool(appId: string, userId?: string): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
@@ -3383,7 +2202,7 @@ export class AppManager {
       const manifest = this.registry.getById(appId);
       if (manifest) {
         this.providers.registerInstance(inst, manifest);
-        this.interfaces.registerInstance(inst, manifest);
+        this.interfaceWriter.registerInstance(inst, manifest);
       }
       // Informational state-changed event so the Process Manager picks up the
       // newly visible instance (it filters by !inPool, so this is effectively
@@ -3417,12 +2236,6 @@ export class AppManager {
     return this.setup.check(appId, manifest, { installationId: opts.installationId, ...(opts.maintenance ? { maintenance: opts.maintenance } : {}) });
   }
 
-  /** The setup gate's refusal of a declaring app (startIntent), or null. */
-  private async setupRefusal(appId: string, manifest: AppManifest): Promise<OperationalBlock | null> {
-    const d = await this.startGate(appId, manifest, { installationId: await this.installationIdOf(appId) });
-    return d.ok ? null : d.block;
-  }
-
   /** The manifest a spawn uses (D108): the gate-validated effective view of a declaring app, else the base. */
   private async setupView<M extends AppManifest>(appId: string, base: M, maintenance?: MaintenanceReason): Promise<{ manifest: M; digest: string | null; declares: boolean; home?: 'app' | 'private' }> {
     if (!this.setup || declaredSetupKeys(base).length === 0) return { manifest: base, digest: null, declares: false };
@@ -3433,44 +2246,11 @@ export class AppManager {
       : { manifest: base, digest: null, declares: true };
   }
 
-  /**
-   * The supervisor loops (boot services, autoStart, warm pools, enable, respawn) skip an app the
-   * start gate refuses, instead of spawning it to fail (D108 A2). The gate itself is in `spawnContext`.
-   */
-  private skipBlocked(manifest: AppManifest, loop: string): boolean {
-    const blocked = operationalBlock(manifest) ?? (this.setup ? this.setup.knownBlock(manifest.id) : setupEngineMissing(manifest));
-    if (blocked) console.log(`[AppManager] ${loop}: skipping ${manifest.id} (${blocked.error}): ${blocked.message}`);
-    return blocked !== null;
-  }
+  /** D3: the supervisor's A2 skip, for the facade and lifecycle loops (enable, respawn). */
+  private skipBlocked(manifest: AppManifest, loop: string): boolean { return this.supervisor.skipBlocked(manifest, loop); }
 
-  private scheduleRefill(appId: string): void {
-    // Never top up the warm pool for an app that is being uninstalled — else
-    // the reconciler respawns instances after we've killed them all.
-    if (this.uninstalling.has(appId) || this.maintenanceBusy.has(appId)) return;
-    const manifest = this.registry.getById(appId);
-    if (!manifest || manifest.warmPool <= 0 || manifest.instanceMode !== 'multi'
-      // D107-a: an app with its user's Private Home has no pool (known once its gate validated it).
-      || this.setup?.effectiveHome?.(appId) === 'private' || this.skipBlocked(manifest, 'pool refill')) return;
-    const target   = manifest.warmPool;
-    const inPool   = this.countPool(appId);
-    const inFlight = this.refillInFlight.get(appId) ?? 0;
-    if (inPool + inFlight >= target) return;
-
-    this.refillInFlight.set(appId, inFlight + 1);
-    void this.spawnInstance(appId, { inPool: true })
-      .then((instanceId) => {
-        console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
-      })
-      .catch((err) => {
-        if (err instanceof PrivateHomePoolSkip) return;   // not a failure: such an app has no pool
-        console.warn(`[AppManager] pool: refill spawn for ${appId} failed: ${(err as Error).message}`);
-      })
-      .finally(() => {
-        const n = (this.refillInFlight.get(appId) ?? 1) - 1;
-        if (n <= 0) this.refillInFlight.delete(appId);
-        else this.refillInFlight.set(appId, n);
-      });
-  }
+  /** D3: a warm-pool refill request from the lifecycle paths (start, the pool hand-off, enable). */
+  private scheduleRefill(appId: string): void { this.supervisor.scheduleRefill(appId); }
 
   /**
    * Which instances are idle warm-pool members, kept across shell restarts
@@ -3514,53 +2294,9 @@ export class AppManager {
     } catch { return new Set(); }
   }
 
-  /** Number of currently-idle pool members for an app. Used by Process Manager. */
-  countPool(appId: string): number {
-    let n = 0;
-    for (const i of this.instances.values()) {
-      if (i.appId === appId && i.inPool) n++;
-    }
-    return n;
-  }
+  countPool(appId: string): number { return this.supervisor.countPool(appId); }
 
-  /**
-   * D82 disable (I.2): end what a user still runs as an interactive session,
-   * outside the login store: their System Terminal instances (and pool
-   * members warmed for them, stream T) and their jump sessions (stream J).
-   * Their other app instances keep running and nothing is deleted (D83 §4,
-   * D86 M-Q1); with the login revoked nobody reaches them. Contract:
-   * `UserSessionEnders` (auth/identityContracts.ts).
-   */
-  async endUserSessions(userId: string): Promise<UserSessionsEnded> {
-    const terminals = [...this.instances.values()].filter((i) => isUserEnvironment(i)
-      && (i.owner === userId || (i.inPool && this.poolHomes.get(i.instanceId) === userId)));
-    let stopped = 0;
-    for (const inst of terminals) {
-      try {
-        await this.stop(inst.instanceId);
-        stopped++;
-      } catch (err) {
-        console.warn(`[AppManager] could not stop ${inst.instanceId} of a disabled user: ${(err as Error).message}`);
-      }
-    }
-    return { terminals: stopped, terminalsFailed: terminals.length - stopped, jumpSessions: await this.endJumpSessionsOf(userId) };
-  }
-
-  /**
-   * The user's open jump sessions (stream J's session broker), ended: every
-   * session opened as that user, in any instance and home mode. The count of
-   * those the broker ended; one it could not end is logged (its instance's
-   * stop or the broker's reaper still ends it).
-   */
-  private async endJumpSessionsOf(userId: string): Promise<number | null> {
-    let ended = 0;
-    for (const r of this.openSessions()) {
-      if (r.userId !== userId) continue;
-      if (await this.endSession(r.sessionId)) ended++;
-      else console.warn(`[AppManager] could not end jump session ${r.sessionId} of a disabled user`);
-    }
-    return ended;
-  }
+  async endUserSessions(userId: string): Promise<UserSessionsEnded> { return this.sessions.endUserSessions(userId); }
 
   /**
    * Stop an instance (`reason` reaches the app's stop hooks as `x-aura-stop-reason`;
@@ -3577,10 +2313,10 @@ export class AppManager {
 
     // Deregister content providers (so /api/data/<authority> stops resolving)
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
-    this.interfaces.unregisterInstance(inst);
+    this.interfaceWriter.unregisterInstance(inst);
 
     // Close all activities first (purely OS-side cleanup — app's onDestroy will run anyway)
-    this.purgeActivitiesOfInstance(instanceId);
+    this.activities.purgeActivitiesOfInstance(instanceId);
 
     this.transition(instanceId, appId, 'pausing', port);
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onPause', { reason }).catch(() => undefined);
@@ -3615,7 +2351,7 @@ export class AppManager {
     this.instanceHomes.delete(instanceId);
     this.instanceInfra?.delete(instanceId);
     this.fsm.delete(instanceId);
-    this.nextActivityNum.delete(instanceId);
+    this.activities.forgetInstance(instanceId);
   }
 
   /** Stop ALL instances of an app. */
@@ -3671,8 +2407,8 @@ export class AppManager {
     const appId = inst.appId;
     const port = this.runnerOf(instanceId).getPort(instanceId);
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
-    this.interfaces.unregisterInstance(inst);
-    this.purgeActivitiesOfInstance(instanceId);
+    this.interfaceWriter.unregisterInstance(inst);
+    this.activities.purgeActivitiesOfInstance(instanceId);
     // A force-kill runs no lifecycle hooks, so this is the only chance to
     // detach mounts before the instance record is dropped.
     this.mounts.forget(instanceId);
@@ -3695,7 +2431,7 @@ export class AppManager {
     this.instanceHomes.delete(instanceId);
     this.instanceInfra?.delete(instanceId);
     this.fsm.delete(instanceId);
-    this.nextActivityNum.delete(instanceId);
+    this.activities.forgetInstance(instanceId);
     this.noteRespawn();
   }
 
@@ -3724,52 +2460,21 @@ export class AppManager {
     return this.instances.get(instanceId);
   }
 
-  /** Filesystem root where every app lives. Forwarded from AppRegistry. */
-  getAppsDir(): string {
-    return this.registry.getAppsDir();
-  }
+  getAppsDir(): string { return this.catalog.getAppsDir(); }
 
   /** All three scope definitions. Used by NexusManager singleton. */
   /** The root dataDir (`/data`): scopes, mounts and patch workspaces live under it. */
   get rootDataDir(): string { return this.dataDir; }
 
-  /** Who may change the active copy's source (nexus/AppSource.ts). Null: not installed. */
-  sourceModeOf(appId: string): SourceModeInfo | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    return effectiveSourceMode(this.scopeRegistry.getById(manifest.scopeId), manifest);
-  }
+  sourceModeOf(appId: string): SourceModeInfo | null { return this.catalog.sourceModeOf(appId); }
 
-  /** Where the active copy of an app came from (its scope's install record); null for a copy Nexus did not install. */
-  installOriginOf(appId: string): InstallOrigin | null {
-    const manifest = this.registry.getById(appId);
-    if (!manifest) return null;
-    try {
-      const r = JSON.parse(readFileSync(installRecordPath(this.scopeRegistry.getById(manifest.scopeId).dataDir, appId), 'utf-8')) as Record<string, unknown>;
-      const str = (k: string) => (typeof r[k] === 'string' && r[k] ? { [k]: r[k] as string } : {});
-      return { id: appId, ...str('source'), ...str('ref'), ...str('sourceName'), ...str('remoteId') };
-    } catch { return null; }
-  }
+  installOriginOf(appId: string): InstallOrigin | null { return this.catalog.installOriginOf(appId); }
 
-  /**
-   * The registry credential to pull `image` with on behalf of an installed
-   * app, as an opaque short-lived handle (nexus resolvePullCredential), for
-   * whichever runtime pulls it (SidecarManager today). Null: pull anonymously.
-   */
-  pullCredentialFor(appId: string, image: string): Promise<PullCredential | null> {
-    // The resolver is nexus's, handed in by the composition root (D97: Execution does not import nexus).
-    if (!this.pullCredential) return Promise.resolve(null);
-    return this.pullCredential(this.installOriginOf(appId), image, (key) => new ContextStore(this.dataDir).get(key));
-  }
+  pullCredentialFor(appId: string, image: string): Promise<PullCredential | null> { return this.catalog.pullCredentialFor(appId, image); }
 
-  getScopeDefinitions(): ScopeDefinition[] {
-    return this.scopeRegistry.getAll();
-  }
+  getScopeDefinitions(): ScopeDefinition[] { return this.catalog.getScopeDefinitions(); }
 
-  /** The ScopeRegistry instance — used by shell API endpoints. */
-  getScopeRegistry(): ScopeRegistry {
-    return this.scopeRegistry;
-  }
+  getScopeRegistry(): ScopeRegistry { return this.catalog.getScopeRegistry(); }
 
   /** Per-instance data dir root. Mirror of the constructor arg. */
   getDataDir(): string {
@@ -3841,14 +2546,26 @@ export class AppManager {
    * registry because only AppManager knows the runners — the registry stays a
    * pure projection with no transport knowledge.
    */
-  listInterfaces(filter?: Parameters<InterfaceRegistry['list']>[0]): InterfaceView[] {
+  listInterfaces(filter?: Parameters<InterfaceCatalog['list']>[0]): InterfaceView[] {
     return this.interfaces.list(filter).map((v) => this.withUpstream(v));
   }
 
   /** Single best provider for a ref, `upstream` included. */
-  resolveInterface(ref: Parameters<InterfaceRegistry['resolve']>[0]): InterfaceView | null {
+  resolveInterface(ref: Parameters<InterfaceCatalog['resolve']>[0]): InterfaceView | null {
     const view = this.interfaces.resolve(ref);
     return view ? this.withUpstream(view) : null;
+  }
+
+  /** R1 (§5): an interface an instance opened at runtime (`POST /api/interfaces`); the shell never holds the writer. */
+  registerInterface(instanceId: string, iface: ProvidedInterface): InterfaceRegisterResult { return this.interfaceWriter.register(instanceId, iface); }
+
+  /** R1 (§5): drop a runtime registration (`DELETE /api/interfaces/<name>`). */
+  unregisterInterface(instanceId: string, name: string): boolean { return this.interfaceWriter.unregister(instanceId, name); }
+
+  /** R1 (§5): persist the custom interfaces and refresh the registry's custom layer (the custom store). */
+  saveCustomInterfaces(entries: CustomInterface[]): Promise<void> {
+    if (!this.customInterfaces) return Promise.reject(new Error('AppManager: no custom-interface store was handed in (initAppManager opts.customInterfaces)'));
+    return this.customInterfaces.save(entries);
   }
 
   private withUpstream(view: InterfaceView): InterfaceView {
@@ -3864,694 +2581,43 @@ export class AppManager {
     return Array.from(this.instances.values());
   }
 
-  /**
-   * Run `argv` inside the sandbox of one of the app's running instances
-   * (SandboxRunner.exec) — the app's own tools, HOME and logins. Pool warmers
-   * are skipped: they belong to no user yet. Rejects when no instance is
-   * running or its runner cannot exec.
-   */
-  async execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<{ instanceId: string; stdout: string; stderr: string }> {
-    const inst = this.getInstancesByApp(appId).find((i) => !i.inPool && this.runnerOf(i.instanceId).isRunning(i.instanceId));
-    if (!inst) throw new Error(`${appId} has no running instance`);
-    const runner = this.runnerOf(inst.instanceId);
-    if (!runner.exec) throw new Error(`${inst.instanceId}: its sandbox cannot run commands`);
-    return { instanceId: inst.instanceId, ...await runner.exec(inst.instanceId, argv, opts) };
-  }
+  async execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<{ instanceId: string; stdout: string; stderr: string }> { return this.sessions.execInApp(appId, argv, opts); }
 
-  // ----- Activity API -----
+  // ----- Activity API (module `activities`) -----
 
-  /**
-   * Open a new activity on an existing instance (Android-style: one app process,
-   * many UI screens). The OS allocates the activityId and may pass optional launch
-   * `data` to the app's `onActivityCreate` hook; the app can return an initial
-   * `path` (where the iframe should land) and `title`.
-   *
-   * Apps without the hook get activities transparently (default path `/`).
-   */
-  async openActivity(
-    instanceId: string,
-    data?: Record<string, unknown>,
-    opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
-  ): Promise<AppActivity> {
-    // No `intent` in opts ⇒ never declined/window-less, so always an activity.
-    return (await this.openActivityAndReport(instanceId, data, opts)).activity as AppActivity;
-  }
+  async openActivity(instanceId: string, data?: Record<string, unknown>, opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string }): Promise<AppActivity> { return this.activities.openActivity(instanceId, data, opts); }
+  async goBack(activityId: string): Promise<void> { return this.activities.goBack(activityId); }
+  navigateActivity(activityId: string, path: string, opts?: { title?: string; pushHistory?: boolean }): boolean { return this.activities.navigateActivity(activityId, path, opts); }
+  navigateBackTo(activityId: string, index: number): { ok: true; noop?: 'index-past-history'; historyLength: number } | null { return this.activities.navigateBackTo(activityId, index); }
+  setActivityBreadcrumb(activityId: string, mode: 'os' | 'off'): boolean { return this.activities.setActivityBreadcrumb(activityId, mode); }
 
-  /**
-   * `openActivity` plus whether the app answered `onActivityCreate`
-   * (`startIntent` reports that as `intentDelivered`). `opts.intent` is set
-   * only for intent launches and is forwarded as the additive `intent` field.
-   */
-  private async openActivityAndReport(
-    instanceId: string,
-    data?: Record<string, unknown>,
-    opts?: { stackParent?: string; intent?: Intent; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
-  ): Promise<{ activity: AppActivity; hookAnswered: boolean; rejected?: undefined; result?: Record<string, unknown> }
-    | { activity: null; hookAnswered: true; rejected?: IntentRejection; result?: Record<string, unknown> }> {
-    const inst = this.instances.get(instanceId);
-    if (!inst) throw new Error(`Instance not found: ${instanceId}`);
-    const manifest = this.registry.getById(inst.appId);
-    if (!manifest) throw new Error(`Manifest gone for ${inst.appId}`);
-    // Services are headless by contract — refusing openActivity here is the
-    // same invariant the Zod refinement enforces at manifest load (service ⇒
-    // activityMode='none'). The error message is callable-friendly: callers
-    // up the stack translate `service instances` to HTTP 409.
-    if (manifest.componentType === 'service') {
-      throw new Error(`service instances do not host activities (app=${inst.appId})`);
-    }
-    if (manifest.activityMode !== 'multi') {
-      throw new Error(`App ${inst.appId} does not support activities (activityMode='${manifest.activityMode}')`);
-    }
-    // Defensive auto-claim: opening an activity on a pool member is an
-    // implicit hand-off. Without this flip the Process Manager would hide
-    // the parent (inPool filter) and the activity would appear orphaned.
-    // Also schedules a refill so the pool stays at target size.
-    if (inst.inPool) {
-      inst.inPool = false;
-      inst.owner = opts?.userId ?? DEFAULT_OWNER_ID;
-      this.savePoolIds();
-      this.providers.registerInstance(inst, manifest);
-      this.interfaces.registerInstance(inst, manifest);
-      OsEventBus.emit('app:stateChanged', { instanceId: inst.instanceId, appId: inst.appId, state: inst.state, port: inst.port });
-      this.noteRespawn();
-      console.log(`[AppManager] pool: auto-claimed ${inst.instanceId} (activity open on pool member)`);
-      this.scheduleRefill(inst.appId);
-      await this.notifyAssigned(inst);
-    }
-    // A flight is asked for explicitly (opts.flight) or comes back as one
-    // after an OS restart. Flights have their own cap and don't count
-    // against maxActivitiesPerInstance (an app's popup is not a window).
-    const flightReq = opts?.flight ?? (opts?.restore?.presentation === 'flight' ? opts.restore.flight ?? {} : undefined);
-    if (flightReq) this.assertMayFly(inst.appId, manifest);
-    if (
-      !flightReq &&
-      manifest.maxActivitiesPerInstance > 0 &&
-      this.getActivitiesByInstance(instanceId).filter((a) => a.presentation !== 'flight').length >= manifest.maxActivitiesPerInstance
-    ) {
-      throw new Error(`Instance ${instanceId} reached maxActivitiesPerInstance=${manifest.maxActivitiesPerInstance}`);
-    }
+  // ─── Free-flight activities (module `flight`) ───────────────────────────
 
-    const restore = opts?.restore;
-    const activityId = this.allocateActivityId(instanceId, restore?.activityId);
-    const now = new Date();
+  updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null { return this.flight.updateFlight(activityId, patch, by); }
+  notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null { return this.flight.notifyFlight(activityId, notice, by); }
+  landFlight(activityId: string, by?: string): boolean { return this.flight.landFlight(activityId, by); }
+  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState { return this.flight.takeOffActivity(activityId, init, by); }
+  getFlights(): AppActivity[] { return this.flight.getFlights(); }
 
-    // Optional notification to the app. 404 / errors are silently ignored.
-    // `restore` (desktop session restore after an OS restart) carries the
-    // activity's previous id and the state the app saved for it.
-    const forUser = hookUser(this.instances, instanceId, opts?.userId);
-    const result = await this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onActivityCreate', {
-      activityId,
-      data,
-      ...(forUser ? { userId: forUser } : {}),
-      ...(opts?.intent ? { intent: intentPayload(opts.intent) } : {}),
-      ...(restore ? { restore: { previousActivityId: restore.previousActivityId, state: restore.savedState ?? null } } : {}),
-      ...(flightReq ? { presentation: 'flight' } : {}),
-    });
-    // Only an INTENT launch may be declined or handled window-less: a plain
-    // openActivity (launcher, "+ new window") always gets its window.
-    if (opts?.intent) {
-      const rejection = parseIntentRejection(result);
-      if (rejection) return { activity: null, hookAnswered: true, rejected: rejection };
-      if (result && typeof result === 'object' && (result as { noActivity?: unknown }).noActivity === true) {
-        const handled = replyResult(result);
-        return { activity: null, hookAnswered: true, ...(handled ? { result: handled } : {}) };
-      }
-    }
-    const handled = opts?.intent ? replyResult(result) : null;
-    // The caller's start path (e.g. a flight's own page); the app's hook wins.
-    let path = typeof opts?.path === 'string' && opts.path ? (opts.path.startsWith('/') ? opts.path : `/${opts.path}`) : '/';
-    let title: string | undefined;
-    let metadata: Record<string, unknown> | undefined;
-    let minimizable = false;
-    // Breadcrumb mode mirrors the `minimizable` pattern — app declares it
-    // per-activity via the lifecycle return. Default 'os' = OS chrome shows
-    // the trail; apps that want to render their own (or no) header set 'off'.
-    let breadcrumb: 'os' | 'off' = 'os';
-    if (result && typeof result === 'object' && !Array.isArray(result)) {
-      const obj = result as { path?: unknown; title?: unknown; metadata?: unknown; minimizable?: unknown; breadcrumb?: unknown };
-      if (typeof obj.path === 'string' && obj.path.length > 0) path = obj.path;
-      if (typeof obj.title === 'string') title = obj.title;
-      if (obj.metadata && typeof obj.metadata === 'object') metadata = obj.metadata as Record<string, unknown>;
-      if (obj.minimizable === true) minimizable = true;
-      if (obj.breadcrumb === 'off' || obj.breadcrumb === 'os') breadcrumb = obj.breadcrumb;
-    }
-    // Even if the app declares minimizable=true, the OS only honors it for
-    // apps that keep running with no visible windows. Otherwise minimizing
-    // would orphan an activity onto a backend that's about to auto-stop.
-    if (minimizable && !manifest.backgroundService) {
-      minimizable = false;
-    }
-    // A restored activity comes back where it was. The app's own answer wins
-    // for metadata (it knows its restored state best); location, title,
-    // history and breadcrumb are the OS's record of the activity.
-    if (restore) {
-      if (typeof restore.path === 'string' && restore.path) path = restore.path;
-      if (typeof restore.title === 'string') title = restore.title;
-      if (restore.breadcrumb === 'os' || restore.breadcrumb === 'off') breadcrumb = restore.breadcrumb;
-      if (metadata === undefined && restore.metadata) metadata = restore.metadata;
-    }
+  async closeActivity(activityId: string): Promise<ActivityCloseResult> { return this.activities.closeActivity(activityId); }
+  setActivityState(activityId: string, state: unknown): void { return this.activities.setActivityState(activityId, state); }
+  async collectActivityStates(timeoutMs = 2_000): Promise<{ asked: number; saved: number }> { return this.activities.collectActivityStates(timeoutMs); }
+  getActivity(activityId: string): AppActivity | undefined { return this.activities.getActivity(activityId); }
+  getActivitiesByInstance(instanceId: string): AppActivity[] { return this.activities.getActivitiesByInstance(instanceId); }
+  getActivitiesByApp(appId: string): AppActivity[] { return this.activities.getActivitiesByApp(appId); }
+  getAllActivities(): AppActivity[] { return this.activities.getAllActivities(); }
 
-    // Stack parent is validated: must belong to the same instance — cross-
-    // instance back-stacks are deferred until we add Android-style task
-    // affinity. Silently drop a bogus parent rather than throwing — the
-    // caller (proxy or intent dispatcher) probably has a stale id.
-    let stackParent: string | undefined;
-    if (opts?.stackParent) {
-      const parent = this.activities.get(opts.stackParent);
-      if (parent && parent.parentInstanceId === instanceId) {
-        stackParent = opts.stackParent;
-      }
-    }
+  reloadScopedApp(appId: string): void { this.catalog.reloadScopedApp(appId); }
 
-    // A preview's window says so (`aura dev patch preview`).
-    if (inst.preview) title = previewTitle(title, manifest.name);
-    const activity: AppActivity = {
-      activityId,
-      parentInstanceId: instanceId,
-      appId: inst.appId,
-      path,
-      createdAt: now,
-      lastTransitionAt: now,
-      taskId: instanceId,
-      breadcrumb,
-      ...(title       !== undefined ? { title }       : {}),
-      ...(metadata    !== undefined ? { metadata }    : {}),
-      ...(minimizable ?               { minimizable: true } : {}),
-      ...(stackParent ?               { stackParentId: stackParent } : {}),
-      ...(restore?.history?.length ?  { history: restore.history.map((h) => ({ ...h })) } : {}),
-      ...(restore && restore.savedState !== undefined && restore.savedState !== null ? { savedState: restore.savedState } : {}),
-      ...(flightReq ? { presentation: 'flight' as const, flight: normalizeFlight(flightReq, manifest.flight) } : {}),
-    };
-    this.activities.set(activityId, activity);
-    OsEventBus.emit('activity:opened', {
-      activityId,
-      parentInstanceId: instanceId,
-      appId: inst.appId,
-      path,
-      ...(title !== undefined ? { title } : {}),
-      ...(minimizable ?         { minimizable: true } : {}),
-      ...(stackParent ?         { stackParentId: stackParent } : {}),
-      ...(restore ?             { restored: true } : {}),
-      ...(activity.flight ?     { presentation: 'flight' as const, flight: cloneFlight(activity.flight) } : {}),
-    });
-    return { activity, hookAnswered: result !== null && result !== undefined, ...(handled ? { result: handled } : {}) };
-  }
+  reloadManifest(appId: string): void { this.catalog.reloadManifest(appId); }
 
-  /**
-   * Android-style back navigation. Resolution order:
-   *
-   *   1. **In-activity history non-empty** → pop the top URL off
-   *      `activity.history` and emit `activity:navigated { fromHistory:
-   *      true }`. The iframe stays mounted; only its `src` changes. This
-   *      is the canonical "navigate" launch mode, populated by
-   *      `navigateActivity()`.
-   *   2. **`stackParentId` set** → close this activity, refocus the
-   *      parent. Original Android-stack semantics for activities that
-   *      were launched on top of another.
-   *   3. **Otherwise** → plain `closeActivity` (no auto-focus). Apps
-   *      that want different Back semantics intercept earlier via
-   *      `osClient.nav.onBack` (SDK), or the shell's `aura.nav.back`
-   *      chain falls through to Nav mode.
-   *
-   * Idempotent: unknown activityId is a no-op.
-   */
-  async goBack(activityId: string): Promise<void> {
-    const activity = this.activities.get(activityId);
-    if (!activity) return;
+  getManifests(): AppManifest[] { return this.catalog.getManifests(); }
 
-    // 1) In-activity history pop. Update path AND title together so the
-    //    OS chrome shows the right crumb after the pop. The popped entry's
-    //    title becomes the new `activity.title` so the breadcrumb trail is
-    //    a coherent walk backwards through the stack.
-    if (activity.history && activity.history.length > 0) {
-      const previous = activity.history[activity.history.length - 1]!;
-      activity.history.pop();
-      activity.path = previous.path;
-      activity.title = previous.title;
-      activity.lastTransitionAt = new Date();
-      OsEventBus.emit('activity:navigated', {
-        activityId:       activity.activityId,
-        parentInstanceId: activity.parentInstanceId,
-        appId:            activity.appId,
-        path:             activity.path,
-        history:          [...activity.history],
-        breadcrumb:       activity.breadcrumb ?? 'os',
-        fromHistory:      true,
-        ...(activity.title !== undefined ? { title: activity.title } : {}),
-      });
-      return;
-    }
+  getManifest(appId: string): AppManifest | undefined { return this.catalog.getManifest(appId); }
 
-    // 2) Stacked activity → close + refocus parent (original behavior).
-    const parentToFocus = activity.stackParentId ?? null;
-    await this.closeActivity(activityId);
-    if (parentToFocus && this.activities.has(parentToFocus)) {
-      const parent = this.activities.get(parentToFocus)!;
-      OsEventBus.emit('activity:focus', {
-        activityId: parent.activityId,
-        parentInstanceId: parent.parentInstanceId,
-        appId: parent.appId,
-      });
-    }
-  }
+  effectiveManifest(appId: string): ReturnType<AppRegistry['getById']> { return this.catalog.effectiveManifest(appId); }
 
-  /**
-   * "Navigate" launch mode — change the activity's iframe path in place.
-   *
-   * Modes:
-   *   • `pushHistory: true` (default) — push the OLD path onto
-   *     `activity.history` so OS Back returns to it.
-   *   • `pushHistory: false` — replace the URL without recording the
-   *     old one (use for redirects, error pages, anything where the
-   *     prior step shouldn't be reachable via Back).
-   *
-   * The shell listens for `activity:navigated` and updates the existing
-   * slot's iframe `src` + title without remounting — switching panels in
-   * a single-activity app like Settings becomes a same-iframe transition
-   * rather than a new layout slot.
-   *
-   * Returns true on success, false when the activity id is unknown.
-   */
-  navigateActivity(
-    activityId: string,
-    path: string,
-    opts?: { title?: string; pushHistory?: boolean },
-  ): boolean {
-    const activity = this.activities.get(activityId);
-    if (!activity) return false;
-    const pushHistory = opts?.pushHistory !== false;
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    if (pushHistory && normalizedPath !== activity.path) {
-      // Snapshot the OLD path+title onto history so the breadcrumb trail can
-      // re-label that prior step when rendered. Apps that omit title on
-      // navigate just leave the prior entry's title undefined — the OS
-      // chrome falls back to the path tail in that case.
-      const entry: { path: string; title?: string } = { path: activity.path };
-      if (activity.title !== undefined) entry.title = activity.title;
-      activity.history = [...(activity.history ?? []), entry];
-    }
-    activity.path = normalizedPath;
-    if (opts?.title !== undefined) {
-      // A preview's window stays marked "Preview" (Track P).
-      const inst = this.instances.get(activity.parentInstanceId);
-      activity.title = inst?.preview ? previewTitle(opts.title, this.registry.getById(inst.appId)?.name ?? inst.appId) : opts.title;
-    }
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:navigated', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      path:             activity.path,
-      history:          [...(activity.history ?? [])],
-      breadcrumb:       activity.breadcrumb ?? 'os',
-      fromHistory:      false,
-      ...(activity.title !== undefined ? { title: activity.title } : {}),
-    });
-    return true;
-  }
-
-  /**
-   * Breadcrumb jump: the history entry at `index` becomes the current path;
-   * the entries after it are dropped (D97 A2: the route calls this, the
-   * kernel emits `activity:navigated`). An index past the history is a
-   * no-op (click spam); an unknown activity is null.
-   */
-  navigateBackTo(activityId: string, index: number): { ok: true; noop?: 'index-past-history'; historyLength: number } | null {
-    const activity = this.activities.get(activityId);
-    if (!activity) return null;
-    const history = activity.history ?? [];
-    if (index >= history.length) return { ok: true, noop: 'index-past-history', historyLength: history.length };
-    const target = history[index]!;
-    activity.history = history.slice(0, index);
-    activity.path = target.path;
-    activity.title = target.title;
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:navigated', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      path:             target.path,
-      history:          [...activity.history],
-      breadcrumb:       activity.breadcrumb ?? 'os',
-      fromHistory:      true,
-      ...(target.title !== undefined ? { title: target.title } : {}),
-    });
-    return { ok: true, historyLength: activity.history.length };
-  }
-
-  /**
-   * Runtime toggle for the OS-rendered breadcrumb chrome. Apps call this
-   * via `osClient.activity.setBreadcrumb('off')` when they decide to take
-   * over rendering (or back on with `'os'`). The chrome reacts to the
-   * `activity:breadcrumbChanged` event without a navigation occurring.
-   *
-   * Returns true on success, false when the activity id is unknown.
-   */
-  setActivityBreadcrumb(activityId: string, mode: 'os' | 'off'): boolean {
-    const activity = this.activities.get(activityId);
-    if (!activity) return false;
-    if (activity.breadcrumb === mode) return true;
-    activity.breadcrumb = mode;
-    activity.lastTransitionAt = new Date();
-    OsEventBus.emit('activity:breadcrumbChanged', {
-      activityId:       activity.activityId,
-      parentInstanceId: activity.parentInstanceId,
-      appId:            activity.appId,
-      breadcrumb:       mode,
-    });
-    return true;
-  }
-
-  // ─── Free-flight activities ───────────────────────────────────────────
-
-  /** Throws unless the app declares `system.overlay` and is below its flight cap. */
-  private assertMayFly(appId: string, manifest: AppManifest, except?: string): void {
-    if (!manifest.permissions.includes('system.overlay')) {
-      throw new Error(`App ${appId} may not open flights (needs the system.overlay permission)`);
-    }
-    const max = manifest.flight?.maxPerApp ?? 1;
-    const live = this.getActivitiesByApp(appId).filter((a) => a.presentation === 'flight' && a.activityId !== except).length;
-    if (live >= max) throw new Error(`App ${appId} reached its flight limit (flight.maxPerApp=${max})`);
-  }
-
-  private emitFlight(a: AppActivity, change: 'update' | 'land' | 'takeoff' | 'notice', by?: string): void {
-    OsEventBus.emit('activity:flightChanged', {
-      activityId: a.activityId,
-      parentInstanceId: a.parentInstanceId,
-      appId: a.appId,
-      path: a.path,
-      presentation: a.presentation === 'flight' ? 'flight' : 'window',
-      change,
-      ...(a.flight ? { flight: cloneFlight(a.flight) } : {}),
-      ...(a.title !== undefined ? { title: a.title } : {}),
-      ...(by ? { by } : {}),
-    });
-  }
-
-  /**
-   * Move / perch / re-label a flight. Returns the new state, or null when the
-   * activity is unknown or not a flight. Throws on invalid input.
-   */
-  updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight' || !a.flight) return null;
-    const f = a.flight;
-    if (patch.rect !== undefined) f.rect = patch.rect === null ? null : cleanRect(patch.rect);
-    // `perch` is the compatibility alias of anchor + folded.
-    if (patch.perch !== undefined) {
-      if (patch.perch === null) f.folded = false;
-      else { f.anchor = cleanPerch(patch.perch); f.folded = true; }
-    }
-    if (patch.anchor !== undefined) f.anchor = cleanPerch(patch.anchor);
-    if (patch.folded !== undefined) f.folded = patch.folded === true;
-    // Opening it (from its tab, or docking/floating open) acknowledges a notice that allows it.
-    if (patchOpensFlight(patch) && noticeClearsOnOpen(f.notice)) delete f.notice;
-    if (patch.mode !== undefined) {
-      const allowed = f.modes ?? FLIGHT_MODES;
-      if (!allowed.includes(patch.mode)) throw new Error(`flight: mode '${String(patch.mode)}' is not one of ${allowed.join(', ')}`);
-      // Docking (free → edge) keeps `anchor`: the drawer opens where the
-      // badge was put last, whichever mode it was moved in.
-      f.mode = patch.mode;
-    }
-    if (f.mode === 'edge') f.edgeAnchor = { ...f.anchor };
-    if (patch.edgeSize !== undefined) f.edgeSize = cleanEdgeSize({ ...f.edgeSize, ...patch.edgeSize });
-    f.perch = f.folded ? { ...f.anchor } : null;
-    if (patch.badge !== undefined) {
-      if (patch.badge === null) delete f.badge; else f.badge = cleanBadge(patch.badge);
-    }
-    if (patch.actions !== undefined) {
-      if (patch.actions === null) delete f.actions; else f.actions = cleanActions(patch.actions);
-    }
-    if (patch.minSize !== undefined) {
-      if (patch.minSize === null) delete f.minSize; else f.minSize = cleanSize(patch.minSize);
-    }
-    if (typeof patch.title === 'string') a.title = patch.title.slice(0, 200);
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'update', by);
-    return cloneFlight(f);
-  }
-
-  /**
-   * Ask for attention on a flight's tab — flight-only, separate from the
-   * notification API. Replaces the previous notice; `null` clears. Each call
-   * stamps `at`, so the shell blinks again. Returns the new state, or null
-   * when the activity is not a flight. Throws on invalid input.
-   */
-  notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight' || !a.flight) return null;
-    if (notice === null) delete a.flight.notice; else a.flight.notice = cleanNotice(notice, Date.now());
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'notice', by);
-    return cloneFlight(a.flight);
-  }
-
-  /** Flight → normal window (the shell adds it to the active workspace). */
-  landFlight(activityId: string, by?: string): boolean {
-    const a = this.activities.get(activityId);
-    if (!a || a.presentation !== 'flight') return false;
-    a.presentation = 'window';
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'land', by);
-    // Geometry is the window layout's business from here on.
-    delete a.flight;
-    return true;
-  }
-
-  /** Window → flight, starting at `init.rect` (the window's current rect). */
-  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState {
-    const a = this.activities.get(activityId);
-    if (!a) throw new Error(`Activity not found: ${activityId}`);
-    if (a.presentation === 'flight' && a.flight) return cloneFlight(a.flight);
-    const manifest = this.registry.getById(a.appId);
-    if (!manifest) throw new Error(`Manifest gone for ${a.appId}`);
-    this.assertMayFly(a.appId, manifest, activityId);
-    a.presentation = 'flight';
-    // A window takes off as a free flight at its own rect (when the app allows free).
-    a.flight = normalizeFlight({ mode: 'free', ...init }, manifest.flight);
-    a.lastTransitionAt = new Date();
-    this.emitFlight(a, 'takeoff', by);
-    return cloneFlight(a.flight);
-  }
-
-  getFlights(): AppActivity[] {
-    return this.getAllActivities().filter((a) => a.presentation === 'flight');
-  }
-
-  /**
-   * Close a single activity. If it was the last activity of its parent
-   * AND the manifest does not declare `backgroundService`, the parent instance
-   * is also stopped (Auto-Stop). The result says whether it was the last one
-   * and whether the instance keeps running: for a background process the
-   * shell may then ask the user whether to stop it (D101).
-   */
-  async closeActivity(activityId: string): Promise<ActivityCloseResult> {
-    const activity = this.activities.get(activityId);
-    if (!activity) {
-      return { closed: false, activityId, parentInstanceId: null, appId: null, lastOfInstance: false, instanceStopped: false, instanceRunning: false };
-    }
-    const { parentInstanceId, appId } = activity;
-
-    await this.runnerOf(parentInstanceId).callOptionalLifecycle(parentInstanceId, `onActivityDestroy/${encodeURIComponent(activityId)}`);
-
-    this.activities.delete(activityId);
-    OsEventBus.emit('activity:closed', { activityId, parentInstanceId, appId });
-
-    // Auto-Stop: last activity closed and instance is not a background service
-    const manifest = this.registry.getById(appId);
-    const lastOfInstance = this.getActivitiesByInstance(parentInstanceId).length === 0;
-    let instanceStopped = false;
-    if (
-      manifest &&
-      !manifest.backgroundService &&
-      lastOfInstance &&
-      this.runnerOf(parentInstanceId).isRunning(parentInstanceId)
-    ) {
-      await this.stop(parentInstanceId);
-      instanceStopped = true;
-    }
-    return {
-      closed: true, activityId, parentInstanceId, appId, lastOfInstance, instanceStopped,
-      instanceRunning: !instanceStopped && this.runnerOf(parentInstanceId).isRunning(parentInstanceId),
-    };
-  }
-
-  /**
-   * Next activity id for an instance. Seeded past every id the instance
-   * already has, so an adopted instance (counter lost with the old shell)
-   * never mints an id that is still in use. `preferred` (desktop restore)
-   * is taken when it belongs to this instance and is free.
-   */
-  private allocateActivityId(instanceId: string, preferred?: string): string {
-    const prefix = `${instanceId}#a`;
-    let max = this.nextActivityNum.get(instanceId) ?? 0;
-    for (const id of this.activities.keys()) {
-      if (!id.startsWith(prefix)) continue;
-      const n = Number(id.slice(prefix.length));
-      if (Number.isInteger(n) && n > max) max = n;
-    }
-    if (preferred && preferred.startsWith(prefix) && !this.activities.has(preferred)) {
-      const n = Number(preferred.slice(prefix.length));
-      if (Number.isInteger(n) && n > 0) {
-        this.nextActivityNum.set(instanceId, Math.max(max, n));
-        return preferred;
-      }
-    }
-    this.nextActivityNum.set(instanceId, max + 1);
-    return `${prefix}${max + 1}`;
-  }
-
-  /**
-   * Store the app-defined state of an activity (`savedState`). `null` clears
-   * it. Throws on an unknown activity or state larger than the limit.
-   */
-  setActivityState(activityId: string, state: unknown): void {
-    const activity = this.activities.get(activityId);
-    if (!activity) throw new Error(`Activity not found: ${activityId}`);
-    if (state === null || state === undefined) {
-      delete activity.savedState;
-    } else {
-      const json = JSON.stringify(state);
-      if (json === undefined) throw new Error('state must be JSON');
-      if (Buffer.byteLength(json) > ACTIVITY_STATE_MAX_BYTES) {
-        throw new Error(`state is larger than ${ACTIVITY_STATE_MAX_BYTES / 1024} KB`);
-      }
-      activity.savedState = JSON.parse(json);
-    }
-    OsEventBus.emit('activity:stateSaved', {
-      activityId, parentInstanceId: activity.parentInstanceId, appId: activity.appId,
-    });
-  }
-
-  /**
-   * Before a planned restart: ask every instance with activities for their
-   * state (optional `onSaveState` hook, `{ activityIds }` →
-   * `{ states: { [activityId]: json } }`) and store what comes back as
-   * `savedState`. All instances in parallel, each bounded by `timeoutMs`; an
-   * app without the hook (404) or a slow one just keeps its last saved state.
-   */
-  async collectActivityStates(timeoutMs = 2_000): Promise<{ asked: number; saved: number }> {
-    const byInstance = new Map<string, string[]>();
-    for (const a of this.activities.values()) {
-      const list = byInstance.get(a.parentInstanceId) ?? [];
-      list.push(a.activityId);
-      byInstance.set(a.parentInstanceId, list);
-    }
-    let saved = 0;
-    await Promise.all([...byInstance].map(async ([instanceId, activityIds]) => {
-      const call = this.runnerOf(instanceId).callOptionalLifecycle(instanceId, 'onSaveState', { activityIds })
-        .catch(() => null);
-      const reply = await Promise.race([call, new Promise<null>((r) => setTimeout(() => r(null), timeoutMs))]);
-      const states = (reply as { states?: unknown } | null)?.states;
-      if (!states || typeof states !== 'object') return;
-      for (const [id, state] of Object.entries(states as Record<string, unknown>)) {
-        if (!activityIds.includes(id)) continue;
-        try { this.setActivityState(id, state); saved++; } catch { /* too large / gone: keep the old one */ }
-      }
-    }));
-    return { asked: byInstance.size, saved };
-  }
-
-  getActivity(activityId: string): AppActivity | undefined {
-    return this.activities.get(activityId);
-  }
-
-  getActivitiesByInstance(instanceId: string): AppActivity[] {
-    return Array.from(this.activities.values()).filter((a) => a.parentInstanceId === instanceId);
-  }
-
-  getActivitiesByApp(appId: string): AppActivity[] {
-    return Array.from(this.activities.values()).filter((a) => a.appId === appId);
-  }
-
-  getAllActivities(): AppActivity[] {
-    return Array.from(this.activities.values());
-  }
-
-  /** Remove all activities of an instance without calling the app — for stop/forceKill. */
-  private purgeActivitiesOfInstance(instanceId: string): void {
-    for (const activity of this.getActivitiesByInstance(instanceId)) {
-      this.activities.delete(activity.activityId);
-      OsEventBus.emit('activity:closed', {
-        activityId: activity.activityId,
-        parentInstanceId: instanceId,
-        appId: activity.appId,
-      });
-    }
-  }
-
-  /**
-   * Deterministically (re)register a scoped app after a Nexus install/uninstall.
-   * The install pipeline lands files into a scope's appsDir via an atomic
-   * rename; the chokidar watcher is unreliable for that (dir may not exist at
-   * boot, and whole-dir renames don't reliably emit `add`). NexusManager calls
-   * this directly (wired via the singleton) so the AppRegistry — the single
-   * source of truth for /api/apps, /api/nexus/installed, Settings, and launch —
-   * picks up the change immediately instead of depending on fs events.
-   */
-  reloadScopedApp(appId: string): void {
-    this.reloadManifest(appId);
-    const installed = this.registry.has(appId);
-    // An install/update replaced the app's directory: re-bind every mount of
-    // it, or consumers keep seeing the old (trashed) copy.
-    if (installed) void this.mounts.rebindTarget(appId);
-    OsEventBus.emit(installed ? 'app:installed' : 'app:removed', { appId });
-  }
-
-  /**
-   * Re-read ONE app's manifest from disk and rebuild every projection derived
-   * from it. Emits nothing — for callers that changed a manifest in place (a
-   * cap grant, an origin) and have no business claiming the app was installed.
-   * Never for a directory that just landed (use `reloadScopedApp`): the app
-   * would be registered silently, the watcher's later `add` would no longer
-   * count as new, and `app:installed` (its installation) would never come.
-   */
-  reloadManifest(appId: string): void {
-    this.registry.reloadFromDisk(appId);
-    this.refreshManifestDerived();
-  }
-
-  /**
-   * Rebuild everything derived from manifests. One method so the set can never
-   * drift again: these were previously refreshed by hand at two call sites,
-   * and any route that forgot one left it silently stale.
-   */
-  private refreshManifestDerived(): void {
-    const all = this.registry.getAll();
-    this.intents.reload(all);
-    keymapRegistry.reloadFromManifests(all);
-    this.interfaces.reload(all);
-  }
-
-  getManifests(): AppManifest[] {
-    return this.registry.getAll();
-  }
-
-  getManifest(appId: string): AppManifest | undefined {
-    return this.registry.getById(appId);
-  }
-
-  /**
-   * D108: the manifest the app's authorization reads (permissions, tools,
-   * context): its gate-validated effective configuration when it declares
-   * setup/profiles and is `ready`, else the manifest itself. A profile's added
-   * requests count here only after the setup that approved them is ready
-   * (requests never grant before `app.setup.apply`); a blocked app falls back
-   * to nothing more than its base declarations, and it does not run.
-   */
-  effectiveManifest(appId: string): ReturnType<AppRegistry['getById']> {
-    const base = this.registry.getById(appId);
-    return base && this.setup ? this.setup.manifestView(appId, base) : base;
-  }
-
-  /**
-   * Whether the copy of `appId` that runs now is the active system-scope
-   * installation (D29, D45). Never by the id alone: a same-id copy in another
-   * scope (a store install or `aura dev`) is a normal app (Q6, D68).
-   */
-  isTrustedSystemCopy(appId: string): boolean {
-    return this.registry.getById(appId)?.scopeId === 'system';
-  }
+  isTrustedSystemCopy(appId: string): boolean { return this.catalog.isTrustedSystemCopy(appId); }
 
   /**
    * @deprecated Use getInstance(instanceId) or getInstancesByApp(appId).
@@ -4615,29 +2681,22 @@ export class AppManager {
     };
   }
 
-  // ============================== Reconciler ==============================
-  // A 5s heartbeat that converges AppManager state to the OS reality. Without
-  // this loop, leaks/crashes/squatters can drift state silently and the proxy
-  // ends up routing requests to whoever happens to own the port. Three checks
-  // per tick — keep them cheap so we can run them often.
+  // ======================== Reconciler (per instance) ========================
+  // The supervisor's 5s heartbeat (supervisor/) converges the instance table
+  // to the OS reality through the three lifecycle steps below, interleaved
+  // with its own (preview reap after step 0, pool top-up after step 3).
+  // Without it, leaks, crashes and squatters drift state silently and the
+  // proxy ends up routing requests to whoever happens to own the port.
 
-  private startReconciler(): void {
-    if (this.reconcileTimer) return;
-    this.reconcileTimer = setInterval(() => {
-      if (this.reconcileRunning) return;
-      this.reconcileRunning = true;
-      this.reconcileOnce()
-        .catch((err) => console.error('[AppManager] reconcile failed:', err))
-        .finally(() => { this.reconcileRunning = false; });
-    }, RECONCILE_INTERVAL_MS);
-    if (typeof this.reconcileTimer.unref === 'function') this.reconcileTimer.unref();
-  }
-
-  private async reconcileOnce(): Promise<void> {
+  /** Step 0 of a tick. */
+  private async reconcileAdoption(): Promise<void> {
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();
-    await this.reapIdlePreviews().catch((err: unknown) => console.warn(`[AppManager] preview reaper failed: ${(err as Error).message}`));
+  }
+
+  /** Steps 1-3 of a tick. */
+  private async reconcileInstances(): Promise<void> {
     // 1) Tracked-instance liveness: any pid we believe is alive but isn't
     //    must be flagged error, port released, view dropped.
     //
@@ -4661,8 +2720,8 @@ export class AppManager {
           this.fsm.set(inst.instanceId, 'error');
           if (releasedPort) this.releasePort(releasedPort, inst.instanceId);
           this.providers.unregisterInstance(inst, this.registry.getById(inst.appId));
-          this.interfaces.unregisterInstance(inst);
-          this.purgeActivitiesOfInstance(inst.instanceId);
+          this.interfaceWriter.unregisterInstance(inst);
+          this.activities.purgeActivitiesOfInstance(inst.instanceId);
           // Also drop the runner-side entry so the ProotRunner doesn't keep a
           // stale ChildProcess reference. If the OS process is somehow still
           // alive (e.g. we mis-diagnosed liveness), this also SIGKILLs the
@@ -4678,7 +2737,7 @@ export class AppManager {
       if ((inst.state === 'error' || inst.state === 'destroyed') && age > ERROR_GRACE_MS) {
         // Covers instances that reached 'error' via the spawn catch and so
         // never passed a normal teardown path.
-        this.interfaces.unregisterInstance(inst);
+        this.interfaceWriter.unregisterInstance(inst);
         this.releaseHostSlot(inst.appId, inst.instanceId);
         // A crash (or a failed spawn) never passed destroy: its copy of the build goes with the record.
         clearBuildSnapshot(this.dataDir, inst.instanceId);
@@ -4686,7 +2745,7 @@ export class AppManager {
         this.instanceHomes.delete(inst.instanceId);
         this.instanceInfra?.delete(inst.instanceId);
         this.fsm.delete(inst.instanceId);
-        this.nextActivityNum.delete(inst.instanceId);
+        this.activities.forgetInstance(inst.instanceId);
       }
     }
 
@@ -4697,7 +2756,7 @@ export class AppManager {
     const liveForIfaces = new Map(
       [...this.instances].map(([id, inst]) => [id, { instance: inst, manifest: this.registry.getById(inst.appId) }]),
     );
-    const ifaceDelta = this.interfaces.reconcile(liveForIfaces);
+    const ifaceDelta = this.interfaceWriter.reconcile(liveForIfaces);
     if (ifaceDelta.dropped > 0 || ifaceDelta.restored > 0) {
       console.warn(
         `[AppManager] reconcile: interfaces dropped=${ifaceDelta.dropped} restored=${ifaceDelta.restored}`,
@@ -4761,36 +2820,12 @@ export class AppManager {
         }
       } catch { /* health probe failed entirely — covered by liveness check next tick */ }
     }
+  }
 
-    // 4) Pool top-up — re-fill any opted-in app's warm pool back to its
-    //    target after crashes, claims that haven't been refilled yet, or
-    //    failed init-time refills. scheduleRefill is idempotent against the
-    //    cap so calling it slack-times is safe.
-    for (const m of this.registry.getAll()) {
-      if (m.warmPool <= 0 || m.instanceMode !== 'multi') continue;
-      if (this.uninstalling.has(m.id) || this.maintenanceBusy.has(m.id)) continue;   // don't respawn mid-uninstall or mid-update
-      const inPool   = this.countPool(m.id);
-      const inFlight = this.refillInFlight.get(m.id) ?? 0;
-      const slack = m.warmPool - (inPool + inFlight);
-      for (let i = 0; i < slack; i++) this.scheduleRefill(m.id);
-    }
-
-    // 5) Orphan-activity prune — activities whose parent instance is gone
-    //    (typical aftermath of a partially-recovered crash or an external
-    //    force-kill). Without this they linger in `this.activities`, get
-    //    surfaced by /api/apps and the Process Manager, and the iframes the
-    //    shell built from them point at a non-existent instance → 503/500
-    //    cascades. Cheap O(n) sweep, runs every 5s.
-    for (const act of Array.from(this.activities.values())) {
-      if (this.instances.has(act.parentInstanceId)) continue;
-      console.warn(`[AppManager] reconcile: orphan activity ${act.activityId} (parent ${act.parentInstanceId} is gone) — dropping`);
-      this.activities.delete(act.activityId);
-      OsEventBus.emit('activity:closed', {
-        activityId: act.activityId,
-        parentInstanceId: act.parentInstanceId,
-        appId: act.appId,
-      });
-    }
+  /** Steps 5-6 of a tick (4, the pool top-up, is the supervisor's). */
+  private async reconcileLeftovers(): Promise<void> {
+    // 5) Orphan-activity prune — activities whose parent instance is gone (activities/).
+    this.activities.pruneOrphanActivities();
 
     // 6) Sidecars — refresh the cache the Process Manager reads, and reap
     //    sidecars whose parent instance is gone. Two consecutive misses are
@@ -4900,9 +2935,9 @@ export class AppManager {
     const inst = this.instances.get(instanceId);
     if (inst) {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));
-      this.interfaces.unregisterInstance(inst);
+      this.interfaceWriter.unregisterInstance(inst);
     }
-    this.purgeActivitiesOfInstance(instanceId);
+    this.activities.purgeActivitiesOfInstance(instanceId);
     // A crashed app never runs its onDestroy, so any sibling runtime containers
     // it spawned (with `--restart unless-stopped`) would keep running orphaned.
     // Reap them by label; a respawn re-creates fresh ones via the SDK.
@@ -4946,9 +2981,6 @@ class PrivateHomePoolSkip extends Error {
  * where different module graphs (SSR vs plugin context) would otherwise see
  * separate module-scoped instances.
  */
-/** `os:app-enabled`: owned by AppManager (D97, Phase 6 K). */
-const ENABLED_KEY = { ns: 'os', key: 'app-enabled' } as const;
-
 const GLOBAL_KEY = '__aura_app_manager__';
 type GlobalWithAura = typeof globalThis & { [GLOBAL_KEY]?: AppManager };
 
@@ -4966,85 +2998,14 @@ export function initAppManager(opts: ConstructorParameters<typeof AppManager>[0]
   return instance;
 }
 
-/** A hook reply's `result` object (handed back to the intent's caller), or null. */
-function replyResult(reply: unknown): Record<string, unknown> | null {
-  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return null;
-  const r = (reply as { result?: unknown }).result;
-  return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null;
+// ─── Window flight outside the `desktop` composition (D2) ───────────────────
+
+function presentationUnavailable(): never {
+  throw Object.assign(new Error('window flight is a Web Shell presentation: unavailable in this composition'), { code: 'presentation-unavailable' });
 }
-
-// ─── Flight helpers (validation; every input may come from an app) ─────────
-
-const FLIGHT_EDGES = new Set(['left', 'right', 'top', 'bottom']);
-const finite = (v: unknown, name: string): number => {
-  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`flight: ${name} must be a finite number`);
-  return v;
+/** The `server` composition builds no flight tracker: every member answers `presentation-unavailable` (flight/types.ts). */
+const NO_FLIGHT: FlightTracker & FlightRules = {
+  updateFlight: presentationUnavailable, notifyFlight: presentationUnavailable, landFlight: presentationUnavailable,
+  takeOffActivity: presentationUnavailable, getFlights: presentationUnavailable,
+  assertMayFly: presentationUnavailable, normalize: presentationUnavailable, clone: presentationUnavailable,
 };
-function cleanRect(r: FlightRect): FlightRect {
-  return {
-    x: Math.round(finite(r?.x, 'rect.x')), y: Math.round(finite(r?.y, 'rect.y')),
-    w: Math.max(80, Math.round(finite(r?.w, 'rect.w'))), h: Math.max(60, Math.round(finite(r?.h, 'rect.h'))),
-  };
-}
-function cleanSize(s: { w: number; h: number }): { w: number; h: number } {
-  return { w: Math.max(80, Math.round(finite(s?.w, 'w'))), h: Math.max(60, Math.round(finite(s?.h, 'h'))) };
-}
-function cleanPerch(p: { edge: string; pos: number }): { edge: FlightEdge; pos: number } {
-  if (!p || !FLIGHT_EDGES.has(p.edge)) throw new Error('flight: perch.edge must be left|right|top|bottom');
-  return { edge: p.edge as FlightEdge, pos: Math.min(1, Math.max(0, finite(p.pos, 'perch.pos'))) };
-}
-function cleanBadge(b: FlightBadge): FlightBadge {
-  const out: FlightBadge = {};
-  if (typeof b?.label === 'string' && b.label) out.label = b.label.slice(0, 12);
-  if (typeof b?.count === 'number' && Number.isFinite(b.count) && b.count > 0) out.count = Math.min(9999, Math.round(b.count));
-  if (typeof b?.progress === 'number' && Number.isFinite(b.progress)) out.progress = Math.min(1, Math.max(0, b.progress));
-  // Colour only — no url()/expressions into the shell's CSS.
-  if (typeof b?.tint === 'string' && /^(#[0-9a-fA-F]{3,8}|(rgb|hsl)a?\([\d\s.,%/-]+\)|[a-zA-Z]{3,20})$/.test(b.tint)) out.tint = b.tint;
-  return out;
-}
-function cleanActions(list: FlightAction[]): FlightAction[] {
-  if (!Array.isArray(list)) throw new Error('flight: actions must be an array');
-  return list.slice(0, 2)
-    .filter((x) => x && typeof x.id === 'string' && x.id && typeof x.label === 'string' && x.label)
-    .map((x) => ({ id: x.id.slice(0, 64), label: x.label.slice(0, 32) }));
-}
-function cleanEdgeSize(e: Partial<FlightEdgeSize> | undefined): FlightEdgeSize {
-  const length = e?.length === 'full' ? 'full' : Math.max(120, Math.round(finite(e?.length ?? 480, 'edgeSize.length')));
-  return { length, depth: Math.max(120, Math.round(finite(e?.depth ?? 360, 'edgeSize.depth'))) };
-}
-function normalizeFlight(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState {
-  const modes = cleanModes(req.modes ?? defaults?.modes);
-  const want = req.mode ?? defaults?.defaultMode ?? 'free';
-  if (req.mode !== undefined && !FLIGHT_MODES.includes(req.mode)) throw new Error(`flight: unknown mode '${String(req.mode)}'`);
-  const mode = modes.includes(want) ? want : modes[0]!;
-  // Older state (and the compat alias) has only `perch`.
-  const anchor = req.anchor ? cleanPerch(req.anchor) : req.perch ? cleanPerch(req.perch) : { edge: 'right' as FlightEdge, pos: 0.5 };
-  const folded = typeof req.folded === 'boolean' ? req.folded : !!req.perch;
-  const f: FlightState = {
-    mode,
-    rect: req.rect ? cleanRect(req.rect) : null,
-    anchor,
-    ...(req.edgeAnchor ? { edgeAnchor: cleanPerch(req.edgeAnchor) } : mode === 'edge' ? { edgeAnchor: { ...anchor } } : {}),
-    folded,
-    edgeSize: cleanEdgeSize(req.edgeSize ?? defaults?.edgeSize),
-    perch: folded ? { ...anchor } : null,
-  };
-  if (req.modes || defaults?.modes) f.modes = modes;
-  const size = req.size ?? defaults?.defaultSize;
-  if (size) f.size = cleanSize(size);
-  const min = req.minSize ?? defaults?.minSize;
-  if (min) f.minSize = cleanSize(min);
-  if (req.badge) f.badge = cleanBadge(req.badge);
-  // Restored state keeps its `at`: the shell then shows the notice without blinking again.
-  if (req.notice) f.notice = cleanNotice(req.notice, typeof req.notice.at === 'number' ? req.notice.at : Date.now());
-  if (req.actions) f.actions = cleanActions(req.actions);
-  return f;
-}
-function cleanModes(list: unknown): FlightMode[] {
-  if (!Array.isArray(list)) return [...FLIGHT_MODES];
-  const out = FLIGHT_MODES.filter((m) => list.includes(m));
-  return out.length ? out : [...FLIGHT_MODES];
-}
-function cloneFlight(f: FlightState): FlightState {
-  return JSON.parse(JSON.stringify(f)) as FlightState;
-}

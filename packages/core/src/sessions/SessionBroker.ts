@@ -31,10 +31,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Duplex } from 'node:stream';
-import { BASE_IMAGE } from './BaseImage.js';
-import type { EngineClient } from './DockerApi.js';
+import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
-import { engineSession } from './DockerApi.js';
 import { DOCKER_SOCKET_PATH } from '../runtimes/spawn/socketArgs.js';
 
 const execFileAsync = promisify(execFile);
@@ -74,7 +72,7 @@ export interface SessionTarget {
 }
 
 /** `docker run` of the broker (golden-tested; nothing here comes from a request). */
-export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image?: string }): string[] {
+export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image: string }): string[] {
   return [
     'run', '-d', '--name', SESSION_BROKER_NAME,
     '--label', `${SESSION_BROKER_LABEL}=${SESSION_BROKER_LABEL_VALUE}`,
@@ -85,7 +83,7 @@ export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image
     // Root tabs only (J.6): cloned into that session's mount namespace, never anywhere else.
     '-v', `${DOCKER_SOCKET_PATH}:${DOCKER_SOCKET_PATH}`,
     '--entrypoint', 'sleep',
-    o.image ?? BASE_IMAGE, 'infinity',
+    o.image, 'infinity',
   ];
 }
 
@@ -123,6 +121,10 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
 
 export interface SessionBrokerDeps {
   engine: EngineClient;
+  /** The Engine API session over an exec stream (DockerApi `engineSession`), handed in by the container runtime (D6: sessions imports no app-manager code at runtime). */
+  engineSession: typeof engineSession;
+  /** The broker's image (BaseImage `BASE_IMAGE`), handed in by the container runtime (D6). */
+  image: string;
   /** The shell's data dir; the broker mounts the data volume at the same path. */
   dataDir: string;
   appDataVolume: string;
@@ -173,7 +175,7 @@ export class SessionBroker {
       state = (await this.docker(['inspect', '-f', `{{.State.Running}} {{index .Config.Labels "${SESSION_BROKER_LABEL}"}}`, SESSION_BROKER_NAME])).trim();
     } catch { /* not there yet */ }
     if (!state) {
-      await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir }));
+      await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image }));
     } else {
       const [running, label] = state.split(' ');
       // A container of that name that the shell did not make is never used, never removed.
@@ -237,7 +239,7 @@ export class SessionBroker {
     let launcherPid = 0;
     // The session takes the stream at once, before the launcher's pid is read: a command that writes nothing
     // ends its stream right away, and an `end`/`close` nobody listened to is lost (the session never ended).
-    const session = engineSession(engine, id, sock, spec, onOutput, {
+    const session = this.deps.engineSession(engine, id, sock, spec, onOutput, {
       // The caller went away (disconnect, End, timeout): end the launcher, so the session hangs up.
       onEnd: () => { if (launcherPid) void this.brokerCommand([helper, 'end', String(launcherPid)]).catch(() => undefined); },
     });
