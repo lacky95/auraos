@@ -37,6 +37,7 @@
 import { WebSocketServer } from 'ws';
 import { followIdentity, reportSurface, requestIdentity, surfaceDecision } from './access-bridge.mjs';
 import { SESSION_HOST_APPS } from './session-hosts.mjs';
+import { fetchTerminal, isSystemTerminal, terminalSessionInstance } from './terminal-embed.mjs';
 
 /** `/api/instances/<id>/session`, query allowed. */
 export const EXEC_BRIDGE_PATH = /^\/api\/instances\/([^/?]+)\/session(?:\?.*)?$/;
@@ -61,8 +62,49 @@ export const liveExecDeps = {
     await c.getAuthServices().audit.record(c.execAudit(principal, action, target, detail, outcome));
   },
   report: (observation) => reportSurface(observation),
+  /** D115 §3.11: whether this System Terminal instance is a system copy of the Terminal app. */
+  isSystemTerminal: (appId) => isSystemTerminal(appId),
+  /** D69: the instance's live user (null: unknown or an unclaimed pool member). */
+  instanceOwner: async (instanceId) => {
+    const inst = (await core()).getAppManager().getInstance(instanceId);
+    return inst && !inst.inPool && typeof inst.owner === 'string' ? inst.owner : null;
+  },
+  /** D115 §3.11 (c): ask THAT instance whether {id, proof} is a live session's own token. The shell never holds the key. */
+  attest: async (instanceId, id, proof) => {
+    const res = await fetchTerminal((await core()).getAppManager(), instanceId, '/api/sessions/attest', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, proof }),
+    }, 5_000);
+    if (!res || !res.ok) return false;
+    const body = await res.json().catch(() => null);
+    return body?.valid === true;
+  },
   follow: (identity, end) => followIdentity(identity, end),
 };
+
+/**
+ * D115 §3.11 (owner Q6 (b)): link an interactive session to the Terminal session that hosts it, so the
+ * filesystem API knows which environment that Terminal session's ops belong to. All must hold, else the
+ * session still opens, unbound (the fs gate then refuses that Terminal: `context-unknown`):
+ *   (a) the bridge caller is a System Terminal instance, by its verified instance identity;
+ *   (b) D69: that instance is the session user's own Terminal;
+ *   (c) that same instance attests {id, proof} (its per-session token of a session it lists now).
+ * The proof is used here only: never forwarded, logged or put into the session environment.
+ */
+async function bindTerminalSession(deps, principal, caller, req, detail) {
+  const claim = req.terminalSession;
+  delete req.terminalSession;
+  if (req.kind !== 'jump' || principal?.kind !== 'instance' || principal.sidecar || !SESSION_HOST_APPS.has(principal.appId)) return;
+  if (!deps.isSystemTerminal || !deps.instanceOwner || !deps.attest) return;
+  if (!(await Promise.resolve().then(() => deps.isSystemTerminal(principal.appId)).catch(() => false))) return;
+  caller.via = { instanceId: principal.instanceId };
+  detail.bound = false;
+  if (!claim || terminalSessionInstance(claim.id) !== principal.instanceId) return;
+  const user = caller.user?.userId;
+  if (!user || (await deps.instanceOwner(principal.instanceId).catch(() => null)) !== user) return;
+  if (!(await deps.attest(principal.instanceId, claim.id, claim.proof).catch(() => false))) return;
+  caller.terminalBinding = { terminalInstance: principal.instanceId, terminalSession: claim.id, boundAt: Date.now() };
+  detail.bound = true;
+}
 
 function refuse(socket, status, text) {
   try { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { /* gone */ }
@@ -197,6 +239,7 @@ function serve(ws, ctx, deps) {
         }
         caller.root = true;
       }
+      await bindTerminalSession(deps, ctx.principal, caller, req, detail);
       session = await bridge.openSession(ctx.instanceId, req, (channel, chunk) => {
         if (ws.readyState === ws.OPEN) ws.send(Buffer.concat([Buffer.from([channel]), chunk]), { binary: true });
       }, caller);

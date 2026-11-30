@@ -102,6 +102,18 @@ export function createTerminalAccess(deps) {
   const maySendInput = (appId) => holdsListAnd(appId, 'terminal.sessions.input');
 
   /**
+   * D115: whether `appId` holds every one of `permissions` (the filesystem API: the list grant and the
+   * op's `terminal.fs.*` grants, core `fsPermissionsFor`). Each must be privileged and granted. Fails closed.
+   */
+  async function holdsAll(appId, permissions) {
+    if (!Array.isArray(permissions) || permissions.length === 0) return false;
+    for (const p of permissions) {
+      try { if (!(await authorize(appId, p))) return false; } catch { return false; }
+    }
+    return true;
+  }
+
+  /**
    * Whether `appId` may show and close this one session: its app grant, plus
    * the session's own, made in the instance life that runs now.
    */
@@ -117,7 +129,7 @@ export function createTerminalAccess(deps) {
     }
   }
 
-  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession };
+  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession, holdsAll };
 }
 
 const core = () => import('@aura/core');
@@ -202,7 +214,7 @@ const live = createTerminalAccess({
   sessionLife: (sessionId) => instanceLife(terminalSessionInstance(sessionId)),
 });
 export const {
-  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession,
+  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession, holdsAll,
 } = live;
 
 /**

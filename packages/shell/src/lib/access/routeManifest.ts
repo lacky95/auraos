@@ -739,6 +739,12 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/terminal/sessions/input': {
     methods: { POST: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list', 'terminal.sessions.input'], guard: 'rule' }) },
   },
+  // The Terminal filesystem API (D115), its one gate: the list grant here; the route checks the op's own
+  // terminal.fs.* grants (core fsPermissionsFor), D69, the session, the context and, for every destructive
+  // op, the owner's terminal.fs.change approval (lib/terminalFs.ts). New, so held to its rule in every mode.
+  '/api/terminal/sessions/fs': {
+    methods: { POST: rule(APP_PERMISSION, 'app', { permissions: ['terminal.sessions.list'], guard: 'rule' }) },
+  },
   // The sessions' events (an opaque relay from programs in them, lib/terminalEvents.ts).
   // New in Phase 3, so held to its rule in every mode (`guard: 'rule'`).
   '/api/terminal/sessions/events': { methods: { GET: TERMINAL_EVENTS } },
