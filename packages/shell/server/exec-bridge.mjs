@@ -13,6 +13,12 @@
  *   server → {op:'opened'} once the process runs (before it, a client may fall back)
  *   server → binary [1|2, …stdout|stderr bytes]   (a TTY has only 1)
  *   server → {op:'exit', code}  then a normal close; {op:'error', code, message} then close
+ * D116 WP-S (detachable sessions): `{op:'open', kind:'jump', detach:true, tty:true}` opens a session that
+ * outlives its client; `{op:'open', kind:'attach', session:<id>, tty:true, cols, rows}` reattaches one (its own
+ * user only, re-authorized by the kernel). For both, `opened` carries {session, detachable:true} and, on a
+ * reattach, {attached:{buffered, dropped}} (S5: dropped > 0 = output was lost while detached). A client that
+ * goes away only detaches such a session; when another client takes it over (S2) or it is detached, the
+ * previous client gets {op:'detached', session} instead of `exit`. `aura session end` ends it (lib/sessionsApi.ts).
  * A session enters the running app environment (stream J, D74) with the
  * caller's home mode: private (default for a user), ephemeral, or app (the
  * app identity, D79; the only mode for the instance itself). The kernel
@@ -44,6 +50,8 @@ export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 const SUBJECT = 'exec-bridge';
 const OPEN_TIMEOUT_MS = 10_000;
 const PING_MS = 25_000;
+/** After a detachable session's client stream ended: how long until the broker has seen a real exit. */
+const DETACH_SETTLE_MS = 2_000;
 const INSTANCE_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 const core = () => import('@aura/core');
@@ -61,6 +69,8 @@ export const liveExecDeps = {
     await c.getAuthServices().audit.record(c.execAudit(principal, action, target, detail, outcome));
   },
   report: (observation) => reportSurface(observation),
+  /** Whether a session is still open (a detachable session's client ended, the session may not have). */
+  sessionOpen: async (sessionId) => (await core()).getAppManager().openSessions().some((s) => s.sessionId === sessionId),
   follow: (identity, end) => followIdentity(identity, end),
 };
 
@@ -185,8 +195,14 @@ function serve(ws, ctx, deps) {
     try { req = await deps.parseOpen(frame); } catch (err) { return fail(err?.code ?? 'bad-request', err?.message ?? String(err)); }
     if (req.sidecar && !ctx.owner) return fail('forbidden', 'a sidecar session is the owner\'s only');
     if (ws.readyState !== ws.OPEN) return;
-    const home = req.sidecar ? null : req.home ?? (ctx.level === 'self' ? 'app' : 'private');
-    const detail = { mode: req.kind, tty: req.tty, ...(home ? { home } : {}), ...(req.sidecar ? { sidecar: req.sidecar } : {}), ...(req.root ? { root: true } : {}) };
+    // A reattach keeps the session's own home (the kernel decides it again from the session's record).
+    const home = req.sidecar || req.kind === 'attach' ? null : req.home ?? (ctx.level === 'self' ? 'app' : 'private');
+    const detail = {
+      mode: req.kind, tty: req.tty, ...(home ? { home } : {}), ...(req.sidecar ? { sidecar: req.sidecar } : {}), ...(req.root ? { root: true } : {}),
+      // D79 (owner, D116 D-3): `--home app` is an explicit switch to the APP's identity, audited as such.
+      ...(home === 'app' ? { identity: 'app' } : home ? { identity: req.root ? 'root' : 'user' } : {}),
+      ...(req.detach ? { detach: true } : {}), ...(req.session ? { session: req.session } : {}),
+    };
     try {
       const bridge = await deps.bridge();
       const caller = await deps.callerOf(ctx.principal, ctx.level);
@@ -205,10 +221,21 @@ function serve(ws, ctx, deps) {
       return fail(err?.code ?? 'internal', err?.message ?? String(err));
     }
     opened = { at: Date.now(), kind: req.kind, tty: req.tty, home, sidecar: req.sidecar, root: !!req.root };
-    void deps.audit(ctx.principal, 'session.opened', target, detail).catch(() => undefined);
+    const sid = session.detachable ? session.sessionId : null;
+    void deps.audit(ctx.principal, 'session.opened', target, { ...detail, ...(sid ? { session: sid } : {}) }).catch(() => undefined);
     if (ws.readyState !== ws.OPEN) { session.close(); return; }
-    sendJson({ op: 'opened' });
-    void session.exited.then((code) => {
+    sendJson({ op: 'opened', ...(sid ? { session: sid, detachable: true } : {}), ...(session.attached ? { attached: session.attached } : {}) });
+    void session.exited.then(async (code) => {
+      // A detachable session's client stream ends on a takeover (S2) too: then the session still runs.
+      if (sid && code === null) {
+        await new Promise((r) => setTimeout(r, DETACH_SETTLE_MS));
+        if (await deps.sessionOpen(sid).catch(() => false)) {
+          finish(null);
+          sendJson({ op: 'detached', session: sid });
+          try { ws.close(1000, 'detached'); } catch { /* gone */ }
+          return;
+        }
+      }
       finish(code);
       sendJson({ op: 'exit', code });
       try { ws.close(1000, 'exit'); } catch { /* gone */ }

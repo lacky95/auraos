@@ -410,6 +410,16 @@ const routes: RouteAccessManifest['routes'] = {
       'D116 Q4: a user renames their own account with their password: from the shell\'s own dialog (Settings → Account) or their own System Terminal (aura user rename). Any other instance is refused in the handler; members too (their own account only).') }) },
   },
   '/api/auth/sessions/revoke-others': { methods: { POST: rule(OWNER, 'system', SWITCH_GUARD) } },
+  // D116 WP-S: a user's detachable sessions. The handler (lib/sessionsApi.ts) lets in only the user's own login or
+  // the user's own System Terminal (its owner), and S1: only the owner lists (`?all=1`) or ends another user's.
+  '/api/sessions': {
+    methods: { GET: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
+      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') }) },
+  },
+  '/api/sessions/[sessionId]': {
+    methods: { DELETE: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
+      'D116 WP-S: end one of your detachable sessions (aura session end); the owner ends anyone\'s (S1). Another user\'s session answers 404 like a missing one. Any other instance is refused in the handler.') }) },
+  },
   '/api/auth/whoami': {
     methods: { GET: rule(['own-instance', 'app-permission', 'owner'], 'session', { memberPermissions: [], ...why(
       'Reflects only the caller: any verified one, API keys and members too. An anonymous caller gets 401 in enforce, which `aura whoami` reports as rejected.') }) },

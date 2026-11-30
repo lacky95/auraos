@@ -110,8 +110,11 @@ export interface SessionOpen {
   session?: string;
 }
 
-/** A session's process, its stdio streamed (the ARI shape). */
-export type ExecSession = RuntimeExecSession;
+/**
+ * A session's process, its stdio streamed (the ARI shape). D116 WP-S: a detachable session (opened with
+ * `detach`, or reattached) names its id, which the client needs to reattach and to end it.
+ */
+export type ExecSession = RuntimeExecSession & { readonly sessionId?: string; readonly detachable?: true };
 
 export interface RunRequest {
   cmd: string[];
@@ -354,11 +357,13 @@ export class ExecBridge {
       }
     }
     const spec = await this.sessionSpec(instanceId, open, caller);
+    let session: ExecSession;
     try {
-      return await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
+      session = await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
     } catch (err) {
       throw engineError(err);
     }
+    return spec.detach ? Object.assign(session, { sessionId: spec.sessionId, detachable: true as const }) : session;
   }
 
   /**
@@ -390,7 +395,8 @@ export class ExecBridge {
       throw new ExecBridgeError(403, 'forbidden', 'the session\'s identity is no longer yours to attach (it changed since it opened)');
     }
     try {
-      return await runner.attachSession(open.session!, { cols: open.cols, rows: open.rows }, onOutput);
+      const session = await runner.attachSession(open.session!, { cols: open.cols, rows: open.rows }, onOutput);
+      return Object.assign(session, { sessionId: rec.sessionId, detachable: true as const });
     } catch (err) {
       throw engineError(err);
     }
@@ -539,7 +545,7 @@ export function sessionCallerOf(principal: AccessPrincipal | null | undefined, l
  */
 export function execAudit(
   principal: AccessPrincipal | null | undefined,
-  action: 'session.opened' | 'session.closed' | 'instance.exec' | 'instance.logs' | 'root.granted' | 'root.ended',
+  action: 'session.opened' | 'session.closed' | 'session.ended' | 'instance.exec' | 'instance.logs' | 'root.granted' | 'root.ended',
   target: { appId?: string | undefined; instanceId: string },
   detail: Record<string, unknown> = {},
   outcome: AuditInput['outcome'] = 'ok',

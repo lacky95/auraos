@@ -68,6 +68,7 @@ export function registerJump(program: Command): void {
     .description('Open a session inside a running app\'s real environment in this terminal (D74). Your home there is --home private (default: your Private Home, as your user), app (the app\'s App Home, as the app\'s identity) or ephemeral (an empty home, gone on exit). Without a target: interactive picker. With a target (app id or instance id): straight in; add --sidecar to enter one of its sidecars (owner only, the image\'s user).')
     .option('-s, --sidecar <id>', 'Enter this sidecar of the target instead (IDs: aura get inst <id> sidecars)')
     .option('--home <mode>', 'private (default) | app | ephemeral')
+    .option('-d, --detach',  'A session that outlives this terminal (D116): Ctrl-P Ctrl-Q detaches; aura session ls|attach|end')
     .option('--no-services', 'Picker: hide services, show only user apps')
     .option('--no-apps',     'Picker: hide apps, show only services')
     .option('-m, --master',  'Skip the picker and jump straight into the aura-shell master container')
@@ -77,18 +78,20 @@ Examples:
   aura jump com.aura.counter                  # app id (one running instance) or instance id
   aura jump io.lakner.improvementboard --home app   # the app's App Home, as the app (e.g. a login)
   aura jump some.untrusted.app --home ephemeral
+  aura jump io.lakner.hermes --detach            # outlives this terminal: aura session ls|attach|end
   aura jump io.lakner.hermes --sidecar runtime
   aura jump --sidecar db                      # a sidecar of the app you are in ($APP_INSTANCE_ID)
   aura jump -m                                # master container (an \`aura root\` tab or the host only)
 `)
-    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string }) => {
+    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; detach?: boolean }) => {
       const home = parseHomeMode(opts.home);
       if (home && opts.sidecar) fail('--home does not apply to a sidecar: a sidecar session has the image\'s own user and home');
+      if (opts.detach && (opts.sidecar || opts.master)) fail('--detach is for a session inside an app (not a sidecar or the master)');
       if (!stdin.isTTY || !stdout.isTTY) {
         fail('aura jump needs a TTY (you piped/redirected stdio). For a one-off command use `aura exec inst <id> [-c <sidecar>] -- <cmd>`.');
       }
       if (opts.master) { enterMasterContainer(); return; }
-      if (target || opts.sidecar) { await jumpDirect(target, opts.sidecar, home); return; }
+      if (target || opts.sidecar) { await jumpDirect(target, opts.sidecar, home, !!opts.detach); return; }
       const instanceTargets = await collectTargets(opts.apps !== false, opts.services !== false);
       // Master is always offered (unless we're already inside it) — it's a
       // useful escape hatch even when no apps are running, so we don't
@@ -103,17 +106,17 @@ Examples:
       const pick = await pickInteractively(targets);
       if (!pick) { info('jump cancelled'); return; }
       if (pick.kind === 'master') { enterMasterContainer(); return; }
-      await jumpInto(pick.instanceId, pick.appId, home);
+      await jumpInto(pick.instanceId, pick.appId, home, !!opts.detach);
     });
 }
 
 /** The session into an instance, landing in the app's workspace when it has one. */
-async function jumpInto(instanceId: string, appId: string, home: HomeMode | undefined): Promise<void> {
+async function jumpInto(instanceId: string, appId: string, home: HomeMode | undefined, detach = false): Promise<void> {
   // The listing is the owner's; a member jumps without the workspace hint (the bridge authorizes the session).
   const apps = await api.get<Array<{ manifest: { id: string; metadata?: Record<string, unknown> } }>>('/api/apps').catch(() => []);
   const app = apps.find(a => a.manifest.id === appId);
   const startDir = app && jumpWorkspace(app.manifest);
-  enterSandbox(instanceId, appId, { ...(startDir ? { startDir } : {}), ...(home ? { home } : {}) });
+  enterSandbox(instanceId, appId, { ...(startDir ? { startDir } : {}), ...(home ? { home } : {}), ...(detach ? { detach } : {}) });
 }
 
 /**
@@ -121,7 +124,7 @@ async function jumpInto(instanceId: string, appId: string, home: HomeMode | unde
  * id, or an app id with exactly one running instance (lib/resolve.ts). With
  * only --sidecar, the sidecar belongs to the app the caller is in.
  */
-async function jumpDirect(target: string | undefined, sidecar: string | undefined, home: HomeMode | undefined): Promise<void> {
+async function jumpDirect(target: string | undefined, sidecar: string | undefined, home: HomeMode | undefined, detach = false): Promise<void> {
   const token = target ?? procEnv['APP_INSTANCE_ID'];
   if (!token) fail('aura jump --sidecar <id> needs a target outside an app: aura jump <app|instance> --sidecar <id>');
   const inst = sidecar ? await resolveInstance(token) : await resolveSessionTarget(token);
@@ -130,7 +133,7 @@ async function jumpDirect(target: string | undefined, sidecar: string | undefine
     enterSidecar(inst.instanceId, sc.service || sc.id, `${inst.instanceId}/${sidecarId(sc)}`);
     return;
   }
-  await jumpInto(inst.instanceId, inst.appId, home);
+  await jumpInto(inst.instanceId, inst.appId, home, detach);
 }
 
 /** The Docker socket is here: an `aura root` tab (J.6) or the host. Nowhere else since stream J. */

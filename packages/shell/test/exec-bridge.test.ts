@@ -27,7 +27,7 @@ interface Rig {
   session: { inputs: string[]; resizes: number[][]; signals: string[]; eof: boolean; closed: boolean };
 }
 
-async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null }): Promise<Rig> {
+async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null; stillOpen?: boolean }): Promise<Rig> {
   const audits: Rig['audits'] = [];
   const opened: Rig['opened'] = [];
   const session = { inputs: [] as string[], resizes: [] as number[][], signals: [] as string[], eof: false, closed: false };
@@ -52,15 +52,20 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
           input: (d: Buffer) => { session.inputs.push(d.toString()); onOutput(1, d); if (d.toString().includes('exit')) exit(7); },
           endInput: () => { session.eof = true; exit(0); },
           resize: (c: number, r: number) => { session.resizes.push([c, r]); },
-          signal: (s: string) => { session.signals.push(s); return true; },
+          // HUP stands for the kernel letting this client go (a takeover, S2): the stream ends with no code.
+          signal: (s: string) => { session.signals.push(s); if (s === 'HUP') exit(null); return true; },
           close: () => { session.closed = true; exit(null); },
           exited,
+          // D116 WP-S: a detachable session (core ExecBridge) names its id; a reattach says what was kept.
+          ...(req['detach'] || req['kind'] === 'attach' ? { sessionId: req['session'] ?? 'sid-1', detachable: true } : {}),
+          ...(req['kind'] === 'attach' ? { attached: { buffered: 12, dropped: 3 } } : {}),
         };
       },
     }) as never,
     audit: async (_p: unknown, action: string, _t: unknown, detail: Record<string, unknown>, outcome?: string) => { audits.push({ action, detail, ...(outcome ? { outcome } : {}) }); },
     report: () => {},
     follow: () => () => {},
+    sessionOpen: async () => !!who.stillOpen,
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -144,6 +149,7 @@ test('owner: TTY round trip, resize, signal, exit code; audited with duration', 
   assert.equal(typeof r.audits[1]!.detail['durationMs'], 'number');
   assert.equal(r.audits[1]!.detail['mode'], 'jump');
   assert.equal(r.audits[0]!.detail['home'], 'private', 'a user\'s default home');
+  assert.equal(r.audits[0]!.detail['identity'], 'user', 'the default keeps the user\'s identity (D67)');
   assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' } });
 });
 
@@ -296,4 +302,51 @@ test('dev parity: astro.config attaches every server attachShellServers does (th
   const calls = [...body.matchAll(/(attach\w+)\(httpServer\)/g)].map((m) => m[1]).filter((n) => n !== 'attachShellServers');
   assert.ok(calls.includes('attachExecBridge'), 'attachShellServers attaches the exec bridge');
   for (const name of calls) assert.match(dev, new RegExp(`${name}\\(server\\.httpServer\\)`), `astro.config attaches ${name}`);
+});
+
+test('D116 WP-S: a detachable session names its id; a client that goes away is told `detached` while it still runs', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner', stillOpen: true });
+  const res = await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ detach: true })], {
+    then: [JSON.stringify({ op: 'signal', sig: 'HUP' })],
+  });
+  // The stream ended with no exit code while the session still runs: `detached`, not `exit`.
+  assert.equal(res.status, 'closed');
+  assert.equal(r.opened[0]!.req['detach'], true);
+  assert.deepEqual(res.control, [{ op: 'opened', session: 'sid-1', detachable: true }, { op: 'detached', session: 'sid-1' }]);
+  assert.equal(r.audits[0]!.detail['session'], 'sid-1');
+});
+
+test('D116 WP-S: a reattach reports what was kept (S5 truncation) and gets `detached` on a takeover; an ended one gets `exit`', async (t) => {
+  const sid = '0190c0de-0000-7000-8000-000000000001';
+  const attach = JSON.stringify({ op: 'open', kind: 'attach', session: sid, tty: true, cols: 80, rows: 24, env: {} });
+  const r = await rig(t, { principal: owner, reason: 'owner', stillOpen: true });
+  const ws = new WebSocket(`${r.url}/api/instances/com.acme.notes-1/session`, [EXEC_SUBPROTOCOL]);
+  const control: Array<Record<string, unknown>> = [];
+  await new Promise<void>((resolve) => {
+    ws.onopen = () => ws.send(attach);
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      const m = JSON.parse(ev.data) as Record<string, unknown>;
+      control.push(m);
+      // The kernel lets this client go (another took the session over): the stream ends with no code.
+      if (m['op'] === 'opened') ws.send(JSON.stringify({ op: 'signal', sig: 'HUP' }));
+    };
+    ws.onclose = () => resolve();
+    ws.onerror = () => resolve();
+    setTimeout(() => { try { ws.close(); } catch { /* gone */ } }, 5000);
+  });
+  assert.deepEqual(control, [{ op: 'opened', session: sid, detachable: true, attached: { buffered: 12, dropped: 3 } }, { op: 'detached', session: sid }]);
+  assert.equal(r.opened[0]!.req['kind'], 'attach');
+  assert.equal(r.audits[0]!.detail['home'], undefined, 'a reattach keeps the session\'s own home');
+
+  const gone = await rig(t, { principal: owner, reason: 'owner', stillOpen: false });
+  const res = await connect(gone.url, '/api/instances/com.acme.notes-1/session', [open({ detach: true })], { then: [stdin('exit\r')] });
+  assert.deepEqual(res.control.at(-1), { op: 'exit', code: 7 });
+});
+
+test('D79 (D116 D-3): --home app is audited as an explicit switch to the app identity', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner' });
+  await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ home: 'app' })], { then: [stdin('exit\r')] });
+  assert.equal(r.audits[0]!.detail['home'], 'app');
+  assert.equal(r.audits[0]!.detail['identity'], 'app');
 });

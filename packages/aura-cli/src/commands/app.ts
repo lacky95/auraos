@@ -6,6 +6,7 @@ import { color, fail, info, ok, table, warn } from '../lib/format.js';
 import { promptChoice, promptConfirm, promptMultiSelect, BACK, PromptCancelled } from '../lib/prompts.js';
 import { BUILTIN_PERMISSIONS, ENFORCED_PERMISSIONS as CORE_ENFORCED } from '@aura/core';
 import { registerAppSetup } from './app-setup.js';
+import { warnDetachedSessions } from './session.js';
 
 /** Concrete array form of the core const (typed as a readonly tuple there). */
 const BUILTIN_PERMISSIONS_LIST: string[] = [...BUILTIN_PERMISSIONS];
@@ -110,6 +111,7 @@ export function registerApp(program: Command): void {
     .command('stop <appId>')
     .description('Stop ALL instances of an app.')
     .action(async (appId: string) => {
+      await warnDetachedSessions(`stopping ${appId}`, { appId });
       await api.post(`/api/apps/${encodeURIComponent(appId)}/stop`);
       ok(`stopped all instances of ${appId}`);
     });

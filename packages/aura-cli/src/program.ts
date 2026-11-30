@@ -18,6 +18,7 @@ import { registerData } from './commands/data.js';
 import { registerEvents } from './commands/events.js';
 import { registerWhereami } from './commands/whereami.js';
 import { registerJump } from './commands/jump.js';
+import { registerSession } from './commands/session.js';
 import { registerMount } from './commands/mount.js';
 import { registerPort } from './commands/port.js';
 import { registerNexus } from './commands/nexus.js';
@@ -291,6 +292,7 @@ export function buildProgram(): Command {
   registerStatus(program);
   registerWhereami(program);
   registerJump(program);
+  registerSession(program);
   registerVerbs(program);
   registerMount(program);
   registerPort(program);

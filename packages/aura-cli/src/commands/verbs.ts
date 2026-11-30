@@ -19,6 +19,7 @@ import { BACK, PromptCancelled, promptConfirm, promptMultiSelect } from '../lib/
 import { parseOutput, renderDocument, renderObjects, type OutputFormat } from '../lib/output.js';
 import { ownersOf, resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/resolve.js';
 import { reportRestart, type RestartResult } from './app.js';
+import { warnDetachedSessions } from './session.js';
 import {
   RESOURCES, canMount, fetchApps, findResource, fetchSidecars, liveInstances, resourcesFor, shortName, sidecarId, sidecarMatches,
   type Ctx, type MountDto, type PortDto, type ResourceDef,
@@ -57,6 +58,8 @@ async function dispatchEach(argvs: string[][]): Promise<void> {
  * container and the Aura Shell Daemon, and restores it on boot.
  */
 async function restartOs(restore: boolean, rebuild = false): Promise<void> {
+  // Q11 L4: sessions survive a shell restart while the session broker keeps running; a recreated broker ends them.
+  await warnDetachedSessions('restarting AuraOS', {}, 'can end (if the session broker is recreated)');
   let res: { ok: boolean; activities?: number; error?: string };
   try {
     res = await api.post('/api/admin/restart', rebuild ? { restore, mode: 'rebuild' } : { restore });
