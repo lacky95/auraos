@@ -27,6 +27,7 @@ test('a mirror that is not ready refuses a start with tool grants (D105), never 
   assert.throws(() => provisionAllowlist({ dataDir, dir, tools: ['git'], legacyStoreBin: toolchainMirrorBin(dataDir) }), (e) => {
     assert.ok(e instanceof ToolAllowlistUnenforceable);
     assert.deepEqual([e.status, e.code, e.body.category, e.problem], [503, 'tool-allowlist-unenforceable', 'enforcement-failed', 'mirror-empty']);
+    assert.ok(e.message.includes(dataDir), 'names the affected volume');
     return true;
   });
 });
@@ -49,6 +50,18 @@ test('an app without tool grants starts with an empty allowlist', () => {
   assert.equal(res.mode, 'hardlink');
   assert.deepEqual(res.linked, []);
   assert.ok(existsSync(dir));
+});
+
+test('OD2: a system app (the System Terminal, tools *) is refused the same way; no exception', () => {
+  const dataDir = tmp();
+  const dir = join(dataDir, 'aura', 'runtime', 'com.aura.terminal-1', 'tools');
+  assert.throws(() => provisionAllowlist({ dataDir, dir, tools: ['*'], legacyStoreBin: toolchainMirrorBin(dataDir) }), ToolAllowlistUnenforceable);
+});
+
+test('OD2: the no-hardlinks refusal names the volume and the missing filesystem capability', () => {
+  const e = new ToolAllowlistUnenforceable('no-hardlinks', '/data');
+  assert.match(e.message, /data volume \(\/data\) does not support hardlinks/);
+  assert.ok(e.body.hint);
 });
 
 test('a ready mirror hardlinks the granted tool only', () => {

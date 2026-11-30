@@ -397,12 +397,13 @@ const safeReaddir = (d: string): string[] => { try { return readdirSync(d); } ca
 
 /** D105: tool grants that cannot be enforced refuse the start; never the whole store (Q7). */
 export class ToolAllowlistUnenforceable extends AuraError {
-  constructor(readonly problem: ToolAllowlistProblem) {
+  constructor(readonly problem: ToolAllowlistProblem, readonly volume = '/data') {
     super(503, {
       error: 'tool-allowlist-unenforceable', category: 'enforcement-failed',
+      // D117 OD2 (owner): every app, system apps included; the message names the volume and the missing capability.
       message: problem === 'no-hardlinks'
-        ? 'This app\'s tool grants cannot be enforced: the data volume does not support hardlinks, and AuraOS never hands an app the whole toolchain instead.'
-        : 'This app\'s tool grants cannot be enforced yet: the toolchain mirror is not ready. Try again in a moment.',
+        ? `This app's tool grants cannot be enforced: the data volume (${volume}) does not support hardlinks (link(2) across the toolchain mirror and the allowlist), and AuraOS never hands an app the whole toolchain instead.`
+        : `This app's tool grants cannot be enforced yet: the toolchain mirror on the data volume (${volume}/aura/toolchain/bin) is empty. Try again in a moment.`,
       ...(problem === 'no-hardlinks'
         ? { hint: 'The host operator moves /data to a filesystem with hardlinks (for example the default Docker volume).' }
         : {}),
@@ -454,7 +455,7 @@ export function provisionAllowlist(opts: {
         for (const inner of safeReaddir(join(dir, name))) rmSync(join(dir, name, inner), { recursive: true, force: true });
       } else rmSync(join(dir, name), { recursive: true, force: true });
     }
-    throw new ToolAllowlistUnenforceable(problem);
+    throw new ToolAllowlistUnenforceable(problem, dataDir);
   }
 
   // Empty the directory IN PLACE rather than rm+mkdir. A container's
