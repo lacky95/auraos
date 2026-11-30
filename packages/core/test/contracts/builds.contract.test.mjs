@@ -2,13 +2,14 @@
 // (`createBuildService`) and the D106 `builder` port (`runtimeBuilder`), over
 // a fake builder, fake instance and catalog ports and temp app dirs: no
 // AppManager, no Docker, no Valkey.
+// The cases call `test()` in this file (no delegating entry in tools/test-expectations.json).
 // Run via: node tools/run-tests.mjs --only=core
 
-import { after } from 'node:test';
+import { after, test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runBuildsContract } from './builds/suite.mjs';
+import { buildsContractCases } from './builds/suite.mjs';
 import { createBuildService, runtimeBuilder } from '../../dist/builds/index.js';
 import { OsEventBus } from '../../dist/ipc/OsEventBus.js';
 
@@ -76,4 +77,7 @@ function events() {
   return { list, stop: () => OsEventBus.off('app:build', fn) };
 }
 
-runBuildsContract((ports) => createBuildService(ports), fakes, { runtimeBuilder, events });
+// The cases call `test()` here (not in suite.mjs), so the runner attributes them to this file.
+const { cases, finish } = buildsContractCases((ports) => createBuildService(ports), fakes, { runtimeBuilder, events });
+for (const c of cases) test(c.title, c.opts, c.fn);
+finish();

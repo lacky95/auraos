@@ -2,7 +2,11 @@
 // `BuildService & StagedTreeValidation & BuildLifecycleSteps` (builds/types.ts)
 // must do, run over fakes only.
 //
-//   runBuildsContract(factory, fakes, { gaps })
+//   buildsContractCases(factory, fakes, { runtimeBuilder, events, gaps }) → { cases, finish }
+//     cases              [{ title, opts, fn }]: the caller registers each with node:test's `test()`
+//                          (so the runner attributes them to the contract test file, no delegating entry);
+//                          a case listed in `gaps` is a todo (a known product gap)
+//     finish()           registers the closing isolation case (call after the cases)
 //     fakes()            fresh ports per case: { root (an empty temp dir), apps: Map appId → ScopedManifest,
 //                          instances: Map appId → AppInstance[], tools: Map instanceId → RuntimeTools | Error,
 //                          sidecarRefreshes: [], builds: [] (what the builder ran), builder: (limits) → RuntimeBuild,
@@ -24,7 +28,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assertPlain, caseFactory, isolationGuard } from '../harness.mjs';
+import { assertPlain, isolationGuard } from '../harness.mjs';
 
 const APP = 'com.example.builder';
 const LIMITS = { cpus: 2, memoryBytes: 3 * 1024 * 1024 * 1024, pids: 512 };
@@ -49,9 +53,13 @@ export function fakeRuntime(id, { limits = { cpus: 'supported', memoryBytes: 'su
   };
 }
 
-export function runBuildsContract(factory, fakes, { runtimeBuilder, events, gaps = {} } = {}) {
+export function buildsContractCases(factory, fakes, { runtimeBuilder, events, gaps = {} } = {}) {
   const guard = isolationGuard('builds');
-  const contractCase = caseFactory('builds', gaps);
+  const cases = [];
+  const contractCase = (key, title, fn) => {
+    const gap = gaps[key];
+    cases.push({ title: `[builds contract] ${title}${gap ? ' (known product gap)' : ''}`, opts: gap ? { todo: gap } : {}, fn });
+  };
 
   contractCase('serve-state', 'serveStateOf: null for an unknown app; the serve decision for a known one (plain data)', () => {
     const f = fakes();
@@ -213,5 +221,5 @@ export function runBuildsContract(factory, fakes, { runtimeBuilder, events, gaps
     assertPlain(r, 'staged result');
   });
 
-  guard.finish();
+  return { cases, finish: () => guard.finish() };
 }
