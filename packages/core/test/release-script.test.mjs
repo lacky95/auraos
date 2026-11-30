@@ -60,6 +60,7 @@ node -e '
 STATE=${dir}/state
 echo "$*" >> ${dir}/docker.log
 case "$*" in
+  *"exec aura-shell aura admin security"*) printf %s "\${STUB_ACCESS:-[{\"id\":\"access-enforce\",\"value\":\"enforce\",\"effectiveSource\":\"default\"}]}" ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
   stop*)  echo stopped > $STATE ;;
@@ -71,7 +72,8 @@ case "$*" in
     ${dir}/boot ;;
   *) : ;;
 esac`);
-  put('curl', 'echo 200');
+  // The health probe answers; an anonymous owner-route probe is refused (401) unless STUB_ANON says otherwise.
+  put('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
   // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
   put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
   // os/release/builder.mjs (run with node): gc --held-by / build --held-by are logged; build "builds" FIRST_ID.
@@ -260,4 +262,24 @@ test('to-normal: a failed build changes nothing (no pointer, the Developer conta
   assert.equal(r.step('build').status, 'failed');
   assert.equal(r.step('stop').status, 'pending');
   assert.equal(existsSync(LAYOUT.layout(data).pointer), false);
+});
+
+// ── access-enforcement incident (2026-11-30): the release must enforce, or it rolls back before writes ──
+test('release: a release whose shell does not enforce its access policy rolls back before accepting writes', () => {
+  const data = setup();
+  const r = run(data, { env: { STUB_ACCESS: '[{"id":"access-enforce","value":"report","effectiveSource":"default"}]', STUB_ANON: '200' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('security').status, 'failed');
+  assert.notEqual(r.step('accept').status, 'done', 'writes were never accepted');
+  assert.match(r.log, /SECURITY GATE FAILED/);
+  assert.match(r.log, /restoring/);
+});
+
+test('release: an enforcing release passes the gate; the owner\'s sealed report passes with a warning', () => {
+  const ok = run(setup());
+  assert.equal(ok.status, 0);
+  assert.match(ok.step('security').detail, /enforce.*401/);
+  const owner = run(setup(), { env: { STUB_ACCESS: '[{"id":"access-enforce","value":"report","effectiveSource":"policy"}]', STUB_ANON: '200' } });
+  assert.equal(owner.status, 0);
+  assert.match(owner.log, /WARNING: the access policy is NOT enforced/);
 });

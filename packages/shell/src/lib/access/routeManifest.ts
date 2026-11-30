@@ -27,6 +27,14 @@ const rule = (
 
 const decide = (phase: number, note: string) => ({ ambiguous: true, decision: { phase, note } }) as const;
 const why = (note: string) => ({ note }) as const;
+/**
+ * The routes that manage the security switches themselves (access-enforcement
+ * incident, owner 2026-11-30): approvals and the owner's password and account.
+ * Their rule applies in every access mode (`guard`, D36), so turning the
+ * policy to report or off never opens the way to change it back or around it.
+ * The security options routes are `ownerManages`, guarded already.
+ */
+const SWITCH_GUARD = { guard: 'rule' } as const;
 
 const on = (methods: readonly RouteMethod[], r: AccessRule): Partial<Record<RouteMethod, AccessRule>> =>
   Object.fromEntries(methods.map((m) => [m, r]));
@@ -393,11 +401,11 @@ const routes: RouteAccessManifest['routes'] = {
   // for the owner (gatewayCaller.ts). Settings reads the account and signs out
   // other sessions through the gateway (D45, OWNER_UI_APPS).
   '/api/auth/password-policy': {
-    methods: { GET: rule(['public'], 'system'), PUT: rule(OWNER, 'session') },
+    methods: { GET: rule(['public'], 'system'), PUT: rule(OWNER, 'session', SWITCH_GUARD) },
   },
-  '/api/auth/password': { methods: { POST: rule(OWNER, 'session') } },
-  '/api/auth/account': { methods: { GET: rule(OWNER, 'system') } },
-  '/api/auth/sessions/revoke-others': { methods: { POST: rule(OWNER, 'system') } },
+  '/api/auth/password': { methods: { POST: rule(OWNER, 'session', SWITCH_GUARD) } },
+  '/api/auth/account': { methods: { GET: rule(OWNER, 'system', SWITCH_GUARD) } },
+  '/api/auth/sessions/revoke-others': { methods: { POST: rule(OWNER, 'system', SWITCH_GUARD) } },
   '/api/auth/whoami': {
     methods: { GET: rule(['own-instance', 'app-permission', 'owner'], 'session', { memberPermissions: [], ...why(
       'Reflects only the caller: any verified one, API keys and members too. An anonymous caller gets 401 in enforce, which `aura whoami` reports as rejected.') }) },
@@ -473,13 +481,13 @@ const routes: RouteAccessManifest['routes'] = {
   // document (or the host operator's code) decides, the requester consumes.
   '/api/approvals': {
     methods: {
-      GET: rule(OWNER, 'session'),
-      POST: rule(APP_PERMISSION, 'app', { permissions: ['user.confirm'] }),
+      GET: rule(OWNER, 'session', SWITCH_GUARD),
+      POST: rule(APP_PERMISSION, 'app', { permissions: ['user.confirm'], ...SWITCH_GUARD }),
     },
   },
-  '/api/approvals/[id]': { methods: { GET: rule(INSTANCE, 'system') } },
-  '/api/approvals/[id]/[decision]': { methods: { POST: rule(INSTANCE, 'session') } },
-  '/api/approvals/blocked/[appId]': { methods: { DELETE: rule(OWNER, 'session') } },
+  '/api/approvals/[id]': { methods: { GET: rule(INSTANCE, 'system', SWITCH_GUARD) } },
+  '/api/approvals/[id]/[decision]': { methods: { POST: rule(INSTANCE, 'session', SWITCH_GUARD) } },
+  '/api/approvals/blocked/[appId]': { methods: { DELETE: rule(OWNER, 'session', SWITCH_GUARD) } },
 
   // Credentials (D56, lib/credentials.ts). Asking needs the declared
   // permission; collecting is the requester's own approval; the value goes
