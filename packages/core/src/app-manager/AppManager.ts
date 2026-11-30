@@ -2938,9 +2938,11 @@ export class AppManager {
   }
 
   private handleUnexpectedExit(instanceId: string, appId: string, code: number | null): void {
-    const port = this.runnerOf(instanceId).getPort(instanceId);
-    if (port) this.releasePort(port, instanceId);
     const inst = this.instances.get(instanceId);
+    // The instance record's port first: a runner may already have dropped its entry for the exited
+    // process (ContainerRunner does before it calls back), and a crash-looping app then leaked one port per crash.
+    const port = inst?.port ?? this.runnerOf(instanceId).getPort(instanceId);
+    if (port) this.releasePort(port, instanceId);
     if (inst) {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));
       this.interfaceWriter.unregisterInstance(inst);
