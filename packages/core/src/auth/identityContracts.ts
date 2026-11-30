@@ -5,12 +5,17 @@
  *
  * No method returns a password hash, and tickets hold only the code's SHA-256.
  */
-import { DEFAULT_USER_ID } from '../scopes/ScopeRegistry.js';
 import type { UserRole } from './types.js';
 import type { ProfileFieldName, UserProfile } from '../users/profileRegistry.js';
 
-/** The first account keeps this id, so `/data/scopes/users/default` stays put. */
-export const DEFAULT_OWNER_ID = DEFAULT_USER_ID;
+/**
+ * D116 M1: the id the owner of an installation from before D116 still has (until the M2 migration moves it
+ * to a UUIDv7). It is data, never a rule: nothing compares against it to decide ownership. The owner is the
+ * account the sealed owner index names (`ident:owner`, `ValkeyUserStore.ownerId`), read synchronously through
+ * `ownerUserId()` (auth/services.ts). A fresh installation's owner gets a UUIDv7 like every user (Q0).
+ * `default` can never be issued as a new id (`generateUserId`).
+ */
+export const LEGACY_OWNER_ID = 'default';
 
 // ── accounts ────────────────────────────────────────────────────────────────
 

@@ -41,7 +41,7 @@ import { payloadHash } from '../approvals/state.js';
 import {
   appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
 } from '../auth/GrantStore.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
+import { ownerUserId } from '../auth/owner.js';
 import { OS_SCOPE } from '../auth/types.js';
 import { toolBinaryName, toolsGrant } from '../capabilities/tool-allowlist.js';
 import { CredentialVault } from '../context/CredentialVault.js';
@@ -226,7 +226,7 @@ function setupRequester(mgr: AppManager, actor: SetupActor): ApprovalRequester {
     };
   }
   // The owner (desktop) asks as themselves; the host operator's request is the owner's to decide.
-  return { kind: 'user', userId: actor.kind === 'user' ? actor.userId : DEFAULT_OWNER_ID, ...system };
+  return { kind: 'user', userId: actor.kind === 'user' ? actor.userId : ownerUserId(), ...system };
 }
 
 /** The resolver ports of one resolution: every read done up front (ResolverPorts are synchronous). */
@@ -328,7 +328,7 @@ export function homeEnvironmentPort(mgr: AppManager): HomeEnvironmentPort {
     async grantHomePrivate({ appId, installationId, userId, homePrivate, sidecars, approvalId, by }) {
       if (!homePrivate && sidecars.length === 0) return;
       await grantHomePrivate(
-        { grants: auth().grants, binding: (id) => mgr.appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: DEFAULT_OWNER_ID },
+        { grants: auth().grants, binding: (id) => mgr.appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: ownerUserId() },
         { appId, installationId, userId, sidecars: [...sidecars], decidedBy: by, approvalId },
       );
     },
@@ -396,7 +396,8 @@ export function createSetupEngine(mgr: AppManager, opts: { home?: HomeEnvironmen
     store,
   });
   return new SetupService({
-    ownerId: DEFAULT_OWNER_ID,
+    // D116 M1: read on every use (the owner index is loaded at boot; a fresh installation's owner id is reserved then).
+    get ownerId() { return ownerUserId(); },
     manifest: (appId) => mgr.registry.getById(appId) ?? null,
     installation: async (appId) => mgr.installationRunAs(appId),
     store,

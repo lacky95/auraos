@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { kvServer, defaultRedis, createRedis } from '@aura/kv-store';
 import {
   AdminAudit, FileSetupTickets, IDENTITY_AUDIT_ACTIONS, IdentityKeyError, getAuthServices, resetAuthServices, LOGIN_ATTEMPTS_PER_KEY_PER_MINUTE,
-  LOGIN_SESSION_PREFIX, LoginSessionStore, OWNER_RECORD_KEY, PASSWORD_MAX_BYTES, PASSWORD_SESSION_TTL_MS,
+  LOGIN_SESSION_PREFIX, LoginSessionStore, OWNER_INDEX_KEY, PASSWORD_MAX_BYTES, ownerUserId, userRecordKey, PASSWORD_SESSION_TTL_MS,
   DEFAULT_PASSWORD_POLICY, PASSWORD_POLICY_KEY, UserStoreError, parsePasswordPolicy, passwordViolation,
   SETUP_TICKET_TTL_MS, STAY_SIGNED_IN_TTL_MS, ValkeyUserStore, createSetupTicket, defaultIdentityKeyFile,
   defaultSetupTicketDir, operatorAttribution, retireSharedAdminCredential, userAttribution,
@@ -27,6 +27,16 @@ let redis;
 let clock = 1_800_000_000_000;
 const now = () => clock;
 const r = () => redis;
+/** D116 M1: the owner is the account the sealed owner index names (a UUIDv7 on a fresh store). */
+const ownerId = async () => (await redis.get(OWNER_INDEX_KEY))?.split('\n')[0] ?? 'default';
+const ownerKey = async () => userRecordKey(await ownerId());
+/** A fresh installation's owner slot: no owner record, owner index or name/home entries left by an earlier test. */
+async function freshOwnerSlot(username) {
+  const before = await ownerId();
+  await redis.del(userRecordKey(before), OWNER_INDEX_KEY, `ident:user:home:${before}`);
+  if (username) await redis.del(`ident:username:${username}`, `ident:home:${username}`);
+}
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 let users, sessions, audit;
 
 before(async () => {
@@ -55,13 +65,14 @@ test('createOwner is create-once and never exposes the hash', async () => {
   ]);
   const winners = results.filter(Boolean);
   assert.equal(winners.length, 1);
-  assert.equal(winners[0].id, 'default');
+  assert.match(winners[0].id, UUID_V7, 'a fresh owner gets a UUIDv7 (D116 Q0/M1)');
+  assert.equal(winners[0].id, await ownerId(), 'the id the owner index reserved');
   assert.equal(winners[0].role, 'owner');
   assert.equal('passwordHash' in winners[0], false);
   assert.equal(await users.createOwner({ username: 'late', password: PASSWORD }), null);
   assert.equal('passwordHash' in await users.getOwner(), false);
 
-  const stored = JSON.parse(await redis.get(OWNER_RECORD_KEY));
+  const stored = JSON.parse(await redis.get((await ownerKey())));
   assert.match(stored.passwordHash, /^scrypt\$131072\$8\$1\$/);
   assert.equal(statSync(IDENTITY_KEY).mode & 0o777, 0o600);
 });
@@ -91,14 +102,14 @@ test('rate limit is enforced before any hashing', async () => {
 });
 
 test('a tampered record never authenticates and cannot be replaced by setup', async () => {
-  const original = await redis.get(OWNER_RECORD_KEY);
+  const original = await redis.get((await ownerKey()));
   const o = JSON.parse(original);
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...o, username: 'mallory' }));
+  await redis.set((await ownerKey()), JSON.stringify({ ...o, username: 'mallory' }));
   assert.equal(await users.getOwner(), null);
   assert.equal(await users.hasOwner(), true);
   assert.equal((await users.verifyPassword('mallory', PASSWORD, { rateLimitKey: 'c4' })).ok, false);
   assert.equal(await users.createOwner({ username: 'mallory', password: PASSWORD }), null);
-  await redis.set(OWNER_RECORD_KEY, original);
+  await redis.set((await ownerKey()), original);
   assert.ok(await users.getOwner());
 });
 
@@ -283,10 +294,10 @@ test('the setup-tickets entry is file-only: its import graph has no Valkey', () 
 });
 
 test('instance owner: label wins, adoption falls back, pool members stay unowned', () => {
-  assert.equal(adoptedInstanceOwner('default', false), 'default');
+  assert.equal(adoptedInstanceOwner('default', false), 'default', 'a recorded label stays');
   assert.equal(adoptedInstanceOwner('user-2', true), 'user-2');
-  assert.equal(adoptedInstanceOwner(undefined, false), 'default', 'pre-owner container');
-  assert.equal(adoptedInstanceOwner('../bad owner', false), 'default', 'malformed label');
+  assert.equal(adoptedInstanceOwner(undefined, false), ownerUserId(), 'pre-owner container: the owner');
+  assert.equal(adoptedInstanceOwner('../bad owner', false), ownerUserId(), 'malformed label');
   assert.equal(adoptedInstanceOwner(undefined, true), undefined, 'unclaimed pool member');
 });
 
@@ -302,7 +313,7 @@ async function isolated(username = 'lukas', extra = {}) {
   const identityKeyFile = defaultIdentityKeyFile(dataDir);
   const loginSessions = new LoginSessionStore({ identityKeyFile, redis: r, now });
   const store = new ValkeyUserStore({ identityKeyFile, redis: r, now, sessions: loginSessions, ...extra });
-  await redis.del(OWNER_RECORD_KEY);
+  await freshOwnerSlot(username);
   if (username) assert.ok(await store.createOwner({ username, password: PASSWORD }));
   const tickets = new FileSetupTickets({ dir: defaultSetupTicketDir(dataDir), now });
   const claimReset = (name = username) =>
@@ -346,7 +357,7 @@ test('a password session cannot be relabelled as the retired shared-key method',
 test('recovery after a replaced identity.key re-seals from the ticket and revokes password sessions', async () => {
   const recovered = [];
   const { identityKeyFile, loginSessions, store, claimReset } = await isolated('lukas', { onOwnerRecovered: (e) => { recovered.push(e); } });
-  const pw = await loginSessions.issue({ method: 'password', userId: 'default' });
+  const pw = await loginSessions.issue({ method: 'password', userId: await ownerId() });
   rmSync(identityKeyFile);
   assert.equal(await store.getOwner(), null, 'old MAC no longer verifies');
 
@@ -354,7 +365,7 @@ test('recovery after a replaced identity.key re-seals from the ticket and revoke
   assert.equal(out.ok, true);
   assert.equal(out.recordTrusted, false);
   assert.ok(out.sessionsRevoked >= 1);
-  assert.deepEqual(recovered, [{ userId: 'default', username: 'lukas', recordTrusted: false, usernameSource: 'ticket', sessionsRevoked: out.sessionsRevoked }]);
+  assert.deepEqual(recovered, [{ userId: await ownerId(), username: 'lukas', recordTrusted: false, usernameSource: 'ticket', sessionsRevoked: out.sessionsRevoked }]);
   assert.equal((await store.getOwner()).username, 'lukas');
   assert.equal((await store.verifyPassword('lukas', NEW_PASSWORD, { rateLimitKey: 'k2' })).ok, true);
   assert.equal((await store.verifyPassword('lukas', PASSWORD, { rateLimitKey: 'k2' })).ok, false);
@@ -363,21 +374,21 @@ test('recovery after a replaced identity.key re-seals from the ticket and revoke
 
 test('recovery with an untrusted record ignores its forged username, role and disabled flag', async () => {
   const { store, claimReset } = await isolated();
-  const o = JSON.parse(await redis.get(OWNER_RECORD_KEY));
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...o, username: 'mallory', role: 'admin', disabled: true, id: 'evil' }));
+  const o = JSON.parse(await redis.get((await ownerKey())));
+  await redis.set((await ownerKey()), JSON.stringify({ ...o, username: 'mallory', role: 'admin', disabled: true, id: 'evil' }));
   const out = await store.recoverOwnerPassword(await claimReset('lukas'), NEW_PASSWORD);
   assert.equal(out.ok, true);
   assert.equal(out.recordTrusted, false);
   assert.deepEqual(
     { id: out.user.id, username: out.user.username, role: out.user.role, disabled: out.user.disabled },
-    { id: 'default', username: 'lukas', role: 'owner', disabled: false },
+    { id: await ownerId(), username: 'lukas', role: 'owner', disabled: false },
   );
   assert.equal((await store.verifyPassword('mallory', NEW_PASSWORD, { rateLimitKey: 'k3' })).ok, false);
 });
 
 test('recovery is refused without a claimed reset ticket, and a ticket cannot be replayed', async () => {
   const { dataDir, store, tickets, claimReset } = await isolated();
-  const original = await redis.get(OWNER_RECORD_KEY);
+  const original = await redis.get((await ownerKey()));
   const invalid = { ok: false, reason: 'invalid-ticket' };
 
   // A hand-built ticket, even a copy of a real claimed one.
@@ -391,7 +402,7 @@ test('recovery is refused without a claimed reset ticket, and a ticket cannot be
   assert.deepEqual(await store.recoverOwnerPassword(setup, NEW_PASSWORD), invalid);
   const { code } = createSetupTicket(dataDir, { purpose: 'reset', username: 'lukas' }, now);
   assert.equal(await tickets.claim(code, 'setup'), null);
-  assert.equal(await redis.get(OWNER_RECORD_KEY), original, 'nothing changed');
+  assert.equal(await redis.get((await ownerKey())), original, 'nothing changed');
 
   // Replay of the same object, and of the same code.
   const once = await tickets.claim(code, 'reset');
@@ -403,9 +414,9 @@ test('recovery is refused without a claimed reset ticket, and a ticket cannot be
 
 test('recovery refuses a mismatched username on a trusted record, and a malformed key', async () => {
   const { identityKeyFile, store, claimReset } = await isolated();
-  const original = await redis.get(OWNER_RECORD_KEY);
+  const original = await redis.get((await ownerKey()));
   assert.deepEqual(await store.recoverOwnerPassword(await claimReset('someone'), NEW_PASSWORD), { ok: false, reason: 'username-mismatch' });
-  assert.equal(await redis.get(OWNER_RECORD_KEY), original);
+  assert.equal(await redis.get((await ownerKey())), original);
 
   const ticket = await claimReset('lukas');
   rmSync(identityKeyFile);
@@ -426,7 +437,7 @@ test('getAuthServices initializes with a malformed identity.key; recovery is aud
     const keyFile = defaultIdentityKeyFile(dataDir);
     mkdirSync(join(dataDir, 'aura', 'secrets'), { recursive: true });
     const svc0 = getAuthServices();
-    await redis.del(OWNER_RECORD_KEY);
+    await freshOwnerSlot('lukas');
     assert.ok(await svc0.users.createOwner({ username: 'lukas', password: PASSWORD }));
     writeFileSync(keyFile, 'garbage', { mode: 0o600 });
 
@@ -503,12 +514,12 @@ test('password policy: round trip, missing and tampered records fall back to the
   assert.deepEqual(await store.getPasswordPolicy(), DEFAULT_PASSWORD_POLICY, 'missing');
 
   const want = { minLength: 6, requiredClasses: 2, differFromUsername: true };
-  const out = await store.setPasswordPolicy(want, { userId: 'default', current: PASSWORD, sessionId: 'a'.repeat(32), rateLimitKey: 'p1' });
+  const out = await store.setPasswordPolicy(want, { userId: await ownerId(), current: PASSWORD, sessionId: 'a'.repeat(32), rateLimitKey: 'p1' });
   assert.deepEqual(out, { ok: true, previous: DEFAULT_PASSWORD_POLICY, policy: want });
   assert.deepEqual(await store.getPasswordPolicy(), want);
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0].action, IDENTITY_AUDIT_ACTIONS.passwordPolicyChanged);
-  assert.deepEqual(recorded[0].by, { kind: 'user', userId: 'default', session: 'aaaaaaaa' });
+  assert.deepEqual(recorded[0].by, { kind: 'user', userId: await ownerId(), session: 'aaaaaaaa' });
   assert.deepEqual(recorded[0].detail, { from: DEFAULT_PASSWORD_POLICY, to: want });
   assert.equal(JSON.stringify(recorded).includes(PASSWORD), false);
 
@@ -527,20 +538,20 @@ test('password policy: round trip, missing and tampered records fall back to the
 test('setPasswordPolicy: wrong password, out-of-range rules and the rate limit', async () => {
   const { store, recorded } = await withPolicyOwner();
   const policy = { minLength: 8, requiredClasses: 1, differFromUsername: true };
-  assert.deepEqual(await store.setPasswordPolicy(policy, { userId: 'default', current: 'wrong password', rateLimitKey: 'p2' }), { ok: false, reason: 'invalid' });
+  assert.deepEqual(await store.setPasswordPolicy(policy, { userId: await ownerId(), current: 'wrong password', rateLimitKey: 'p2' }), { ok: false, reason: 'invalid' });
   assert.deepEqual(await store.setPasswordPolicy(policy, { userId: 'someone', current: PASSWORD, rateLimitKey: 'p2' }), { ok: false, reason: 'invalid' });
-  await assert.rejects(store.setPasswordPolicy({ ...policy, minLength: 3 }, { userId: 'default', current: PASSWORD }),
+  await assert.rejects(store.setPasswordPolicy({ ...policy, minLength: 3 }, { userId: await ownerId(), current: PASSWORD }),
     (e) => e instanceof UserStoreError && e.code === 'invalid-policy');
   assert.equal(await redis.exists(PASSWORD_POLICY_KEY), 0);
-  for (let i = 0; i < 10; i++) await store.setPasswordPolicy(policy, { userId: 'default', current: 'x', rateLimitKey: 'p3' });
-  assert.deepEqual(await store.setPasswordPolicy(policy, { userId: 'default', current: PASSWORD, rateLimitKey: 'p3' }), { ok: false, reason: 'rate-limited' });
+  for (let i = 0; i < 10; i++) await store.setPasswordPolicy(policy, { userId: await ownerId(), current: 'x', rateLimitKey: 'p3' });
+  assert.deepEqual(await store.setPasswordPolicy(policy, { userId: await ownerId(), current: PASSWORD, rateLimitKey: 'p3' }), { ok: false, reason: 'rate-limited' });
   assert.equal(recorded.length, 0);
 });
 
 test('the policy applies to setup, recovery and change, never to login', async () => {
   const { store, claimReset } = await withPolicyOwner();
   assert.ok((await store.setPasswordPolicy({ minLength: 5, requiredClasses: 2, differFromUsername: true },
-    { userId: 'default', current: PASSWORD, rateLimitKey: 'p4' })).ok);
+    { userId: await ownerId(), current: PASSWORD, rateLimitKey: 'p4' })).ok);
   assert.equal(await store.checkNewPassword('abcd'), 'length');
   assert.equal(await store.checkNewPassword('abcdef'), 'classes');
   assert.equal(await store.checkNewPassword('Lukas1', 'lukas1'), 'username');
@@ -552,7 +563,7 @@ test('the policy applies to setup, recovery and change, never to login', async (
   await assert.rejects(store.recoverOwnerPassword(await claimReset('lukas'), 'Lukas'), (e) => e.rule === 'username');
   assert.equal((await store.recoverOwnerPassword(await claimReset('lukas'), 'abcde1')).ok, true);
 
-  await redis.del(OWNER_RECORD_KEY);
+  await redis.del((await ownerKey()));
   await assert.rejects(store.createOwner({ username: 'lukas', password: 'abcdef' }), (e) => e.code === 'invalid-password' && e.rule === 'classes');
   await assert.rejects(store.createOwner({ username: 'Lukas1', password: 'lukas1' }), (e) => e.rule === 'username');
   await redis.del(PASSWORD_POLICY_KEY);
@@ -560,22 +571,22 @@ test('the policy applies to setup, recovery and change, never to login', async (
 
 test('changeOwnerPassword: checks the current password, moves the epoch and keeps only this session', async () => {
   const { loginSessions, store, recorded } = await withPolicyOwner();
-  const mine = await loginSessions.issue({ method: 'password', userId: 'default' });
-  const other = await loginSessions.issue({ method: 'password', userId: 'default' });
+  const mine = await loginSessions.issue({ method: 'password', userId: await ownerId() });
+  const other = await loginSessions.issue({ method: 'password', userId: await ownerId() });
   const NEXT = 'changed password 2';
 
-  assert.deepEqual(await store.changeOwnerPassword('default', 'wrong password', NEXT, mine.session.sessionId, { rateLimitKey: 'c1' }),
+  assert.deepEqual(await store.changeOwnerPassword(await ownerId(), 'wrong password', NEXT, mine.session.sessionId, { rateLimitKey: 'c1' }),
     { ok: false, reason: 'invalid' });
-  await assert.rejects(store.changeOwnerPassword('default', PASSWORD, 'abc', mine.session.sessionId), (e) => e.rule === 'length');
-  await assert.rejects(store.changeOwnerPassword('default', PASSWORD, 'LUKAS', mine.session.sessionId), (e) => e.rule === 'username');
+  await assert.rejects(store.changeOwnerPassword(await ownerId(), PASSWORD, 'abc', mine.session.sessionId), (e) => e.rule === 'length');
+  await assert.rejects(store.changeOwnerPassword(await ownerId(), PASSWORD, 'LUKAS', mine.session.sessionId), (e) => e.rule === 'username');
   assert.ok(await loginSessions.verify(other.token), 'nothing changed yet');
 
-  const listed = await loginSessions.listByUser('default');
+  const listed = await loginSessions.listByUser(await ownerId());
   assert.ok(listed.some((s) => s.sessionId === mine.session.sessionId && s.method === 'password'));
   assert.equal(JSON.stringify(listed).includes(mine.token), false);
 
   const epoch = store.credentialEpoch();
-  const out = await store.changeOwnerPassword('default', PASSWORD, NEXT, mine.session.sessionId, { rateLimitKey: 'c1' });
+  const out = await store.changeOwnerPassword(await ownerId(), PASSWORD, NEXT, mine.session.sessionId, { rateLimitKey: 'c1' });
   assert.equal(out.ok, true);
   assert.ok(out.sessionsRevoked >= 1);
   assert.equal(store.credentialEpoch(), epoch + 1);
@@ -583,23 +594,23 @@ test('changeOwnerPassword: checks the current password, moves the epoch and keep
   assert.equal(await loginSessions.verify(other.token), null, 'the other one is signed out');
   assert.equal((await store.verifyPassword('lukas', PASSWORD, { rateLimitKey: 'c2' })).ok, false, 'old password fails');
   assert.equal((await store.verifyPassword('lukas', NEXT, { rateLimitKey: 'c2' })).ok, true);
-  assert.deepEqual((await loginSessions.listByUser('default')).map((s) => s.sessionId), [mine.session.sessionId]);
+  assert.deepEqual((await loginSessions.listByUser(await ownerId())).map((s) => s.sessionId), [mine.session.sessionId]);
 
   const entry = recorded.find((e) => e.action === IDENTITY_AUDIT_ACTIONS.passwordChanged);
-  assert.deepEqual(entry.by, { kind: 'user', userId: 'default', session: mine.session.sessionId.slice(0, 8) });
+  assert.deepEqual(entry.by, { kind: 'user', userId: await ownerId(), session: mine.session.sessionId.slice(0, 8) });
   assert.equal(entry.detail.sessionsRevoked, out.sessionsRevoked);
   assert.equal(JSON.stringify(recorded).includes(NEXT), false);
 });
 
 test('changeOwnerPassword is rate limited and refuses a tampered record', async () => {
   const { store } = await withPolicyOwner();
-  for (let i = 0; i < 10; i++) await store.changeOwnerPassword('default', 'wrong password', 'next password', 'a'.repeat(32), { rateLimitKey: 'c3' });
-  assert.deepEqual(await store.changeOwnerPassword('default', PASSWORD, 'next password', 'a'.repeat(32), { rateLimitKey: 'c3' }),
+  for (let i = 0; i < 10; i++) await store.changeOwnerPassword(await ownerId(), 'wrong password', 'next password', 'a'.repeat(32), { rateLimitKey: 'c3' });
+  assert.deepEqual(await store.changeOwnerPassword(await ownerId(), PASSWORD, 'next password', 'a'.repeat(32), { rateLimitKey: 'c3' }),
     { ok: false, reason: 'rate-limited' });
 
-  const o = JSON.parse(await redis.get(OWNER_RECORD_KEY));
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...o, username: 'mallory' }));
-  assert.deepEqual(await store.changeOwnerPassword('default', PASSWORD, 'next password', 'a'.repeat(32), { rateLimitKey: 'c4' }),
+  const o = JSON.parse(await redis.get((await ownerKey())));
+  await redis.set((await ownerKey()), JSON.stringify({ ...o, username: 'mallory' }));
+  assert.deepEqual(await store.changeOwnerPassword(await ownerId(), PASSWORD, 'next password', 'a'.repeat(32), { rateLimitKey: 'c4' }),
     { ok: false, reason: 'invalid' });
 });
 

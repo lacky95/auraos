@@ -29,7 +29,7 @@ import type { AuditInput } from '../auth/AdminAudit.js';
 import type { GrantStore } from '../auth/GrantStore.js';
 import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/GrantStore.js';
 import { OS_SCOPE } from '../auth/types.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
+import { ownerUserId } from '../auth/owner.js';
 import type { ContractSourceFinding } from '../contract/sourceScan.js';
 import type { ContextEntry, ContextKind, InjectTarget } from './ContextStore.js';
 import type { CredentialVault, VaultKv } from './CredentialVault.js';
@@ -106,7 +106,7 @@ export async function migratePhase5Context(deps: ContextMigrationDeps): Promise<
   if (existsSync(reportFile)) return { ran: false, reportFile, rows: [], losers: [] };
   const now = (deps.now ?? (() => new Date()))();
   const stamp = now.toISOString().replace(/[:.]/g, '-');
-  const owner = deps.ownerId ?? DEFAULT_OWNER_ID;
+  const owner = deps.ownerId ?? ownerUserId();
   const plan = PHASE5_CONTEXT_MIGRATION;
   const apps = deps.apps();
   const installed = (appId: string) => {

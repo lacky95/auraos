@@ -1,15 +1,16 @@
 import type { APIRoute } from 'astro';
-import { getAppManager, ScopeRegistry } from '@aura/core';
+import { getAppManager, ScopeRegistry, ownerUserId } from '@aura/core';
 import { defaultKv } from '@aura/kv-store';
 import { jsonResponse } from '../../../lib/appResponse.js';
 
-const KV_KEYS: Record<string, string> = {
-  global: 'scopes/global',
-  user:   'scopes/users/default',
+// D116 M1: the user scope is the owner's, keyed by the owner's id (the sealed owner index).
+const KV_KEYS: Record<string, () => string> = {
+  global: () => 'scopes/global',
+  user:   () => `scopes/users/${ownerUserId()}`,
 };
 
 async function getScopeGitRepo(id: string): Promise<string | null> {
-  const key = KV_KEYS[id];
+  const key = KV_KEYS[id]?.();
   if (!key) return null;
   const kv = defaultKv();
   try {

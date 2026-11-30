@@ -11,7 +11,8 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_OWNER_ID, type UserSessionsEnded } from '../auth/identityContracts.js';
+import type { UserSessionsEnded } from '../auth/identityContracts.js';
+import { ownerUserId } from '../auth/owner.js';
 import { appJumpPermission } from '../auth/GrantStore.js';
 import { ContextStore } from '../context/ContextStore.js';
 import { grantedContextEnv } from '../context/grantedContext.js';
@@ -101,7 +102,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
     const identity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: installation.runAs ?? 'root' });
     const runtime = await this.lifecycle.resolveRuntime(appId, manifest, { sourceMode: this.catalog.sourceModeOf(appId)?.mode ?? 'closed' });
-    const user = manifest.environmentScope === 'user' ? opts.userId ?? DEFAULT_OWNER_ID : undefined;
+    const user = manifest.environmentScope === 'user' ? opts.userId ?? ownerUserId() : undefined;
     const home = await this.homes.resolve(this.lifecycle.homeRequest(appId, manifest, installation.installationId, identity, runtime.capabilities, user));
     const running: string[] = [];
     for (const inst of this.lifecycle.getAllInstances()) {
@@ -203,7 +204,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     if (!id) throw new HomeDeniedError('identity-unresolved', `user ${user.userId} has no active Linux identity`);
     if (id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', 'a user identity is never root');
     // The same passwd name as the user's own Terminal (stream T: the username, else user-<uid>).
-    const name = identityAccountName({ ...id, range: user.userId === DEFAULT_OWNER_ID ? 'owner' : 'user', userId: user.userId }, null);
+    const name = identityAccountName({ ...id, range: user.role === 'owner' ? 'owner' : 'user', userId: user.userId }, null);
     // D116: the user's own home path (/home/<linux account>) is the pw_dir, HOME and the session's mount target.
     const accounts: PasswdEntry[] = [...appAccount.filter((a) => a.uid !== id.uid), { name, uid: id.uid, gid: id.gid, gecos: 'AuraOS user', home: home.logicalPath }];
     return {

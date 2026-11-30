@@ -40,7 +40,8 @@ import type {
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
-import { getAuthServices, retireSharedAdminCredential } from '../auth/services.js';
+import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
+import { ownerUserId } from '../auth/owner.js';
 import { getAppHostServices } from '../app-hosts/services.js';
 import { getNotificationService } from '../notifications/NotificationService.js';
 import { ContextStore } from '../context/ContextStore.js';
@@ -51,7 +52,6 @@ import { keymapRegistry } from '../keymap/index.js';
 import { createFlightTracker } from '../flight/index.js';
 import { DEFAULT_WORKSPACE_STATE } from '../types/workspace.js';
 import { migrateUserData } from '../users/userData.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
 import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
@@ -263,6 +263,10 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
       finally { await kv.close().catch(() => undefined); }
     } catch { /* treat as an existing install */ }
     st.kv.version = await valkeyVersion();
+    // D116 M1: the owner's id from the sealed owner index (written once: an existing owner keeps its id, a fresh
+    // installation reserves a UUIDv7 for its owner setup), before anything places or spawns the owner's state.
+    try { await loadOwnerId(getAuthServices()); }
+    catch (err) { console.warn(`[boot] the owner index could not be loaded: ${(err as Error).message}`); }
     await bootstrapKv({
       dataDir,
       deps: {
@@ -272,7 +276,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
           colorMode: ThemeManager.DEFAULT_COLOR_MODE,
         },
         workspaces: DEFAULT_WORKSPACE_STATE,
-        migrateUserData: (kv, dir) => migrateUserData(kv as never, { ownerId: DEFAULT_OWNER_ID, dataDir: dir }),
+        migrateUserData: (kv, dir) => migrateUserData(kv as never, { ownerId: ownerUserId(), dataDir: dir }),
       },
     });
     // D94: the install seed (policy, O2) and the bootstrap credentials (O3) into their stores; never blocks boot.

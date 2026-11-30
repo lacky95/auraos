@@ -404,6 +404,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // D116: the one username policy (identity), used by auth and the spawn identity files.
   'core/src/identity/usernamePolicy.ts',
+  // D116 M1: the owner accessor (the sealed owner index, loaded at boot).
+  'core/src/auth/owner.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
 ]);

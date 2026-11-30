@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppManager } from '../dist/app-manager/AppManager.js';
-import { DEFAULT_OWNER_ID } from '../dist/auth/identityContracts.js';
+import { ownerUserId } from '../dist/auth/owner.js';
 
 const VIEW = 'aura.intent.action.VIEW';
 const filter = { action: VIEW, category: [], dataMime: [], dataScheme: [], priority: 0 };
@@ -71,7 +71,7 @@ test('launch() claims from the pool for the user and assigns before returning', 
 test('the OS itself (no user) claims a pool member for the local owner', () => {
   const m = fake([manifest('a.pool', { instanceMode: 'multi', warmPool: 1 })],
     [{ instanceId: 'a.pool-1', appId: 'a.pool', inPool: true, owner: undefined }]);
-  assert.equal(m.claimFromPool('a.pool').owner, DEFAULT_OWNER_ID);
+  assert.equal(m.claimFromPool('a.pool').owner, ownerUserId());
 });
 
 test('an activity opened on a pool member claims it for the user, with onAssign (the activities claimPoolMember port)', async () => {

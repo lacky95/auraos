@@ -54,7 +54,7 @@ export const liveExecDeps = {
   bridge: async () => (await core()).getAppManager().execBridge,
   appOf: async (instanceId) => (await core()).getAppManager().getInstance(instanceId)?.appId ?? null,
   parseOpen: async (frame) => (await core()).parseSessionOpen(frame),
-  callerOf: async (principal, level) => { const c = await core(); return c.sessionCallerOf(principal, level, c.DEFAULT_OWNER_ID); },
+  callerOf: async (principal, level) => { const c = await core(); return c.sessionCallerOf(principal, level, c.ownerUserId()); },
   consumeRoot: async (grant, userId, instanceId) => (await core()).getAppManager().rootGrants.consume(grant, userId, instanceId),
   audit: async (principal, action, target, detail, outcome) => {
     const c = await core();
