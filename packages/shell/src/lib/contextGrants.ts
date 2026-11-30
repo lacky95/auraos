@@ -26,7 +26,7 @@
  * itself anything: its request waits for the owner's password.
  */
 import * as core from '@aura/core';
-import { jsonResponse } from './appResponse.js';
+import { failureResponse, jsonResponse } from './appResponse.js';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
@@ -69,7 +69,8 @@ export function liveContextGrantsDeps(): ContextGrantsDeps {
         const ensured = await mgr().ensureInstallation(appId);
         return ensured.installation ? { installationId: ensured.installation.installationId } : { error: ensured.error ?? 'no installation', status: 409 };
       } catch (err) {
-        return { error: `${appId}: its installation record can't be read (${(err as Error).message})`, status: 503 };
+        console.warn(`[context-grants] ${appId}: installation record unreadable: ${(err as Error)?.name ?? 'error'}`);
+        return { error: `${appId}: its installation record can't be read`, status: 503 };
       }
     },
     binding: (appId) => mgr().appGrantBinding(appId),
@@ -104,10 +105,8 @@ export async function matchingKeys(deps: ContextGrantsDeps, selector: string, us
 
 const describeKey = (k: MatchingKey) => `${k.key}: ${k.source === 'vault' ? 'the user\'s vault' : k.injected ? 'System Context' : 'System Context, NOT injected (no env target; only context.get reads it)'}`;
 
-function fail(err: unknown): Response {
-  const status = (err as { status?: unknown }).status;
-  return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, typeof status === 'number' ? status : 500);
-}
+/** D105: an unexpected error through failureResponse (a carried AuraError as is; host details redacted for anyone but the owner). */
+const fail = (ctx: Ctx, err: unknown): Promise<Response> => failureResponse(ctx, err);
 
 /** POST: grant (the owner's `fresh` approval). */
 export async function postContextKeyGrant(
@@ -165,7 +164,7 @@ export async function postContextKeyGrant(
     });
     return jsonResponse({ ok: true, changed: r.changed, record: r.record, matching: keys, warnings: [] });
   } catch (err) {
-    return fail(err);
+    return fail(ctx, err);
   }
 }
 
@@ -201,7 +200,7 @@ export async function deleteContextKeyGrant(
     });
     return jsonResponse({ ok: true, changed: !!removed, removed, restartRequired: stale });
   } catch (err) {
-    return fail(err);
+    return fail(ctx, err);
   }
 }
 
