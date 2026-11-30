@@ -7,7 +7,8 @@ import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { activityHeaders, classifyHost, createAppHostRouter } from '../server/app-hosts.mjs';
-import { browserDocumentRequest, hostListed, hostParses, hostPolicy } from '../server/host-policy.mjs';
+import { browserDocumentRequest, hostListed, hostParses, hostPolicy, ownScope, termNetHostRe } from '../server/host-policy.mjs';
+import { deriveScope } from '../../core/dist/runtimes/container/ownership.js';
 import { createAppHostAuth, safeReturnPath } from '../server/app-host-auth.mjs';
 import { POST as handoffRoute } from '../src/pages/api/app-hosts/handoff.ts';
 import { ALL as machineProxyRoute } from '../src/pages/api/proxy/[id]/[...path].ts';
@@ -536,20 +537,33 @@ test('an unknown or malformed Host is refused by default, and served only in rep
 
 test('DNS rebinding: only listed custom domains are served, and every other access path stays', async () => {
   const listed = { AURA_DESKTOP_HOSTS: ' Box.Example.com:443 , desk.example. ' };
-  const cls = (h: string) => hostListed(classifyHost(h), listed);
+  // D121 O3: the Terminal-network name of exactly this installation's scope (test scope 1a2b3c4d).
+  const cls = (h: string) => hostListed(classifyHost(h, '1a2b3c4d'), listed);
   for (const h of [
     '127.0.0.1:3000', '[::1]:3000', '10.0.0.2:3000', '203.0.113.5:3000',      // loopback, LAN IP (setup mode), any IP
     'localhost:3000', 'aura.localhost:3000', 'os.aura.localhost:3000',          // loopback names
     '10-0-0-2.nip.io:3000', '127-0-0-1.nip.io:3000', 'notes--10-0-0-2.nip.io:3000',
     'aura-shell:3000',                                                          // a container name
-    'aura-shell.aura-term-default:3000', 'aura-shell.aura-term-u_1',            // the shell on a Terminal network (D89 B8)
+    'aura-1a2b3c4d-shell.aura-1a2b3c4d-term-default:3000', 'aura-1a2b3c4d-shell.aura-1a2b3c4d-term-u_1', // the shell on a Terminal network (D89 B8)
     'box.example.com', 'notes1234--box.example.com', 'desk.example:3000',       // configured custom domains
   ]) assert.equal(cls(h), true, h);
   for (const h of ['evil.example', 'rebind.attacker.com:3000', 'notes1234--evil.example', 'sub.box.example.com', 'bad_host', '',
-    'aura-shell.aura-term-default.attacker.com', 'aura-shell.aura-term-u.1', 'a.b.aura-term-default', 'notes--x.aura-term-default']) {
+    'aura-1a2b3c4d-shell.aura-1a2b3c4d-term-default.attacker.com', 'aura-1a2b3c4d-shell.aura-1a2b3c4d-term-u.1', 'a.b.aura-1a2b3c4d-term-default',
+    'notes--x.aura-1a2b3c4d-term-default',
+    // D121 O3: another installation's scope, a mixed scope, the legacy unscoped names, another container, a malformed scope.
+    'aura-9f9f9f9f-shell.aura-9f9f9f9f-term-default', 'aura-1a2b3c4d-shell.aura-9f9f9f9f-term-default', 'aura-shell.aura-term-default:3000',
+    'aura-shell.aura-1a2b3c4d-term-default', 'aura-x-1.aura-1a2b3c4d-term-default',
+    'aura-1a2b3c4-shell.aura-1a2b3c4-term-default']) {
     assert.equal(cls(h), false, h);
   }
   assert.equal(hostListed(classifyHost('box.example.com'), {}), false, 'nothing listed: no custom domain');
+  // Without a known own scope no Terminal-network name is accepted (fail closed); no wildcard scope.
+  assert.equal(hostListed(classifyHost('aura-1a2b3c4d-shell.aura-1a2b3c4d-term-default', null), listed), false, 'no scope: refused');
+  assert.equal(termNetHostRe('*'), null); assert.equal(termNetHostRe('.{8}'), null);
+  // The scope is OQ-3's derivation (the core deriveScope vector of runtime-ownership.test.mjs).
+  assert.equal(ownScope({ AURA_SYSTEM_ID: '11111111-2222-4333-8444-555555555555', AURA_DATA_DIR: '/nonexistent' }), deriveScope('11111111-2222-4333-8444-555555555555'));
+  assert.equal(ownScope({ AURA_DATA_DIR: '/x' }, () => JSON.stringify({ systemId: '99999999-8888-4777-8666-555555555555' })), deriveScope('99999999-8888-4777-8666-555555555555'), 'system.json first');
+  assert.equal(ownScope({ AURA_SYSTEM_ID: 'aura', AURA_DATA_DIR: '/nonexistent' }), null);
   assert.equal(hostPolicy({}), 'enforce', 'enforce by default');
   assert.equal(hostPolicy({ AURA_HOST_POLICY: 'report' }), 'report');
   assert.equal(hostPolicy({ AURA_HOST_POLICY: 'bogus' }), 'enforce');

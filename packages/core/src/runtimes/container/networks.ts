@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { labelArgs, ownedFilterArgs } from './names.js';
+import { labelArgs, ownedFilterArgs, termNetworkName as scopedTermNetworkName, instanceNetworkName as scopedInstanceNetworkName } from './names.js';
+import { deriveScope } from './ownership.js';
 import { OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput } from '../ownership.js';
 import { RuntimeOwnershipError } from '../types.js';
 
 /**
  * The private Terminal networks (D58): one internal Docker network per user,
- * `aura-term-<userId>`, shared only by that user's System Terminals and the
+ * `aura-<scope>-term-<userId>` (D121 O3: this installation's physical scope), shared only by that user's System Terminals and the
  * shell. A Terminal's own servers (PTY, MCP, session control) listen only on
  * its address there, so no app can connect to them; the shell dials that
  * address. The Terminal also stays on the shared app network for its
@@ -36,11 +37,12 @@ export const TERM_NETWORK_USER_LABEL = 'aura.term.user';
 export const TERM_NETWORK_CONTAINER_LABEL = 'aura.term.net';
 
 const USER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const NAME_RE = /^aura-term-[a-z0-9][a-z0-9._-]{0,63}$/;
+/** D121 O3: a Terminal network name of exactly this installation's scope (`ls` lists only owned ones; this pins the shape). */
+const termNameRe = (scope: string): RegExp => new RegExp(`^aura-${scope}-term-[a-z0-9][a-z0-9._-]{0,63}$`);
 const IPV4_CIDR_RE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
 
 export interface TermNetwork {
-  /** `aura-term-<userId>`. */
+  /** `aura-<scope>-term-<userId>`. */
   name: string;
   /** Its IPv4 subnet (CIDR): the Terminal listens on its address inside it. */
   subnet: string;
@@ -53,10 +55,10 @@ const dockerCli: DockerCli = (args) => execFileSync('docker', args, {
   encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'],
 });
 
-/** The private network of `userId`. Throws for an id that can't name one. */
-export function termNetworkName(userId: string): string {
+/** The private network of `userId` in this installation's `scope` (D121 O3). Throws for an id that can't name one. */
+export function termNetworkName(scope: string, userId: string): string {
   if (!USER_ID_RE.test(userId)) throw new Error(`no Terminal network for user id ${JSON.stringify(userId)}`);
-  return `aura-term-${userId}`;
+  return scopedTermNetworkName(scope, userId);
 }
 
 const errText = (err: unknown): string =>
@@ -144,8 +146,8 @@ export class TermNetworks {
    * user, has no IPv4 subnet, or the shell can't join it.
    */
   ensure(userId: string): TermNetwork {
-    const name = termNetworkName(userId);
-    const systemId = ownerId(this.owner, name);
+    const systemId = ownerId(this.owner, `Terminal network of ${userId}`);
+    const name = termNetworkName(deriveScope(systemId), userId);
     const logical = `term/${userId}`;
     let net = this.inspect(name);
     if (!net) {
@@ -178,9 +180,11 @@ export class TermNetworks {
   joinExisting(): void {
     let names: string[];
     let systemId: string;
+    let prefix: string;
     try {
       systemId = ownerId(this.owner, 'Terminal networks');
-      names = listOwnedNetworks(this.docker, systemId, TERM_NETWORK_USER_LABEL, NAME_RE);
+      prefix = `aura-${deriveScope(systemId)}-term-`;
+      names = listOwnedNetworks(this.docker, systemId, TERM_NETWORK_USER_LABEL, termNameRe(deriveScope(systemId)));
     } catch (err) {
       console.warn(`[TermNetworks] listing Terminal networks failed: ${errText(err).trim()}`);
       return;
@@ -189,7 +193,7 @@ export class TermNetworks {
       try {
         const net = this.inspect(name);
         if (!net?.internal) { console.warn(`[TermNetworks] ${name} is not internal; not joined`); continue; }
-        requireOwnedNetwork(net, name, systemId, `term/${name.slice('aura-term-'.length)}`);
+        requireOwnedNetwork(net, name, systemId, `term/${name.slice(prefix.length)}`);
         this.joinShell(name);
       } catch (err) {
         console.warn(`[TermNetworks] joining ${name} failed: ${(err as Error).message}`);
@@ -212,18 +216,19 @@ export class TermNetworks {
 
 /** Label on an instance network: the instance it belongs to. */
 export const INSTANCE_NETWORK_LABEL = 'aura.inst.net';
-const INSTANCE_NET_RE = /^aura-inst-[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}$/;
+/** D121 O3: an instance network name of exactly this installation's scope. */
+const instanceNameRe = (scope: string): RegExp => new RegExp(`^aura-${scope}-inst-[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}$`);
 
-/** The workload network of `instanceId` (`aura-inst-<id>`, sanitised to Docker's name characters). */
-export function instanceNetworkName(instanceId: string): string {
-  const name = `aura-inst-${instanceId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
-  if (!INSTANCE_NET_RE.test(name)) throw new Error(`no instance network for instance id ${JSON.stringify(instanceId)}`);
+/** The workload network of `instanceId` in `scope` (`aura-<scope>-inst-<id>`, sanitised to Docker's name characters). */
+export function instanceNetworkName(scope: string, instanceId: string): string {
+  const name = scopedInstanceNetworkName(scope, instanceId);
+  if (!instanceNameRe(scope).test(name)) throw new Error(`no instance network for instance id ${JSON.stringify(instanceId)}`);
   return name;
 }
 
 /**
  * Per-instance workload networks (D107 `network.isolation: 'instance'`): one
- * bridge network per instance, `aura-inst-<instanceId>`, shared only by that
+ * bridge network per instance, `aura-<scope>-inst-<instanceId>`, shared only by that
  * instance's own container, its isolated workloads (sidecars) and the shell.
  * The D58 pattern of the Terminal networks above, for workloads: nothing on
  * the shared app network reaches an isolated workload, its own instance does
@@ -256,8 +261,8 @@ export class InstanceNetworks {
    * can't join.
    */
   ensure(instanceId: string, instanceContainer: string, instanceAlias?: string): string {
-    const name = instanceNetworkName(instanceId);
-    const systemId = ownerId(this.owner, name);
+    const systemId = ownerId(this.owner, `instance network of ${instanceId}`);
+    const name = instanceNetworkName(deriveScope(systemId), instanceId);
     const logical = `inst/${instanceId}`;
     let net = inspectNetwork(this.docker, name, INSTANCE_NETWORK_LABEL);
     if (!net) {
@@ -286,7 +291,7 @@ export class InstanceNetworks {
     let systemId: string;
     try {
       systemId = ownerId(this.owner, 'instance networks');
-      names = listOwnedNetworks(this.docker, systemId, INSTANCE_NETWORK_LABEL, INSTANCE_NET_RE);
+      names = listOwnedNetworks(this.docker, systemId, INSTANCE_NETWORK_LABEL, instanceNameRe(deriveScope(systemId)));
     } catch (err) {
       console.warn(`[InstanceNetworks] listing instance networks failed: ${errText(err).trim()}`);
       return;

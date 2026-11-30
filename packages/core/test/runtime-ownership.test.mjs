@@ -549,3 +549,20 @@ test('master: the legacy aura-shell only on request and only while no shell on t
   d.containers.push({ Id: 'f'.repeat(64), Name: '/aura-x-shell', Config: { Labels: { 'aura.kind': 'shell' } }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
   assert.equal(code(() => resolveMasterTarget({ legacy: true, docker: masterDocker(d).cli })), 'runtime-master-unresolved');
 });
+
+test('O3: the installation-scoped names of names.ts equal the resolver\'s physicalName (one rule; O11 and install.sh use them)', () => {
+  const sc = deriveScope(OWN);
+  assert.equal(names.sharedNetworkName(sc), physicalName('network', 'net', sc));
+  assert.equal(names.termNetworkName(sc, 'default'), physicalName('network', 'term/default', sc));
+  assert.equal(names.instanceNetworkName(sc, 'io.x.app-1'), physicalName('network', 'inst/io.x.app-1', sc));
+  assert.equal(names.shellContainerName(sc), physicalName('shell', 'shell', sc));
+  assert.equal(names.sessionBrokerName(sc), physicalName('session-broker', 'session-broker', sc));
+  assert.equal(names.volumeName(sc, 'app-data'), physicalName('volume', 'app-data', sc));
+  assert.equal(names.composeProjectName(sc), composeProject(sc));
+  assert.equal(names.imageRepository(sc, 'shell'), physicalName('image', 'shell', sc));
+  assert.equal(names.scopeOfName(`aura-${sc}-shell`), sc);
+  assert.equal(names.scopeOfName('aura-shell'), null);
+  for (const bad of ['', 'ABCDEF12', '1a2b3c4', '*']) {
+    assert.throws(() => names.sharedNetworkName(bad)); assert.throws(() => names.composeProjectName(bad)); assert.throws(() => names.imageRepository(bad, 'shell'));
+  }
+});
