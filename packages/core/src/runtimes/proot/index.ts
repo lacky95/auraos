@@ -30,6 +30,8 @@ import type { RuntimeSettings } from '../types.js';
 import { prootOwnerActions } from './actions.js';
 import { prootDiagnostics, prootDiagnosticsGroup } from './diagnostics.js';
 import { prootOrphans } from './orphans.js';
+import { prootOwnership } from './ownership.js';
+import { localSystemId } from '../../system/systemIdentity.js';
 import { PROOT_BINARIES, prootUnavailable } from './host.js';
 
 export { prootUnavailable } from './host.js';
@@ -47,6 +49,8 @@ export interface ProotRuntimeOpts {
   toolStore?: () => HostToolStore;
   /** File probe for the binary check (tests). */
   exists?: (path: string) => boolean;
+  /** D121: this installation's systemId (default: D47 `localSystemId()`, read lazily). */
+  systemId?: () => string;
 }
 
 export function prootRuntime(runner: SandboxRunner, opts: ProotRuntimeOpts): RuntimeModule {
@@ -107,6 +111,7 @@ export function prootRuntime(runner: SandboxRunner, opts: ProotRuntimeOpts): Run
     ...(runner.capabilities({}).hostFilesystem ? { tools: hostToolsGroup(runner, toolsMode, () => opts.toolStore?.() ?? null) } : {}),
     diagnostics: prootDiagnosticsGroup(opts.baseRootfs),
     orphans: prootOrphans,
+    ownership: prootOwnership(opts.systemId ?? (() => localSystemId())),
     actions: Object.freeze({ ...prootDiagnostics(opts.baseRootfs), ...prootOwnerActions(opts.baseRootfs) }),
   };
 }

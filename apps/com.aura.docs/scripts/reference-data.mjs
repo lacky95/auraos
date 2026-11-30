@@ -84,6 +84,12 @@ export const RUNTIME_CODE_TEXT = {
   'enforcement-failed': { why: 'A declared limit or isolation could not be enforced, so the start was refused instead of running weaker.', fix: 'Use a runtime that enforces it, or drop the limit.' },
   'restart-required': { why: 'The change is recorded and applies at the next start.', fix: '`aura restart app <app>`.' },
   'operation-timeout': { why: 'The runtime did not answer in time.', fix: 'Retry; look at `aura runtime show <id>` health checks.' },
+  'runtime-ownership-foreign': { why: 'A runtime resource the operation needs belongs to another Aura installation (D121); it is never modified or removed.', fix: '`aura runtime ownership` names it; resolve it on that installation, or adopt it after it is released: `aura runtime adopt --preview <ref>`.' },
+  'runtime-ownership-ambiguous': { why: 'A runtime resource the operation needs has missing or inconsistent ownership metadata (D121); it is never touched automatically.', fix: '`aura runtime ownership` shows the evidence; claim it with `aura runtime adopt --preview <ref>` (owner approval) or remove it outside Aura.' },
+  'runtime-ownership-collision': { why: 'The physical name this installation would use is taken by a resource of another (or no verifiable) installation (D121).', fix: '`aura runtime ownership` lists the collision; remove or adopt the holder, or reidentify one of the installations.' },
+  'runtime-duplicate-identity': { why: 'Another Aura with the same systemId runs on this runtime infrastructure (a copy that was not reidentified). The runtime is unavailable; running workloads keep running (D121 D-7).', fix: 'On the COPY: `aura system reidentify`, then restart it.' },
+  'runtime-reidentify-would-orphan': { why: 'Runtime resources of the current systemId exist on this infrastructure; reidentifying would orphan them (D121 D-8).', fix: '`aura system reidentify --preview` lists them. Reidentify the copy instead, or pass `--orphan-runtime` with owner authentication.' },
+  'runtime-adopt-active-owner': { why: 'The resource belongs to another Aura installation that is still active (D121 D-6).', fix: 'Release it on that installation, or decommission it, before adopting.' },
 };
 
 /** Every setup code (core setup/contracts.ts `SETUP_ERROR_CODES`, D108). */

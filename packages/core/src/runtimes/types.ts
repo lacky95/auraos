@@ -197,6 +197,8 @@ export interface RuntimeRefusal {
   suggest?: string[];
   /** What the owner can do about it (D105). */
   hint?: string;
+  /** D121: the resource an ownership refusal is about. */
+  resource?: RuntimeRefusalResource;
 }
 
 /**
@@ -212,7 +214,7 @@ export function runtimeErrorBody(r: RuntimeRefusal, hint?: string): AuraErrorBod
     ...(r.missing?.length ? { missing: [...r.missing] } : {}),
     ...(r.suggest ? { suggest: [...r.suggest] } : {}),
     ...(h ? { hint: h } : {}),
-    ...(r.runtime || r.appId ? { details: { ...(r.runtime ? { runtime: r.runtime } : {}), ...(r.appId ? { appId: r.appId } : {}) } } : {}),
+    ...(r.runtime || r.appId || r.resource ? { details: { ...(r.runtime ? { runtime: r.runtime } : {}), ...(r.appId ? { appId: r.appId } : {}), ...(r.resource ? { resource: { ...r.resource } } : {}) } } : {}),
   };
 }
 
@@ -226,6 +228,9 @@ export function runtimeRefusal(err: unknown): RuntimeRefusal | null {
   }
   if (err instanceof RuntimeUnavailableError || err instanceof RuntimeModuleError) {
     return { code: err.code, category: CATEGORY_OF_CODE[err.code], message: err.message, runtime: err.runtime };
+  }
+  if (err instanceof RuntimeOwnershipError) {
+    return { code: err.code, category: CATEGORY_OF_CODE[err.code], message: err.message, runtime: err.runtime, hint: err.hint, ...(err.resource ? { resource: { ...err.resource } } : {}) };
   }
   if (err instanceof RuntimeResolutionError) return { code: err.code, category: CATEGORY_OF_CODE[err.code], message: err.message, appId: err.appId };
   return null;
@@ -244,7 +249,32 @@ export type RuntimeErrorCategory = Extract<ErrorCategory,
 /** Every code a runtime refusal or a failed operation carries. */
 export type RuntimeRefusalCode =
   | RuntimeUnavailableCode | 'capability-missing' | RuntimeResolutionCode | RuntimeModuleRefusalCode
-  | 'feature-unsupported' | 'instance-not-found' | 'provisioning-failed' | 'enforcement-failed' | 'restart-required' | 'operation-timeout';
+  | 'feature-unsupported' | 'instance-not-found' | 'provisioning-failed' | 'enforcement-failed' | 'restart-required' | 'operation-timeout'
+  | RuntimeOwnershipCode;
+
+/**
+ * D121 ownership refusals (D105; PLAN §1 items 4, 6, 7, 8). `foreign`,
+ * `ambiguous`, `collision`: a resource of another (or no verifiable)
+ * installation blocks the operation, named in `resource`. `duplicate-identity`:
+ * another workload of this systemId runs on the same infrastructure (D-7).
+ * `reidentify-would-orphan`: reidentify refused (D-8). `adopt-active-owner`:
+ * the resource belongs to another active Aura (D-6).
+ */
+export type RuntimeOwnershipCode =
+  | 'runtime-ownership-foreign' | 'runtime-ownership-ambiguous' | 'runtime-ownership-collision'
+  | 'runtime-duplicate-identity' | 'runtime-reidentify-would-orphan' | 'runtime-adopt-active-owner';
+
+/** The resource an ownership refusal names (display name and opaque ref; never proof of anything). */
+export interface RuntimeRefusalResource { ref: string; name: string; kind: string; class: string; reason: string; systemId?: string }
+
+/** An ownership refusal: names the resource, the reason and the resolution (D-5). */
+export class RuntimeOwnershipError extends Error {
+  constructor(readonly code: RuntimeOwnershipCode, readonly runtime: string, message: string,
+    readonly hint: string, readonly resource?: RuntimeRefusalResource) {
+    super(message);
+    this.name = 'RuntimeOwnershipError';
+  }
+}
 
 /** The one table from a code to its category (a `Record`: exhaustive at compile time). */
 export const CATEGORY_OF_CODE: Readonly<Record<RuntimeRefusalCode, RuntimeErrorCategory>> = Object.freeze({
@@ -263,6 +293,12 @@ export const CATEGORY_OF_CODE: Readonly<Record<RuntimeRefusalCode, RuntimeErrorC
   'enforcement-failed': 'enforcement-failed',
   'restart-required': 'restart-required',
   'operation-timeout': 'operation-timeout',
+  'runtime-ownership-foreign': 'conflict',
+  'runtime-ownership-ambiguous': 'conflict',
+  'runtime-ownership-collision': 'conflict',
+  'runtime-duplicate-identity': 'runtime-unavailable',
+  'runtime-reidentify-would-orphan': 'conflict',
+  'runtime-adopt-active-owner': 'conflict',
 });
 
 /**
