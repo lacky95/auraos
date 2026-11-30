@@ -44,6 +44,8 @@ export function containerDiagnostics(opts: ContainerDiagnosticsOpts): RuntimeDia
     },
     // The store by volume subpath (the shell's bin/lib dirs are the same files): docker refuses a subpath that
     // doesn't exist yet, so the caller creates the lib dir first. Without the base image the probe can't run.
+    // D121 F7: the resolved app-data volume (throws when unresolved; no fallback name).
+    dataVolume: () => opts.appDataVolume(),
     probeTools({ script }) {
       if (!imageExists(opts.baseImage)) {
         return { skipped: `the ${opts.baseImage} image is missing — see GET /api/admin/first-boot, or run \`docker compose build aura-base\` on the host`, missing: opts.baseImage };

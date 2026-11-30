@@ -485,3 +485,12 @@ test('F6: init joins the owned networks only when the guard passes; a guard that
   await clean.ownership.revalidate();
   assert.equal(joins2, 1, 'a clean boot joins in init and not again on a tick');
 });
+
+test('F7: diagnostics.dataVolume is the runtime-resolved app-data volume; unresolved it throws (no fallback name; system patches read it through the registry)', () => {
+  const resolved = containerRuntime({ capabilities: () => ({}), sidecarRuntime: () => ({ appDataVolume: 'aura-1a2b3c4d-app-data' }) }, { systemId: () => OWN });
+  assert.equal(resolved.diagnostics.dataVolume(), 'aura-1a2b3c4d-app-data');
+  const fromEnv = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: { AURA_APP_DATA_VOLUME: 'explicit-vol' } });
+  assert.equal(fromEnv.diagnostics.dataVolume(), 'explicit-vol', 'the explicit override');
+  const none = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: {} });
+  assert.throws(() => none.diagnostics.dataVolume(), /no fallback name/);
+});
