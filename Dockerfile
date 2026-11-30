@@ -278,7 +278,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 EXPOSE 3000
 
 # AuraOS always runs in dev mode for live-reload (AI-native, always editable)
-CMD ["sh", "-c", "mkdir -p /data/aura/home/master /data/aura/home/default && rm -f /home/master /home/aura && ln -s /data/aura/home/master /home/master && ln -s /data/aura/home/default /home/aura && pnpm install && pnpm --filter @aura/shell dev --host 0.0.0.0"]
+CMD ["sh", "-c", "mkdir -p /data/aura/home/master && rm -f /home/master /home/aura && ln -s /data/aura/home/master /home/master && ln -s /data/aura/home/default /home/aura && pnpm install && pnpm --filter @aura/shell dev --host 0.0.0.0"]
 
 # ─── Stage: development ───────────────────────────────────────────────────────
 # Used by docker-compose for local dev — code is volume-mounted from host
@@ -342,8 +342,9 @@ COPY os/toolchain-path.sh /etc/profile.d/aura-toolchain.sh
 # must still land in the USER's home.
 #
 # Symlinks rather than compose `volume-subpath` mounts: a subpath mount fails
-# on a first boot when the dir doesn't exist yet. The CMD creates both dirs
-# before anything reads HOME.
+# on a first boot when the dir doesn't exist yet. The CMD creates the master's
+# dir before anything reads HOME; the user's Private Home is created by the
+# kernel Home Resolver as its user (D65, D70), never here as root.
 ENV HOME=/home/master
 
 # Corepack caches the pnpm binary under $HOME. The image already baked one
