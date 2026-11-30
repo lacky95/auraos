@@ -117,6 +117,9 @@ export const AURA_CHANNEL_MESSAGES = {
   'aura.account.password.result': TO_APP,
   'aura.account.policy.request': TO_SHELL,
   'aura.account.policy.result': TO_APP,
+  // D116 Q4: Settings → Account asks for a new username; the Shell's dialog takes the password
+  'aura.account.username.request': TO_SHELL,
+  'aura.account.username.result': TO_APP,
 
   // Approvals (5.10, D49): an app asks, the Shell's own dialog shows the
   // server-built request and the owner decides. Payloads: AuraApproval*,

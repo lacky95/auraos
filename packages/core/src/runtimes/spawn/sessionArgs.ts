@@ -81,6 +81,9 @@ export function sessionHostUser(appId: string, ctx: SessionCtx): string | null {
  * (terminalSessionCommand); with root (the owner's Terminal inside the deploy
  * window) it runs as root, as before T2.
  */
+/** D116 Q8: a personal execution environment's XDG_RUNTIME_DIR (the jump launcher's per-session tmpfs uses the same path). */
+export const SESSION_RUNTIME_DIR = '/run/aura-session';
+
 export function terminalSessionArgs(
   appId: string, ctx: SessionCtx, opts?: { appDataVolume: string; instanceId: string },
 ): string[] {
@@ -104,6 +107,9 @@ export function terminalSessionArgs(
     '-e', `AURA_SESSION_UID=${id.uid}`,
     '--label', `${SESSION_IDENTITY_LABEL}=${id.uid}:${id.gid}`,
     '--tmpfs', `${TERMINAL_RUN_DIR}/${id.uid}:rw,nosuid,nodev,noexec,mode=0700,uid=${id.uid},gid=${id.gid}`,
+    // D116 Q8: the user's runtime dir (XDG_RUNTIME_DIR), 0700 of the effective uid, gone with the environment.
+    '--tmpfs', `${SESSION_RUNTIME_DIR}:rw,nosuid,nodev,noexec,mode=0700,uid=${id.uid},gid=${id.gid}`,
+    '-e', `XDG_RUNTIME_DIR=${SESSION_RUNTIME_DIR}`,
     '--tmpfs', `${TERMINAL_SERVER_RUN_DIR}:rw,nosuid,nodev,noexec,mode=0711,uid=${TERMINAL_SERVICE_UID},gid=${TERMINAL_SERVICE_GID}`,
     '-e', 'AURA_SESSION_HOST=1',
     '-e', `AURA_TERM_TMUX_BIN=${TERM_TMUX_BIN}`,

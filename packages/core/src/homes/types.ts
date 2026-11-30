@@ -34,12 +34,6 @@ export type HomeKind = 'app-global' | 'app-user' | 'private' | 'ephemeral';
  */
 export const APP_HOME_PATH = '/home/aura' as const;
 /**
- * The visible path of a Private or ephemeral home until D116 WP1/WP2 hands the
- * resolver each user's own `homePath` (`/home/<username>`, fixed at creation).
- */
-export const LOGICAL_HOME_PATH = APP_HOME_PATH;
-
-/**
  * True for a home path a runtime may mount at: absolute, normalized, directly
  * below `/home/` (one segment), no traversal. Runners refuse anything else.
  */

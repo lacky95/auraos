@@ -91,6 +91,12 @@ export { RUN_AS_MIGRATION_AUDIT_ACTIONS, runAsMigrationBlock, runAsOwnershipPath
 export type { RunAsOwnershipApply, RunAsOwnershipInput, RunAsOwnershipPlan, RunAsTarget } from './identity/runAsOwnership.js';
 export * from './identity/privilegeReview.js';
 export * from './identity/appIdentityProvider.js';
+// D116 Q1-Q3: the one username policy (a contract leaf).
+export {
+  LINUX_USERNAME_PATTERN, LEGACY_USERNAME_PATTERN, RESERVED_USERNAMES, RESERVED_USERNAME_PREFIXES, LEGACY_ACCOUNT_PATTERN,
+  LinuxAccountError, linuxAccountName, normalizeUsername, usernameReservation, validateNewUsername,
+} from './identity/usernamePolicy.js';
+export type { LinuxAccount, UsernameCheck, UsernameRefusal } from './identity/usernamePolicy.js';
 export {
   APP_ROOT_EXECUTION_OPTION, EXECUTION_AUDIT_ACTIONS, RootExecutionError, executionApproved, executionBinding, executionConfigOf,
   executionDecision, executionDigest,
@@ -98,7 +104,7 @@ export {
 export type {
   AppRootExecutionPolicy, ExecutionApproval, ExecutionApprovedVia, ExecutionBinding, ExecutionConfig, ExecutionDecision, ExecutionRequest,
 } from './identity/execution.js';
-export { renderIdentityFiles, identityFilesSubpath, isNonRootIdentity } from './runtimes/spawn/identityArgs.js';
+export { renderIdentityFiles, identityFilesSubpath, isNonRootIdentity, personalLinuxAccount } from './runtimes/spawn/identityArgs.js';
 // Phase 6 L: the release this process serves (Normal layout), and whether a path lies in a release tree (D80).
 export { runningRelease, inReleaseTree } from './runtimes/spawn/systemTreeArgs.js';
 export * from './homes/importReport.js';

@@ -346,8 +346,14 @@ test('invalid input is refused before a code is claimed', async () => {
   const f = fakes();
   await f.addTicket('code-1', 'setup');
   for (const [over, error] of [
-    [{ username: 'x' }, 'invalid-username'],
+    [{ username: '1x' }, 'invalid-username'],
+    [{ username: 'a.b' }, 'invalid-username'],
     [{ username: 'has space' }, 'invalid-username'],
+    // D116 Q3: the one reserved-username policy, also at owner setup.
+    [{ username: 'root' }, 'invalid-username'],
+    [{ username: 'Aura' }, 'invalid-username'],
+    [{ username: 'systemd-x' }, 'invalid-username'],
+    [{ username: 'user-1000' }, 'invalid-username'],
     [{ password: 'abc' }, 'invalid-password'],
     [{ password: 'p'.repeat(513) }, 'invalid-password'],
     [{ username: 'longusername12', password: 'LongUsername12' }, 'invalid-password'],
@@ -356,7 +362,9 @@ test('invalid input is refused before a code is claimed', async () => {
   ] as const) {
     const res = await authSetup(post(setupBody(over)), f.deps());
     assert.equal(res.status, 400, JSON.stringify(over));
-    assert.equal((await res.json()).error, error);
+    const body = await res.json();
+    assert.equal(body.error, error);
+    if (error === 'invalid-username') assert.equal(typeof body.message, 'string', 'a clear message, never a suffixed name');
   }
   assert.equal(f.calls.claim, 0);
 });

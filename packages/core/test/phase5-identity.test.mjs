@@ -407,7 +407,7 @@ test('createUser: a member with a generated id, no password, an index entry and 
   const check = await users.checkAccounts();
   assert.deepEqual(check.findings, []);
   assert.deepEqual({ users: check.users, owners: check.owners, members: check.members }, { users: 2, owners: 1, members: 1 });
-  assert.deepEqual((await users.listUsers()).map((u) => u.id), ['default', bob.id]);
+  assert.deepEqual((await users.listUsers()).map((u) => u.id).sort(), ['default', bob.id].sort(), 'D116 Q0: a UUIDv7 member id may sort before `default`');
   const created = (await audit.list()).find((e) => e.action === 'auth.user-created');
   assert.equal(created.target, `user:${bob.id}`);
 });
@@ -491,7 +491,7 @@ test('audit targets name users by id only (C6)', async () => {
   await users.setPasswordWithTicket(await claim({ userId: bob.id }), 'bobs first password');
   await users.setDisabled(bob.id, true, operatorAttribution());
   for (const e of await audit.list()) {
-    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15})$/, `${e.action} → ${e.target}`);
+    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15}|[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/, `${e.action} → ${e.target}`);
   }
 });
 

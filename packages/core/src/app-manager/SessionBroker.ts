@@ -98,6 +98,10 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   if (!/^[0-9a-f]{64}$/.test(target.containerId)) throw new ExecBridgeError(502, 'engine', 'the engine gave no full container id');
   if (!Number.isInteger(target.pid) || target.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the app container has no running init');
   if (spec.home.mode === 'private' && !spec.home.hostPath) throw new ExecBridgeError(409, 'home-denied', 'a private session has no Private Home');
+  // D116 (Q5): a personal session sees its home at the user's own /home/<account>; never assumed.
+  if (spec.home.mode !== 'app' && !(typeof spec.home.path === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(spec.home.path))) {
+    throw new ExecBridgeError(409, 'home-denied', 'a personal session has no personal home path');
+  }
   const root = spec.kind === 'root';
   const env = { ...spec.env };
   if (root) env['PATH'] = `/run/aura-session/bin:${env['PATH'] ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}`;
@@ -110,6 +114,7 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     kind: spec.kind,
     home: spec.home.mode,
     ...(spec.home.mode === 'private' ? { homePath: spec.home.hostPath } : {}),
+    ...(spec.home.mode !== 'app' ? { homeTarget: spec.home.path } : {}),
     uid: spec.uid, gid: spec.gid, groups: spec.groups,
     env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
     ...(spec.cwd ? { cwd: spec.cwd } : {}),

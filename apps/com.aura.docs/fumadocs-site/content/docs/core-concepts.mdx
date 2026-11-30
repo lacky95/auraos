@@ -425,9 +425,11 @@ is the day-to-day command.
 
 ## Homes
 
-Every process sees its home at `/home/aura`, but which directory that is
-depends on who it belongs to (the kernel's Home Resolver decides; runtimes
-only mount it):
+An app process sees its home at `/home/aura`; your own sessions (your System
+Terminal, `aura jump --home private`) see your Private Home at
+`/home/<your username>` (being rolled out with D116; until then also
+`/home/aura`). Which directory that is depends on who it belongs to (the
+kernel's Home Resolver decides; runtimes only mount it):
 
 - **App Home**: an app's own home, per installation. `environmentScope:
   global` (the default) gives one App Home for everyone; `user` gives one per

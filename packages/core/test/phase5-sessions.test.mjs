@@ -37,8 +37,8 @@ const PROOT = ProotRunner.prototype.capabilities.call({});
 const CID = 'a'.repeat(64);
 
 const spec = (o = {}) => ({
-  sessionId: 's-1', instanceId: 'io.test.app-1', kind: 'user', home: { mode: 'private', hostPath: '/data/aura/home/default' },
-  uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/aura', PATH: '/aura/my-tools:/usr/bin:/bin' }, argv: ['bash', '-l'],
+  sessionId: 's-1', instanceId: 'io.test.app-1', kind: 'user', home: { mode: 'private', hostPath: '/data/aura/home/default', path: '/home/alice' },
+  uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/alice', PATH: '/aura/my-tools:/usr/bin:/bin' }, argv: ['bash', '-l'],
   tty: true, cols: 80, rows: 24, ...o,
 });
 
@@ -56,18 +56,25 @@ test('the broker: one privileged launcher container, the data volume at the shel
 
 test('enterSpec: the kernel\'s spec and the engine\'s facts only; the socket is a root tab\'s only', () => {
   const user = enterSpec(spec(), { containerId: CID, pid: 4321 });
-  assert.deepEqual(Object.keys(user).sort(), ['argv', 'container', 'env', 'gid', 'groups', 'home', 'homePath', 'kind', 'pid', 'sid', 'tty', 'uid', 'v']);
+  assert.deepEqual(Object.keys(user).sort(), ['argv', 'container', 'env', 'gid', 'groups', 'home', 'homePath', 'homeTarget', 'kind', 'pid', 'sid', 'tty', 'uid', 'v']);
   assert.equal(user.homePath, '/data/aura/home/default');
+  assert.equal(user.homeTarget, '/home/alice', 'D116: the user\'s own home path, never /home/aura');
   const smuggled = enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.equal(smuggled.socket, undefined, 'a user session never gets the socket, whatever the spec says');
   const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.deepEqual([root.socket, root.dockerCli], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker']);
   assert.ok(root.env.includes('PATH=/run/aura-session/bin:/aura/my-tools:/usr/bin:/bin'));
-  const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null } }), { containerId: CID, pid: 4321 });
-  assert.equal(eph.homePath, undefined);
+  const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 });
+  assert.deepEqual([eph.homePath, eph.homeTarget], [undefined, '/home/alice']);
+  // D116 (Q5): no personal home path, no session: never a /home/aura fallback.
+  for (const path of [undefined, '/home/aura/x', '/etc', '/home/A']) {
+    assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: '/data/aura/home/default', ...(path ? { path } : {}) } }), { containerId: CID, pid: 4321 }), /no personal home path/, String(path));
+  }
+  const app = enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null } }), { containerId: CID, pid: 4321 });
+  assert.equal(app.homeTarget, undefined, 'an app session keeps the App Home');
   assert.throws(() => enterSpec(spec(), { containerId: 'abc', pid: 4321 }), /full container id/);
   assert.throws(() => enterSpec(spec(), { containerId: CID, pid: 1 }), /no running init/);
-  assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: null } }), { containerId: CID, pid: 4321 }), /no Private Home/);
+  assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 }), /no Private Home/);
 });
 
 // ─── the launcher (C) ─────────────────────────────────────────────────────
@@ -109,6 +116,10 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
     ['pid 1', { ...base, pid: 1 }],
     ['a relative home path', { ...base, homePath: 'home/x' }],
     ['a home path with ..', { ...base, homePath: '/data/aura/home/../../etc' }],
+    ['D116: no home target', { ...base, homeTarget: undefined }],
+    ['D116: a home target outside /home/<account>', { ...base, homeTarget: '/etc' }],
+    ['D116: a nested home target', { ...base, homeTarget: '/home/a/b' }],
+    ['D116: a home target with ..', { ...base, homeTarget: '/home/..' }],
     ['no argv', { ...base, argv: [] }],
     ['env without =', { ...base, env: ['NOPE'] }],
     ['an unknown kind', { ...base, kind: 'admin' }],
@@ -125,7 +136,7 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
 
 // ─── the kernel's decision ────────────────────────────────────────────────
 
-const USERS = { default: { uid: 1000, gid: 1000, account: 'alice' }, 'u-bob': { uid: 100000, gid: 100000, account: 'bob' } };
+const USERS = { default: { uid: 1000, gid: 1000, account: 'alice', homePath: '/home/alice' }, 'u-bob': { uid: 100000, gid: 100000, account: 'bob', homePath: '/home/bob' } };
 
 /** AppManager.sessionContext on a fake manager: the real resolver over a temp data dir. */
 function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [] } = {}) {
@@ -154,10 +165,10 @@ test('private: the user\'s uid/gid and Private Home, passwd with the user and th
   assert.deepEqual([c.kind, c.home.mode, c.home.hostPath, c.uid, c.gid, c.groups], ['user', 'private', join(m.dataDir, 'aura/home/default'), 1000, 1000, [1000]]);
   assert.equal(statSync(c.home.hostPath).mode & 0o777, 0o700, 'created 0700 by the resolver');
   // 5-main (J + T): the user's username, as in the user's own Terminal (identityAccountName).
-  assert.match(c.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/aura:\/bin\/bash$/m);
+  assert.match(c.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/alice:\/bin\/bash$/m);
   assert.match(c.passwd, /^app-inst1:x:200001:200001:AuraOS app:\/home\/aura:\/bin\/bash$/m);
   assert.ok(!/^node:/m.test(c.passwd), 'the owner\'s uid 1000 replaces the image\'s node');
-  assert.deepEqual([c.env.HOME, c.env.USER, c.env.TMPDIR], ['/home/aura', 'alice', '/run/aura-session']);
+  assert.deepEqual([c.env.HOME, c.env.USER, c.home.path, c.env.TMPDIR, c.env.XDG_RUNTIME_DIR], ['/home/alice', 'alice', '/home/alice', '/run/aura-session', '/run/aura-session'], 'D116 Q8: the session\'s own runtime dir');
   assert.equal(c.dockerSocket, undefined);
   const e = await m.ctx('ephemeral', OWNER);
   assert.deepEqual([e.kind, e.home.mode, e.home.hostPath, e.uid], ['user', 'ephemeral', null, 1000]);

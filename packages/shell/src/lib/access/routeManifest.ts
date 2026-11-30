@@ -405,6 +405,10 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/auth/password': { methods: { POST: rule(OWNER, 'session', SWITCH_GUARD) } },
   '/api/auth/account': { methods: { GET: rule(OWNER, 'system', SWITCH_GUARD) } },
+  '/api/auth/username': {
+    methods: { POST: rule(['own-instance', 'owner'], 'session', { ...SWITCH_GUARD, memberPermissions: [], ...why(
+      'D116 Q4: a user renames their own account with their password: from the shell\'s own dialog (Settings → Account) or their own System Terminal (aura user rename). Any other instance is refused in the handler; members too (their own account only).') }) },
+  },
   '/api/auth/sessions/revoke-others': { methods: { POST: rule(OWNER, 'system', SWITCH_GUARD) } },
   '/api/auth/whoami': {
     methods: { GET: rule(['own-instance', 'app-permission', 'owner'], 'session', { memberPermissions: [], ...why(

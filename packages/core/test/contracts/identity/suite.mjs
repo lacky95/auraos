@@ -198,12 +198,12 @@ export function runIdentityContract(factory, fakes, { gaps = {} } = {}) {
 
   contractCase('session-provider', 'session provider: a user environment runs as its user (owner range for the owner); fail closed on no user, no or a disabled account', async () => {
     const { store, sessionProvider, ports } = setup();
-    ports.accounts.set('alice', { username: 'alice', disabled: false });
-    ports.accounts.set('default', { username: 'owner', disabled: false });
+    ports.accounts.set('alice', { username: 'alice', disabled: false, homePath: '/home/alice' });
+    ports.accounts.set('default', { username: 'owner', disabled: false, homePath: '/home/owner' });
     ports.accounts.set('dave', { username: 'dave', disabled: true });
     assert.deepEqual(await sessionProvider.identityFor({ appId: 'com.example.a', installationId: 'inst-1' }), { uid: 0, gid: 0, range: 'root' }, 'not a user environment: the base provider');
     const alice = await sessionProvider.identityFor({ appId: TERM, installationId: 'inst-t', userId: 'alice' });
-    assert.deepEqual(alice, { uid: 100_000, gid: 100_000, range: 'user', userId: 'alice', account: 'alice' });
+    assert.deepEqual(alice, { uid: 100_000, gid: 100_000, range: 'user', userId: 'alice', account: 'alice', home: '/home/alice' });
     assert.equal((await sessionProvider.identityFor({ appId: TERM, installationId: 'inst-t', userId: 'default' })).range, 'owner');
     const err = 'SessionIdentityError';
     await code(() => sessionProvider.identityFor({ appId: TERM, installationId: 'inst-t' }), undefined, err);

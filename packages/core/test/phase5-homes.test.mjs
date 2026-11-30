@@ -40,7 +40,7 @@ const APP = { uid: 200001, gid: 200001 };
 const MARKERS = loadHomeImportMarkers({ AURA_HOME_IMPORT_MARKERS: new URL('../../../os/home-import/markers.json', import.meta.url).pathname });
 const OWNER = { userId: 'default', role: 'owner' };
 const MEMBER = { userId: 'u-bob', role: 'member' };
-const USERS = { default: { uid: 1000, gid: 1000 }, 'u-bob': { uid: 100000, gid: 100000 } };
+const USERS = { default: { uid: 1000, gid: 1000, homePath: '/home/lukas' }, 'u-bob': { uid: 100000, gid: 100000, homePath: '/home/bob' } };
 
 function resolver(dataDir, over = {}) {
   return kernelHomeResolver({

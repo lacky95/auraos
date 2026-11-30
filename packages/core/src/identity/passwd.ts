@@ -10,13 +10,13 @@
  * replaces it). Rendering is pure and deterministic: the same inputs give
  * the same bytes.
  */
-import { LOGICAL_HOME_PATH } from '../homes/types.js';
+import { APP_HOME_PATH } from '../homes/types.js';
 
 export interface PasswdEntry {
   name: string;
   uid: number;
   gid: number;
-  /** Default `/home/aura`. */
+  /** Default `APP_HOME_PATH` (an app account); a person's entry always names its own home (D116). */
   home?: string;
   /** Default `/bin/bash`. */
   shell?: string;
@@ -57,7 +57,7 @@ export function renderPasswd(base: string, entries: readonly PasswdEntry[]): str
   const names = new Set<string>();
   const uids = new Set<string>();
   const lines = [...entries].sort((a, b) => a.uid - b.uid).map((e) => {
-    const home = e.home ?? LOGICAL_HOME_PATH;
+    const home = e.home ?? APP_HOME_PATH;
     const shell = e.shell ?? '/bin/bash';
     assertEntry(e.name, [e.uid, e.gid], [home, shell, e.gecos]);
     if (names.has(e.name) || uids.has(String(e.uid))) throw new Error(`duplicate passwd entry '${e.name}' (${e.uid})`);

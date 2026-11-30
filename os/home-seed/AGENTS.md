@@ -9,7 +9,7 @@ AuraOS is a WebOS for humans and their agents. It is a desktop that runs in the 
 - **The shell** is the master container, `aura-shell`. It hosts the API and window manager at `$OS_API_BASE`.
 - **Apps** run in sandboxes. A sandbox is either a PRoot (lightweight) or a container (full Docker).
 - **Windows** show apps on the desktop. This terminal is itself one of those apps.
-- **`~` (`/home/aura`) is your Private Home.** Your `claude` or `codex` login, git config and dotfiles live here, and only your own sessions (your Terminal) see it. Each app has its own **App Home** at the same path instead: an app never sees your home (`aura admin homes import` copies something into one, explicitly).
+- **`~` (`/home/<your username>`) is your Private Home.** Your tool logins, git config and dotfiles live here, and only your own sessions (your Terminal, `aura jump`) see it. Each app has its own **App Home** at `/home/aura` instead: an app never sees your home (`aura admin homes import` copies something into one, explicitly).
 - **`/data` persists.** Everything outside `/data` and `~` inside a sandbox is throwaway.
 
 ## When the user asks "what is Aura?"

@@ -31,7 +31,7 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
       const button = form.querySelector('button');
       const messages = {
         'setup-rejected': 'That code is not valid. Create a new one and try again.',
-        'invalid-username': 'Use 3 to 32 lowercase letters, digits, dots, dashes or underscores.',
+        'invalid-username': 'Choose another username.',
         'invalid-password': 'Choose a password that meets the rules.',
       };
       // The configured rules (Settings → Users & Identities), never a constant.
@@ -79,7 +79,9 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
           });
           if (res.ok) { location.replace('/login'); return; }
           const data = await res.json().catch(() => ({}));
+          // The username rule is the server's one policy (D116): show its message as is.
           error.textContent = (data.error === 'invalid-password' && ruleText[data.rule]?.())
+            || (data.error === 'invalid-username' && typeof data.message === 'string' && `${data.message.charAt(0).toUpperCase()}${data.message.slice(1)}.`)
             || messages[data.error] || 'Setup is unavailable right now.';
         } catch {
           error.textContent = 'Could not reach AuraOS.';

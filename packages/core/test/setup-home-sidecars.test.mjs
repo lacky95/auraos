@@ -71,7 +71,7 @@ function sidecarFixture(t, { template, authorized }) {
     // A private instance (AppManager: runAs user, not the Terminal): its user's identity, userApp.
     instance: (id) => (id === INST ? {
       appId: APP, instanceDataDir: join(dataDir, 'apps', APP, INST), owner: OWNER, privateHome: true, runtime: 'container',
-      identity: { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, userApp: true },
+      identity: { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, home: '/home/lukas', userApp: true },
     } : null),
     appHome: async () => ({ kind: 'private', hostPath: join(dataDir, 'aura/home/default'), volumeSubpath: 'aura/home/default', logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700 }),
     ownerEnvironment: async (_i, tpl) => { asked.push(tpl); return authorized; },

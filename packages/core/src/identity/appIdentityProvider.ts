@@ -60,7 +60,7 @@ export interface SessionHostIdentityDeps {
   /** Whether the instance hosts a user's environment (system/systemApps.ts `isUserEnvironment`, D107 S1). */
   isUserEnvironment(instance: { appId: string }): boolean;
   /** The user's account: its username (the passwd name) and whether it is disabled; null when unknown. */
-  account(userId: string): Promise<{ username: string; disabled: boolean } | null>;
+  account(userId: string): Promise<{ username: string; disabled: boolean; homePath?: string | null } | null>;
   /** The user's Linux identity, allocated on first use (LinuxIdentityStore `ensureUser`). */
   identity(userId: string): Promise<{ uid: number; gid: number; state: string }>;
   /** The owner's user id (`default`, D47): its range is `owner`. */
@@ -90,13 +90,17 @@ export function sessionHostIdentityProvider(base: SpawnIdentityProvider, deps: S
       catch (err) { throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId}'s account can't be read (${(err as Error).message}); not started`); }
       if (!account) throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId} has no account; not started`);
       if (account.disabled) throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId} is disabled; not started`);
+      // D116 Q5: the personal home path is the account's own, fixed at creation; none: not started (no /home/aura fallback).
+      if (typeof account.homePath !== 'string' || !/^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(account.homePath)) {
+        throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId} has no personal home path (aura admin user check); not started`);
+      }
       let rec;
       try { rec = await deps.identity(userId); }
       catch (err) { throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId}'s identity could not be allocated (${(err as Error).message}); not started (no root fallback)`); }
       if (rec.state !== 'active') throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId}'s identity is ${rec.state}; not started`);
       if (!(rec.uid > 0 && rec.gid > 0)) throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId} has no non-root identity; not started`);
       return {
-        uid: rec.uid, gid: rec.gid, range: userId === deps.ownerId ? 'owner' : 'user', userId, account: account.username,
+        uid: rec.uid, gid: rec.gid, range: userId === deps.ownerId ? 'owner' : 'user', userId, account: account.username, home: account.homePath,
         ...(userApp ? { userApp: true as const } : {}),
       };
     },

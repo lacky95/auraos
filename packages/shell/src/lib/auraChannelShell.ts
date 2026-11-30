@@ -102,7 +102,7 @@ function isSystemApp<E>(frame: ChannelFrame<unknown, E> | null, appId: string): 
 /** Messages only the verified system Settings window may send. */
 const SETTINGS_ONLY: ReadonlySet<string> = new Set([
   'aura.lockscreen.activate',
-  'aura.account.password.request', 'aura.account.policy.request',
+  'aura.account.password.request', 'aura.account.policy.request', 'aura.account.username.request',
 ]);
 
 /**

@@ -126,6 +126,13 @@ export async function migrateIdentityRecords(
     for (const u of await svc.users.listUsers()) {
       if (!u.disabled) await svc.identity.ensureUser(u.id);
     }
+    // D116 (Q5, no alias): every account gets its fixed personal home path /home/<linux account>.
+    const h = await svc.users.migrateHomePaths(async (id) => (await svc.identity.getUser(id))?.uid ?? null);
+    if (h.assigned) {
+      console.log(`[auth] D116: ${h.assigned} account(s) got their personal home path`);
+      await svc.audit.record({ by: { kind: 'system' }, action: 'auth.home-paths-assigned', target: 'system', detail: { ...h } }).catch(() => undefined);
+    }
+    if (h.conflicts || h.unresolved) console.warn(`[auth] D116: ${h.conflicts + h.unresolved} account(s) have no safe personal home path; their sessions are refused (aura admin user check)`);
   } catch (err) {
     console.warn(`[auth] identity record migration failed: ${(err as Error).message}`);
   }

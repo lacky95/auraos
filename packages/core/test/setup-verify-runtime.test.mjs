@@ -171,7 +171,7 @@ function sidecars(w, { effective }) {
     // AppManager: a private instance runs as its user (identity A).
     instance: (id) => (id === INST ? {
       appId: w.appId, instanceDataDir: join(dataDir, 'apps', w.appId, INST), owner: 'default', privateHome: true, runtime: 'container',
-      identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', userApp: true },
+      identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', home: '/home/lukas', userApp: true },
     } : null),
     appHome: async () => ({ kind: 'private', hostPath: join(dataDir, 'aura/home/default'), volumeSubpath: 'aura/home/default', logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700 }),
     // AppManager's wiring: P9's spawn port (compose privateHomeForSpawn), P4's values, the engine's view.

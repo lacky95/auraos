@@ -23,6 +23,7 @@
  * username, never a hash; audit entries by id (C6).
  */
 import * as core from '@aura/core';
+import { usernameRefusal } from './authSurface.js';
 import type { APIContext } from 'astro';
 import { membersAllowed } from '../../server/access-mode.mjs';
 import { ownerUiApp } from '../../server/gateway-identity.mjs';
@@ -89,9 +90,36 @@ export async function listUsers(ctx: Ctx): Promise<Response> {
     rows.push({
       id: u.id, username: u.username, role: u.role, status: u.disabled ? 'disabled' : 'active',
       uid: ident?.uid ?? null, gid: ident?.gid ?? null, createdAt: u.createdAt, grants: await grantsOf(u.id, appOf),
+      linux: linuxAccountOf(u.username, ident?.uid ?? null),
     });
   }
   return json({ users: rows });
+}
+
+/**
+ * D116 Q4: the host operator renames an account (`aura admin user rename`): the same Identity
+ * operation as the self-service route (one policy, atomic, audited); id, uid/gid, home path,
+ * role and grants stay. Existing sessions keep their environment; new ones use the new name.
+ */
+async function renameAccount(account: core.UserAccount, username: unknown): Promise<Response> {
+  let r: Awaited<ReturnType<ReturnType<typeof core.getAuthServices>['users']['renameUser']>>;
+  try { r = await core.getAuthServices().users.renameUser(account.id, username, core.operatorAttribution()); }
+  catch (err) {
+    const refusal = usernameRefusal(err, username);
+    if (refusal) return refusal;
+    throw err;
+  }
+  if (!r.ok) return json({ error: r.reason }, r.reason === 'no-user' ? 404 : 409);
+  return json({ ok: true, user: { id: account.id, username: r.user.username, previous: account.username }, changed: r.changed });
+}
+
+/**
+ * D116 Q2: the Linux account the user has in personal environments: the username, or the legacy
+ * compatibility name `user-<uid>` (with why), or `null` when none is safe (their sessions fail closed).
+ */
+function linuxAccountOf(username: string, uid: number | null): { name: string | null; legacy: boolean; reason?: string } {
+  if (uid === null) return { name: null, legacy: false, reason: 'no-linux-identity' };
+  try { return core.personalLinuxAccount(username, uid); } catch { return { name: null, legacy: true, reason: 'no-safe-account' }; }
 }
 
 export async function addUser(ctx: Ctx): Promise<Response> {
@@ -121,9 +149,10 @@ export async function setUserStatus(ctx: Ctx): Promise<Response> {
   const b = await body(ctx);
   if (b instanceof Response) return b;
   const action = b['action'];
-  if (action !== 'disable' && action !== 'enable') return json({ error: 'invalid-request', message: 'expected { action: "disable" | "enable" }' }, 400);
+  if (action !== 'disable' && action !== 'enable' && action !== 'rename') return json({ error: 'invalid-request', message: 'expected { action: "disable" | "enable" | "rename" }' }, 400);
   const account = await accountOf(ctx.params['id']);
   if (!account) return json({ error: 'no-user' }, 404);
+  if (action === 'rename') return renameAccount(account, b['username']);
   const disabled = action === 'disable';
   const r = await core.getAuthServices().users.setDisabled(account.id, disabled, core.operatorAttribution());
   if (!r.ok) {

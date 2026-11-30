@@ -44,13 +44,13 @@ function provider(accounts, identities, base = { identityFor: async () => ({ uid
 
 test('T: a Terminal instance runs as its user\'s uid: the owner 1000 (range owner), a member from the user range', async () => {
   const p = provider(
-    { default: { username: 'lukas', disabled: false }, u2: { username: 'bob', disabled: false } },
+    { default: { username: 'lukas', disabled: false, homePath: '/home/lukas' }, u2: { username: 'bob', disabled: false, homePath: '/home/bob' } },
     { default: { uid: 1000, gid: 1000, state: 'active' }, u2: { uid: 100000, gid: 100000, state: 'active' } },
   );
   assert.deepEqual(await p.identityFor({ appId: TERMINAL, installationId: 'i', runAs: 'root', userId: 'default' }),
-    { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' });
+    { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas', home: '/home/lukas' });
   assert.deepEqual(await p.identityFor({ appId: TERMINAL, installationId: 'i', runAs: 'root', userId: 'u2' }),
-    { uid: 100000, gid: 100000, range: 'user', userId: 'u2', account: 'bob' });
+    { uid: 100000, gid: 100000, range: 'user', userId: 'u2', account: 'bob', home: '/home/bob' });
   // The installation's runAs never decides a session host: not root, not an app uid.
   const viaApp = await p.identityFor({ appId: TERMINAL, installationId: 'i', runAs: 'app', userId: 'u2' });
   assert.equal(viaApp.uid, 100000);
@@ -58,7 +58,7 @@ test('T: a Terminal instance runs as its user\'s uid: the owner 1000 (range owne
 
 test('T: fail closed: no user, an unknown or disabled user, an unallocatable or retired identity; never root', async () => {
   const p = provider(
-    { default: { username: 'lukas', disabled: false }, off: { username: 'off', disabled: true }, ret: { username: 'ret', disabled: false }, bad: { username: 'bad', disabled: false } },
+    { default: { username: 'lukas', disabled: false, homePath: '/home/lukas' }, off: { username: 'off', disabled: true, homePath: '/home/off' }, ret: { username: 'ret', disabled: false, homePath: '/home/ret' }, bad: { username: 'bad', disabled: false, homePath: '/home/bad' }, nohome: { username: 'nohome', disabled: false } },
     { default: { uid: 1000, gid: 1000, state: 'active' }, ret: { uid: 100001, gid: 100001, state: 'retired' } },
   );
   const req = (userId) => ({ appId: TERMINAL, installationId: 'i', runAs: 'root', ...(userId ? { userId } : {}) });
@@ -67,6 +67,7 @@ test('T: fail closed: no user, an unknown or disabled user, an unallocatable or 
   await assert.rejects(p.identityFor(req('off')), /disabled/);
   await assert.rejects(p.identityFor(req('ret')), /retired/);
   await assert.rejects(p.identityFor(req('bad')), /could not be allocated/);
+  await assert.rejects(p.identityFor(req('nohome')), /no personal home path/, 'D116 Q5: no /home/aura fallback');
 });
 
 test('D107 S1: isUserEnvironment is the one predicate; the System Terminal\'s instances are user environments today, nothing else', () => {
@@ -83,8 +84,8 @@ test('T: every other app keeps its own provider (stream A)', async () => {
   assert.deepEqual(await p.identityFor({ appId: 'com.aura.counter', installationId: 'inst-1', runAs: 'root' }), { uid: 0, gid: 0, range: 'root' });
 });
 
-test('T: the session identity\'s passwd names the user (pw_dir /home/aura); unsafe or base names become user-<uid>', () => {
-  const owner = { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'Lukas' };
+test('T: the session identity\'s passwd names the user (pw_dir = their own home, D116); unsafe or base names become user-<uid>', () => {
+  const owner = { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'Lukas', home: '/home/lukas' };
   assert.equal(isSessionIdentity(owner), true);
   assert.equal(isSessionIdentity({ uid: 200001, gid: 200001, range: 'app' }), false);
   assert.equal(isSessionIdentity({ uid: 0, gid: 0, range: 'root' }), false);
@@ -93,7 +94,8 @@ test('T: the session identity\'s passwd names the user (pw_dir /home/aura); unsa
   assert.equal(identityAccountName({ ...owner, account: 'a:b' }, null), 'user-1000');
   assert.equal(identityAccountName({ ...owner, account: undefined }, null), 'user-1000');
   const files = renderIdentityFiles(owner, 'inst');
-  assert.match(files.passwd, /^lukas:x:1000:1000:AuraOS user:\/home\/aura:\/bin\/bash$/m);
+  assert.match(files.passwd, /^lukas:x:1000:1000:AuraOS user:\/home\/lukas:\/bin\/bash$/m);
+  assert.throws(() => renderIdentityFiles({ ...owner, home: undefined }, 'inst'), /personal home path/, 'never an assumed pw_dir');
   assert.doesNotMatch(files.passwd, /^node:/m, 'the owner replaces the image\'s uid-1000 entry');
   assert.match(files.passwd, /^root:x:0:0:/m);
   assert.match(files.group, /^lukas:x:1000:$/m);
@@ -101,8 +103,8 @@ test('T: the session identity\'s passwd names the user (pw_dir /home/aura); unsa
 
 // T2 (owner decision 2026-11-27): the server under its own non-login service uid, for the owner's AND a member's Terminal.
 const SESSION_USERS = [
-  { who: 'owner', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' } },
-  { who: 'member', identity: { uid: 100000, gid: 100000, range: 'user', userId: 'u2', account: 'bob' } },
+  { who: 'owner', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas', home: '/home/lukas' } },
+  { who: 'member', identity: { uid: 100000, gid: 100000, range: 'user', userId: 'u2', account: 'bob', home: '/home/bob' } },
 ];
 
 test('T2: the Terminal service uid is a fixed OS service id: outside every user, app, ARI and principal range', () => {
@@ -143,6 +145,9 @@ for (const { who, identity } of SESSION_USERS) {
       '-e', `AURA_SESSION_UID=${uid}`,
       '--label', `${SESSION_IDENTITY_LABEL}=${uid}:${gid}`,
       '--tmpfs', `${TERMINAL_RUN_DIR}/${uid}:rw,nosuid,nodev,noexec,mode=0700,uid=${uid},gid=${gid}`,
+      // D116 Q8: the user's XDG_RUNTIME_DIR, 0700 of the effective uid.
+      '--tmpfs', `/run/aura-session:rw,nosuid,nodev,noexec,mode=0700,uid=${uid},gid=${gid}`,
+      '-e', 'XDG_RUNTIME_DIR=/run/aura-session',
       '--tmpfs', `${TERMINAL_SERVER_RUN_DIR}:rw,nosuid,nodev,noexec,mode=0711,uid=${TERMINAL_SERVICE_UID},gid=${TERMINAL_SERVICE_GID}`,
       '-e', 'AURA_SESSION_HOST=1',
       '-e', `AURA_TERM_TMUX_BIN=${TERM_TMUX_BIN}`,
@@ -159,7 +164,7 @@ for (const { who, identity } of SESSION_USERS) {
   });
 
   test(`T2 (${who}): only its own user's session may enter its Terminal (J's launcher: its init is root)`, () => {
-    const spec = { sessionId: 's1', kind: 'user', home: { mode: 'ephemeral' }, uid: identity.uid, gid: identity.gid, groups: [], env: {}, argv: ['bash'], tty: true };
+    const spec = { sessionId: 's1', kind: 'user', home: { mode: 'ephemeral', path: identity.home }, uid: identity.uid, gid: identity.gid, groups: [], env: {}, argv: ['bash'], tty: true };
     const target = { containerId: 'a'.repeat(64), pid: 42, sessionHostUid: identity.uid };
     assert.equal(enterSpec(spec, target).sessionHostUid, identity.uid);
     assert.equal(enterSpec(spec, { containerId: 'a'.repeat(64), pid: 42 }).sessionHostUid, undefined);
@@ -239,10 +244,13 @@ test('T: a session host gets its lifecycle token as a one-time file, never in it
     mkdirSync(join(appDir, `${TERMINAL}-1`), { recursive: true });
     const runner = new ContainerRunner({ baseRootfs: root, toolchainDir: join(root, 'tc'), appsDir: join(root, 'apps'), dataDir, osApiBase: 'http://aura-shell:3000' });
     Object.assign(runner, { appDataVolume: 'v', nodeModulesVolume: 'n' });
-    const home = { kind: 'private', hostPath: '/x', volumeSubpath: 'aura/home/default', logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700 };
+    const home = { kind: 'private', hostPath: '/x', volumeSubpath: 'aura/home/default', logicalPath: '/home/lukas', uid: 1000, gid: 1000, mode: 0o700 };
     const args = (id, dir) => runner.buildDockerArgs(`${id}-1`, id, 4000, { id, entrypoint: 'server.mjs', tools: [], sandbox: 'container' }, `aura-${id}-1`,
-      { appDir: dir, instanceDataDir: join(appDir, `${TERMINAL}-1`), home, identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default' } }, []);
+      { appDir: dir, instanceDataDir: join(appDir, `${TERMINAL}-1`), home, identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', home: '/home/lukas' } }, []);
     const term = args(TERMINAL, '/workspace/apps/com.aura.terminal');
+    // D116 (Q5): the user's own home path is the mount target and HOME; no /home/aura in a personal environment.
+    assert.ok(term.some((a) => a.includes('target=/home/lukas,volume-subpath=aura/home/default')) && term.includes('HOME=/home/lukas'));
+    assert.ok(!term.some((a) => /target=\/home\/aura\b/.test(a)), 'no alias');
     assert.ok(!term.includes('AURA_LIFECYCLE_TOKEN'), 'no lifecycle token in the session host\'s env');
     assert.ok(term.includes(`AURA_LIFECYCLE_TOKEN_FILE=${SESSION_SECRET_FILE}`));
     assert.ok(term.includes('AURA_SESSION_HOST=1'));

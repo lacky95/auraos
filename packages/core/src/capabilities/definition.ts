@@ -83,8 +83,17 @@ export class CapabilityDefinitionError extends Error {
   }
 }
 
-/** Where a definition may write. Everything else in the master is off limits. */
-export const CAPABILITY_WRITE_ROOTS: readonly string[] = ['/usr/local/bin/', '/usr/local/lib/', '/home/aura/.aura/'];
+/**
+ * Where a definition may write. Everything else in the master is off limits.
+ * `~/.aura/` (D116 Q9) is home-relative: those steps run once per target home (the installing
+ * user's Private Home, an app's App Home), written with that home's identity; never a fixed
+ * `/home/...` path and never another home.
+ */
+export const HOME_WRITE_ROOT = '~/.aura/';
+export const CAPABILITY_WRITE_ROOTS: readonly string[] = ['/usr/local/bin/', '/usr/local/lib/', HOME_WRITE_ROOT];
+
+/** True for a home-relative step path (`~/…`, D116 Q9). */
+export const isHomePath = (p: string): boolean => p.startsWith('~/');
 
 export const CAPABILITY_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** A Debian package name (Policy 5.6.7); shared with base-install. */
@@ -134,6 +143,11 @@ function pathPattern(name: string, where: string, v: unknown): string {
 
 /** An absolute, normalized path with no traversal. */
 function absPath(name: string, where: string, v: unknown): string {
+  // D116 Q9: `~/…` is home-relative; the rest of the rules apply to it unchanged.
+  if (typeof v === 'string' && v.startsWith('~/')) {
+    const tail = absPath(name, where, v.slice(1));
+    return `~${tail}`;
+  }
   const p = str(name, where, v, PATH_RE);
   if (posix.normalize(p) !== p || p.split('/').includes('..') || p.endsWith('/')) fail(name, `${where} must be a normalized absolute path`);
   return p;

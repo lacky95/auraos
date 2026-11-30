@@ -57,7 +57,7 @@ const appHome = (inst) => ({
   logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700,
 });
 const privateHome = (user) => ({
-  kind: 'private', hostPath: join(dataDir, 'aura', 'home', user), volumeSubpath: `aura/home/${user}`, logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700,
+  kind: 'private', hostPath: join(dataDir, 'aura', 'home', user), volumeSubpath: `aura/home/${user}`, logicalPath: '/home/lukas', uid: 1000, gid: 1000, mode: 0o700,
 });
 const INFRA_VIEW = { digest: 'd', subpath: 'aura/infra/generated/abc', env: { HTTPS_PROXY: `http://${INFRA}:3128`, NO_PROXY: 'localhost' } };
 
@@ -69,7 +69,7 @@ const START_FIXTURES = [
   { name: 'app-identity', manifest: { id: 'org.canary.appid', sandbox: 'container' }, appDir: () => userApp('org.canary.appid'),
     ctx: { identity: { uid: 200001, gid: 200001, range: 'app' }, installationId: '3f1c2e7a-0000-4000-8000-0000000000aa', home: { ...appHome('i3'), uid: 200001, gid: 200001 } } },
   { name: 'system-terminal-session-user', manifest: { id: 'com.aura.terminal', tools: ['*'], sandbox: 'container' }, appDir: '/workspace/apps/com.aura.terminal',
-    ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' }, home: privateHome('default') },
+    ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas', home: '/home/lukas' }, home: privateHome('default') },
     term: { name: 'aura-term-default', subnet: '172.30.0.0/16' } },
 ];
 

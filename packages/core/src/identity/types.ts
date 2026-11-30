@@ -149,6 +149,8 @@ export interface SpawnIdentity extends LinuxIdentity {
   userId?: string;
   /** A session identity's account name (the user's username, stream T); the passwd entry's name. */
   account?: string;
+  /** A session identity's personal home path (D116: `/home/<linux account>`): the passwd `pw_dir` and its HOME. */
+  home?: string;
   /**
    * uid 0 granted by the owner's approval of the app's root request
    * (identity/execution.ts): runtime root only, with no capability and
