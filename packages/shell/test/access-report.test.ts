@@ -980,6 +980,9 @@ test('dropServiceWorkerScope handles mutable and immutable responses', async () 
 const listen = (s: http.Server) => new Promise<number>((res) => s.listen(0, '127.0.0.1', () => res((s.address() as net.AddressInfo).port)));
 
 test('WS proxy strips shell credentials and keeps app cookies', { timeout: 10_000 }, async () => {
+  // The proxy's credential stripping, not the policy: in report (the gate's own tests are in access-enforce).
+  const prevPolicy = getAccessPolicy();
+  setAccessPolicy('report');
   let seen: http.IncomingHttpHeaders = {};
   const upstream = http.createServer();
   const wss = new WebSocketServer({ server: upstream });
@@ -1007,6 +1010,7 @@ test('WS proxy strips shell credentials and keeps app cookies', { timeout: 10_00
     assert.equal(seen.cookie, 'app=1');
     assert.equal(seen.authorization, undefined);
   } finally {
+    setAccessPolicy(prevPolicy);
     if (prev === undefined) delete process.env['SHELL_PORT']; else process.env['SHELL_PORT'] = prev;
     wss.close();
     shell.closeAllConnections();
