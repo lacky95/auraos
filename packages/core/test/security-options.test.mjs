@@ -120,7 +120,7 @@ const GOLDEN_IDS = [
   'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
   'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
-  'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'grants.context', 'grants.home-private',
+  'inv.context-key-never-regenerated', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
 ];
 

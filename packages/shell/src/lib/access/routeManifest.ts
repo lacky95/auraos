@@ -214,6 +214,12 @@ const routes: RouteAccessManifest['routes'] = {
       PUT: ownerManages('Sets a writable security option (D64): the owner decides with the password (fresh); the operator directly.'),
     },
   },
+  '/api/admin/context-key': {
+    methods: { GET: ownerManages('The Context master key custody (D117.2): origin, fingerprint, problem; never the key. An owner view.') },
+  },
+  '/api/admin/context-key/reinit': {
+    methods: { POST: ownerManages('Re-initializes Context with a new master key for an unusable key (D117.2, Q8): the owner decides with the password; the unreadable values are archived, never deleted.') },
+  },
   '/api/admin/manifest-edit': {
     methods: { POST: ownerManages('Edits an app\'s permissions and tools: the owner decides.') },
   },

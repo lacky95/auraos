@@ -57,9 +57,12 @@ export function registerStatus(program: Command): void {
       let systemMode = '-';
       let release: ReleaseView | null = null;
       let accessLine = '-';
+      let contextKeyLine: string | null = null;
       if (shellOk) {
         try {
-          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null; accessEnforce?: string }>('/api/admin/system-mode');
+          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null; accessEnforce?: string; contextKeyProblem?: string | null }>('/api/admin/system-mode');
+          // D117.2 (Q8): an unusable Context master key refuses Context; never a new key over sealed values.
+          if (m.contextKeyProblem) contextKeyLine = color.red(`UNAVAILABLE (key ${m.contextKeyProblem}): Context is refused; restore the key on the host, or aura admin context-key reinit`);
           // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
           if (m.accessEnforce) {
             accessLine = m.accessEnforce === 'enforce' ? color.green('enforce')
@@ -84,6 +87,7 @@ export function registerStatus(program: Command): void {
         console.log(`  System changes: ${SYSTEM_CHANGES}`);
       }
       console.log(`  Access:       ${accessLine}`);
+      if (contextKeyLine) console.log(`  Context key:  ${contextKeyLine}`);
       console.log(`  Apps:         ${installed} installed, ${running} running (${instances} instances, ${activities} activities)`);
       console.log(`  Toolchain:    ${toolchain}/bin (${toolchainBins} binaries)`);
       console.log(`  Base-Rootfs:  ${rootfs} (${dirSize(rootfs)})`);

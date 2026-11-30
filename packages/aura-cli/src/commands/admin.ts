@@ -311,6 +311,7 @@ export function registerAdmin(program: Command): void {
     });
 
   registerAdminSecurity(admin);
+  registerAdminContextKey(admin);
   registerAdminInfra(admin);
   registerAdminHomes(admin);
   registerAdminUsers(admin);
@@ -366,6 +367,34 @@ function registerAdminSecurity(admin: Command): void {
       const r = await api.put<{ changed: boolean; option: SecurityOptionDto }>('/api/admin/security-options', { id, value: v });
       if (r.changed) ok(`${color.bold(r.option.id)} = ${showValue(r.option.value)}`);
       else info(`${r.option.id} is already ${showValue(r.option.value)}`);
+    });
+}
+
+/**
+ * `aura admin context-key [status] | reinit` (D117.2, owner Q8): the Context
+ * master key's custody (never the key), and the owner's re-initialization
+ * for an unusable key: the sealed values are archived, never deleted.
+ */
+function registerAdminContextKey(admin: Command): void {
+  const ck = admin
+    .command('context-key')
+    .description('The Context master key (D117.2): where it comes from and whether it is usable; `reinit` replaces an unusable one.');
+
+  ck.command('status', { isDefault: true })
+    .description('Origin (env, file), fingerprint and problem of the Context master key. Never the key.')
+    .action(async () => {
+      const { custody } = await api.get<{ custody: { origin: string; fingerprinted: boolean; problem: string | null; fileMode?: string } }>('/api/admin/context-key');
+      console.log(`  Origin:       ${custody.origin}${custody.fileMode ? color.dim(` (mode ${custody.fileMode})`) : ''}`);
+      console.log(`  Fingerprint:  ${custody.fingerprinted ? 'recorded' : color.dim('none yet')}`);
+      console.log(`  State:        ${custody.problem ? color.red(`UNAVAILABLE (${custody.problem}): Context is refused`) : color.green('usable')}`);
+    });
+
+  ck.command('reinit')
+    .description('Re-initialize Context with a new key when the old one is lost. Needs the owner\'s password; the unreadable values are archived under the data volume, never deleted, and have to be set again.')
+    .action(async () => {
+      const r = await api.post<{ ok: boolean; archived: number }>('/api/admin/context-key/reinit', {});
+      ok(`Context re-initialized with a new master key; ${r.archived} sealed value(s) archived.`);
+      warn('Set the archived secrets, variables and credentials again.');
     });
 }
 

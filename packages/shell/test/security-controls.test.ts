@@ -35,9 +35,13 @@ async function run(root: string, extra: string[] = []) {
   return { code, r: JSON.parse(lines[0]!) };
 }
 
+// The annotations are built at run time, so the gate never reads this file's fixtures as annotations.
+const C = '@security-' + 'control';
+const T = '@security-' + 'test';
+
 const LINKED = {
-  'src/enforce.ts': 'export function f() {\n  // @security-control alpha-switch\n  return 1;\n}\n// @security-control inv.always\n',
-  'test/enforce.test.ts': '// @security-test old-alpha\n// @security-test inv.always\n',
+  'src/enforce.ts': `export function f() {\n  // ${C} alpha-switch\n  return 1;\n}\n// ${C} inv.always\n`,
+  'test/enforce.test.ts': `// ${T} old-alpha\n// ${T} inv.always\n`,
 };
 
 test('linked entries pass; a reserved or domain-policy entry needs no link; an alias counts', async () => {
@@ -51,9 +55,9 @@ test('linked entries pass; a reserved or domain-policy entry needs no link; an a
 
 test('a missing enforcement point or test is a finding; an unknown id and a misplaced annotation too', async () => {
   const root = fixture({
-    'src/enforce.ts': '// @security-control alpha-switch\n// @security-control no-such-id\n',
-    'test/enforce.test.ts': '// @security-control alpha-switch\n// @security-test alpha-switch\n',
-    'src/other.ts': '// @security-test inv.always\n',
+    'src/enforce.ts': `// ${C} alpha-switch\n// ${C} no-such-id\n`,
+    'test/enforce.test.ts': `// ${C} alpha-switch\n// ${T} alpha-switch\n`,
+    'src/other.ts': `// ${T} inv.always\n`,
   });
   try {
     const { code, r } = await run(root);
@@ -72,7 +76,7 @@ test('a missing enforcement point or test is a finding; an unknown id and a misp
 test('a gap in the baseline is debt (the ratchet), and --controls-out writes the join', async () => {
   const owed = (check: string) => ({ check, file: 'packages/core/src/security/options.ts', id: 'inv.always',
     reason: 'A fixture gap for the controls ratchet test.', owner: 'test' });
-  const root = fixture({ 'src/enforce.ts': '// @security-control alpha-switch\n', 'test/a.test.ts': '// @security-test alpha-switch\n' },
+  const root = fixture({ 'src/enforce.ts': `// ${C} alpha-switch\n`, 'test/a.test.ts': `// ${T} alpha-switch\n` },
     [owed('controls/no-enforcement'), owed('controls/no-test')]);
   try {
     const out = join(root, 'security-controls.json');

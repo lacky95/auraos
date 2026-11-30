@@ -484,6 +484,17 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
   },
   {
+    id: 'inv.context-key-never-regenerated', class: 'invariant', decisions: ['D117 Q8'],
+    title: 'Context master key: never regenerated over existing data',
+    description: 'A new Context master key is made only on a fresh install with no sealed Context. A missing, corrupt or '
+      + 'different key while a key fingerprint or sealed values exist refuses Context (context-key-unavailable) with a '
+      + 'warning in diagnose; nothing is overwritten. Recovery: the host operator restores the key (the key file or '
+      + 'AURA_CONTEXT_KEY), or the owner re-initializes Context with the password (`aura admin context-key reinit`), '
+      + 'which archives the unreadable values and never deletes them. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.2)',
+  },
+  {
     id: 'access-profile',
     class: 'control', decisions: ['D92', 'D117'], secure: 'zero-trust',
     title: 'Access profile',
