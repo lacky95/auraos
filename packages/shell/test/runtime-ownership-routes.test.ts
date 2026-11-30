@@ -63,7 +63,7 @@ test('D121 gc: only the dry run; required = the kernel\'s live instances', async
 
 test('D121 ownership routes: owner reads in the manifest', () => {
   for (const [path, method] of [['/api/admin/runtimes/ownership', 'GET'], ['/api/admin/runtimes/ownership/adopt', 'POST'], ['/api/admin/runtimes/ownership/gc', 'POST']] as const) {
-    const row = (ROUTE_ACCESS_MANIFEST as Record<string, { methods: Record<string, { principals?: readonly string[] }> }>)[path];
+    const row = (ROUTE_ACCESS_MANIFEST.routes as Record<string, { methods: Record<string, unknown> }>)[path];
     assert.ok(row?.methods[method], `${method} ${path}`);
   }
 });
