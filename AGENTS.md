@@ -164,8 +164,7 @@ The styling rules (classes vs `data-*`, `is:global` for injected rows, Tailwind 
   `/data/scopes/users/default/apps`. `aura dev new` targets user/global.
 - Aura Context: env/secrets via `ContextStore` (sealed in KV; an app gets a
   key only when it declares it in `context[]` and holds the grant
-  `context.read:<KEY>`, or the owner granted it to that installation for that
-  user, `context.key:<KEY|PREFIX_*>` (D120), `context/grantedContext.ts`; `file` keys go to the
+  `context.read:<KEY>`, or `context.key:` (D120), `context/grantedContext.ts`; `file` keys go to the
   master's `/run/context` only), shared volumes via `VolumeStore` under
   `/data/context/volumes/<name>`. Both are server-internal — the public
   `/api/kv/...` proxy rejects the `context:*` namespaces; use `/api/os/context`

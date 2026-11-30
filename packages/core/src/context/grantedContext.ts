@@ -116,7 +116,7 @@ export async function grantedContextEnv(
   // D120: the keys the owner granted this installation for this user. Only the
   // instance's own start (a sidecar's envInherit asks with keyGrants: false).
   const granted: Record<string, string> = {};
-  if (req.userId && req.keyGrants !== false && deps.keyGrants && deps.keyNames) {
+  if (req.userId && req.keyGrants !== false && deps?.keyGrants && deps.keyNames) {
     const grants = await deps.keyGrants(req.appId, req.userId);
     if (grants.length) {
       const names = await deps.keyNames(req.userId);
@@ -210,9 +210,15 @@ export function liveGrantedContextDeps(o: LiveGrantedContextOptions): GrantedCon
     },
     ...(o.grants.listFor ? {
       keyGrants: async (appId: string, userId: string) => {
-        const current = await o.appBinding(appId);
-        return (await o.grants.listFor!({ kind: 'app', id: appId })).filter((g) => CONTEXT_KEY_GRANT_PERMISSION_RE.test(g.permission)
-          && g.scope?.kind === 'user' && g.scope.id === userId && appGrantCounts(g, current));
+        try {
+          const current = await o.appBinding(appId);
+          return (await o.grants.listFor!({ kind: 'app', id: appId })).filter((g) => CONTEXT_KEY_GRANT_PERMISSION_RE.test(g.permission)
+            && g.scope?.kind === 'user' && g.scope.id === userId && appGrantCounts(g, current));
+        } catch (err) {
+          // Fail closed: grants that can't be read grant nothing (no key, never a broader one).
+          console.warn(`[context] ${appId}: Context key grants unreadable, none applied (${(err as Error).message})`);
+          return [];
+        }
       },
       keyNames: async (userId: string) => {
         const vault: string[] = [];
@@ -222,9 +228,12 @@ export function liveGrantedContextDeps(o: LiveGrantedContextOptions): GrantedCon
       },
       keyGrantUse: async (use: Omit<ContextKeyUse, 'installationId' | 'at'> & { via: string }) => {
         const { via, ...rest } = use;
-        const installationId = (await o.appBinding(use.appId)).installationId;
-        if (installationId && o.grants.recordContextKeyUse) {
-          await o.grants.recordContextKeyUse({ ...rest, installationId, at: Date.now() });
+        let installationId: string | null = null;
+        try {
+          installationId = (await o.appBinding(use.appId)).installationId;
+          if (installationId && o.grants.recordContextKeyUse) await o.grants.recordContextKeyUse({ ...rest, installationId, at: Date.now() });
+        } catch (err) {
+          if (Object.keys(use.keys).length) console.warn(`[context] ${use.instanceId}: its Context key use could not be recorded (${(err as Error).message})`);
         }
         if (!Object.keys(use.keys).length) return;
         try {
