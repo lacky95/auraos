@@ -25,7 +25,7 @@ function kernel({ runAs = 'app' } = {}) {
   const mock = mockProvider();
   const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mock] });
   const id = 'org.mock.app-2';
-  mgr['instances'].set(id, { instanceId: id, appId: 'org.mock.app', state: 'resumed', sandbox: 'mock', runtimeSource: 'manifest', port: 4702, pid: null, runAs, ...(runAs === 'app' ? { uid: 200011, gid: 200011 } : {}) });
+  mgr.lifecycle['instances'].set(id, { instanceId: id, appId: 'org.mock.app', state: 'resumed', sandbox: 'mock', runtimeSource: 'manifest', port: 4702, pid: null, runAs, ...(runAs === 'app' ? { uid: 200011, gid: 200011 } : {}) });
   const realGet = mgr.registry.getById.bind(mgr.registry);
   mgr.registry.getById = (appId) => (appId === 'org.mock.app' ? { id: appId, name: 'Mock app', version: '1.0.0', tools: ['git'], permissions: ['apps.mount'], scopeId: 'global', appDir: '/x' } : realGet(appId));
   return { mgr, mock, id };

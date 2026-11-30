@@ -350,8 +350,8 @@ test('a fake runtime registers through the registry and resolves in AppManager w
   assert.ok(mgr.runtimes.get('fake'));
   // The Valkey store, swapped for memory (the record knows the registry's runtimes).
   const { s } = store(mgr.runtimes);
-  mgr.runtimeSettings = s;
-  mgr.installationIdOf = async () => 'inst-f';
+  mgr.runtimeSettings = mgr.lifecycle.runtimeSettings = s;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => 'inst-f';
   // Installed but not enabled: Q17 runtime-disabled.
   await assert.rejects(mgr.resolveRuntime('org.r.app', app({ sandbox: 'fake' }), { sourceMode: 'closed' }), (e) => e.code === 'runtime-disabled');
   await s.setEnabled('fake', true);

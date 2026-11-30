@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { AppManager } from '../dist/app-manager/AppManager.js';
 import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { ROOT_IDENTITY_PROVIDER } from '../dist/identity/types.js';
 import { PREVIEW_IDLE_MS, createPreviewService, previewTitle } from '../dist/previews/index.js';
@@ -72,10 +73,11 @@ function fakeManager() {
     async installationRunAs() { return { installationId: 'inst-shop' }; },
     noteRespawn() {},
   };
-  for (const name of ['spawnInstance', 'serveInstance', 'spawnContext', 'allocateInstanceId', 'transition', 'upsertInstance', 'defaultInstance',
-    'startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews']) {
+  for (const name of ['spawnInstance', 'serveInstance', 'spawnContext', 'allocateInstanceId', 'transition', 'upsertInstance', 'defaultInstance']) {
     fake[name] = LifecycleEngine.prototype[name].bind(fake);
   }
+  // The facade's delegations to the previews module (D3).
+  for (const name of ['startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews']) fake[name] = AppManager.prototype[name].bind(fake);
   fake.previews = createPreviewService({
     lifecycle: {
       getInstance: (id) => fake.instances.get(id),

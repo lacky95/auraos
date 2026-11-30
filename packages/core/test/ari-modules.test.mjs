@@ -58,7 +58,7 @@ test('CR (D77): the kernel adopts survivors from any provider with the adoption 
   const mock = mockProvider();
   const mgr = mgrOf({ runtimes: [mock] });
   // The container runtime's own scan is not reachable in a unit test (no engine): its survivors are unknown.
-  const complete = await mgr['adoptOrphans']();
+  const complete = await mgr.lifecycle['adoptOrphans']();
   assert.equal(complete, false, 'a failed scan of one runtime keeps adoption pending (nothing reaped)');
   const inst = mgr.getInstance('org.mock.app-1');
   assert.ok(inst, 'the mock survivor is a kernel instance');
@@ -86,8 +86,8 @@ test('CR: a tokenless survivor (D89) is never kept as an adopted instance: stopp
   mgr.providers.registerInstance = () => {};
   mgr.interfaces.registerInstance = () => {};
   const stopped = [];
-  mgr.stop = async (id) => { stopped.push(id); };
-  await mgr['adoptOrphans']();
+  mgr.stop = mgr.lifecycle.stop = async (id) => { stopped.push(id); };
+  await mgr.lifecycle['adoptOrphans']();
   assert.equal(mgr.getInstance('org.mock.app-1')?.sandbox, 'mock');
   await mgr['stopTokenlessSurvivors']();
   assert.deepEqual(stopped, ['org.mock.app-1']);
@@ -169,15 +169,15 @@ test('RS: init respawns through the normal start, emits app:respawned once, maps
   const mgr = mgrOf();
   const manifests = { 'io.p.a': { id: 'io.p.a' }, 'io.p.svc': { id: 'io.p.svc', componentType: 'service' }, 'io.p.re': { id: 'io.p.re' } };
   mgr.registry.getById = (id) => manifests[id];
-  mgr.isEnabled = () => true;
-  mgr.installationIdOf = async (appId) => (appId === 'io.p.re' ? 'inst-new' : `inst-${appId}`);
+  mgr.isEnabled = mgr.lifecycle.isEnabled = () => true;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async (appId) => (appId === 'io.p.re' ? 'inst-new' : `inst-${appId}`);
   const starts = [];
-  mgr.start = async (appId, as) => { starts.push([appId, as]); return `${appId}-7`; };
+  mgr.start = mgr.lifecycle.start = async (appId, as) => { starts.push([appId, as]); return `${appId}-7`; };
   const events = [];
   const on = (e) => events.push(e);
   OsEventBus.on('app:respawned', on);
   try {
-    mgr['respawnFromRecord']([
+    mgr.lifecycle['respawnFromRecord']([
       { installationId: 'inst-io.p.a', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed', owner: 'u2' },
       { installationId: 'inst-io.p.svc', appId: 'io.p.svc', formerInstanceId: 'io.p.svc', state: 'resumed' },
       { installationId: 'inst-old', appId: 'io.p.re', formerInstanceId: 'io.p.re', state: 'resumed' },
@@ -193,7 +193,7 @@ test('RS: init respawns through the normal start, emits app:respawned once, maps
 
 test('RS (M5): a shutdown announced without restoring empties the record; one with restoring keeps it', async () => {
   const mgr = mgrOf();
-  mgr['respawnFromRecord']([]);
+  mgr.lifecycle['respawnFromRecord']([]);
   const entry = { installationId: 'inst-1', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed' };
   writeRespawnRecord(mgr.dataDir, { v: 1, entries: [entry] });
   OsEventBus.emit('os:shuttingDown', { restore: true, graceMs: 0 });

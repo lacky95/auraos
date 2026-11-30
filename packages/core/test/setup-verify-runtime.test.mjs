@@ -36,7 +36,7 @@ async function managerFor(w, raw, extra = {}) {
   const mgr = new AppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
   const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
   mgr.registry.loadManifestFile(join(root, 'apps', w.appId, 'app.manifest.json'), sys);
-  mgr.installationIdOf = async () => w.installationId;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => w.installationId;
   return mgr;
 }
 

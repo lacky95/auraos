@@ -148,7 +148,7 @@ test('spawnContext: an app identity on a runtime without an enforced identity is
   const homes = { resolve: async () => ({ kind: 'app-global', hostPath: '/h', volumeSubpath: 'h', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 }) };
   const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), identities: ident, homes });
   const manifest = { id: 'org.a.x', environmentScope: 'global' };
-  const ctx = (identity, runAs) => mgr['spawnContext']('org.a.x', 'org.a.x', {
+  const ctx = (identity, runAs) => mgr.lifecycle['spawnContext']('org.a.x', 'org.a.x', {
     manifest, runtime: { runtime: 'proot', capabilities: { identity } }, installation: { installationId: 'i-1', runAs },
   });
   await assert.rejects(ctx('none', 'app'), (e) => e.code === 'capability-missing' && /no root fallback/.test(e.message));
