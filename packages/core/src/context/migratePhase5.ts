@@ -27,7 +27,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import type { GrantStore } from '../auth/index.js';
-import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/GrantStore.js';
+import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/index.js';
 import { OS_SCOPE } from '../auth/types.js';
 import { DEFAULT_OWNER_ID } from '../auth/index.js';
 import type { ContractSourceFinding } from '../contract/sourceScan.js';

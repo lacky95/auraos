@@ -43,7 +43,7 @@ import { HomeDeniedError, type JumpHomeMode } from '../homes/types.js';
 import { RuntimeCapabilityError, RuntimeExecError, missingCapabilities } from '../runtimes/types.js';
 import { isRootGrantToken } from './rootTabs.js';
 import type { AuditInput } from '../auth/index.js';
-import { userAttribution } from '../auth/AdminAudit.js';
+import { userAttribution } from '../auth/index.js';
 import type { SidecarInfo } from '../types/instance.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { OutputStream } from '../app-manager/outputLog.js';

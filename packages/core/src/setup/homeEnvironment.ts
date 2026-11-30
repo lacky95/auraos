@@ -37,7 +37,7 @@
 import { appGrantCounts, userScope, type GrantRecord, type GrantStore } from '../auth/index.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import type { AppGrantBinding, ChangeAttribution } from '../auth/types.js';
-import { SIDECAR_NAME_RE, templateHome, templateNetwork } from '../app-manager/sidecar-spec.js';
+import { SIDECAR_NAME_RE, templateHome, templateNetwork } from '../app-manager/index.js';
 import { featuresOf, type RuntimeFeatureOverrides } from '../runtimes/ari.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { HomeEnvironmentsDeclaration, SidecarHome } from '../types/setupManifest.js';
