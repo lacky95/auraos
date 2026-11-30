@@ -414,7 +414,6 @@ export class GrantStore {
     const changed = !prevRec || prevRec.appScope !== record.appScope || prevRec.installationId !== record.installationId || prevRec.binding !== record.binding
       || isAppAccessPermission(permission)
       || JSON.stringify(prevRec.scope) !== JSON.stringify(record.scope)
-      || JSON.stringify(prevRec.read ?? null) !== JSON.stringify(record.read ?? null);
       || JSON.stringify(prevRec.read ?? null) !== JSON.stringify(record.read ?? null)
       || JSON.stringify(prevRec.context ?? null) !== JSON.stringify(record.context ?? null);
     if (changed) this.emit({ subjectKind: subject.kind, subjectId: subject.id, permission, change: 'granted' });
