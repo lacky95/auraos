@@ -3,7 +3,8 @@
 // the app's data; the running app and its data are untouched; stop and the
 // idle reaper clean up. AppManager's constructor wires real runners, so (as
 // intent-dispatch.test.mjs does) the prototype methods run against a small
-// fake `this`.
+// fake `this`; the preview members delegate to the previews module (D3),
+// built here over the fake's lifecycle the way AppManager's constructor does.
 //
 //   node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
@@ -14,7 +15,7 @@ import { join } from 'node:path';
 
 import { AppManager } from '../dist/app-manager/AppManager.js';
 import { ROOT_IDENTITY_PROVIDER } from '../dist/identity/types.js';
-import { PREVIEW_IDLE_MS, previewTitle } from '../dist/app-manager/preview.js';
+import { PREVIEW_IDLE_MS, createPreviewService, previewTitle } from '../dist/previews/index.js';
 
 const APP = 'io.shop.app';
 const put = (p, text) => { mkdirSync(join(p, '..'), { recursive: true }); writeFileSync(p, text); };
@@ -35,7 +36,6 @@ function fakeManager() {
     instances: new Map(),
     activities: new Map(),
     nextInstanceNum: new Map(),
-    previewIdleSince: new Map(),
     stops: [],
     fsm: { transition() {}, get: () => 'resumed' },
     sidecarParking: { unpark: () => false },
@@ -73,9 +73,26 @@ function fakeManager() {
     noteRespawn() {},
   };
   for (const name of ['spawnInstance', 'serveInstance', 'spawnContext', 'allocateInstanceId', 'transition', 'upsertInstance', 'defaultInstance',
-    'startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews', 'previewDataSource']) {
+    'startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews']) {
     fake[name] = AppManager.prototype[name].bind(fake);
   }
+  fake.previews = createPreviewService({
+    lifecycle: {
+      getInstance: (id) => fake.instances.get(id),
+      getInstancesByApp: (appId) => fake.getInstancesByApp(appId),
+      getAllInstances: () => [...fake.instances.values()],
+      instanceHome: () => null,
+      spawnPreview: (appId, preview) => fake.spawnInstance(appId, { inPool: false, preview }),
+      stop: (id) => fake.stop(id),
+      forceKill: (id) => fake.forceKill(id),
+      claimHostSlot: (appId, id) => fake.claimHostSlot(appId, id),
+    },
+    activities: { getActivitiesByInstance: (id) => fake.getActivitiesByInstance(id) },
+    catalog: {
+      getManifest: (appId) => fake.registry.getById(appId),
+      appDataDir: (appId) => (fake.registry.getById(appId) ? join(scope.dataDir, 'apps', appId) : null),
+    },
+  });
   // The running app: instance `<appId>` of the owner, with its data.
   fake.instances.set(APP, { instanceId: APP, appId: APP, state: 'resumed', owner: 'default', port: 4000, pid: 1 });
   slots.set(APP, 'shop');

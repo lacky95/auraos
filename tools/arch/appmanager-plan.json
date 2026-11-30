@@ -263,6 +263,7 @@
     "defaultInstance": { "module": "app-manager" },
     "startReconciler": { "module": "supervisor" },
     "reconcileOnce": { "module": "supervisor", "note": "split: the timer and the service/pool passes in supervisor; the per-instance liveness check becomes InstanceLifecycle.reconcileInstance (§3.2)" },
+    "reconcileInstances": { "module": "app-manager", "note": "D3: the lifecycle half of reconcileOnce (adoption retry, liveness, interface reconcile, orphan reap, identity drift, orphan activities, sidecars); the supervisor's timer calls it through InstanceLivenessPort" },
     "syncSidecars": { "module": "app-manager" },
     "releasePort": { "module": "app-manager" },
     "handleUnexpectedExit": { "module": "app-manager" },

@@ -62,9 +62,10 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     'await this.migrateRuntimes()',
     'await this.migrateContext()',
     'this.respawnFromRecord(respawn)',
-    'this.startReconciler()',
-    'this.startService(m.id)',
-    'this.start(m.id)',
+    // D3: the timer and the starts are the supervisor's; the setup engine's recovery starts before the pool, services and autoStart apps.
+    'this.supervisor.startReconciler()',
+    'this.setup?.start()',
+    'await this.supervisor.startServices()',
   ];
   assert.deepEqual(order(APP_MANAGER, '  async init(): Promise<void> {', golden), golden);
 });
