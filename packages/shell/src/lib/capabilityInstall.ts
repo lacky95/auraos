@@ -371,7 +371,12 @@ export async function runStep(run: RunCommand, raw: CapabilityStep, home?: Targe
   const aura = join(home.hostPath, '.aura');
   if (existsSync(aura)) lchownSync(aura, home.uid, home.gid);
   const written = 'symlink' in step ? [step.symlink.path] : 'extract' in step ? [step.extract.to] : stepPaths(step);
-  for (const p of written) if (p.startsWith(`${aura}/`)) ownTree(p, home);
+  for (const p of written) {
+    if (!p.startsWith(`${aura}/`)) continue;
+    ownTree(p, home);
+    // The directories between `.aura` and it (mkdir -p made them): the home's too, the nodes only.
+    for (let d = dirname(p); d.startsWith(`${aura}/`); d = dirname(d)) lchownSync(d, home.uid, home.gid);
+  }
 }
 
 /** The step with its `~/…` paths in `home`; a symlink inside the home points relatively, so it works wherever the home is seen. */

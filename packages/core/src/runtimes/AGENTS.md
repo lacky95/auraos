@@ -23,7 +23,6 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the Aura Runti
 - **A4:** host paths (`appDir`, `instanceDataDir`, tools dir, `home.hostPath`) only reach a runtime with `hostFilesystem`.
 - **D64/D92:** every runtime switch is a security option (`runtimes`, `proot-host`, `runtime-install`).
 - **R9:** the module activation record and the capability validator (`ariRefusal`, `missingCapabilities`) serve system-service providers too (BT-S): keep them neutral.
-- **D116 (normative, plan §10-13):** mount a home at `ResolvedHome.logicalPath`, `HOME` = it (App Homes `APP_HOME_PATH`, personal `/home/<account>` via `personalLinuxAccount()`, else fail closed); `terminate`/`reap`/exit end the session's whole mount ns, a disconnect only hangs up.
 - Golden argv (`test/golden-spawn-args.test.mjs`, `golden-workload-args.test.mjs`) stays byte-identical unless the owner approves a listed diff.
 
 ## Tests
