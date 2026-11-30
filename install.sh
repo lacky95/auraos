@@ -36,11 +36,12 @@
 #   --print-requirements     list what a restricted network must mirror, then stop
 #   --keep-bootstrap-credentials   keep <state-dir>/credentials after the install (D94 O3)
 #   --node-image IMAGE       the Node image the helpers run in when the host has no node >= 20
-#   --bind ADDR              Normal layout: where the shell's port 3000 is published (D117.6): loopback
-#                            (127.0.0.1, this host only), all (0.0.0.0, the network: other devices, an iPad) or
-#                            an IPv4 address. Asked when interactive; unattended without it: loopback
-#   --proot                  Normal layout: allow the proot runtime on this host (D117.7; the shell then runs with
-#                            SYS_PTRACE and seccomp unconfined). Default: off, apps run in containers
+#   --bind ADDR              where the shell's port 3000 is published (D117.6): loopback (127.0.0.1, this host
+#                            only), all (0.0.0.0, the network: other devices, an iPad) or an IPv4 address. Asked
+#                            when interactive; unattended without it: loopback. Both layouts (Developer: the
+#                            checkout's .env, os/developer-env.sh; Normal: compose.env)
+#   --proot                  allow the proot runtime on this host (D117.7; the shell then runs with SYS_PTRACE and
+#                            seccomp unconfined). Default: off, apps run in containers
 #   --yes, --unattended      never ask; refuse instead of prompting
 #   --patches DIR            refused: install-time patches arrive with Phase 7 (D68)
 #
@@ -114,9 +115,6 @@ valid_bind() {
   printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
   for o in $(printf '%s' "$1" | tr . ' '); do [ "$o" -le 255 ] || return 1; done
 }
-if [ "$MODE" = developer ] && { [ -n "$BIND" ] || [ "$PROOT_HOST" = true ]; }; then
-  echo "install.sh: --bind and --proot are Normal layout settings; the Developer layout runs its checkout's docker-compose.yml" >&2; exit 64
-fi
 if [ -n "$BIND" ]; then
   BIND=$(bind_addr "$BIND")
   valid_bind "$BIND" || { echo "install.sh: --bind must be loopback, all or an IPv4 address" >&2; exit 64; }
@@ -352,8 +350,8 @@ if [ "$FAILS" -gt 0 ]; then
 fi
 say "Preflight passed."
 [ "$CHECK_ONLY" = 1 ] && exit 0
-# D117.6 (owner Q12, RQ4): the port binding is an explicit deployment decision (Normal layout).
-if [ "$MODE" = normal ] && [ -z "$BIND" ]; then
+# D117.6 (owner Q12, RQ4): the port binding is an explicit deployment decision (both layouts).
+if [ -z "$BIND" ]; then
   if [ "$UNATTENDED" = 1 ]; then
     BIND=127.0.0.1
     say "Port binding: this host only (127.0.0.1; unattended default). Other devices need --bind all or --bind <address>."
@@ -478,6 +476,8 @@ EOF
 
 compose_files() {
   printf -- '-f %s/docker-compose.yml' "$1"
+  # D117.7: PRoot off drops its privileges (the checkout's .env names the same file in COMPOSE_FILE).
+  [ "$PROOT_HOST" = false ] && printf -- ' -f %s/docker-compose.no-proot.yml' "$1"
   [ -f "$STATE_DIR/compose.infra.yml" ] && printf -- ' -f %s/compose.infra.yml' "$STATE_DIR"
   [ -f "$STATE_DIR/compose.secrets.yml" ] && printf -- ' -f %s/compose.secrets.yml' "$STATE_DIR"
   return 0
@@ -617,6 +617,12 @@ logged git -C "$DIR" checkout -q -B main "$REL_COMMIT" || die 1 "checkout failed
 [ "$(git -C "$DIR" rev-parse 'HEAD^{tree}')" = "$REL_TREE" ] || die 3 "the checkout's tree is not the verified tree"
 [ -z "$(git -C "$DIR" status --porcelain)" ] || die 3 "the checkout is not clean"
 ok "checkout = verified tree $REL_TREE"
+# D117.6/D117.7 (owner option 1): the two deployment decisions go into the checkout's gitignored .env, which its
+# docker-compose.yml requires. A checkout from before ignores them (all interfaces, PRoot on): refused.
+grep -q 'AURA_BIND' "$DIR/docker-compose.yml" && { [ "$PROOT_HOST" = true ] || [ -f "$DIR/docker-compose.no-proot.yml" ]; } \
+  || die 3 "this release predates the port binding and PRoot settings (D117.6/D117.7): its compose would publish on all interfaces with PRoot on. Install a newer release"
+logged sh "$INSTALLER_ROOT/os/developer-env.sh" write --dir "$DIR" --bind "$BIND" --proot "$PROOT_HOST" || die 1 "cannot record the port binding and PRoot setting in $DIR/.env"
+ok "deployment settings in $DIR/.env (gitignored): port $BIND, PRoot $([ "$PROOT_HOST" = true ] && echo on || echo off)"
 P=$(project_of "$DIR")
 write_data "$P"
 ok "first-boot handoff written (system-mode developer, source.json${CONFIG:+, infrastructure seed})"
@@ -630,7 +636,9 @@ rm -rf "$STATE_DIR/rendered/secrets" "$STATE_DIR/compose.secrets.yml"
 wait_ready
 finish_credentials
 say ""
-say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at http://<this host>:3000"
+case $BIND in 0.0.0.0) WHERE='http://<this host>:3000 (all interfaces)' ;; *) WHERE="http://$BIND:3000" ;; esac
+say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at $WHERE"
+say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
 say "Owner setup code: docker exec aura-shell aura setup-code"
-[ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR -f $DIR/docker-compose.yml -f $STATE_DIR/compose.infra.yml up -d --build"
+[ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR $(compose_files "$DIR") up -d --build"
 exit 0

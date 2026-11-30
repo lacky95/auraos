@@ -74,11 +74,11 @@ and host recovery use (`os/release-ctl.sh up`), so a later update or rollback ke
 the release's own boot renders the stored config and exports the proxy and CA before the shell
 starts, and `network.dns` (the one setting Docker applies to the container itself) is kept on the
 data volume as `aura/release/compose.infra.yml`. Nothing from `--state-dir` is needed after the
-install. Unattended, a signed install also needs the trust anchor confirmed: `--trusted-key
-<file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
+install. Unattended, a signed install also needs the trust anchor confirmed:
+`--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
 fingerprint of every key it trusts.
 
-Two deployment decisions are asked (or given) at install, Normal layout:
+Two deployment decisions are asked (or given) at install, in both layouts:
 
 - **Who reaches AuraOS** (`--bind`): `loopback` (127.0.0.1, this host only, the default and the
   unattended choice), `all` (every interface: other devices such as an iPad) or one IPv4 address.
@@ -90,6 +90,14 @@ Two deployment decisions are asked (or given) at install, Normal layout:
 Both live in `aura/release/compose.env` on the data volume and survive updates and rollbacks. An
 install from before these settings keeps what it ran with (all interfaces, PRoot on); the next
 update records that as its explicit decision, and `release-ctl.sh status` shows it.
+
+In the Developer layout both live in the checkout's `.env` (gitignored, no secrets): `AURA_BIND`,
+`AURA_PROOT_HOST` and, with PRoot off, `COMPOSE_FILE` naming `docker-compose.no-proot.yml`, so a plain
+`docker compose up` keeps them. `docker-compose.yml` requires both: a checkout without them refuses to
+start instead of falling back to all interfaces or PRoot. An install from before them records what its
+running shell has (`os/developer-env.sh record --dir <checkout>`; the self-updater does this before its
+compose run); `os/developer-env.sh check --dir <checkout>` shows them. A change is explicit: edit `.env`,
+then recreate the shell. Each recorded value carries a dated comment line in `.env`.
 
 When the import is confirmed, the installer deletes its copy of the credentials
 (`--keep-bootstrap-credentials` keeps them, for operators who rebuild from the host).
