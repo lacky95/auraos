@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import type { Redis } from '@aura/kv-store';
 import { requirementsOf, type RequirementsInstallation, type RequirementsManifest } from './requirements.js';
-import { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
+import { SealedPolicyRecord } from '../security/index.js';
 import { builtInRuntimeRecord, type RuntimeRegistry } from './registry.js';
 import { RuntimeSettingsError, settingsDefaults, validateSettings } from './settingsSchema.js';
 import { healthRefusal } from './ari.js';

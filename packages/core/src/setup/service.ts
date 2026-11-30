@@ -50,7 +50,7 @@ import type { SidecarSetupValues } from '../app-manager/sidecar-spec.js';
 import type { ApprovalRecord, ApprovalRequester } from '../approvals/types.js';
 import type { ChangeAttribution } from '../auth/types.js';
 import { setupGateBlock, type OperationalBlock } from '../contract/types.js';
-import { SETUP_SECRET_PREFIX } from '../context/CredentialVault.js';
+import { SETUP_SECRET_PREFIX } from '../context/index.js';
 import {
   declaresSetup, setupApplyClass, setupApplyNeedsFresh, setupError, SETUP_APPLY_ACTION, SETUP_AUDIT_ACTIONS,
   type DesiredConfig, type EffectiveConfig, type FieldView, type InstallationSetupSummary, type OperationalState,

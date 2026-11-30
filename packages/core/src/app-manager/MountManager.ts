@@ -109,7 +109,7 @@ import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { RuntimeMounts } from '../runtimes/ari.js';
 import { RuntimeCapabilityError } from '../runtimes/types.js';
 import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE, SYSTEM_WORK_TARGET, SYSTEM_WORKSPACE_SUBPATH, WORK_DIR_NAME } from './contracts.js';
-import { inReleaseTree } from '../runtimes/spawn/systemTreeArgs.js';
+import { inReleaseTree } from '../runtimes/index.js';
 
 /** Gives a tree to  (lchown, symlinks never followed, nothing outside the tree). */
 function chownOwnTree(top: string, who: { uid: number; gid: number }): void {

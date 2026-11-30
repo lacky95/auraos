@@ -28,7 +28,7 @@ import {
 } from './RegistryConfig.js';
 import type { SourceAuth } from './RegistryAuth.js';
 import { readOsKey, writeOsKey } from './osKv.js';
-import { DEFAULT_ENDPOINTS, infraEndpoints } from '../infra/endpoints.js';
+import { DEFAULT_ENDPOINTS, infraEndpoints } from '../infra/index.js';
 
 // ─── Shape ──────────────────────────────────────────────────────────────
 export type SourceKind = 'oci' | 'git-index' | 'git-app';

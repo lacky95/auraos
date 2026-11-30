@@ -37,8 +37,8 @@ import {
   DEFAULT_OWNER_ID,
   type LoginSessions, type PasswordCheck, type SetupTicket, type UserAccount, type UserProfiles, type UserStore,
 } from './identityContracts.js';
-import { PROFILE_FIELDS, PROFILE_FIELD_NAMES, type ProfileFieldName, type UserProfile } from '../users/profileRegistry.js';
-import { readUserPref, userPrefsNamespace, type UserDataKv } from '../users/userData.js';
+import { PROFILE_FIELDS, PROFILE_FIELD_NAMES, type ProfileFieldName, type UserProfile } from '../users/index.js';
+import { readUserPref, userPrefsNamespace, type UserDataKv } from '../users/index.js';
 import {
   DEFAULT_PASSWORD_POLICY, PASSWORD_MAX_BYTES, parsePasswordPolicy, passwordViolation,
   type PasswordPolicy, type PasswordRule,

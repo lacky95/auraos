@@ -34,9 +34,9 @@
  * handles revoked) with the installation's records.
  */
 import type { Redis } from '@aura/kv-store';
-import { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
+import { SealedPolicyRecord } from '../security/index.js';
 import type { RekeyCounts } from '../auth/identityKey.js';
-import { CREDENTIAL_HANDLE_RE } from '../context/CredentialVault.js';
+import { CREDENTIAL_HANDLE_RE } from '../context/index.js';
 import type { CredentialVault } from '../context/CredentialVault.js';
 import { FIELD_NAME_RE, type ConfigValue, type ConfigValues } from '../config/schema.js';
 import { HOME_ENVIRONMENTS, PROFILE_ID_RE } from '../types/setupManifest.js';

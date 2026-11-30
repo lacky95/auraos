@@ -47,16 +47,16 @@
  * builder's (os/release/builder.mjs, `startBuild`) in the same kind of
  * detached container.
  */
-import { artifactUrl } from '../infra/policy.js';
-import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/propagate.js';
+import { artifactUrl } from '../infra/index.js';
+import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { containerInfraArgs } from '../runtimes/spawn/infraArgs.js';
+import { containerInfraArgs } from '../runtimes/index.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
-import { latestSnapshotInto, systemLockHolder } from '../release/activate.js';
+import { latestSnapshotInto, systemLockHolder } from '../release/index.js';
 
 /**
  * Docker Compose plugin version the updater installs when running from an

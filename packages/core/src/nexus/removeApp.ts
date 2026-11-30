@@ -4,7 +4,7 @@
  * mid-delete), then removes the app through the Nexus lifecycle, which also
  * retires its App Hosts.
  */
-import { getAppManager } from '../app-manager/AppManager.js';
+import { getAppManager } from '../app-manager/index.js';
 import { SystemAppRemovalError } from './NexusManager.js';
 import { getNexusManager } from './singleton.js';
 
