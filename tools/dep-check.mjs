@@ -405,6 +405,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
+  // D120: the protected Context keys the grant store and the security registry both read.
+  'core/src/auth/contextKeys.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);
