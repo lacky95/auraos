@@ -60,6 +60,7 @@ export * from './patches/index.js';
 export * from './release/index.js';
 export * from './runtimes/types.js';
 export * from './runtimes/ari.js';
+export * from './runtimes/ownership.js';
 export * from './runtimes/requirements.js';
 export * from './runtimes/registry.js';
 export * from './runtimes/settingsSchema.js';
@@ -70,6 +71,10 @@ export * from './runtimes/settingsStore.js';
 export * from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
 export { containerName, sidecarContainerName as sidecarWorkloadName } from './runtimes/container/names.js';
+export {
+  reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
+  type ReidentifyPreview, type ReidentifyDecision, type ReidentifyVerdict, type RuntimeOwnerRecord,
+} from './runtimes/container/ownership.js';
 export * from './runtimes/proot/index.js';
 export * from './runtimes/proot/chrootDevices.js';
 export { prootOwnerActions, PROOT_SOURCE, PROOT_REF, PROOT_LOCAL_BIN, type ProotActionHost } from './runtimes/proot/actions.js';

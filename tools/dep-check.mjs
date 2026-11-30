@@ -40,7 +40,7 @@ const RULES = {
   'server-webshell': 'The server layer of @aura/shell (API routes, middleware, server/, and the lib modules they reach) never imports Web Shell code (components, layouts, stores, desktop pages) or UI libraries.',
   'foundation-leaf': 'Foundation modules of @aura/core (sector map in packages/core/AGENTS.md) import no other sector at runtime, except the barrel (src/index.ts) and the composition root (src/system/bootstrap.ts and src/system/compose.ts).',
   'kernel-presentation': 'Kernel sectors never import presentation-contract modules (theme, layout, keymap) at runtime.',
-  'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids; the contract majors, contract/types.ts; D108: config/schema.ts, types/setupManifest.ts, setup/contracts.ts) import no other core module at runtime except another declared leaf, so any module may depend on them without a cycle (D97, 5b).',
+  'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts, requirements.ts and ownership.ts; the system app ids; the contract majors, contract/types.ts; D108: config/schema.ts, types/setupManifest.ts, setup/contracts.ts) import no other core module at runtime except another declared leaf, so any module may depend on them without a cycle (D97, 5b).',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
   'agent-agnostic': 'Agent-aware but agent-agnostic (owner, philosophy audit): no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/); it belongs in apps, adapters, the home seed, docs and tests. Comments and the AGENTS.md/CLAUDE.md file convention do not count.',
   'core-deep-import': 'A cross-module import inside @aura/core targets the other module\'s declared contract: its index.ts, a leaf contract file (types.ts, contracts.ts, keys.ts, ari.ts) or a declared contract leaf; Foundation is imported directly (D97 A1, Phase 7).',
@@ -404,6 +404,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
+  // D121: the runtime ownership contract (vocabulary, classification, the ownership group's shapes).
+  'core/src/runtimes/ownership.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);
@@ -631,6 +633,60 @@ const facadeFindings = [];
 }
 if (!FACADE_THIN_ENFORCED && flag('report') && !flag('json')) {
   console.log(`facade-thin (report-only until D7): ${facadeFindings.length} finding(s): imports ${facadeFindings.filter((x) => x.key.includes(': imports ')).length}, private fields ${facadeFindings.filter((x) => x.key.includes('private field')).length}, size ${facadeFindings.filter((x) => / lines$/.test(x.key)).map((x) => x.key.split(': ')[1]).join('') || 'ok'}`);
+}
+
+// ── runtime-ownership-boundary (D121 O2; report-only until 8.O) ──────────────
+// Physical runtime resources are resolved by their ARI runtime (D-12): no Docker list/remove/network/volume/image
+// command and no `aura-` physical-name literal outside the container runtime (core/src/runtimes/container/**), the
+// release tooling (os/release/**) and the container runner files 8.O converts. Separately, the kernel never reads an
+// `aura.*` ownership value itself: only the runtime classifies. REPORT-ONLY until the 8.O merge: today's hits are the
+// F1-F8 conversion list (each with its owner WP in RUNTIME_OWNERSHIP_OWNERS); 8.O turns ENFORCED on with the list at 0.
+const RUNTIME_OWNERSHIP_ENFORCED = false;
+Object.assign(RULES, {
+  'runtime-ownership-boundary': 'D121 (D-12): no Docker ps/rm/network/volume/image command and no `aura-` physical-name literal outside core/src/runtimes/container/** and os/release/**; physical names and ownership are resolved by the container runtime\'s resolver. Report-only until 8.O.',
+  'kernel-no-ownership-labels': 'D121 (D-11, D-12): no code outside core/src/runtimes/** reads or writes an ownership key (aura.system-id, aura.managed-by, aura.kind, aura.logical, aura.contract) literally; it uses the runtime\'s classification. Report-only until 8.O.',
+});
+const RUNTIME_OWNERSHIP_OWNERS = [
+  [/^core\/src\/app-manager\//, 'O5/O6 (8.O, after D7)'],
+  [/^core\/src\/runtimes\/spawn\//, 'O6 (8.O)'],
+  [/^core\/src\/sessions\//, 'O5 C9 (S-agent, after D116 WP-S)'],
+  [/^core\/src\/builds\//, 'O5 C10 / O7b (B-agent, 8.O)'],
+  [/^core\/src\/updater\//, 'O5 C11 / O11 (B-agent)'],
+  [/^aura-cli\//, 'O5 C12 (8.O)'],
+  [/^shell\//, 'O5 (8.O)'],
+  [/^app-sdk\//, 'O5 V1/V2 (8.O)'],
+];
+const ownershipFindings = [];
+{
+  const ALLOWED = (r) => /^core\/src\/runtimes\/container\//.test(r);
+  const DOCKER_VERB = /(['"`])docker\1\s*,\s*\[\s*(['"`])(ps|rm|network|volume|image|rmi)\2|\bdocker\s+(ps|rm|rmi|network\s+(ls|rm|create|connect|disconnect|prune)|volume\s+(ls|rm|create|prune)|image\s+(ls|rm|prune))\b|\[\s*(['"`])(ps|rm|rmi)\9\s*,\s*(['"`])-/;
+  // Physical runtime names only (containers, networks, volumes, images, the Compose project); not CSS, cookies or key prefixes.
+  const NAME_LIT = /(['"`])(aura-(shell|net|term-|inst-|session-broker|base|app-data|node-modules|updater|release-(ctl|builder)|aura-os|check-)(?![a-z])|aura-\$\{|aura_aura-)/;
+  const OWNERSHIP_KEY = /(['"`])aura\.(system-id|managed-by|kind|logical|contract)\1/;
+  const note = (rule, key, from, line, detail) => {
+    if (RUNTIME_OWNERSHIP_ENFORCED) add(rule, key, { from, line, detail });
+    else ownershipFindings.push({ rule, key, from, line, detail, owner: RUNTIME_OWNERSHIP_OWNERS.find(([re]) => re.test(from))?.[1] ?? 'unassigned (8.AR)' });
+  };
+  for (const f of files.values()) {
+    if (!/^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src|app-sdk\/src)\//.test(f.rel)) continue;
+    const code = stripComments(readFileSync(f.path, 'utf8'));
+    const lineOf = (i) => code.slice(0, i).split('\n').length;
+    if (!ALLOWED(f.rel)) {
+      const d = DOCKER_VERB.exec(code);
+      if (d) note('runtime-ownership-boundary', `${f.rel} -> docker command`, f.rel, lineOf(d.index), 'a Docker list/remove/network/volume/image command outside the container runtime');
+      const n = NAME_LIT.exec(code);
+      if (n) note('runtime-ownership-boundary', `${f.rel} -> aura- name literal`, f.rel, lineOf(n.index), `physical name literal ${n[0].slice(1)}… outside the container runtime`);
+    }
+    if (!/^core\/src\/runtimes\//.test(f.rel)) {
+      const k = OWNERSHIP_KEY.exec(code);
+      if (k) note('kernel-no-ownership-labels', `${f.rel} -> ${k[0].slice(1, -1)}`, f.rel, lineOf(k.index), 'an ownership key outside the runtime layer');
+    }
+  }
+}
+if (!RUNTIME_OWNERSHIP_ENFORCED && flag('report') && !flag('json')) {
+  const by = {}; for (const x of ownershipFindings) by[x.owner] = (by[x.owner] ?? 0) + 1;
+  console.log(`runtime-ownership (report-only until 8.O): ${ownershipFindings.length} finding(s): ${Object.entries(by).map(([o, n]) => `${o} ${n}`).join(', ') || 'none'}`);
+  if (flag('ownership')) for (const x of ownershipFindings) console.log(`  ${x.rule}: ${x.from}:${x.line}  ${x.detail}  [${x.owner}]`);
 }
 
 // ── baseline ────────────────────────────────────────────────────────────────

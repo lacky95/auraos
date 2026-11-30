@@ -1,0 +1,436 @@
+/**
+ * D121 runtime resource ownership: the runtime-independent part of the ARI
+ * contract (PLAN §1 items 3, 4, 8, 9, 11; owner decisions D-5, D-6, D-10,
+ * D-11, D-12, D-13).
+ *
+ * An Aura installation never assumes it owns the infrastructure it runs on.
+ * Every resource a runtime creates carries ownership metadata with the FULL
+ * canonical D47 `systemId`; a runtime classifies each resource it discovers
+ * as exactly one of `owned` (verified for this systemId), `foreign`
+ * (attributed to another systemId) or `ambiguous` (missing, inconsistent or
+ * unverifiable metadata). Foreign and ambiguous resources are never adopted,
+ * modified, stopped or deleted automatically. A physical name or prefix is
+ * never proof of ownership: the metadata decides.
+ *
+ * This file defines the vocabulary (the `aura.*` keys, their roles and the
+ * fields each resource kind requires), its generation, parsing and
+ * validation, the classification semantics, and the shapes of the optional
+ * `ownership` group (report, adopt preview, GC plan) every runtime declares
+ * the same way. Physical naming, the mapping of this metadata onto the
+ * runtime's mechanism (Docker labels; Kubernetes labels for selectors and
+ * annotations for records), discovery and conflict detection live in each
+ * runtime (`runtimes/container/ownership.ts`). The kernel sees logical refs
+ * and these records only; it never reads a raw `aura.*` value itself.
+ *
+ * Labels are management metadata, NOT a security boundary against
+ * privileged runtime clients (D41 separate daemons stay the test rule).
+ *
+ * A contract leaf (D97 `contract-leaf`): imports no other core module at
+ * runtime, only node built-ins and types.
+ */
+import { createHash } from 'node:crypto';
+
+/** The ownership metadata version this kernel writes and verifies (`aura.contract`). */
+export const OWNERSHIP_CONTRACT = 1;
+
+/** Exactly one per discovered resource (D-5). */
+export type OwnershipClass = 'owned' | 'foreign' | 'ambiguous';
+export const OWNERSHIP_CLASSES: readonly OwnershipClass[] = Object.freeze(['owned', 'foreign', 'ambiguous']);
+
+/**
+ * Why a resource has its class. `verified`: complete metadata of this
+ * systemId. `claimed`: an exact resource ID from the owner-approved claim
+ * record (D-4 stage 1, `aura runtime adopt --legacy`). The rest explain a
+ * `foreign` or `ambiguous` verdict.
+ */
+export type OwnershipReason =
+  | 'verified' | 'claimed'
+  | 'other-system'
+  | 'unlabelled' | 'invalid-system-id' | 'unsupported-contract' | 'not-managed' | 'incomplete' | 'kind-mismatch' | 'claim-conflict';
+
+/**
+ * The resource kinds of the vocabulary. Workloads: the shell, app instances
+ * (warm-pool members and previews included), OS sidecars, port forwarders,
+ * short-lived helpers (mount, idmap), the session broker, builders, the
+ * updater. Infrastructure: networks, installation-owned volumes, installation
+ * images and their rollback tags. Shared immutable resources (base images,
+ * build caches) are no kind of this list: they stay unscoped and are never
+ * collected (D-2, D-10).
+ */
+export const RUNTIME_RESOURCE_KINDS = Object.freeze([
+  'shell', 'instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater', 'network', 'volume', 'image',
+] as const);
+export type RuntimeResourceKind = typeof RUNTIME_RESOURCE_KINDS[number];
+
+/** The value of `aura.managed-by` on every resource an Aura installation creates. */
+export const OWNERSHIP_MANAGER = 'auraos';
+
+/**
+ * The canonical keys (D-11: the existing `aura.*` namespace). One table:
+ * every runtime maps these, nobody spells them elsewhere.
+ *
+ *   ownership    who owns the resource: selectors (Docker labels; Kubernetes labels)
+ *   association  what it belongs to inside the installation (app, app installation (D88), instance, user):
+ *                never ownership; selectors where short
+ *   record       structured state the runtime re-learns (Kubernetes: annotations); never a selector
+ */
+export const OWNERSHIP_KEYS = Object.freeze({
+  /** The full canonical D47 systemId: the only ownership namespace. */
+  systemId: 'aura.system-id',
+  /** Always `auraos`. */
+  managedBy: 'aura.managed-by',
+  /** A `RuntimeResourceKind`. */
+  kind: 'aura.kind',
+  /** The resource's logical id inside the installation (instance id, `<instanceId>--<name>`, `term/<userId>`, `app-data`, …). */
+  logical: 'aura.logical',
+  /** `OWNERSHIP_CONTRACT` the metadata was written under. */
+  contract: 'aura.contract',
+} as const);
+
+/**
+ * Associations, kept apart from ownership (D-11; owner decision 2026-11-30, binding). Four separate concepts that
+ * code and tests must never conflate:
+ *
+ *   system ownership   `aura.system-id` (+ managed-by, kind, logical, contract): WHICH AURA INSTALLATION owns the
+ *                      resource. The only input of `classifyOwnership`; the only basis for list, adopt, reconcile,
+ *                      GC, remove, network join and fallback decisions. Required on every kind.
+ *   user ownership     `aura.owner` = the user id an instance (or its sidecar, a Terminal network) runs FOR (its
+ *                      existing meaning, instanceOwner.ts). Never read by classification; never makes a resource
+ *                      owned, foreign or ambiguous; optional per kind (KIND_FIELDS).
+ *   lifecycle parent   `aura.parent` = the instance id a sidecar, forwarder or helper (or an instance network)
+ *                      belongs to: it is collected with / after it. Required for sidecar and forwarder, optional
+ *                      for helper, network, volume; never on shell, instance, session-broker, builder, updater.
+ *                      Never ownership: a parent inside this installation does not make a child owned.
+ *   app association    `aura.app` (app id), `aura.app-installation` (D88 installationId): which app or app
+ *                      installation the resource serves. Never ownership.
+ *   authorization      none of these labels. Labels are management metadata, never an identity or a grant: tokens,
+ *                      owner and identity are registered only from resources classified `owned` (F8), and the
+ *                      user a workload acts for comes from its workload token (D89), not from `aura.owner`.
+ *
+ * Validation: values match `ASSOCIATION_PATTERN` (printable, no whitespace, <= 200 chars); a required association
+ * missing → `incomplete` → ambiguous; an association a kind does not take → refused at generation
+ * (`ownershipMetadata`) and ignored at parse (it never changes the class). Unknown `aura.*` keys are ignored.
+ */
+export const ASSOCIATION_KEYS = Object.freeze({
+  parent: 'aura.parent',
+  app: 'aura.app',
+  appInstallation: 'aura.app-installation',
+  user: 'aura.owner',
+} as const);
+
+/** Records (never selectors; annotations on Kubernetes). They stay until 8.DS moves them into kernel state. */
+export const RECORD_KEYS = Object.freeze(['aura.sidecar.spec', 'aura.port.spec'] as const);
+
+type AssociationField = keyof typeof ASSOCIATION_KEYS;
+
+/** Associations each kind requires (beyond the ownership fields every kind requires) and allows. */
+export const KIND_FIELDS: Readonly<Record<RuntimeResourceKind, { required: readonly AssociationField[]; optional: readonly AssociationField[] }>> = Object.freeze({
+  shell: { required: [], optional: [] },
+  instance: { required: [], optional: ['app', 'appInstallation', 'user'] },
+  sidecar: { required: ['parent'], optional: ['app', 'user'] },
+  forwarder: { required: ['parent'], optional: ['app'] },
+  helper: { required: [], optional: ['parent'] },
+  'session-broker': { required: [], optional: [] },
+  builder: { required: [], optional: ['app', 'appInstallation'] },
+  updater: { required: [], optional: [] },
+  network: { required: [], optional: ['parent', 'user'] },
+  volume: { required: [], optional: ['parent', 'app'] },
+  image: { required: [], optional: ['app', 'appInstallation'] },
+});
+
+/** The canonical systemId form (D47: `randomUUID()`, lower-case). Any RFC 4122 layout, so a later UUIDv7 id is valid too. */
+export const SYSTEM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A logical id: printable, no whitespace or control characters, bounded. */
+const LOGICAL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/;
+const ASSOCIATION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/;
+
+export class OwnershipMetadataError extends Error {
+  readonly code = 'invalid-ownership-metadata';
+  constructor(message: string) { super(message); this.name = 'OwnershipMetadataError'; }
+}
+
+/** What a runtime stamps on a resource it creates, before mapping. */
+export interface OwnershipInput {
+  systemId: string;
+  kind: RuntimeResourceKind;
+  logical: string;
+  parent?: string;
+  app?: string;
+  appInstallation?: string;
+  user?: string;
+}
+
+const isKind = (k: unknown): k is RuntimeResourceKind => typeof k === 'string' && (RUNTIME_RESOURCE_KINDS as readonly string[]).includes(k);
+
+/**
+ * The ownership metadata of a new resource (D-11: generated in one place).
+ * Throws `OwnershipMetadataError` on anything a reader would classify as
+ * ambiguous: a runtime never creates a resource it could not verify later.
+ */
+export function ownershipMetadata(input: OwnershipInput): Record<string, string> {
+  if (!SYSTEM_ID_PATTERN.test(input.systemId)) throw new OwnershipMetadataError(`not a canonical systemId: ${JSON.stringify(input.systemId)}`);
+  if (!isKind(input.kind)) throw new OwnershipMetadataError(`unknown resource kind: ${JSON.stringify(input.kind)}`);
+  if (!LOGICAL_PATTERN.test(input.logical)) throw new OwnershipMetadataError(`not a valid logical id: ${JSON.stringify(input.logical)}`);
+  const spec = KIND_FIELDS[input.kind];
+  const out: Record<string, string> = {
+    [OWNERSHIP_KEYS.systemId]: input.systemId,
+    [OWNERSHIP_KEYS.managedBy]: OWNERSHIP_MANAGER,
+    [OWNERSHIP_KEYS.kind]: input.kind,
+    [OWNERSHIP_KEYS.logical]: input.logical,
+    [OWNERSHIP_KEYS.contract]: String(OWNERSHIP_CONTRACT),
+  };
+  for (const f of Object.keys(ASSOCIATION_KEYS) as AssociationField[]) {
+    const v = input[f];
+    if (v === undefined) {
+      if (spec.required.includes(f)) throw new OwnershipMetadataError(`${input.kind} needs ${ASSOCIATION_KEYS[f]}`);
+      continue;
+    }
+    if (!spec.required.includes(f) && !spec.optional.includes(f)) throw new OwnershipMetadataError(`${input.kind} takes no ${ASSOCIATION_KEYS[f]}`);
+    if (!ASSOCIATION_PATTERN.test(v)) throw new OwnershipMetadataError(`not a valid ${ASSOCIATION_KEYS[f]}: ${JSON.stringify(v)}`);
+    out[ASSOCIATION_KEYS[f]] = v;
+  }
+  return out;
+}
+
+/** Metadata read back, field by field, with every problem that makes it unverifiable. */
+export interface ParsedOwnership {
+  systemId?: string;
+  managedBy?: string;
+  kind?: RuntimeResourceKind;
+  logical?: string;
+  contract?: number;
+  parent?: string;
+  app?: string;
+  appInstallation?: string;
+  user?: string;
+  /** Empty: complete and valid. */
+  problems: string[];
+  /** The first problem's reason class (null when there is none). */
+  reason: Exclude<OwnershipReason, 'verified' | 'claimed' | 'other-system' | 'claim-conflict'> | null;
+}
+
+/** Parse (D-11: in one place). Unknown `aura.*` keys are ignored; associations are read, not required, unless the kind requires them. */
+export function parseOwnershipMetadata(meta: Readonly<Record<string, string>> | null | undefined): ParsedOwnership {
+  const m = meta ?? {};
+  const out: ParsedOwnership = { problems: [], reason: null };
+  const problem = (reason: NonNullable<ParsedOwnership['reason']>, text: string) => { out.problems.push(text); out.reason ??= reason; };
+  const sid = m[OWNERSHIP_KEYS.systemId];
+  if (sid === undefined || sid === '') problem('unlabelled', `no ${OWNERSHIP_KEYS.systemId}`);
+  else if (!SYSTEM_ID_PATTERN.test(sid)) problem('invalid-system-id', `${OWNERSHIP_KEYS.systemId} is not a canonical systemId`);
+  else out.systemId = sid;
+  const contract = m[OWNERSHIP_KEYS.contract];
+  if (contract !== undefined) {
+    const n = Number(contract);
+    if (Number.isInteger(n) && n >= 1) out.contract = n;
+  }
+  if (sid !== undefined && sid !== '') {
+    if (out.contract === undefined) problem('incomplete', `no valid ${OWNERSHIP_KEYS.contract}`);
+    else if (out.contract > OWNERSHIP_CONTRACT) problem('unsupported-contract', `${OWNERSHIP_KEYS.contract} ${out.contract} is newer than this kernel (${OWNERSHIP_CONTRACT})`);
+  }
+  const mgr = m[OWNERSHIP_KEYS.managedBy];
+  if (mgr !== undefined) out.managedBy = mgr;
+  if (sid !== undefined && sid !== '' && mgr !== OWNERSHIP_MANAGER) problem('not-managed', `${OWNERSHIP_KEYS.managedBy} is not ${OWNERSHIP_MANAGER}`);
+  const kind = m[OWNERSHIP_KEYS.kind];
+  if (isKind(kind)) out.kind = kind;
+  else if (sid !== undefined && sid !== '') problem('incomplete', kind === undefined ? `no ${OWNERSHIP_KEYS.kind}` : `unknown ${OWNERSHIP_KEYS.kind} ${JSON.stringify(kind)}`);
+  const logical = m[OWNERSHIP_KEYS.logical];
+  if (logical !== undefined && LOGICAL_PATTERN.test(logical)) out.logical = logical;
+  else if (sid !== undefined && sid !== '') problem('incomplete', `no valid ${OWNERSHIP_KEYS.logical}`);
+  for (const f of Object.keys(ASSOCIATION_KEYS) as AssociationField[]) {
+    const v = m[ASSOCIATION_KEYS[f]];
+    if (v !== undefined && ASSOCIATION_PATTERN.test(v)) out[f] = v;
+  }
+  if (out.kind) for (const f of KIND_FIELDS[out.kind].required) if (out[f] === undefined) problem('incomplete', `${out.kind} without ${ASSOCIATION_KEYS[f]}`);
+  return out;
+}
+
+export interface OwnershipVerdict {
+  class: OwnershipClass;
+  reason: OwnershipReason;
+  /** The systemId the metadata names, when it names a valid one. */
+  systemId?: string;
+  /** Problems behind an `ambiguous` verdict. */
+  problems?: string[];
+}
+
+/**
+ * The classification semantics every runtime applies (D-5), over metadata it
+ * read back from the resource itself:
+ *   - another valid systemId                       → foreign (other-system), even if otherwise incomplete
+ *   - this systemId and complete, valid metadata   → owned (verified)
+ *   - this systemId but incomplete or invalid      → ambiguous (fail closed)
+ *   - no, or an invalid, systemId                  → ambiguous
+ *   - `expectKind` given and different             → ambiguous (kind-mismatch)
+ * `claimed`: the caller found the resource's exact ID in the approved claim
+ * record (D-4). It makes an UNLABELLED resource owned; any systemId label
+ * that contradicts the claim makes it ambiguous (claim-conflict).
+ */
+export function classifyOwnership(
+  meta: Readonly<Record<string, string>> | null | undefined, ownSystemId: string,
+  opts: { expectKind?: RuntimeResourceKind; claimed?: boolean } = {},
+): OwnershipVerdict {
+  if (!SYSTEM_ID_PATTERN.test(ownSystemId)) throw new OwnershipMetadataError('classification needs this installation\'s canonical systemId');
+  const p = parseOwnershipMetadata(meta);
+  if (opts.claimed) {
+    if (p.reason === 'unlabelled') return { class: 'owned', reason: 'claimed' };
+    if (p.systemId !== ownSystemId) return { class: 'ambiguous', reason: 'claim-conflict', ...(p.systemId ? { systemId: p.systemId } : {}), problems: ['the claim record names a resource that carries other ownership metadata'] };
+  }
+  if (p.systemId && p.systemId !== ownSystemId) return { class: 'foreign', reason: 'other-system', systemId: p.systemId };
+  if (p.reason) return { class: 'ambiguous', reason: p.reason, ...(p.systemId ? { systemId: p.systemId } : {}), problems: p.problems };
+  if (opts.expectKind && p.kind !== opts.expectKind) {
+    return { class: 'ambiguous', reason: 'kind-mismatch', systemId: ownSystemId, problems: [`expected ${opts.expectKind}, found ${p.kind}`] };
+  }
+  return { class: 'owned', reason: 'verified', systemId: ownSystemId };
+}
+
+// ─── The `ownership` group (D-5, D-6, D-8, D-10) ─────────────────────────────
+
+/**
+ * One discovered resource as a runtime reports it. `ref` is opaque (the
+ * runtime's own exact resource identity, e.g. a container ID); `name` is for
+ * display only and never proof of anything.
+ */
+export interface OwnershipResource {
+  ref: string;
+  kind: RuntimeResourceKind;
+  /** The kind came from the metadata (true) or was only guessed from the name for display (false). */
+  kindKnown: boolean;
+  name: string;
+  class: OwnershipClass;
+  reason: OwnershipReason;
+  systemId?: string;
+  logical?: string;
+  parent?: string;
+  /** Workloads: `running`, `exited`, `created`, …; absent for networks and volumes. */
+  state?: string;
+}
+
+/** The runtime's ownership guard state (D-7). Anything but `ok` blocks every mutating runtime operation. */
+export type OwnershipGuardState = 'ok' | 'duplicate-identity' | 'conflicting-installation';
+
+export interface OwnershipGuard {
+  state: OwnershipGuardState;
+  /** The resources behind a non-ok state (another shell of this systemId; an unlabelled Aura shell). */
+  conflicts: OwnershipResource[];
+  /** The runtime could not tell which workload is this installation's own shell. */
+  selfUnknown?: boolean;
+}
+
+/** A physical-name prefix taken by a resource of another (or no) installation (D-3: collision-checked scope). */
+export interface OwnershipCollision {
+  resource: OwnershipResource;
+  detail: string;
+}
+
+export interface RuntimeOwnershipReport {
+  runtime: string;
+  systemId: string;
+  /** The runtime's physical scope (container: `aura-<scope>-…`); absent where the runtime has none. */
+  scope?: string;
+  counts: Record<OwnershipClass, number>;
+  resources: OwnershipResource[];
+  collisions: OwnershipCollision[];
+  guard: OwnershipGuard;
+  /** How this runtime verifies ownership, in a few words (e.g. `labels`, `process-space`). */
+  basis: string;
+}
+
+/** The evidence the kernel hands an adopt preview (D-4: persisted state, never names). */
+export interface AdoptEvidence {
+  /** Instance ids of this installation's persisted instance, respawn and pool records. */
+  instanceIds?: string[];
+  /** User ids with this installation's Terminal networks. */
+  userIds?: string[];
+}
+
+export interface AdoptPreviewRequest {
+  /** Exact resource refs (`OwnershipResource.ref`), or … */
+  refs?: string[];
+  /** … every ambiguous Aura-shaped resource (D-4 claim). */
+  legacy?: boolean;
+  evidence?: AdoptEvidence;
+}
+
+export type AdoptChange = 'none' | 'recreate' | 'relabel' | 'record';
+
+export interface AdoptPlanItem {
+  ref: string;
+  name: string;
+  kind: RuntimeResourceKind;
+  current: { class: OwnershipClass; reason: OwnershipReason; systemId?: string };
+  evidence: string[];
+  dependencies: string[];
+  change: AdoptChange;
+  /** Why this item would not be adopted (no evidence, another active Aura, already owned, …). */
+  refusal?: { code: string; message: string };
+}
+
+export interface AdoptPlan {
+  /** Binds an approval to the exact plan and resource identities (D-6). */
+  planId: string;
+  runtime: string;
+  systemId: string;
+  guard: OwnershipGuardState;
+  items: AdoptPlanItem[];
+  /** Requested refs the runtime does not know (nothing is adopted for them). */
+  notFound: string[];
+  /** Items that would change ownership. */
+  adoptable: number;
+}
+
+/** What the kernel declares required (D-10: desired state, pending operations, journals, rollback refs). */
+export interface GcRequired {
+  instanceIds?: string[];
+  /** Exact refs the kernel protects (journals, pending operations, rollback dependencies). */
+  refs?: string[];
+}
+
+export interface GcPlanItem {
+  ref: string;
+  name: string;
+  kind: RuntimeResourceKind;
+  logical?: string;
+  reason: string;
+}
+
+export interface GcPlan {
+  planId: string;
+  runtime: string;
+  systemId: string;
+  guard: OwnershipGuardState;
+  /** Owned, unreferenced, non-persistent: what `gc` would delete (dry run = apply set). */
+  items: GcPlanItem[];
+  /** Owned but kept, with why (active, required, persistent data, …). */
+  protected: GcPlanItem[];
+  /** Never collected: foreign and ambiguous counts. */
+  skipped: { foreign: number; ambiguous: number };
+}
+
+/**
+ * The ownership group (feature-less, like `diagnostics`): read-only in this
+ * release. Mutating mechanics (adopt apply, gc apply) join with the 8.O
+ * conversion; until then a runtime omits them and callers refuse with
+ * `feature-unsupported`.
+ */
+export interface RuntimeOwnership {
+  report(): Promise<RuntimeOwnershipReport>;
+  adoptPreview(req: AdoptPreviewRequest): Promise<AdoptPlan>;
+  gcPlan(required: GcRequired): Promise<GcPlan>;
+}
+
+/** A stable digest of plain data (sorted keys): plan ids. */
+export function runtimeOwnershipDigest(value: unknown): string {
+  const canon = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]));
+    return v;
+  };
+  return createHash('sha256').update(JSON.stringify(canon(value))).digest('hex').slice(0, 32);
+}
+
+/** Tally a resource list by class. */
+export function countByClass(resources: readonly Pick<OwnershipResource, 'class'>[]): Record<OwnershipClass, number> {
+  const out: Record<OwnershipClass, number> = { owned: 0, foreign: 0, ambiguous: 0 };
+  for (const r of resources) out[r.class]++;
+  return out;
+}

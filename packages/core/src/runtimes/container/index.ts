@@ -30,6 +30,8 @@ import { containerEndpoints } from './endpoints.js';
 import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
+import { containerOwnership, type OwnershipEngine } from './ownership.js';
+import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
 import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolStore, type ToolsMode } from '../hostTools.js';
 
@@ -49,6 +51,11 @@ export interface ContainerRuntimeDeps {
   baseImage?: string;
   /** Environment (the `cap doctor` probe's volume name; default `process.env`). */
   env?: Record<string, string | undefined>;
+  /** D121: this installation's systemId (default: D47 `localSystemId()`, read lazily) and the read-only engine (tests). */
+  systemId?: () => string;
+  ownershipEngine?: OwnershipEngine;
+  /** D121: this shell's own container id (default: from its mountinfo). */
+  selfContainerId?: () => string | null;
 }
 
 export function containerRuntime(runner: ContainerRunnerSurface, deps: ContainerRuntimeDeps = {}): RuntimeModule {
@@ -197,6 +204,11 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
       },
     } satisfies RuntimeBuild,
     ...(caps.hostFilesystem ? { tools: hostToolsGroup(runner, toolsMode, () => deps.toolStore?.() ?? null) } : {}),
+    ownership: containerOwnership({
+      systemId: deps.systemId ?? (() => localSystemId()),
+      ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
+      ...(deps.selfContainerId ? { self: deps.selfContainerId } : {}),
+    }),
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',
       // As the `cap doctor` route always named it (the compose project's app-data volume).

@@ -301,6 +301,42 @@ Category `operation-timeout`. The runtime did not answer in time.
 
 **Fix:** Retry; look at `aura runtime show <id>` health checks.
 
+### `runtime-ownership-foreign`
+
+Category `conflict`. A runtime resource the operation needs belongs to another Aura installation (D121); it is never modified or removed.
+
+**Fix:** `aura runtime ownership` names it; resolve it on that installation, or adopt it after it is released: `aura runtime adopt --preview <ref>`.
+
+### `runtime-ownership-ambiguous`
+
+Category `conflict`. A runtime resource the operation needs has missing or inconsistent ownership metadata (D121); it is never touched automatically.
+
+**Fix:** `aura runtime ownership` shows the evidence; claim it with `aura runtime adopt --preview <ref>` (owner approval) or remove it outside Aura.
+
+### `runtime-ownership-collision`
+
+Category `conflict`. The physical name this installation would use is taken by a resource of another (or no verifiable) installation (D121).
+
+**Fix:** `aura runtime ownership` lists the collision; remove or adopt the holder, or reidentify one of the installations.
+
+### `runtime-duplicate-identity`
+
+Category `runtime-unavailable`. Another Aura with the same systemId runs on this runtime infrastructure (a copy that was not reidentified). The runtime is unavailable; running workloads keep running (D121 D-7).
+
+**Fix:** On the COPY: `aura system reidentify`, then restart it.
+
+### `runtime-reidentify-would-orphan`
+
+Category `conflict`. Runtime resources of the current systemId exist on this infrastructure; reidentifying would orphan them (D121 D-8).
+
+**Fix:** `aura system reidentify --preview` lists them. Reidentify the copy instead, or pass `--orphan-runtime` with owner authentication.
+
+### `runtime-adopt-active-owner`
+
+Category `conflict`. The resource belongs to another Aura installation that is still active (D121 D-6).
+
+**Fix:** Release it on that installation, or decommission it, before adopting.
+
 ## App setup
 
 The setup module's codes (D108, `packages/core/src/setup/contracts.ts`). See [App setup and profiles](/docs/app-setup-and-profiles).
