@@ -324,6 +324,10 @@ test('after adoption the copies of the build of instances that did not survive a
 test('build copies: dropped on both destroy paths and with a dead record; no prune while the survivors are unknown', () => {
   const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
   assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 3);
-  const build = src.slice(src.indexOf('async buildApp('), src.indexOf('private async ensureProductionBuild('));
-  assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.adoptionPending && this\.getInstancesByApp\(appId\)\.length === 0 \}\)/);
+  // D4: the build lives in builds/BuildService.ts; AppManager hands it the adoption state and its instances.
+  assert.match(src, /adoptionPending: \(\) => this\.adoptionPending,/);
+  assert.match(src, /getInstancesByApp: \(appId\) => this\.getInstancesByApp\(appId\),/);
+  const svc = readFileSync(new URL('../src/builds/BuildService.ts', import.meta.url), 'utf-8');
+  const build = svc.slice(svc.indexOf('async buildApp('), svc.indexOf('async ensureProductionBuild('));
+  assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.lifecycle\.adoptionPending\(\) && this\.lifecycle\.getInstancesByApp\(appId\)\.length === 0 \}\)/);
 });
