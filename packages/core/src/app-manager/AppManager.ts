@@ -184,6 +184,48 @@ export function terminalRootTransitionOpen(
   return (io.read(file) ?? '').trim() === 'deploy';
 }
 
+/**
+ * Stream T: the identity a System Terminal actually runs as for a user, given
+ * the user's session identity and the Private Home it gets. The session
+ * identity, except while the owner's Private Home is still root's: root inside
+ * the deploy migration window (`windowOpen`), else null (not started). One
+ * rule for a fresh start (spawnContext) and a warm-pool claim (Finding A).
+ */
+export function sessionHostEffectiveIdentity(
+  identity: SpawnIdentity, home: { kind: string; hostPath: string | null } | null | undefined, windowOpen: () => boolean,
+): SpawnIdentity | null {
+  if (!isNonRootIdentity(identity) || !ownerHomeAwaitsOwnership(home, identity.userId)) return identity;
+  return windowOpen() ? { ...ROOT_SPAWN_IDENTITY, userId: identity.userId! } : null;
+}
+
+/**
+ * Finding A: whether a warm-pool member's latched identity (its spawn's, or
+ * read back from its container on adoption) is exactly `want`. A member
+ * warmed under another identity (e.g. root, inside the deploy window) is never
+ * handed out.
+ */
+export function poolMemberIdentityMatches(inst: Pick<AppInstance, 'runAs' | 'uid' | 'gid'>, want: SpawnIdentity | null): boolean {
+  if (!want) return false;
+  const runAs = isSessionIdentity(want) ? 'user' : isNonRootIdentity(want) ? 'app' : 'root';
+  return (inst.runAs ?? 'root') === runAs && (inst.uid ?? 0) === want.uid && (inst.gid ?? 0) === want.gid;
+}
+
+/**
+ * Warm-pool refill backoff: after `failures` consecutive failed refill spawns
+ * of an app, the delay before the next one: 5 s doubling to at most 10 min;
+ * from REFILL_MAX_FAILURES on, null: refills pause until a spawn of that app
+ * succeeds (a user's start, or the next shell start). A spawn that fails every
+ * time no longer runs every reconcile tick.
+ */
+export const REFILL_BACKOFF_BASE_MS = 5_000;
+export const REFILL_BACKOFF_MAX_MS = 10 * 60_000;
+export const REFILL_MAX_FAILURES = 10;
+export function refillBackoffDelay(failures: number): number | null {
+  if (failures <= 0) return 0;
+  if (failures >= REFILL_MAX_FAILURES) return null;
+  return Math.min(REFILL_BACKOFF_BASE_MS * 2 ** (failures - 1), REFILL_BACKOFF_MAX_MS);
+}
+
 export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'runAs' | 'uid' | 'gid' | 'approvedRoot'> {
   const m = /^(\d+)(?::(\d+))?$/.exec(user ?? '');
   if (!m) return { runAs: 'root', uid: 0, gid: 0 };
@@ -313,6 +355,8 @@ export class AppManager {
   private refillInFlight = new Map<string, number>();
   /** D5: installed apps, manifests, enable state, the installation binding (catalog/AppCatalog.ts). */
   private readonly catalog: AppCatalogService;
+  // Consecutive failed refill spawns per appId and when the next may run (refillBackoffDelay).
+  private readonly refillBackoff = new Map<string, { failures: number; notBefore: number }>();
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
    *  kill every instance without the reconciler respawning them. */
   private readonly uninstalling = new Set<string>();
@@ -2258,7 +2302,7 @@ export class AppManager {
     // user's claim. Guarded explicitly.
     // D107-a: never a pool member for an app that runs with its user's Private Home.
     if (manifest.warmPool > 0 && manifest.instanceMode === 'multi' && this.setup?.effectiveHome?.(appId) !== 'private') {
-      const claimed = this.claimFromPool(appId, userId);
+      const claimed = this.claimFromPool(appId, userId, await this.poolClaimIdentity(appId, userId));
       if (claimed) {
         this.scheduleRefill(appId);
         await this.notifyAssigned(claimed);
@@ -2268,6 +2312,8 @@ export class AppManager {
 
     const instanceId = await this.spawnInstance(appId, { inPool: false, userId });
     if (manifest.warmPool > 0 && manifest.instanceMode === 'multi') {
+      // This app spawns again: refills need not wait out an earlier failure.
+      this.refillBackoff.delete(appId);
       // User stole a slot the pool could have filled; top up.
       this.scheduleRefill(appId);
     }
@@ -2587,22 +2633,24 @@ export class AppManager {
       throw new HomeDeniedError('ownership-pending', `${appId}: your Private Home still belongs to root, so the app can't run with it: `
         + 'run `aura admin homes ownership --dry-run`, then `--apply <digest>`. No root fallback.');
     }
-    if (isUserEnvironment({ appId }) && isNonRootIdentity(identity)
-      && ownerHomeAwaitsOwnership(home, identity.userId)) {
+    if (isUserEnvironment({ appId })) {
       // The owner's Private Home is still root's (D70: only the owner-approved
       // ownership apply hands it to uid 1000). As uid 1000 the Terminal could
       // read none of it (0600 logins). Not a mode: the start fails visibly,
       // except inside the 5-main deploy's migration window (the
       // `terminal-root-transition` switch file, root-owned, < 6 h old), where
       // the owner's Terminal still starts as root. Never a member's.
-      if (!terminalRootTransitionOpen(this.dataDir)) {
+      const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
+      if (!effective) {
         throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `
           + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
           + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).');
       }
-      console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
-        + 'so this Terminal starts as root until the ownership apply (terminal-root-transition, stream T)');
-      identity = { ...ROOT_SPAWN_IDENTITY, userId: identity.userId! };
+      if (effective !== identity) {
+        console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
+          + 'so this Terminal starts as root until the ownership apply (terminal-root-transition, stream T)');
+        identity = effective;
+      }
     }
     // D107 / D9: a Private Home only where network isolation is guaranteed: no sidecar on the shared
     // network, and a runtime that isolates workloads per instance (privateHomeNetwork.ts). Fail closed.
@@ -2934,7 +2982,35 @@ export class AppManager {
       .catch(() => undefined);
   }
 
-  private claimFromPool(appId: string, userId?: string): AppInstance | null {
+  /**
+   * Finding A: the identity a pool member must have latched to be handed to
+   * `userId` now, the same as a fresh start for them would get (spawnContext),
+   * before the Private Home rule (sessionHostEffectiveIdentity, per member).
+   * Null when it can't be told (no installation record, a user without an
+   * active identity): then no member is handed out, and the fresh start
+   * reports why.
+   */
+  private async poolClaimIdentity(appId: string, userId: string | undefined): Promise<SpawnIdentity | null> {
+    try {
+      const installation = await this.installationRunAs(appId);
+      if (!installation) return null;
+      const manifest = this.registry.getById(appId);
+      const user = userId ?? (manifest ? this.poolHomeUser(appId, manifest) : undefined);
+      return await this.identities.identityFor({
+        appId, installationId: installation.installationId, runAs: installation.runAs ?? 'root', ...(user ? { userId: user } : {}),
+      });
+    } catch { return null; }
+  }
+
+  /** Finding A: `inst`'s latched identity is what `want` (poolClaimIdentity) becomes for its home now. */
+  private poolMemberFits(inst: AppInstance, want: SpawnIdentity | null): boolean {
+    const effective = want && isUserEnvironment({ appId: inst.appId })
+      ? sessionHostEffectiveIdentity(want, this.instanceHomes.get(inst.instanceId), () => terminalRootTransitionOpen(this.dataDir))
+      : want;
+    return poolMemberIdentityMatches(inst, effective);
+  }
+
+  private claimFromPool(appId: string, userId: string | undefined, want: SpawnIdentity | null): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
       if (inst.state !== 'resumed' || inst.pid == null) continue;
@@ -2950,8 +3026,14 @@ export class AppManager {
       // (no record) has the shared home: never handed out, replaced instead.
       // One warmed for a user is that user's only ('' = a global App Home).
       const homeUser = this.poolHomes.get(inst.instanceId);
-      if (homeUser === undefined) { this.recycleStalePoolMember(inst.instanceId); continue; }
+      if (homeUser === undefined) { this.recycleStalePoolMember(inst.instanceId, 'predates App Homes'); continue; }
       if (homeUser !== '' && homeUser !== (userId ?? DEFAULT_OWNER_ID)) continue;
+      // Finding A: never a member warmed under another identity (e.g. root inside the deploy
+      // window): rejected and replaced. Unknown `want`: none is handed out, none is replaced.
+      if (!this.poolMemberFits(inst, want)) {
+        if (want) this.recycleStalePoolMember(inst.instanceId, `runs as ${inst.runAs ?? 'root'} ${inst.uid ?? 0}:${inst.gid ?? 0}, not this user's identity`);
+        continue;
+      }
       // Hand-off — keep the existing instanceId (its env was baked at spawn
       // time with this id, so renaming would break identity invariants).
       inst.inPool = false;
@@ -3033,15 +3115,23 @@ export class AppManager {
     const inPool   = this.countPool(appId);
     const inFlight = this.refillInFlight.get(appId) ?? 0;
     if (inPool + inFlight >= target) return;
+    // Bounded backoff after failed refills (refillBackoffDelay): no spawn per reconcile tick.
+    const backoff = this.refillBackoff.get(appId);
+    if (backoff && Date.now() < backoff.notBefore) return;
 
     this.refillInFlight.set(appId, inFlight + 1);
     void this.spawnInstance(appId, { inPool: true })
       .then((instanceId) => {
+        this.refillBackoff.delete(appId);
         console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
       })
       .catch((err) => {
         if (err instanceof PrivateHomePoolSkip) return;   // not a failure: such an app has no pool
-        console.warn(`[AppManager] pool: refill spawn for ${appId} failed: ${(err as Error).message}`);
+        const failures = (this.refillBackoff.get(appId)?.failures ?? 0) + 1;
+        const delay = refillBackoffDelay(failures);
+        this.refillBackoff.set(appId, { failures, notBefore: delay === null ? Infinity : Date.now() + delay });
+        console.warn(`[AppManager] pool: refill spawn for ${appId} failed (${failures} in a row; `
+          + `${delay === null ? 'refills paused until a start of it succeeds' : `next try in ${Math.round(delay / 1000)} s`}): ${(err as Error).message}`);
       })
       .finally(() => {
         const n = (this.refillInFlight.get(appId) ?? 1) - 1;
@@ -3078,11 +3168,17 @@ export class AppManager {
       }
     } catch { /* none yet */ }
   }
-  /** A pool member started before App Homes: stopped, so the refill warms one with its App Home. */
-  private recycleStalePoolMember(instanceId: string): void {
+  /**
+   * A pool member that may not be handed out (before App Homes, or another
+   * identity, Finding A): stopped, so the refill warms a fitting one. Only an
+   * unclaimed member without a window: anything a user holds is never stopped here.
+   */
+  private recycleStalePoolMember(instanceId: string, why: string): void {
     if (this.recycling.has(instanceId)) return;
+    const inst = this.instances.get(instanceId);
+    if (!inst?.inPool || this.getActivitiesByInstance(instanceId).length > 0) return;
     this.recycling.add(instanceId);
-    console.log(`[AppManager] pool: ${instanceId} predates App Homes; replacing it`);
+    console.log(`[AppManager] pool: ${instanceId} ${why}; replacing it`);
     void this.stop(instanceId).catch(() => undefined).finally(() => this.recycling.delete(instanceId));
   }
   private loadPoolIds(): Set<string> {
@@ -3437,6 +3533,12 @@ export class AppManager {
     // the parent (inPool filter) and the activity would appear orphaned.
     // Also schedules a refill so the pool stays at target size.
     if (inst.inPool) {
+      // Finding A: the same identity rule as claimFromPool; a misfit is replaced, never handed out.
+      if (!this.poolMemberFits(inst, await this.poolClaimIdentity(inst.appId, opts?.userId))) {
+        this.recycleStalePoolMember(inst.instanceId, 'does not run as this user\'s identity');
+        throw new Error(`${inst.instanceId} is a warm-pool member of another identity: not handed out (start ${inst.appId} again)`);
+      }
+      if (!inst.inPool) throw new Error(`${inst.instanceId} was just claimed by someone else`);
       inst.inPool = false;
       inst.owner = opts?.userId ?? DEFAULT_OWNER_ID;
       this.savePoolIds();
