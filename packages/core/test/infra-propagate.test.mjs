@@ -3,21 +3,24 @@
 // through the proxy), the bootstrap credential import and host binding, the O2 policy seed, the
 // D64 entries and refusals, AuraOS's own endpoints, the doctor (categories, never a value) and
 // install-time mTLS (adapter + the image build helper).
+// @security-test infra-public-fallback
+// @security-test infra-proxy
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
 import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
 import { BUILD_SECRET_IDS, INFRA_ROOT } from '../dist/infra/types.js';
 import { InfraCredentialError, InfraPropagationError, buildSecrets, infraExecEnv, readInfraManifest, renderDigest } from '../dist/infra/propagate.js';
 import { importBootstrapCredentials, credentialResolver, systemKeyFor } from '../dist/infra/credentials.js';
-import { artifactUrl, infraPolicyOf, infraSpawnView, refusePublic, seedInfraPolicy } from '../dist/infra/policy.js';
+import { artifactUrl, infraPolicyOf, infraSpawnView, readInfraPolicy, refusePublic, seedInfraPolicy } from '../dist/infra/policy.js';
 import { DEFAULT_ENDPOINTS, infraEndpoints } from '../dist/infra/endpoints.js';
 import { infraImageRef } from '../dist/infra/images.js';
 import { isInternalHost, noProxyMatches } from '../dist/infra/kernel.js';
 import { runInfraDoctor } from '../dist/infra/doctor.js';
+import { derivedInfraProxy, infraValidatedRecord, noteValidatedInfra } from '../dist/infra/validated.js';
 import { containerInfraArgs, prootInfraBinds, sidecarInfraEnv } from '../dist/runtimes/spawn/infraArgs.js';
 import { SECURITY_OPTIONS, securityOption, POLICY_OPTION_IDS, INFRA_PUBLIC_FALLBACK, INFRA_PROXY, INFRA_INHERIT, INFRA_PUBLIC_ROOTS, INFRA_CREDENTIAL_GRANTS } from '../dist/security/options.js';
 
@@ -378,4 +381,103 @@ test('builder call site (IC-5): propagatedInfra = core releaseBuildInfra field f
   assert.ok(args.join(' ').includes('target=/etc/aura/infra') && args.join(' ').includes('j/infra-public'), 'the render, read-only, where its env points');
   noCanary(JSON.stringify(args), 'the build container argv');
   await viaBuilder.dispose();
+});
+
+test('D117 OD6: an unreadable or unavailable policy store means deny, never allow, and says why', async () => {
+  const none = async () => ({ proxy: 'off' });
+  const down = await readInfraPolicy(() => ({ state: async () => { throw new Error('Valkey unreachable'); } }), none);
+  assert.deepEqual([down.publicFallback, down.unavailable], ['deny', 'Valkey unreachable']);
+  const noKernel = await readInfraPolicy(() => { throw new Error('auth services not up'); }, none);
+  assert.deepEqual([noKernel.publicFallback, noKernel.unavailable], ['deny', 'auth services not up']);
+  const ok = await readInfraPolicy(() => ({ state: async () => ({ state: 'ok', policy: {}, initialized: true }) }), none);
+  assert.deepEqual([ok.publicFallback, ok.unavailable], ['allow', undefined], 'a readable store: the owner\'s values (no config = today)');
+});
+
+function memoryRedis() {
+  const data = new Map();
+  return {
+    data,
+    redis: {
+      get: async (k) => data.get(k) ?? null,
+      set: async (k, v, nx) => { if (nx === 'NX' && data.has(k)) return null; data.set(k, v); return 'OK'; },
+      eval: async (_s, _n, k, expected, next) => { if (data.get(k) !== expected) return 0; data.set(k, next); return 1; },
+    },
+  };
+}
+const NO_PROXY_CONFIG = 'version: 1\ntrust:\n  publicRoots: keep\nregistries:\n  npm: { url: https://npm.corp.example/ }\n';
+const sealedRecord = () => {
+  const kv = memoryRedis();
+  return { kv, record: infraValidatedRecord({ identityKeyFile: join(tmp('aura-od3-key-'), 'identity.key'), redis: () => kv.redis }) };
+};
+const currentDir = (d) => join(d.dir, 'generated', readlinkSync(join(d.dir, 'generated', 'current')));
+
+test('D117 OD3: no valid D94 config ever: infra-proxy is off', async () => {
+  const d = await derivedInfraProxy({ dataDir: tmp('aura-od3-none-'), record: sealedRecord().record });
+  assert.deepEqual([d.proxy, d.source, d.integrity, d.record], ['off', 'none', 'none', 'missing']);
+});
+
+test('D117 OD3: an intact current render decides, and is sealed as the last valid config', async () => {
+  const d = renderedData();
+  const { record } = sealedRecord();
+  assert.equal(R.verifyRendered(currentDir(d)).ok, true);
+  assert.deepEqual(await noteValidatedInfra(record, d.data), { digest: d.digest, proxy: true });
+  const r = await derivedInfraProxy({ dataDir: d.data, record });
+  assert.deepEqual([r.proxy, r.source, r.integrity, r.record], ['configured', 'current', 'ok', 'ok']);
+  const plain = renderedData(NO_PROXY_CONFIG);
+  assert.deepEqual([(await derivedInfraProxy({ dataDir: plain.data })).proxy], ['off'], 'a valid config without a proxy: off');
+});
+
+test('D117 OD3: a tampered current render is detected, never sealed, and the last valid config decides (never weaker)', async () => {
+  const d = renderedData();
+  const { kv, record } = sealedRecord();
+  await noteValidatedInfra(record, d.data);
+  const sealed = [...kv.data.values()][0];
+  // Someone strips the proxy from the rendered env (the digest no longer matches).
+  const env = join(currentDir(d), 'manifest.json');
+  const m = JSON.parse(readFileSync(env, 'utf8'));
+  delete m.env.HTTP_PROXY; delete m.env.HTTPS_PROXY; delete m.env.http_proxy; delete m.env.https_proxy;
+  writeFileSync(env, JSON.stringify(m));
+  assert.equal(R.verifyRendered(currentDir(d)).problem, 'tampered');
+  assert.equal(await noteValidatedInfra(record, d.data), null, 'a damaged render is never sealed');
+  assert.equal([...kv.data.values()][0], sealed);
+  const r = await derivedInfraProxy({ dataDir: d.data, record });
+  assert.deepEqual([r.proxy, r.source, r.integrity], ['configured', 'last-validated', 'tampered']);
+  const doc = await runInfraDoctor({ dataDir: d.data, network: false, policy: infraPolicyOf({}), validatedRecord: record });
+  assert.ok(doc.checks.some((c) => c.id === 'integrity' && c.status === 'fail' && /tampered/.test(c.message)), 'reported');
+  assert.equal(doc.ok, false);
+});
+
+test('D117 OD3: a corrupted or missing current render falls back to the previous intact render', async () => {
+  const d = renderedData();
+  const withProxy = d.digest;
+  const f = exampleFixture(NO_PROXY_CONFIG);
+  STORE.writeStore(d.dir, STORE.stageConfig(f.file));
+  R.applyGenerated(d.dir); // current: no proxy; the previous (with the proxy) is kept for rollback
+  writeFileSync(join(currentDir(d), 'manifest.json'), '{ not json');
+  let r = await derivedInfraProxy({ dataDir: d.data, record: null });
+  assert.deepEqual([r.proxy, r.source, r.integrity], ['configured', 'previous', 'invalid'], 'never weaker than a previous valid config');
+  rmSync(join(d.dir, 'generated', 'current'));
+  r = await derivedInfraProxy({ dataDir: d.data, record: null });
+  assert.deepEqual([r.proxy, r.source, r.integrity], ['configured', 'previous', 'missing']);
+  assert.ok(existsSync(join(d.dir, 'generated', withProxy.slice(7))));
+});
+
+test('D117 OD3: a tampered sealed record is reported and gives no value; the renders decide', async () => {
+  const d = renderedData(NO_PROXY_CONFIG);
+  const { kv, record } = sealedRecord();
+  await noteValidatedInfra(record, d.data);
+  const [k, v] = [...kv.data.entries()][0];
+  const o = JSON.parse(v); o.values.proxy = true; kv.data.set(k, JSON.stringify(o));
+  const r = await derivedInfraProxy({ dataDir: d.data, record });
+  assert.deepEqual([r.proxy, r.source, r.record], ['off', 'current', 'tampered']);
+});
+
+test('D117 OD3: a failed-closed security policy takes infra-proxy from D94; a valid one keeps the owner\'s value', async () => {
+  const configured = async () => ({ proxy: 'configured' });
+  const tampered = await readInfraPolicy(() => ({ state: async () => ({ state: 'tampered', policy: { 'infra-public-fallback': 'deny' }, initialized: true }) }), configured);
+  assert.deepEqual([tampered.proxy, tampered.publicFallback], ['configured', 'deny']);
+  const down = await readInfraPolicy(() => ({ state: async () => { throw new Error('Valkey unreachable'); } }), configured);
+  assert.deepEqual([down.proxy, down.publicFallback], ['configured', 'deny']);
+  const ok = await readInfraPolicy(() => ({ state: async () => ({ state: 'ok', policy: { 'infra-proxy': 'off' }, initialized: true }) }), configured);
+  assert.equal(ok.proxy, 'off', 'a valid record: the owner\'s choice');
 });

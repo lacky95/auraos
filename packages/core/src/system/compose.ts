@@ -23,7 +23,8 @@ import {
   type AuthServices,
 } from '../auth/services.js';
 import { LinuxIdentityStore, defaultHighWaterMarkFile } from '../identity/LinuxIdentityStore.js';
-import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { isPolicyFailedClosed, SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { infraValidatedRecord, noteValidatedInfra } from '../infra/validated.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { installAppHostServicesFactory, type AppHostServices } from '../app-hosts/services.js';
@@ -100,8 +101,16 @@ export function createAuthServices(): AuthServices {
       identityKeyFile: defaultIdentityKeyFile(),
       redis,
       onTampered: () => {
-        console.warn('[auth] the security options failed their integrity check; the defaults apply');
+        console.warn('[auth] the security options failed their integrity check: every option runs at its fail-closed value until `aura admin security reconfirm`');
         void audit.record({ by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyTampered, outcome: 'failed' }).catch(() => undefined);
+      },
+    }),
+    infraValidated: infraValidatedRecord({
+      identityKeyFile: defaultIdentityKeyFile(),
+      redis,
+      onTampered: () => {
+        console.warn('[infra] the last valid infrastructure config record failed its integrity check');
+        void audit.record({ by: { kind: 'system' }, action: 'infra.validated-tampered', outcome: 'failed' }).catch(() => undefined);
       },
     }),
     capabilityRegistry: new CapabilityRegistryStore({
@@ -124,6 +133,11 @@ export function createAuthServices(): AuthServices {
   void auditCreatedTickets().catch((err) => console.warn(`[auth] ticket audit failed: ${(err as Error).message}`));
   // I.2 / stream I: v1 → v2 owner record, the username index, the accounts' Linux identities (once, idempotent).
   void migrateIdentityRecords(svc);
+  // D117.5 (RQ1): an existing installation (an owner, no initialization marker) gets its initial sealed security
+  // policy once; a valid record (the owner's authorized choices) is kept, a bad one stays failed closed.
+  void initializeSecurityPolicyOnce(svc);
+  // D117 OD3: the current D94 render, if intact, becomes the sealed last known valid config.
+  void noteValidatedInfra(svc.infraValidated).catch((err) => console.warn(`[infra] last valid config not recorded: ${(err as Error).message}`));
   // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
   void grants.migrateLegacy().then(async (moved) => {
     for (const m of moved) {
@@ -136,6 +150,27 @@ export function createAuthServices(): AuthServices {
     }
   }).catch((err) => console.warn(`[auth] grant migration failed: ${(err as Error).message}`));
   return svc;
+}
+
+/** D117.5: the one-time migration of an existing installation into the initialized security policy. */
+async function initializeSecurityPolicyOnce(svc: AuthServices): Promise<void> {
+  try {
+    if (svc.securityPolicy.initialized() || !(await svc.users.hasOwner())) return;
+    const r = await svc.securityPolicy.initialize('migration');
+    if (r.initialized) {
+      console.log(`[auth] security policy initialized for this existing installation (${r.values === 'kept' ? 'the existing record kept' : 'the defaults that ran'})`);
+    } else if (isPolicyFailedClosed(r.state)) {
+      // Owner decision: never seal questionable state; failed closed until the owner reconfirms.
+      console.warn(`[auth] security policy not initialized: the record is ${r.state}; every option runs at its fail-closed value until \`aura admin security reconfirm\``);
+    } else return;
+    await svc.audit.record({
+      by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy',
+      outcome: r.initialized ? 'ok' : 'failed',
+      detail: { source: 'migration', state: r.state, ...(r.values ? { values: r.values } : { requires: 'aura admin security reconfirm' }) },
+    });
+  } catch (err) {
+    console.warn(`[auth] security policy initialization failed, retried at the next start: ${(err as Error).message}`);
+  }
 }
 
 /** The App Host registry, lifecycle and guard on the central Valkey. Constructing never connects. */

@@ -371,6 +371,48 @@
       "source": "<div class=\"app-slot\" data-view-id={sl.viewId} data-instance-id={sl.instanceId} data-activity-id={sl.activityId} data-ssr=\"1\" style={sl.style} set:html={sl.html}></div>",
       "reason": "Proven safe (review fixes, 2026-11-25): sl.html is slotInnerHtml() (constant chrome) around iframeHtml(), which escapes the frame URL and title with escapeHtml().",
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "controls/no-enforcement",
+      "file": "packages/core/src/security/options.ts",
+      "id": "shell-mode",
+      "reason": "The shell mode is applied by os/boot.sh (a shell script the controls check does not scan); its read point moves into the registry annotation with D117.9.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
+    },
+    {
+      "check": "controls/no-test",
+      "file": "packages/core/src/security/options.ts",
+      "id": "shell-mode",
+      "reason": "The shell mode switch has registry and route tests only; a boot-level unit test is owed with D117.9.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
+    },
+    {
+      "check": "controls/no-enforcement",
+      "file": "packages/core/src/security/options.ts",
+      "id": "composition",
+      "reason": "A deployment entry applied by os/boot.sh and the release activation at build time; its probe and annotation come with D117.9.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
+    },
+    {
+      "check": "controls/no-test",
+      "file": "packages/core/src/security/options.ts",
+      "id": "composition",
+      "reason": "A deployment entry; its probe test comes with the D117.9 deployment entries.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
+    },
+    {
+      "check": "controls/no-test",
+      "file": "packages/core/src/security/options.ts",
+      "id": "update-channel",
+      "reason": "The signed-only update path is tested in the verifier and updater suites without a registry link yet; linking them is D117.9 work.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
+    },
+    {
+      "check": "controls/no-test",
+      "file": "packages/core/src/security/options.ts",
+      "id": "security-update-policy",
+      "reason": "The follow-signed path is tested in the updater suites without a registry link yet; linking them is D117.9 work.",
+      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
     }
   ]
 }

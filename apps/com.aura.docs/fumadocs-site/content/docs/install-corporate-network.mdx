@@ -78,6 +78,19 @@ install. Unattended, a signed install also needs the trust anchor confirmed: `--
 <file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
 fingerprint of every key it trusts.
 
+Two deployment decisions are asked (or given) at install, Normal layout:
+
+- **Who reaches AuraOS** (`--bind`): `loopback` (127.0.0.1, this host only, the default and the
+  unattended choice), `all` (every interface: other devices such as an iPad) or one IPv4 address.
+  An invalid value is refused; nothing falls back to all interfaces.
+- **PRoot on this host** (`--proot`): off by default, so apps run in containers and the shell keeps
+  Docker's default seccomp profile and capabilities. With `--proot` the shell runs with
+  `SYS_PTRACE` and seccomp unconfined (the PRoot runtime needs ptrace).
+
+Both live in `aura/release/compose.env` on the data volume and survive updates and rollbacks. An
+install from before these settings keeps what it ran with (all interfaces, PRoot on); the next
+update records that as its explicit decision, and `release-ctl.sh status` shows it.
+
 When the import is confirmed, the installer deletes its copy of the credentials
 (`--keep-bootstrap-credentials` keeps them, for operators who rebuild from the host).
 

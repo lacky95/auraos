@@ -12,7 +12,8 @@
 #   env [<id>]                 (re)write aura/release/compose.env for a release (default: current)
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
-#                              aura/release/compose.infra.yml when install.sh --config wrote one)
+#                              aura/release/compose.infra.yml when install.sh --config wrote one, and
+#                              docker-compose.no-proot.yml when PRoot is off on this host, D117.7)
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -27,7 +28,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 exec node --input-type=module - "$@" <<'NODE'
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -44,6 +45,8 @@ const COMPOSE_ENV = join(DATA, 'aura', 'release', 'compose.env');
 /** The install's runtime override (install.sh --config: network.dns), on the data volume so every up/recreate keeps it. */
 const COMPOSE_INFRA = join(DATA, 'aura', 'release', 'compose.infra.yml');
 const SHELL = process.env.AURA_SHELL_CONTAINER ?? 'aura-shell';
+/** D117.7: in a release tree from D117.7 on; added to the compose files when PRoot is off on this host. */
+const NO_PROOT_FILE = 'docker-compose.no-proot.yml';
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = new Set(rest.filter((a) => a.startsWith('--')));
 const args = rest.filter((a) => !a.startsWith('--'));
@@ -77,6 +80,30 @@ function ownDataVolume() {
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
 
+/** D117.6: an IPv4 address to publish the shell's port on (127.0.0.1 this host only, 0.0.0.0 all interfaces). */
+const validBind = (v) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(v) && v.split('.').every((o) => Number(o) <= 255);
+
+/**
+ * D117.6 (RQ4) and D117.7 (RQ3), the deployment decisions in compose.env: an
+ * explicit value (install.sh: its --bind/--proot or question; the operator)
+ * wins, then the recorded one. An install from before D117.6 (a compose.env
+ * without them) gets exactly what it ran with, all interfaces and PRoot on,
+ * recorded as its explicit decision (owner: existing installs keep their
+ * binding, shown as such). A fresh install that names no binding is refused,
+ * an invalid value too: never a fallback to all interfaces.
+ */
+function deploymentDecisions(prev) {
+  const existing = Boolean(prev.AURA_RELEASE);
+  const bind = process.env.AURA_BIND || prev.AURA_BIND || (existing ? '0.0.0.0' : '');
+  if (!bind) die(1, 'no port binding chosen for this install: install.sh --bind <address> (or AURA_BIND=<address>)');
+  if (!validBind(bind)) die(1, `refusing the port binding ${JSON.stringify(bind)}: an IPv4 address (127.0.0.1 this host only, 0.0.0.0 all interfaces)`);
+  const proot = process.env.AURA_PROOT_HOST || prev.AURA_PROOT_HOST || (existing ? 'true' : 'false');
+  if (proot !== 'true' && proot !== 'false') die(1, `refusing AURA_PROOT_HOST=${JSON.stringify(proot)}: true or false`);
+  if (existing && !prev.AURA_BIND) console.log(`release-ctl: recorded this install's port binding: ${bind === '0.0.0.0' ? 'all interfaces' : bind} (D117.6)`);
+  if (existing && !prev.AURA_PROOT_HOST) console.log(`release-ctl: recorded this install's PRoot setting: ${proot === 'true' ? 'on (weakened: the shell runs with SYS_PTRACE and seccomp unconfined)' : 'off'} (D117.7)`);
+  return { AURA_BIND: bind, AURA_PROOT_HOST: proot };
+}
+
 function writeEnv(id) {
   const rec = record(id);
   if (!rec?.images?.shell || !rec?.images?.base) die(1, `release ${id} names no images (release.json images)`);
@@ -91,6 +118,7 @@ function writeEnv(id) {
     AURA_SHELL_IMAGE: rec.images.shell,
     AURA_BASE_IMAGE: rec.images.base,
     AURA_RELEASE: id,
+    ...deploymentDecisions(prev),
   };
   for (const [k, v] of Object.entries(env)) if (!/^[A-Za-z0-9_.:@\/+-]*$/.test(String(v))) die(1, `refusing a compose.env value for ${k}`);
   writeFileDurable(COMPOSE_ENV, Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''), { mode: 0o644 });
@@ -102,7 +130,9 @@ function composeUp(id, env) {
   if (!existsSync(file)) die(1, `release ${id} has no docker-compose.release.yml: it predates the Normal layout`);
   // The shared network outlives every layout (the Developer compose and ContainerRunner create it too).
   if (docker(['network', 'inspect', 'aura-net']).status !== 0) docker(['network', 'create', '--driver', 'bridge', 'aura-net']);
-  const files = ['-f', file, ...(existsSync(COMPOSE_INFRA) ? ['-f', COMPOSE_INFRA] : [])];
+  const noProot = join(L.release(id), NO_PROOT_FILE);
+  const files = ['-f', file, ...(env.AURA_PROOT_HOST === 'false' && existsSync(noProot) ? ['-f', noProot] : []),
+    ...(existsSync(COMPOSE_INFRA) ? ['-f', COMPOSE_INFRA] : [])];
   const r = docker(['compose', '-p', env.COMPOSE_PROJECT_NAME, '--env-file', COMPOSE_ENV, ...files, 'up', '-d', '--no-build', '--force-recreate', 'aura-os'], { stdio: 'inherit' });
   if (r.status !== 0) die(1, `docker compose up of release ${id} failed`);
 }
@@ -157,6 +187,7 @@ switch (cmd) {
     }
     const env = readEnvFile();
     console.log(`compose:  ${env.AURA_RELEASE ? `release ${env.AURA_RELEASE}, image ${env.AURA_SHELL_IMAGE}, project ${env.COMPOSE_PROJECT_NAME}` : 'no compose.env yet'}`);
+    if (env.AURA_RELEASE) console.log(`deploy:   port ${env.AURA_BIND ? (env.AURA_BIND === '0.0.0.0' ? 'all interfaces' : env.AURA_BIND) : 'all interfaces (not recorded yet)'}, PRoot ${env.AURA_PROOT_HOST === 'false' ? 'off' : 'on'}`);
     break;
   }
   case 'rollback': {

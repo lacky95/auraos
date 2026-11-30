@@ -181,7 +181,7 @@ test('with staged libs the package wrapper scopes LD_LIBRARY_PATH and skips .bin
 });
 
 test('symlink mode reaches the package in the bound store and copies nothing', () => {
-  // An empty mirror means symlink mode; the runner binds the real store.
+  // The legacy mode is never automatic (D117.3); here it is asked for explicitly, the runner binds the real store.
   const dataDir = tmp();
   mkdirSync(join(dataDir, 'aura', 'toolchain', 'bin'), { recursive: true });
   const store = tmp();
@@ -189,7 +189,7 @@ test('symlink mode reaches the package in the bound store and copies nothing', (
   stagePackage(codexPackage(join(tmp(), 'v')), [store], 'codex');
   setPackage([store], 'codex', 'bin/codex');
   const dir = join(dataDir, 'aura', 'runtime', 'inst-s', 'tools');
-  const res = provisionAllowlist({ dataDir, dir, tools: ['codex'], legacyStoreBin: store });
+  const res = provisionAllowlist({ dataDir, dir, tools: ['codex'], legacyStoreBin: store, mode: 'symlink' });
   assert.equal(res.mode, 'symlink');
   assert.match(readFileSync(join(dir, 'codex'), 'utf8'), /exec "\/aura\/all-tools\/\.pkg\/codex\/bin\/codex"/);
   assert.ok(!existsSync(join(dir, PACKAGE_DIR)));

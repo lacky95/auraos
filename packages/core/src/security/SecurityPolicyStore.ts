@@ -4,26 +4,57 @@
  * `/api/kv` cannot reach, sealed like the password policy with a MAC from
  * identity.key (SealedPolicyRecord, shared with the Runtime Settings), so a Valkey writer cannot change it.
  *
- * A missing record, or one that fails its MAC, means the defaults; a bad
- * record is reported once. Who may change it, and the audit entry naming
- * them, are the caller's: the shell's `/api/admin/security-options`, at the
- * `fresh` level.
+ * D117.5 (owner Q3, RQ1 "sealed at setup", RQ2 "strictest value"):
+ *   - Before initialization (a fresh install, no owner yet) a missing record
+ *     means the registry defaults.
+ *   - Owner setup initializes it: the record is written if missing (an
+ *     existing valid one is kept as it is) and the initialization marker
+ *     `<data>/aura/secrets/security-policy.initialized` is created beside
+ *     identity.key. Existing installations get it once from the boot
+ *     migration (`initialize('migration')`). The marker lives on the host's
+ *     data volume, not in Valkey: deleting the record never makes the system
+ *     look fresh.
+ *   - After initialization a missing record, and at any time a record that
+ *     fails its MAC (tampered) or can't be checked (identity.key unusable),
+ *     means every option's fail-closed value (`failClosedPolicy`), a visible
+ *     warning (`state()`), and no silent rewrite: `set` is refused until the
+ *     owner (fresh) or the host operator runs `reconfirm`, which keeps the bad
+ *     bytes for forensics and writes the fail-closed values explicitly; the
+ *     owner then sets any permissive value again on purpose.
+ * Who may change it, and the audit entry naming them, are the caller's: the
+ * shell's `/api/admin/security-options`, at the `fresh` level.
  */
+import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { SealedPolicyRecord } from './SealedPolicyRecord.js';
+import { initMarker, SealedPolicyRecord } from './SealedPolicyRecord.js';
 import {
-  parseOptionValue, parseSecurityPolicy, securityOption, type SecurityPolicy,
+  failClosedValue, parseOptionValue, parseSecurityPolicy, SECURITY_OPTIONS, securityOption, type SecurityPolicy,
 } from './options.js';
 
 export const SECURITY_POLICY_KEY = 'user:policy:security';
-/** The audit actions of a change (written by the route) and of a bad record. */
+/** The audit actions of a change (written by the route), of a bad record, of the initialization and of a recovery. */
 export const SECURITY_AUDIT_ACTIONS = {
   optionChanged: 'security.option-changed',
   policyTampered: 'security.policy-tampered',
+  policyInitialized: 'security.policy-initialized',
+  policyReconfirmed: 'security.policy-reconfirmed',
 } as const;
 
+/**
+ * D117.5: where the security policy stands.
+ *   uninitialized  a fresh install before owner setup: a missing record is the defaults
+ *   ok             initialized (or not yet) with a valid record
+ *   missing        initialized, and the record is gone
+ *   tampered       a record that fails its MAC or shape
+ *   unreadable     a record that can't be checked (identity.key unusable)
+ */
+export type SecurityPolicyState = 'uninitialized' | 'ok' | 'missing' | 'tampered' | 'unreadable';
+/** The states in which every option runs at its fail-closed value. */
+export const isPolicyFailedClosed = (s: SecurityPolicyState): s is 'missing' | 'tampered' | 'unreadable' =>
+  s === 'missing' || s === 'tampered' || s === 'unreadable';
+
 export class SecurityOptionError extends Error {
-  constructor(readonly code: 'unknown-option' | 'not-writable' | 'invalid-value', message: string) {
+  constructor(readonly code: 'unknown-option' | 'not-writable' | 'invalid-value' | 'policy-failed-closed' | 'policy-usable', message: string) {
     super(message);
     this.name = 'SecurityOptionError';
   }
@@ -36,15 +67,55 @@ export type SecurityOptionChangeResult =
 export interface SecurityPolicyStoreOptions {
   identityKeyFile: string;
   redis: () => Redis;
-  /** The stored record failed its MAC, so the defaults apply. Reported once per record. */
+  /** The stored record failed its MAC, so the fail-closed values apply. Reported once per record. */
   onTampered?: () => void;
+  /** The initialization marker; default `<dir of identity.key>/security-policy.initialized`. */
+  initializedFile?: string;
+  /** Where `reconfirm` keeps a bad record's bytes; default `<dir of identity.key>/security-policy.quarantine`. */
+  quarantineDir?: string;
+  now?: () => number;
 }
 
 /** Sorted, so the MAC never depends on key order. */
 const canonical = (p: SecurityPolicy) => JSON.stringify([SECURITY_POLICY_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]);
 
+/**
+ * D117.5 (RQ2): the policy a missing-after-setup, tampered or unreadable
+ * record means: every `policy` option with a defined fail-closed value
+ * (`failClosed`, or `secure`) at it. An option with neither keeps its default.
+ */
+export function failClosedPolicy(): SecurityPolicy {
+  const out: SecurityPolicy = {};
+  for (const o of SECURITY_OPTIONS) {
+    if (o.source !== 'policy' || (o.failClosed === undefined && o.secure === undefined)) continue;
+    const v = failClosedValue(o);
+    if (typeof v === 'boolean' || typeof v === 'string') out[o.id] = v;
+  }
+  return out;
+}
+
+/**
+ * The outcome of `initialize`: `values` says what the sealed record holds:
+ * the existing valid record kept, or the defaults written because there was none.
+ */
+export interface SecurityPolicyInit {
+  initialized: boolean;
+  state: SecurityPolicyState;
+  values?: 'kept' | 'defaults';
+}
+
+export interface SecurityPolicyRead {
+  state: SecurityPolicyState;
+  /** What runs: the stored values, the defaults (`{}`) or the fail-closed values. */
+  policy: SecurityPolicy;
+  initialized: boolean;
+}
+
 export class SecurityPolicyStore {
   private readonly record: SealedPolicyRecord<SecurityPolicy>;
+  private readonly initializedFile: string;
+  private readonly quarantineDir: string;
+  private readonly now: () => number;
 
   constructor(opts: SecurityPolicyStoreOptions) {
     this.record = new SealedPolicyRecord<SecurityPolicy>({
@@ -53,17 +124,41 @@ export class SecurityPolicyStore {
       parse: parseSecurityPolicy, canonical,
       ...(opts.onTampered ? { onTampered: opts.onTampered } : {}),
     });
+    this.initializedFile = opts.initializedFile ?? join(dirname(opts.identityKeyFile), 'security-policy.initialized');
+    this.quarantineDir = opts.quarantineDir ?? join(dirname(opts.identityKeyFile), 'security-policy.quarantine');
+    this.now = opts.now ?? Date.now;
   }
 
-  /** The stored values; missing or tampered means `{}` (every default). */
+  /** Whether owner setup (or the one-time migration) initialized the policy: a file on the data volume. */
+  initialized(): boolean {
+    return initMarker.exists(this.initializedFile);
+  }
+
+  /**
+   * The state and the policy that runs (D117.5). A Valkey error throws: the
+   * callers fail closed on it themselves (the access mode: enforce).
+   */
+  // @security-control access-enforce
+  // @security-control aura-root
+  // @security-control fresh-auth-require-https
+  async state(): Promise<SecurityPolicyRead> {
+    const initialized = this.initialized();
+    const r = await this.record.read();
+    if (r.value) return { state: 'ok', policy: r.value, initialized };
+    if (r.problem) return { state: r.problem, policy: failClosedPolicy(), initialized };
+    return initialized ? { state: 'missing', policy: failClosedPolicy(), initialized } : { state: 'uninitialized', policy: {}, initialized };
+  }
+
+  /** The policy that runs: stored values, the defaults before setup, or the fail-closed values. */
   async get(): Promise<SecurityPolicy> {
-    return (await this.record.read()).value ?? {};
+    return (await this.state()).policy;
   }
 
   /**
    * Set one `policy` option. The caller has decided who may (the owner at
    * `fresh`, or the host operator). Compare-and-set, so a concurrent change
-   * is never overwritten.
+   * is never overwritten. Refused while the policy is failed closed: a write
+   * would silently replace the missing or bad record (`reconfirm` first).
    */
   async set(id: string, raw: unknown): Promise<SecurityOptionChangeResult> {
     const option = securityOption(id);
@@ -73,12 +168,61 @@ export class SecurityPolicyStore {
     if (value === undefined) throw new SecurityOptionError('invalid-value', `invalid value for ${id}`);
     this.record.assertKey(); // Fail before writing on a bad key.
 
-    const { value: stored, stored: bytes } = await this.record.read();
-    const current = stored ?? {};
+    const read = await this.record.read();
+    if (read.problem || (!read.value && this.initialized())) {
+      throw new SecurityOptionError('policy-failed-closed',
+        `the security configuration is ${read.problem ?? 'missing'}: reconfirm it first (aura admin security reconfirm)`);
+    }
+    const current = read.value ?? {};
     const previous = current[id] ?? (option.default as boolean | string);
     if (previous === value) return { ok: true, changed: false, previous, value };
     const next = { ...current, [id]: value };
-    if (!(await this.record.compareAndSet(bytes, next))) return { ok: false, reason: 'conflict' };
+    if (!(await this.record.compareAndSet(read.stored, next))) return { ok: false, reason: 'conflict' };
     return { ok: true, changed: true, previous, value };
+  }
+
+  /**
+   * RQ1: owner setup, or the one-time migration of an existing install
+   * (owner D117.5 migration decision, 2026-11-30). Validates first: a valid
+   * record (the owner's authorized choices) is kept byte for byte; no record
+   * gets `{}`, exactly the defaults that ran until now (nothing changed,
+   * strengthened, weakened or normalized); then the marker. A record that
+   * fails its check is never sealed over: no marker, it stays failed closed
+   * and the owner intervenes (`reconfirm`). Idempotent: `initialized` is
+   * false when it was already initialized or the record is bad.
+   */
+  async initialize(source: 'setup' | 'migration'): Promise<SecurityPolicyInit> {
+    if (this.initialized()) return { initialized: false, state: (await this.state()).state };
+    this.record.assertKey();
+    const read = await this.record.read();
+    if (read.problem) return { initialized: false, state: read.problem };
+    const values = read.stored ? 'kept' : 'defaults';
+    if (!read.stored && !(await this.record.compareAndSet(null, {}))) {
+      // Written meanwhile (owner setup racing the migration): validated again at the next start.
+      return { initialized: false, state: (await this.state()).state };
+    }
+    if (!initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, source, this.now())) return { initialized: false, state: (await this.state()).state };
+    return { initialized: true, state: (await this.state()).state, values };
+  }
+
+  /**
+   * RQ2 recovery (the owner at `fresh`, or the host operator): only while
+   * the policy is failed closed. The bad record's bytes are kept in the
+   * quarantine dir (never deleted), and a valid record with the fail-closed
+   * values written explicitly; nothing becomes permissive by itself. The
+   * owner sets a permissive value again with `set`, deliberately.
+   */
+  async reconfirm(): Promise<{ previous: SecurityPolicyState; quarantined: string | null; policy: SecurityPolicy }> {
+    const before = await this.state();
+    if (!isPolicyFailedClosed(before.state)) {
+      throw new SecurityOptionError('policy-usable', 'the security configuration is valid: there is nothing to reconfirm');
+    }
+    const read = await this.record.read();
+    const policy = failClosedPolicy();
+    const { written, quarantined } = await this.record.quarantineAndReplace(read.stored, policy, this.quarantineDir, this.now());
+    if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    // A bad record found before initialization: the recovery completes it.
+    if (!this.initialized()) initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, 'reconfirm', this.now());
+    return { previous: before.state, quarantined, policy };
   }
 }

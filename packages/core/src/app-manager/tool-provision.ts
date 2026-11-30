@@ -10,12 +10,16 @@
  *      simply absent from the sandbox. This is what makes `tools[]` an actual
  *      confinement boundary rather than PATH curation.
  *
- *   'symlink' (legacy fallback) — each granted binary becomes a symlink to
+ *   'symlink' (legacy) — each granted binary becomes a symlink to
  *      `/aura/all-tools/<bin>`, which requires the runner to ALSO bind the
  *      whole toolchain store into the sandbox at that path. Every app can then
  *      reach every binary by absolute path, so the grant is advisory only.
- *      Used when the filesystem can't hardlink (some volume drivers) or before
- *      the mirror has been populated.
+ *      NEVER picked automatically (D117.3, owner Q7: no silent fallback):
+ *      when the data volume can't hardlink, or before the mirror has been
+ *      populated, a start with tool grants is refused
+ *      (`tool-allowlist-unenforceable`) and one without gets an empty
+ *      allowlist. A compatibility mode would be an explicit owner choice
+ *      (reserved, RQ5); the code path stays for that and for injected tests.
  *
  * Hot-refresh works identically in both modes: the sandbox mount is at the
  * DIRECTORY level, and both `link()` and `symlink()` are just "add a dirent",
@@ -37,6 +41,7 @@ import {
   toolchainMirrorLib,
 } from './tool-libs.js';
 import { PACKAGE_DIR, materialisePackages, readPackageMap } from './tool-packages.js';
+import { AuraError } from '../errors/auraError.js';
 
 /** Path the legacy ('symlink') mode binds the whole toolchain store at. */
 export const ALL_TOOLS_PATH = '/aura/all-tools';
@@ -358,23 +363,52 @@ export function supportsHardlinks(dataDir: string): boolean {
   linkableCache.set(dataDir, ok);
   if (!ok) {
     console.warn(
-      `[tools] ${dataDir} cannot hardlink — falling back to symlink mode. ` +
-      `Sandboxes will keep the shared ${ALL_TOOLS_PATH} mount, so tool grants are advisory only.`,
+      `[tools] WARNING: ${dataDir} cannot hardlink, so tool grants cannot be enforced: an app start with tool grants `
+      + 'is refused (tool-allowlist-unenforceable) until the data volume supports hardlinks. No fallback (D117.3).',
     );
   }
   return ok;
 }
 
 /**
- * Mode to use right now. Hardlinking additionally requires a populated mirror
- * — before `AppManager.syncToolchainMirror()` has run there is nothing to link
- * FROM, and silently provisioning an empty allowlist would break every app.
- * Re-evaluated per call (one cached bool + one readdir) so the first spawn
- * after the mirror lands picks hardlink mode up on its own.
+ * Why tool grants cannot be enforced right now, or null. Hardlinking needs a
+ * filesystem that can (`no-hardlinks`) and a populated mirror: before
+ * `AppManager.syncToolchainMirror()` has run there is nothing to link FROM
+ * (`mirror-empty`). Re-evaluated per call (one cached bool + one readdir), so
+ * the first spawn after the mirror lands works on its own.
  */
-export function currentToolsMode(dataDir: string): ToolsMode {
-  if (!supportsHardlinks(dataDir)) return 'symlink';
-  return listToolchainBinaries(toolchainMirrorBin(dataDir)).length > 0 ? 'hardlink' : 'symlink';
+export type ToolAllowlistProblem = 'no-hardlinks' | 'mirror-empty';
+export function toolAllowlistProblem(dataDir: string): ToolAllowlistProblem | null {
+  if (!supportsHardlinks(dataDir)) return 'no-hardlinks';
+  return listToolchainBinaries(toolchainMirrorBin(dataDir)).length > 0 ? null : 'mirror-empty';
+}
+
+/**
+ * The mode the runners build sandbox args for: always 'hardlink' (D117.3, Q7).
+ * The whole store (`/aura/all-tools`) is never mounted automatically; when
+ * hardlinks can't be made, `provisionAllowlist` refuses a start with tool
+ * grants instead (`toolAllowlistProblem`).
+ */
+export function currentToolsMode(_dataDir: string): ToolsMode {
+  return 'hardlink';
+}
+
+const safeReaddir = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
+
+/** D105: tool grants that cannot be enforced refuse the start; never the whole store (Q7). */
+export class ToolAllowlistUnenforceable extends AuraError {
+  constructor(readonly problem: ToolAllowlistProblem, readonly volume = '/data') {
+    super(503, {
+      error: 'tool-allowlist-unenforceable', category: 'enforcement-failed',
+      // D117 OD2 (owner): every app, system apps included; the message names the volume and the missing capability.
+      message: problem === 'no-hardlinks'
+        ? `This app's tool grants cannot be enforced: the data volume (${volume}) does not support hardlinks (link(2) across the toolchain mirror and the allowlist), and AuraOS never hands an app the whole toolchain instead.`
+        : `This app's tool grants cannot be enforced yet: the toolchain mirror on the data volume (${volume}/aura/toolchain/bin) is empty. Try again in a moment.`,
+      ...(problem === 'no-hardlinks'
+        ? { hint: 'The host operator moves /data to a filesystem with hardlinks (for example the default Docker volume).' }
+        : {}),
+    });
+  }
 }
 
 export interface ProvisionResult {
@@ -404,10 +438,25 @@ export function provisionAllowlist(opts: {
   dir: string;
   tools: string[];
   legacyStoreBin: string;
+  /** Tests (and a future explicit compatibility mode, RQ5) only; default `currentToolsMode` = hardlink. */
+  mode?: ToolsMode;
 }): ProvisionResult {
   const { dataDir, dir, tools, legacyStoreBin } = opts;
-  const mode = currentToolsMode(dataDir);
+  const mode = opts.mode ?? currentToolsMode(dataDir);
   const mirrorBin = toolchainMirrorBin(dataDir);
+  // D117.3 (Q7): tool grants are enforced or no tools are given; never a silent fallback.
+  // @security-control inv.tool-grants-enforced
+  const problem = mode === 'hardlink' ? toolAllowlistProblem(dataDir) : null;
+  if (problem && tools.length > 0) {
+    // A refresh of a running instance (a revoke too) leaves nothing behind it can still run.
+    mkdirSync(dir, { recursive: true });
+    for (const name of safeReaddir(dir)) {
+      if (name === INSTANCE_LIB_DIR || name === INSTANCE_BIN_DIR || name === PACKAGE_DIR) {
+        for (const inner of safeReaddir(join(dir, name))) rmSync(join(dir, name, inner), { recursive: true, force: true });
+      } else rmSync(join(dir, name), { recursive: true, force: true });
+    }
+    throw new ToolAllowlistUnenforceable(problem, dataDir);
+  }
 
   // Empty the directory IN PLACE rather than rm+mkdir. A container's
   // `--mount …,volume-subpath=<this dir>` binds the dir BY INODE at spawn

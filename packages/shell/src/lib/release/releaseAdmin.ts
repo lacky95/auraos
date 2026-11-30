@@ -482,7 +482,9 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
     },
     trustedTree,
     updater: () => new core.SelfUpdater(dataDir),
+    // @security-control update-channel
     channel: async () => ((await policyValue(core.UPDATE_CHANNEL, 'signed')) === 'main' ? 'main' : 'signed'),
+    // @security-control security-update-policy
     securityPolicy: async () => ((await policyValue(core.SECURITY_UPDATE_POLICY, 'follow-signed')) === 'hold' ? 'hold' : 'follow-signed'),
     authenticate: async (request) => (await import('../auth.ts')).authenticate(request),
     ownerAction: (ctx, req) => ownerAction(ctx, req),

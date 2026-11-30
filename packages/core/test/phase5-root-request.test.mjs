@@ -6,6 +6,7 @@
 // root implies no capability, no socket and no host access.
 //
 // Run via: node tools/run-tests.mjs --only=core
+// @security-test app-root-execution
 
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';

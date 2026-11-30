@@ -122,6 +122,7 @@ export async function freshAuthRequiresHttps(
 ): Promise<boolean> {
   try {
     if (!store) return true;
+    // @security-control fresh-auth-require-https
     return core.securityPolicyValue(await store.get(), core.FRESH_AUTH_REQUIRE_HTTPS) === true;
   } catch {
     return true;

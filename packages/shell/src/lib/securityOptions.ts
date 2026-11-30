@@ -24,11 +24,13 @@ type Ctx = Parameters<typeof ownerAction>[0];
 
 export interface SecurityOptionsDeps {
   ownerAction(ctx: Ctx, req: Parameters<typeof ownerAction>[1]): Promise<OwnerActor | Response>;
-  store: Pick<core.SecurityPolicyStore, 'get' | 'set'>;
+  store: Pick<core.SecurityPolicyStore, 'get' | 'set' | 'state' | 'reconfirm'>;
   audit(actor: OwnerActor, action: string, opts: Parameters<typeof auditOwner>[2]): Promise<void>;
   env: Record<string, string | undefined>;
   /** After a change: apply it to the next request (access-enforce, lib/access/policyMode.ts). */
   applied?(): Promise<void>;
+  /** D117.5: the Runtime Settings record, recovered by the same reconfirm (container only while failed closed). */
+  runtimes?: Pick<core.RuntimeSettingsStore, 'read' | 'reconfirm'>;
 }
 
 export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
@@ -38,6 +40,7 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
     audit: (actor, action, opts) => auditOwner(actor, action, opts),
     env: process.env,
     applied: () => refreshAccessPolicy({ force: true }),
+    runtimes: core.getAppManager().runtimeSettings,
   };
 }
 
@@ -70,8 +73,130 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
     action: 'admin.read', payload: { view: 'security-options' }, level: 'session', title: 'Show the security options',
   });
   if (actor instanceof Response) return actor;
-  return json({ options: core.resolveSecurityOptions(await deps.store.get(), deps.env) });
+  const read = await deps.store.state();
+  const rt = await runtimesState(deps);
+  return json({
+    options: resolved(read, deps.env),
+    // D117.5: where the policy stands; anything failed closed is shown with its recovery.
+    policy: { state: read.state, initialized: read.initialized,
+      ...(core.isPolicyFailedClosed(read.state) ? { recovery: POLICY_RECOVERY(read.state) } : {}) },
+    ...(rt ? { runtimes: { state: rt, ...(core.isRuntimePolicyFailedClosed(rt) ? { recovery: RUNTIMES_RECOVERY(rt) } : {}) } } : {}),
+  });
 }
+
+const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>) =>
+  core.resolveSecurityOptions(read.policy, env, undefined,
+    core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {});
+
+/** D117.5 (RQ2): what to do while the security configuration is failed closed. */
+export const POLICY_RECOVERY = (state: string) =>
+  `The security configuration is ${state}: every security option runs at its fail-closed value (the strictest), `
+  + (state === 'unreadable'
+    ? 'because identity.key is unusable. The host operator restores /data/aura/secrets/identity.key from its backup, then reconfirms.'
+    : 'and nothing becomes permissive by itself. Reconfirm it with `aura admin security reconfirm --reason "<why>"` (your password; '
+      + 'or the host operator on the host: docker exec -it aura-shell aura admin security reconfirm; `aura root` is off while failed closed): the damaged record is kept for review and the fail-closed values are written; set any '
+      + 'permissive option again on purpose afterwards.');
+
+/** D117.5: the Runtime Settings' state, or null when there are none here (or they can't be read: shown by `aura runtime`). */
+async function runtimesState(deps: SecurityOptionsDeps): Promise<core.RuntimePolicyState | null> {
+  if (!deps.runtimes) return null;
+  try { return (await deps.runtimes.read()).state; } catch { return null; }
+}
+
+/** D117.5: what to do while the Runtime Settings are failed closed. */
+export const RUNTIMES_RECOVERY = (state: string) =>
+  `The Runtime Settings are ${state}: only the container runtime runs (no other runtime, no overrides) `
+  + (state === 'unreadable'
+    ? 'because identity.key is unusable. The host operator restores /data/aura/secrets/identity.key from its backup, then reconfirms.'
+    : 'until you reconfirm with `aura admin security reconfirm`: the damaged record is kept for review and container only is written; '
+      + 'enable other runtimes and set overrides again on purpose afterwards.');
+
+/** Where a reconfirm ran: the owner with a fresh password, or the host operator (the operator principal: on the host; `aura master` with D116). */
+const reconfirmContext = (actor: OwnerActor): string => actor.by.kind === 'operator' ? 'host-operator' : 'owner-fresh';
+const REASON_MAX = 500;
+
+/**
+ * D117.5 recovery: `POST /api/admin/security-options/reconfirm {reason}`, the
+ * owner at `fresh` or the host operator; only while the policy (or the Runtime
+ * Settings) is failed closed, never on a valid record (owner decision
+ * 2026-11-30: a recovery, not a way to change settings). Audited with the
+ * actor, the context, the reason, the previous state and the result, a refusal
+ * or a lost race too. Concurrency-safe: compare-and-set; the loser is told
+ * to look again, and a rerun after success answers `policy-usable`.
+ */
+export async function reconfirmSecurityPolicy(ctx: Ctx, deps: SecurityOptionsDeps = liveSecurityOptionsDeps()): Promise<Response> {
+  let body: unknown = {};
+  try { body = await ctx.request.json(); } catch { /* checked below */ }
+  const rawReason = (body && typeof body === 'object' ? (body as { reason?: unknown }).reason : undefined);
+  const reason = typeof rawReason === 'string' ? rawReason.trim() : '';
+  if (!reason || reason.length > REASON_MAX) {
+    return json({ error: 'invalid-request', category: 'invalid-input', message: `A reason is required (1-${REASON_MAX} characters): it is audited with the recovery.`,
+      hint: 'aura admin security reconfirm --reason "<why>"' }, 400);
+  }
+  const read = await deps.store.state();
+  const rt = await runtimesState(deps);
+  const policyFailed = core.isPolicyFailedClosed(read.state);
+  const runtimesFailed = rt !== null && core.isRuntimePolicyFailedClosed(rt);
+  if (!policyFailed && !runtimesFailed) return usable();
+  if (read.state === 'unreadable' || rt === 'unreadable') {
+    // The records can't be checked or written without identity.key: the host's recovery, not this route.
+    return json({ error: 'identity-key-unusable', category: 'unavailable', message: POLICY_RECOVERY('unreadable') }, 409);
+  }
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', payload: { op: 'security.policy-reconfirm', state: read.state, ...(rt ? { runtimes: rt } : {}), reason }, level: 'fresh',
+    title: 'Reconfirm the security configuration',
+    details: [
+      `Reason: ${reason}`,
+      ...(policyFailed ? [POLICY_RECOVERY(read.state), 'Every security option is written at its fail-closed value; permissive ones are set again one by one.'] : []),
+      ...(runtimesFailed ? [RUNTIMES_RECOVERY(rt!)] : []),
+    ],
+  });
+  if (actor instanceof Response) return actor;
+  const context = reconfirmContext(actor);
+  const failed = async (target: string, action: string, previous: string, why: string) => {
+    await deps.audit(actor, action, { target, outcome: 'failed', detail: { context, reason, previous, result: why } });
+    return json({ error: 'conflict', category: 'conflict', message: 'The security configuration changed meanwhile. Look again (aura admin security) and retry if it is still failed closed.' }, 409);
+  };
+  let result: Awaited<ReturnType<core.SecurityPolicyStore['reconfirm']>> | null = null;
+  if (policyFailed) {
+    try { result = await deps.store.reconfirm(); }
+    catch (err) {
+      if (!(err instanceof core.SecurityOptionError)) throw err;
+      if (err.code === 'policy-usable') { if (!runtimesFailed) return usable(); }
+      else return failed('security:policy', core.SECURITY_AUDIT_ACTIONS.policyReconfirmed, read.state, 'changed-meanwhile');
+    }
+    if (result) {
+      await deps.audit(actor, core.SECURITY_AUDIT_ACTIONS.policyReconfirmed, {
+        target: 'security:policy', outcome: 'ok',
+        detail: { context, reason, previous: result.previous, quarantined: result.quarantined !== null, result: 'fail-closed-values-written' },
+      });
+    }
+  }
+  let runtimes: { previous: core.RuntimePolicyState } | null = null;
+  if (runtimesFailed) {
+    try {
+      const r = await deps.runtimes!.reconfirm();
+      runtimes = { previous: r.previous };
+      await deps.audit(actor, core.RUNTIME_AUDIT_ACTIONS.policyReconfirmed, {
+        target: 'runtime:policy', outcome: 'ok',
+        detail: { context, reason, previous: r.previous, quarantined: r.quarantined !== null, result: 'container-only-written' },
+      });
+    } catch (err) {
+      if (!(err instanceof core.RuntimeChangeError)) throw err;
+      if (err.code !== 'policy-usable') {
+        const resp = await failed('runtime:policy', core.RUNTIME_AUDIT_ACTIONS.policyReconfirmed, rt!, 'changed-meanwhile');
+        if (!result) return resp;
+      } else if (!result) return usable();
+    }
+  }
+  await deps.applied?.().catch(() => undefined);
+  return json({
+    ok: true, previous: result?.previous ?? read.state, options: resolved(await deps.store.state(), deps.env),
+    ...(runtimes ? { runtimes } : {}),
+  });
+}
+
+const usable = () => json({ error: 'policy-usable', category: 'conflict', message: 'The security configuration is valid: there is nothing to reconfirm.' }, 409);
 
 export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = liveSecurityOptionsDeps()): Promise<Response> {
   let body: unknown;
@@ -121,6 +246,11 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
   let result: core.SecurityOptionChangeResult;
   try { result = await deps.store.set(option.id, value); }
   catch (err) {
+    if (err instanceof core.SecurityOptionError && err.code === 'policy-failed-closed') {
+      return json({ error: err.code, category: 'conflict', policy: option.id,
+        message: 'The security configuration is failed closed (missing, tampered or unreadable): no option is changed until it is reconfirmed.',
+        hint: 'aura admin security reconfirm (your password), then set it again.' }, 409);
+    }
     if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'invalid-input', policy: option.id, message: err.message }, 400);
     throw err;
   }

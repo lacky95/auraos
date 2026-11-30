@@ -5,7 +5,7 @@ import { registerAdminHomes } from './admin-homes.js';
 import { registerAdminUsers } from './admin-users.js';
 import { registerAdminApps } from './admin-apps.js';
 import { registerAdminOverlay } from './admin-overlay.js';
-import { api } from '../lib/client.js';
+import { api, type ShellError } from '../lib/client.js';
 import { shellFetch } from '../lib/identity.js';
 import { buildSystemDecisionPayload, describeDecision, releaseBody } from '../lib/system-decision.js';
 import { color, fail, info, ok, table, warn } from '../lib/format.js';
@@ -311,6 +311,7 @@ export function registerAdmin(program: Command): void {
     });
 
   registerAdminSecurity(admin);
+  registerAdminContextKey(admin);
   registerAdminInfra(admin);
   registerAdminHomes(admin);
   registerAdminUsers(admin);
@@ -344,8 +345,11 @@ function registerAdminSecurity(admin: Command): void {
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
     .action(async (opts: { output?: string }) => {
-      const { options } = await api.get<{ options: SecurityOptionDto[] }>('/api/admin/security-options');
+      const { options, policy, runtimes } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string } }>('/api/admin/security-options');
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
+      // D117.5: a failed-closed configuration says so first, with its recovery.
+      if (policy?.recovery) warn(policy.recovery);
+      if (runtimes?.recovery) warn(runtimes.recovery);
       console.log(table(options.map((o) => ({
         ID: o.id,
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
@@ -366,6 +370,57 @@ function registerAdminSecurity(admin: Command): void {
       const r = await api.put<{ changed: boolean; option: SecurityOptionDto }>('/api/admin/security-options', { id, value: v });
       if (r.changed) ok(`${color.bold(r.option.id)} = ${showValue(r.option.value)}`);
       else info(`${r.option.id} is already ${showValue(r.option.value)}`);
+    });
+
+  security
+    .command('reconfirm')
+    .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
+    .requiredOption('--reason <text>', 'why (audited with the recovery)')
+    .action(async (opts: { reason: string }) => {
+      let r: { ok: boolean; previous: string; runtimes?: { previous: string } };
+      try {
+        r = await api.post('/api/admin/security-options/reconfirm', { reason: opts.reason });
+      } catch (err) {
+        // Idempotent: a valid configuration has nothing to recover (it is never touched).
+        if ((err as ShellError).status === 409 && (err as ShellError).data?.error === 'policy-usable') {
+          info('the security configuration is valid: nothing to reconfirm');
+          return;
+        }
+        throw err;
+      }
+      ok(`security configuration reconfirmed (was ${r.previous}${r.runtimes ? `; Runtime Settings were ${r.runtimes.previous}` : ''}); the damaged record is kept for review`);
+      warn('Set any permissive option again on purpose: aura admin security set <id> <value> (aura runtime for runtimes).');
+    });
+}
+
+/**
+ * `aura admin context-key [status] | reinit` (D117.2, owner Q8): the Context
+ * master key's custody (never the key), and the owner's re-initialization
+ * for an unusable key: the sealed values are archived, never deleted.
+ */
+function registerAdminContextKey(admin: Command): void {
+  const ck = admin
+    .command('context-key')
+    .description('The Context master key (D117.2): where it comes from and whether it is usable; `reinit` replaces an unusable one.');
+
+  ck.command('status', { isDefault: true })
+    .description('Origin (env, file), fingerprint and problem of the Context master key. Never the key.')
+    .option('-o, --output <fmt>', 'json for the record')
+    .action(async (opts: { output?: string }) => {
+      const r = await api.get<{ custody: { origin: string; fingerprinted: boolean; problem: string | null; fileMode?: string } }>('/api/admin/context-key');
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      const { custody } = r;
+      console.log(`  Origin:       ${custody.origin}${custody.fileMode ? color.dim(` (mode ${custody.fileMode})`) : ''}`);
+      console.log(`  Fingerprint:  ${custody.fingerprinted ? 'recorded' : color.dim('none yet')}`);
+      console.log(`  State:        ${custody.problem ? color.red(`UNAVAILABLE (${custody.problem}): Context is refused`) : color.green('usable')}`);
+    });
+
+  ck.command('reinit')
+    .description('Re-initialize Context with a new key when the old one is lost. Needs the owner\'s password; the unreadable values are archived under the data volume, never deleted, and have to be set again.')
+    .action(async () => {
+      const r = await api.post<{ ok: boolean; archived: number }>('/api/admin/context-key/reinit', {});
+      ok(`Context re-initialized with a new master key; ${r.archived} sealed value(s) archived.`);
+      warn('Set the archived secrets, variables and credentials again.');
     });
 }
 

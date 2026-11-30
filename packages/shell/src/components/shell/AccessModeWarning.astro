@@ -1,8 +1,10 @@
 ---
 import { accessMode } from '../../../server/access-mode.mjs';
+import { currentSecurityPolicyState } from '../../lib/access/policyMode.ts';
 
 /**
- * The permanent warning while the access policy is not enforced
+ * The permanent warning while the access policy is not enforced, or while the
+ * security configuration is failed closed (D117.5)
  * (access-enforcement incident, owner 2026-11-30): shown whenever
  * access-enforce is report or off, which only the owner's sealed policy can
  * set (`aura admin security set access-enforce`). Rendered with the desktop,
@@ -11,10 +13,15 @@ import { accessMode } from '../../../server/access-mode.mjs';
  * `data-access-mode` is the mode the desktop shows (auraos-e2e).
  */
 const mode = accessMode();
+// D117.5: the security configuration is missing after setup, tampered or unreadable: every option runs at its
+// fail-closed value until the owner reconfirms it (or the host operator restores identity.key).
+const policy = currentSecurityPolicyState();
+const failed = policy === 'missing' || policy === 'tampered' || policy === 'unreadable' ? policy : null;
 ---
-<div id="aura-access-mode-warning" class="access-mode-warning" role="alert" data-access-mode={mode} hidden={mode === 'enforce'}>
-  Access policy {mode === 'off' ? 'OFF' : 'NOT ENFORCED (report)'}: any signed-in caller or app token reaches routes without their own check (anonymous callers stay refused).
-  Restore with <code>aura admin security set access-enforce enforce</code>.
+<div id="aura-access-mode-warning" class="access-mode-warning" role="alert" data-access-mode={mode} data-security-policy={policy ?? ''} hidden={mode === 'enforce' && !failed}>
+  {mode !== 'enforce' && <span>Access policy {mode === 'off' ? 'OFF' : 'NOT ENFORCED (report)'}: any signed-in caller or app token reaches routes without their own check (anonymous callers stay refused).
+  Restore with <code>aura admin security set access-enforce enforce</code>.</span>}
+  {failed && <span>Security configuration {failed}: every security option runs at its fail-closed value. Recover with <code>aura admin security reconfirm</code>{failed === 'unreadable' ? ' after the host restores identity.key' : ''}.</span>}
 </div>
 
 <style>

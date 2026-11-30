@@ -18,7 +18,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const A = '0.1.0-aaaaaaaaaaaa-11111111';
 const B = '0.2.0-bbbbbbbbbbbb-22222222';
 
-function world({ securityUpdate = false, runningImage = 'aura-shell:fp-b' } = {}) {
+function world({ securityUpdate = false, runningImage = 'aura-shell:fp-b', fresh = false } = {}) {
   const t = mkdtempSync(join(tmpdir(), 'aura-relrt-'));
   const data = join(t, 'data');
   const rel = (id, extra = {}) => {
@@ -45,6 +45,8 @@ f.rmSync(p.join(g, 'current'), { force: true }); f.symlinkSync('d1', p.join(g, '
   rel(A); rel(B);
   mkdirSync(join(data, 'aura', 'release'), { recursive: true });
   writeFileSync(join(data, 'aura', 'release', 'pointer.json'), JSON.stringify({ v: 1, current: B, previous: A, switchedAt: 'x', jobId: 'y' }));
+  // An installed system: its compose.env (from before D117.6 unless `fresh`: no binding or PRoot recorded yet).
+  if (!fresh) writeFileSync(join(data, 'aura', 'release', 'compose.env'), `COMPOSE_PROJECT_NAME=p\nAURA_APP_DATA_VOLUME=p_aura-app-data\nAURA_RELEASE=${B}\n`);
   // fake docker: logs every call; answers the few questions release-ctl asks
   const bin = join(t, 'bin');
   mkdirSync(bin);
@@ -72,7 +74,7 @@ exit 0
     .replace(/(?<=\s)\/home\/(master|aura)\b/g, (_m, who) => join(t, `home-${who}`));
   for (const s of ['release-entry.sh', 'release-ctl.sh']) writeFileSync(join(t, s), sub(readFileSync(join(ROOT, 'os', s), 'utf8')));
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AURA_DATA_DIR: data, AURA_BOOT_FAIL_HOLD_S: '0', HOSTNAME: 'recovery' };
-  const run = (script, args = []) => spawnSync('sh', [join(t, script), ...args], { encoding: 'utf8', env, timeout: 30_000 });
+  const run = (script, args = [], extra = {}) => spawnSync('sh', [join(t, script), ...args], { encoding: 'utf8', env: { ...env, ...extra }, timeout: 30_000 });
   const pointer = () => JSON.parse(readFileSync(join(data, 'aura', 'release', 'pointer.json'), 'utf8'));
   const dockerLog = () => (existsSync(join(t, 'docker.log')) ? readFileSync(join(t, 'docker.log'), 'utf8') : '');
   return { t, data, run, pointer, dockerLog, rel };
@@ -148,6 +150,51 @@ test('release-ctl up: the install\'s runtime override on the data volume joins t
   r = w.run('release-ctl.sh', ['use', A]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${A}/docker-compose.release.yml -f ${w.data}/aura/release/compose.infra.yml up -d --no-build --force-recreate aura-os`));
+});
+
+// @security-test proot-host
+test('D117.6/D117.7: an install from before records exactly what it ran with (all interfaces, PRoot on)', () => {
+  const w = world({ runningImage: 'aura-shell:fp-b' });
+  const r = w.run('release-ctl.sh', ['up']);
+  assert.equal(r.status, 0, r.stderr);
+  const env = readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8');
+  assert.match(env, /^AURA_BIND=0\.0\.0\.0$/m);
+  assert.match(env, /^AURA_PROOT_HOST=true$/m);
+  assert.match(r.stdout, /recorded this install's port binding: all interfaces/);
+  assert.doesNotMatch(w.dockerLog(), /no-proot/, 'PRoot stays on: the shell keeps ptrace');
+  // Recorded once: an explicit later choice wins, the record is kept otherwise.
+  const again = w.run('release-ctl.sh', ['env']);
+  assert.doesNotMatch(again.stdout, /recorded this install/);
+});
+
+test('D117.6/D117.7: a fresh install names its binding (never a fallback to all interfaces); PRoot off drops ptrace', () => {
+  const w = world({ fresh: true });
+  writeFileSync(join(w.data, 'releases', B, 'docker-compose.no-proot.yml'), 'services: {}\n');
+  let r = w.run('release-ctl.sh', ['up']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /no port binding chosen/);
+  for (const bad of ['0.0.0.0.0', '300.1.1.1', 'all', '::']) {
+    r = w.run('release-ctl.sh', ['up'], { AURA_BIND: bad });
+    assert.match(r.stderr, /refusing the port binding/, bad);
+  }
+  r = w.run('release-ctl.sh', ['up'], { AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'maybe' });
+  assert.match(r.stderr, /refusing AURA_PROOT_HOST/);
+  assert.equal(existsSync(join(w.data, 'aura', 'release', 'compose.env')), false, 'nothing written on a refusal');
+  r = w.run('release-ctl.sh', ['up'], { AURA_BIND: '127.0.0.1' });
+  assert.equal(r.status, 0, r.stderr);
+  const env = readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8');
+  assert.match(env, /^AURA_BIND=127\.0\.0\.1$/m);
+  assert.match(env, /^AURA_PROOT_HOST=false$/m, 'a new install has no PRoot unless chosen');
+  assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${B}/docker-compose.release.yml -f ${w.data}/releases/${B}/docker-compose.no-proot.yml up -d`));
+});
+
+test('D117.6/D117.7: the Normal compose files publish on the recorded address and drop ptrace without PRoot', () => {
+  const c = readFileSync(join(ROOT, 'docker-compose.release.yml'), 'utf8');
+  assert.match(c, /- "\$\{AURA_BIND:-0\.0\.0\.0\}:\$\{AURA_PORT:-3000\}:3000"/);
+  assert.match(c, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:-true\}"/);
+  const n = readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8');
+  assert.match(n, /cap_add: !reset \[\]/);
+  assert.match(n, /security_opt: !reset \[\]/);
 });
 
 test('release-ctl rollback: lock, pointer swap, compose.env, a plain restart when the image is unchanged', () => {

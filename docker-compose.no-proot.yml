@@ -1,0 +1,9 @@
+# D117.7 (owner RQ3): the Normal layout without PRoot on this host (compose.env
+# AURA_PROOT_HOST=false, the default of a new install). os/release-ctl.sh adds
+# this file after docker-compose.release.yml: the shell keeps Docker's default
+# seccomp profile and capabilities, since only the proot runtime needs ptrace
+# (deploy.shell-hardening). Compose >= 2.24 (install.sh MIN_COMPOSE) for !reset.
+services:
+  aura-os:
+    cap_add: !reset []
+    security_opt: !reset []

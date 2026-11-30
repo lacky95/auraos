@@ -18,10 +18,11 @@ import type { FileSetupTickets } from './setupTickets.js';
 import type { ValkeyUserStore } from './ValkeyUserStore.js';
 import type { LinuxIdentityStore } from '../identity/LinuxIdentityStore.js';
 import type { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import type { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
 import type { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 10;
+export const AUTH_SERVICES_VERSION = 11;
 
 export interface AuthServices {
   version: number;
@@ -43,6 +44,8 @@ export interface AuthServices {
   approvals: ValkeyApprovalStore;
   /** The writable security options (D64, security/options.ts). */
   securityPolicy: SecurityPolicyStore;
+  /** D117 OD3: the last intact D94 render, sealed (`user:policy:infra-validated`, infra/validated.ts). */
+  infraValidated: SealedPolicyRecord<{ digest: string; proxy: boolean }>;
   /** Capability definitions the owner added (SF-2, capabilities/CapabilityRegistryStore.ts). */
   capabilityRegistry: CapabilityRegistryStore;
 }

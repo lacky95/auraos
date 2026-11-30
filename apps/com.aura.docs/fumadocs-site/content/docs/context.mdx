@@ -175,8 +175,18 @@ value grants it to nobody: grant `context.read:<KEY>` per app.
   namespace and **sealed with AES-256-GCM** at rest — nothing sits plaintext
   in the on-disk snapshot.
 - The master key comes from `AURA_CONTEXT_KEY` (base64 of 32 bytes, e.g.
-  `openssl rand -base64 32`). In dev, a key is generated automatically; set it
-  explicitly in production.
+  `openssl rand -base64 32`), else from the key file `/data/context/.masterkey`,
+  which a fresh install generates once. Set `AURA_CONTEXT_KEY` to keep the key
+  apart from the data volume.
+- **The key is never replaced over existing data** (owner decision Q8). A
+  fingerprint of it (`/data/context/.masterkey.fpr`, never the key) records
+  which key sealed the values. If the key is missing, damaged or a different
+  one while sealed values exist, Context is refused (`context-key-unavailable`),
+  `aura status` and diagnose say so, and nothing is overwritten. Recovery:
+  restore the key on the host (the key file or `AURA_CONTEXT_KEY`), or run
+  `aura admin context-key reinit` with your password: the values the lost key
+  protected are archived under `/data/context/archive/`, never deleted, and you
+  set them again.
 - The public KV proxy (`/api/kv/...`) **refuses** the `context:*` namespace, so
   an app can't read another entry's raw value out of band. Context reaches an
   app only as its granted env and through `osClient.context.get`.

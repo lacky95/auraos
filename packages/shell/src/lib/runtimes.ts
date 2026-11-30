@@ -89,7 +89,7 @@ async function installations(deps: RuntimesDeps, record: RuntimeSettingsRecord) 
 
 /** GET: the whole picture for Settings → Runtimes, `aura runtime ls|show` and diagnose. */
 export async function getRuntimes(_ctx: Ctx, deps: RuntimesDeps = liveRuntimesDeps()): Promise<Response> {
-  const { record, trusted } = await deps.mgr.runtimeSettings.read();
+  const { record, trusted, state: policyState } = await deps.mgr.runtimeSettings.read();
   const instances = deps.mgr.getAllInstances();
   const rows = await installations(deps, record);
   // An instance runs on older settings, or on a runtime its installation no longer resolves to: restart to apply.
@@ -132,6 +132,8 @@ export async function getRuntimes(_ctx: Ctx, deps: RuntimesDeps = liveRuntimesDe
   return json({
     default: record.default,
     trusted,
+    // D117.5: failed closed (missing, tampered, unreadable) means container only until `aura admin security reconfirm`.
+    policy: { state: policyState, failedClosed: core.isRuntimePolicyFailedClosed(policyState) },
     useProotEnv: deps.env['AURA_USE_PROOT'] ?? null,
     runtimes,
     installations: rows,

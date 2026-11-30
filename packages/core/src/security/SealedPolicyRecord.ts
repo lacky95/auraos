@@ -4,19 +4,22 @@
  * identity.key, written by compare-and-set. A Valkey writer can delete the
  * record but cannot forge or change it.
  *
- * Shared by the security options (`user:policy:security`) and the Runtime
- * Settings (`user:policy:runtimes`, ARI §9.7): the seal, the MAC check, the
+ * Shared by the security options (`user:policy:security`), the Runtime
+ * Settings (`user:policy:runtimes`, ARI §9.7) and the last valid D94 config
+ * (`user:policy:infra-validated`, D117 OD3): the seal, the MAC check, the
  * report-once of a bad record and the compare-and-set live here once (D36).
  * What the value is, and the defaults a missing or bad record means, are the
  * caller's.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
 import { deriveIdentitySubkey, IdentityKeyError } from '../auth/identityKey.js';
 
 const SET_IF_UNCHANGED = `if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0`;
 
-export type SealedRecordPurpose = 'security-policy' | 'runtime-policy';
+export type SealedRecordPurpose = 'security-policy' | 'runtime-policy' | 'infra-validated';
 
 export interface SealedPolicyRecordOptions<T> {
   /** The Valkey key, in the `user:` namespace. */
@@ -37,6 +40,8 @@ export interface SealedPolicyRecordOptions<T> {
 export interface SealedRead<T> {
   value: T | null;
   stored: string | null;
+  /** Why a stored record gave no value: its MAC or shape failed, or identity.key is unusable (D117.5). */
+  problem?: 'tampered' | 'unreadable';
 }
 
 export class SealedPolicyRecord<T> {
@@ -53,8 +58,8 @@ export class SealedPolicyRecord<T> {
     return JSON.stringify({ v: 1, values: value, mac: this.mac(value).toString('base64url') });
   }
 
-  /** The stored value if the MAC holds, else null. Reports a bad record once. */
-  private unseal(raw: string): T | null {
+  /** The stored value if the MAC holds, else why not. Reports a bad record once. */
+  private unseal(raw: string): { value: T } | { problem: 'tampered' | 'unreadable' } {
     try {
       const o = JSON.parse(raw) as Record<string, unknown>;
       const value = o['v'] === 1 ? this.opts.parse(o['values']) : null;
@@ -62,22 +67,24 @@ export class SealedPolicyRecord<T> {
       const given = Buffer.from(o['mac'], 'base64url');
       const want = this.mac(value);
       if (given.length !== want.length || !timingSafeEqual(given, want)) throw new Error('mac');
-      return value;
+      return { value };
     } catch (err) {
-      if (err instanceof IdentityKeyError) return null;
+      if (err instanceof IdentityKeyError) return { problem: 'unreadable' };
       const digest = createHash('sha256').update(raw).digest('hex');
       if (digest !== this.reportedTamper) {
         this.reportedTamper = digest;
         this.opts.onTampered?.();
       }
-      return null;
+      return { problem: 'tampered' };
     }
   }
 
   /** The trusted value and the stored bytes. A Valkey error throws. */
   async read(): Promise<SealedRead<T>> {
     const stored = await this.opts.redis().get(this.opts.key);
-    return { value: stored ? this.unseal(stored) : null, stored };
+    if (!stored) return { value: null, stored };
+    const v = this.unseal(stored);
+    return 'problem' in v ? { value: null, stored, problem: v.problem } : { value: v.value, stored };
   }
 
   /** Throws before a write when identity.key is unusable. */
@@ -98,4 +105,42 @@ export class SealedPolicyRecord<T> {
     if (written) this.reportedTamper = null;
     return written;
   }
+
+  /**
+   * D117.5 recovery: keep the stored bytes in `dir` (never deleted, checked
+   * after writing), then write `next` by compare-and-set. `written` is false
+   * when someone else changed the record meanwhile.
+   */
+  async quarantineAndReplace(stored: string | null, next: T, dir: string, now: number): Promise<{ written: boolean; quarantined: string | null }> {
+    this.assertKey();
+    let quarantined: string | null = null;
+    if (stored) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const digest = createHash('sha256').update(stored).digest('hex').slice(0, 16);
+      quarantined = join(dir, `${now}-${digest}.json`);
+      writeFileSync(quarantined, stored, { mode: 0o600, flag: 'wx' });
+      if (readFileSync(quarantined, 'utf8') !== stored) throw new Error('quarantine copy differs');
+    }
+    return { written: await this.compareAndSet(stored, next), quarantined };
+  }
 }
+
+/**
+ * D117.5 (RQ1): a sealed record's initialization marker, on the host's data
+ * volume beside identity.key, never in Valkey: after it exists a missing
+ * record is failed closed, so deleting the record never makes it look fresh.
+ */
+export const initMarker = {
+  exists: (file: string): boolean => existsSync(file),
+  /** False when another writer created it first (concurrent initialization): exactly one marker, never rewritten. */
+  write(file: string, key: string, source: string, at: number): boolean {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(file, `${JSON.stringify({ v: 1, key, source, at })}\n`, { mode: 0o600, flag: 'wx' });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw err;
+    }
+  },
+};

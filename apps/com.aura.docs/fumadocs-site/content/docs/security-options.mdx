@@ -19,9 +19,9 @@ aura admin security set <id> <value>
 - **policy**: stored by AuraOS in one sealed record (`user:policy:security`)
   that only the owner changes. A change needs your password in AuraOS's own
   dialog (`fresh`), from Settings or the System Terminal; on the host,
-  `docker exec -it aura-shell aura admin security set …` acts directly. A
-  record that fails its integrity check counts as the defaults, and the audit
-  trail says so.
+  `docker exec -it aura-shell aura admin security set …` acts directly. See
+  **When the security configuration is damaged** below for a record that is
+  missing or fails its integrity check.
 - **env**: set on the host, in `docker-compose.yml` or `.env`, then
   `aura restart os`. Shown here, never set here: the API answers 409 with the
   variable to set.
@@ -53,7 +53,7 @@ A host variable always wins over the stored value.
 | `runtimes` | container and PRoot enabled | record (`user:policy:runtimes`) | Which runtimes apps may run in, the default for apps that name none, each runtime's settings and per-installation overrides. A change applies to an app's next start; an unknown or disabled runtime is refused, never replaced. Settings → Runtimes, or `aura runtime` (Phase 5, the runtime release). |
 | `app-run-as` | per installation | record (`apphost:install:<installationId>`, field `runAs`) | How an installed app's processes run. `app`: as the installation's own app identity (uid 200000+), with no capabilities and `no-new-privileges`; its data belongs to that identity, its source stays root-owned. `root`: as before. Installations from before 5-apps run as root; new installations start as `app` (built-in apps stay root until you flip them). A failed `app` start is never retried as root. A flip that changes the uid moves the app's managed storage (its instance data, App Homes and dev caches; never a Private Home, a mount or another app's data) through the reviewed ownership migration: `aura admin apps run-as <app> app\|root` is a dry run with a digest, `--apply <digest>` (your password) stops the app and the instances that mount its data, applies it journaled, flips and starts them again only after it succeeded. Only entries the previous identity owns change; the flip back restores the earlier migration's journal exactly, then hands what the app created since to root. A failed apply is restored and the app stays stopped; an interrupted one keeps the app from starting until `aura admin apps run-as <app> --recover` restores its journal. No capability is added. `aura admin apps privileges` is the review (Phase 5). |
 | `app-root-execution` | approve | policy | An app may *request* root in its manifest (`execution: { runAs: "root", reason }`); a request is never a grant. `approve`: you approve it with your password in the install or update dialog (shown under **High risk**), or later with `aura admin apps run-as <app> root`. The approval is bound to the installation and that exact config (digest, audited `app.execution-approved`); an update that introduces or expands it asks again. Approved root is runtime root only: no capability, `no-new-privileges`, no Docker socket, no host access; the PRoot runtime refuses it. `refuse`: no root request runs. Either way an app whose request is not approved is installed but does not start ("root execution not approved"). Legacy root installations from before 5-apps are a migration state, listed as such by `aura admin apps privileges`. Phase 5. |
-| `proot-host` | off | env `AURA_USE_PROOT` (docker-compose sets `true`) | Whether the PRoot runtime can run apps at all. On (`true`): PRoot apps run wrapped in PRoot under their own app identity, with a narrowed view: only the shared workspace packages (no other app's source), no `/run/context`, no Docker socket, their App Home and their own `/tmp`. Off (unset or `false`): the PRoot runtime is unavailable and a PRoot app's start fails closed; PRoot never runs an app unwrapped in the AuraOS container (Phase 5). |
+| `proot-host` | off | env `AURA_USE_PROOT`, a deployment decision: Normal layout from the install (`install.sh --proot`, compose.env `AURA_PROOT_HOST`; a new install is off, an older one keeps the PRoot it had, recorded), Developer layout from its docker-compose.yml | Whether the PRoot runtime can run apps at all. On (`true`): PRoot apps run wrapped in PRoot under their own app identity, with a narrowed view: only the shared workspace packages (no other app's source), no `/run/context`, no Docker socket, their App Home and their own `/tmp`. Off (unset or `false`): the PRoot runtime is unavailable and a PRoot app's start fails closed; PRoot never runs an app unwrapped in the AuraOS container (Phase 5). |
 | `runtime-install` | built-in-only | reserved | Runtime modules beyond the built-in container and PRoot (a signed Nexus package run out of process as an ARI driver). Not yet available: only the built-in runtimes exist, and a module whose ARI version is newer than this AuraOS is refused. |
 | `aura-root` | enabled | policy | `enabled`: the owner can open a dedicated root tab (`aura root` in their own Terminal) with the Docker socket in that tab's session only, after a password approval, audited (`root.granted`, `root.ended`). `disabled`: `aura root` is refused. A tab already open stays until it ends (`aura root end`). Phase 5. |
 | `update-channel` | signed | policy | Where release updates come from. `signed`: signed release tags only; a missing, invalid or untrusted signature is refused, and an update never falls back to an unsigned revision. `main`: the unsigned development head, shown as unsigned; a security-update claim in it is ignored. Switching to `main` needs your password and is its own decision, never a side effect of an update. `install.sh` records the channel it installed from. Phase 6 (D71). |
@@ -66,7 +66,97 @@ A host variable always wins over the stored value.
 | `infra-public-roots` | keep | policy | `keep`: the corporate CAs are added to the public roots. `replace`: only the corporate CAs are trusted; the infrastructure config must say `trust.publicRoots: replace` as well. A mismatch is reported by `aura admin infra doctor` and the boot status. Needs `aura restart os`. Phase 6 (D94). |
 | `infra-credential-grants` | none | reserved | Granting an app or a user an infrastructure credential. Not yet available: in the alpha only the installer, the system builders and the updater use them. |
 | `inv.context-protected-keys` | AURA_, APP_, LD_, DOCKER_, OS_API_BASE, PATH, HOME, USER, LOGNAME, SHELL, HOSTNAME, PWD, TERM, COLORTERM, LANG, LC_ALL, NODE_OPTIONS, NODE_PATH, NODE_ENV, PORT, TMPDIR | fixed (invariant) | **Protected Context keys.** A Context key grant for one app installation (`aura grant ctx <app> <KEY\|PREFIX_*>`, D120) never reaches these names: a wildcard such as `TEAM_*` never matches them, and no grant may name them. Entries ending in `_` are prefixes. They are the kernel's own env (`AURA_*`, `APP_*`, `OS_API_BASE`), the identity and process env of a start, and loader hooks; the spawn sets them itself. See [Context](/docs/context). |
-| `access-profile` | open | reserved | Open, or Zero Trust (every app call needs an explicit grant). Not yet available. |
+| `inv.context-key-never-regenerated` | on | fixed (invariant) | **Context master key: never regenerated over existing data** (owner Q8). A new key is made only on a fresh install with no sealed Context. A missing, corrupt or different key while a key fingerprint (`/data/context/.masterkey.fpr`, never the key) or sealed values exist refuses Context (`context-key-unavailable`); nothing is overwritten and `diagnose/context-key-custody` warns. Recovery: restore the key on the host (the key file or `AURA_CONTEXT_KEY`), or `aura admin context-key reinit` (your password), which archives the unreadable values under `/data/context/archive/` and never deletes them. See [Context](/docs/context). |
+| `inv.tool-grants-enforced` | on | fixed (invariant) | **Tool grants are enforced, or no tools are given** (owner Q7). An app gets exactly its granted tools, hardlinked into `/aura/my-tools`; the whole toolchain (`/aura/all-tools`) is never mounted instead. If the data volume cannot hardlink, or the toolchain mirror is not ready yet, a start with tool grants is refused (`tool-allowlist-unenforceable`) and nothing runnable is left behind; an app without tool grants starts with an empty allowlist. No silent fallback, on new and existing installs. |
+| `inv.security-state-not-app-readable` | on | fixed (invariant) | **Security state is not app-readable** (owner OD4). An app reads only the desktop preferences under `/api/kv/os/` (theme, keymap, clock format, locale, time zone). The lock screen, notification settings, app enablement, Nexus sources, sidecar limits and any key not named are refused (403 `os-key-not-readable`). Settings and the shell-control MCP have a few exceptions, per key and only as the built-in system copy, until they get dedicated routes. You (the owner) read every key. |
+| `access-profile` | open | reserved | Zero Trust is the rule: D117 supersedes the earlier "default open" (D26). Every boundary is closed unless an owner decision keeps a default open, and each such default is listed under **Open by decision** below. `open` names that set of listed open defaults; `zero-trust` closes them too. Not yet available as a switch: a later profile preset over this registry. |
+| `nexus.sources` | per source | record (`os:nexus/sources`) | **Nexus sources and registries** (domain policy, owned by Nexus). Where apps are installed from, and the credentials. Changed with `aura nexus source` or in Settings. |
+| `grants.app` | per installation | record (`grant:<subjectKind>:<subjectId>`) | **App permission grants** (domain policy, owned by the grant store). A missing grant denies. `aura grant\|revoke perms`. |
+| `grants.tools` | per installation | record (capability tool grants) | **Tool grants** (domain policy, owned by the capability service): the tools in an app's `/aura/my-tools`. `aura grant\|revoke caps`. |
+| `mounts` | per installation | record (mount records) | **App mounts** (domain policy, owned by the mount manager): another app's files, read-only unless granted writable. `aura mount`. |
+| `grants.context` | per installation | record (grant: `context.read`, `context.key`) | **Context grants** (domain policy, owned by Context and the credential vault). `aura grant ctx` or Settings. |
+| `grants.home-private` | per installation | record (grant: `home.private`) | **Private Home access** (domain policy, owned by the home resolver). Per app, with your approval. |
+| `runtimes.overrides` | per installation | record (`user:policy:runtimes` overrides) | **Per-installation runtime overrides** (domain policy, part of the runtimes record). `aura runtime` or Settings → Runtimes. |
+| `apphost.manifest-hosts` | per installation | record (`apphost:manifest-hosts`) | **Manifest App Host names** the owner accepted (domain policy, owned by the App Host registry). Changed by an app's install or update approval. |
+| `apps.enabled` | per installation | record (`os:app-enabled`) | **Enabled apps** (domain policy, owned by the app manager). `aura enable\|disable app` or Settings → Apps. |
+
+## When the security configuration is damaged
+
+Owner setup seals the first security configuration and leaves a marker beside
+the installation's identity key (`/data/aura/secrets/security-policy.initialized`);
+an existing installation that has an owner gets both once at its first start
+after the update, audited as `security.policy-initialized`. That migration keeps
+the values exactly as they are: an existing valid record byte for byte, or the
+defaults that ran if there was none; nothing is strengthened, weakened or
+normalized. A record that fails its check is not sealed: it stays failed
+closed (below) until you reconfirm it. From then on:
+
+- **Missing, tampered or unreadable:** if the record is deleted, fails its
+  integrity check, or cannot be checked because the identity key is unusable,
+  every option runs at its **fail-closed value**: the strictest one
+  (`access-enforce` enforce, `aura-root` disabled, `fresh-auth-require-https`
+  on, `update-channel` signed, `infra-public-fallback` deny, `app-root-execution`
+  refuse …). Nothing becomes permissive by itself, and deleting the record never
+  makes AuraOS look freshly installed. The desktop, `aura status`,
+  `aura admin security` and the audit trail say so.
+- **Runtime Settings** (`runtimes`) are sealed the same way and written once
+  once an owner exists, by the same rules (`/data/aura/secrets/runtime-policy.initialized`,
+  audited `runtime.policy-initialized`).
+  Deleted, tampered or unreadable, **only the container runtime runs**: no
+  other runtime, no per-app overrides; an app that needs another runtime is
+  refused at its start, never moved. Changes are refused until
+  `aura admin security reconfirm`, which also recovers them (the damaged record
+  is kept under `/data/aura/secrets/runtime-policy.quarantine/`); enable other
+  runtimes and set overrides again afterwards.
+- **`infra-proxy` comes from the infrastructure configuration** (D94 is its
+  one source): the current rendered config if it is intact, else the last
+  valid one AuraOS sealed when it applied it (or the previous render kept for
+  rollback), never a weaker one; `off` only if there never was a valid config.
+  A missing, corrupted or tampered rendered config is reported by
+  `aura admin infra doctor` (check `integrity`); re-apply the config to repair it.
+- **No silent repair:** `aura admin security set` is refused until you
+  reconfirm. Nothing rewrites or resets the record by itself.
+- **Recovery:** `aura admin security reconfirm --reason "<why>"` (your
+  password; with `fresh-auth-require-https` failed closed on, over HTTP that is
+  `aura approve <id>` on the host, or the host operator runs the command on the
+  host, `docker exec -it aura-shell aura admin security reconfirm …`, until
+  `aura master` exists; `aura root` is disabled while failed closed). It is a
+  recovery only: on a valid configuration it changes nothing ("nothing to
+  reconfirm"), and two at once write once. The audit entry names who, where
+  (owner or host operator), the reason, the previous state and the result. The
+  damaged record is kept for review under
+  `/data/aura/secrets/security-policy.quarantine/`, and every option is written
+  at its fail-closed value. Set the permissive options you want again on
+  purpose. If the identity key itself is unusable, the host operator restores
+  `/data/aura/secrets/identity.key` from its backup first.
+
+## Classes (Central Security Registry, D117)
+
+This list is the **Central Security Registry**. Each entry has a class:
+
+- **control**: a security boundary you may deliberately relax or tighten. It has a
+  Zero Trust baseline (`secure`); a value other than that is *weakened*.
+- **deployment**: decided by the host operator at install or deploy time (compose,
+  install config). Shown here, never set here.
+- **invariant**: always enforced, never a switch (source `fixed`).
+- **domain policy**: configuration a domain service owns (grants, mounts, Nexus
+  sources …). Listed here so it can be found; the records stay with their service
+  and are never copied into the registry.
+
+Ids are stable: an id is never renamed or reused. In the code, the place that
+enforces an entry carries `// @security-control <id>` and its unit tests carry
+`// @security-test <id>`; `pnpm security` checks that every entry is linked.
+
+## Open by decision
+
+Zero Trust is the default. These defaults stay open by an owner decision, and are
+listed so they are visible:
+
+| Open default | Option | Decision | Why |
+|---|---|---|---|
+| Password confirmation over plain HTTP | `fresh-auth-require-https` off | D63 | HTTP private-network installs are the normal alpha setup. |
+| The root tab, with your password | `aura-root` enabled | D55 | In-OS break glass with a password, a banner and audit. |
+| Public fallback of the infrastructure config | `infra-public-fallback` allow | D94 | Without an infrastructure config AuraOS behaves as before. |
 
 A full **Security** page in Settings comes later; until then the HTTPS switch
 lives under Users & Identities → Global.

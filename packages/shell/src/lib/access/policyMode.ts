@@ -19,13 +19,21 @@ import * as core from '@aura/core';
 
 export const ACCESS_POLICY_TTL_MS = 2_000;
 
-type PolicyStore = Pick<core.SecurityPolicyStore, 'get'>;
+type PolicyStore = Pick<core.SecurityPolicyStore, 'get'> & Partial<Pick<core.SecurityPolicyStore, 'state'>>;
 
 let current: string | undefined;
 let readAt = 0;
 
 /** The record's value as last read; undefined before the first read (access-mode.mjs: enforce). */
 export const currentAccessPolicy = (): string | undefined => current;
+
+/**
+ * D117.5: the security policy's state as last read (`unreachable`: the read
+ * threw). The desktop warning and `aura status` show anything but `ok` and
+ * `uninitialized`: every option then runs at its fail-closed value.
+ */
+let policyState: core.SecurityPolicyState | 'unreachable' | undefined;
+export const currentSecurityPolicyState = (): core.SecurityPolicyState | 'unreachable' | undefined => policyState;
 let inFlight: Promise<void> | null = null;
 
 /** The record's `access-enforce` value, or `enforce` when it cannot be read. */
@@ -34,8 +42,15 @@ export async function readAccessPolicy(store: () => PolicyStore | null): Promise
     const s = store();
     if (!s) return 'enforce';
     // The record only: the host variable is applied by access-mode.mjs, stricter-only.
+    // @security-control access-enforce
+    if (s.state) {
+      const read = await s.state();
+      policyState = read.state;
+      return String(core.securityPolicyValue(read.policy, core.ACCESS_ENFORCE_OPTION, {}));
+    }
     return String(core.securityPolicyValue(await s.get(), core.ACCESS_ENFORCE_OPTION, {}));
   } catch {
+    policyState = 'unreachable';
     return 'enforce';
   }
 }

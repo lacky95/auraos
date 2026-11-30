@@ -36,6 +36,11 @@
 #   --print-requirements     list what a restricted network must mirror, then stop
 #   --keep-bootstrap-credentials   keep <state-dir>/credentials after the install (D94 O3)
 #   --node-image IMAGE       the Node image the helpers run in when the host has no node >= 20
+#   --bind ADDR              Normal layout: where the shell's port 3000 is published (D117.6): loopback
+#                            (127.0.0.1, this host only), all (0.0.0.0, the network: other devices, an iPad) or
+#                            an IPv4 address. Asked when interactive; unattended without it: loopback
+#   --proot                  Normal layout: allow the proot runtime on this host (D117.7; the shell then runs with
+#                            SYS_PTRACE and seccomp unconfined). Default: off, apps run in containers
 #   --yes, --unattended      never ask; refuse instead of prompting
 #   --patches DIR            refused: install-time patches arrive with Phase 7 (D68)
 #
@@ -58,6 +63,8 @@ CRED_DIR=
 CHECK_ONLY=0
 PRINT_REQ=0
 UNATTENDED=0
+BIND=
+PROOT_HOST=false
 KEEP_CREDS=0
 ACCEPT_SHIPPED=0
 TRUSTED_KEYS=
@@ -87,6 +94,8 @@ while [ $# -gt 0 ]; do
     --print-requirements) PRINT_REQ=1 ;;
     --keep-bootstrap-credentials) KEEP_CREDS=1 ;;
     --node-image) NODE_IMAGE=${2:?}; shift ;;
+    --bind) BIND=${2:?}; shift ;;
+    --proot) PROOT_HOST=true ;;
     --yes|--unattended) UNATTENDED=1 ;;
     --patches) echo "install.sh: --patches: install-time system patches arrive with Phase 7 (D68). --config works today." >&2; exit 64 ;;
     -h|--help) usage ;;
@@ -97,6 +106,21 @@ done
 [ -t 0 ] || UNATTENDED=1
 case $CHANNEL in signed|main) ;; *) echo "install.sh: --channel must be signed or main" >&2; exit 64 ;; esac
 case $MATURITY in alpha|beta|stable) ;; *) echo "install.sh: --maturity must be alpha, beta or stable" >&2; exit 64 ;; esac
+# D117.6: the bind address, validated before anything happens (never a silent fallback to all interfaces).
+bind_addr() {
+  case $1 in loopback) echo 127.0.0.1 ;; all) echo 0.0.0.0 ;; *) echo "$1" ;; esac
+}
+valid_bind() {
+  printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+  for o in $(printf '%s' "$1" | tr . ' '); do [ "$o" -le 255 ] || return 1; done
+}
+if [ "$MODE" = developer ] && { [ -n "$BIND" ] || [ "$PROOT_HOST" = true ]; }; then
+  echo "install.sh: --bind and --proot are Normal layout settings; the Developer layout runs its checkout's docker-compose.yml" >&2; exit 64
+fi
+if [ -n "$BIND" ]; then
+  BIND=$(bind_addr "$BIND")
+  valid_bind "$BIND" || { echo "install.sh: --bind must be loopback, all or an IPv4 address" >&2; exit 64; }
+fi
 
 # ── output: everything also goes to a log, redacted ─────────────────────────
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/auraos-install.XXXXXX")
@@ -328,6 +352,18 @@ if [ "$FAILS" -gt 0 ]; then
 fi
 say "Preflight passed."
 [ "$CHECK_ONLY" = 1 ] && exit 0
+# D117.6 (owner Q12, RQ4): the port binding is an explicit deployment decision (Normal layout).
+if [ "$MODE" = normal ] && [ -z "$BIND" ]; then
+  if [ "$UNATTENDED" = 1 ]; then
+    BIND=127.0.0.1
+    say "Port binding: this host only (127.0.0.1; unattended default). Other devices need --bind all or --bind <address>."
+  else
+    printf 'Who may reach AuraOS on port 3000? [1] this host only (127.0.0.1, default)  [2] the network (all interfaces)  or an IPv4 address: ' >/dev/tty
+    read -r answer </dev/tty || answer=
+    case $answer in ''|1) BIND=127.0.0.1 ;; 2) BIND=0.0.0.0 ;; *) BIND=$answer ;; esac
+    valid_bind "$BIND" || die 64 "not a port binding: $BIND (1, 2 or an IPv4 address)"
+  fi
+fi
 # A fresh install only: the Normal and the Developer layout both name the shell container
 # aura-shell, and replacing a running install is an update (or a deliberate removal), not this.
 docker container inspect aura-shell >/dev/null 2>&1 \
@@ -555,15 +591,18 @@ if [ "$MODE" = normal ]; then
   REL_IMAGE=$(sed -n 's/^ *"shell": "\([^"]*\)".*/\1/p' "$TMP/build.json" | head -1)
   case $REL_IMAGE in aura-shell:*) ;; *) die 1 "the release builder named no shell image for $REL_ID (see the log)" ;; esac
   say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
+  # The deployment decisions (D117.6, D117.7) go into compose.env through release-ctl.sh, its one writer.
   if ! logged docker run --rm --name aura-release-ctl -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
-      -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
+      -e AURA_BIND="$BIND" -e AURA_PROOT_HOST="$PROOT_HOST" -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
     tail -20 "$LOG"
     die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
   fi
   wait_ready
   finish_credentials
   say ""
-  say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at http://<this host>:3000"
+  case $BIND in 0.0.0.0) WHERE='http://<this host>:3000 (all interfaces)' ;; *) WHERE="http://$BIND:3000" ;; esac
+  say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at $WHERE"
+  say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
   say "Owner setup code: docker exec aura-shell aura setup-code"
   say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
   exit 0

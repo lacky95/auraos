@@ -22,7 +22,12 @@
 #
 # compose.env (aura/release/compose.env): COMPOSE_PROJECT_NAME,
 # AURA_APP_DATA_VOLUME (`<project>_aura-app-data`, created by install.sh),
-# AURA_SHELL_IMAGE, AURA_BASE_IMAGE, AURA_RELEASE; optional AURA_PORT.
+# AURA_SHELL_IMAGE, AURA_BASE_IMAGE, AURA_RELEASE; optional AURA_PORT; the
+# deployment decisions AURA_BIND and AURA_PROOT_HOST (D117.6, D117.7: written by
+# install.sh, recorded by release-ctl.sh). The defaults below are only what an
+# install from before D117.6 ran with (all interfaces, PRoot on), until
+# release-ctl.sh records them as its explicit decision at its next env write;
+# a fresh install always names both (unattended: 127.0.0.1, no PRoot).
 services:
   aura-os:
     image: ${AURA_SHELL_IMAGE:?compose.env names the release's shell image}
@@ -33,7 +38,8 @@ services:
     restart: unless-stopped
     command: ["/os/release-entry.sh"]
     ports:
-      - "${AURA_PORT:-3000}:3000"
+      # D117.6 (owner Q12, RQ4): the bind address is a deployment decision (compose.env AURA_BIND).
+      - "${AURA_BIND:-0.0.0.0}:${AURA_PORT:-3000}:3000"
     volumes:
       - aura-app-data:/data
       - type: volume
@@ -54,7 +60,9 @@ services:
       AURA_TOOLCHAIN_DIR: /os/toolchain
       AURA_APP_PORT_START: "4001"
       AURA_APP_PORT_END: "4999"
-      AURA_USE_PROOT: "true"
+      # D117.7 (RQ3): the proot-host deployment setting (compose.env AURA_PROOT_HOST). Off, release-ctl.sh adds
+      # docker-compose.no-proot.yml, which drops SYS_PTRACE and seccomp unconfined below.
+      AURA_USE_PROOT: "${AURA_PROOT_HOST:-true}"
       AURA_DOCKER_NETWORK: aura-net
       AURA_BASE_IMAGE: ${AURA_BASE_IMAGE:?compose.env names the release's base image}
       AURA_SHELL_IMAGE: ${AURA_SHELL_IMAGE}
