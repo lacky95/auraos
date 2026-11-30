@@ -61,6 +61,8 @@ export async function readContext(request: Request, key: string | undefined, dep
   const got = await core.grantedContextValue({
     appId: inst.appId, declared: deps.declared(inst.appId), key, instanceId: inst.instanceId,
     ...(inst.userId ? { userId: inst.userId } : {}),
+    // D120: an OS sidecar's own token never reads a Context key grant of its instance.
+    ...(inst.sidecar ? { keyGrants: false } : {}),
   }, deps.context);
   if ('refused' in got) {
     if (got.refused === 'undeclared') {
@@ -78,7 +80,7 @@ export async function readContext(request: Request, key: string | undefined, dep
 }
 
 /** The live Context read: the registry's declarations, GrantStore, the system Context, the vault, the audit. */
-export function liveContextReadDeps(store: Pick<ContextStore, 'get' | 'resolveEnv'>, signal: ContextReadDeps['signal']): ContextReadDeps {
+export function liveContextReadDeps(store: Pick<ContextStore, 'get' | 'resolveEnv' | 'list'>, signal: ContextReadDeps['signal']): ContextReadDeps {
   const svc = core.getAuthServices();
   return {
     resolve: async (request) => (await import('./auth.ts')).resolveCaller(request),
