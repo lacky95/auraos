@@ -854,9 +854,6 @@ function composeFileDirs(files: readonly string[], workDir: string): string[] {
   return [...new Set(files.filter((f) => !inside(f)).map((f) => f.slice(0, Math.max(f.lastIndexOf('/'), 1))))];
 }
 
-/** Bash single quotes for a value in a generated program. */
-const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
-
 /** The compose file variables of a generated program: every file, in order, as -f arguments. */
 const composeVars = (files: readonly string[]) => `# Every compose file the shell was created from, in order (the container's
 # com.docker.compose.project.config_files label). Never only the first.
