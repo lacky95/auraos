@@ -16,7 +16,7 @@ import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { getSecurityOptions, putSecurityOption, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
-import { accessMode } from '../server/access-mode.mjs';
+import { resolveAccessMode } from '../server/access-mode.mjs';
 import { hostPolicy, desktopHosts } from '../server/host-policy.mjs';
 
 class MemoryApprovals {
@@ -145,23 +145,30 @@ test('registry: every option has a title, a description, a source and the fresh 
     if (o.type === 'enum') assert.ok(o.values?.includes(o.default as string), `${o.id}: default is a value`);
   }
   assert.equal(core.securityOption(core.FRESH_AUTH_REQUIRE_HTTPS)?.default, false, 'D63: off by default');
-  assert.deepEqual([...core.POLICY_OPTION_IDS], [core.FRESH_AUTH_REQUIRE_HTTPS, core.APP_ROOT_EXECUTION_OPTION, core.AURA_ROOT_OPTION],
-    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution');
+  assert.deepEqual([...core.POLICY_OPTION_IDS], [core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.AURA_ROOT_OPTION],
+    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; 2026-11-30: access-enforce');
+  const ae = core.securityOption(core.ACCESS_ENFORCE_OPTION)!;
+  assert.deepEqual([ae.source, ae.default, ae.change, ae.envStricterOnly, [...ae.values!]], ['policy', 'enforce', 'fresh', true, ['off', 'report', 'enforce']],
+    'access-enforce: the owner\'s sealed policy, enforce by default, the password to change, the host only tightens');
   assert.equal(core.securityOption('access-profile')?.source, 'reserved');
   assert.equal(core.securityOption('password-policy')?.record, core.PASSWORD_POLICY_KEY);
 });
 
-test('registry: env values parse as their read points do', () => {
-  for (const raw of [undefined, '', 'off', 'report', 'enforce', ' ENFORCE ', 'bogus']) {
-    const e = { AURA_ACCESS_ENFORCE: raw };
-    const saved = process.env['AURA_ACCESS_ENFORCE'];
-    if (raw === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = raw;
-    try {
-      assert.equal(core.securityEnvValue('access-enforce', e), accessMode(), `access-enforce ${raw}`);
-    } finally {
-      if (saved === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = saved;
+test('registry: access-enforce resolves exactly as its read point (access-mode.mjs): record, env only stricter, fail-closed', () => {
+  for (const stored of [undefined, 'off', 'report', 'enforce']) {
+    for (const raw of [undefined, '', 'off', 'report', 'enforce', ' ENFORCE ', 'bogus']) {
+      const policy = stored === undefined ? {} : { 'access-enforce': stored };
+      const got = option(core.resolveSecurityOptions(policy, { AURA_ACCESS_ENFORCE: raw }), 'access-enforce').value;
+      assert.equal(got, resolveAccessMode(stored, raw).mode, `record ${stored}, env ${raw}`);
     }
   }
+  for (const raw of [undefined, '', 'off', 'report', 'bogus']) {
+    assert.equal(option(core.resolveSecurityOptions({}, { AURA_ACCESS_ENFORCE: raw }), 'access-enforce').value, 'enforce', `no record, env ${raw}: enforce`);
+  }
+  const weaker = option(core.resolveSecurityOptions({ 'access-enforce': 'report' }, { AURA_ACCESS_ENFORCE: 'off' }), 'access-enforce');
+  assert.deepEqual([weaker.value, weaker.effectiveSource, weaker.envIgnored], ['report', 'policy', true], 'a weaker host value is ignored');
+  const tighter = option(core.resolveSecurityOptions({ 'access-enforce': 'off' }, { AURA_ACCESS_ENFORCE: 'enforce' }), 'access-enforce');
+  assert.deepEqual([tighter.value, tighter.effectiveSource], ['enforce', 'env AURA_ACCESS_ENFORCE'], 'a stricter host value wins');
   for (const raw of [undefined, 'enforce', 'report', 'bogus']) {
     assert.equal(core.securityEnvValue('host-policy', { AURA_HOST_POLICY: raw }), hostPolicy({ AURA_HOST_POLICY: raw }), `host-policy ${raw}`);
   }
@@ -180,7 +187,7 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
   assert.equal(option(list, 'access-profile').effectiveSource, 'reserved');
-  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['fresh-auth-require-https', 'app-root-execution', 'aura-root']);
+  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['fresh-auth-require-https', 'access-enforce', 'app-root-execution', 'aura-root']);
   assert.deepEqual([option(list, 'aura-root').value, option(list, 'aura-root').effectiveSource], ['enabled', 'default']);
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);
 });
@@ -215,10 +222,10 @@ test('store: sealed in the private user: namespace; a tampered record means the 
   assert.deepEqual(await store.get(), {});
   assert.equal(tampered, 1, 'reported once');
   kv.data.set(core.SECURITY_POLICY_KEY, JSON.stringify({ v: 1, values: { 'access-enforce': 'off' }, mac: raw.mac }));
-  assert.deepEqual(await store.get(), {}, 'an env option is never stored');
+  assert.deepEqual(await store.get(), {}, 'a forged access-enforce off is the default (enforce)');
   assert.equal(tampered, 2);
 
-  await assert.rejects(store.set('access-enforce', 'off'), /not stored by AuraOS/);
+  await assert.rejects(store.set('lifecycle-strict', 'warn'), /not stored by AuraOS/);
   await assert.rejects(store.set('nope', true), /unknown security option/);
   await assert.rejects(store.set(core.FRESH_AUTH_REQUIRE_HTTPS, 'maybe'), /invalid value/);
   // The owner's write re-seals over the tampered record.
@@ -279,9 +286,9 @@ test('route: the System Terminal asks too; the host operator acts directly', asy
 
 test('route: env, record and reserved options are not written here; bad input is refused before asking', async () => {
   caller = OPERATOR;
-  const env409 = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'enforce' }), deps()));
+  const env409 = await read(await putSecurityOption(req('PUT', { id: 'lifecycle-strict', value: 'strict' }), deps()));
   assert.deepEqual([env409.status, env409.body.error], [409, 'set-on-host']);
-  assert.match(env409.body.message, /AURA_ACCESS_ENFORCE in compose\/\.env, then restart/);
+  assert.match(env409.body.message, /AURA_LIFECYCLE_STRICT in compose\/\.env, then restart/);
   assert.equal((await putSecurityOption(req('PUT', { id: 'password-policy', value: true }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'access-profile', value: 'zero-trust' }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'nope', value: true }), deps())).status, 404);
@@ -314,4 +321,64 @@ test('docs: the Security options page lists every option with its default and so
     if (o.env) assert.ok(row.source.includes(o.env), `${o.id}: names ${o.env}`);
     if (o.source !== 'record') assert.equal(row.def, shown(o.default), `${o.id}: default`);
   }
+});
+
+// ── access-enforce (access-enforcement incident, owner 2026-11-30) ──────────
+
+test('route: access-enforce off/report is the owner\'s deliberate choice: the password, a plain warning, an audit row, applied at once', async () => {
+  let applied = 0;
+  const d = { ...deps(), applied: async () => { applied += 1; } };
+  for (const value of ['report', 'off']) {
+    const ask = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }), d));
+    assert.equal(ask.status, 202);
+    assert.equal(ask.body.level, 'fresh', 'the password');
+    assert.match(ask.body.display.details[0], /WITHOUT authentication/);
+    assert.equal((await approvals.approve(ask.body.approvalId, CLICK_OWNER)).ok, false, 'one click is not enough');
+    assert.equal((await approvals.approve(ask.body.approvalId, FRESH_OWNER)).ok, true);
+    const done = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }, { 'x-aura-approval': ask.body.approvalId }), d));
+    assert.deepEqual([done.status, done.body.option.value, done.body.option.effectiveSource], [200, value, 'policy']);
+    assert.equal(audits.at(-1)?.action, 'security.option-changed');
+    assert.equal(audits.at(-1)?.opts.target, 'security:access-enforce');
+  }
+  assert.equal(applied, 2, 'each change reaches the next request (policyMode refresh)');
+  // `aura admin security set access-enforce off` sends a boolean false.
+  caller = OPERATOR;
+  const off = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value: false }), d));
+  assert.equal(off.status, 200);
+  assert.equal(off.body.option.value, 'off');
+});
+
+test('route: a host AURA_ACCESS_ENFORCE does not block the owner\'s record, and only ever tightens it', async () => {
+  caller = OPERATOR;
+  env = { AURA_ACCESS_ENFORCE: 'enforce' };
+  const r = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'report' }), deps()));
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.option.value, r.body.option.effectiveSource], ['enforce', 'env AURA_ACCESS_ENFORCE']);
+  env = { AURA_ACCESS_ENFORCE: 'off' };
+  const g = await read(await getSecurityOptions(req('GET'), deps()));
+  assert.deepEqual([option(g.body.options, 'access-enforce').value, option(g.body.options, 'access-enforce').envIgnored], ['report', true]);
+});
+
+test('policyMode: the record\'s value reaches the read point; no store, a throwing store or no record is enforce', async () => {
+  const { readAccessPolicy } = await import('../src/lib/access/policyMode.ts');
+  assert.equal(await readAccessPolicy(() => null), 'enforce');
+  assert.equal(await readAccessPolicy(() => ({ get: async () => { throw new Error('kv down'); } })), 'enforce');
+  assert.equal(await readAccessPolicy(() => ({ get: async () => ({}) })), 'enforce');
+  assert.equal(await readAccessPolicy(() => ({ get: async () => ({ 'access-enforce': 'off' }) })), 'off');
+  const prev = process.env['AURA_ACCESS_ENFORCE'];
+  process.env['AURA_ACCESS_ENFORCE'] = 'report';
+  try {
+    assert.equal(await readAccessPolicy(() => ({ get: async () => ({ 'access-enforce': 'off' }) })), 'off', 'the record alone: the read point applies the host value');
+  } finally { if (prev === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prev; }
+});
+
+test('the switch management routes keep their rule in every access mode (guard)', () => {
+  const routes = ROUTE_ACCESS_MANIFEST.routes;
+  const guarded = (route: string, method: string) => (routes[route]?.methods as Record<string, { guard?: string }> | undefined)?.[method]?.guard;
+  for (const [route, method] of [
+    ['/api/admin/security-options', 'GET'], ['/api/admin/security-options', 'PUT'],
+    ['/api/approvals', 'GET'], ['/api/approvals', 'POST'], ['/api/approvals/[id]', 'GET'], ['/api/approvals/[id]/[decision]', 'POST'],
+    ['/api/approvals/blocked/[appId]', 'DELETE'], ['/api/auth/password', 'POST'], ['/api/auth/password-policy', 'PUT'],
+    ['/api/auth/account', 'GET'], ['/api/auth/sessions/revoke-others', 'POST'],
+  ] as const) assert.equal(guarded(route, method), 'rule', `${method} ${route}`);
 });

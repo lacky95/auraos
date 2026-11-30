@@ -59,10 +59,24 @@ export function registerStatus(program: Command): void {
           systemMode = m.mode === 'developer' ? color.yellow('developer') : `normal${m.normalEnforced ? '' : color.dim(' (recorded; enforced from Phase 6)')}`;
         } catch { /* not the owner's */ }
       }
+      // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
+      let accessLine = '-';
+      if (shellOk) {
+        try {
+          const r = await api.get<{ options: Array<{ id: string; value: unknown; effectiveSource: string }> }>('/api/admin/security-options');
+          const o = r.options.find((x) => x.id === 'access-enforce');
+          if (o) {
+            accessLine = o.value === 'enforce'
+              ? color.green('enforce')
+              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — routes without their own check are reachable without authentication; aura admin security set access-enforce enforce`);
+          }
+        } catch { /* not the owner's */ }
+      }
 
       console.log(color.bold('AuraOS') + ' ' + color.dim('v0.1.0'));
       console.log('  Shell:        ' + (shellOk ? color.green(shellUrl()) : color.red(`${shellUrl()} (unreachable)`)));
       console.log(`  System mode:  ${systemMode}`);
+      console.log(`  Access:       ${accessLine}`);
       console.log(`  Apps:         ${installed} installed, ${running} running (${instances} instances, ${activities} activities)`);
       console.log(`  Toolchain:    ${toolchain}/bin (${toolchainBins} binaries)`);
       console.log(`  Base-Rootfs:  ${rootfs} (${dirSize(rootfs)})`);
