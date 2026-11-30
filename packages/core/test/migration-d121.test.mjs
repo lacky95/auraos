@@ -319,3 +319,43 @@ test('D121 O11 resume refuses another plan digest', async () => {
   await assert.rejects(run(dir, { id: made.id, planDigest: '0'.repeat(32), ops: f.ops, ...opts }), /not the approved/);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, checks, guard, a decision per ambiguous item) and records it once', async () => {
+  const { acceptMigration, migrationStatus, verifiedReport } = await import('../dist/runtimes/container/migration.js');
+  const f = legacy();
+  const { dir, made } = setup(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  const rep = await report(dir, { id: made.id, ops: f.ops });
+  // The new installation's /data: what the job wrote onto the new volume.
+  const data = mkdtempSync(join(tmpdir(), 'd121-new-'));
+  for (const [p, x] of f.st.volumes.get(`aura-${SCOPE}_aura-app-data`).files) { mkdirSync(join(data, p, '..'), { recursive: true }); writeFileSync(join(data, p), x); }
+  const st = migrationStatus(data);
+  assert.deepEqual(st.map((s) => [s.journalId, s.state, s.report?.reportDigest, s.acceptance]), [[made.id, 'applied', rep.reportDigest, null]]);
+  assert.ok(verifiedReport(st[0].report), 'the job\'s digest recomputes in the kernel (one canon)');
+  const req = { journalId: made.id, reportDigest: rep.reportDigest, decisions: { 'container:zz': 'manual-removal' }, actor: 'user:u-1' };
+  assert.throws(() => acceptMigration(data, { ...req, decisions: {} }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-decisions');
+  assert.throws(() => acceptMigration(data, { ...req, decisions: { 'container:zz': 'delete' } }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-decisions');
+  assert.throws(() => acceptMigration(data, { ...req, reportDigest: '0'.repeat(32) }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-report-changed');
+  assert.throws(() => acceptMigration(data, req, { guard: 'duplicate-identity' }), (e) => e.code === 'runtime-migration-guard');
+  // A tampered report (a failed check flipped to ok) no longer verifies.
+  const rf = join(data, MIGRATION_DIR, `${made.id}.report.json`);
+  const orig = readFileSync(rf, 'utf8');
+  writeFileSync(rf, orig.replace('"generatedAt"', '"x": 1, "generatedAt"'));
+  assert.throws(() => acceptMigration(data, req, { guard: 'ok' }), (e) => e.code === 'runtime-migration-report-changed');
+  writeFileSync(rf, orig);
+  const rec = acceptMigration(data, req, { guard: 'ok', now: () => 0 });
+  assert.equal(rec.permission, 'runtime.migration.accept');
+  assert.equal(rec.actor, 'user:u-1');
+  assert.deepEqual(rec.decisions, { 'container:zz': 'manual-removal' });
+  assert.equal(acceptMigration(data, req, { guard: 'ok' }).again, true, 'the same report again: the existing record');
+  assert.throws(() => acceptMigration(data, { ...req, reportDigest: 'f'.repeat(32) }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-accepted');
+  // The job's finalize reads exactly this record.
+  f.st.volumes.get(`aura-${SCOPE}_aura-app-data`).files.set(`${MIGRATION_DIR}/${made.id}.accepted.json`, readFileSync(join(data, MIGRATION_DIR, `${made.id}.accepted.json`), 'utf8'));
+  assert.equal((await finalize(dir, { id: made.id, ops: f.ops })).state, 'finalized');
+  // A journal that is not applied cannot be accepted.
+  const jf = join(data, MIGRATION_DIR, `${made.id}.json`);
+  rmSync(join(data, MIGRATION_DIR, `${made.id}.accepted.json`));
+  writeFileSync(jf, readFileSync(jf, 'utf8').replace('"state": "applied"', '"state": "failed"'));
+  assert.throws(() => acceptMigration(data, req, { guard: 'ok' }), (e) => e.code === 'runtime-migration-not-ready');
+  rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
+});

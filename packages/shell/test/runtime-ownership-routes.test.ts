@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '@aura/core';
-import { getOwnership, postAdopt, postGc, type OwnershipDeps } from '../src/lib/runtimeOwnership.ts';
+import { getMigrations, getOwnership, postAdopt, postGc, postMigrationAccept, type OwnershipDeps } from '../src/lib/runtimeOwnership.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 
 const OWN = '11111111-2222-4333-8444-555555555555';
@@ -107,8 +107,42 @@ test('D121 gc run (D124): the plan id goes through the owner boundary (fresh, ru
 });
 
 test('D121 ownership routes: owner reads in the manifest', () => {
-  for (const [path, method] of [['/api/admin/runtimes/ownership', 'GET'], ['/api/admin/runtimes/ownership/adopt', 'POST'], ['/api/admin/runtimes/ownership/gc', 'POST']] as const) {
+  for (const [path, method] of [['/api/admin/runtimes/ownership', 'GET'], ['/api/admin/runtimes/ownership/adopt', 'POST'], ['/api/admin/runtimes/ownership/gc', 'POST'], ['/api/admin/runtimes/ownership/migration', 'GET'], ['/api/admin/runtimes/ownership/migration', 'POST']] as const) {
     const row = (ROUTE_ACCESS_MANIFEST.routes as Record<string, { methods: Record<string, unknown> }>)[path];
     assert.ok(row?.methods[method], `${method} ${path}`);
   }
+});
+
+test('D121 O11 migration acceptance (D124): checked before asking, then the owner boundary (fresh, runtime.migration.accept, bound to report + decisions), then the runtime; acceptance and each decision audited', async () => {
+  const J = 'd121-0123456789ab';
+  const DIG = 'b'.repeat(32);
+  const { d, seen } = deps();
+  const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
+  const report = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true,
+    checks: [{ id: 'completion', ok: true, detail: '' }], ambiguous: [{ ref: 'container:zz', name: 'aura-old', kind: 'instance', reason: 'unlabelled', why: 'w', decisions: ['adopt', 'manual-removal'] }], reportDigest: DIG } as core.MigrationReport;
+  group.migrations = async () => [{ journalId: J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null }];
+  group.acceptMigration = async (req) => { seen.push({ op: 'accept', arg: req }); return { v: 1, journalId: J, planDigest: 'p'.repeat(32), reportDigest: req.reportDigest, acceptedAt: 't', actor: req.actor, permission: 'runtime.migration.accept', decisions: req.decisions }; };
+  const got = await (await getMigrations(ctx(), d)).json() as { runtimes: Array<{ runtime: string; migrations: unknown[] }> };
+  assert.deepEqual(got.runtimes.map((r) => [r.runtime, r.migrations.length]), [['container', 1]]);
+  const asked: Array<{ level: string; payload: unknown }> = [];
+  const audits: Array<{ action: string; detail: Record<string, unknown> }> = [];
+  const actor = { by: { kind: 'user', userId: 'default' }, detail: {} };
+  const allowing = { ...d, ownerAction: async (_c: unknown, req: { level: string; payload: unknown }) => { asked.push(req); return actor; }, audit: async (_a: unknown, action: string, opts: { detail: Record<string, unknown> }) => { audits.push({ action, detail: opts.detail }); } } as unknown as OwnershipDeps;
+  // Another report than the reviewed one: refused before any approval is asked.
+  assert.equal((await postMigrationAccept(ctx({ journalId: J, reportDigest: 'c'.repeat(32), decisions: {} }), allowing)).status, 409);
+  assert.equal((await postMigrationAccept(ctx({ journalId: 'd121-ffffffffffff', reportDigest: DIG, decisions: {} }), allowing)).status, 404);
+  assert.equal(asked.length, 0);
+  const body = { journalId: J, reportDigest: DIG, decisions: { 'container:zz': 'adopt' } };
+  const refusing = { ...allowing, ownerAction: async () => new Response('{}', { status: 202 }) } as unknown as OwnershipDeps;
+  assert.equal((await postMigrationAccept(ctx(body), refusing)).status, 202);
+  assert.equal(seen.filter((s) => s.op === 'accept').length, 0, 'no runtime write before authorization');
+  const r = await postMigrationAccept(ctx(body), allowing);
+  assert.equal(r.status, 200);
+  assert.equal(asked[0]!.level, 'fresh');
+  assert.deepEqual(asked[0]!.payload, { runtimeMigration: { permission: 'runtime.migration.accept', journalId: J, reportDigest: DIG, decisions: { 'container:zz': 'adopt' } } });
+  assert.equal((seen.find((s) => s.op === 'accept')!.arg as { actor: string }).actor, 'user:default');
+  assert.deepEqual(audits.map((a) => [a.action, a.detail['ref'] ?? null]), [['runtime.migration.accepted', null], ['runtime.migration.ambiguous-decision', 'container:zz']]);
+  // The runtime's refusal code is answered, never a 500.
+  group.acceptMigration = async () => { throw Object.assign(new Error('the report has failed checks'), { code: 'runtime-migration-not-ready' }); };
+  assert.equal((await postMigrationAccept(ctx(body), allowing)).status, 409);
 });

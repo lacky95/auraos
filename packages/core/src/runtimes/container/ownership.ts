@@ -32,6 +32,7 @@ import {
 import { containerName, sidecarContainerName } from './names.js';
 import { RuntimeOwnershipError } from '../types.js';
 import { containerGc, type GcDockerCli } from './gc.js';
+import { acceptMigration, migrationStatus } from './migration.js';
 
 // ─── Scope and physical names (D-3) ──────────────────────────────────────────
 
@@ -644,6 +645,7 @@ export function containerOwnership(deps: ContainerOwnershipDeps): RuntimeOwnersh
     ...(deps.selfRole ? { selfRole: deps.selfRole } : {}),
   });
   // D-10: GC is this runtime's own member of the group (one instance per module: the orphan miss counts).
+  const dataDir = () => deps.dataDir?.() ?? process.env['AURA_DATA_DIR'] ?? '/data';
   const collector = containerGc({ resolver, engine, ...(deps.gcDocker ? { docker: deps.gcDocker } : {}), ...(deps.now ? { now: deps.now } : {}) });
   return {
     gc: collector.gc,
@@ -654,9 +656,12 @@ export function containerOwnership(deps: ContainerOwnershipDeps): RuntimeOwnersh
     // The kernel's live records plus the persisted ones: legacy survivors are not adopted (F1), so the
     // kernel's instance list alone never names them.
     inventory: async (req) => {
-      const persisted = persistedEvidence(deps.dataDir?.() ?? process.env['AURA_DATA_DIR'] ?? '/data');
+      const persisted = persistedEvidence(dataDir());
       return resolver().inventory({ ...req, evidence: mergeEvidence(req.evidence, persisted) });
     },
+    // O11: the switch job's journal mirror + acceptance report on this data volume; the owner's acceptance.
+    migrations: async () => migrationStatus(dataDir()),
+    acceptMigration: async (req) => acceptMigration(dataDir(), req, { guard: resolver().guard().state, ...(deps.now ? { now: deps.now } : {}) }),
   };
 }
 

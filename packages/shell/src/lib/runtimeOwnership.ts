@@ -20,6 +20,14 @@
  *                                                   requirement; each deleted/failed item audited with the
  *                                                   real actor; a changed state refuses: preview again)
  *
+ *   GET  /api/admin/runtimes/ownership/migration      the D-4 switch journals on this data volume with their
+ *                                                   acceptance report and acceptance (`aura runtime migration`)
+ *   POST /api/admin/runtimes/ownership/migration  {journalId, reportDigest, decisions}  the owner's explicit
+ *                                                   acceptance of exactly that report (O11, OQ-11 (a); D124
+ *                                                   `runtime.migration.accept` through `ownerAction`, fresh
+ *                                                   authentication; one decision per ambiguous resource,
+ *                                                   each audited with the real actor). Never inferred.
+ *
  * Reads are the owner's (route manifest). Nothing here changes a resource;
  * the apply paths will take a fresh owner action bound to the plan id (D49),
  * revalidate, journal and audit (`runtime.adopt.*`, `runtime.gc.*`).
@@ -146,4 +154,64 @@ export async function postGc(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps())
     audit: (action, outcome, detail) => audit(actor, action, { target: `runtime:${String(detail['runtime'])}`, outcome, detail: { ...detail, permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.gc } }),
   }, { instanceIds, cause: 'manual', planId });
   return json({ results }, results.some((r) => r.refused) ? 409 : 200);
+}
+
+/** GET migration: each runtime's switch journals (with report and acceptance), read-only. */
+export async function getMigrations(_ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps()): Promise<Response> {
+  return json({ runtimes: await each(deps, undefined, async (g, id) => ({ runtime: id, migrations: g.migrations ? await g.migrations() : [] })) });
+}
+
+const MIGRATION_ERRORS: Record<string, number> = {
+  'runtime-migration-unknown': 404, 'runtime-migration-not-ready': 409, 'runtime-migration-report-changed': 409,
+  'runtime-migration-decisions': 400, 'runtime-migration-accepted': 409, 'runtime-migration-guard': 409,
+};
+
+/**
+ * POST migration: `{journalId, reportDigest, decisions: {<ref>: 'adopt'|'manual-removal'}, runtime?}` — the owner
+ * accepts exactly the report they reviewed. Checks first (nothing asked for a report that cannot be accepted),
+ * then the D124 owner boundary binds the approval to journal, report and decisions; the runtime re-checks and
+ * records; the acceptance and every decision are audited with the real actor.
+ */
+export async function postMigrationAccept(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps()): Promise<Response> {
+  const body = await readBody(ctx);
+  if (body instanceof Response) return body;
+  const { journalId, reportDigest, decisions, runtime = 'container' } = body as Record<string, unknown>;
+  const decided = decisions ?? {};
+  if (typeof journalId !== 'string' || typeof reportDigest !== 'string' || !/^[0-9a-f]{32}$/.test(reportDigest) || typeof runtime !== 'string'
+    || !decided || typeof decided !== 'object' || Array.isArray(decided) || !Object.values(decided).every((v) => typeof v === 'string')) {
+    return json({ error: 'invalid-request', message: 'expected { journalId, reportDigest: <the report digest of aura runtime migration>, decisions: { <ref>: "adopt" | "manual-removal" } }' }, 400);
+  }
+  if (!deps.ownerAction || !deps.audit) return notYet('aura runtime migration accept');
+  const target = owners(deps, runtime).find((o) => typeof o.group.acceptMigration === 'function' && typeof o.group.migrations === 'function');
+  if (!target) return notYet(`migration acceptance on runtime ${runtime}`);
+  const st = (await target.group.migrations!()).find((m) => m.journalId === journalId);
+  if (!st) return json({ error: 'runtime-migration-unknown', message: `no switch journal ${journalId} on this installation` }, 404);
+  if (st.report?.reportDigest !== reportDigest) return json({ error: 'runtime-migration-report-changed', message: 'the acceptance report is not the one you reviewed: run aura runtime migration again' }, 409);
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', level: 'fresh',
+    payload: { runtimeMigration: { permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.migrationAccept, journalId, reportDigest, decisions: decided } },
+    title: `Accept the runtime migration ${journalId}`,
+    details: [
+      `Report ${reportDigest.slice(0, 12)}: ${st.report.checks.map((c) => `${c.id} ${c.ok ? 'ok' : 'FAILED'}`).join(', ')}.`,
+      'After acceptance there is no rollback to the legacy installation: fixes roll forward, a D70 restore is the last resort.',
+      `Ambiguous resources: ${Object.entries(decided as Record<string, string>).map(([r, d]) => `${r} → ${d}`).join(', ') || 'none'}.`,
+    ],
+  });
+  if (actor instanceof Response) return actor;
+  let rec: core.MigrationAcceptance & { again?: boolean };
+  try {
+    rec = await target.group.acceptMigration!({ journalId, reportDigest, decisions: decided as Record<string, core.AmbiguousDecision>, actor: actor.by.kind === 'user' ? `user:${actor.by.userId}` : 'operator' });
+  } catch (e) {
+    const code = (e as { code?: string }).code ?? '';
+    if (code in MIGRATION_ERRORS) return json({ error: code, message: (e as Error).message }, MIGRATION_ERRORS[code]);
+    throw e;
+  }
+  if (!rec.again) {
+    const detail = { runtime: target.id, journalId, planDigest: rec.planDigest, reportDigest, permission: rec.permission };
+    await deps.audit(actor, core.RUNTIME_MIGRATION_AUDIT.accepted, { target: `runtime:${target.id}`, outcome: 'ok', detail });
+    for (const [ref, decision] of Object.entries(rec.decisions)) {
+      await deps.audit(actor, core.RUNTIME_MIGRATION_AUDIT.decision, { target: `runtime:${target.id}`, outcome: 'ok', detail: { ...detail, ref, decision } });
+    }
+  }
+  return json({ acceptance: rec });
 }

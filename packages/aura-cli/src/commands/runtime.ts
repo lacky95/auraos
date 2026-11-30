@@ -25,6 +25,9 @@
  *                                           `--apply <plan-id>` is refused until Phase 8 stream 8.O
  *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; `--apply <plan-id>` runs
  *                                           exactly that plan (owner, fresh; D124 runtime.gc.run)
+ *   aura runtime migration [-o json]        D121 O11: the D-4 switch journals with their acceptance report;
+ *                                           `--accept <id> --report <digest> --decide <ref>=adopt|manual-removal`
+ *                                           the owner's explicit acceptance (fresh; D124 runtime.migration.accept)
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
@@ -464,6 +467,48 @@ async function gc(o: { dryRun?: boolean; apply?: string; runtime?: string; outpu
   console.log(color.dim('\nA dry run changes nothing; persistent volumes, images, foreign and ambiguous resources are never collected.'));
 }
 
+interface MigrationView {
+  journalId: string; state: string; planDigest: string; steps: string[];
+  report: { reportDigest: string; ok: boolean; generatedAt: string; checks: Array<{ id: string; ok: boolean; detail: string }>;
+    ambiguous: Array<{ ref: string; name: string; kind: string; reason: string; why: string }> } | null;
+  acceptance: { acceptedAt: string; actor: string; reportDigest: string; decisions: Record<string, string> } | null;
+}
+
+async function migration(o: { accept?: string; report?: string; decide?: string[]; output: string }): Promise<void> {
+  if (o.accept) {
+    if (!o.report) fail('--accept <journal-id> needs --report <digest>: the exact report you reviewed (aura runtime migration)');
+    const decisions: Record<string, string> = {};
+    for (const d of o.decide ?? []) {
+      const m = /^(.+)=(adopt|manual-removal)$/.exec(d);
+      if (!m) fail(`--decide ${d}: expected <ref>=adopt or <ref>=manual-removal`);
+      decisions[m![1]!] = m![2]!;
+    }
+    const r = await change('migration --accept', () => api.post<{ acceptance: { acceptedAt: string; reportDigest: string } }>(`${ROUTE}/ownership/migration`, { journalId: o.accept, reportDigest: o.report, decisions }));
+    if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+    ok(`migration ${o.accept} accepted (report ${r.acceptance.reportDigest.slice(0, 12)}, ${r.acceptance.acceptedAt}); the switch job's finalize may now end the rollback window`);
+    return;
+  }
+  const r = await change('migration', () => api.get<{ runtimes: Array<{ runtime: string; migrations: MigrationView[] } | Unavailable> }>(`${ROUTE}/ownership/migration`));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const rt of r.runtimes) {
+    if (isUnavailable(rt)) { console.log(color.yellow(`${rt.runtime}: ${rt.message}`)); process.exitCode = 1; continue; }
+    if (!rt.migrations.length) { console.log(color.dim(`${rt.runtime}: no runtime migration on this installation`)); continue; }
+    for (const m of rt.migrations) {
+      console.log(color.bold(`${rt.runtime} ${m.journalId}`) + color.dim(` ${m.state}: ${m.steps.join(', ')}`));
+      if (!m.report) { console.log(color.dim('  no acceptance report yet (release-ctl.sh migrate-d121 <release> report --id ' + m.journalId + ')')); continue; }
+      console.log(indent(table(m.report.checks.map((c) => ({ CHECK: c.id, OK: c.ok ? 'yes' : 'NO', DETAIL: c.detail })))));
+      if (m.report.ambiguous.length) {
+        console.log('  Ambiguous resources (never touched; decide each):');
+        console.log(indent(table(m.report.ambiguous.map((a) => ({ REF: shortRef(a.ref), NAME: a.name, KIND: a.kind, REASON: a.reason, WHY: a.why })))));
+      }
+      if (m.acceptance) console.log(color.green(`  accepted ${m.acceptance.acceptedAt} by ${m.acceptance.actor} (report ${m.acceptance.reportDigest.slice(0, 12)})`));
+      else if (m.report.ok && m.state === 'applied') {
+        console.log(color.dim(`  accept it: aura runtime migration --accept ${m.journalId} --report ${m.report.reportDigest}${m.report.ambiguous.map((a) => ` --decide ${a.ref}=<adopt|manual-removal>`).join('')}`));
+      }
+    }
+  }
+}
+
 export function registerRuntime(program: Command): void {
   const rt = program
     .command('runtime')
@@ -484,6 +529,7 @@ export function registerRuntime(program: Command): void {
       '  aura runtime ownership',
       '  aura runtime adopt --legacy --preview',
       '  aura runtime gc --dry-run',
+      '  aura runtime migration',
     ].join('\n'));
 
   rt.command('ls').description('List the runtimes: enabled, default, health, apps and instances.')
@@ -599,6 +645,13 @@ export function registerRuntime(program: Command): void {
     .option('--runtime <id>', 'Only this runtime')
     .option('-o, --output <fmt>', 'table | json', 'table'))
     .action(async (o: { dryRun?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => gc(o));
+
+  rt.command('migration').description('D121: the runtime migration of this installation onto its own scoped resources (journal, acceptance report); --accept is your explicit acceptance of exactly one report. Nothing is accepted otherwise.')
+    .option('--accept <journal-id>', 'Accept this migration (owner approval, fresh); afterwards there is no rollback to the legacy installation')
+    .option('--report <digest>', 'With --accept: the report digest you reviewed')
+    .option('--decide <ref=decision...>', 'With --accept: for every ambiguous resource, adopt or manual-removal')
+    .option('-o, --output <fmt>', 'table | json', 'table')
+    .action(async (o: { accept?: string; report?: string; decide?: string[]; output: string }) => migration(o));
 
   rt.command('migrate').description('The open runtime migration decisions (D75): apps that do not start until you decide.')
     .option('--adopt-default <app>', 'Run the app on the default runtime (recommended)')

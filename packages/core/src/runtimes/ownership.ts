@@ -505,6 +505,69 @@ export const RUNTIME_OWNERSHIP_PERMISSIONS = Object.freeze({
   migrationAccept: 'runtime.migration.accept',
 } as const);
 
+// ─── D-4 migration acceptance (O11, OQ-11 (a), OQ-13 (a)) ─────────────────────
+//
+// The switch job (os/release/migrate-d121.mjs) writes its journal mirror and the acceptance report onto the
+// new data volume; the owner accepts EXACTLY that report through the kernel (permission
+// `runtime.migration.accept`, fresh authentication, one decision per ambiguous resource); the runtime writes
+// the acceptance record the job's `finalize` requires. Never inferred from a green report.
+
+/** The owner's per-item decision on an ambiguous resource nothing references (OQ-13 (a)). */
+export const AMBIGUOUS_DECISIONS = Object.freeze(['adopt', 'manual-removal'] as const);
+export type AmbiguousDecision = typeof AMBIGUOUS_DECISIONS[number];
+
+export interface MigrationCheck { id: string; ok: boolean; detail: string }
+
+/** The acceptance report (completion, integrity, ownership, readiness, rollback availability + ambiguous items). */
+export interface MigrationReport {
+  v: 1;
+  journalId: string;
+  planDigest: string;
+  inventoryId: string;
+  systemId: string;
+  release: string;
+  generatedAt: string;
+  checks: MigrationCheck[];
+  ok: boolean;
+  ambiguous: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: string; why: string; state?: string; decisions: AmbiguousDecision[] }>;
+  /** `runtimeOwnershipDigest` of every other field: what the owner's approval binds. */
+  reportDigest: string;
+}
+
+export interface MigrationAcceptance {
+  v: 1;
+  journalId: string;
+  planDigest: string;
+  reportDigest: string;
+  acceptedAt: string;
+  /** The real actor (D124), from the kernel's owner boundary. */
+  actor: string;
+  permission: string;
+  decisions: Record<string, AmbiguousDecision>;
+}
+
+export interface MigrationStatus {
+  journalId: string;
+  /** The switch journal's state as mirrored (`applied`, `failed`, `rolled-back`, `finalized`, …). */
+  state: string;
+  planDigest: string;
+  steps: string[];
+  report: MigrationReport | null;
+  acceptance: MigrationAcceptance | null;
+}
+
+export interface MigrationAcceptRequest {
+  journalId: string;
+  reportDigest: string;
+  decisions: Record<string, AmbiguousDecision>;
+  actor: string;
+}
+
+export const RUNTIME_MIGRATION_AUDIT = Object.freeze({
+  accepted: 'runtime.migration.accepted',
+  decision: 'runtime.migration.ambiguous-decision',
+} as const);
+
 /** The audit actions of runtime GC (kernel-written from `GcResult`). */
 export const RUNTIME_GC_AUDIT = Object.freeze({
   deleted: 'runtime.gc.deleted',
@@ -595,6 +658,14 @@ export interface RuntimeOwnership {
    * Null when the check could not run (the last verified state stands). Absent: the runtime has no guard state.
    */
   revalidate?(): Promise<OwnershipGuard | null>;
+  /** D-4 switch journals found on this installation's data (with their report and acceptance), read-only. */
+  migrations?(): Promise<MigrationStatus[]>;
+  /**
+   * The owner's explicit acceptance of exactly one report (O11, OQ-11 (a)): refused unless the journal is
+   * applied, the report digest is the one given and recomputes, every check passed, the guard is ok and every
+   * ambiguous item has a decision. Idempotent for the same report. The caller authorizes (D124) and audits.
+   */
+  acceptMigration?(req: MigrationAcceptRequest): Promise<MigrationAcceptance>;
 }
 
 /** A stable digest of plain data (sorted keys): plan ids. */
