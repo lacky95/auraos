@@ -1822,6 +1822,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const info = await engine.containerInspect(this.containerName(instanceId));
     if (!info.State?.Running || !info.State.Pid || !info.Id) throw new ExecBridgeError(409, 'not-running', `${instanceId} is not running`);
     if (info.State.Paused) throw new ExecBridgeError(409, 'not-running', `${instanceId} is paused`);
+    // D121 (F8): the session's identity (SESSION_IDENTITY_LABEL) and env are read only from this installation's own
+    // container of that instance (re-verified on this inspect): a name retaken by another container is refused.
+    if (!this.ownsInstanceContainer(instanceId, info.Config?.Labels)) {
+      throw new ExecBridgeError(409, 'not-running', `${instanceId}: the container under its name is not this installation's instance; no session is opened`);
+    }
     const env: Record<string, string> = {};
     for (const kv of info.Config?.Env ?? []) {
       const at = kv.indexOf('=');
@@ -1830,6 +1835,15 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return broker.openSession({
       ...spec, env: { ...env, ...spec.env }, cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
     }, { containerId: info.Id, pid: info.State.Pid, ...sessionHostTarget(info.Config?.Labels?.[SESSION_IDENTITY_LABEL]) }, onOutput);
+  }
+
+  /** D121 (F8): `labels` verify as this installation's container of `instanceId` (owned, kind instance, same logical id). */
+  private ownsInstanceContainer(instanceId: string, labels: Record<string, string> | null | undefined): boolean {
+    if (!this.ownedBy) return false;
+    let systemId: string;
+    try { systemId = this.ownedBy.systemId(); } catch { return false; }
+    return classifyOwnership(labels ?? {}, systemId, { expectKind: 'instance' }).class === 'owned'
+      && (labels ?? {})[OWNERSHIP_KEYS.logical] === instanceId;
   }
 
   isRunning(instanceId: string): boolean {

@@ -163,3 +163,29 @@ test('F3: the uninstall sweep (aura.app) removes the app\'s owned instances and 
   assert.deepEqual(t.remove.map((r) => r.id), ['i1', 'i2', 's1']);
   assert.equal(t.skipped.length, 3);
 });
+
+// ── D121 F8: a session's identity is read only from this installation's own container of that instance ──
+import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+
+test('F8: openSession refuses a container under the instance name that is not this installation\'s instance', async () => {
+  const runner = new ContainerRunner({
+    baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
+  });
+  runner.ownedBy = { systemId: () => OWN };
+  runner.containers.set('io.x.app-1', { containerId: 'c1', appId: 'io.x.app', port: 4001, logTail: null, pid: 0, exitCb: null, expectingKill: false });
+  let labels;
+  const opened = [];
+  runner.sessionBroker = () => ({
+    engine: { containerInspect: async () => ({ Id: 'c1', State: { Running: true, Pid: 7 }, Config: { Env: [], Labels: labels } }) },
+    broker: { openSession: async (spec, target) => { opened.push(target); return { ok: true }; } },
+  });
+  for (labels of [lab(OTHER, 'io.x.app-1'), { 'aura.session.identity': 'root' }, lab(OWN, 'io.x.app-2'), { ...lab(OWN, 'io.x.app-1'), 'aura.kind': 'sidecar', 'aura.parent': 'io.x.app-1' }]) {
+    await assert.rejects(runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {}), /not this installation's instance/);
+  }
+  assert.equal(opened.length, 0);
+  labels = lab(OWN, 'io.x.app-1');
+  await runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {});
+  assert.equal(opened.length, 1);
+  runner.ownedBy = null;
+  await assert.rejects(runner.openSession('io.x.app-1', { argv: ['sh'] }, () => {}), /not this installation's instance/);
+});
