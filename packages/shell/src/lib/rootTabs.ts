@@ -59,7 +59,7 @@ export async function postRootTab(ctx: Ctx, deps: RootTabDeps = liveRootTabDeps(
   if (typeof instanceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(instanceId)) {
     return json({ error: 'invalid-request', message: 'expected { instanceId } of your System Terminal' }, 400);
   }
-  if (!(await deps.enabled())) return json({ error: 'root-disabled', message: 'aura root is disabled on this installation (security option aura-root)' }, 403);
+  if (!(await deps.enabled())) return json({ error: 'root-disabled', message: 'aura master (aura root) is disabled on this installation (security option aura-root): recovery is docker exec on the host' }, 403);
   const inst = deps.mgr.getInstance(instanceId) as (ReturnType<Mgr['getInstance']> & { owner?: string; inPool?: boolean }) | undefined;
   // P5-4: only into the owner's own Terminal instance, its session context.
   if (!inst || !core.isUserEnvironment(inst) || inst.inPool || !core.isOwnerUserId(inst.owner)) {
@@ -67,7 +67,7 @@ export async function postRootTab(ctx: Ctx, deps: RootTabDeps = liveRootTabDeps(
   }
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', payload: { root: { instanceId } }, level: 'fresh',
-    title: 'Open a root tab in your Terminal',
+    title: 'Open a master root session in your Terminal',
     details: [
       'A dedicated tab runs as root (Docker\'s default capabilities) with the Docker socket, in this Terminal instance only.',
       'The socket gives full control of the host. The tab ends with `exit`, `aura root end`, or a Terminal restart.',

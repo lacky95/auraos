@@ -39,7 +39,7 @@ import type { ErrorCategory } from '../errors/contracts.js';
 import { randomUUID } from 'node:crypto';
 import type { AccessPrincipal } from '../auth/types.js';
 import { homeRequirements } from '../homes/HomeResolver.js';
-import { HomeDeniedError, type JumpHomeMode } from '../homes/types.js';
+import { HomeDeniedError, type JumpHomeMode, type SessionHomeMode } from '../homes/types.js';
 import { RuntimeCapabilityError, RuntimeExecError, missingCapabilities } from '../runtimes/types.js';
 import { isRootGrantToken } from './rootTabs.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
@@ -92,8 +92,8 @@ export interface SessionCaller {
 export interface SessionOpen {
   /** `attach`: reattach the detachable session `session` (D116 WP-S; only its own user, re-authorized). */
   kind: 'jump' | 'exec' | 'attach';
-  /** `aura jump --home` (D67); default `private` for a user, `app` for the instance itself. */
-  home?: JumpHomeMode;
+  /** `aura jump --home` (D67); default `private` for a user, `app` for the instance itself; `master` = a root session's (D116 D-2 A). */
+  home?: SessionHomeMode;
   argv?: string[];
   tty: boolean;
   cols: number;
@@ -205,7 +205,9 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   if (f['detach'] !== undefined && (f['detach'] !== true || f['kind'] !== 'jump' || f['tty'] !== true || f['sidecar'] !== undefined || f['root'] !== undefined)) {
     throw bad('detach: a terminal jump into the instance itself, never a root tab');
   }
-  if (f['home'] !== undefined && !HOME_MODES.includes(f['home'] as JumpHomeMode)) throw bad('home must be private, app or ephemeral');
+  if (f['home'] !== undefined && !(HOME_MODES.includes(f['home'] as JumpHomeMode) || (f['home'] === 'master' && f['root'] !== undefined))) {
+    throw bad('home must be private, app or ephemeral (master: a root session only)');
+  }
   const argv = f['argv'] === undefined ? undefined : checkArgv(f['argv'], 'argv');
   if (f['kind'] === 'exec' && !argv) throw bad('exec needs argv');
   if (f['cwd'] !== undefined && (typeof f['cwd'] !== 'string' || !f['cwd'].startsWith('/') || f['cwd'].includes('\0') || f['cwd'].length > 4096)) {
@@ -213,8 +215,9 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   }
   if (f['sidecar'] !== undefined && (typeof f['sidecar'] !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(f['sidecar']))) throw bad('bad sidecar name');
   if (f['sidecar'] !== undefined && f['home'] !== undefined) throw bad('a sidecar session has the image\'s own user and home');
-  if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined || (f['home'] !== undefined && f['home'] !== 'private'))) {
-    throw bad('root: a root grant, into the instance itself, with the Private Home');
+  // D116 D-2 A: a root session (`aura master`, alias `aura root`) has the master operator home, never a Private Home.
+  if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined || (f['home'] !== undefined && f['home'] !== 'master'))) {
+    throw bad('root: a root grant, into the instance itself, with the master home (no Private Home)');
   }
   const env: Record<string, string> = {};
   const rawEnv = (f['env'] && typeof f['env'] === 'object' ? f['env'] : {}) as Record<string, unknown>;
@@ -224,7 +227,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   }
   return {
     kind: f['kind'], tty: f['tty'] === true,
-    ...(f['home'] !== undefined ? { home: f['home'] as JumpHomeMode } : {}),
+    ...(f['home'] !== undefined ? { home: f['home'] as SessionHomeMode } : {}),
     cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24),
     env,
     ...(argv ? { argv } : {}),
@@ -311,11 +314,13 @@ export class ExecBridge {
     this.instanceOf(instanceId);
     const runner = this.deps.runner(instanceId);
     if (!runner.isRunning(instanceId)) throw new ExecBridgeError(409, 'not-running', `${instanceId} is not running`);
-    const mode: JumpHomeMode = open.home ?? (caller.user ? 'private' : 'app');
-    if (!caller.user && (mode !== 'app' || caller.root)) {
+    const requested: SessionHomeMode = open.home ?? (caller.root ? 'master' : caller.user ? 'private' : 'app');
+    if (!caller.user && (requested !== 'app' || caller.root)) {
       throw new ExecBridgeError(403, 'forbidden', 'a session without a human user runs as the app only (--home app)');
     }
-    if (caller.root && mode !== 'private') throw new ExecBridgeError(400, 'bad-request', 'a root tab has the user\'s Private Home');
+    if (!!caller.root !== (requested === 'master')) throw new ExecBridgeError(400, 'bad-request', 'a root session has the master home, and only a root session has it');
+    // A master session needs what a Private Home session needs: a session of its own with a cloned home tree.
+    const mode: JumpHomeMode = requested === 'master' ? 'private' : requested;
     const missing = missingCapabilities(runner.capabilities(), homeRequirements({ executionContext: 'jump', jumpHomeMode: mode }).capabilities);
     if (missing.length || !runner.openSession) {
       throw new ExecBridgeError(409, 'capability-missing',
@@ -385,6 +390,8 @@ export class ExecBridge {
     if (!rec || rec.instanceId !== instanceId || !rec.detachable || rec.userId !== caller.user.userId || !runner.attachSession) {
       throw new ExecBridgeError(404, 'not-found', `no detachable session ${open.session} of yours is open in ${instanceId}`);
     }
+    // A root (master) session never detaches (S3), so a record with the master home is never reattached.
+    if (rec.home === 'master') throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable: it ends with its client');
     let ctx: SessionContext;
     try {
       ctx = await this.deps.sessionContext(instanceId, { mode: rec.home, caller, attach: rec.sessionId });

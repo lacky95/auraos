@@ -231,7 +231,7 @@ user's session host:
 - **Its sessions run as the user's uid/gid** (the owner 1000, members from
   100000), with no capability and `no-new-privileges`. Its generated
   `/etc/passwd` names the user (`pw_dir=/home/aura`), so `id`, git and ssh
-  agree. Root comes only from a root tab (`aura root`).
+  agree. Root comes only from a master root session (`aura master`).
 - **Its server runs as its own service uid** (`aura-terminal`, 990: a fixed,
   non-login OS service account outside every user, app and principal range),
   never as the user. The server holds the instance's lifecycle token, the

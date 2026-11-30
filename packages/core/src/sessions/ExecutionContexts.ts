@@ -18,6 +18,7 @@ import { ContextStore } from '../context/ContextStore.js';
 import { grantedContextEnv } from '../context/grantedContext.js';
 import { APP_HOME_PATH, HomeDeniedError, type JumpHomeMode, type ResolvedHome } from '../homes/types.js';
 import { installationAppHomes } from '../homes/appHomeAdmin.js';
+import { masterHomeDir } from '../scopes/index.js';
 import { ownershipJournalPath } from '../identity/ownershipApply.js';
 import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/passwd.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
@@ -208,10 +209,12 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
       if (!isUserEnvironment(inst) || inst.owner !== user.userId || inst.inPool) {
         throw new HomeDeniedError('not-authorized', 'a root tab opens only in your own Terminal instance');
       }
-      const home = await this.homes.resolve({ ...homeReq, executionContext: 'user-environment' });
+      // D116 D-2 A: `aura master` (alias `aura root`) is the master operator context: HOME /root on the master
+      // operator home (/data/aura/home/master, the master's own /home/master), and no Private Home: the helper
+      // covers /home with an empty read-only tmpfs (session-enter HOME_MASTER), not just another HOME value.
       return {
-        kind: 'root', home: { mode: 'private', hostPath: home.hostPath, path: home.logicalPath }, uid: 0, gid: 0, groups: [],
-        env: { ...base, HOME: home.logicalPath, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
+        kind: 'root', home: { mode: 'master', hostPath: masterHomeDir(this.dataDir), path: '/root' }, uid: 0, gid: 0, groups: [],
+        env: { ...base, HOME: '/root', USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1', AURA_SESSION_HOME: 'master' }, dockerSocket: true, userId: user.userId,
       };
     }
 

@@ -35,7 +35,8 @@
  *      still arrive, nothing from the session goes back;
  *   4  the home (D116): private = a tmpfs /home holding only the cloned Private Home at the
  *      user's /home/<account> (homeTarget), ephemeral = a tmpfs there,
- *      app = the app's own App Home (nothing to do);
+ *      app = the app's own App Home (nothing to do); master (D116 D-2 A, root sessions only) = the
+ *      master operator home cloned at /root and /home an empty read-only tmpfs (no Private Home);
  *   5  /run/aura-session (tmpfs, the session's TMPDIR); the session's passwd
  *      and group bound read-only over /etc/passwd and /etc/group; a root
  *      session also gets the Docker socket and the docker CLI (J.6);
@@ -300,7 +301,7 @@ static char **jstrv(const jv *o, const char *key, int required) {
 /* ─── the spec ────────────────────────────────────────────────────────────── */
 
 enum { KIND_USER, KIND_APP, KIND_ROOT };
-enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL };
+enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL, HOME_MASTER };
 
 struct spec {
   const char *sid, *container, *cwd, *passwd, *group, *home_path, *home_target, *socket, *docker_cli;
@@ -364,13 +365,16 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->kind = !strcmp(kind, "user") ? KIND_USER : !strcmp(kind, "app") ? KIND_APP : !strcmp(kind, "root") ? KIND_ROOT : -1;
   if (sp->kind < 0) { errno = 0; die("spec: unknown kind %s", kind); }
   const char *home = jstr(o, "home", 1);
-  sp->home = !strcmp(home, "private") ? HOME_PRIVATE : !strcmp(home, "app") ? HOME_APP : !strcmp(home, "ephemeral") ? HOME_EPHEMERAL : -1;
+  sp->home = !strcmp(home, "private") ? HOME_PRIVATE : !strcmp(home, "app") ? HOME_APP : !strcmp(home, "ephemeral") ? HOME_EPHEMERAL
+           : !strcmp(home, "master") ? HOME_MASTER : -1;
   if (sp->home < 0) { errno = 0; die("spec: unknown home %s", home); }
-  sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE);
-  if (sp->home == HOME_PRIVATE && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
+  sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE || sp->home == HOME_MASTER);
+  if ((sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
   /* D116: where a personal session sees its home, the user's own /home/<account> (no /home/aura fallback). */
   sp->home_target = jstr(o, "homeTarget", sp->home != HOME_APP);
-  if (sp->home != HOME_APP && !valid_home_target(sp->home_target)) { errno = 0; die("spec: homeTarget must be /home/<account>"); }
+  if (sp->home == HOME_MASTER ? (!sp->home_target || strcmp(sp->home_target, "/root")) : sp->home != HOME_APP && !valid_home_target(sp->home_target)) {
+    errno = 0; die(sp->home == HOME_MASTER ? "spec: a master home is at /root" : "spec: homeTarget must be /home/<account>");
+  }
   sp->uid = (uid_t)jnum(o, "uid", 0, 0x7ffffffe);
   sp->gid = (gid_t)jnum(o, "gid", 0, 0x7ffffffe);
   jv *g = jget(o, "groups");
@@ -385,6 +389,7 @@ static void read_spec(const char *json, struct spec *sp) {
   if (sp->kind == KIND_USER && (sp->uid == 0 || sp->gid == 0)) { errno = 0; die("spec: a user session never runs as root"); }
   if (sp->kind == KIND_USER) for (int i = 0; i < sp->ngroups; i++) if (sp->groups[i] == 0) { errno = 0; die("spec: a user session never has group 0"); }
   if (sp->kind == KIND_ROOT && (sp->uid != 0 || sp->gid != 0)) { errno = 0; die("spec: a root session runs as 0:0"); }
+  if ((sp->home == HOME_MASTER) != (sp->kind == KIND_ROOT)) { errno = 0; die("spec: a root session has the master home, and only a root session"); }
   if (sp->kind == KIND_APP && sp->home != HOME_APP) { errno = 0; die("spec: an app session has the App Home"); }
   if (sp->kind != KIND_APP && sp->home == HOME_APP) { errno = 0; die("spec: the App Home is the app identity's"); }
   /* A System Terminal (stream T2) runs its launcher as root: its own user, and only they, may enter it. */
@@ -563,11 +568,12 @@ static void pin(const struct spec *sp, struct pinned *pn) {
   if (pn->cgroup_procs < 0) die("open %s", procs);
   free(cg);
 
-  if (sp->home == HOME_PRIVATE) {
+  if (sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) {
+    const char *what = sp->home == HOME_MASTER ? "the master home" : "the Private Home";
     pn->home_tree = sys_open_tree(AT_FDCWD, sp->home_path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
-    if (pn->home_tree < 0) die("the Private Home");
+    if (pn->home_tree < 0) die("%s", what);
     struct stat st;
-    if (fstat(pn->home_tree, &st) < 0 || !S_ISDIR(st.st_mode)) { errno = 0; die("the Private Home is not a directory"); }
+    if (fstat(pn->home_tree, &st) < 0 || !S_ISDIR(st.st_mode)) { errno = 0; die("%s is not a directory", what); }
   }
   if (sp->socket) {
     pn->socket_tree = sys_open_tree(AT_FDCWD, sp->socket, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW);
@@ -655,7 +661,16 @@ static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
   if (unshare(CLONE_NEWNS) < 0) die("a mount namespace of its own");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) < 0) die("make / rslave");
 
-  if (sp->home != HOME_APP) {
+  if (sp->home == HOME_MASTER) {
+    /* D116 D-2 A: no Private Home in a master session: /home is an empty read-only tmpfs (the Terminal's
+     * own /home/<account> mount is covered, not just left out of HOME), the master home is cloned at /root. */
+    if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
+    tmpfs_on("/home", "0755", 0, 0, "16k", 1);
+    int target = open_target("/root", 1);
+    attach(pn->home_tree, target, "the master home");
+    close(target);
+    pn->home_tree = -1;
+  } else if (sp->home != HOME_APP) {
     /* D116: the session's own /home: a root-owned tmpfs holding only this user's home at
      * /home/<account> (the app's App Home at /home/aura is not visible here, as before). */
     if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
@@ -1468,7 +1483,7 @@ int main(int argc, char **argv) {
     read_spec(argv[2], &sp);
     printf("kind=%s home=%s uid=%u gid=%u groups=%d tty=%d argv0=%s socket=%d procfs=%s\n",
       sp.kind == KIND_USER ? "user" : sp.kind == KIND_APP ? "app" : "root",
-      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : "ephemeral",
+      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : sp.home == HOME_MASTER ? "master" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
       procfs_hidden(sp.kind) ? "invisible" : "full");
     printf("detach=%d ring=%zu\n", sp.detach, sp.ring);

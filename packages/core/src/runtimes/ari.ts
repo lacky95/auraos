@@ -22,7 +22,7 @@
  */
 import type { AppManifest } from '../types/manifest.js';
 import type { ResourceUsage } from '../types/instance.js';
-import type { ResolvedHome, JumpHomeMode } from '../homes/types.js';
+import type { ResolvedHome, SessionHomeMode } from '../homes/types.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { SpawnContext } from '../scopes/types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
@@ -110,7 +110,7 @@ export interface SessionSpec {
   /** `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: a root tab (J.6). */
   kind: 'user' | 'app' | 'root';
   /** `path`: where the session sees its home (D116: the user's /home/<account>; absent for `app`, which keeps the App Home). */
-  home: { mode: JumpHomeMode; hostPath: string | null; path?: string };
+  home: { mode: SessionHomeMode; hostPath: string | null; path?: string };
   uid: number;
   gid: number;
   groups: number[];

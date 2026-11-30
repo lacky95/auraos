@@ -62,7 +62,7 @@ test('enterSpec: the kernel\'s spec and the engine\'s facts only; the socket is 
   assert.equal(user.homeTarget, '/home/alice', 'D116: the user\'s own home path, never /home/aura');
   const smuggled = enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.equal(smuggled.socket, undefined, 'a user session never gets the socket, whatever the spec says');
-  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
+  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.deepEqual([root.socket, root.dockerCli], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker']);
   assert.ok(root.env.includes('PATH=/run/aura-session/bin:/aura/my-tools:/usr/bin:/bin'));
   const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 });
@@ -93,7 +93,7 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible$/m,
     'a user session\'s procfs lists its own processes only: no other user\'s session (owner answer 1)');
-  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }));
+  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }));
   assert.equal(root.status, 0, root.stderr);
   assert.match(root.stdout, /kind=root .* socket=1 procfs=full$/m, 'a root tab sees its own Terminal');
   const app = check(enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [] }), { containerId: CID, pid: 4321 }));
@@ -111,6 +111,9 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
     ['a user session with group 0', { ...base, groups: [1000, 0] }],
     ['the socket in a user session', { ...base, socket: '/var/run/docker.sock' }],
     ['a root tab not as 0:0', { ...base, kind: 'root', uid: 1000 }],
+    ['D116 D-2 A: a root session with a Private Home', { ...base, kind: 'root', uid: 0, gid: 0, groups: [] }],
+    ['D116 D-2 A: the master home for a user session', { ...base, home: 'master', homeTarget: '/root' }],
+    ['D116 D-2 A: a master home off /root', { ...base, kind: 'root', uid: 0, gid: 0, groups: [], home: 'master', homeTarget: '/home/alice' }],
     ['an app session with a Private Home', { ...base, kind: 'app' }],
     ['the App Home for a user', { ...base, home: 'app' }],
     ['a short container id', { ...base, container: 'abc' }],
@@ -293,12 +296,22 @@ test('the instance itself: the app identity only; never a Private Home', async (
   await assert.rejects(m.ctx('private', {}), (e) => e.reason === 'not-authorized');
 });
 
-test('J.6: a root tab only in the user\'s own Terminal instance, with the socket and their Private Home', async () => {
+test('J.6 + D116 D-2 A: a master root session only in the user\'s own Terminal instance, with the socket and the master home at /root, never a Private Home', async () => {
   await assert.rejects(manager().ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'not a Terminal');
   await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
   const m = manager({ appId: 'com.aura.terminal', runAs: 'root' });
   const c = await m.ctx('private', { ...OWNER, root: true });
-  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.hostPath], ['root', 0, 0, true, join(m.dataDir, 'aura/home/default')]);
+  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.mode, c.home.hostPath, c.home.path, c.env.HOME],
+    ['root', 0, 0, true, 'master', join(m.dataDir, 'aura/home/master'), '/root', '/root']);
+});
+
+test('D116 D-2 A: the helper input of a master session: the master home at /root, a root session only', () => {
+  const master = { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' };
+  const e = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: master }), { containerId: CID, pid: 4321 });
+  assert.deepEqual([e.home, e.homePath, e.homeTarget, e.socket], ['master', '/data/aura/home/master', '/root', '/var/run/docker.sock']);
+  assert.throws(() => enterSpec(spec({ home: master }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied', 'a user session never gets the master home');
+  assert.throws(() => enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], home: { ...master, path: '/home/alice' } }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied');
+  assert.throws(() => enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], home: { ...master, hostPath: null } }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied');
 });
 
 // ─── J.7 ──────────────────────────────────────────────────────────────────

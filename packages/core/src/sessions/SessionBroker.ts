@@ -118,8 +118,12 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   if (!/^[0-9a-f]{64}$/.test(target.containerId)) throw new ExecBridgeError(502, 'engine', 'the engine gave no full container id');
   if (!Number.isInteger(target.pid) || target.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the app container has no running init');
   if (spec.home.mode === 'private' && !spec.home.hostPath) throw new ExecBridgeError(409, 'home-denied', 'a private session has no Private Home');
+  // D116 D-2 A: the master home is a root session's only, at /root (session-enter checks it again).
+  if ((spec.kind === 'root') !== (spec.home.mode === 'master') || (spec.home.mode === 'master' && (!spec.home.hostPath || spec.home.path !== '/root'))) {
+    throw new ExecBridgeError(409, 'home-denied', 'the master home is a root session\'s, at /root');
+  }
   // D116 (Q5): a personal session sees its home at the user's own /home/<account>; never assumed.
-  if (spec.home.mode !== 'app' && !(typeof spec.home.path === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(spec.home.path))) {
+  if (spec.home.mode !== 'app' && spec.home.mode !== 'master' && !(typeof spec.home.path === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(spec.home.path))) {
     throw new ExecBridgeError(409, 'home-denied', 'a personal session has no personal home path');
   }
   const root = spec.kind === 'root';
@@ -133,7 +137,7 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     ...(target.sessionHostUid ? { sessionHostUid: target.sessionHostUid } : {}),
     kind: spec.kind,
     home: spec.home.mode,
-    ...(spec.home.mode === 'private' ? { homePath: spec.home.hostPath } : {}),
+    ...(spec.home.mode === 'private' || spec.home.mode === 'master' ? { homePath: spec.home.hostPath } : {}),
     ...(spec.home.mode !== 'app' ? { homeTarget: spec.home.path } : {}),
     uid: spec.uid, gid: spec.gid, groups: spec.groups,
     env: Object.entries(env).map(([k, v]) => `${k}=${v}`),

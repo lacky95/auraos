@@ -15,6 +15,11 @@ export type EnvironmentScope = 'global' | 'user';
 /** `aura jump --home` (D67, D74, D79). */
 export type JumpHomeMode = 'private' | 'app' | 'ephemeral';
 /**
+ * The home of an open session: a jump's, or `master` (D116 D-2 A): a root session's, the master operator home
+ * at /root with no Private Home visible. Never requested as a jump mode; only a root grant gets it.
+ */
+export type SessionHomeMode = JumpHomeMode | 'master';
+/**
  * `user-environment` (D107 S2): an instance that is its owner's environment
  * (`isUserEnvironment`, system/systemApps.ts): the owner's Private Home, as
  * that user. `terminal-session` is its read alias for one release: accepted

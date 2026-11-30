@@ -523,10 +523,12 @@ const routes: RouteAccessManifest['routes'] = {
   // Phase 5 stream A (P5-3): the privilege review and the per-installation runAs flip.
   '/api/admin/identity/privilege-review': { methods: { GET: ownerManages('The app privilege review (P5-3): runAs, app identities and elevated needs; read-only, an owner view.') } },
   // Stream J.6 (P5-4, D55): the root tab's single-use grant (fresh approval), the open tabs, End.
+  // D116 D-2 A: `aura master` (alias `aura root`): HOME /root on the master operator home, no Private Home.
+  // D124: future permission id `system.master-session.open` (Alpha: the owner, fresh; the grant decides here, in ownerAction).
   '/api/admin/root': {
     methods: {
       GET: ownerManages('The open root tabs (`aura root`): never persisted; an owner view.'),
-      POST: ownerManages('A single-use grant for a root tab in the owner\'s own System Terminal: approved with the password (fresh); refused while the `aura-root` switch is disabled. Audited root.granted.'),
+      POST: ownerManages('A single-use grant for a master root session (`aura master`, alias `aura root`; D124 future permission system.master-session.open) in the owner\'s own System Terminal: HOME /root on the master operator home, no Private Home; approved with the password (fresh); refused while the `aura-root` switch is disabled. Audited root.granted.'),
       DELETE: ownerManages('Ends the root tabs of an instance (End): the session hangs up, the socket goes with its namespace.'),
     },
   },
