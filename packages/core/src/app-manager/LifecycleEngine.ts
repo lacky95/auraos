@@ -17,7 +17,7 @@
  */
 import type { SourceModeInfo } from './contracts.js';
 import type { PullCredential } from '../nexus/types.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
+import { DEFAULT_OWNER_ID } from '../auth/index.js';
 import { adoptedInstanceOwner } from './instanceOwner.js';
 import { mkdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, cpSync, renameSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
@@ -30,7 +30,7 @@ import type { AppCatalogService, AppRegistry } from '../catalog/index.js';
 import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
-import { buildSpawnSpec, runnerContextOf } from '../runtimes/spawnSpec.js';
+import { buildSpawnSpec, runnerContextOf } from '../runtimes/index.js';
 import { ContainerRunner } from './ContainerRunner.js';
 import {
   BASE_IMAGE, INSTANCE_LIB_DIR, clearBuildSnapshot, currentToolsMode, needsProvisioning, readLibMap, serveState, sweepBuildSnapshots, toolchainMirrorBin, type BaseImage, type BuildLifecycleSteps, type BuildService, type ProvisionResult,
@@ -43,51 +43,51 @@ import { isSidecarConsumer, parentOfConsumer } from './MountManager.js';
 import { instanceCapabilities as effectiveCapabilities } from '../runtimes/requirements.js';
 import type { InstanceSpawnContext, SandboxRunner } from './SandboxRunner.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
-import { RuntimeRegistry, type ResolvedRuntime, type RuntimeModule } from '../runtimes/registry.js';
-import { RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecord, type RespawnEntry } from '../runtimes/respawn.js';
+import { RuntimeRegistry, type ResolvedRuntime, type RuntimeModule } from '../runtimes/index.js';
+import { RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecord, type RespawnEntry } from '../runtimes/index.js';
 import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
-import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
-import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
+import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/index.js';
+import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/index.js';
 import { defaultRedis } from '@aura/kv-store';
-import { AdminAudit } from '../auth/AdminAudit.js';
+import { AdminAudit } from '../auth/index.js';
 import { declaredSetupKeys, operationalBlock, OperationalBlockError, operationalBlockOf, setupEngineMissing, setupGateBlock } from '../contract/types.js';
 import type { SetupEngine, SetupGateDecision } from '../setup/ports.js';
 import type { AuthServices } from '../auth/services.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
-import { kernelHomeResolver } from '../homes/HomeResolver.js';
+import { kernelHomeResolver } from '../homes/index.js';
 import { isUserEnvironment, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { requirePrivateHomeIsolation } from './privateHomeNetwork.js';
 import type { PrivateHomeSpawnPort } from '../setup/homeEnvironment.js';
-import { appGrantCounts, appJumpPermission, homeInheritSidecarPermission } from '../auth/GrantStore.js';
+import { appGrantCounts, appJumpPermission, homeInheritSidecarPermission } from '../auth/index.js';
 import {
   APP_ROOT_EXECUTION_OPTION, RootExecutionError, executionConfigOf, executionDecision, type AppRootExecutionPolicy, type ExecutionApproval,
 } from '../identity/execution.js';
 import { securityPolicyValue } from '../security/options.js';
-import { infraSpawnView } from '../infra/policy.js';
+import { infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { LINUX_ID_RANGES, ROOT_SPAWN_IDENTITY, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
-import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/appIdentityProvider.js';
-import { grantedContextEnv, liveGrantedContextDeps, type GrantedContextDeps } from '../context/grantedContext.js';
-import { ContextStore } from '../context/ContextStore.js';
-import { CredentialVault } from '../context/CredentialVault.js';
-import { appOwnershipSpecs, applyAppOwnership } from '../identity/appOwnership.js';
-import { runAsMigrationBlock } from '../identity/runAsOwnership.js';
+import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/index.js';
+import { grantedContextEnv, liveGrantedContextDeps, type GrantedContextDeps } from '../context/index.js';
+import { ContextStore } from '../context/index.js';
+import { CredentialVault } from '../context/index.js';
+import { appOwnershipSpecs, applyAppOwnership } from '../identity/index.js';
+import { runAsMigrationBlock } from '../identity/index.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import { RuntimeCapabilityError, RuntimeModuleError, runtimeErrorBody, runtimeRefusal } from '../runtimes/types.js';
-import { isNonRootIdentity, isSessionIdentity } from '../runtimes/spawn/identityArgs.js';
+import { isNonRootIdentity, isSessionIdentity } from '../runtimes/index.js';
 import { seedPrivateHome, type ExecutionContexts, type RunAsOwnership } from '../sessions/index.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
-import { PermissionManager } from '../permissions/PermissionManager.js';
-import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
+import { PermissionManager } from '../permissions/index.js';
+import { ContentProviderRegistry } from '../content/index.js';
 import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceRegistryWriter } from '../interfaces/types.js';
-import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
+import { ScopeRegistry } from '../scopes/index.js';
 import type { ScopeId } from '../scopes/types.js';
 import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
