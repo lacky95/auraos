@@ -22,7 +22,7 @@ import {
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 
@@ -346,12 +346,12 @@ test('a fake runtime registers through the registry and resolves in AppManager w
   const fakeCaps = { ...CONTAINER_CAPS, isolation: 'vm', survivesShellRestart: false, sidecars: false, usage: false, sessionExec: false, hostFilesystem: false, portExpose: false, mounts: false };
   const fake = { descriptor: { id: 'fake', version: '0.1.0', ari: 1, title: 'Fake', description: 'test', builtIn: false, settingsSchema: { type: 'object', properties: {} }, settingsVersion: 1 },
     runner: { capabilities: () => fakeCaps }, capabilities: () => fakeCaps, health: () => ({ status: 'ok', checks: [] }), endpoint: () => null };
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [fake] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [fake] });
   assert.ok(mgr.runtimes.get('fake'));
   // The Valkey store, swapped for memory (the record knows the registry's runtimes).
   const { s } = store(mgr.runtimes);
-  mgr.runtimeSettings = s;
-  mgr.installationIdOf = async () => 'inst-f';
+  mgr.runtimeSettings = mgr.lifecycle.runtimeSettings = s;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => 'inst-f';
   // Installed but not enabled: Q17 runtime-disabled.
   await assert.rejects(mgr.resolveRuntime('org.r.app', app({ sandbox: 'fake' }), { sourceMode: 'closed' }), (e) => e.code === 'runtime-disabled');
   await s.setEnabled('fake', true);

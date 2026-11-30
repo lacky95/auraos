@@ -5,7 +5,7 @@
 // lifecycle-user.test.mjs; the session ends through the sessions module (D6).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { createExecutionContexts } from '../dist/sessions/index.js';
 
 const MEMBER = 'uaaaaaaaaaaaaaaa';
@@ -29,7 +29,7 @@ function fake(manifests, instances = [], sessions = []) {
     async resume(id) { f.resumed.push(id); },
     async stop(id) { if (id.endsWith('-stuck')) throw new Error('stuck'); f.stopped.push(id); },
   };
-  for (const name of ['launch', 'modulesWith']) f[name] = AppManager.prototype[name].bind(f);
+  for (const name of ['launch', 'modulesWith']) f[name] = LifecycleEngine.prototype[name].bind(f);
   // Stream D6: the session ends live in the sessions module, over AppManager's ports (bound as AppManager binds them).
   const contexts = createExecutionContexts({
     lifecycle: {

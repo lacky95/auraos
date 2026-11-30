@@ -602,13 +602,12 @@ for (const r of CONTRACT_DATA_ONLY) {
 // ── facade-thin (D97 §3.3; Phase 8, enforced from D7) ─────────────────────────
 // AppManager.ts becomes coordination only: it imports module contracts (index.ts, types.ts, the contract leaves) and
 // Foundation, no fs, child_process, kv-store, Docker or runtime files; it holds no private state (only the public
-// module handles the facade-surface golden keeps); it stays under FACADE_MAX_LINES. Defined now so wave 1 can watch
-// the number fall; REPORT-ONLY until D7 lands the facade (today every line of the class is a finding, so it can
-// neither fail nor be baselined meaningfully). D7 sets FACADE_THIN_ENFORCED = true in the same commit.
-const FACADE_THIN_ENFORCED = false;
+// module handles the facade-surface golden keeps); it stays under FACADE_MAX_LINES. Report-only during waves 1-2;
+// enforced since D7 landed the facade (Phase 8).
+const FACADE_THIN_ENFORCED = true;
 const FACADE_MAX_LINES = 700;
 Object.assign(RULES, {
-  'facade-thin': `core/src/app-manager/AppManager.ts is a facade: runtime imports only of module index.ts/types.ts/contract leaves and Foundation (no node:fs, node:child_process, @aura/kv-store, Docker or runtime files), no private fields, at most ${FACADE_MAX_LINES} lines (D97 §3.3). Report-only until D7.`,
+  'facade-thin': `core/src/app-manager/AppManager.ts is a facade: runtime imports only of module index.ts/types.ts/contract leaves and Foundation (no node:fs, node:child_process, @aura/kv-store, Docker or runtime files), no private fields, at most ${FACADE_MAX_LINES} lines (D97 §3.3).`,
 });
 const facadeFindings = [];
 {

@@ -65,6 +65,6 @@ test('the sidecar spawn: an instance with a Private Home gets no shared sidecar;
 });
 
 test('the start gate calls it for every Private Home spawn (AppManager.spawnContext), after the home is resolved', () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf8');
   assert.match(src, /if \(home\?\.kind === 'private'\) requirePrivateHomeIsolation\(appId, opts\.manifest, opts\.runtime\.module, this\.runtimes\.list\(\)\);/);
 });

@@ -1,25 +1,14 @@
 /**
- * Restart that keeps the user's activities.
+ * The Web Shell's window placement around a lifecycle restart (core app-manager/restart.ts, Phase 8 D7).
  *
- * A plain stop + start drops every activity of the old instance (the shell
- * closes their activities and strips them from the workspaces). This helper
- * snapshots what the user had, restarts, and re-creates it on the new
- * instance:
- *
- *   • every activity, in creation order, with its path / title / history /
- *     breadcrumb (and its stack parent, remapped);
- *   • its workspace membership — same workspace, same position in `members`
- *     (tiling order), same stack-layout rect, same fullscreen focus.
- *
- * Activity ids change (`<inst>#a<n>` counters restart with the instance), so
- * placement is snapshotted before the stop and each new viewId is written
- * into the `os:workspaces` KV document where its old one was. Browsers are told up front
- * (`app:restarting`) so they keep the activities as loading placeholders instead
- * of tearing them down, and `app:restarted` carries the mapping so they swap
- * each window in place.
+ * The restart itself (snapshot of the activities, `app:restarting`, stop, start, re-open, `app:restarted`)
+ * is the lifecycle's. A restart re-creates the activities with new ids (`<inst>#a<n>` counters restart with
+ * the instance), so this file snapshots their workspace membership before the stop (same workspace, same
+ * position in `members` (tiling order), same stack-layout rect, same fullscreen focus) and writes each new
+ * viewId into the user's `os:workspaces` KV document where its old one was. It reaches the lifecycle as the
+ * `desktop` composition's `RestartPlacementPort` (`webShellRestartPlacement`, wired by lib/bootHooks.ts).
  */
-import { getAppManager, OsEventBus, readUserPref, writeUserPref } from '@aura/core';
-import { localOwnerId } from './userContext.js';
+import { OsEventBus, readUserPref, writeUserPref, type RestartPlacementPort } from '@aura/core';
 import { defaultKv } from '@aura/kv-store';
 import { remapWorkspaceIds } from './workspaceRemap.js';
 
@@ -37,20 +26,6 @@ interface RestoredActivity {
   breadcrumb?: 'os' | 'off';
 }
 
-export interface RestartResult {
-  appId: string;
-  /** The user whose instances this result restarted (their own fresh instance). */
-  userId?: string;
-  /** Other users' instances of the same app, each restarted into that user's own fresh instance. */
-  others?: RestartResult[];
-  oldInstanceIds: string[];
-  instanceId: string;
-  restored: RestoredActivity[];
-  /** Old activities that could not be re-opened (reason per id). */
-  failed: Array<{ from: string; error: string }>;
-  workspacesUpdated: boolean;
-}
-
 interface WsShape {
   workspaces: Array<{
     id: string;
@@ -59,136 +34,6 @@ interface WsShape {
     [k: string]: unknown;
   }>;
   activeWorkspaceId: string;
-}
-
-const inFlight = new Map<string, Promise<RestartResult>>();
-
-/**
- * Restart `instanceIds` of `appId` (all user-owned instances when omitted)
- * into ONE fresh instance and restore their activities on it. Concurrent calls
- * for the same app share the running restart.
- */
-export function restartWithActivities(appId: string, instanceIds?: string[]): Promise<RestartResult> {
-  const running = inFlight.get(appId);
-  if (running) return running;
-  const p = restartPerOwner(appId, instanceIds).finally(() => inFlight.delete(appId));
-  inFlight.set(appId, p);
-  return p;
-}
-
-const ownerOf = (i: unknown): string | undefined => (i as { owner?: string } | undefined)?.owner;
-
-/**
- * Instances of several users (a session host such as the System Terminal, or a member's own instances, I.2) are
- * never merged: each user's instances restart into that user's own fresh instance, with that user's activities and
- * workspaces. Merging them handed every window to the first instance's owner (the owner's Terminal came back as a
- * member's, the owner had none). Pool members (no user yet) are stopped and refill. One user: unchanged.
- */
-async function restartPerOwner(appId: string, only?: string[]): Promise<RestartResult> {
-  const mgr = getAppManager();
-  const all = mgr.getInstancesByApp(appId);
-  const chosen = all.filter((i) => only ? only.includes(i.instanceId) : !i.inPool);
-  const owners = [...new Set(chosen.map((i) => ownerOf(i) ?? localOwnerId()))];
-  if (owners.length <= 1) return doRestart(appId, only);
-  if (!only) await Promise.all(all.filter((i) => i.inPool).map((i) => mgr.stop(i.instanceId, { reason: 'restart' })));
-  const local = localOwnerId();
-  owners.sort((a, b) => Number(b === local) - Number(a === local));
-  const results: RestartResult[] = [];
-  for (const user of owners) {
-    results.push(await doRestart(appId, chosen.filter((i) => (ownerOf(i) ?? local) === user).map((i) => i.instanceId)));
-  }
-  return { ...results[0]!, others: results.slice(1) };
-}
-
-async function doRestart(appId: string, only?: string[]): Promise<RestartResult> {
-  const mgr = getAppManager();
-  const manifest = mgr.getManifest(appId);
-  if (!manifest) throw new Error(`App not found: ${appId}`);
-
-  const instances = mgr.getInstancesByApp(appId)
-    .filter((i) => only ? only.includes(i.instanceId) : !i.inPool);
-  const oldInstanceIds = instances.map((i) => i.instanceId);
-  const withActivities = manifest.activityMode === 'multi' && manifest.componentType !== 'service';
-
-  // Snapshot BEFORE stop — stop() purges activities.
-  const snapshot = withActivities
-    ? oldInstanceIds
-        .flatMap((id) => mgr.getActivitiesByInstance(id))
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-        .map((a) => ({ ...a, history: a.history ? [...a.history] : undefined }))
-    : [];
-
-  const viewIds = withActivities ? snapshot.map((a) => a.activityId) : oldInstanceIds;
-  // C8: the restarted windows are their owner's, on that user's workspaces (the first instance's owner).
-  const userId = ownerOf(instances[0]) ?? localOwnerId();
-  const before = placementsOf(await readWorkspaces(userId).catch(() => null), viewIds);
-
-  OsEventBus.emit('app:restarting', {
-    appId,
-    instanceIds: oldInstanceIds,
-    viewIds,
-  });
-
-  try {
-    // reason 'restart': sidecars that opted in (keepAcrossRestart) keep running
-    // and the new instance adopts them (core sidecarParking.ts).
-    if (only) await Promise.all(oldInstanceIds.map((id) => mgr.stop(id, { reason: 'restart' })));
-    else await mgr.stopAll(appId, { reason: 'restart' });
-    const instanceId = await mgr.start(appId, { userId });
-
-    const restored: RestoredActivity[] = [];
-    const failed: RestartResult['failed'] = [];
-    if (withActivities) {
-      const idMap = new Map<string, string>();
-      for (const old of snapshot) {
-        try {
-          const parent = old.stackParentId ? idMap.get(old.stackParentId) : undefined;
-          const act = await mgr.openActivity(instanceId, undefined, parent ? { stackParent: parent } : undefined);
-          // openActivity lands where the app's onActivityCreate says; put the
-          // window back where the user was. `act` is the AppManager's own
-          // record, so this is what every later read (and a page reload) sees.
-          act.path = old.path;
-          if (old.title !== undefined) act.title = old.title;
-          if (old.history?.length) act.history = old.history;
-          if (old.breadcrumb) act.breadcrumb = old.breadcrumb;
-          if (old.metadata && !act.metadata) act.metadata = old.metadata;
-          idMap.set(old.activityId, act.activityId);
-          restored.push({
-            from: old.activityId,
-            to: act.activityId,
-            instanceId,
-            activityId: act.activityId,
-            path: act.path,
-            ...(act.title !== undefined ? { title: act.title } : {}),
-            ...(act.minimizable ? { minimizable: true } : {}),
-            ...(act.history?.length ? { history: act.history } : {}),
-            ...(act.breadcrumb ? { breadcrumb: act.breadcrumb } : {}),
-          });
-        } catch (err) {
-          failed.push({ from: old.activityId, error: String(err) });
-        }
-      }
-    } else if (manifest.componentType !== 'service') {
-      // activityMode='none': the window IS the instance.
-      for (const from of oldInstanceIds) {
-        restored.push({ from, to: instanceId, instanceId, path: '/' });
-      }
-    }
-
-    const dropped = failed.map((f) => f.from);
-    const workspacesUpdated = await placeWindows(userId, restored, dropped, before);
-    // An older desktop tab's writes for this restart can still be in flight
-    // (it claims each new window for its active workspace) — place once more
-    // after they have landed. Later moves are the user's and stay.
-    setTimeout(() => { placeWindows(userId, restored, dropped, before).catch(() => undefined); }, 3_000);
-
-    const result: RestartResult = { appId, userId, oldInstanceIds, instanceId, restored, failed, workspacesUpdated };
-    OsEventBus.emit('app:restarted', result);
-    return result;
-  } catch (err) {
-    OsEventBus.emit('app:restartFailed', { appId, instanceIds: oldInstanceIds, error: String(err) });
-    throw err;
-  }
 }
 
 type Placement = { wsId: string; index: number; rect?: unknown; focused: boolean };
@@ -290,3 +135,12 @@ async function placeWindows(
   });
   return true;
 }
+
+/**
+ * Phase 8 D7: this file's window placement as the lifecycle's desktop-only port (core `RestartPlacementPort`,
+ * handed to `bootSystem()` as `restartPlacement` by lib/bootHooks.ts).
+ */
+export const webShellRestartPlacement: RestartPlacementPort = {
+  snapshot: async (userId, viewIds) => placementsOf(await readWorkspaces(userId).catch(() => null), viewIds),
+  place: (userId, restored, dropped, snapshot) => placeWindows(userId, restored, dropped, snapshot as Map<string, Placement>),
+};

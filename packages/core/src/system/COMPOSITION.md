@@ -1,5 +1,7 @@
 # Phase 8 composition plan (D97 §3.3; Stage 0 proposal for D7)
 
+**Status (D7, 2026-11-30):** step 11 is `compose.ts` `composeAppManager` in today's construction order (catalog, interfaces, builds, lifecycle, activities, sessions, exec bridge, setup, flight, previews, supervisor; D57: no reorder), called from the named composition region of `bootSystem()`; the table below stays the target order, a reorder needs an owner proposal. `migrateContext` is a boot step built there (`contextMigrationStep`).
+
 Not code: what D7 builds in `system/compose.ts` (construction) and `system/bootstrap.ts` (order), and the golden that holds it. Contracts: each module's `types.ts`, `app-manager/lifecycle-types.ts`, `setup/boundary.ts`, `interfaces/types.ts`, `types/kvPort.ts`. Member plan: `tools/arch/appmanager-plan.json`.
 
 ## Construction order in `bootSystem()` (step 5 of `bootKernel`, replacing `initAppManager(opts)`)

@@ -179,8 +179,8 @@ const code = (s) => s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/\/\*[^\n
   .split('\n').map((l) => l.replace(/(^|[^:'"`\\])\/\/.*$/, '$1')).join('\n');
 
 const inBoundary = (rel) => BOUNDARY.some((re) => re.test(rel));
-/** The composition point: constructs runners, modules and managers (Phase 6 K moves it into bootSystem()). */
-const COMPOSITION = 'packages/core/src/app-manager/AppManager.ts';
+/** The composition points: construct runners, modules and managers (the facade and, since D7, the lifecycle engine). */
+const COMPOSITION = new Set(['packages/core/src/app-manager/AppManager.ts', 'packages/core/src/app-manager/LifecycleEngine.ts']);
 
 /** file → the reasons it uses a runtime outside the boundary (direct, detail, indirect). */
 function scan() {
@@ -198,9 +198,9 @@ function scan() {
     for (const m of src.matchAll(/^\s*import\s+(?!type\b)[^'"]*?from\s+['"](\.[^'"]+)['"]/gm)) {
       const target = relative(ROOT, resolve(dirname(f), m[1])).replace(/\.js$/, '.ts');
       // The composition point and the exemptions don't spread: their importers are not runtime code.
-      if (target !== rel && direct.has(target) && !EXEMPT[target] && target !== COMPOSITION
+      if (target !== rel && direct.has(target) && !EXEMPT[target] && !COMPOSITION.has(target)
         // The composition point constructs the providers' runners (until Phase 6 K bootSystem()): no bypass.
-        && !(rel === COMPOSITION && inBoundary(target))) add(rel, `imports ${target}`);
+        && !(COMPOSITION.has(rel) && inBoundary(target))) add(rel, `imports ${target}`);
     }
     const mgr = src.match(new RegExp(MANAGER, 'g'));
     if (mgr) for (const m of mgr) add(rel, m.replace(/^.*\./, 'manager '));

@@ -27,16 +27,16 @@ beforeEach(() => h.reset());
 
 /** A real AppManager over `raw` (written as the app's manifest) with the world's real engine as `opts.setup`. */
 async function managerFor(w, raw, extra = {}) {
-  const { AppManager } = await import('../dist/app-manager/AppManager.js');
+  const { composeAppManager } = await import('../dist/system/compose.js');
   const root = mkdtempSync(join(tmpdir(), 'aura-setup-verify-mgr-'));
   mkdirSync(join(root, 'apps', w.appId), { recursive: true });
   writeFileSync(join(root, 'apps', w.appId, 'app.manifest.json'), JSON.stringify(raw));
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
-  const mgr = new AppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
+  const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system');
   mgr.registry.loadManifestFile(join(root, 'apps', w.appId, 'app.manifest.json'), sys);
-  mgr.installationIdOf = async () => w.installationId;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => w.installationId;
   return mgr;
 }
 
@@ -58,8 +58,8 @@ test('item 1: a profile\'s permission, tool and Context key count only while the
   });
   const appId = w.appId;
   const instanceId = `${appId}-1`;
-  mgr.instances.set(instanceId, { instanceId, appId, state: 'started', sandbox: 'container', owner: 'default' });
-  mgr.moduleOf = () => ({ tools: { apply: (id, { tools }) => { applied.push([...tools]); return { state: 'applied', target: { instanceId: id } }; } } });
+  mgr.lifecycle.instances.set(instanceId, { instanceId, appId, state: 'started', sandbox: 'container', owner: 'default' });
+  mgr.lifecycle.moduleOf = () => ({ tools: { apply: (id, { tools }) => { applied.push([...tools]); return { state: 'applied', target: { instanceId: id } }; } } });
   mgr.osSidecars.refreshTools = () => undefined;
   // compose.ts createAuthServices: `declared` = AppManager.effectiveManifest(appId).permissions.
   const authz = new Authorizer({ grants: h.grants, declared: (id) => mgr.effectiveManifest(id)?.permissions, appBinding: async () => ({ scope: 'system', installationId: w.installationId }) });
@@ -221,9 +221,9 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   assert.equal(mgr.getInstancesByApp(w.appId).length, 0, 'no pool member');
   assert.equal(mgr.supervisor.refillInFlight.get(w.appId) ?? 0, 0, 'no refill left in flight (D3: the supervisor counts them)');
   assert.equal(svc.effectiveHome(w.appId), 'private', 'its gate validated it on the way');
-  await assert.rejects(mgr.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
+  await assert.rejects(mgr.lifecycle.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
   let spawns = 0;
-  mgr.spawnInstance = async () => { spawns++; throw new Error('should not spawn'); };
+  mgr.lifecycle.spawnInstance = async () => { spawns++; throw new Error('should not spawn'); };
   mgr.scheduleRefill(w.appId);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(spawns, 0, 'known private: the refill is not even tried');
@@ -238,7 +238,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   assert.equal((await ww.summary()).state, 'ready');
   const m2 = await managerFor(ww, raw);
   let tried = 0;
-  m2.spawnInstance = async () => { tried++; return 'x'; };
+  m2.lifecycle.spawnInstance = async () => { tried++; return 'x'; };
   m2.scheduleRefill(ww.appId);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(tried, 1, 'an App Home app is warmed as before');

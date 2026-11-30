@@ -2,6 +2,11 @@ export * from './types/index.js';
 export * from './ipc/OsEventBus.js';
 export * from './ipc/topicMatcher.js';
 export * from './app-manager/AppManager.js';
+// D7: the spawn helpers moved with the lifecycle; exported from it by name (the facade imports module contracts only).
+export {
+  adoptedIdentity, ownerHomeAwaitsOwnership, retireForeignSessionData, terminalRootTransitionOpen,
+  TERMINAL_ROOT_TRANSITION_FILE, TERMINAL_ROOT_TRANSITION_MS,
+} from './app-manager/LifecycleEngine.js';
 export * from './builds/appBuild.js';
 export * from './catalog/AppRegistry.js';
 export * from './capabilities/tool-allowlist.js';

@@ -334,7 +334,11 @@ export interface RuntimeSurvivor {
 
 /** `instance.adoption`: survivors of a kernel restart (present ⇔ `survivesShellRestart`). */
 export interface RuntimeAdoption {
-  /** Every survivor; null when the scan failed (unknown, not absent: nothing is reaped). */
+  /**
+   * Every survivor this installation owns (D121 D-6: owned survivors only; the runtime decides ownership, the
+   * kernel never filters by name, prefix or env); null when the scan failed (unknown, not absent: nothing is reaped).
+   * The lifecycle adopts exactly what this returns.
+   */
   list(): Promise<RuntimeSurvivor[] | null>;
   /** Takes a listed survivor back under the runtime's bookkeeping (exit watch, lifecycle). */
   adopt(instanceId: string): { pid: number | null };
@@ -829,6 +833,12 @@ export function groupMismatch(module: Pick<RuntimeModule, RuntimeGroupName>, fea
 export interface RuntimeModule extends Pick<AuraRuntime,
   'descriptor' | 'capabilities' | 'health' | 'endpoint' | 'migrateSettings' | 'enable' | 'disable' | 'applySettings'> {
   readonly runner: SandboxRunner;
+  /**
+   * The runtime's own boot step (D121 O4 seam, Phase 8 D7): the lifecycle calls it first in its boot
+   * reconciliation, before adoption and the survivor reconcile. No built-in runtime has one yet (inert);
+   * the container runtime's duplicate-identity guard (O4) goes here. A failure is logged, never fatal here.
+   */
+  init?(): Promise<void>;
   /** Extra checks on top of the schema (e.g. a placement this release cannot run). Throws `RuntimeSettingsError`. */
   checkSettings?(settings: RuntimeSettings): void;
   /** `conditional`, apply modes and constraints on top of the derived features (D100 §12). */

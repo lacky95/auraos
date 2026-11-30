@@ -260,10 +260,11 @@ test('migration: an owner vault entry that exists is kept; missing apps and keys
 });
 
 test("5-main (D97): the kernel gets the migration's source scanner from the composition point; without one the migration waits", async () => {
-  const { AppManager } = await import("../dist/app-manager/AppManager.js");
+  // D7: the migration is a boot step the composition root builds (system/compose.ts contextMigrationStep).
+  const { contextMigrationStep } = await import("../dist/system/compose.js");
   // No scanner: nothing is read or recorded (the report would miss source readers for good).
-  const fake = { contractScan: null, dataDir: "/nonexistent", registry: { getAll() { throw new Error("must not run"); } } };
-  await AppManager.prototype.migrateContext.call(fake);
+  const never = () => { throw new Error("must not run"); };
+  await contextMigrationStep({ contractScan: null, dataDir: "/nonexistent", auth: never, apps: () => ({ getAll: never, getById: never, getScopeId: never }), installationIdOf: never })();
   // The composition root (bootSystem, Phase 6 K) hands it in; core's app-manager never imports the contract module,
   // only its leaf contract file (contract/types.ts: the contract majors, Phase 6 G; it imports nothing).
   const root = readFileSync(new URL("../src/system/bootstrap.ts", import.meta.url), "utf8");

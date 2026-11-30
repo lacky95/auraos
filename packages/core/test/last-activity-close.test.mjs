@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { createActivityService } from '../dist/activities/index.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
 import { createFlightTracker } from '../dist/flight/index.js';
@@ -131,12 +131,12 @@ test('the facade delegates flights to the handed-in tracker; without one they ar
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-flight-facade-'));
   try {
     const dirs = { appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') };
-    const desktop = new AppManager({ ...dirs, flight: createFlightTracker });
+    const desktop = composeAppManager({ ...dirs, flight: createFlightTracker });
     assert.deepEqual(desktop.getFlights(), []);
     assert.equal(desktop.landFlight('io.bg.app-1#a1'), false, 'an unknown activity does not land');
     assert.equal(desktop.updateFlight('io.bg.app-1#a1', { folded: true }), null);
     assert.throws(() => desktop.takeOffActivity('io.bg.app-1#a1'), (e) => e.code === 'activity-not-found');
-    const server = new AppManager(dirs);
+    const server = composeAppManager(dirs);
     for (const call of [() => server.getFlights(), () => server.landFlight('x#a1'), () => server.takeOffActivity('x#a1'), () => server.notifyFlight('x#a1', null)]) {
       assert.throws(call, (e) => e.code === 'presentation-unavailable');
     }

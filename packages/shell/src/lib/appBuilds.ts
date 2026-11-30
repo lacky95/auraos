@@ -6,7 +6,7 @@
  *
  * Builds run one at a time in throwaway containers (AppManager.buildApp).
  * Switching a running app to its new build means restarting it; windows come
- * back (restartWithActivities). Never restarted automatically: an app whose
+ * back (the lifecycle's restart). Never restarted automatically: an app whose
  * manifest declares `keepRunningOnBuild` (live sessions a restart would end,
  * e.g. the System Terminal's tmux sessions); it switches on its next start
  * (new terminals, pool refills).
@@ -18,7 +18,6 @@
 import { existsSync, rmSync } from 'node:fs';
 // Namespace import: the running shell may cache a core build without newer exports.
 import * as core from '@aura/core';
-import { restartWithActivities } from './appRestart.js';
 import { ensureSdkPublished } from './sdkBootstrap.js';
 
 /** The app's manifest asks to keep its running instances across a build (`keepRunningOnBuild`). */
@@ -47,7 +46,7 @@ async function switchRunning(appId: string): Promise<Pick<BuildResult, 'restarte
       : { restarted: true };
   }
   if (keepsRunning(appId)) return { restartNote: 'kept running (live sessions) — switches on its next start' };
-  try { await restartWithActivities(appId); return { restarted: true }; }
+  try { await core.getAppManager().lifecycle.restart(appId); return { restarted: true }; }
   catch (err) { return { restartNote: `restart failed: ${(err as Error).message}` }; }
 }
 
@@ -62,7 +61,7 @@ export async function switchSystemAppsToRelease(appIds: string[], when: 'now' | 
   const out: Array<{ appId: string; restarted?: boolean; restartNote?: string }> = [];
   for (const appId of appIds) {
     if (when === 'now' && keepsRunning(appId) && isRunning(appId)) {
-      try { await restartWithActivities(appId); out.push({ appId, restarted: true }); }
+      try { await core.getAppManager().lifecycle.restart(appId); out.push({ appId, restarted: true }); }
       catch (err) { out.push({ appId, restartNote: `restart failed: ${(err as Error).message}` }); }
       continue;
     }
