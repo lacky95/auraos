@@ -45,6 +45,51 @@ There is no `/run/context` in apps any more.
 
 ---
 
+## Granting keys to one installation (no manifest change)
+
+The owner can give one **installation** of an app, acting for one **user**,
+a key or the keys of a prefix without the app declaring them (D120). The
+manifest declares what an app needs; a grant like this is your decision for
+this installation only.
+
+```sh
+aura grant ctx com.example.app TEAM_API_KEY          # one key
+aura grant ctx com.example.app TEAM_*                # the TEAM_* keys that exist now
+aura grant ctx com.example.app TEAM_* --future       # also TEAM_* keys created later
+aura grant ctx com.example.app TEAM_* --user alice   # for alice's instances (default: you)
+aura get ctx                                         # grants, restart-required instances, suggestions
+aura revoke ctx com.example.app TEAM_*               # [--restart]
+```
+
+- Each grant needs your password in the approval dialog. The dialog lists the
+  keys that match now, where each comes from (the user's vault or the System
+  Context) and the mode: **existing** (exactly the listed keys) or **future**
+  (also matching keys created later). An app never grants itself a key: its
+  request waits for you.
+- A key resolves from that user's vault first, then from the System Context
+  (which still needs its `env` inject target). It reaches the instances of
+  that installation acting for that user, at their next start, and
+  `osClient.context.get`. Never a sidecar, another user's instance or another
+  installation (a reinstall under the same id starts with none).
+- A wildcard is `PREFIX_*` only (at least two characters before the `_`); a
+  bare `*` does not exist. **Protected keys** never match and can't be named:
+  `AURA_*`, `APP_*`, `LD_*`, `DOCKER_*`, `OS_API_BASE`, `PATH`, `HOME` and the
+  other names of the security invariant `inv.context-protected-keys`
+  ([Security options](/docs/security-options)).
+- **Revoking** stops the key at every next start and for `context.get` at
+  once. A running instance that already has the value is listed as
+  "credentials revoked — restart required" (`aura get ctx`, and in the revoke's
+  answer). AuraOS does not restart it by itself: `aura restart inst <id>`, or
+  `aura revoke ctx … --restart`.
+- Every grant, revoke and start that received keys this way is audited, with
+  key names only (`grant`, `revoke`, `context.grant-use`; vault reads also as
+  `vault.read`). `aura get ctx` shows metadata only, never a value.
+- `aura get ctx` also **suggests** grants: a key an installation held through
+  its manifest declaration that the manifest no longer declares. Nothing is
+  granted until you run the suggested command and approve it.
+
+---
+
 ## The two choices per entry
 
 Every System Context entry has a **kind** and zero or more **inject** targets.

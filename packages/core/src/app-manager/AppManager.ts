@@ -521,7 +521,12 @@ export class AppManager {
     this.context = opts.context ?? (() => {
       const auth = async () => this.auth();
       return liveGrantedContextDeps({
-        grants: { get: async (...a) => (await auth()).grants.get(...a) },
+        grants: {
+          get: async (...a) => (await auth()).grants.get(...a),
+          // D120: Context key grants per installation and user, and the record of each start's keys.
+          listFor: async (...a) => (await auth()).grants.listFor(...a),
+          recordContextKeyUse: async (...a) => (await auth()).grants.recordContextKeyUse(...a),
+        },
         appBinding: (appId) => this.appGrantBinding(appId),
         store: new ContextStore(opts.dataDir),
         vault: new CredentialVault({ dataDir: opts.dataDir }),
@@ -2728,7 +2733,8 @@ export class AppManager {
     // D107 / D9: a Private Home only where network isolation is guaranteed: no sidecar on the shared
     // network, and a runtime that isolates workloads per instance (privateHomeNetwork.ts). Fail closed.
     if (home?.kind === 'private') requirePrivateHomeIsolation(appId, opts.manifest, opts.runtime.module, this.runtimes.list());
-    // Stream C (Q7): the declared AND granted Context keys, the user's vault first.
+    // Stream C (Q7): the declared AND granted Context keys, the user's vault first;
+    // plus the keys the owner granted this installation for this user (D120).
     // A pool member is warmed for the user it is claimed by (poolHomeUser), like its home.
     const { env: contextEnv } = await grantedContextEnv({
       appId, declared: opts.manifest.context, ...(user ? { userId: user } : {}), instanceId,
@@ -2754,6 +2760,7 @@ export class AppManager {
     const user = inst.owner ?? (inst.inPool ? this.poolHomes.get(instanceId) || undefined : undefined);
     const { env } = await grantedContextEnv({
       appId: inst.appId, declared: manifest.context, ...(user ? { userId: user } : {}), instanceId,
+      keyGrants: false,  // D120: Context key grants never reach a sidecar
     }, this.context, 'sidecar-env');
     return { env, known };
   }
