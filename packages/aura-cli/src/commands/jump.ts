@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import { stdin, stdout, env as procEnv } from 'node:process';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { moveCursor, clearScreenDown } from 'node:readline';
 import { api } from '../lib/client.js';
 import { color, fail, info, ok, warn } from '../lib/format.js';
@@ -11,6 +11,7 @@ import { resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/re
 import { sidecarId } from '../lib/resources.js';
 import { truncateAnsi } from '../lib/tui.js';
 import { jumpWorkspace } from '../lib/jump-workspace.js';
+import { classifyOwnership, SYSTEM_ID_PATTERN } from '@aura/core/runtime-ownership';
 
 interface InstanceLite {
   instanceId: string;
@@ -44,14 +45,15 @@ type JumpTarget =
       state: string;         // 'shell' — purely cosmetic in the picker
     };
 
-const MASTER_CONTAINER = 'aura-shell';
+/** The pre-D121 master's fixed name: used only while no shell on the daemon carries ownership labels. */
+const LEGACY_MASTER = 'aura-shell';
 
 /** True when the calling process is already inside the master container.
  *  Detected via $HOSTNAME (docker sets this to the container name unless
  *  the caller overrides). Used to hide the MASTER picker row so we don't
  *  offer "jump into the place you already are". */
 function isInsideMaster(): boolean {
-  return (procEnv['HOSTNAME'] ?? '') === MASTER_CONTAINER;
+  return (procEnv['HOSTNAME'] ?? '') === LEGACY_MASTER;
 }
 
 /**
@@ -70,7 +72,8 @@ export function registerJump(program: Command): void {
     .option('--home <mode>', 'private (default) | app | ephemeral')
     .option('--no-services', 'Picker: hide services, show only user apps')
     .option('--no-apps',     'Picker: hide apps, show only services')
-    .option('-m, --master',  'Skip the picker and jump straight into the aura-shell master container')
+    .option('-m, --master',  'Skip the picker and jump straight into the master container (alias of `aura jump master`)')
+    .option('--system-id <id>', 'With master: the installation whose master to enter (several on one daemon; default $AURA_SYSTEM_ID)')
     .addHelpText('after', `
 Examples:
   aura jump                                   # picker
@@ -79,15 +82,18 @@ Examples:
   aura jump some.untrusted.app --home ephemeral
   aura jump io.lakner.hermes --sidecar runtime
   aura jump --sidecar db                      # a sidecar of the app you are in ($APP_INSTANCE_ID)
-  aura jump -m                                # master container (an \`aura root\` tab or the host only)
+  aura jump master                            # master container (an \`aura root\` tab or the host only; -m = alias)
 `)
-    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string }) => {
+    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; systemId?: string }) => {
       const home = parseHomeMode(opts.home);
       if (home && opts.sidecar) fail('--home does not apply to a sidecar: a sidecar session has the image\'s own user and home');
       if (!stdin.isTTY || !stdout.isTTY) {
         fail('aura jump needs a TTY (you piped/redirected stdio). For a one-off command use `aura exec inst <id> [-c <sidecar>] -- <cmd>`.');
       }
-      if (opts.master) { enterMasterContainer(); return; }
+      if (opts.master || target === 'master') {
+        if (opts.sidecar) fail('a master has no sidecars');
+        enterMasterContainer(opts.systemId); return;
+      }
       if (target || opts.sidecar) { await jumpDirect(target, opts.sidecar, home); return; }
       const instanceTargets = await collectTargets(opts.apps !== false, opts.services !== false);
       // Master is always offered (unless we're already inside it) — it's a
@@ -102,7 +108,7 @@ Examples:
       }
       const pick = await pickInteractively(targets);
       if (!pick) { info('jump cancelled'); return; }
-      if (pick.kind === 'master') { enterMasterContainer(); return; }
+      if (pick.kind === 'master') { enterMasterContainer(opts.systemId); return; }
       await jumpInto(pick.instanceId, pick.appId, home);
     });
 }
@@ -138,46 +144,104 @@ function hasDockerSocket(): boolean {
   return existsSync('/var/run/docker.sock');
 }
 
-/** `docker exec -it aura-shell bash`: only where the socket is (an `aura root`
- *  tab or the host), with the same TUI env passthrough as a jump so
- *  claude/htop/vim render with the rich UI inside the master shell too. */
-function enterMasterContainer(): void {
-  if (!hasDockerSocket()) fail('aura jump -m needs the Docker socket: run it in an `aura root` tab, or on the host');
-  const passthrough: Record<string, string> = {
-    TERM:      procEnv['TERM']      ?? 'xterm-256color',
-    COLORTERM: procEnv['COLORTERM'] ?? 'truecolor',
-    LANG:      procEnv['LANG']      ?? 'C.UTF-8',
-    LC_ALL:    procEnv['LC_ALL']    ?? 'C.UTF-8',
-  };
+/** A docker CLI read (no shell): stdout, '' on failure. */
+function dockerRead(args: string[]): string {
+  const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  return r.status === 0 ? r.stdout : '';
+}
+
+/** A master as the resolver found it: its exact container id, how, and its systemId when labelled. */
+export interface MasterTarget { container: string; name: string; via: 'label' | 'legacy'; systemId?: string }
+
+/**
+ * The master container of an installation (D121 OQ-7), from the docker host, without the kernel: the one running
+ * container labelled `aura.kind=shell` whose ownership metadata verifies for the full systemId (`--system-id`, else
+ * $AURA_SYSTEM_ID, else the only verified shell on the daemon). Fails closed on two shells of one systemId (D-7) or
+ * several installations without a systemId. Only while NO shell on the daemon is labelled (releases before the
+ * D121 migration) the legacy name `aura-shell` is used, and said so.
+ */
+export function resolveMaster(systemId: string | undefined = procEnv['AURA_SYSTEM_ID'] || undefined, read: (args: string[]) => string = dockerRead): MasterTarget {
+  if (systemId !== undefined && !SYSTEM_ID_PATTERN.test(systemId)) fail(`--system-id: not a canonical systemId: ${systemId}`);
+  const ids = read(['ps', '-q', '--no-trunc', '--filter', 'label=aura.kind=shell', '--filter', 'status=running']).split('\n').map((l) => l.trim()).filter(Boolean);
+  const shells = ids.map((id) => {
+    const [cid, name, labels] = read(['inspect', '--type', 'container', '--format', '{{json .Id}}\t{{json .Name}}\t{{json .Config.Labels}}', id]).trim().split('\t');
+    try { return { id: JSON.parse(cid ?? '""') as string, name: String(JSON.parse(name ?? '""')).replace(/^\//, ''), labels: (JSON.parse(labels ?? '{}') ?? {}) as Record<string, string> }; }
+    catch { return null; }
+  }).filter((x): x is { id: string; name: string; labels: Record<string, string> } => x !== null && Boolean(x.id));
+  // Verified: complete metadata for the systemId the shell names (classified against that id; never by name).
+  const verified = shells.filter((s) => {
+    const sid = s.labels['aura.system-id'];
+    return sid && SYSTEM_ID_PATTERN.test(sid) && classifyOwnership(s.labels, sid, { expectKind: 'shell' }).class === 'owned';
+  });
+  const pick = systemId ? verified.filter((s) => s.labels['aura.system-id'] === systemId) : verified;
+  if (pick.length === 1) { const s = pick[0]!; return { container: s.id, name: s.name, via: 'label', systemId: s.labels['aura.system-id']! }; }
+  if (pick.length > 1) {
+    fail(systemId
+      ? `runtime-duplicate-identity: ${pick.length} running masters carry systemId ${systemId} (${pick.map((s) => s.name).join(', ')}): reidentify the copy (aura system reidentify)`
+      : `several Aura installations run on this daemon (${pick.map((s) => `${s.name} ${s.labels['aura.system-id']}`).join(', ')}): pass --system-id <id>`);
+  }
+  if (shells.length) {
+    fail(systemId
+      ? `no running master of systemId ${systemId} on this daemon (labelled shells: ${shells.map((s) => s.name).join(', ')})`
+      : `runtime-ownership-ambiguous: the labelled shells on this daemon do not verify (${shells.map((s) => s.name).join(', ')}): nothing is entered`);
+  }
+  // No labelled shell at all: a release before the D121 migration.
+  const legacy = read(['inspect', '--type', 'container', '--format', '{{.Id}}\t{{.State.Running}}', LEGACY_MASTER]).trim().split('\t');
+  if (legacy[1] !== 'true' || !legacy[0]) fail(`no running master on this daemon (no labelled shell, no ${LEGACY_MASTER})`);
+  return { container: legacy[0], name: LEGACY_MASTER, via: 'legacy' };
+}
+
+/**
+ * Runs argv in the master as the host operator: `docker exec` of the resolved container. Keeps argv as given (no
+ * shell), a TTY only when ours is one, forwards SIGINT/SIGTERM/SIGHUP/SIGWINCH and exits with the command's own code
+ * (128 + signal when it was killed). Host-level authorization: only where the Docker socket is.
+ */
+export function execInMaster(argv: string[], opts: { systemId?: string; env?: Record<string, string>; banner?: boolean } = {}): void {
+  if (!hasDockerSocket()) fail('the master is reached from the host or an `aura root` tab only (the Docker socket)');
+  const m = resolveMaster(opts.systemId);
+  if (m.via === 'legacy') warn(`master ${m.name}: no labelled shell on this daemon (a release before the D121 migration): using its legacy name`);
+  const tty = Boolean(stdin.isTTY && stdout.isTTY);
   const envFlags: string[] = [];
-  for (const [k, v] of Object.entries(passthrough)) envFlags.push('-e', `${k}=${v}`);
-  const args = ['exec', '-it', ...envFlags, MASTER_CONTAINER, 'bash', '-i'];
-  // Loud, multi-line banner — the master shell is the AuraOS process itself
-  // (PID 1 in aura-shell). Filesystem edits hit /workspace, /os, and /data
-  // directly; misbehaving processes can wedge the shell, the AppManager,
-  // or every running sandbox at once. App containers are throwaway; this
-  // one is not.
-  warn(`${color.bold('CAUTION')} — entering ${color.bold(MASTER_CONTAINER)} (master container)`);
-  warn(`Changes here run inside the live AuraOS shell process. Editing /workspace,`);
-  warn(`/os, /data, or killing the wrong process can break the entire OS. Prefer`);
-  warn(`an app sandbox unless you know exactly what you're touching.`);
-  info(`entering master container ${color.bold(MASTER_CONTAINER)}`);
-  // Update the Terminal's host indicator to the master host, restore on exit.
+  for (const [k, v] of Object.entries(opts.env ?? {})) envFlags.push('-e', `${k}=${v}`);
+  const args = ['exec', '-i', ...(tty ? ['-t'] : []), ...envFlags, m.container, ...argv];
+  if (opts.banner) {
+    // Loud, multi-line banner: the master shell is the AuraOS process itself. Filesystem edits hit /workspace, /os
+    // and /data directly; misbehaving processes can wedge the shell, the kernel, or every running sandbox at once.
+    warn(`${color.bold('CAUTION')} — entering ${color.bold(m.name)} (master container${m.systemId ? `, systemId ${m.systemId}` : ''})`);
+    warn(`Changes here run inside the live AuraOS shell process. Editing /workspace,`);
+    warn(`/os, /data, or killing the wrong process can break the entire OS. Prefer`);
+    warn(`an app sandbox unless you know exactly what you're touching.`);
+    info(`entering master container ${color.bold(m.name)}`);
+  }
   const restoreHost = callerHostLabel();
-  setTerminalHost(MASTER_CONTAINER);
+  if (opts.banner) setTerminalHost(m.name);
   const child = spawn('docker', args, { stdio: 'inherit' });
   // docker reads the TTY size once at attach: nudge it so the remote pty gets ours.
-  child.once('spawn', () => { for (const ms of [120, 600, 2000]) setTimeout(() => { try { child.kill('SIGWINCH'); } catch { /* exited */ } }, ms); });
-  const onWinch = () => { try { child.kill('SIGWINCH'); } catch { /* exited */ } };
-  process.on('SIGWINCH', onWinch);
-  child.on('exit', () => process.removeListener('SIGWINCH', onWinch));
-  child.on('exit', (code) => {
-    setTerminalHost(restoreHost);
-    ok(`shell exited (code ${code ?? 0})`); process.exit(code ?? 0);
+  if (tty) child.once('spawn', () => { for (const ms of [120, 600, 2000]) setTimeout(() => { try { child.kill('SIGWINCH'); } catch { /* exited */ } }, ms); });
+  const forward = (sig: NodeJS.Signals) => () => { try { child.kill(sig); } catch { /* exited */ } };
+  const handlers = (['SIGWINCH', 'SIGTERM', 'SIGHUP', ...(tty ? [] : ['SIGINT'])] as NodeJS.Signals[]).map((s) => [s, forward(s)] as const);
+  for (const [s, h] of handlers) process.on(s, h);
+  child.on('exit', (code, signal) => {
+    for (const [s, h] of handlers) process.removeListener(s, h);
+    if (opts.banner) { setTerminalHost(restoreHost); ok(`shell exited (code ${code ?? 0})`); }
+    const sigNo = signal ? (({ SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 0;
+    process.exit(code ?? 128 + sigNo);
   });
-  child.on('error', (err) => fail(
-    `docker exec failed: ${err.message}`
-  ));
+  child.on('error', (err) => fail(`docker exec failed: ${err.message}`));
+}
+
+/** `aura jump master` / `-m`: an interactive shell in the master, with the TUI env passthrough of a jump. */
+function enterMasterContainer(systemId?: string): void {
+  execInMaster(['bash', '-i'], {
+    banner: true,
+    ...(systemId ? { systemId } : {}),
+    env: {
+      TERM:      procEnv['TERM']      ?? 'xterm-256color',
+      COLORTERM: procEnv['COLORTERM'] ?? 'truecolor',
+      LANG:      procEnv['LANG']      ?? 'C.UTF-8',
+      LC_ALL:    procEnv['LC_ALL']    ?? 'C.UTF-8',
+    },
+  });
 }
 
 async function collectTargets(showApps: boolean, showServices: boolean): Promise<Extract<JumpTarget, { kind: 'instance' }>[]> {

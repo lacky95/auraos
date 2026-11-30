@@ -17,8 +17,9 @@
  *     reported as ambiguous) and guess a display kind;
  *   - foreign and ambiguous resources are reported, never touched.
  *
- * Open owner choices stay behind one function each: the scope derivation
- * (OQ-3: `deriveScope`, `SCOPE_DERIVATIONS`).
+ * The scope is OQ-3's versioned derivation (`deriveScope`, `SCOPE_ALGORITHM`);
+ * a scope collision fails every create, adopt and modify closed (`assertCreatable`,
+ * the adopt plan).
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -29,28 +30,36 @@ import {
   type OwnershipGuard, type OwnershipInput, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
 } from '../ownership.js';
 import { containerName, sidecarContainerName } from './names.js';
+import { RuntimeOwnershipError } from '../types.js';
 
 // ─── Scope and physical names (D-3) ──────────────────────────────────────────
 
 /**
- * The scope derivations the owner chooses from (OQ-3). (a) `sha256-8`: the
- * first 8 hex of sha256("aura-scope/1:" + systemId), independent of the
- * systemId's format; (b) `prefix-8`: the first 8 hex of the systemId; (c)
- * `sha256-12`: as (a), 12 hex. Collisions are detected under every choice.
+ * The physical scope (OQ-3, owner decision 2026-11-30): the first 8 lowercase hex of
+ * SHA-256("aura-scope/1:" + canonical systemId). Versioned (`SCOPE_ALGORITHM`): a new
+ * algorithm is a new version string, never a silent change. Deterministic test vectors in
+ * runtime-ownership.test.mjs. Never an authority (the label decides); a collision with a
+ * resource of another (or no verifiable) installation is detected before any create, adopt
+ * or modify and fails closed. Docker-runtime only: other runtimes may use namespaces.
  */
-export const SCOPE_DERIVATIONS = Object.freeze({
-  'sha256-8': (systemId: string) => createHash('sha256').update(`aura-scope/1:${systemId}`).digest('hex').slice(0, 8),
-  'prefix-8': (systemId: string) => systemId.replace(/-/g, '').slice(0, 8),
-  'sha256-12': (systemId: string) => createHash('sha256').update(`aura-scope/1:${systemId}`).digest('hex').slice(0, 12),
-});
-export type ScopeDerivation = keyof typeof SCOPE_DERIVATIONS;
-/** The plan's recommendation (OQ-3 a) until the owner decides; the one switch. */
-export const DEFAULT_SCOPE_DERIVATION: ScopeDerivation = 'sha256-8';
+export const SCOPE_ALGORITHM = 'aura-scope/1';
 
 /** The physical scope of an installation: `aura-<scope>-…`. Never stored as identity; never proof. */
-export function deriveScope(systemId: string, derivation: ScopeDerivation = DEFAULT_SCOPE_DERIVATION): string {
+export function deriveScope(systemId: string): string {
   if (!SYSTEM_ID_PATTERN.test(systemId)) throw new Error(`not a canonical systemId: ${JSON.stringify(systemId)}`);
-  return SCOPE_DERIVATIONS[derivation](systemId);
+  return createHash('sha256').update(`${SCOPE_ALGORITHM}:${systemId}`).digest('hex').slice(0, 8);
+}
+
+/** Docker's object-name rule; image repositories are lower-case. */
+const DOCKER_OBJECT_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/;
+const IMAGE_REPOSITORY = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+
+/** Why a full physical name is not usable (Docker name rules, the DNS label limit for workloads and networks), or null. */
+export function physicalNameProblem(kind: RuntimeResourceKind, name: string): string | null {
+  if (kind === 'image') return IMAGE_REPOSITORY.test(name) && name.length <= 128 ? null : `${name} is not a valid image repository`;
+  if (!DOCKER_OBJECT_NAME.test(name)) return `${name} is not a valid Docker object name`;
+  if (kind === 'volume') return name.length <= 255 ? null : `${name} is longer than 255 characters`;
+  return null;
 }
 
 /** DNS caps a label (a container's hostname, a network alias) at 63 characters. */
@@ -82,9 +91,11 @@ function logicalSegment(kind: RuntimeResourceKind, logical: string): string {
 
 /** The scoped physical name of a resource: `aura-<scope>-<logical>` (D-3). Images: the repository part. */
 export function physicalName(kind: RuntimeResourceKind, logical: string, scope: string): string {
-  if (!/^[0-9a-f]{8,12}$/.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
-  if (kind === 'image') return `aura-${scope}-${logical.replace(/[^a-z0-9_.-]/g, '-')}`;
-  return `aura-${scope}-${logicalSegment(kind, logical)}`;
+  if (!/^[0-9a-f]{8}$/.test(scope)) throw new Error(`not a physical scope: ${JSON.stringify(scope)}`);
+  const name = kind === 'image' ? `aura-${scope}-${logical.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')}` : `aura-${scope}-${logicalSegment(kind, logical)}`;
+  const problem = physicalNameProblem(kind, name);
+  if (problem) throw new Error(problem);
+  return name;
 }
 
 /** The Compose project of a scoped installation. */
@@ -247,7 +258,6 @@ export interface ContainerResolverDeps {
   self?: string | null;
   /** Exact engine refs from the owner-approved claim record (D-4). */
   claims?: ReadonlySet<string>;
-  derivation?: ScopeDerivation;
 }
 
 export interface ContainerResolver {
@@ -261,6 +271,12 @@ export interface ContainerResolver {
   /** Re-inspects one resource and returns it only when it is (still) owned: the check before any removal (D-5). */
   inspectOwned(ref: string): (OwnershipResource & { engine: EngineResource }) | null;
   collisions(found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipCollision[];
+  /**
+   * The name, hostname and labels for a new resource, after the collision check (OQ-3): throws
+   * `runtime-ownership-collision` when the name is held by a resource that is not this installation's
+   * same logical resource, or when another installation derives the same scope. Every create uses it.
+   */
+  assertCreatable(input: Omit<OwnershipInput, 'systemId'>, found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): { name: string; hostname: string; labels: Record<string, string> };
   guard(found?: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipGuard;
   report(): RuntimeOwnershipReport;
   adoptPreview(req: AdoptPreviewRequest): AdoptPlan;
@@ -273,7 +289,7 @@ const strip = <T extends { engine: EngineResource }>(r: T): Omit<T, 'engine'> =>
 export function createContainerResolver(deps: ContainerResolverDeps): ContainerResolver {
   const { systemId, engine } = deps;
   if (!SYSTEM_ID_PATTERN.test(systemId)) throw new Error('the container resolver needs this installation\'s canonical systemId');
-  const scope = deriveScope(systemId, deps.derivation);
+  const scope = deriveScope(systemId);
   const claims = deps.claims ?? new Set<string>();
   const self = deps.self ?? null;
 
@@ -309,11 +325,28 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
       if (r.class === 'owned') continue;
       if (r.name.startsWith(ownPrefix) || r.name === composeProject(scope)) {
         out.push({ resource: strip(r), detail: `${r.name} uses this installation's physical scope ${scope} but is ${r.class} (${r.reason})` });
-      } else if (r.class === 'foreign' && r.systemId && deriveScope(r.systemId, deps.derivation) === scope) {
+      } else if (r.class === 'foreign' && r.systemId && deriveScope(r.systemId) === scope) {
         out.push({ resource: strip(r), detail: `installation ${r.systemId} derives the same physical scope ${scope}` });
       }
     }
     return out;
+  };
+
+  const assertCreatable = (input: Omit<OwnershipInput, 'systemId'>, found = discover()) => {
+    const p = physical({ ...input, systemId } as OwnershipInput, scope);
+    const engineType: EngineType = input.kind === 'network' ? 'network' : input.kind === 'volume' ? 'volume' : input.kind === 'image' ? 'image' : 'container';
+    const holder = found.find((r) => r.engine.type === engineType && (r.name === p.name || (engineType === 'image' && (r.engine.tags ?? []).some((t) => t.split(':')[0] === p.name))));
+    const scopeTwin = found.find((r) => r.class === 'foreign' && r.systemId && deriveScope(r.systemId) === scope);
+    const blocker = holder && !(holder.class === 'owned' && holder.logical === input.logical && holder.kind === input.kind) ? holder : scopeTwin;
+    if (blocker) {
+      throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+        blocker === scopeTwin
+          ? `installation ${blocker.systemId} derives the same physical scope ${scope}: nothing is created under it`
+          : `the name ${p.name} is held by ${blocker.class} ${blocker.kind} ${blocker.name} (${blocker.reason})`,
+        'aura runtime ownership names it; remove or adopt the holder, or reidentify one of the installations',
+        { ref: blocker.ref, name: blocker.name, kind: blocker.kind, class: blocker.class, reason: blocker.reason, ...(blocker.systemId ? { systemId: blocker.systemId } : {}) });
+    }
+    return p;
   };
 
   const guard = (found = discover()): OwnershipGuard => {
@@ -380,6 +413,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
       return deps;
     };
 
+    const scopeCollisions = collisions(found);
     const targets = req.legacy
       ? found.filter((r) => r.class === 'ambiguous')
       : (req.refs ?? []).map((ref) => byRef.get(ref)).filter((r): r is NonNullable<typeof r> => Boolean(r));
@@ -392,6 +426,8 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
       if (g.state !== 'ok') {
         refusal = { code: g.state === 'duplicate-identity' ? 'runtime-duplicate-identity' : 'runtime-ownership-ambiguous',
           message: `the runtime is in ${g.state}: no ownership changes until it is resolved` };
+      } else if (scopeCollisions.length && r.class !== 'owned') {
+        refusal = { code: 'runtime-ownership-collision', message: `the physical scope ${scope} collides (${scopeCollisions.map((c) => c.resource.name).join(', ')}): no adoption until it is resolved` };
       } else if (r.class === 'owned') {
         refusal = { code: 'already-owned', message: 'already owned by this installation' };
       } else if (r.class === 'foreign') {
@@ -469,7 +505,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     physical: (input) => physical({ ...input, systemId } as OwnershipInput, scope),
     classify, discover,
     listOwned: (kind) => discover().filter((r) => r.class === 'owned' && (!kind || r.kind === kind)),
-    inspectOwned, collisions, guard, report, adoptPreview, gcPlan,
+    inspectOwned, collisions, assertCreatable, guard, report, adoptPreview, gcPlan,
   };
 }
 

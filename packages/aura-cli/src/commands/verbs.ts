@@ -11,6 +11,7 @@
  */
 import { holdsInstanceIdentity, shellFetch } from '../lib/identity.js';
 import type { Command } from 'commander';
+import { execInMaster } from './jump.js';
 import { api, shellUrl, subscribeEvents } from '../lib/client.js';
 import { color, fail, table } from '../lib/format.js';
 import { enterSidecar, parseHomeMode } from '../lib/enter-sandbox.js';
@@ -667,18 +668,28 @@ export function registerVerbs(program: Command): void {
     });
 
   program
-    .command('exec <resource> <name> [cmd...]')
-    .description('Shell into an instance (or one of its sidecars with -c); run a command after --.')
+    .command('exec <resource> [name] [cmd...]')
+    .description('Shell into an instance (or one of its sidecars with -c); run a command after --. `aura exec master -- <cmd>`: the master container (host operator only).')
     .option('-c, --container <sidecar>', 'Target a sidecar of the instance (ID from: aura get inst <id> sidecars)')
     .option('--home <mode>', 'private (default) | app | ephemeral (as aura jump)')
+    .option('--system-id <id>', 'With master: the installation whose master (several on one daemon; default $AURA_SYSTEM_ID)')
     .addHelpText('after', resourcesLine('exec') + examples([
       'aura exec inst com.aura.counter',
       'aura exec inst com.aura.counter -- ls -la',
       'aura exec inst com.aura.counter --home app -- id',
       'aura exec inst io.lakner.hermes -c runtime',
       'aura exec inst io.lakner.hermes -c runtime -- hermes --version',
+      'aura exec master -- aura setup-code',
     ]))
-    .action(async (resource: string, name: string, cmd: string[], opts: { container?: string; home?: string }) => {
+    .action(async (resource: string, name: string | undefined, cmd: string[], opts: { container?: string; home?: string; systemId?: string }) => {
+      if (resource === 'master') {
+        // D121 OQ-7: the master by its verified ownership labels (jump.ts), no kernel needed; argv as given.
+        if (opts.container || opts.home) fail('aura exec master takes no -c or --home');
+        const argv = [...(name !== undefined ? [name] : []), ...cmd];
+        execInMaster(argv.length ? argv : ['bash', '-i'], opts.systemId ? { systemId: opts.systemId } : {});
+        return;
+      }
+      if (name === undefined) fail(`aura exec ${resource} <name> [-- cmd…]`);
       await execCmd(resource, name, cmd, opts);
     });
 

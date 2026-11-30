@@ -10,7 +10,7 @@ import {
   CATEGORY_OF_CODE, RuntimeOwnershipError, runtimeRefusal, runtimeErrorBody,
 } from '../dist/index.js';
 import {
-  deriveScope, SCOPE_DERIVATIONS, DEFAULT_SCOPE_DERIVATION, hostnameOf, physicalName, legacyName, physical, composeProject,
+  deriveScope, SCOPE_ALGORITHM, physicalNameProblem, hostnameOf, physicalName, legacyName, physical, composeProject,
   createContainerResolver, dockerOwnershipEngine, READ_ONLY_DOCKER_VERBS, selfContainerId, isAuraShaped,
   reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord,
 } from '../dist/runtimes/container/ownership.js';
@@ -73,16 +73,36 @@ test('D121 classification: missing/invalid/incomplete → ambiguous; another sys
 
 // ── Scope and names (O1, D-3) ───────────────────────────────────────────────
 
-test('D121 scope: deterministic, behind one function (OQ-3), never from a name', () => {
-  const s = deriveScope(OWN);
-  assert.equal(s, deriveScope(OWN));
-  assert.match(s, /^[0-9a-f]{8}$/);
-  assert.equal(DEFAULT_SCOPE_DERIVATION, 'sha256-8');
-  assert.equal(deriveScope(OWN, 'prefix-8'), '11111111');
-  assert.match(deriveScope(OWN, 'sha256-12'), /^[0-9a-f]{12}$/);
-  assert.deepEqual(Object.keys(SCOPE_DERIVATIONS).sort(), ['prefix-8', 'sha256-12', 'sha256-8']);
-  assert.notEqual(deriveScope(OWN), deriveScope(OTHER));
+test('D121 scope (OQ-3): sha256("aura-scope/1:" + systemId), first 8 lowercase hex; fixed test vectors; never from a name', () => {
+  assert.equal(SCOPE_ALGORITHM, 'aura-scope/1');
+  // Test vectors (cross-checked with `printf 'aura-scope/1:<id>' | sha256sum`): a change of algorithm is a new version.
+  assert.equal(deriveScope('11111111-2222-4333-8444-555555555555'), '6cd3d3e7');
+  assert.equal(deriveScope('99999999-8888-4777-8666-555555555555'), '06cc0b3e');
+  assert.equal(deriveScope('00000000-0000-4000-8000-000000000000'), '1ed9012b');
+  assert.equal(deriveScope(OWN), deriveScope(OWN));
   assert.throws(() => deriveScope('aura-shell'));
+  assert.throws(() => deriveScope(OWN.toUpperCase()), 'only the canonical (lower-case) systemId');
+});
+
+test('D121 physical names are validated against Docker and DNS limits (OQ-3)', () => {
+  assert.equal(physicalNameProblem('instance', 'aura-6cd3d3e7-io.x.app-1'), null);
+  assert.match(physicalNameProblem('instance', '-bad'), /not a valid Docker object name/);
+  assert.match(physicalNameProblem('image', 'aura-6cd3d3e7-Shell'), /image repository/);
+  assert.throws(() => physicalName('instance', 'x', 'nothex!!'), /physical scope/);
+  assert.equal(physicalName('image', 'App-io.X', deriveScope(OWN)), `aura-${deriveScope(OWN)}-app-io.x`);
+});
+
+test('D121 collision before create (OQ-3): a name held by another or unverifiable resource fails closed', () => {
+  const s = deriveScope(OWN);
+  const d = daemon();
+  d.containers.push({ Id: 'c1'.repeat(32), Name: `/aura-${s}-io.x.app-9`, Config: { Labels: {} }, State: { Status: 'exited' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  const { res } = resolverOn(d);
+  assert.throws(() => res.assertCreatable({ kind: 'instance', logical: 'io.x.app-9' }),
+    (e) => e.code === 'runtime-ownership-collision' && e.resource.name === `aura-${s}-io.x.app-9` && runtimeRefusal(e).category === 'conflict');
+  assert.equal(res.assertCreatable({ kind: 'instance', logical: 'io.x.app-8' }).name, `aura-${s}-io.x.app-8`);
+  // The adopt plan refuses while the scope collides.
+  const p = res.adoptPreview({ refs: [`container:${'8'.repeat(64)}`], evidence: { instanceIds: ['io.legacy.app-1'] } });
+  assert.equal(p.items[0].refusal.code, 'runtime-ownership-collision');
 });
 
 test('D121 physical names: aura-<scope>-<logical> per kind; hostnames ≤ 63 and stable; legacy names for the claim mapping', () => {
@@ -95,6 +115,7 @@ test('D121 physical names: aura-<scope>-<logical> per kind; hostnames ≤ 63 and
   assert.equal(physicalName('session-broker', 'broker', s), `aura-${s}-session-broker`);
   assert.equal(composeProject(s), `aura-${s}`);
   const long = physicalName('sidecar', `io.example.with-a-very-long-application-id-1--${'x'.repeat(40)}`, s);
+  assert.ok(long.length > 63, 'a long container name is valid for Docker; its hostname is hashed');
   const h = hostnameOf(long);
   assert.ok(h.length <= 63);
   assert.equal(h, hostnameOf(long));

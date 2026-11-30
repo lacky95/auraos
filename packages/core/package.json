@@ -52,6 +52,10 @@
       "import": "./dist/system/systemApps.js",
       "types": "./dist/system/systemApps.d.ts"
     },
+    "./runtime-ownership": {
+      "import": "./dist/runtimes/ownership.js",
+      "types": "./dist/runtimes/ownership.d.ts"
+    },
     "./workload-env": {
       "import": "./dist/runtimes/workloadEnv.js",
       "types": "./dist/runtimes/workloadEnv.d.ts"
