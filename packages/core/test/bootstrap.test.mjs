@@ -35,7 +35,7 @@ test('golden boot order: identity first (A2), then KV, seeds, before-apps hooks,
     '.materializeAll()',
     '.ensureAll()',
     'initAppManager(',
-    'mgr.interfaces.setCustom(',
+    'await interfaces.custom.hydrate()',
     'await mgr.init()',
     'st.kernelReadyAt = now()',
   ];
@@ -51,20 +51,23 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
   // ari-gap-review §5.4 (Phase 6 K): adoption, then each group's actual state against the kernel's
   // desired state, then reapply; the PRoot respawn (5b RS) from the record read before anything changed it.
   const golden = [
-    'await this.hydrateEnabledState()',
+    'await this.catalog.hydrateEnabledState()',
     'readRespawnRecord(this.dataDir)',
     'await this.registry.init()',
     'this.adoptOrphans()',
     'await this.reconcileSurvivors()',
     'await this.stopTokenlessSurvivors()',
     'await this.syncSidecars(1)',
-    'await this.migrateAppHosts()',
+    'await this.catalog.migrateAppHosts()',
     'await this.migrateRuntimes()',
     'await this.migrateContext()',
     'this.respawnFromRecord(respawn)',
-    'this.startReconciler()',
-    'this.startService(m.id)',
-    'this.start(m.id)',
+    // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
+    // (pools, then the setup engine's recovery, then services and autoStart apps).
+    'this.supervisor.startReconciler()',
+    'this.supervisor.startPools()',
+    'this.setup?.start()',
+    'await this.supervisor.startServices()',
   ];
   assert.deepEqual(order(APP_MANAGER, '  async init(): Promise<void> {', golden), golden);
 });

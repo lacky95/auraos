@@ -7,7 +7,7 @@ import { jsonResponse } from '../../../lib/appResponse.js';
  * GET /api/apps/serve — how each app starts next time: `prod` (from its
  * build) or `dev` (astro dev) and why (changed / no build / dev-only /
  * own entrypoint). Running instances keep the mode they started with until
- * they restart. Core app-manager/appBuild.ts.
+ * they restart. Core builds/appBuild.ts.
  */
 export const GET: APIRoute = () => {
   const mgr = core.getAppManager();

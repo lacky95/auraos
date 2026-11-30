@@ -2,7 +2,7 @@
  * Network arguments of an app container (Phase 5 Stage 1 extraction; stream
  * N owns this file: D58 adds the per-user Terminal network here).
  */
-import { DEFAULT_OWNER_ID } from '../../auth/identityContracts.js';
+import { ownerUserId } from '../../auth/owner.js';
 import { TERM_NETWORK_CONTAINER_LABEL, type TermNetwork } from '../container/networks.js';
 
 import { TERMINAL_APP_ID } from '../../system/systemApps.js';
@@ -19,7 +19,7 @@ export { TERMINAL_APP_ID };
  */
 export function terminalNetworkUser(appId: string, ctx: { appDir: string; owner?: string }): string | null {
   if (appId !== TERMINAL_APP_ID || !ctx.appDir.startsWith('/workspace/')) return null;
-  return ctx.owner ?? DEFAULT_OWNER_ID;
+  return ctx.owner ?? ownerUserId();
 }
 
 /**

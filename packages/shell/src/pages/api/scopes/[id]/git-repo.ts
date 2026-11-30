@@ -1,10 +1,12 @@
 import type { APIRoute } from 'astro';
 import { defaultKv } from '@aura/kv-store';
+import { ownerUserId } from '@aura/core';
 import { jsonResponse, errorResponse } from '../../../../lib/appResponse.js';
 
-const KV_KEYS: Record<string, string> = {
-  global: 'scopes/global',
-  user:   'scopes/users/default',
+// D116 M1: the user scope is the owner's, keyed by the owner's id (the sealed owner index).
+const KV_KEYS: Record<string, () => string> = {
+  global: () => 'scopes/global',
+  user:   () => `scopes/users/${ownerUserId()}`,
 };
 
 /**
@@ -22,7 +24,7 @@ export const PUT: APIRoute = async ({ params, request }) => {
 
   const kv  = defaultKv();
   try {
-    const key = KV_KEYS[id]!;
+    const key = KV_KEYS[id]!();
     const current = await kv.getValue<Record<string, unknown>>('os', key) ?? {};
     if (url === null) {
       const { gitRepo: _removed, ...rest } = current;

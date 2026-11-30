@@ -1,5 +1,5 @@
 /**
- * Production builds of apps (core app-manager/appBuild.ts) from the shell:
+ * Production builds of apps (core builds/appBuild.ts) from the shell:
  * the shared "build these apps, then switch their running instances" step
  * behind `POST /api/apps/<id>/build` / `aura build app`, and the background
  * pass that runs after Settings → About → Update / Rebuild.

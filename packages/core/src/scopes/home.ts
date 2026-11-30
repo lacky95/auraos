@@ -6,7 +6,7 @@
  *
  *     <dataDir>/aura/home/<id>
  *
- * `<id>` is a user id, defaulting to DEFAULT_USER_ID ('default') — AuraOS's
+ * `<id>` is a user id, defaulting to the owner's (`ownerUserId()`, D116 M1) — AuraOS's
  * first user, the same id ScopeRegistry already uses for the user scope. Real
  * multi-user therefore needs no migration and no new concept: a second user
  * is a second dir, and the only work left is threading a real `userId` down
@@ -26,7 +26,7 @@
  * {@link masterHomeDir}. Apps belong to a user; the master is the OS.
  */
 import { join } from 'node:path';
-import { DEFAULT_USER_ID } from './ScopeRegistry.js';
+import { ownerUserId } from '../auth/owner.js';
 
 /** Root of all homes, as a subpath inside the app-data volume. */
 export const HOMES_ROOT_SUBPATH = 'aura/home';
@@ -53,12 +53,12 @@ export function homeDirFor(dataDir: string, id: string): string {
 }
 
 /** Subpath of a user's home (see {@link homeSubpathFor}). */
-export function userHomeSubpath(userId: string = DEFAULT_USER_ID): string {
+export function userHomeSubpath(userId: string = ownerUserId()): string {
   return homeSubpathFor(userId);
 }
 
 /** Absolute path of a user's home. */
-export function userHomeDir(dataDir: string, userId: string = DEFAULT_USER_ID): string {
+export function userHomeDir(dataDir: string, userId: string = ownerUserId()): string {
   return homeDirFor(dataDir, userId);
 }
 

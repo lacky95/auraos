@@ -53,7 +53,7 @@ export async function liveOwnershipSpecs(): Promise<OwnershipRowSpec[]> {
   const mgr = core.getAppManager();
   const root = dataDir();
   const specs: OwnershipRowSpec[] = [];
-  const ownerIdentity = await svc.identity.getUser(core.DEFAULT_OWNER_ID);
+  const ownerIdentity = await svc.identity.getUser(core.ownerUserId());
   const ownerTo = ownerIdentity ? { uid: ownerIdentity.uid, gid: ownerIdentity.gid } : null;
 
   for (const u of await svc.users.listUsers()) {
@@ -64,12 +64,12 @@ export async function liveOwnershipSpecs(): Promise<OwnershipRowSpec[]> {
   }
 
   specs.push({
-    section: 'plannedUserPaths', path: WORKSPACE_DIR, kind: 'developer-mode-tree', owner: core.DEFAULT_OWNER_ID, to: ownerTo,
+    section: 'plannedUserPaths', path: WORKSPACE_DIR, kind: 'developer-mode-tree', owner: core.ownerUserId(), to: ownerTo,
     recursive: true, exclude: [...core.SOURCE_TREE_EXCLUDE], only: 'when Developer Mode is on', splitGit: true,
   });
   const patches = join(root, 'aura', 'patches');
   for (const name of subdirs(patches)) {
-    specs.push({ section: 'plannedUserPaths', path: join(patches, name), kind: 'patch-repo', owner: core.DEFAULT_OWNER_ID, to: ownerTo, recursive: true });
+    specs.push({ section: 'plannedUserPaths', path: join(patches, name), kind: 'patch-repo', owner: core.ownerUserId(), to: ownerTo, recursive: true });
   }
 
   for (const m of mgr.registry.getAll()) {
@@ -217,7 +217,7 @@ export async function handOwnAppSourceToOwner(dir: string, appId: string): Promi
     const mgr = core.getAppManager();
     const scope = new core.ScopeRegistry({ systemAppsDir: mgr.registry.getAppsDir(), dataDir: dataDir() }).getById('user' as never);
     if (core.effectiveSourceMode(scope, { id: appId }).mode !== 'open') return null;
-    const id = await core.getAuthServices().identity.getUser(core.DEFAULT_OWNER_ID);
+    const id = await core.getAuthServices().identity.getUser(core.ownerUserId());
     if (!id || id.state !== 'active') return null;
     const r = core.chownTree(dir, { uid: id.uid, gid: id.gid }, { recursive: true, exclude: new Set(core.SOURCE_TREE_EXCLUDE), groupReadable: true });
     return r.skipped.length ? `${r.skipped.length} entries kept their owner` : null;

@@ -12,5 +12,6 @@ export * from './setupTickets.js';
 export * from './AdminAudit.js';
 export * from './Authorizer.js';
 export * from './ClientSessions.js';
-export { getAuthServices, resetAuthServices, retireSharedAdminCredential, migrateIdentityRecords, AUTH_SERVICES_VERSION } from './services.js';
+export { getAuthServices, resetAuthServices, retireSharedAdminCredential, migrateIdentityRecords, loadOwnerId, AUTH_SERVICES_VERSION } from './services.js';
+export { ownerUserId, isOwnerUserId } from './owner.js';
 export type { AuthServices } from './services.js';

@@ -399,11 +399,13 @@ const CONTRACT_LEAVES = new Set([
   // Phase 6 Stage 1b (6B.0): the frozen release and D94 infrastructure contracts.
   'core/src/release/types.ts', 'core/src/release/paths.ts', 'core/src/infra/types.ts',
   // Phase 7 (D97 A1): the contracts other modules import.
-  'core/src/patches/types.ts', 'core/src/app-manager/contracts.ts', 'core/src/app-manager/provisioning.ts', 'core/src/release/lock.ts', 'core/src/release/faults.ts',
+  'core/src/patches/types.ts', 'core/src/app-manager/contracts.ts', 'core/src/builds/provisioning.ts', 'core/src/release/lock.ts', 'core/src/release/faults.ts',
   'core/src/auth/identityKey.ts', 'core/src/app-hosts/relayClaim.ts', 'core/src/capabilities/tool-allowlist.ts', 'core/src/identity/execution.ts',
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // D116: the one username policy (identity), used by auth and the spawn identity files.
   'core/src/identity/usernamePolicy.ts',
+  // D116 M1: the owner accessor (the sealed owner index, loaded at boot).
+  'core/src/auth/owner.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
 ]);
@@ -418,7 +420,7 @@ for (const e of coreRuntime) {
 
 // ── runtime-no-bus (D93 G1; 5b-2 D, the import half of the ARI boundary) ─────────
 const RUNTIME_FILE = (r) => /^core\/src\/runtimes\//.test(r)
-  || /^core\/src\/app-manager\/(ContainerRunner|ProotRunner|SessionBroker|DockerApi)\.ts$/.test(r) || /^core\/src\/app-manager\/spawn\//.test(r);
+  || /^core\/src\/app-manager\/(ContainerRunner|ProotRunner|DockerApi)\.ts$/.test(r) || /^core\/src\/sessions\/SessionBroker\.ts$/.test(r) || /^core\/src\/app-manager\/spawn\//.test(r);
 for (const e of coreRuntime) {
   if (RUNTIME_FILE(e.from) && e.to === 'core/src/ipc/OsEventBus.ts') {
     add('runtime-no-bus', `${e.from} -> ${e.to}`, { from: e.from, line: e.line, detail: `${e.from} is runtime provider code; it imports the event bus` });

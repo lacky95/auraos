@@ -1,4 +1,4 @@
-// Apps from a production build, dev fallback (app-manager/appBuild.ts):
+// Apps from a production build, dev fallback (builds/appBuild.ts):
 // the source fingerprint, the prod-capability rules and the serve decision.
 //
 //   pnpm --filter @aura/core test
@@ -13,7 +13,7 @@ import {
   appFingerprint, prodCapability, serveState, writeBuildStamp, serveLabel, sdkFingerprint, readBuildStamp,
   prepareBuildStaging, discardBuildStaging, installBuild, buildFailureReason, BUILD_STAGING_DIR,
   prepareServe, snapshotBuild, buildSnapshotDir, clearBuildSnapshot, buildSnapshotTarget, sweepBuildSnapshots,
-} from '../dist/app-manager/appBuild.js';
+} from '../dist/builds/appBuild.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { prootBinds } from '../dist/app-manager/ProotRunner.js';
 

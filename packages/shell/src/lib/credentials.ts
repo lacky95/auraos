@@ -248,7 +248,7 @@ export async function readCredential(request: Request, handle: string | undefine
 
 /** The user an owner action manages the vault of: the owner who acts or approved; the operator acts for the owner. */
 export function vaultUserOf(by: core.ChangeAttribution): string {
-  return by.kind === 'user' ? by.userId : core.DEFAULT_OWNER_ID;
+  return by.kind === 'user' ? by.userId : core.ownerUserId();
 }
 
 export interface CredentialListRow extends CredentialSummary {

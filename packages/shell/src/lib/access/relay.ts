@@ -1,5 +1,5 @@
 import type { AccessPrincipal } from '@aura/core';
-import { DEFAULT_OWNER_ID } from '@aura/core';
+import { ownerUserId } from '@aura/core';
 import { OWNER_AGENT_APPS } from './identify.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
 
@@ -36,7 +36,7 @@ export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | 
         caller: `instance:${p['instanceId'] as string}`,
       };
     // The host operator acts for the owner (D29; D69: the claim names the user a session host serves).
-    case 'operator': return { userId: DEFAULT_OWNER_ID, caller: 'operator' };
+    case 'operator': return { userId: ownerUserId(), caller: 'operator' };
     case 'apiKey': return { caller: 'api-key' };
     default: return { caller: 'anonymous' };
   }

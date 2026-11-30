@@ -20,8 +20,8 @@ import { DockerApi, EngineDemux, engineExec, engineLogs, engineSession } from '.
 import {
   ExecBridge, ExecBridgeError, parseSessionOpen, parseSince, parseTail, execAudit, DEFAULT_JUMP_ARGV,
   sessionCallerOf,
-} from '../dist/app-manager/ExecBridge.js';
-import { SessionBroker } from '../dist/app-manager/SessionBroker.js';
+} from '../dist/sessions/ExecBridge.js';
+import { SessionBroker } from '../dist/sessions/SessionBroker.js';
 import { HomeDeniedError } from '../dist/homes/types.js';
 import { OutputLog } from '../dist/app-manager/outputLog.js';
 
@@ -160,7 +160,7 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
   writeFileSync(helper, '#!/bin/true\n');
   const docker = [];
   const broker = engine ? new SessionBroker({
-    engine, dataDir: dir, appDataVolume: 'aura_aura-app-data',
+    engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'aura_aura-app-data',
     docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? 'true session-broker' : ''; },
     helperBinary: async () => helper,
   }) : null;

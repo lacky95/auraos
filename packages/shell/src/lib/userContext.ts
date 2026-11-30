@@ -19,7 +19,7 @@ import type { CallerPrincipal } from './access/identify.js';
  * The bootstrap account (D47 rule 2: local ids stay, the owner stays
  * `default`). The only place the shell names it for "nobody in particular".
  */
-export const localOwnerId = (): string => core.DEFAULT_OWNER_ID;
+export const localOwnerId = (): string => core.ownerUserId();
 
 /** The verified user of a principal, or undefined when it names none. */
 export function principalUserId(p: CallerPrincipal): string | undefined {

@@ -9,10 +9,14 @@
  * the L5 checks): fail closed without isolation, D74 in-environment jumps, the
  * uid drop, D89 token identity.
  *
- * dep-check:ports ExecutionContexts RunAsOwnership SessionPorts
+ * D6 (2026-11-29, accepted by the lead): SessionPorts extended with SessionLifecyclePort,
+ * SessionCatalogPort and dataDir (what the moved code reads beyond the Stage 0 ports); the
+ * module imports app-manager only for types, so app-manager -> sessions is no module cycle.
+ *
+ * dep-check:ports ExecutionContexts RunAsOwnership SessionPorts SessionLifecyclePort SessionCatalogPort
  */
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
-import type { SessionCaller, SessionContext } from '../app-manager/ExecBridge.js';
+import type { SessionCaller, SessionContext } from './ExecBridge.js';
 import type { InstanceLifecycle, InstanceLookupPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import type { UserSessionsEnded } from '../auth/identityContracts.js';
@@ -22,7 +26,15 @@ import type { HomeResolver, JumpHomeMode, ResolvedHome } from '../homes/types.js
 import type { ExecutionApproval } from '../identity/execution.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs, SpawnIdentityProvider } from '../identity/types.js';
-import type { RuntimeSessionInfo } from '../runtimes/ari.js';
+import type { RuntimeCapabilities } from '../runtimes/types.js';
+import type { RuntimeSessionInfo, RuntimeSessions } from '../runtimes/ari.js';
+import type { SourceModeInfo } from '../app-manager/contracts.js';
+import type { InstallationPort } from '../app-manager/lifecycle-types.js';
+import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
+import type { ServeState } from '../builds/index.js';
+import type { InfraSpawnView } from '../infra/types.js';
+import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
+import type { ScopedManifest } from '../scopes/types.js';
 import type { AppManifest } from '../types/manifest.js';
 
 export const SESSION_ERROR_CODES = [
@@ -66,11 +78,45 @@ export interface RunAsOwnership {
 }
 
 export interface SessionPorts {
-  lifecycle: InstanceLookupPort & Pick<InstanceLifecycle, 'start'>;
-  catalog: { getManifest(appId: string): AppManifest | undefined };
+  lifecycle: InstanceLookupPort & Pick<InstanceLifecycle, 'start' | 'stop' | 'resolveRuntime'> & SessionLifecyclePort;
+  catalog: { getManifest(appId: string): ScopedManifest | undefined } & SessionCatalogPort;
+  /** The OS data dir (the Context store, the default Private Home, ownership journals). */
+  dataDir: string;
   homes: HomeResolver;
   identities: SpawnIdentityProvider;
   context: GrantedContextDeps;
   /** The same subset AppManager takes today (`KernelAuthServices`). */
   auth: () => Pick<AuthServices, 'grants' | 'identity' | 'users' | 'audit' | 'securityPolicy'>;
+}
+
+/**
+ * D6 (wave 1): the lifecycle state the moved session code reads beyond the
+ * Stage 0 ports. Served by AppManager until D7 builds the lifecycle module.
+ */
+export interface SessionLifecyclePort {
+  /** `appHomeOf` keeps what it resolved for an adopted instance (the lifecycle's `instanceHomes`). */
+  rememberInstanceHome(instanceId: string, home: ResolvedHome): void;
+  /** The user a warm-pool member's home was warmed for (`poolHomes`; '' for none). */
+  poolHome(instanceId: string): string | undefined;
+  /** The D94 infrastructure defaults the instance was started with. */
+  instanceInfra(instanceId: string): InfraSpawnView | undefined;
+  /** The runner of an instance's latched runtime (throws as `runnerOf`). */
+  runnerOf(instanceId: string): Pick<SandboxRunner, 'capabilities' | 'isRunning' | 'exec'>;
+  /** Every runtime module with the `sessions` group. */
+  sessionRuntimes(): Array<{ sessions: RuntimeSessions }>;
+  /** An app's serve state (appBuild `serveState`; builds after D4): the run-as input's `devServed`. */
+  serveState(appDir: string, manifest: AppManifest): ServeState;
+  /** The Home Resolver request of an app process (the lifecycle's `homeRequest`). */
+  homeRequest(
+    appId: string, manifest: AppManifest, installationId: string, identity: { uid: number; gid: number } | undefined,
+    runtime: RuntimeCapabilities, user: string | undefined, preview?: boolean, userEnv?: boolean,
+  ): Parameters<HomeResolver['resolve']>[0];
+}
+
+/** D6 (wave 1): the catalog reads of the moved session code beyond `getManifest`. */
+export interface SessionCatalogPort {
+  effectiveManifest(appId: string): ScopedManifest | undefined;
+  sourceModeOf(appId: string): SourceModeInfo | null;
+  getScopeRegistry(): Pick<ScopeRegistry, 'getById'>;
+  ensureInstallation: InstallationPort['ensureInstallation'];
 }

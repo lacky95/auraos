@@ -1,6 +1,6 @@
 /**
  * Flight notices — validation of what an app may put on a flight's tab to ask
- * for attention (`AppManager.notifyFlight`). Every input comes from an app.
+ * for attention (`FlightTracker.notifyFlight`). Every input comes from an app.
  */
 import type { FlightNotice, FlightNoticeLevel, FlightPatch } from '../types/activity.js';
 

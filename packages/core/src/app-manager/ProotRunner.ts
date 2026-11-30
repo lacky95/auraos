@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
-import { ALL_TOOLS_PATH, MY_TOOLS_PATH, currentToolsMode, provisionAllowlist } from './tool-provision.js';
+import { ALL_TOOLS_PATH, MY_TOOLS_PATH, currentToolsMode, provisionAllowlist } from '../builds/index.js';
 import { prootHomeBind } from '../runtimes/spawn/homeArgs.js';
 import { prootContextBinds } from '../runtimes/spawn/contextArgs.js';
 import { infraEnvFor, prootInfraBinds } from '../runtimes/spawn/infraArgs.js';
@@ -18,8 +18,8 @@ import { VolumeStore } from '../context/VolumeStore.js';
 import { prootUnavailable } from '../runtimes/proot/host.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, ProvisionWatch,
-} from './provisioning.js';
-import { buildSnapshotTarget, prepareServe } from './appBuild.js';
+} from '../builds/index.js';
+import { buildSnapshotTarget, prepareServe } from '../builds/index.js';
 import {
   checkHealthGuard, lifecycleStatusRefusal,
   newLifecycleToken, relayStrictEnv, type HealthIdentityClass, type LifecycleStatus,

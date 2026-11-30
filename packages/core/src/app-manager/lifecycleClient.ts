@@ -22,7 +22,7 @@ import { lifecyclePath } from '../types/manifest.js';
 import {
   classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, type HealthIdentityClass,
 } from './lifecycleGate.js';
-import { PROVISION_TIMEOUT_MS, nextHealthDeadline } from './provisioning.js';
+import { PROVISION_TIMEOUT_MS, nextHealthDeadline } from '../builds/index.js';
 
 /** Where an instance answers its lifecycle routes, with this start's token. */
 export interface LifecycleDestination {

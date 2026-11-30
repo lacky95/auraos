@@ -7,6 +7,7 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { AUTH_SERVICES_GLOBAL_KEY, ownerUserId } from './owner.js';
 import type { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
 import type { AdminAudit } from './AdminAudit.js';
 import type { ApiKeyStore } from './ApiKeyStore.js';
@@ -47,7 +48,7 @@ export interface AuthServices {
   capabilityRegistry: CapabilityRegistryStore;
 }
 
-const GLOBAL_KEY = '__auraAuthServices';
+const GLOBAL_KEY = AUTH_SERVICES_GLOBAL_KEY;
 type G = typeof globalThis & { [GLOBAL_KEY]?: AuthServices };
 
 let factory: (() => AuthServices) | null = null;
@@ -68,7 +69,17 @@ export function getAuthServices(): AuthServices {
 
 /** The composition root pins what it built (a newer module copy replaces an older shape). */
 export function pinAuthServices(svc: AuthServices): void {
+  const prev = (globalThis as G)[GLOBAL_KEY];
+  // D116 M1: the owner id the boot loaded stays known to a replacement (a newer module copy).
+  if (prev && prev !== svc) svc.users?.adoptOwnerId?.(prev.users?.knownOwnerId?.() ?? null);
   (globalThis as G)[GLOBAL_KEY] = svc;
+}
+
+/** D116 M1 boot step: the owner index read (or written once) and cached for `ownerUserId()`. Throws: fail closed. */
+export async function loadOwnerId(svc: Pick<AuthServices, 'users'> = getAuthServices()): Promise<string> {
+  const id = await svc.users.ensureOwnerId({ reserve: true });
+  if (!id) throw new Error('no owner id');
+  return id;
 }
 
 /** True while `svc` is the pinned instance (a replaced singleton's handlers stay quiet). */
@@ -119,7 +130,7 @@ export async function migrateIdentityRecords(
     const m = await svc.users.migrateRecords();
     if (m.resealed) {
       console.log('[auth] the owner record is now v2 (I.2)');
-      await svc.audit.record({ by: { kind: 'system' }, action: 'auth.record-migrated', target: 'user:default', detail: { to: 2 } }).catch(() => undefined);
+      await svc.audit.record({ by: { kind: 'system' }, action: 'auth.record-migrated', target: `user:${ownerUserId()}`, detail: { to: 2 } }).catch(() => undefined);
     }
     if (m.owner === 'untrusted') console.warn('[auth] the owner record failed its integrity check; left for `aura user reset-password`');
     if (m.conflicts) console.warn(`[auth] ${m.conflicts} username index entr${m.conflicts === 1 ? 'y names' : 'ies name'} another account`);

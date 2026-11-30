@@ -65,7 +65,7 @@ export interface DecideDeps {
  */
 export function actingUser(p: AccessPrincipal | { kind: 'operator' }): string | null {
   const q = p as AccessPrincipal & { userId?: unknown };
-  if (q.kind === 'operator' || q.kind === 'apiKey') return core.DEFAULT_OWNER_ID;
+  if (q.kind === 'operator' || q.kind === 'apiKey') return core.ownerUserId();
   if ((q.kind === 'user' || q.kind === 'instance') && typeof q.userId === 'string' && q.userId) return q.userId;
   return null;
 }
@@ -173,7 +173,7 @@ async function memberHolds(
  */
 function actingMember(p: AccessPrincipal): Extract<AccessPrincipal, { kind: 'user' }> | null {
   if (p.kind !== 'instance' || p.sidecar || !SESSION_HOST_APPS.has(p.appId)) return null;
-  if (typeof p.userId !== 'string' || !p.userId || p.userId === core.DEFAULT_OWNER_ID) return null;
+  if (typeof p.userId !== 'string' || !p.userId || core.isOwnerUserId(p.userId)) return null;
   return {
     kind: 'user', userId: p.userId, role: 'member', sessionId: '', verification: 'verified',
     ...(p.systemId !== undefined ? { systemId: p.systemId } : {}),

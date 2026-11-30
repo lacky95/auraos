@@ -46,9 +46,10 @@ test('CR: AppManager reaches adoption, sessions, workloads and usage only throug
   const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /this\.container\.(listOrphanRecords|registerAdopted|measureAdopted|killAllForApp|reapSiblingsOf|listSidecars|removeSidecars|usage|openSessions|endSession|clearMountRoot|onExit)\b/);
   // What stays on the runner: the managers' wiring and the D80 idmap probe of the mount backend
-  // (5b G; both move behind the `mounts` group with D-M). Builds go through the `build` group (5b-2 D-B).
+  // (5b G; both move behind the `mounts` group with D-M), and (D4) the process-wide base image it waits for.
+  // Builds go through the `build` group (5b-2 D-B).
   const left = [...src.matchAll(/this\.container\.(\w+)/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(left)].sort(), ['probeIdmappedMounts', 'survivorsUnknown']);
+  assert.deepEqual([...new Set(left)].sort(), ['baseImage', 'probeIdmappedMounts', 'survivorsUnknown']);
 });
 
 test('CR (D77): the kernel adopts survivors from any provider with the adoption group: the reference mock, no Docker', async () => {
@@ -202,7 +203,7 @@ test('RS (M5): a shutdown announced without restoring empties the record; one wi
 // ── 5b-2 D: the moved groups, driven by the kernel over the reference mock (no Docker) ─────────────
 
 test('D-X: the exec bridge reads logs through the runtime\'s `logs` and refuses a sidecar session without `workloads` (mock, no engine)', async () => {
-  const { ExecBridge } = await import('../dist/app-manager/ExecBridge.js');
+  const { ExecBridge } = await import('../dist/sessions/ExecBridge.js');
   const mock = mockProvider();
   await mock.runner.spawn('org.mock.app-2', 'org.mock.app', 4701, { id: 'org.mock.app' }, { instanceToken: { token: 't', nonce: 'n' } });
   const bridge = new ExecBridge({

@@ -3,13 +3,14 @@ import { CustomInterfaceSchema, type AppManager, type CustomInterface } from '@a
 
 /**
  * User-registered (custom) interfaces: the kernel owns `os/interfaces`
- * (core interfaces/custom.ts); a write refreshes the registry's custom layer.
+ * (core interfaces/custom.ts); a write goes through the kernel's custom store
+ * (R1: the facade's `saveCustomInterfaces`), which refreshes the registry's
+ * custom layer. The shell never writes the registry.
  */
 export const loadCustomInterfaces = core.loadCustomInterfaces;
 
-export async function saveCustomInterfaces(mgr: AppManager, entries: CustomInterface[]): Promise<void> {
-  await core.saveCustomInterfaces(entries);
-  mgr.interfaces.setCustom(entries);
+export function saveCustomInterfaces(mgr: AppManager, entries: CustomInterface[]): Promise<void> {
+  return mgr.saveCustomInterfaces(entries);
 }
 
 /** Validate a request body; returns the entry or a user-facing error. */

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { IntentResolver, scoreFilter } from '../dist/app-manager/IntentResolver.js';
+import { IntentResolver, scoreFilter } from '../dist/activities/index.js';
 
 const baseFilter = {
   action: 'aura.intent.action.SEND',

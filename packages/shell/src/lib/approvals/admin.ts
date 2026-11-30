@@ -95,7 +95,7 @@ export async function ownerAction(
   // owner's approval (approval routing per user is post-alpha, M1): its own login, and an
   // app instance acting for it (e.g. the member's own System Terminal, C4).
   if (principal.kind === 'user' && principal.role !== 'owner') return json({ error: 'owner-required' }, 403);
-  if (principal.kind === 'instance' && principal.userId !== undefined && principal.userId !== core.DEFAULT_OWNER_ID) {
+  if (principal.kind === 'instance' && principal.userId !== undefined && !core.isOwnerUserId(principal.userId)) {
     return json({ error: 'owner-required' }, 403);
   }
 

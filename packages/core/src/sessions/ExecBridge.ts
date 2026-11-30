@@ -45,8 +45,8 @@ import { isRootGrantToken } from './rootTabs.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import { userAttribution } from '../auth/AdminAudit.js';
 import type { SidecarInfo } from '../types/instance.js';
-import type { SandboxRunner } from './SandboxRunner.js';
-import type { OutputStream } from './outputLog.js';
+import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
+import type { OutputStream } from '../app-manager/outputLog.js';
 import type { RuntimeExecSession, RuntimeLogs, RuntimeWorkloads, SessionSpec } from '../runtimes/ari.js';
 
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';

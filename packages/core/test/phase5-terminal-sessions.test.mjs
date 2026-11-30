@@ -20,8 +20,8 @@ import {
   SESSION_IDENTITY_LABEL, SESSION_SECRET_FILE, TERMINAL_RUN_DIR, TERMINAL_SERVER_RUN_DIR, TERM_LAUNCH_BIN, TERM_TMUX_BIN,
 } from '../dist/runtimes/spawn/sessionArgs.js';
 import { LINUX_ID_RANGES, TERMINAL_SERVICE_ACCOUNT, TERMINAL_SERVICE_GID, TERMINAL_SERVICE_UID, linuxIdRangeOf } from '../dist/identity/types.js';
-import { enterSpec } from '../dist/app-manager/SessionBroker.js';
-import { ASTRO_START_SHELL } from '../dist/app-manager/provisioning.js';
+import { enterSpec } from '../dist/sessions/SessionBroker.js';
+import { ASTRO_START_SHELL } from '../dist/builds/provisioning.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { SECURITY_OPTIONS } from '../dist/security/options.js';
 import { adoptedIdentity, ownerHomeAwaitsOwnership, retireForeignSessionData, terminalRootTransitionOpen, TERMINAL_ROOT_TRANSITION_FILE, TERMINAL_ROOT_TRANSITION_MS } from '../dist/app-manager/AppManager.js';
@@ -32,7 +32,7 @@ const TERMINAL = 'com.aura.terminal';
 function provider(accounts, identities, base = { identityFor: async () => ({ uid: 0, gid: 0, range: 'root' }) }) {
   return sessionHostIdentityProvider(base, {
     isUserEnvironment,
-    ownerId: 'default',
+    ownerId: () => 'default',
     account: async (id) => accounts[id] ?? null,
     identity: async (id) => {
       const r = identities[id];
@@ -78,7 +78,7 @@ test('D107 S1: isUserEnvironment is the one predicate; the System Terminal\'s in
 
 test('T: every other app keeps its own provider (stream A)', async () => {
   const p = sessionHostIdentityProvider(appIdentityProvider(async () => ({ ensureApp: async () => ({ uid: 200005, gid: 200005, state: 'active' }) })), {
-    isUserEnvironment, ownerId: 'default', account: async () => { throw new Error('not asked'); }, identity: async () => { throw new Error('not asked'); },
+    isUserEnvironment, ownerId: () => 'default', account: async () => { throw new Error('not asked'); }, identity: async () => { throw new Error('not asked'); },
   });
   assert.deepEqual(await p.identityFor({ appId: 'com.aura.counter', installationId: 'inst-1', runAs: 'app', userId: 'default' }), { uid: 200005, gid: 200005, range: 'app' });
   assert.deepEqual(await p.identityFor({ appId: 'com.aura.counter', installationId: 'inst-1', runAs: 'root' }), { uid: 0, gid: 0, range: 'root' });

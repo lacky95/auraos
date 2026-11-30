@@ -137,7 +137,7 @@ export async function postHomesImport(ctx: Ctx): Promise<Response> {
   const mgr = core.getAppManager();
   if (!mgr.registry.getById(t.appId)) return json({ error: 'not-found', message: `unknown app: ${t.appId}` }, 404);
   // The source is the owner's Private Home: today's shared home (Q15).
-  const source = core.userHomeDir(dataDir(), core.DEFAULT_OWNER_ID);
+  const source = core.userHomeDir(dataDir(), core.ownerUserId());
   const actor = await ownerAction(ctx, apply ? {
     action: 'admin.change', payload: { homesImport: { appId: t.appId, paths, includePersonal } }, level: 'fresh',
     title: `Copy ${paths.length} path(s) from your home into ${t.appId}'s App Home`,

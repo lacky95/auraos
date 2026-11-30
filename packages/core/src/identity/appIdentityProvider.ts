@@ -64,7 +64,8 @@ export interface SessionHostIdentityDeps {
   /** The user's Linux identity, allocated on first use (LinuxIdentityStore `ensureUser`). */
   identity(userId: string): Promise<{ uid: number; gid: number; state: string }>;
   /** The owner's user id (`default`, D47): its range is `owner`. */
-  ownerId: string;
+  /** D116 M1: the owner's id (the sealed owner index, `ownerUserId`). */
+  ownerId: () => string;
 }
 
 export class SessionIdentityError extends Error {
@@ -100,7 +101,7 @@ export function sessionHostIdentityProvider(base: SpawnIdentityProvider, deps: S
       if (rec.state !== 'active') throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId}'s identity is ${rec.state}; not started`);
       if (!(rec.uid > 0 && rec.gid > 0)) throw new SessionIdentityError(req.appId, `${req.appId}: user ${userId} has no non-root identity; not started`);
       return {
-        uid: rec.uid, gid: rec.gid, range: userId === deps.ownerId ? 'owner' : 'user', userId, account: account.username, home: account.homePath,
+        uid: rec.uid, gid: rec.gid, range: userId === deps.ownerId() ? 'owner' : 'user', userId, account: account.username, home: account.homePath,
         ...(userApp ? { userApp: true as const } : {}),
       };
     },

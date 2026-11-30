@@ -54,7 +54,7 @@ export interface SetupCardOpts {
 export class SetupCard {
   private readonly steps = new Map<SetupStepId, SetupStep>();
   private readonly card: SystemCard;
-  private readonly base: ReturnType<typeof core.getBaseImage>;
+  private readonly base: core.BaseImage;
   private lastRender = 0;
   private renderTimer: ReturnType<typeof setTimeout> | null = null;
   private finished = false;
@@ -71,7 +71,10 @@ export class SetupCard {
     });
     this.card.cleanupStale();
     this.card.onInteract((cid) => { if (cid === RETRY_ID) this.retry(); });
-    this.base = core.getBaseImage({ dataDir: opts.dataDir });
+    // The kernel's process-wide image (D4: `SystemHandle.baseImage`); a beforeApps hook runs after bootSystem() made it.
+    const system = core.getSystem();
+    if (!system) throw new Error('the setup card needs the booted kernel (bootSystem)');
+    this.base = system.baseImage;
   }
 
   /** Boot: before AppManager.init() — the app image gates container spawns. */
