@@ -435,3 +435,34 @@ test('D116 Q9: home-relative steps (~/.aura) run once per target home, owned by 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('D116 Q9 app-scoped placement: a newly granted, installed capability that writes a home fills the app\'s App Home only', async () => {
+  const { placeGrantedCapabilities } = await import('../src/lib/capabilities.ts');
+  const homeDef = { source: 'steps', binary_path: '/usr/local/bin/h', steps: [{ mkdir: ['~/.aura/h'] }, { file: { path: '/usr/local/bin/h', mode: '0755', content: '#!/bin/sh\n' } }] };
+  const plainDef = { source: 'steps', binary_path: '/usr/local/bin/p', steps: [{ file: { path: '/usr/local/bin/p', mode: '0755', content: '#!/bin/sh\n' } }] };
+  const placed: Array<{ name: string; homes: unknown }> = [];
+  const appHome = { hostPath: '/data/aura/apphomes/i1/global', uid: 200001, gid: 200001 };
+  const state = { capabilities: { h: { installed: true }, p: { installed: true }, n: { installed: false } }, services: {} };
+  const deps = {
+    releaseRegistry: () => core.parseCapabilityRegistry({ capabilities: { h: homeDef, p: plainDef, n: homeDef } }),
+    store: { list: async () => ({}), put: async () => ({ ok: true, changed: true, digest: '' }), remove: async () => ({ ok: true, changed: false }) },
+    installer: {
+      install: async () => { throw new Error('a grant never installs'); },
+      placeInHomes: async (name: string, _def: unknown, homes: unknown) => { placed.push({ name, homes }); return 1; },
+      remove: () => undefined, loadState: () => state, saveState: () => undefined,
+    },
+    homes: async () => [appHome],
+  } as never;
+  // A named grant: only h writes a home; p has none; n is not installed.
+  assert.deepEqual(await placeGrantedCapabilities('io.x.app', [], ['h', 'p', 'n'], deps), { placed: ['h'], failed: [] });
+  assert.deepEqual(placed, [{ name: 'h', homes: [appHome] }], 'the App Home, never the owner\'s Private Home');
+  // Already held: nothing again. `*` grants every installed one; `#h` all but h.
+  placed.length = 0;
+  assert.deepEqual((await placeGrantedCapabilities('io.x.app', ['h'], ['h', 'p'], deps)).placed, []);
+  assert.deepEqual((await placeGrantedCapabilities('io.x.app', [], ['*'], deps)).placed, ['h']);
+  assert.deepEqual((await placeGrantedCapabilities('io.x.app', [], ['#', 'h'], deps)).placed, []);
+  // No App Home: refused per capability (fail closed), the grant itself is not undone here.
+  const none = await placeGrantedCapabilities('io.x.app', [], ['h'], { ...(deps as object), homes: async () => [] } as never);
+  assert.deepEqual(none.placed, []);
+  assert.equal(none.failed[0]?.name, 'h');
+});

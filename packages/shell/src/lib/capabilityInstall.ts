@@ -43,6 +43,12 @@ export interface TargetHome { hostPath: string; uid: number; gid: number }
 export interface CapabilityInstaller {
   /** `homes`: where the definition's `~/…` steps go (each with its owner); a definition with such steps and none is refused. */
   install(name: string, def: CapabilityDefinition, force: boolean, homes?: readonly TargetHome[]): Promise<InstallResult>;
+  /**
+   * D116 Q9 app-scoped placement: only the definition's home-relative (`~/…`) steps, into each of `homes` as
+   * that home's identity (an installed capability granted to an app fills its App Home). The master steps
+   * already ran at install. Returns how many steps ran per home (0: the definition writes no home).
+   */
+  placeInHomes(name: string, def: CapabilityDefinition, homes: readonly TargetHome[]): Promise<number>;
   remove(name: string, def: CapabilityDefinition): void;
   loadState(): State;
   saveState(s: State): void;
@@ -463,6 +469,14 @@ export function liveCapabilityInstaller(run: RunCommand): CapabilityInstaller {
       if (reconcileCapabilityState(state, registry, TOOLCHAIN_BIN_DIRS)) saveState(state);
       reconcileAliases(registry, TOOLCHAIN_BIN_DIRS);
       return state;
+    },
+    async placeInHomes(name, def, homes) {
+      if (def.source !== 'steps') return 0;
+      const homeSteps = (def.steps ?? []).filter(isHomeStep);
+      if (!homeSteps.length) return 0;
+      if (!homes.length) throw new Error(`${name}: installs into a home (~/.aura) and no target home was given`);
+      for (const home of homes) for (const step of homeSteps) await runStep(run, step, home);
+      return homeSteps.length;
     },
     async install(name, def, force, homes = []) {
       const binaryName = def.binary ?? name;
