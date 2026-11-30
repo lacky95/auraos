@@ -74,6 +74,22 @@ export const BUILTIN_PERMISSIONS = [
    */
   'terminal.sessions.input',
   /**
+   * The Terminal filesystem API (D115, `POST /api/terminal/sessions/fs`),
+   * each together with `terminal.sessions.list`: `read` lists, stats and
+   * reads files; `write` creates, edits and makes folders; `move` renames;
+   * `delete` deletes and covers every destructive class (replace, truncate,
+   * a replacing move). Ops run as the session's user in the session's own
+   * environment. Privileged like `terminal.embed`; every destructive op also
+   * needs the owner's approval, once per op. Independent of input, screen
+   * and embed. Not a filesystem boundary: an app that also holds
+   * `terminal.sessions.input`, or any program in the session, can do the
+   * same through the shell.
+   */
+  'terminal.fs.read',
+  'terminal.fs.write',
+  'terminal.fs.move',
+  'terminal.fs.delete',
+  /**
    * Ask the owner to confirm an action in the shell's own dialog
    * (`osClient.user.confirm`, D49). The app gets back only whether the owner
    * confirmed and a single-use approval id; never a password. ENFORCED:

@@ -404,6 +404,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
+  // D115: the Terminal filesystem API contract (ops, errors, approval binding, context rule).
+  'core/src/sessions/fsContracts.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);

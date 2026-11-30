@@ -65,6 +65,11 @@ export const PRIVILEGED_PERMISSIONS = [
   // type text and keys into a listed session, as the owner.
   'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read',
   'terminal.sessions.input',
+  // The Terminal filesystem API (D115, sessions/fsContracts.ts TERMINAL_FS_PERMISSIONS), each
+  // with the list grant: read (list, stat, read), write (create, edit, mkdir), move, and delete
+  // (delete and every destructive class: replace, truncate, a replacing move). Independent of
+  // input, screen and embed. Destructive ops also need the owner's approval each time.
+  'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
 ] as const;
 /**
  * Deprecated permission names → their current name. Accepted by grant /

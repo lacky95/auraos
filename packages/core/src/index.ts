@@ -19,6 +19,8 @@ export * from './app-manager/SidecarManager.js';
 export * from './app-manager/DockerApi.js';
 export * from './sessions/ExecBridge.js';
 export * from './sessions/rootTabs.js';
+// D115: the Terminal filesystem API contract (a leaf: data, types, pure functions).
+export * from './sessions/fsContracts.js';
 export * from './app-manager/outputLog.js';
 export * from './builds/BaseImage.js';
 export * from './app-manager/sidecar-spec.js';
