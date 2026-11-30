@@ -332,7 +332,7 @@ test('route: access-enforce off/report is the owner\'s deliberate choice: the pa
     const ask = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }), d));
     assert.equal(ask.status, 202);
     assert.equal(ask.body.level, 'fresh', 'the password');
-    assert.match(ask.body.display.details[0], /WITHOUT authentication/);
+    assert.match(ask.body.display.details[0], /AUTHORIZATION is off[\s\S]*anonymous callers are still refused/);
     assert.equal((await approvals.approve(ask.body.approvalId, CLICK_OWNER)).ok, false, 'one click is not enough');
     assert.equal((await approvals.approve(ask.body.approvalId, FRESH_OWNER)).ok, true);
     const done = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }, { 'x-aura-approval': ask.body.approvalId }), d));

@@ -43,10 +43,11 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
 
 /** The plain warning for access-enforce other than enforce (the approval dialog, the desktop badge, `aura status`). */
 export const ACCESS_POLICY_OFF_WARNING = (mode: string) =>
-  `WARNING: access enforcement is ${mode}. The access policy is not enforced for anyone: every route without its own check `
-  + '(about 58 route files, e.g. stopping and removing apps, Nexus uninstall and registry credentials) becomes reachable '
-  + 'WITHOUT authentication, by any app, agent or anyone who can reach AuraOS. Only the security options, approvals and '
-  + 'password routes and App Host gateway calls stay protected. Set it back with `aura admin security set access-enforce enforce`.';
+  `WARNING: access enforcement is ${mode}. The access policy's AUTHORIZATION is off for everyone: every route without its own `
+  + 'check (about 58 route files, e.g. stopping and removing apps, Nexus uninstall and registry credentials) becomes reachable '
+  + 'by ANY signed-in caller or app/agent token, whatever its permissions. Authentication stays: anonymous callers are still '
+  + 'refused (401) outside the public routes. The security options, approvals, password and user routes and App Host gateway '
+  + 'calls stay protected. Set it back with `aura admin security set access-enforce enforce`.';
 
 const show = (v: core.SecurityOptionValue): string =>
   v === true ? 'on' : v === false ? 'off' : Array.isArray(v) ? (v.join(', ') || '(none)') : String(v ?? '-');

@@ -6,8 +6,11 @@
  *   enforce   (default) the central middleware (lib/access/enforce.ts) and
  *             the surface gate (access-bridge.mjs `surfaceGate`) refuse what
  *             the manifest denies, and the report keeps counting.
- *   report    every decision is counted in the access report; nothing is
- *             refused because of it. A would-deny row is marked `wouldEnforce`.
+ *   report    every decision is counted in the access report; no AUTHORIZATION
+ *             deny is refused because of it. A would-deny row is marked
+ *             `wouldEnforce`. Authentication stays (owner Q5): an anonymous
+ *             caller is refused outside `public` rules in report and off too
+ *             (lib/access/enforce.ts, access-bridge.mjs `surfaceGate`).
  *   off       no access report: the observer, surface events and the
  *             internal service label are all off.
  *

@@ -97,8 +97,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'Access enforcement',
     description: 'What the route access manifest does. enforce (default): what the manifest denies is refused. '
       + 'report: every decision is counted in `aura admin access-report`, nothing is refused because of it. off: no access '
-      + 'report either. report and off turn the access policy off for everyone: the desktop, `aura status` and the '
-      + 'diagnostics warn while it is not enforce. Fail-closed: no or a damaged record, an update, a restart or a recreated '
+      + 'report either. report and off turn the access policy\'s authorization off for everyone (any signed-in caller or app '
+      + 'token reaches routes without their own check); authentication stays: anonymous callers are refused outside the '
+      + 'public routes in every mode. The desktop, `aura status` and the diagnostics warn while it is not enforce. Fail-closed: no or a damaged record, an update, a restart or a recreated '
       + 'container is enforce. The host variable AURA_ACCESS_ENFORCE may only make it stricter. App Host gateway calls '
       + 'and the security, approval and password routes are protected in every mode. `aura admin security set access-enforce`.',
     type: 'enum', values: ['off', 'report', 'enforce'], default: 'enforce', source: 'policy', env: 'AURA_ACCESS_ENFORCE',
