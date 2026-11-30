@@ -28,6 +28,7 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer, kvServerHolding } from '@aura/kv-store';
+import { markOfflineCopyAudited, pendingCopyGate, pendingOfflineCopyAudit } from './copyProvenance.js';
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
@@ -240,7 +241,14 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
   const { dataDir } = state.opts;
   const st = state.status;
   if (first) {
-    // 1. A2 (D85): the identity first. Never blocks boot: a broken system.json is reported.
+    // 1. A2 (D85): the identity first. Never blocks boot: a broken system.json is reported. The one exception
+    // (D121 D-8, option B): a pending isolated copy never starts, whatever runtime it sees (copyProvenance.ts).
+    const pendingCopy = pendingCopyGate(dataDir);
+    if (pendingCopy) {
+      st.identity = { ok: false, error: pendingCopy };
+      save(state);
+      throw new Error(`[boot] refused: ${pendingCopy}`);
+    }
     try {
       st.systemId = ensureSystemIdentity(dataDir).systemId;
       st.identity = { ok: true };
@@ -275,6 +283,15 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
         migrateUserData: (kv, dir) => migrateUserData(kv as never, { ownerId: DEFAULT_OWNER_ID, dataDir: dir }),
       },
     });
+    // D121 D-8: the audit row of an offline copy reidentify, at the copy's first boot (at least once).
+    try {
+      const done = pendingOfflineCopyAudit(dataDir);
+      if (done) {
+        await getAuthServices().audit.record({ by: { kind: 'operator' }, action: 'system.reidentify.offline-copy', outcome: 'ok',
+          detail: { exportId: done.exportId, previous: done.previous, current: done.current, at: done.at } });
+        markOfflineCopyAudited(dataDir);
+      }
+    } catch (err) { console.warn(`[boot] offline-copy audit not written: ${(err as Error).message}`); }
     // D94: the install seed (policy, O2) and the bootstrap credentials (O3) into their stores; never blocks boot.
     // A crashed build's secret files (infra/run) never outlive it (D94 §6.3).
     try { sweepInfraRuns(dataDir); } catch { /* none */ }

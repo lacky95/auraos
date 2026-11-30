@@ -136,12 +136,49 @@ export function registerIdentity(program: Command): void {
     .option('--preview', 'D121: list the runtime resources of the current systemId on this daemon and what reidentify would do (read-only)')
     .option('--orphan-runtime', 'D121: reidentify although resources of the current systemId would be orphaned (needs --plan and fresh owner authentication)')
     .option('--plan <id>', 'with --orphan-runtime: the plan id the preview printed')
-    .action(async (opts: { yes?: boolean; preview?: boolean; orphanRuntime?: boolean; plan?: string }) => {
+    .option('--offline-copy <exportId>', 'D121: reidentify an isolated copy offline, before its first start (needs --source-system-id; refused if a runtime is reachable or the copy was started)')
+    .option('--source-system-id <id>', 'with --offline-copy: the systemId of the installation the copy was made from')
+    .action(async (opts: { yes?: boolean; preview?: boolean; orphanRuntime?: boolean; plan?: string; offlineCopy?: string; sourceSystemId?: string }) => {
       // It runs with the shell stopped, so not through the shell's own container: a one-off container of the shell image.
       if (inSandbox()) fail('this is a host command for a stopped installation: run it on the host in a one-off container of the shell image with the copy\'s data volume at /data (AURA_DATA_DIR=/data)');
       const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
+      const core = await import('@aura/core');
+      const confirm = async (): Promise<void> => {
+        if (opts.yes) return;
+        if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
+        process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
+        const answer = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(String(d).trim())));
+        process.stdin.pause();
+        if (answer !== 'reidentify') fail('cancelled');
+      };
+      if (opts.offlineCopy !== undefined || opts.sourceSystemId !== undefined) {
+        // D121 D-8 option B: the authorized offline reidentify of an isolated copy (copyProvenance.ts); no runtime access.
+        if (!opts.offlineCopy || !opts.sourceSystemId) fail('--offline-copy <exportId> and --source-system-id <id> go together');
+        if (opts.orphanRuntime) fail('--offline-copy touches no runtime: --orphan-runtime does not apply');
+        const checks = { exportId: opts.offlineCopy, sourceSystemId: opts.sourceSystemId, runtimeReachable: () => core.containerRuntimeReachable() };
+        const pre = core.offlineCopyPreconditions(dataDir, checks);
+        if (opts.preview) {
+          console.log(pre.ok ? `offline copy ${opts.offlineCopy}: preconditions hold${pre.resume ? ' (resumes an interrupted run)' : ''}` : `offline copy ${opts.offlineCopy}: refused (${pre.code}): ${pre.message}`);
+          if (!pre.ok) process.exitCode = 1;
+          return;
+        }
+        if (!pre.ok) fail(`${pre.code}: ${pre.message}`);
+        await confirm();
+        let out: { report: ReidentifyReport; result: { exportId: string; previous: string; current: string }; resumed: boolean };
+        try {
+          out = await core.offlineCopyReidentify(dataDir, { ...checks, reidentify: () => core.reidentifyData(dataDir) });
+        } catch (err) {
+          fail(`reidentify --offline-copy: ${(err as { code?: string }).code ? `${(err as { code: string }).code}: ` : ''}${(err as Error).message}`);
+        }
+        for (const line of reidentifyLines(out.report)) console.log(line);
+        console.log(`offline copy ${out.result.exportId}: ${out.result.previous} -> ${out.result.current}${out.resumed ? ' (resumed)' : ''}; audited at its first boot. Start it for it to take effect.`);
+        return;
+      }
+      // A pending isolated copy is reidentified only by the offline path (it gates the copy's first start).
+      const pendingCopy = core.readCopyMarker(dataDir) ? core.pendingCopyGate(dataDir) : null;
+      if (pendingCopy && !opts.preview) fail(`this /data is a pending isolated copy: ${pendingCopy}`);
       // D121 D-8: never orphan this installation's runtime resources silently; a copy is never blocked by the original's.
-      const { reidentifyRuntimeCheck, reidentifyDecision } = await import('@aura/core');
+      const { reidentifyRuntimeCheck, reidentifyDecision } = core;
       const preview = reidentifyRuntimeCheck(dataDir);
       if (opts.preview) {
         for (const line of reidentifyPreviewLines(preview)) console.log(line);
@@ -155,15 +192,8 @@ export function registerIdentity(program: Command): void {
           fail(`${d.code}: ${d.message}${d.hint ? `\n  ${d.hint}` : ''}${opts.orphanRuntime ? '\n  fresh owner authentication for --orphan-runtime is not available on the host path in this release: adopt or remove the resources first' : ''}`);
         }
       }
-      if (!opts.yes) {
-        if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
-        process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
-        const answer = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(String(d).trim())));
-        process.stdin.pause();
-        if (answer !== 'reidentify') fail('cancelled');
-      }
-      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
-      const { reidentifyData } = await import('@aura/core');
+      await confirm();
+      const { reidentifyData } = core;
       let report: ReidentifyReport;
       try {
         report = await reidentifyData(dataDir);

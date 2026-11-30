@@ -5,7 +5,7 @@ Principles: root `AGENTS.md`; sectors and direction: `packages/core/AGENTS.md`.
 ## Public contract
 - `bootSystem(opts): SystemHandle` (`bootstrap.ts`): boots the kernel once per process; idempotent across module copies (the handle is pinned as `aura.system`). `getSystem()`, `restartKernel()` (soft restart), `shutdownSystem(reason)`.
 - `types.ts` (leaf): `SystemHandle` (incl. `baseImage`: the process-wide `aura-base` image, handed to the app manager; Phase 8 D4), `BootStatus` (`status.json` v1), `BootHook` (`layer: server|webshell`, `phase: beforeApps|ready`), `Composition`.
-- `systemIdentity.ts` (D47), `systemApps.ts` (leaf), `status.ts`, `kvBootstrap.ts` (the KV seed; its defaults are handed in).
+- `systemIdentity.ts` (D47), `copyProvenance.ts` (D121: the offline reidentify of an isolated copy, its boot gate and journal), `systemApps.ts` (leaf), `status.ts`, `kvBootstrap.ts` (the KV seed; its defaults are handed in).
 - `reidentifyData(dataDir)` (`bootstrap.ts`, D47, Q-P8-5): `aura system reidentify` on a copied `/data` with the shell stopped. It runs its own Valkey on `/data/kv` (refused while one serves it), re-seals what identity.key and the Context master key seal (each store's own `rekey`), invalidates the inherited credentials (`revokeAll`, `endAll`, `cancelOpen`, the lifecycle tokens), then replaces the staged keys, instance-token.key and the system id and key. Counts only.
 
 ## The composition root (D97)
@@ -17,10 +17,11 @@ Principles: root `AGENTS.md`; sectors and direction: `packages/core/AGENTS.md`.
 
 ## State it owns
 - `/data/aura/boot/status.json` (atomic rename; `systemId`, `kernelReadyAt`, `firstRequestAt`, `services`, `hooks`, `infra`, `stoppedAt`).
+- `/data/aura/copy/reidentify.journal` and `reidentified.json` (D121 offline copy). `aura/copy/scrubbed.json` is the copy tooling's (read only).
 
 ## Invariants
 - Init never depends on a request (D78); the server layer starts it (`server.mjs`, the dev plugin).
-- A hook never fails the boot; a broken `system.json` never blocks it (reported in `identity`).
+- A hook never fails the boot; a broken `system.json` never blocks it (reported in `identity`). Exception (D121 D-8): a pending isolated copy (`copyProvenance.ts` `pendingCopyGate`) refuses the boot until `aura system reidentify --offline-copy` completed; its audit row is written at the first boot.
 - One shutdown sequence (D77), under 8 s: hooks (Web Shell first, 3 s), respawn record frozen, reconciler, notifications, KV, Valkey. Container workloads keep running and are adopted.
 
 ## Tests

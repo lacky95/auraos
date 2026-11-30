@@ -53,6 +53,7 @@ export * from './security/options.js';
 export * from './security/SecurityPolicyStore.js';
 export * from './capabilities/index.js';
 export * from './system/systemIdentity.js';
+export * from './system/copyProvenance.js';
 export * from './system/systemApps.js';
 export * from './users/profileRegistry.js';
 export * from './users/userData.js';
@@ -72,7 +73,7 @@ export * from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
 export { containerName, sidecarContainerName as sidecarWorkloadName } from './runtimes/container/names.js';
 export {
-  reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
+  reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, containerRuntimeReachable, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
   type ReidentifyPreview, type ReidentifyDecision, type ReidentifyVerdict, type RuntimeOwnerRecord,
 } from './runtimes/container/ownership.js';
 export * from './runtimes/proot/index.js';

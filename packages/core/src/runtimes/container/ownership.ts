@@ -23,7 +23,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import {
   OWNERSHIP_KEYS, ASSOCIATION_KEYS, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN, classifyOwnership, countByClass, runtimeOwnershipDigest, ownershipMetadata,
   type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
@@ -162,7 +162,7 @@ const readOnlyDocker: OwnershipDockerCli = (args) => execFileSync('docker', args
 
 /** The only docker verbs the resolver may run (the conformance kit checks recorded calls against it). */
 export const READ_ONLY_DOCKER_VERBS: ReadonlyArray<readonly string[]> = Object.freeze([
-  ['ps'], ['inspect'], ['network', 'ls'], ['network', 'inspect'], ['volume', 'ls'], ['volume', 'inspect'], ['image', 'ls'], ['image', 'inspect'],
+  ['version'], ['ps'], ['inspect'], ['network', 'ls'], ['network', 'inspect'], ['volume', 'ls'], ['volume', 'inspect'], ['image', 'ls'], ['image', 'inspect'],
 ]);
 
 type Inspect = Record<string, unknown> & { Id?: string; Name?: string; Labels?: Record<string, string> | null; Config?: { Labels?: Record<string, string> | null };
@@ -660,4 +660,19 @@ export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: Ownersh
       planId: runtimeOwnershipDigest({ systemId, verdict: 'runtime-unreachable' }),
     };
   }
+}
+
+/**
+ * Whether this container runtime can be reached from this process (D121 D-8, option B): a DOCKER_HOST, a Docker
+ * socket (a real socket, not an empty mount-point file), or a working `docker version`. The offline copy
+ * reidentify runs only when this is false; the ordinary reidentify inspects the runtime instead.
+ */
+export function containerRuntimeReachable(deps: {
+  env?: Record<string, string | undefined>; isSocket?: (path: string) => boolean; docker?: OwnershipDockerCli;
+} = {}): boolean {
+  const env = deps.env ?? process.env;
+  if (env['DOCKER_HOST']) return true;
+  const isSocket = deps.isSocket ?? ((p: string) => { try { return statSync(p).isSocket(); } catch { return false; } });
+  if (isSocket('/var/run/docker.sock')) return true;
+  try { (deps.docker ?? readOnlyDocker)(['version', '--format', '{{.Server.Version}}']); return true; } catch { return false; }
 }
