@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
-import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from './tool-provision.js';
+import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/spawn/homeArgs.js';
 import { containerContextMounts } from '../runtimes/spawn/contextArgs.js';
 import { containerInfraMount, infraEnvFor } from '../runtimes/spawn/infraArgs.js';
@@ -43,9 +43,9 @@ import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch,
   BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,
-} from './provisioning.js';
-import { BUILD_STAGING_DIR, buildSnapshotSubpath, buildSnapshotTarget, prepareServe, serveState, type ServeMode } from './appBuild.js';
-import { BASE_IMAGE, whenBaseImageReady } from './BaseImage.js';
+} from '../builds/index.js';
+import { BUILD_STAGING_DIR, buildSnapshotSubpath, buildSnapshotTarget, prepareServe, serveState, type ServeMode } from '../builds/index.js';
+import { BASE_IMAGE, BaseImage } from '../builds/index.js';
 import {
   checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, lifecycleStatusRefusal,
   newLifecycleToken, relayStrictEnv, type HealthIdentityClass, type LifecycleStatus,
@@ -351,7 +351,15 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    */
   public survivorsUnknown: () => boolean = () => false;
 
+  /**
+   * The `aura-base` image every container spawn waits for (`whenReady`). The
+   * AppManager sets the process-wide one `bootSystem()` holds (D4: no
+   * globalThis pin); a runner on its own checks its own.
+   */
+  public baseImage: Pick<BaseImage, 'whenReady'>;
+
   constructor(opts: SandboxRunnerOpts) {
+    this.baseImage    = new BaseImage({ dataDir: opts.dataDir });
     this.toolchainDir = opts.toolchainDir;
     this.appsDir      = opts.appsDir;
     this.dataDir      = opts.dataDir;
@@ -485,7 +493,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number> {
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
-    await whenBaseImageReady();
+    await this.baseImage.whenReady();
     this.provisionToolsDir(instanceId, manifest);
 
     const hostname = this.containerName(instanceId);
@@ -1537,7 +1545,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   async buildApp(appId: string, appDir: string, opts: { timeoutMs?: number; limits?: ResourceLimits } = {}): Promise<{ ok: boolean; output: string }> {
-    await whenBaseImageReady();
+    await this.baseImage.whenReady();
     const name = builderName('build', appId);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
     const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
@@ -1571,7 +1579,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async provisionApp(
     appId: string, appDir: string, runtime: 'astro' | 'raw', opts: { timeoutMs?: number; onLine?: (line: string) => void; limits?: ResourceLimits } = {},
   ): Promise<{ ok: boolean; output: string }> {
-    await whenBaseImageReady();
+    await this.baseImage.whenReady();
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     chmodSync(cacheDir, 0o700);

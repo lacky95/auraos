@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { BaseImage, parseBuildStep } from '../dist/app-manager/BaseImage.js';
+import { BaseImage, parseBuildStep } from '../dist/builds/BaseImage.js';
 
 function setup({ present = false, results = [0] } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'base-image-'));
@@ -133,7 +133,7 @@ test('node requirement: an unknown version or no engines.node is not checked', a
 });
 
 test('satisfiesNode: npm-style ranges; one table with the release builder\'s copy when it exists (phase 6 B)', async () => {
-  const { satisfiesNode } = await import('../dist/app-manager/nodeRequirement.js');
+  const { satisfiesNode } = await import('../dist/builds/nodeRequirement.js');
   const table = [
     ['v22.23.5', '>=22.23.4', true], ['22.23.3', '>=22.23.4', false], ['22.23.4', '>=22.23.4', true],
     ['24.1.0', '^22', false], ['22.0.0', '^22', true], ['23.1.0', '>=20 <23 || 24.x', false], ['24.3.1', '>=20 <23 || 24.x', true],

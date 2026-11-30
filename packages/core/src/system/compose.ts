@@ -36,7 +36,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AppManager } from '../app-manager/AppManager.js';
 import type { MaintenanceStarter } from '../app-manager/maintenance.js';
-import { toolchainMirrorBin } from '../app-manager/tool-provision.js';
+import { toolchainMirrorBin } from '../builds/index.js';
 import { payloadHash } from '../approvals/state.js';
 import {
   appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,

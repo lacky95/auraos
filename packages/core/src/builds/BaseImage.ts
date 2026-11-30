@@ -9,9 +9,10 @@ import { dirname, join } from 'node:path';
  * `docker compose up` builds it (build-only `aura-base` service), so normally
  * it is already there. This module is the safety net for every other way the
  * shell can come up without it (compose run with `--no-deps`, the image pruned,
- * an older checkout, a remote daemon): `ensureBaseImage()` checks once at boot
- * and, when the image is missing, builds it from `/workspace/Dockerfile` in the
- * background. Container spawns wait for it through `whenBaseImageReady()`.
+ * an older checkout, a remote daemon): the onboarding card's `ensure()` checks
+ * once at boot and, when the image is missing, builds it from
+ * `/workspace/Dockerfile` in the background. Container spawns wait for it
+ * through `whenReady()` (the one instance `bootSystem()` holds).
  *
  * The build is BuildKit through the image's buildx plugin (D94 IC-3): the
  * Dockerfile's network steps use secret, tmpfs and named-context mounts, which
@@ -271,24 +272,8 @@ export class BaseImage {
   }
 }
 
-// One per process, on globalThis: the shell can hold more than one copy of this
-// module (SSR reloads, the Vite plugins), and every copy must share the build.
-const KEY = Symbol.for('aura.baseImage');
-type G = typeof globalThis & { [KEY]?: BaseImage };
-
-/** The process-wide instance (created on first use). */
-export function getBaseImage(opts?: BaseImageOpts): BaseImage {
-  const g = globalThis as G;
-  g[KEY] ??= new BaseImage(opts ?? { dataDir: process.env['AURA_DATA_DIR'] ?? '/data' });
-  return g[KEY]!;
-}
-
-/** Boot hook: check once, build in the background when missing. Never throws. */
-export function ensureBaseImage(opts?: BaseImageOpts): Promise<void> {
-  return getBaseImage(opts).ensure().catch(() => undefined);
-}
-
-/** Await before `docker run <base image>`; rejects after a failed build. */
-export function whenBaseImageReady(): Promise<void> {
-  return getBaseImage().whenReady();
-}
+// One per process, held by the composition root (D97 Phase 8 D4: the
+// globalThis pin is gone): `bootSystem()` builds it and hands it to the app
+// manager (container spawns wait for it) and, as `SystemHandle.baseImage`, to
+// the shell (the onboarding card, the first-boot route). The system handle is
+// the one pin every module copy finds.

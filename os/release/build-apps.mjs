@@ -21,7 +21,8 @@ import { pathToFileURL } from 'node:url';
 
 const root = process.argv[2] ?? '/workspace';
 const dist = (rel) => import(pathToFileURL(join(root, 'packages/core/dist', rel)).href);
-const ab = await dist('app-manager/appBuild.js');
+// Phase 8 D4 moved appBuild.js to builds/; a tree from before the move still has it under app-manager/.
+const ab = existsSync(join(root, 'packages/core/dist/builds/appBuild.js')) ? await dist('builds/appBuild.js') : await dist('app-manager/appBuild.js');
 const { AppManifestSchema } = await dist('types/manifest.js');
 const appsDir = join(root, 'apps');
 const out = [];

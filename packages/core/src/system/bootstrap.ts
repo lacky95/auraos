@@ -74,6 +74,7 @@ import { SetupConfigStore } from '../setup/store.js';
 import { commitMasterKey, ensureNextMasterKey, masterKeyFile, masterKeyFromEnv, readMasterKeyFile } from '../context/seal.js';
 import { resealContextValues } from '../context/reseal.js';
 import { instanceTokenKeyFile, rotateInstanceTokenKey } from '../app-manager/InstanceTokens.js';
+import { BaseImage } from '../builds/index.js';
 
 const SYSTEM_KEY = Symbol.for('aura.system');
 /** Docker stops after 10 s; the kernel shutdown stays under it. */
@@ -163,6 +164,8 @@ export function bootSystem(options: BootOptions): SystemHandle {
       state.status.acceptingWritesAt = now();
       save(state);
     },
+    // D4: the one `aura-base` image of this process (was BaseImage's own globalThis pin).
+    baseImage: new BaseImage({ dataDir }),
   };
   g[SYSTEM_KEY] = state;
   // 0. D94 IC-5: infrastructure before any outbound call (synchronous: nothing else ran yet).
@@ -340,6 +343,8 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
     interfaces: interfaces.registry,
     customInterfaces: interfaces.custom,
+    // D4: container spawns wait for the process-wide base image.
+    baseImage: state.handle.baseImage,
   });
   built = mgr;
   st.appManagers = 1;

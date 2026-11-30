@@ -37,7 +37,7 @@ live shell / agent sessions); they switch to a new build on their next start.
 ## How the decision is made
 
 At every start the runner computes the app's serve state (core
-`app-manager/appBuild.ts`) and passes it as `AURA_SERVE=prod|dev`:
+`builds/appBuild.ts`) and passes it as `AURA_SERVE=prod|dev`:
 
 | SERVE | Meaning |
 |---|---|

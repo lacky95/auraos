@@ -77,7 +77,7 @@ presentation-contracts: theme layout keymap flight
 | Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner`: auth, approvals, app-hosts, nexus (Phase 7); the rest in Phase 8 |
 
 **Singletons pinned on `globalThis`** (two copies of core exist: the Astro SSR bundle and the Node `dist`):
-- `AppManager`, `AuthServices`, `OsEventBus`, `BaseImage`, Nexus, `AppHostServices`;
+- `AppManager`, `AuthServices`, `OsEventBus`, Nexus, `AppHostServices`;
 - `LayoutStrategyRegistry`, `KeymapRegistry`, registry logins, the system identity cache;
 - `NotificationService` (plus its hooks and cache).
 

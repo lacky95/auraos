@@ -31,7 +31,7 @@ import type { RuntimeSessionInfo, RuntimeSessions } from '../runtimes/ari.js';
 import type { SourceModeInfo } from '../app-manager/contracts.js';
 import type { InstallationPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
-import type { ServeState } from '../app-manager/appBuild.js';
+import type { ServeState } from '../builds/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopedManifest } from '../scopes/types.js';
