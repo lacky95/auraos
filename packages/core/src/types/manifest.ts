@@ -552,10 +552,10 @@ export const AppManifestSchema = z.object({
    * device, no host access, so the block takes no other key. PRoot refuses
    * root. `reason` is the author's own words, shown labelled as such.
    */
-  execution: z.object({
-    runAs: z.literal('root', { errorMap: () => ({ message: "execution.runAs: only 'root' can be requested (no request runs the app as its own app identity)" }) }),
+  execution: z.strictObject({
+    runAs: z.literal('root', { error: () => "execution.runAs: only 'root' can be requested (no request runs the app as its own app identity)" }),
     reason: z.string().trim().min(1, { message: 'execution.reason: say why the app needs root' }).max(300),
-  }).strict({ message: 'execution: only runAs and reason. Root never implies privileged mode, capabilities, devices, the Docker socket or host access; those have their own mechanisms (services[] templates with sidecars.privileged)' }).optional(),
+  }, { error: (iss) => (iss.code === 'unrecognized_keys' ? 'execution: only runAs and reason. Root never implies privileged mode, capabilities, devices, the Docker socket or host access; those have their own mechanisms (services[] templates with sidecars.privileged)' : undefined) }).optional(),
   /**
    * What happens when the user clicks the app icon while at least one instance is already running.
    * Only meaningful for apps where BOTH instanceMode='multi' AND activityMode='multi'.
