@@ -84,6 +84,7 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     return json({ error: 'not-yet-available', category: 'unsupported-feature', policy: option.id,
       message: `${option.title} is reserved: a later AuraOS release makes it settable.` }, 409);
   }
+  if (option.source === 'fixed') return json({ error: 'invariant', category: 'unsupported-feature', policy: option.id, message: `${option.title} is an invariant: documented and tested, never changed.` }, 409);
   if (option.env && (deps.env[option.env] ?? '').trim() !== '') {
     return json({ error: 'set-on-host', message: `${option.env} on the host decides it; remove it there first.` }, 409);
   }
