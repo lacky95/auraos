@@ -20,7 +20,7 @@ import {
 import {
   detectSidecars, readSidecarMap, writeSidecarMap, setSidecars, readAliasMap, setAliases,
   listToolchainBinaries, SIDECAR_MANIFEST, ALIAS_MANIFEST,
-} from '../dist/app-manager/tool-provision.js';
+} from '../dist/builds/tool-provision.js';
 
 const CODEX = { codex: ['codex-code-mode-host'] };
 const STORE = ['bash', 'codex', 'codex-code-mode-host', 'docker', 'git'];

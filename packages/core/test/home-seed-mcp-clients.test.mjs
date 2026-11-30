@@ -160,7 +160,7 @@ test('ls / fix: classification only, and no write without a yes at a terminal', 
 
 test('the core never imports the adapter (D96: product formats stay out of the kernel)', () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
-  for (const f of ['index.ts', 'app-manager/homeSeed.ts']) {
+  for (const f of ['index.ts', 'sessions/homeSeed.ts']) {
     const text = readFileSync(join(src, f), 'utf-8');
     assert.ok(!/claude\.json|config\.toml|mcp-clients/.test(text), `${f} names a product config`);
   }

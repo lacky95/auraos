@@ -9,7 +9,7 @@
 import { existsSync, lstatSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
-import type { ToolsMode } from '../app-manager/tool-provision.js';
+import type { ToolsMode } from '../builds/index.js';
 import { operationResult, type RuntimeFeatureOverrides, type RuntimeToolEntry, type RuntimeTools, type RuntimeToolsStatus } from './ari.js';
 import type { RuntimeCapabilities } from './types.js';
 

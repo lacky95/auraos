@@ -1,10 +1,10 @@
 // flight-notice: what an app may put on a flight's tab to ask for attention
-// (AppManager.notifyFlight) — clamps, the `at` stamp, and when an open clears it.
+// (FlightTracker.notifyFlight) — clamps, the `at` stamp, and when an open clears it.
 //
 //   pnpm --filter @aura/core test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanNotice, patchOpensFlight, noticeClearsOnOpen, NOTICE_TEXT_MAX } from '../dist/app-manager/flight-notice.js';
+import { cleanNotice, patchOpensFlight, noticeClearsOnOpen, NOTICE_TEXT_MAX } from '../dist/flight/flight-notice.js';
 
 test('cleanNotice keeps a valid notice, stamps at, clamps the rest', () => {
   const n = cleanNotice({ level: 'attention', text: '  Koch: hi there, long text  ', count: 12345.6, blink: 99, ttlMs: 5, clearOnOpen: false }, 1000);

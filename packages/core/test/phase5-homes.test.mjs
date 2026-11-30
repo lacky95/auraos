@@ -22,7 +22,7 @@ import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import {
   importIntoAppHome, resetAppHome, deleteInstallationHomes, normalizeHomePath, AppHomeAdminError,
 } from '../dist/homes/appHomeAdmin.js';
-import { seedHomeAs } from '../dist/app-manager/homeSeed.js';
+import { seedHomeAs } from '../dist/sessions/homeSeed.js';
 import { loadHomeImportMarkers } from '../dist/homes/importMarkers.js';
 import { appOwnershipSpecs, applyAppOwnership } from '../dist/identity/appOwnership.js';
 import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
@@ -540,7 +540,7 @@ test("5-main (VM finding): core finds its worker scripts when another build bund
   // From a bundle elsewhere (the shell's chunks): through the declared export, to the real dist file.
   const bundled = new URL("../../shell/dist-prod/server/chunks/x.mjs", import.meta.url).href;
   assert.equal(real(coreWorkerPath(bundled, "ownershipApplyWorker.js", "ownership-apply")), dist("identity/ownershipApplyWorker.js"));
-  assert.equal(real(coreWorkerPath(bundled, "homeSeedWorker.js", "home-seed")), dist("app-manager/homeSeedWorker.js"));
+  assert.equal(real(coreWorkerPath(bundled, "homeSeedWorker.js", "home-seed")), dist("sessions/homeSeedWorker.js"));
   // Nothing found: an error, never another file.
   assert.throws(() => coreWorkerPath("file:///nonexistent/x.js", "ownershipApplyWorker.js", "ownership-apply"));
 });

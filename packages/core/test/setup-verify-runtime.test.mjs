@@ -219,7 +219,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   mgr.scheduleRefill(w.appId);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(mgr.getInstancesByApp(w.appId).length, 0, 'no pool member');
-  assert.equal(mgr.refillInFlight.get(w.appId) ?? 0, 0);
+  assert.equal(mgr.supervisor.refillInFlight.get(w.appId) ?? 0, 0, 'no refill left in flight (D3: the supervisor counts them)');
   assert.equal(svc.effectiveHome(w.appId), 'private', 'its gate validated it on the way');
   await assert.rejects(mgr.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
   let spawns = 0;

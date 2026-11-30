@@ -18,8 +18,9 @@ import { ManifestHostGuard, manifestHostClaim } from '../dist/app-hosts/manifest
 import { manifestHostPortProblem } from '../dist/types/manifest.js';
 import { Installer, isTrashEntryOf, removeContained } from '../dist/nexus/Installer.js';
 import { NexusManager, SystemAppRemovalError } from '../dist/nexus/NexusManager.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
-import { AppRegistry } from '../dist/app-manager/AppRegistry.js';
+import { AppCatalogService } from '../dist/catalog/AppCatalog.js';
+import { readOriginId } from '../dist/app-manager/AppIdentity.js';
+import { appSourceFingerprint } from '../dist/app-hosts/sourceFingerprint.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
 import { GrantStore, appGrantCounts, contextReadPermission } from '../dist/auth/GrantStore.js';
 import { Authorizer } from '../dist/auth/Authorizer.js';
@@ -338,20 +339,26 @@ test('lifecycle: clone and shadow get their own installations', async () => {
 });
 
 // A clone lands a directory and registers it itself (/api/admin/clone-app).
-// AppManager's constructor wires real runners, so (as app-preview.test.mjs
-// does) the prototype methods run against a small fake `this` around a real
-// AppRegistry and the real lifecycle.
+// The catalog (D5, the AppManager facade delegates to it) runs on its own over
+// a real AppRegistry and the real lifecycle.
+/** The catalog (D5) over these scopes, its App Host migration done; mounts re-binds recorded in `rebound`. */
+function catalogOver(scopeList) {
+  const rebound = [];
+  const catalog = new AppCatalogService({
+    scopeRegistry: { getAll: () => scopeList, getById: (id) => scopeList.find((s) => s.id === id) },
+    overlayAppsDir: join(tmpdir(), `aura-no-overlay-${randomUUID()}`),
+    installRecovery: null, pullCredential: null,
+    sources: { effectiveSourceMode: () => null, installRecordPath: () => '', readOriginId, appSourceFingerprint, secret: async () => null },
+    auth: () => { throw new Error('no auth in this test'); },
+    settleAdoptedSlots: async () => {},
+    rebindMounts: (id) => { rebound.push(id); },
+  }, { setup: null, appHosts: () => ({ registry, lifecycle }), projections: [] });
+  catalog.appHostsReady = true;
+  catalog.rebound = rebound;
+  return catalog;
+}
 function landedAppManager(scope) {
-  const registry = new AppRegistry([scope]);
-  const fake = {
-    registry, appHostsReady: true, rebound: [],
-    scopeRegistry: { getById: () => scope },
-    mounts: { rebindTarget: async (id) => { fake.rebound.push(id); } },
-    refreshManifestDerived() {},
-    async blockForeignHosts() {},
-  };
-  for (const name of ['reloadScopedApp', 'reloadManifest', 'syncAppHost', 'ensureInstallation']) fake[name] = AppManager.prototype[name].bind(fake);
-  return fake;
+  return catalogOver([scope]);
 }
 function installedEvents(appId) {
   const seen = [];
@@ -445,14 +452,10 @@ test('syncAppHost: a copy landed in a shadowed scope gets its own installation (
   putApp(user, id, { originId: randomUUID() });
   const gOrigin = randomUUID();
   putApp(global, id, { originId: gOrigin });
-  const appRegistry = new AppRegistry([global, user]);
+  const catalog = catalogOver([global, user]);
+  const appRegistry = catalog.registry;
   appRegistry.reloadFromDisk(id);
-  const fake = {
-    registry: appRegistry, appHostsReady: true,
-    scopeRegistry: { getById: (s) => (s === 'global' ? global : user) },
-    async blockForeignHosts() {},
-  };
-  const sync = AppManager.prototype.syncAppHost.bind(fake);
+  const sync = catalog.syncAppHost.bind(catalog);
   assert.equal(appRegistry.getById(id).scopeId, 'user', 'the user copy wins');
   assert.equal(await sync(id, 'global', lifecycle), null);
   const g = await registry.findInstallation(id, 'global');
@@ -930,8 +933,8 @@ test('built-in: a normal app with a built-in id (a store copy in user scope) is 
   assert.equal((await registry.findInstallation(id, 'user')).scope, 'user');
 });
 
-test('built-in: a same-id user copy never counts as the trusted system app (AppManager isTrustedSystemCopy)', () => {
-  const trusted = (scopeId) => AppManager.prototype.isTrustedSystemCopy.call(
+test('built-in: a same-id user copy never counts as the trusted system app (catalog isTrustedSystemCopy)', () => {
+  const trusted = (scopeId) => AppCatalogService.prototype.isTrustedSystemCopy.call(
     { registry: { getById: (appId) => (appId === 'com.aura.terminal' && scopeId ? { id: appId, scopeId } : undefined) } },
     'com.aura.terminal',
   );

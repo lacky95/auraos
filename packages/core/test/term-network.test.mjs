@@ -13,7 +13,7 @@ import { TermNetworks, termNetworkName, TERM_NETWORK_CONTAINER_LABEL } from '../
 import {
   TERMINAL_APP_ID, containerNetworkArgs, containerNetworkEnv, containerShellBase, terminalNetworkUser,
 } from '../dist/runtimes/spawn/networkArgs.js';
-import { LISTEN_HOST_SHELL } from '../dist/app-manager/provisioning.js';
+import { LISTEN_HOST_SHELL } from '../dist/builds/provisioning.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 
 /** A fake docker CLI over an in-memory set of networks and the shell's attachments. */

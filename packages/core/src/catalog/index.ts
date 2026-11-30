@@ -1,10 +1,21 @@
 /**
- * The catalog module (D97 Phase 8, sector System Management). Stage 0: the
- * frozen contract and the factory signature only; stream D5 moves the
- * registry, manifest and enable-state region of AppManager.ts and
- * `app-manager/AppRegistry.ts` here. Not exported from the core barrel yet.
+ * The catalog module (D97 Phase 8, sector System Management; stream D5): the
+ * registry, manifest, enable-state and installation-binding region of
+ * AppManager.ts lives in `AppCatalog.ts`, the registry in `AppRegistry.ts`,
+ * the settings overlay in `manifestOverlay.ts`. Not exported from the core
+ * barrel yet (the barrel still names `AppRegistry.ts` and `manifestOverlay.ts`
+ * directly).
  */
 export * from './types.js';
+export { CATALOG_KV_PREFIXES, ENABLED_KEY } from './keys.js';
+export { AppRegistry, type AppRegistryOptions } from './AppRegistry.js';
+export { AppCatalogService, type CatalogOptions, type InstallRecoveryOutcome } from './AppCatalog.js';
+export { appDisabledError } from './errors.js';
+export {
+  MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, editManifestOverlay, manifestOverlayPath,
+  mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, writeManifestOverlay,
+  type ManifestOverlay, type OverlayEdit, type OverlayListOps,
+} from './manifestOverlay.js';
 import type { AppCatalog, CatalogPorts, InstallationBinding } from './types.js';
 
 export type CreateAppCatalog = (ports: CatalogPorts) => AppCatalog & InstallationBinding;

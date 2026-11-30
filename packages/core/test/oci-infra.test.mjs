@@ -11,8 +11,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppManager } from '../dist/app-manager/AppManager.js';
-import { BUILDER_TOOLS, provisionBuilderTools } from '../dist/app-manager/provisioning.js';
-import { IMAGE_TOOLS, MY_TOOLS_PATH, healImageTools, toolchainMirrorBin } from '../dist/app-manager/tool-provision.js';
+import { BUILDER_TOOLS, provisionBuilderTools } from '../dist/builds/provisioning.js';
+import { IMAGE_TOOLS, MY_TOOLS_PATH, healImageTools, toolchainMirrorBin } from '../dist/builds/tool-provision.js';
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-oci-infra-'));
 const ROOTFS = join(TMP, 'rootfs');

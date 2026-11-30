@@ -24,8 +24,8 @@ import {
   readLibMap, writeLibMap, setLibs, LIB_MANIFEST, INSTANCE_LIB_DIR,
   stageLibs, restoreLibsFromStore, libsForBinaries, orphanedLibs, conflictingLibs,
   materialiseLibs, toolchainMirrorLib, toolchainLibFor,
-} from '../dist/app-manager/tool-libs.js';
-import { listToolchainBinaries, provisionAllowlist } from '../dist/app-manager/tool-provision.js';
+} from '../dist/builds/tool-libs.js';
+import { listToolchainBinaries, provisionAllowlist } from '../dist/builds/tool-provision.js';
 
 const store = () => mkdtempSync(join(tmpdir(), 'aura-libs-'));
 

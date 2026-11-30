@@ -17,7 +17,7 @@ import {
   ProvisionWatch, nextHealthDeadline, needsProvisioning,
   PROVISION_BEGIN, PROVISION_END, PROVISION_SHELL, RAW_START_SHELL,
   BUILDER_CACHE_PATH, builderProvisionEnv, builderProvisionShell, provisionShell,
-} from '../dist/app-manager/provisioning.js';
+} from '../dist/builds/provisioning.js';
 
 // ── ProvisionWatch ────────────────────────────────────────────────────────
 test('watch is idle until the begin marker arrives', () => {

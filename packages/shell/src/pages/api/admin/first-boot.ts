@@ -11,7 +11,12 @@ import * as core from '@aura/core';
  * GET ?log=1  → text/plain, last 256 KB of the build transcript
  * POST        → retry after a failed build (no-op while building or ready); 202
  */
-const base = () => core.getBaseImage({ dataDir: process.env['AURA_DATA_DIR'] ?? '/data' });
+// The process-wide image the kernel holds (D4: `SystemHandle.baseImage`, no globalThis pin of its own).
+const base = () => {
+  const system = core.getSystem();
+  if (!system) throw new Error('the kernel is not booted');
+  return system.baseImage;
+};
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body, null, 2), { status, headers: { 'Content-Type': 'application/json' } });

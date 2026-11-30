@@ -253,16 +253,28 @@ test('binding (D108): an app without setup, profiles or a newer contract passes 
   // Past the gate: whatever the start needs next (identities, homes) is the old path, never a gate refusal.
   const r = await w.spawnContext('io.plain.app').then(() => null, (e) => e);
   assert.ok(!r || r.name !== 'OperationalBlockError', `the gate let it through (${r?.name}: ${r?.message})`);
-  // startIntent goes on to pick (start) an instance as before; a fake stands in for the spawn.
-  const { AppManager } = await import('../dist/app-manager/AppManager.js');
+  // startIntent (the activities module, D1) goes on to pick (start) an instance as before, never asking the gate;
+  // a fake lifecycle stands in for the spawn.
+  const { createActivityService } = await import('../dist/activities/index.js');
   const picked = [];
-  const fake = { registry: w.mgr.registry, getInstancesByApp: () => [], pickIntentInstance: async (m) => { picked.push(m.id); throw new Error('spawn stand-in'); } };
-  await assert.rejects(AppManager.prototype.startIntent.call(fake, { action: 'VIEW', appId: 'io.plain.app' }), /spawn stand-in/);
+  const gateAsked = [];
+  const activities = createActivityService({
+    lifecycle: {
+      getInstance: () => undefined, getInstancesByApp: () => [],
+      start: async (appId) => { picked.push(appId); throw new Error('spawn stand-in'); },
+      startGate: async (appId) => { gateAsked.push(appId); return { ok: true, effective: null }; },
+      installationIdOf: async () => null, refuseDisabled() {},
+    },
+    catalog: { getManifest: (id) => w.mgr.registry.getById(id) },
+    services: {}, previews: {}, flight: null,
+  });
+  await assert.rejects(activities.startIntent({ action: 'VIEW', appId: 'io.plain.app' }), /spawn stand-in/);
   assert.deepEqual(picked, ['io.plain.app'], 'startIntent tries to start it as before');
+  assert.deepEqual(gateAsked, [], 'an app that declares no setup never asks the gate');
 });
 
 test('D108 A2 (no setup engine): the gate in spawnContext refuses every spawn; registry lists and audits only the contract major; loops skip; startIntent answers setup-required', async () => {
-  const { AppRegistry } = await import('../dist/app-manager/AppRegistry.js');
+  const { AppRegistry } = await import('../dist/catalog/AppRegistry.js');
   const w = await gateWorld({
     'io.future.app': { auraContract: AURA_CONTRACT + 1, instanceMode: 'multi', warmPool: 1 },
     'io.setup.app': { setup: {}, componentType: 'service', instanceMode: 'single' },

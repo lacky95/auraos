@@ -15,7 +15,7 @@ Not code: what D7 builds in `system/compose.ts` (construction) and `system/boots
 | 4 | `lifecycle` = the app-manager lifecycle engine | catalog, installations, `setup` (late-bound), interfaces writer, builds, runtimes, homes, identities, context, auth, appHosts | owns instances, pool membership, `os:sidecars`, D100 desired state (8.DS) |
 | 5 | `setup` = `createSetupEngine` (exists, 7c) | its `SetupEngineDeps` over catalog + lifecycle (`MaintenanceStarter`) instead of `mgr` | resolves the late binding of 2 and 4 |
 | 6 | `sessions` = `createExecutionContexts` | lifecycle lookup (`instanceHome`), catalog, homes, identities, context, auth | |
-| 7 | `activities` = `createActivityService` | lifecycle (lookup, exit, hook, pool, start/stop), catalog, setup, `flight` rules (late-bound; null in `server`) | `IntentResolver` here; fills the intents projection of 2 |
+| 7 | `activities` = `createActivityService` | lifecycle (`ActivityLifecyclePort`: lookup, hook, pool claim, start/stop/resume, isRunning, refuseDisabled, the start gate, installationIdOf), catalog, supervisor (`startService`), `previewTitle` (a pure function of previews), `flight` rules (late-bound; null in `server`) | `IntentResolver` here; fills the intents projection of 2; hands `ActivityFlightPort` to 8 and `ActivityInstanceHooks` to the lifecycle's teardown (D1; the exit subscription with D7) |
 | 8 | `flight` = `createFlightTracker` (**`desktop` only**) | `ActivityFlightPort`, catalog | `server`: the facade answers `presentation-unavailable` |
 | 9 | `previews` = `createPreviewService` | lifecycle (`spawnPreview`, stop, forceKill, claimHostSlot, lookup, exit), activities (idle clock), catalog | after activities (reads activity counts) |
 | 10 | `supervisor` = `createServiceSupervisor` | lifecycle (start/stop, lookup, pool, `reconcileInstances`), catalog, previews, setup, D100 reconciler | last: drives the others |
@@ -39,8 +39,10 @@ catalog.migrateAppHosts()            ← await this.migrateAppHosts()   (install
 lifecycle.migrateRuntimes()          ← await this.migrateRuntimes()
 migrateContext()                     ← await this.migrateContext()    (unassigned: facade boot step or context port)
 lifecycle.respawnFromRecord(respawn) ← this.respawnFromRecord(respawn)
-supervisor.startReconciler()         ← this.startReconciler()
-supervisor.startServices()           ← this.startService(m.id) / this.start(m.id) loops (services first, then autoStart)
+supervisor.startReconciler()         ← this.startReconciler()            (D3: done)
+supervisor.startPools()              ← the warm-pool kick-off loop          (D3: done)
+setup.start()                        ← this.setup?.start()
+supervisor.startServices()           ← this.startService(m.id) / this.start(m.id) loops (D3: done; services first, then autoStart)
 ```
 
 `setup.start()` keeps its place (after the pool refill, before services). `migrateGrantInstallations` keeps its place between `migrateAppHosts` and `migrateRuntimes` (it is not in today's golden; D7 adds it).

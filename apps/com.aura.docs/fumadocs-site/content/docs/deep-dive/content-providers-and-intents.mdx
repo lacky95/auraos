@@ -19,7 +19,7 @@ data and dispatch work without naming each other directly:
 
 Source of truth:
 - Provider registry: `packages/core/src/content/ContentProviderRegistry.ts`
-- Intent resolver: `packages/core/src/app-manager/IntentResolver.ts`
+- Intent resolver: `packages/core/src/activities/IntentResolver.ts`
 - Manifest schema for both: `packages/core/src/types/manifest.ts`
 - Routing endpoints: `packages/shell/src/pages/api/data/` and `packages/shell/src/pages/api/intents/`
 
@@ -183,7 +183,7 @@ new activity, hand the `intent` body to that activity's
 ```sh
 aura jump --master
 $ less packages/core/src/content/ContentProviderRegistry.ts        # 70 lines
-$ less packages/core/src/app-manager/IntentResolver.ts             # 152 lines, well-commented
+$ less packages/core/src/activities/IntentResolver.ts             # 152 lines, well-commented
 $ less packages/shell/src/pages/api/data/\[authority\]/\[...path\].ts
 $ less packages/shell/src/pages/api/intents/resolve.ts
 $ less packages/shell/src/pages/api/intents/start.ts

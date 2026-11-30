@@ -19,11 +19,11 @@ import { join } from 'node:path';
 import {
   PACKAGE_DIR, PACKAGE_MANIFEST, readPackageMap, setPackage, packageEntry, stagePackage,
   removePackage, syncPackages, materialisePackages,
-} from '../dist/app-manager/tool-packages.js';
+} from '../dist/builds/tool-packages.js';
 import {
   INSTANCE_BIN_DIR, listToolchainBinaries, provisionAllowlist, writeSidecarMap,
-} from '../dist/app-manager/tool-provision.js';
-import { INSTANCE_LIB_DIR, toolchainMirrorLib, writeLibMap } from '../dist/app-manager/tool-libs.js';
+} from '../dist/builds/tool-provision.js';
+import { INSTANCE_LIB_DIR, toolchainMirrorLib, writeLibMap } from '../dist/builds/tool-libs.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'aura-pkg-'));
 

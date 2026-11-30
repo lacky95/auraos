@@ -104,7 +104,7 @@
  */
 import { chownSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AppRegistry } from './AppRegistry.js';
+import type { AppRegistry } from '../catalog/index.js';
 import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { RuntimeMounts } from '../runtimes/ari.js';
 import { RuntimeCapabilityError } from '../runtimes/types.js';

@@ -66,7 +66,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     return errorResponse(`invalid interface: ${first?.path.join('.') || 'body'} — ${first?.message ?? 'invalid'}`, 400);
   }
 
-  const result = mgr.interfaces.register(instance.instanceId, parsed.data);
+  const result = mgr.registerInterface(instance.instanceId, parsed.data);
   if (!result.ok) return errorResponse(result.error, result.status);
 
   const view = mgr.listInterfaces({ appId: instance.appId, name: parsed.data.name })[0];
