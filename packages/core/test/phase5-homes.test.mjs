@@ -29,7 +29,10 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
   applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import {
+  AppManager, sessionHostEffectiveIdentity, poolMemberIdentityMatches, refillBackoffDelay,
+  REFILL_BACKOFF_BASE_MS, REFILL_BACKOFF_MAX_MS, REFILL_MAX_FAILURES,
+} from '../dist/app-manager/AppManager.js';
 
 const CONTAINER = ContainerRunner.prototype.capabilities.call({});
 const PROOT = ProotRunner.prototype.capabilities.call({});
@@ -498,32 +501,122 @@ test('D5 (owner 2026-11-29): the apply changes only the descriptors it checked; 
 
 // ─── the warm pool ────────────────────────────────────────────────────────
 
-test('pool: a member warmed for a user is that user\'s only; one from before App Homes is replaced, never handed out', () => {
-  const stopped = [];
+const OWNER_SESSION = { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'owner' };
+function poolSelf(members, dataDir = mkdtempSync(join(tmpdir(), 'pool-'))) {
   const self = {
-    instances: new Map([
-      ['t-1', { instanceId: 't-1', appId: 'com.aura.terminal', inPool: true, state: 'resumed', pid: 1 }],
-      ['t-2', { instanceId: 't-2', appId: 'com.aura.terminal', inPool: true, state: 'resumed', pid: 2 }],
-    ]),
-    poolHomes: new Map([['t-2', 'default']]),
-    recycling: new Set(),
+    instances: new Map(members.map((m) => [m.instanceId, { inPool: true, state: 'resumed', ...m }])),
+    poolHomes: new Map(), instanceHomes: new Map(), recycling: new Set(), stopped: [], dataDir,
     instanceAlive: () => true,
     savePoolIds() {},
     noteRespawn() {},
+    getActivitiesByInstance: () => [],
     registry: { getById: () => null },
-    stop: async (id) => { stopped.push(id); },
+    async stop(id) { self.stopped.push(id); },
   };
-  self.recycleStalePoolMember = AppManager.prototype.recycleStalePoolMember.bind(self);
-  const claim = AppManager.prototype.claimFromPool.bind(self);
-  assert.equal(claim('com.aura.terminal', 'u-bob'), null, 'warmed for the owner: never bob\'s');
-  assert.deepEqual(stopped, ['t-1'], 'the pre-App-Home member is replaced');
-  const got = claim('com.aura.terminal', 'default');
+  for (const n of ['recycleStalePoolMember', 'poolMemberFits', 'claimFromPool']) self[n] = AppManager.prototype[n].bind(self);
+  return self;
+}
+
+test('pool: a member warmed for a user is that user\'s only; one from before App Homes is replaced, never handed out', () => {
+  const self = poolSelf([
+    { instanceId: 't-1', appId: 'com.aura.terminal', pid: 1 },
+    { instanceId: 't-2', appId: 'com.aura.terminal', pid: 2, runAs: 'user', uid: 1000, gid: 1000 },
+  ]);
+  self.poolHomes.set('t-2', 'default');
+  assert.equal(self.claimFromPool('com.aura.terminal', 'u-bob', { ...OWNER_SESSION, range: 'user', uid: 1001, gid: 1001, userId: 'u-bob' }), null, 'warmed for the owner: never bob\'s');
+  assert.deepEqual(self.stopped, ['t-1'], 'the pre-App-Home member is replaced');
+  const got = self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION);
   assert.equal(got.instanceId, 't-2');
   assert.equal(got.owner, 'default');
   // A global App Home ('') is anyone's.
   self.instances.set('g-1', { instanceId: 'g-1', appId: 'org.g', inPool: true, state: 'resumed', pid: 3 });
   self.poolHomes.set('g-1', '');
-  assert.equal(claim('org.g', 'u-bob').owner, 'u-bob');
+  assert.equal(self.claimFromPool('org.g', 'u-bob', { uid: 0, gid: 0, range: 'root' }).owner, 'u-bob');
+});
+
+test('pool (Finding A): a member latched to another identity is rejected and replaced, never handed out', () => {
+  // Live 2026-11-30: com.aura.terminal-8, warmed as root inside the deploy window, was handed to the owner after the apply.
+  const self = poolSelf([
+    { instanceId: 't-8', appId: 'com.aura.terminal', pid: 8, runAs: 'root', uid: 0, gid: 0 },
+    { instanceId: 't-9', appId: 'com.aura.terminal', pid: 9, runAs: 'user', uid: 1001, gid: 1001 },
+  ]);
+  self.poolHomes.set('t-8', 'default').set('t-9', 'default');
+  assert.equal(self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null, 'neither root nor another uid');
+  assert.deepEqual(self.stopped.sort(), ['t-8', 't-9'], 'both misfits are reconciled');
+  // Unknown identity (no installation, user without an active identity): none handed out, none stopped.
+  const u = poolSelf([{ instanceId: 't-3', appId: 'com.aura.terminal', pid: 3, runAs: 'user', uid: 1000, gid: 1000 }]);
+  u.poolHomes.set('t-3', 'default');
+  assert.equal(u.claimFromPool('com.aura.terminal', 'default', null), null);
+  assert.deepEqual(u.stopped, []);
+  // A member someone holds a window on is never stopped by the reconcile.
+  const held = poolSelf([{ instanceId: 't-4', appId: 'com.aura.terminal', pid: 4, runAs: 'root', uid: 0, gid: 0 }]);
+  held.poolHomes.set('t-4', 'default');
+  held.getActivitiesByInstance = () => [{ activityId: 't-4#1' }];
+  assert.equal(held.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(held.stopped, []);
+  // A claimed (non-pool) root Terminal is never touched (terminal-6/-8 on live).
+  const claimed = poolSelf([{ instanceId: 't-6', appId: 'com.aura.terminal', pid: 6, runAs: 'root', uid: 0, gid: 0, inPool: false, owner: 'default' }]);
+  assert.equal(claimed.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(claimed.stopped, []);
+  // The matching member is handed out.
+  const ok = poolSelf([{ instanceId: 't-10', appId: 'com.aura.terminal', pid: 10, runAs: 'user', uid: 1000, gid: 1000 }]);
+  ok.poolHomes.set('t-10', 'default');
+  assert.equal(ok.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION).instanceId, 't-10');
+});
+
+test('pool (Finding A): inside the deploy window a root member fits only while the owner\'s Private Home is root\'s', () => {
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: '/nonexistent-home' }, () => true), OWNER_SESSION, 'home not root\'s: the session identity');
+  const home = mkdtempSync(join(tmpdir(), 'pool-home-'));   // the tests run as root: a root-owned home
+  if (statSync(home).uid !== 0) return;
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => false), null, 'window closed: not started');
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => true).uid, 0, 'window open: root');
+  assert.equal(sessionHostEffectiveIdentity({ ...OWNER_SESSION, userId: 'u-bob', range: 'user' }, { kind: 'private', hostPath: home }, () => true).uid, 1000, 'never a member\'s');
+  // A root member warmed in the window, claimed after the apply (window closed): rejected.
+  const self = poolSelf([{ instanceId: 't-8', appId: 'com.aura.terminal', pid: 8, runAs: 'root', uid: 0, gid: 0 }]);
+  self.poolHomes.set('t-8', 'default');
+  self.instanceHomes.set('t-8', { kind: 'private', hostPath: home });
+  assert.equal(self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(self.stopped, ['t-8']);
+  assert.equal(poolMemberIdentityMatches({ runAs: 'root', uid: 0, gid: 0 }, { uid: 0, gid: 0, range: 'root' }), true);
+  assert.equal(poolMemberIdentityMatches({ runAs: 'app', uid: 1000, gid: 1000 }, OWNER_SESSION), false, 'runAs kind counts too');
+});
+
+test('pool refill backoff: bounded exponential, then paused (no docker run per reconcile tick)', async () => {
+  assert.equal(refillBackoffDelay(1), REFILL_BACKOFF_BASE_MS);
+  assert.equal(refillBackoffDelay(2), 2 * REFILL_BACKOFF_BASE_MS);
+  for (let f = 1; f < REFILL_MAX_FAILURES; f++) assert.ok(refillBackoffDelay(f) <= REFILL_BACKOFF_MAX_MS);
+  assert.equal(refillBackoffDelay(REFILL_MAX_FAILURES), null, 'paused');
+  // scheduleRefill: one failed spawn, then nothing until the delay passed, however often the reconciler asks.
+  const spawns = [];
+  const self = {
+    uninstalling: new Set(), refillInFlight: new Map(), refillBackoff: new Map(),
+    registry: { getById: () => ({ id: 'com.aura.terminal', warmPool: 1, instanceMode: 'multi' }) },
+    countPool: () => 0,
+    spawnInstance: async (appId) => { spawns.push(appId); throw new Error('docker run failed (status=125)'); },
+  };
+  const schedule = AppManager.prototype.scheduleRefill.bind(self);
+  const warn = console.warn; console.warn = () => {};
+  try {
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 20; i++) schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(spawns.length, 1, 'one spawn, then the backoff holds');
+    assert.equal(self.refillBackoff.get('com.aura.terminal').failures, 1);
+    self.refillBackoff.get('com.aura.terminal').notBefore = 0;   // the delay passed
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(spawns.length, 2);
+    self.refillBackoff.set('com.aura.terminal', { failures: REFILL_MAX_FAILURES - 1, notBefore: 0 });
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(self.refillBackoff.get('com.aura.terminal').notBefore, Infinity, 'capped: paused');
+    self.spawnInstance = async () => 'com.aura.terminal-9';
+    self.refillBackoff.get('com.aura.terminal').notBefore = 0;
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(self.refillBackoff.has('com.aura.terminal'), false, 'a successful spawn resets it');
+  } finally { console.warn = warn; }
 });
 
 test('homeRequirements: plain, serializable data per context and mode (5b requirementsOf, D85 A5)', async () => {
