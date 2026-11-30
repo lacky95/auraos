@@ -649,7 +649,8 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     return out;
   }
 
- Disabling takes effect on the next
+  /**
+   * Disable or enable an account (D82). Disabling takes effect on the next
    * request everywhere (the per-request checks read the record) and revokes
    * the user's login sessions and shell screens (D87 B1). Deletes nothing. The owner is never disabled
    * (break-glass). Audited by id.
