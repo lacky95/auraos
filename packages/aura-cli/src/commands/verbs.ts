@@ -19,6 +19,7 @@ import { BACK, PromptCancelled, promptConfirm, promptMultiSelect } from '../lib/
 import { parseOutput, renderDocument, renderObjects, type OutputFormat } from '../lib/output.js';
 import { ownersOf, resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/resolve.js';
 import { reportRestart, type RestartResult } from './app.js';
+import { grantContextKeys, revokeContextKeys } from './admin.js';
 import {
   RESOURCES, canMount, fetchApps, findResource, fetchSidecars, liveInstances, resourcesFor, shortName, sidecarId, sidecarMatches,
   type Ctx, type MountDto, type PortDto, type ResourceDef,
@@ -705,6 +706,8 @@ export function registerVerbs(program: Command): void {
     .option('--sidecar <name>', 'caps: to one running OS sidecar of <inst|app> (runtime; inside the app)')
     .option('--scope <scope>', "nperm read: which senders — app:<appId>, sender:<senderKey> (comma-separated) or all")
     .option('--include-secret', 'nperm read: secret notifications too')
+    .option('--future', 'ctx PREFIX_*: also keys created later (default: only the keys matching now, listed in the approval)')
+    .option('--user <id>', 'ctx: the user whose instances get the keys (default: the owner)')
     .addHelpText('after', resourcesLine('grant') + examples([
       'aura grant perms com.aura.terminal apps.mount',
       'aura grant nperm com.example.dash read --scope app:com.example.notes   # read another app\'s notifications',
@@ -712,8 +715,11 @@ export function registerVerbs(program: Command): void {
       'aura grant caps com.example.hello git --template worker    # every worker sidecar',
       'aura grant caps com.example.hello git --sidecar worker-7   # one running sidecar',
       'aura grant perms                                 # interactive',
+      'aura grant ctx com.example.app TEAM_API_KEY       # one Context key for this installation (no manifest change)',
+      'aura grant ctx com.example.app TEAM_*             # the TEAM_* keys that exist now',
+      'aura grant ctx com.example.app TEAM_* --future    # also TEAM_* keys created later',
     ]))
-    .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean }) => {
+    .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean; future?: boolean; user?: string }) => {
       const def = resourceOrFail(resource, 'grant');
       const target = targetedCaps(def, 'grant', app, names, opts);
       if (target === 'template') return dispatch(['cap', 'grant', app!, ...names, '--template', opts.template!]);
@@ -724,6 +730,7 @@ export function registerVerbs(program: Command): void {
         return dispatch(['admin', 'grant', ...rest, ...(opts.scope ? ['--scope', opts.scope] : []), ...(opts.includeSecret ? ['--include-secret'] : [])]);
       }
       if (def.name === 'capabilities') return dispatch(['cap', 'grant', ...rest, ...(opts.interactive ? ['-i'] : [])]);
+      if (def.name === 'ctx-grants') return grantContextKeys(app ?? '', names, { ...(opts.user ? { user: opts.user } : {}), future: opts.future === true });
       unsupported('grant', def);
     });
 
@@ -732,13 +739,16 @@ export function registerVerbs(program: Command): void {
     .description('Revoke permissions or capabilities from an app, a sidecar template or one running sidecar.')
     .option('--template <tpl>', 'caps: from a services[] template of the app (persistent)')
     .option('--sidecar <name>', 'caps: runtime grants of one running OS sidecar of <inst|app> (inside the app)')
+    .option('--user <id>', 'ctx: the user the grant is for (default: the owner)')
+    .option('--restart', 'ctx: also restart the running instances that still hold a revoked value (a Terminal restart ends its sessions)')
     .addHelpText('after', resourcesLine('revoke') + examples([
       'aura revoke perms com.aura.terminal apps.mount',
       'aura revoke caps com.example.hello jq            # also gone from every sidecar of the app',
       'aura revoke caps com.example.hello git --template worker',
       'aura revoke caps com.example.hello git --sidecar worker-7',
+      'aura revoke ctx com.example.app TEAM_*            # stops injection; lists instances that need a restart',
     ]))
-    .action(async (resource: string, app: string, names: string[], opts: { template?: string; sidecar?: string }) => {
+    .action(async (resource: string, app: string, names: string[], opts: { template?: string; sidecar?: string; user?: string; restart?: boolean }) => {
       const def = resourceOrFail(resource, 'revoke');
       const target = targetedCaps(def, 'revoke', app, names, opts);
       if (target === 'template') return dispatch(['cap', 'revoke', app, ...names, '--template', opts.template!]);
@@ -746,6 +756,9 @@ export function registerVerbs(program: Command): void {
       if (def.name === 'permissions') return dispatch(['app', 'perm', 'revoke', app, ...names]);
       if (def.name === 'notif-perms') return dispatch(['admin', 'revoke', app, ...names]);
       if (def.name === 'capabilities') return dispatch(['cap', 'revoke', app, ...names]);
+      if (def.name === 'ctx-grants') {
+        return revokeContextKeys(app, names, { ...(opts.user ? { user: opts.user } : {}), restart: opts.restart === true }, (id) => restartInstance(id));
+      }
       unsupported('revoke', def);
     });
 

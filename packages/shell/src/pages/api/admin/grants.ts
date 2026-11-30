@@ -4,6 +4,7 @@ import { jsonResponse } from '../../../lib/appResponse.js';
 import { readJson } from '../../../lib/notificationCaller.js';
 import { auditOwner, grantLevel, ownerAction } from '../../../lib/approvals/admin.ts';
 import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
+import { deleteContextKeyGrant, getContextKeyGrants, postContextKeyGrant } from '../../../lib/contextGrants.ts';
 
 /**
  * The owner's grants of privileged permissions (core auth `GrantStore`).
@@ -37,6 +38,10 @@ import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
  * context.read:<KEY> (Phase 5 stream C: a system Context key reaches the app).
  * An app must also REQUEST the permission in its manifest for the grant to count
  * (a Context key: declare it in `context[]`).
+ *
+ * D120: `context.key:<KEY|PREFIX_*>` (a Context key grant for one installation
+ * and one user, `userId`, no declaration needed; a wildcard with an explicit
+ * `mode` existing|future) and `GET ?view=context` go to lib/contextGrants.ts.
  */
 function fail(err: unknown): Response {
   const status = (err as { status?: unknown }).status;
@@ -70,6 +75,7 @@ export function asOwnerPermissions(appId: string, scope: string | null, declared
 }
 
 export const GET: APIRoute = async (ctx) => {
+  if (ctx.url.searchParams.get('view') === 'context') return getContextKeyGrants(ctx);
   const actor = await ownerAction(ctx, { action: 'admin.read', payload: { view: 'grants' }, level: 'session', title: 'Show the permission grants' });
   if (actor instanceof Response) return actor;
   const { grants, authorizer } = core.getAuthServices();
@@ -112,6 +118,10 @@ export const POST: APIRoute = async (ctx) => {
   const { request, url } = ctx;
   const a = await subjectArgs(request, url);
   if (a instanceof Response) return a;
+  if (core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
+    if (a.kind !== 'app') return jsonResponse({ error: 'a Context key grant is an app installation\'s' }, 400);
+    return postContextKeyGrant(ctx, a);
+  }
   const { grants, apiKeys } = core.getAuthServices();
   const warnings: string[] = [];
   let appScope: string | undefined;
@@ -176,6 +186,10 @@ export const POST: APIRoute = async (ctx) => {
 export const DELETE: APIRoute = async (ctx) => {
   const a = await subjectArgs(ctx.request, ctx.url);
   if (a instanceof Response) return a;
+  if (core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
+    if (a.kind !== 'app') return jsonResponse({ error: 'a Context key grant is an app installation\'s' }, 400);
+    return deleteContextKeyGrant(ctx, a);
+  }
   const actor = await ownerAction(ctx, {
     action: 'admin.revoke', level: 'session',
     payload: { subjectKind: a.kind, subjectId: a.id, permission: a.permission },
