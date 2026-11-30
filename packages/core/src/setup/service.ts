@@ -48,6 +48,7 @@ import type { ConfigField, ConfigValue } from '../config/schema.js';
 import type { MaintenanceReason } from '../app-manager/maintenance.js';
 import type { SidecarSetupValues } from '../app-manager/sidecar-spec.js';
 import type { ApprovalRecord, ApprovalRequester } from '../approvals/types.js';
+import { approvalRef } from '../approvals/keys.js';
 import type { ChangeAttribution } from '../auth/types.js';
 import { setupGateBlock, type OperationalBlock } from '../contract/types.js';
 import { SETUP_SECRET_PREFIX } from '../context/index.js';
@@ -682,7 +683,7 @@ export class SetupService implements SetupEngine {
     if (!created.resumed) {
       void this.audit({
         by: actor ? (actor.kind === 'operator' ? { kind: 'operator' } : { kind: 'user', userId: actor.userId }) : { kind: 'system' },
-        action: 'approval.requested', target: `approval:${created.record.id}`, outcome: 'ok',
+        action: 'approval.requested', target: approvalRef(created.record.id), outcome: 'ok',
         detail: { action: SETUP_APPLY_ACTION, app: ctx.appId, title: created.record.display.title },
       });
     }
@@ -922,7 +923,7 @@ export class SetupService implements SetupEngine {
     if (!created.resumed) {
       void this.audit({
         by: actor.kind === 'operator' ? { kind: 'operator' } : { kind: 'user', userId: actor.userId }, action: 'approval.requested',
-        target: `approval:${created.record.id}`, outcome: 'ok', detail: { action: 'credential.store', app: appId, field, name: ask.name },
+        target: approvalRef(created.record.id), outcome: 'ok', detail: { action: 'credential.store', app: appId, field, name: ask.name },
       });
     }
     return { approvalId: created.record.id };

@@ -330,7 +330,7 @@ async function holdRequest(record: ApprovalRecord, owner: OwnerSession, deps: Ap
   try {
     await deps.audit({
       by: core.userAttribution({ userId: owner.userId, sessionId: owner.sessionId }), action: 'approval.held',
-      target: `approval:${record.id}`, outcome: 'ok',
+      target: core.approvalRef(record.id), outcome: 'ok',
       detail: {
         action: record.action, level: record.level, title: record.display.title,
         requestedBy: requesterSummary(record.requester), heldUntil: held.expiresAt,
@@ -356,7 +356,7 @@ async function cancelOwn(request: Request, id: string, deps: ApprovalRouteDeps):
   try {
     await deps.audit({
       by: requester.kind === 'user' ? core.userAttribution({ userId: requester.userId }) : { kind: 'system' },
-      action: 'approval.withdrawn', target: `approval:${id}`, outcome: 'ok',
+      action: 'approval.withdrawn', target: core.approvalRef(id), outcome: 'ok',
       detail: { action: record.action, title: record.display.title, requestedBy: requesterSummary(record.requester) },
     });
   } catch { /* best effort */ }

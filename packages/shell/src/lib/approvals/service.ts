@@ -128,7 +128,7 @@ export async function cancelStale(deps: ApprovalServiceDeps, record: ApprovalRec
   await endHoldNotice(deps, r.record);
   approvalsChanged();
   await audit(deps, {
-    by: { kind: 'system' }, action: 'approval.cancelled', target: `approval:${record.id}`, outcome: 'ok',
+    by: { kind: 'system' }, action: 'approval.cancelled', target: core.approvalRef(record.id), outcome: 'ok',
     detail: { action: record.action, title: record.display.title, requestedBy: requesterSummary(record.requester), reason: why },
   });
 }
