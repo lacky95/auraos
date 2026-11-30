@@ -46,10 +46,11 @@ const instances: Record<string, { appId: string; instanceId: string; sandbox?: s
   'com.aura.terminal-3': { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-3', sandbox: 'container' },
   'com.aura.settings-1': { appId: 'com.aura.settings', instanceId: 'com.aura.settings-1', sandbox: 'container' },
   'com.aura.aurashelld-1': { appId: 'com.aura.aurashelld', instanceId: 'com.aura.aurashelld-1', sandbox: 'container', owner: 'default' },
+  'com.aura.console-1': { appId: 'com.aura.console', instanceId: 'com.aura.console-1', sandbox: 'container', owner: 'default' },
 };
 const scopes: Record<string, string> = {
   'com.acme.notes': 'user', 'com.other.app': 'user', 'com.aura.terminal': 'system', 'com.aura.settings': 'system',
-  'com.aura.aurashelld': 'system',
+  'com.aura.aurashelld': 'system', 'com.aura.console': 'system',
 };
 const mgr = {
   tokens: { hasNonce: () => false, verify: () => null },
@@ -68,6 +69,7 @@ const declared: Record<string, string[]> = {
   'com.aura.terminal': ['apps.mount'],
   'com.aura.settings': [],
   'com.aura.aurashelld': [],
+  'com.aura.console': [],
 };
 const authorizer = new Authorizer({
   grants: { get: async () => null } as never,
@@ -685,6 +687,29 @@ test('H2, D89 B3/B6: no address reaches an owner agent upstream, not even the Sy
   assert.equal(await ws('ws-proxy', 'com.acme.notes', '172.20.0.7', term, 'instance-token'), 'allow');
   assert.equal(await ws('ws-proxy', 'com.other.app', '172.20.0.8', inst('com.acme.notes'), 'instance-token'), 'allow');
   assert.equal(await ws('ws-proxy', 'com.aura.aurashelld', '172.20.0.8', inst('com.acme.notes'), 'instance-token'), 'deny');
+  bridge.dispose();
+});
+
+test('IR-3: the Console\'s collected logs take the owner level only: the owner and the System Terminal, never an app by its token', async () => {
+  const term = inst('com.aura.terminal', 'com.aura.terminal-1', { userId: 'default' });
+  const proxy = (id: string, p: string, method = 'GET') =>
+    ({ method, path: `/api/proxy/${id}/${p}`, route: '/api/proxy/[id]/[...path]', params: { id, path: p } });
+  for (const target of ['com.aura.console', 'com.aura.console-1']) {
+    for (const [p, m] of [['mcp/logs', 'POST'], ['api/log/recent', 'GET']] as const) {
+      assert.equal(await gate('enforce', inst('com.acme.notes'), proxy(target, p, m)), '403 access-denied', `an app's token → ${target}/${p}`);
+      assert.equal(await gate('enforce', anon, proxy(target, p, m)), '401 unauthenticated', `anonymous → ${target}/${p}`);
+      assert.equal(await gate('enforce', term, proxy(target, p, m)), 'pass', `System Terminal by its token → ${target}/${p}`);
+      assert.equal(await gate('enforce', owner, proxy(target, p, m)), 'pass', `owner → ${target}/${p}`);
+    }
+  }
+  const d = deps('enforce', { principal: anon, via: 'none' });
+  const { bridge } = createObserver({ deps: d, report: new AccessReport({ redis: () => null }) });
+  const ws = async (p: AccessPrincipal, via: AccessVia) => (await bridge.decideSurface({
+    subject: 'ws-proxy', method: 'UPGRADE', status: 0, appId: 'com.aura.console',
+    identity: { verified: { principal: p, via }, referer: null, instanceId: null, peer: '172.20.0.8' },
+  })).outcome;
+  assert.equal(await ws(inst('com.acme.notes'), 'instance-token'), 'deny', 'an app never feeds or follows the log socket');
+  assert.equal(await ws(term, 'instance-token'), 'allow');
   bridge.dispose();
 });
 
