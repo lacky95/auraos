@@ -200,6 +200,17 @@ test('modes: off and report serve an authorization deny, never an unauthenticate
   assert.equal(await gate('enforce', anon, { method: 'POST', path: '/api/auth/login', route: '/api/auth/login' }), 'pass');
 });
 
+test('report and off resolve the caller on every route, so a relay claim carries the real principal (the D96 Terminal finding)', async () => {
+  const term = inst('com.aura.terminal', 'com.aura.terminal-1', { userId: 'default' });
+  const call = { path: '/api/proxy/com.aura.terminal-1/api/sessions', route: '/api/proxy/[id]/[...path]', params: { id: 'com.aura.terminal-1', path: 'api/sessions' } };
+  for (const mode of NON_ENFORCE) {
+    const r = await accessGate(ctx(call), deps(mode, { principal: term, via: 'instance-token' }));
+    assert.equal(r.refused, null, `${mode}: served`);
+    assert.equal(r.identity?.principal.kind, 'instance', `${mode}: the verified Terminal, never an anonymous identity`);
+    assert.equal(await gate(mode, anon, call), '401 unauthenticated', `${mode}: anonymous`);
+  }
+});
+
 test('the authentication floor is its own boundary, not the enforce flag (a later control plugs in at deps)', async () => {
   const call = { path: '/api/scopes', route: '/api/scopes' };
   const r = await accessGate(ctx(call), { ...deps('report', { principal: anon, via: 'none' }), authenticationFloor: () => false });
