@@ -44,7 +44,9 @@ function setup({ manifests = [], instances = [], disabled = [], paused = [], set
     },
     refillPaused: (appId) => paused.includes(appId),
     poolSize: (appId) => [...inst.values()].filter((i) => i.appId === appId && i.inPool).length,
+    async reconcileAdoption() { calls.push(['reconcileAdoption']); },
     async reconcileInstances() { calls.push(['reconcileInstances']); },
+    async reconcileLeftovers() { calls.push(['reconcileLeftovers']); },
   };
   const ports = {
     lifecycle,
@@ -158,7 +160,7 @@ test(`${label} skipBlocked: the contract refusal and the setup engine's known bl
   assert.equal(setup().sup.skipBlocked(app('a.future', { auraContract: 999 }), 'test'), true, 'a contract major this OS lacks');
 });
 
-test(`${label} startServices: warm pools, then every enabled unblocked service, then every enabled autoStart app`, async (t) => {
+test(`${label} startPools fills the enabled pools; startServices: every enabled unblocked service, then every enabled autoStart app`, async (t) => {
   quiet(t);
   const { sup, calls } = setup({
     manifests: [
@@ -168,26 +170,29 @@ test(`${label} startServices: warm pools, then every enabled unblocked service, 
     ],
     disabled: ['a.svcoff', 'a.autooff', 'a.pooloff'],
   });
+  sup.startPools();
+  await tick();
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['spawnPoolMember', 'a.pool']], 'only the pools');
   await sup.startServices();
   await tick();
   assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['spawnPoolMember', 'a.pool'], ['spawnService', 'a.svc'], ['start', 'a.auto']]);
 });
 
-test(`${label} the reconciler: one tick reaps previews, runs the lifecycle pass, the desired state, then tops pools up; idempotent; dispose stops it`, async (t) => {
+test(`${label} the reconciler: one tick in the order before the move (adoption, preview reap, lifecycle pass, pool top-up, leftovers, then desired state); idempotent; dispose stops it`, async (t) => {
   quiet(t);
   const order = [];
   const { sup, calls } = setup({
     manifests: [app('a.pool', { instanceMode: 'multi', warmPool: 1 }), app('a.paused', { instanceMode: 'multi', warmPool: 1 })],
     paused: ['a.paused'],
-    desiredState: { async reconcile() { order.push('desiredState'); return []; } },
+    desiredState: { async reconcile() { calls.push(['desiredState']); order.push('desiredState'); return []; } },
   });
   sup.startReconciler();
   sup.startReconciler();
   await tick(40);
   sup.dispose();
   await tick(15);   // a tick under way when the timer stopped finishes
-  const firstTick = calls.slice(0, 3).map((c) => c[0]);
-  assert.deepEqual(firstTick, ['reapIdlePreviews', 'reconcileInstances', 'spawnPoolMember']);
+  const firstTick = calls.slice(0, 6).map((c) => c[0]);
+  assert.deepEqual(firstTick, ['reconcileAdoption', 'reapIdlePreviews', 'reconcileInstances', 'spawnPoolMember', 'reconcileLeftovers', 'desiredState']);
   assert.ok(order.length >= 1, 'the desired state ran');
   assert.ok(!calls.some((c) => c[1] === 'a.paused'), 'no refill while paused');
   const after = calls.length;
@@ -205,7 +210,7 @@ test(`${label} the reconciler: a failing lifecycle pass ends the tick before the
   await tick(30);
   sup.dispose();
   assert.ok(calls.some((c) => c[0] === 'reconcileInstances'));
-  assert.ok(!calls.some((c) => c[0] === 'spawnPoolMember'), 'no top-up after a failed pass');
+  assert.ok(!calls.some((c) => c[0] === 'spawnPoolMember' || c[0] === 'reconcileLeftovers'), 'no top-up or later step after a failed pass');
 });
 
 guard.finish();

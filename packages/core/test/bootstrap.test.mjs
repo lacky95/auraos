@@ -62,8 +62,10 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     'await this.migrateRuntimes()',
     'await this.migrateContext()',
     'this.respawnFromRecord(respawn)',
-    // D3: the timer and the starts are the supervisor's; the setup engine's recovery starts before the pool, services and autoStart apps.
+    // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
+    // (pools, then the setup engine's recovery, then services and autoStart apps).
     'this.supervisor.startReconciler()',
+    'this.supervisor.startPools()',
     'this.setup?.start()',
     'await this.supervisor.startServices()',
   ];
