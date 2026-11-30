@@ -41,6 +41,7 @@ import type { Redis } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { describeReadScope, normalizeReadScope, type ReadGrant } from '../notifications/access.js';
 import { APP_ACCESS_PERMISSIONS, isAppAccessPermission } from './appAccess.js';
+import { isProtectedContextKey } from '../security/options.js';
 import {
   OS_SCOPE, type AppGrantBinding, type ChangeAttribution, type GrantScope, type LegacyAdminAttribution, type GrantSubject, type GrantSubjectKind,
 } from './types.js';
@@ -150,10 +151,48 @@ export const contextReadPermission = (key: string): string => `context.read:${ke
 export const HOME_INHERIT_SIDECAR_PERMISSION_RE = /^home\.inherit\.sidecar:[a-z][a-z0-9-]{0,47}$/;
 export const homeInheritSidecarPermission = (template: string): string => `home.inherit.sidecar:${template}`;
 
+/**
+ * A Context key grant for one app installation and one user (D120): the
+ * owner authorizes a key, or every key of a prefix (`PREFIX_*`), for that
+ * installation acting for that user (scope `{kind: 'user', id}`), with no
+ * manifest declaration. The key is taken from that user's vault, else from
+ * the System Context (its `env` inject target). A wildcard grant says which
+ * keys (`GrantRecord.context.mode`): `existing`, the keys that matched at the
+ * approval (listed in `context.keys`), or `future`, also keys created later.
+ * Protected keys (security registry `inv.context-protected-keys`) are never
+ * matched and never named. Given only on the owner's `fresh` approval;
+ * revocable; never inherited by another installation, user or sidecar.
+ */
+export const CONTEXT_KEY_GRANT_PREFIX = 'context.key:';
+/** An exact key, or a prefix ending in `_` plus `*` (2+ characters before the `_`): no bare `*`. */
+export const CONTEXT_KEY_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+export const CONTEXT_KEY_GRANT_PERMISSION_RE = /^context\.key:(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+export const contextKeyGrantPermission = (selector: string): string => `${CONTEXT_KEY_GRANT_PREFIX}${selector}`;
+export type ContextKeyGrantMode = 'exact' | 'existing' | 'future';
+export interface ContextKeyGrant {
+  mode: ContextKeyGrantMode;
+  /** `existing` only: the keys that matched at the approval (sorted). */
+  keys?: string[];
+}
+export const isWildcardSelector = (selector: string): boolean => selector.endsWith('_*');
+/** Whether `key` matches `selector` (exact, or the wildcard's prefix). Protected keys never match. */
+export function selectorMatches(selector: string, key: string): boolean {
+  if (isProtectedContextKey(key)) return false;
+  return isWildcardSelector(selector) ? key.startsWith(selector.slice(0, -1)) && key.length > selector.length - 1 : key === selector;
+}
+/** Whether a grant record of `context.key:<selector>` covers `key` now. */
+export function contextKeyGrantCovers(record: Pick<GrantRecord, 'permission' | 'context'>, key: string): boolean {
+  const selector = record.permission.slice(CONTEXT_KEY_GRANT_PREFIX.length);
+  if (!selectorMatches(selector, key)) return false;
+  if (!isWildcardSelector(selector)) return true;
+  if (record.context?.mode === 'future') return true;
+  return record.context?.mode === 'existing' && (record.context.keys ?? []).includes(key);
+}
+
 export function isPrivilegedPermission(p: string): boolean {
   return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p)
-    || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_PRIVATE_PERMISSION_RE.test(p)
-    || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p) || isAppAccessPermission(p);
+    || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p)
+    || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p);
 }
 
 const SUBJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
@@ -193,7 +232,24 @@ export interface GrantRecord {
    * reused, so the grant counts only while that same life runs.
    */
   binding?: string;
+  /** A Context key grant only (D120): which keys a wildcard covers. */
+  context?: ContextKeyGrant;
 }
+
+/**
+ * Which Context keys one start of an instance got through Context key grants
+ * (D120), names only: `KEY → selector`. Kept so a revoke can name the running
+ * instances that still hold a value ("credentials revoked: restart required").
+ */
+export interface ContextKeyUse {
+  instanceId: string;
+  appId: string;
+  installationId: string;
+  userId: string;
+  at: number;
+  keys: Record<string, string>;
+}
+export const CONTEXT_KEY_USE_KEY = 'grant:context-key-use';
 
 export interface PermissionsChangedEvent {
   subjectKind: GrantSubjectKind;
@@ -220,6 +276,24 @@ export function appGrantCounts(record: Pick<GrantRecord, 'appScope' | 'installat
   if (!record) return false;
   if (record.appScope && current.scope && record.appScope !== current.scope) return false;
   return typeof record.installationId === 'string' && record.installationId === current.installationId;
+}
+
+/** A valid `context` of a `context.key:<selector>` grant, or a GrantError (D120). */
+function normalizeContextKeyGrant(selector: string, raw: ContextKeyGrant | undefined): ContextKeyGrant {
+  if (!isWildcardSelector(selector)) {
+    if (raw && raw.mode !== 'exact') throw new GrantError(400, `an exact Context key grant (${selector}) has no wildcard mode`);
+    return { mode: 'exact' };
+  }
+  if (!raw || (raw.mode !== 'existing' && raw.mode !== 'future')) {
+    throw new GrantError(400, `a wildcard Context key grant (${selector}) needs an explicit mode: existing (the keys matching now) or future (also keys created later)`);
+  }
+  if (raw.mode === 'future') return { mode: 'future' };
+  const keys = [...new Set(Array.isArray(raw.keys) ? raw.keys : [])];
+  if (keys.length === 0) throw new GrantError(400, `no existing key matches ${selector}: nothing to grant (or choose future)`);
+  for (const k of keys) {
+    if (typeof k !== 'string' || !selectorMatches(selector, k)) throw new GrantError(400, `'${String(k)}' is not a grantable key of ${selector}`);
+  }
+  return { mode: 'existing', keys: keys.sort() };
 }
 
 function scopeKey(scope: GrantScope): string {
@@ -271,6 +345,17 @@ export class GrantStore {
       }
       return;
     }
+    if (CONTEXT_KEY_GRANT_PERMISSION_RE.test(permission)) {
+      // @security-control inv.context-protected-keys
+      const selector = permission.slice(CONTEXT_KEY_GRANT_PREFIX.length);
+      if (isProtectedContextKey(isWildcardSelector(selector) ? selector.slice(0, -1) : selector)) {
+        throw new GrantError(400, `'${selector}' names protected Context keys (inv.context-protected-keys): never granted`);
+      }
+      if (subject.kind !== 'app' || scope.kind !== 'user' || typeof scope.id !== 'string' || !USER_ID.test(scope.id)) {
+        throw new GrantError(400, 'a context.key:<KEY|PREFIX_*> grant is an app installation\'s, for one user');
+      }
+      return;
+    }
     const credential = CREDENTIAL_READ_PERMISSION_RE.test(permission);
     const home = HOME_PRIVATE_PERMISSION_RE.test(permission);
     if (credential || home || scope.kind === 'user') {
@@ -299,6 +384,7 @@ export class GrantStore {
     opts: {
       by: GrantedBy; appScope?: string; installationId?: string; scope?: GrantScope;
       read?: { scope: unknown; includeSecret?: boolean }; binding?: string;
+      context?: ContextKeyGrant;
     },
   ): Promise<{ record: GrantRecord; changed: boolean }> {
     permission = canonicalPermission(permission);
@@ -323,6 +409,10 @@ export class GrantStore {
       try { read = { scope: normalizeReadScope(opts.read.scope), includeSecret: opts.read.includeSecret === true }; }
       catch (err) { throw new GrantError(400, (err as Error).message); }
     }
+    const context = CONTEXT_KEY_GRANT_PERMISSION_RE.test(permission)
+      ? normalizeContextKeyGrant(permission.slice(CONTEXT_KEY_GRANT_PREFIX.length), opts.context)
+      : undefined;
+    if (!context && opts.context !== undefined) throw new GrantError(400, 'only a context.key grant has a context mode');
     const record: GrantRecord = {
       subject: { kind: subject.kind, id: subject.id },
       permission,
@@ -333,6 +423,7 @@ export class GrantStore {
       grantedBy: opts.by,
       ...(read ? { read } : {}),
       ...(opts.binding ? { binding: opts.binding } : {}),
+      ...(context ? { context } : {}),
     };
     const r = this.redis();
     const key = grantKey(subject);
@@ -343,7 +434,8 @@ export class GrantStore {
     const changed = !prevRec || prevRec.appScope !== record.appScope || prevRec.installationId !== record.installationId || prevRec.binding !== record.binding
       || isAppAccessPermission(permission)
       || JSON.stringify(prevRec.scope) !== JSON.stringify(record.scope)
-      || JSON.stringify(prevRec.read ?? null) !== JSON.stringify(record.read ?? null);
+      || JSON.stringify(prevRec.read ?? null) !== JSON.stringify(record.read ?? null)
+      || JSON.stringify(prevRec.context ?? null) !== JSON.stringify(record.context ?? null);
     if (changed) this.emit({ subjectKind: subject.kind, subjectId: subject.id, permission, change: 'granted' });
     return { record, changed };
   }
@@ -443,6 +535,42 @@ export class GrantStore {
     const drop = (await this.listFor(subject)).filter((g) => !g.appScope || g.appScope === appScope);
     for (const g of drop) await this.revoke(subject, g.permission, g.scope ?? OS_SCOPE);
     return drop;
+  }
+
+  /**
+   * Record which keys one start got through Context key grants (D120), names
+   * only; replaces that instance's previous record. Nothing is recorded when
+   * no key came from such a grant.
+   */
+  async recordContextKeyUse(use: ContextKeyUse): Promise<void> {
+    const r = this.redis();
+    if (Object.keys(use.keys).length === 0) { await r.hdel(CONTEXT_KEY_USE_KEY, use.instanceId); return; }
+    await r.hset(CONTEXT_KEY_USE_KEY, use.instanceId, JSON.stringify(use));
+  }
+
+  /** Every recorded start (D120); `keep` drops the records of instances that no longer run. */
+  async contextKeyUses(keep?: (instanceId: string) => boolean): Promise<ContextKeyUse[]> {
+    const r = this.redis();
+    const out: ContextKeyUse[] = [];
+    const gone: string[] = [];
+    for (const [id, raw] of Object.entries(await r.hgetall(CONTEXT_KEY_USE_KEY))) {
+      if (keep && !keep(id)) { gone.push(id); continue; }
+      try { out.push(JSON.parse(raw) as ContextKeyUse); } catch { gone.push(id); }
+    }
+    if (gone.length) await r.hdel(CONTEXT_KEY_USE_KEY, ...gone);
+    return out.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
+  }
+
+  /**
+   * The keys a recorded start still holds although no current grant of its
+   * installation and user covers them any more (revoked, narrowed, or the
+   * installation changed): "credentials revoked — restart required".
+   */
+  async revokedContextKeys(use: ContextKeyUse, current: AppGrantBinding): Promise<string[]> {
+    const grants = (await this.listFor({ kind: 'app', id: use.appId }))
+      .filter((g) => CONTEXT_KEY_GRANT_PERMISSION_RE.test(g.permission) && g.scope?.kind === 'user' && g.scope.id === use.userId
+        && g.installationId === use.installationId && appGrantCounts(g, current));
+    return Object.keys(use.keys).filter((k) => !grants.some((g) => contextKeyGrantCovers(g, k))).sort();
   }
 
   /**

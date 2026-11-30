@@ -137,6 +137,64 @@ async function grantAppAccess(verb: 'grant' | 'revoke', appId: string, permissio
   const r = await api.del<{ changed: boolean }>(`/api/admin/grants?${q}`);
   if (r.changed) ok(`revoked ${color.bold(permission)} from ${color.bold(appId)}${target ? ` for ${target}` : ' for every app'}; its open ${permission === 'apps.view' ? 'reads end' : 'frames and their sockets close'} now`);
   else info(`${appId} had no ${permission} grant${target ? ` for ${target}` : ''}`);
+ * D120: Context key grants for one app installation and one user
+ * (`context.key:<KEY|PREFIX_*>`). A wildcard is `existing` (the keys that
+ * match now, listed in the approval) unless `--future` (also keys created
+ * later). The owner approves each grant with the password; nothing here
+ * prints or reads a value.
+ */
+export const CONTEXT_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+
+export interface ContextGrantOpts { user?: string; future?: boolean; restart?: boolean }
+
+interface ContextGrantsView {
+  grants: Array<{ appId: string; installationId: string | null; userId: string; selector: string; mode: string; keys?: string[]; grantedAt: number; counts: boolean }>;
+  instances: Array<{ instanceId: string; appId: string; userId: string; keys: string[]; revoked: string[] }>;
+  suggestions: Array<{ appId: string; userId: string; key: string; from: string; command: string }>;
+}
+
+export async function fetchContextGrants(): Promise<ContextGrantsView> {
+  return api.get<ContextGrantsView>('/api/admin/grants?view=context');
+}
+
+export async function grantContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}): Promise<void> {
+  if (!appId || selectors.length === 0) fail('aura grant ctx <app> <KEY|PREFIX_*>... [--future] [--user <id>]');
+  for (const sel of selectors) {
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard (uppercase, digits, _; no bare *)`);
+    const wildcard = sel.endsWith('_*');
+    if (!wildcard && opts.future) warn(`--future only applies to a wildcard (ignored for ${sel})`);
+    const r = await api.post<{ changed: boolean; record: { installationId?: string; context?: { mode: string; keys?: string[] } }; matching: Array<{ key: string; source: string; injected: boolean }> }>(
+      '/api/admin/grants', {
+        subjectKind: 'app', subjectId: appId, permission: `context.key:${sel}`,
+        ...(opts.user ? { userId: opts.user } : {}),
+        ...(wildcard ? { mode: opts.future ? 'future' : 'existing' } : {}),
+      });
+    const mode = r.record.context?.mode ?? 'exact';
+    const what = `${color.bold(sel)} → ${color.bold(appId)}${color.dim(` (installation ${r.record.installationId ?? '?'}, user ${opts.user ?? 'owner'}, ${mode})`)}`;
+    if (r.changed) ok(`granted ${what}`); else info(`already granted: ${what}`);
+    for (const k of r.matching ?? []) console.log(`  ${k.key}  ${color.dim(k.source === 'vault' ? 'vault' : k.injected ? 'system' : 'system, not injected (no env target)')}`);
+    info('takes effect at the next start of the app\'s instances');
+  }
+}
+
+export async function revokeContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}, restart?: (instanceId: string) => Promise<void>): Promise<void> {
+  if (!appId || selectors.length === 0) fail('aura revoke ctx <app> <KEY|PREFIX_*>... [--user <id>] [--restart]');
+  const stale = new Map<string, string[]>();
+  for (const sel of selectors) {
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard`);
+    const q = `subjectKind=app&subjectId=${encodeURIComponent(appId)}&permission=${encodeURIComponent(`context.key:${sel}`)}${opts.user ? `&userId=${encodeURIComponent(opts.user)}` : ''}`;
+    const r = await api.del<{ changed: boolean; restartRequired?: Array<{ instanceId: string; revoked: string[] }> }>(`/api/admin/grants?${q}`);
+    if (r.changed) ok(`revoked ${color.bold(sel)} from ${color.bold(appId)}`); else info(`${appId} had no Context key grant ${sel}`);
+    for (const i of r.restartRequired ?? []) stale.set(i.instanceId, i.revoked);
+  }
+  if (stale.size === 0) return;
+  warn('credentials revoked — restart required: these running instances still hold the value(s):');
+  for (const [id, keys] of stale) console.log(`  ${id}  ${color.dim(keys.join(', '))}`);
+  if (!opts.restart || !restart) {
+    info(`restart them when it suits you (a Terminal restart ends its sessions): ${[...stale.keys()].map((id) => `aura restart inst ${id}`).join('; ')}  (or rerun with --restart)`);
+    return;
+  }
+  for (const id of stale.keys()) await restart(id);
 }
 
 export function fmtTime(ms: number): string {
