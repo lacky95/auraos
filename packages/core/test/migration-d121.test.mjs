@@ -24,7 +24,7 @@ class Crash extends Error {}
 function fakeDocker() {
   const st = {
     containers: new Map(), volumes: new Map(), images: new Map([[IMG, new Set(['aura-shell:r2'])]]),
-    corruptCopy: false, crashAt: -1, calls: 0, log: [],
+    networks: new Map(), corruptCopy: false, crashAt: -1, calls: 0, log: [],
   };
   const c = (id, name, o = {}) => st.containers.set(id, { id, name, running: o.running ?? true, labels: o.labels ?? {}, env: o.env ?? [], rm: o.rm ?? false });
   const vol = (name, files = {}, labels = {}) => st.volumes.set(name, { labels, files: new Map(Object.entries(files)) });
@@ -67,13 +67,16 @@ function fakeDocker() {
     if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
     if (a0 === 'tag') { st.images.get(args[1]).add(args[2]); return ok(); }
     if (a0 === 'rmi') { for (const t of st.images.values()) t.delete(args.at(-1)); return ok(); }
-    if (a0 === 'network') return ok();
+    if (a0 === 'network' && a1 === 'inspect') { const n = st.networks.get(args.at(-1)); return n ? ok(args.includes('-f') ? (n['aura.system-id'] ?? '') : '[]') : no(); }
+    if (a0 === 'network' && a1 === 'create') { const l = {}; for (let i = 2; i < args.length - 1; i++) if (args[i] === '--label') { const [k, v] = args[++i].split('='); l[k] = v; } st.networks.set(args.at(-1), l); return ok(); }
+    if (a0 === 'network' && a1 === 'rm') { st.networks.delete(args.at(-1)); return ok(); }
     if (a0 === 'compose') {
       const project = args[args.indexOf('-p') + 1];
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
-      if (byRef('aura-shell')) return no('container name "/aura-shell" is already in use');
+      if (!st.networks.has(`aura-${env.AURA_SCOPE}-net`)) return no('network not found');
+      if (byRef(`aura-${env.AURA_SCOPE}-shell`)) return no('container name is already in use');
       const id = `new${String(++seq).padStart(61, '0')}`;
-      c(id, 'aura-shell', { labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os' } });
+      c(id, `aura-${env.AURA_SCOPE}-shell`, { labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os' } });
       // The new kernel: owned survivors aside, it respawns the record's entries with its labels.
       const rec = JSON.parse(st.volumes.get(env.AURA_APP_DATA_VOLUME).files.get('aura/runtime-respawn.json') ?? '{"entries":[]}');
       for (const e of rec.entries) {
@@ -134,7 +137,7 @@ function inventory(extra = {}) {
   };
 }
 
-const COMPOSE = 'services:\n  aura-os:\n    container_name: aura-shell\n';
+const COMPOSE = 'services:\n  aura-os:\n    container_name: aura-${AURA_SCOPE:?scope}-shell\n';
 
 function setup(f, inv = inventory()) {
   const dir = mkdtempSync(join(tmpdir(), 'd121-mig-'));
@@ -155,7 +158,8 @@ function endState(f) {
   const cs = [...f.st.containers.values()].map((x) => `${x.id.startsWith('n') ? x.id.slice(0, 2) : x.id}:${x.name.replace(/x\d+$/, 'x')}:${x.running ? 'up' : 'down'}:${x.labels['aura.app'] ?? ''}`).sort();
   const vs = [...f.st.volumes.entries()].map(([n, v]) => `${n}:${[...v.files.keys()].filter((p) => !p.startsWith(MIGRATION_DIR)).sort().join(',')}`).sort();
   const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].sort().join(',')}`);
-  return { cs, vs, is };
+  const ns = [...f.st.networks.keys()].sort();
+  return { cs, vs, is, ns };
 }
 const opts = { lock: false, bootTimeoutMs: 0, recreateTimeoutMs: 0 };
 
@@ -167,11 +171,13 @@ test('D121 O11 plan: only the claim moves; ambiguous listed; names scoped; the d
   assert.deepEqual(p.workloads.map((w) => w.id), ['inst1', 'inst2', 'pool1', 'side1']);
   assert.equal(p.workloads.find((w) => w.id === 'inst2').instanceId, 'io.x.b-2');
   assert.equal(p.workloads.find((w) => w.id === 'pool1').pool, true);
-  assert.deepEqual(p.volumes, [{ from: 'aura_aura-app-data', to: `aura-${SCOPE}_aura-app-data` }, { from: 'aura_aura-node-modules', to: `aura-${SCOPE}_aura-node-modules` }]);
+  assert.deepEqual(p.volumes, [{ from: 'aura_aura-app-data', to: `aura-${SCOPE}-app-data` }, { from: 'aura_aura-node-modules', to: `aura-${SCOPE}-node-modules` }]);
   assert.deepEqual(p.ambiguous.map((a) => a.ref), ['container:zz']);
-  assert.equal(p.target.renameLegacyShell, true);
+  assert.equal(p.target.renameLegacyShell, false, 'O3: the new shell is aura-<scope>-shell, the legacy one keeps its name');
+  assert.equal(p.target.containerName, `aura-${SCOPE}-shell`);
   assert.deepEqual(p.target.env, { AURA_PORT: '3000' }, 'only the named compose keys carry over');
   assert.equal(scopedVolumeName('pgdata', 'aura', SCOPE), `aura-${SCOPE}-pgdata`);
+  assert.equal(scopedVolumeName('aura_aura-node-modules', 'aura', SCOPE), `aura-${SCOPE}-node-modules`);
   assert.throws(() => planFrom(inventory({ guard: { state: 'duplicate-identity', conflicts: [] } }), { release: 'r2', composeEnv: {}, inspect: () => ({}) }), /guard/);
 });
 
@@ -188,7 +194,7 @@ test('D121 O11 run: quiesce → copy+verify → retag → project → first boot
   assert.equal(f.st.containers.has('inst2'), false);
   // Legacy data volume: byte-identical (only the job's own journal dir lives there besides).
   assert.deepEqual(new Map([...f.st.volumes.get('aura_aura-app-data').files]), before);
-  const nv = f.st.volumes.get(`aura-${SCOPE}_aura-app-data`);
+  const nv = f.st.volumes.get(`aura-${SCOPE}-app-data`);
   assert.equal(nv.labels['aura.system-id'], SID);
   assert.match(nv.files.get('aura/release/compose.env'), new RegExp(`COMPOSE_PROJECT_NAME=aura-${SCOPE}\n`));
   assert.doesNotMatch(nv.files.get('aura/release/compose.env'), /SECRETISH/);
@@ -197,7 +203,9 @@ test('D121 O11 run: quiesce → copy+verify → retag → project → first boot
   // Respawn: the two instances that ran (not the pool one).
   assert.deepEqual(JSON.parse(nv.files.get('aura/runtime-respawn.json')).entries.map((e) => e.formerInstanceId).sort(), ['io.x.a-1', 'io.x.b-2']);
   assert.ok(f.st.images.get(IMG).has(`aura-${SCOPE}-shell:r2`) && f.st.images.get(IMG).has('aura-shell:r2'), 'scoped tag added, legacy tag kept');
-  assert.equal(f.st.containers.get('shell0').name, 'aura-shell-d121-legacy');
+  assert.equal(f.st.containers.get('shell0').name, 'aura-shell', 'the legacy shell keeps its name (rollback point)');
+  assert.equal(f.st.networks.get(`aura-${SCOPE}-net`)['aura.system-id'], SID, 'the labelled installation network');
+  assert.match(nv.files.get('aura/release/compose.env'), new RegExp(`AURA_SCOPE=${SCOPE}\n[\\s\\S]*AURA_APP_DATA_VOLUME=aura-${SCOPE}-app-data|AURA_APP_DATA_VOLUME=aura-${SCOPE}-app-data[\\s\\S]*AURA_SCOPE=${SCOPE}`));
   assert.equal(f.st.containers.get('shell0').running, false);
   assert.equal(f.st.containers.get('other').running, true, 'unclaimed resources untouched');
   // Idempotent: a second run is a no-op.
@@ -268,6 +276,7 @@ test('D121 O11 rollback R-a from every step: the legacy installation runs again 
     assert.deepEqual(got.cs, startState.cs.filter((x) => !x.startsWith('inst2:')), `R-a after ${STEPS[k - 1]}`);
     assert.deepEqual(got.vs, startState.vs, `R-a after ${STEPS[k - 1]}: new volumes removed, legacy unchanged`);
     assert.deepEqual(got.is, startState.is, `R-a after ${STEPS[k - 1]}: scoped tag removed`);
+    assert.deepEqual(got.ns, startState.ns, `R-a after ${STEPS[k - 1]}: the new installation network removed`);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -294,11 +303,11 @@ test('D121 O11 acceptance: report checks + ambiguous items; finalize only with t
   assert.equal(rep.ok, true);
   assert.match(rep.reportDigest, /^[0-9a-f]{32}$/);
   assert.deepEqual(rep.ambiguous.map((a) => [a.ref, a.why, a.decisions]), [['container:zz', 'no persisted state of this installation references it', ['adopt', 'manual-removal']]]);
-  assert.ok(f.st.volumes.get(`aura-${SCOPE}_aura-app-data`).files.has(`${MIGRATION_DIR}/${made.id}.report.json`), 'report on the new volume for the kernel');
+  assert.ok(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.has(`${MIGRATION_DIR}/${made.id}.report.json`), 'report on the new volume for the kernel');
   // Never inferred: a green report alone does not finalize.
   await assert.rejects(finalize(dir, { id: made.id, ops: f.ops }), /no owner acceptance/);
   // The kernel's acceptance record (written by the owner's fresh-auth accept) for another plan is refused.
-  const nv = f.st.volumes.get(`aura-${SCOPE}_aura-app-data`);
+  const nv = f.st.volumes.get(`aura-${SCOPE}-app-data`);
   nv.files.set(`${MIGRATION_DIR}/${made.id}.accepted.json`, JSON.stringify({ journalId: made.id, planDigest: 'x'.repeat(32) }));
   await assert.rejects(finalize(dir, { id: made.id, ops: f.ops }), /another plan/);
   nv.files.set(`${MIGRATION_DIR}/${made.id}.accepted.json`, JSON.stringify({ journalId: made.id, planDigest: made.planDigest, reportDigest: rep.reportDigest, acceptedAt: 'now' }));
@@ -328,7 +337,7 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   const rep = await report(dir, { id: made.id, ops: f.ops });
   // The new installation's /data: what the job wrote onto the new volume.
   const data = mkdtempSync(join(tmpdir(), 'd121-new-'));
-  for (const [p, x] of f.st.volumes.get(`aura-${SCOPE}_aura-app-data`).files) { mkdirSync(join(data, p, '..'), { recursive: true }); writeFileSync(join(data, p), x); }
+  for (const [p, x] of f.st.volumes.get(`aura-${SCOPE}-app-data`).files) { mkdirSync(join(data, p, '..'), { recursive: true }); writeFileSync(join(data, p), x); }
   const st = migrationStatus(data);
   assert.deepEqual(st.map((s) => [s.journalId, s.state, s.report?.reportDigest, s.acceptance]), [[made.id, 'applied', rep.reportDigest, null]]);
   assert.ok(verifiedReport(st[0].report), 'the job\'s digest recomputes in the kernel (one canon)');
@@ -350,7 +359,7 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   assert.equal(acceptMigration(data, req, { guard: 'ok' }).again, true, 'the same report again: the existing record');
   assert.throws(() => acceptMigration(data, { ...req, reportDigest: 'f'.repeat(32) }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-accepted');
   // The job's finalize reads exactly this record.
-  f.st.volumes.get(`aura-${SCOPE}_aura-app-data`).files.set(`${MIGRATION_DIR}/${made.id}.accepted.json`, readFileSync(join(data, MIGRATION_DIR, `${made.id}.accepted.json`), 'utf8'));
+  f.st.volumes.get(`aura-${SCOPE}-app-data`).files.set(`${MIGRATION_DIR}/${made.id}.accepted.json`, readFileSync(join(data, MIGRATION_DIR, `${made.id}.accepted.json`), 'utf8'));
   assert.equal((await finalize(dir, { id: made.id, ops: f.ops })).state, 'finalized');
   // A journal that is not applied cannot be accepted.
   const jf = join(data, MIGRATION_DIR, `${made.id}.json`);

@@ -7,7 +7,7 @@
 //   quiesce        the own shell (the kernel's shutdown sequence saves Valkey and freezes the respawn
 //                  record), then every claimed workload by its exact id; their inspect JSON is journaled
 //                  first (`--rm` containers cannot be kept; recreation comes from kernel state)
-//   copy-volumes   legacy → scoped (`aura-app-data`, `aura-node-modules`, the claimed volumes): the new
+//   copy-volumes   legacy → scoped (`aura-<scope>-app-data` with the kept system.json, `-node-modules`, the claimed volumes): the new
 //                  volume is created with the ownership labels, the copy preserves contents, uid/gid,
 //                  modes, ACLs, xattrs, hardlinks and sparseness (GNU tar in a throwaway helper, the
 //                  legacy volume mounted read-only), then a verification manifest (path, type, mode,
@@ -18,7 +18,8 @@
 //   project        the new volume gets its compose.env (project `aura-<scope>`), the release pointer, the
 //                  claim mapping and the respawn record of the claimed instances (the kernel's existing
 //                  respawn path recreates them through the normal resolve: no second start path, D36)
-//   first-boot     `docker compose -p aura-<scope> up` of the target release on the new volume, then the
+//   first-boot     the labelled network `aura-<scope>-net`, then `docker compose -p aura-<scope> up` of the target
+//                  release (O3 compose.env: AURA_SYSTEM_ID, AURA_SCOPE) on the new volume, then the
 //                  new kernel's health verdict (activate.mjs `health`, the updater's own)
 //   recreate       = `adopt` apply (lead decision): the claimed instances run again under this
 //                  installation's labels (and, with O6, scoped names); the legacy containers stay stopped
@@ -86,10 +87,13 @@ export function ownershipLabels(systemId, kind, logical) {
   return { 'aura.system-id': systemId, 'aura.managed-by': 'auraos', 'aura.kind': kind, 'aura.logical': logical, 'aura.contract': '1' };
 }
 
-/** The scoped name of a copied volume: compose volumes keep their key under the new project, others get the scope prefix. */
+/**
+ * The scoped name of a copied volume (D121 O3, names.ts `volumeName`): the compose volumes `<project>_aura-<x>`
+ * become `aura-<scope>-<x>` (app-data, node-modules); any other claimed volume gets the scope prefix.
+ */
 export function scopedVolumeName(legacyName, legacyProject, scope) {
-  const pre = `${legacyProject}_`;
-  return legacyName.startsWith(pre) ? `aura-${scope}_${legacyName.slice(pre.length)}` : `aura-${scope}-${legacyName}`;
+  const pre = `${legacyProject}_aura-`;
+  return legacyName.startsWith(pre) ? `aura-${scope}-${legacyName.slice(pre.length)}` : `aura-${scope}-${legacyName}`;
 }
 
 // ── the plan (from the approved D-4 inventory) ──────────────────────────────
@@ -133,16 +137,18 @@ export function planFrom(inventory, ctx) {
 
   const volumeNames = new Set([legacyVolume, ...claimed.filter((i) => i.kind === 'volume').map((i) => i.name)]);
   if (ctx.nodeModulesVolume) volumeNames.add(ctx.nodeModulesVolume); // OQ-9 (a): copied and verified, no network
-  const volumes = [...volumeNames].sort().map((from) => ({ from, to: from === legacyVolume ? `aura-${scope}_aura-app-data` : scopedVolumeName(from, legacyProject, scope) }));
+  const volumes = [...volumeNames].sort().map((from) => ({ from, to: from === legacyVolume ? `aura-${scope}-app-data` : scopedVolumeName(from, legacyProject, scope) }));
   for (const v of volumes) if (!NAME.test(v.from) || !NAME.test(v.to)) refuse('invalid-name', `not a volume name: ${v.from} → ${v.to}`);
 
   const shell = shells[0];
-  const containerName = /^\s*container_name:\s*["']?([A-Za-z0-9_.-]+)/m.exec(ctx.composeFile ?? '')?.[1] ?? null;
+  // The release compose's shell name (O3: `aura-${AURA_SCOPE}-shell`; before O3 the fixed legacy `aura-shell`).
+  const rawName = /^\s*container_name:\s*["']?([^\s"']+)/m.exec(ctx.composeFile ?? '')?.[1] ?? null;
+  const containerName = rawName ? rawName.replace(/\$\{AURA_SCOPE[^}]*\}/g, inv.scope) : null;
   const plan = {
     v: 1, kind: MIGRATION_KIND, inventoryId: inv.inventoryId, systemId: inv.systemId, scope, release: ctx.release,
     legacy: { project: legacyProject, dataVolume: legacyVolume, current: ctx.legacyCurrent ?? null, shell: { id: idOf(shell.ref), name: shell.name } },
     target: {
-      project: `aura-${scope}`, dataVolume: `aura-${scope}_aura-app-data`, imageId: ctx.imageId,
+      project: `aura-${scope}`, dataVolume: `aura-${scope}-app-data`, network: `aura-${scope}-net`, imageId: ctx.imageId,
       shellImage: `aura-${scope}-shell:${ctx.release}`, baseImage: ctx.releaseRecord?.images?.base ?? null,
       // Before O3 the release compose names the shell `aura-shell` like the legacy one: the stopped legacy shell steps aside.
       containerName, renameLegacyShell: containerName !== null && containerName === shell.name,
@@ -313,7 +319,7 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
           const to = await inspect(ops, 'volume', v.to);
           if (to && to.Labels?.['aura.system-id'] !== plan.systemId) throw new Error(`${v.to} exists and is not this installation's: never written`);
           if (!to) {
-            const labels = ownershipLabels(plan.systemId, 'volume', v.to === plan.target.dataVolume ? 'aura-app-data' : v.to.replace(/^aura-[0-9a-f]{8}[-_]/, ''));
+            const labels = ownershipLabels(plan.systemId, 'volume', v.to.replace(/^aura-[0-9a-f]{8}-/, ''));
             must(await ops.docker(['volume', 'create', ...Object.entries(labels).flatMap(([k, x]) => ['--label', `${k}=${x}`]), v.to]), `creating ${v.to}`);
           }
           // Idempotent: the target is emptied, then the whole source copied again (the source is quiesced).
@@ -381,7 +387,10 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
     },
     {
       id: 'first-boot',
-      capture: async () => ({ legacyName: ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') }),
+      capture: async () => ({
+        legacyName: ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, ''),
+        networkExisted: (await ops.docker(['network', 'inspect', plan.target.network])).status === 0,
+      }),
       apply: async (p) => {
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
         if (plan.target.renameLegacyShell && ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') === plan.target.containerName) {
@@ -393,7 +402,12 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
           writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
           const file = join(layout(dataDir).release(plan.release), 'docker-compose.release.yml');
-          if ((await ops.docker(['network', 'inspect', 'aura-net'])).status !== 0) must(await ops.docker(['network', 'create', '--driver', 'bridge', 'aura-net']), 'creating aura-net');
+          // O3: the installation network, labelled, before `up` (as release-ctl.sh up does); another's fails closed.
+          const held = await ops.docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', plan.target.network]);
+          if (held.status !== 0) {
+            const l = ownershipLabels(plan.systemId, 'network', 'net');
+            must(await ops.docker(['network', 'create', '--driver', 'bridge', ...Object.entries(l).flatMap(([k, x]) => ['--label', `${k}=${x}`]), plan.target.network]), `creating ${plan.target.network}`);
+          } else if (held.stdout.trim() !== plan.systemId) throw new Error(`${plan.target.network} exists and is not this installation's network (runtime-ownership-collision)`);
           must(await ops.docker(['compose', '-p', plan.target.project, '--env-file', envFile, '-f', file, 'up', '-d', '--no-build', 'aura-os'], { timeoutMs: 600_000 }), 'starting the new shell');
           id = await findNewShell(ops, plan);
         }
@@ -409,6 +423,10 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         }
         const cur = ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '');
         if (p.legacyName && cur && cur !== p.legacyName) must(await ops.docker(['rename', plan.legacy.shell.id, p.legacyName]), 'giving the legacy shell its name back');
+        if (!p.networkExisted) {
+          const held = await ops.docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', plan.target.network]);
+          if (held.status === 0 && held.stdout.trim() === plan.systemId) must(await ops.docker(['network', 'rm', plan.target.network]), `removing ${plan.target.network}`);
+        }
       },
     },
     {
@@ -458,7 +476,7 @@ export function composeEnvText(plan) {
   const env = {
     ...plan.target.env, COMPOSE_PROJECT_NAME: plan.target.project, AURA_APP_DATA_VOLUME: plan.target.dataVolume,
     AURA_SHELL_IMAGE: plan.target.shellImage, ...(plan.target.baseImage ? { AURA_BASE_IMAGE: plan.target.baseImage } : {}),
-    AURA_RELEASE: plan.release, AURA_SYSTEM_ID: plan.systemId,
+    AURA_RELEASE: plan.release, AURA_SYSTEM_ID: plan.systemId, AURA_SCOPE: plan.scope,
   };
   for (const [k, v] of Object.entries(env)) if (!/^[A-Za-z0-9_.:@/+-]*$/.test(String(v))) throw new Error(`refusing a compose.env value for ${k}`);
   return Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join('');
