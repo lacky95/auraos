@@ -57,8 +57,9 @@ function route(opts: {
     jumpSessions: () => opts.jumps ?? [],
     execute: async (_instanceId, _sessionId, req) => {
       if (req['plan']) {
+        const { plan: _plan, ...asked } = req;
         const p = opts.plan?.(req) ?? {
-          class: core.destructiveClassOf(core.parseFsRequest(req) as core.FsRequest),
+          class: core.destructiveClassOf(core.parseFsRequest(asked) as core.FsRequest),
           target: { path: '/home/u/x', type: 'file', dev: '1', ino: target.ino, parentDev: '1', parentIno: '2', rev: target.rev },
         };
         return { ok: true, value: p };
