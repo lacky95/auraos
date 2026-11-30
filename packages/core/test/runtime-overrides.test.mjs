@@ -19,7 +19,7 @@ import {
 } from '../dist/index.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -206,7 +206,7 @@ test('no existing installation changes runtime without a recorded decision (D75,
 
 test('M + RS: a kernel respawn resolves through the installation\'s owner override (capability-checked), never a recorded runtime', async () => {
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mockProvider()] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mockProvider()] });
   const s = store(mgr.runtimes);
   mgr.runtimeSettings = mgr.lifecycle.runtimeSettings = s;
   const manifests = {

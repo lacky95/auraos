@@ -31,7 +31,7 @@ import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvSer
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
-import { composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
+import { composeAppManager, composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
@@ -315,9 +315,11 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
 
   // 5. The app manager. R1: the Interface Registry first (the manager reads it as
   // InterfaceCatalog; the writer reaches its lifecycle calls and the custom store).
+  // ── D7 composition region: the modules are built in compose.ts `composeAppManager` (COMPOSITION.md),
+  // the facade only stores them (`initAppManager` pins it). Collaborators are handed in here (D97). ──
   let built: AppManager | null = null;
   const interfaces = createInterfaces(() => built);
-  const mgr = initAppManager({
+  const mgr = composeAppManager({
     appsDir:      process.env['AURA_APPS_DIR']      ?? '/workspace/apps',
     dataDir,
     baseRootfs:   process.env['AURA_BASE_ROOTFS']   ?? '/os/base-rootfs',
@@ -345,8 +347,9 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     customInterfaces: interfaces.custom,
     // D4: container spawns wait for the process-wide base image.
     baseImage: state.handle.baseImage,
-  });
+  }, initAppManager);
   built = mgr;
+  // ── end of the D7 composition region ──
   st.appManagers = 1;
   // D98 R2: the registry's built-ins come from the manifests; then the custom record.
   try { await interfaces.custom.hydrate(); }

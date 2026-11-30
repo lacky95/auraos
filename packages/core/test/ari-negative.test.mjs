@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CATEGORY_OF_CODE, instanceCapabilities, missingCapabilities, requestNeeds, requirementsOf, moduleFeatures } from '../dist/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-ari-neg-'));
@@ -23,7 +23,7 @@ mkdirSync(ROOTFS);
 function kernel({ runAs = 'app' } = {}) {
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
   const mock = mockProvider();
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mock] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mock] });
   const id = 'org.mock.app-2';
   mgr.lifecycle['instances'].set(id, { instanceId: id, appId: 'org.mock.app', state: 'resumed', sandbox: 'mock', runtimeSource: 'manifest', port: 4702, pid: null, runAs, ...(runAs === 'app' ? { uid: 200011, gid: 200011 } : {}) });
   const realGet = mgr.registry.getById.bind(mgr.registry);

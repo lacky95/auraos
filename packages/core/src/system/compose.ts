@@ -7,7 +7,7 @@
  * the same wiring; nothing else imports it.
  */
 import { defaultRedis } from '@aura/kv-store';
-import { getAppManager } from '../app-manager/AppManager.js';
+import { AppManager, getAppManager } from '../app-manager/AppManager.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
 import { AdminAudit, IDENTITY_AUDIT_ACTIONS, operatorAttribution } from '../auth/AdminAudit.js';
 import { ApiKeyStore } from '../auth/ApiKeyStore.js';
@@ -34,9 +34,28 @@ import { manifestHostPortProblem } from '../types/manifest.js';
 import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AppManager } from '../app-manager/AppManager.js';
 import type { MaintenanceStarter } from '../app-manager/maintenance.js';
-import { toolchainMirrorBin } from '../builds/index.js';
+import { createBuildService, runtimeBuilder, serveState, toolchainMirrorBin } from '../builds/index.js';
+import type { AppManagerModules } from '../app-manager/facadeModules.js';
+import { LifecycleEngine, PrivateHomePoolSkip, type LifecycleEngineOptions } from '../app-manager/LifecycleEngine.js';
+import { effectiveSourceMode, installRecordPath } from '../app-manager/contracts.js';
+import { readOriginId } from '../app-manager/AppIdentity.js';
+import { AppCatalogService, appDisabledError } from '../catalog/index.js';
+import { ExecBridge, RootGrants, createExecutionContexts, type ExecutionContexts, type RunAsOwnership } from '../sessions/index.js';
+import { createActivityService, type ActivityModule } from '../activities/index.js';
+import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/index.js';
+import { createPreviewService, previewTitle } from '../previews/index.js';
+import { createServiceSupervisor, type ServiceSupervisor } from '../supervisor/index.js';
+import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
+import type { ScopedManifest } from '../scopes/types.js';
+import { layout as releaseLayout } from '../release/paths.js';
+import { CONTRACT_AUDIT_ACTIONS } from '../contract/types.js';
+import { ContextStore } from '../context/ContextStore.js';
+import type { ContextMigrationDeps } from '../context/migratePhase5.js';
+import { appSourceFingerprint } from '../app-hosts/sourceFingerprint.js';
+import type { AppManifest } from '../types/manifest.js';
+import type { InstallOrigin } from '../nexus/RegistryAuth.js';
+import type { PullCredential } from '../nexus/types.js';
 import { payloadHash } from '../approvals/state.js';
 import {
   appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
@@ -312,12 +331,13 @@ function homeFactsDeps(mgr: AppManager): HomePrivateFactsDeps {
  * home check reads the configuration being resolved (`manifest`, the
  * engine's home view), never only the base.
  */
-export function homeEnvironmentPort(mgr: AppManager): HomeEnvironmentPort {
+export function homeEnvironmentPort(manager: AppManager | (() => AppManager)): HomeEnvironmentPort {
+  const at = typeof manager === 'function' ? manager : () => manager;
   const auth = () => getAuthServices();
   const decide: NonNullable<HomeEnvironmentPort['homePrivateDecision']> = async ({ appId, installationId, userId, sidecar, manifest }) => {
-    const m = manifest ?? mgr.registry.getById(appId);
+    const m = manifest ?? at().registry.getById(appId);
     if (!m) return { ok: false, error: setupError('requirement-unauthorized', `${appId} is not installed`, { missing: [HOME_PRIVATE_PERMISSION] }) };
-    const facts = await loadHomePrivateFacts(homeFactsDeps(mgr), {
+    const facts = await loadHomePrivateFacts(homeFactsDeps(at()), {
       appId, installationId, userId, manifest: m as HomePrivateFactsInput['manifest'], ...(sidecar ? { sidecars: [sidecar] } : {}),
     });
     return homePrivateAuthorized(facts, sidecar ? { kind: 'home-private-sidecar', sidecar, userId } : { kind: 'home-private', userId });
@@ -328,7 +348,7 @@ export function homeEnvironmentPort(mgr: AppManager): HomeEnvironmentPort {
     async grantHomePrivate({ appId, installationId, userId, homePrivate, sidecars, approvalId, by }) {
       if (!homePrivate && sidecars.length === 0) return;
       await grantHomePrivate(
-        { grants: auth().grants, binding: (id) => mgr.appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: DEFAULT_OWNER_ID },
+        { grants: auth().grants, binding: (id) => at().appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: DEFAULT_OWNER_ID },
         { appId, installationId, userId, sidecars: [...sidecars], decidedBy: by, approvalId },
       );
     },
@@ -337,10 +357,10 @@ export function homeEnvironmentPort(mgr: AppManager): HomeEnvironmentPort {
         : code === 'requirement-unsupported' ? { kind: 'feature', feature: 'storage.privateHome' }
         : { kind: 'grant', permission: HOME_PRIVATE_PERMISSION };
       await privateHomeTeardown({
-        instances: (id) => mgr.getInstancesByApp(id),
-        stop: (instanceId) => mgr.stop(instanceId, { reason: 'user' }),
-        sessions: () => mgr.openSessions(),
-        endSession: (sessionId) => mgr.endSession(sessionId),
+        instances: (id) => at().getInstancesByApp(id),
+        stop: (instanceId) => at().stop(instanceId, { reason: 'user' }),
+        sessions: () => at().openSessions(),
+        endSession: (sessionId) => at().endSession(sessionId),
         audit: (e) => auth().audit.record(e),
       }, { appId, installationId, userId, cause, actor: { kind: 'system' } });
     },
@@ -385,7 +405,9 @@ export function privateHomeForSpawn(mgr: () => AppManager): PrivateHomeSpawnPort
  * maintenance start (6B.M: used as soon as AppManager implements `startMaintenance`; until then hooks
  * fail closed) and P9's home environment (`home`, connected at INT; null: never a Private Home).
  */
-export function createSetupEngine(mgr: AppManager, opts: { home?: HomeEnvironmentPort | null } = {}): SetupEngine {
+export function createSetupEngine(manager: AppManager | (() => AppManager), opts: { home?: HomeEnvironmentPort | null } = {}): SetupEngine {
+  // D7: late-bound when composed (the facade once `composeAppManager` returns); read at call time only.
+  const at = typeof manager === 'function' ? manager : () => manager;
   const home = opts.home ?? null;
   const auth = () => getAuthServices();
   const vault = new CredentialVault();
@@ -397,11 +419,11 @@ export function createSetupEngine(mgr: AppManager, opts: { home?: HomeEnvironmen
   });
   return new SetupService({
     ownerId: DEFAULT_OWNER_ID,
-    manifest: (appId) => mgr.registry.getById(appId) ?? null,
-    installation: async (appId) => mgr.installationRunAs(appId),
+    manifest: (appId) => at().registry.getById(appId) ?? null,
+    installation: async (appId) => at().installationRunAs(appId),
     store,
     states,
-    resolverPorts: (q) => setupResolverPorts(mgr, home, q),
+    resolverPorts: (q) => setupResolverPorts(at(), home, q),
     approvals: {
       create: (r) => auth().approvals.create(r),
       get: (id) => auth().approvals.get(id),
@@ -409,16 +431,16 @@ export function createSetupEngine(mgr: AppManager, opts: { home?: HomeEnvironmen
       cancel: (id, by) => auth().approvals.cancel(id, by),
       hash: payloadHash,
     },
-    requester: (actor) => setupRequester(mgr, actor),
-    appName: (appId) => mgr.registry.getById(appId)?.name ?? null,
+    requester: (actor) => setupRequester(at(), actor),
+    appName: (appId) => at().registry.getById(appId)?.name ?? null,
     vault,
     grants: {
       grantPermission: async ({ appId, installationId, permission, by }) => {
-        const appScope = mgr.registry.getScopeId(appId);
+        const appScope = at().registry.getScopeId(appId);
         await auth().grants.grant({ kind: 'app', id: appId }, permission, { by, installationId, ...(appScope ? { appScope } : {}) });
       },
       grantContext: async ({ appId, installationId, key, by }) => {
-        const appScope = mgr.registry.getScopeId(appId);
+        const appScope = at().registry.getScopeId(appId);
         await auth().grants.grant({ kind: 'app', id: appId }, contextReadPermission(key), { by, installationId, ...(appScope ? { appScope } : {}) });
       },
       grantable: (p) => isPrivilegedPermission(p),
@@ -429,16 +451,16 @@ export function createSetupEngine(mgr: AppManager, opts: { home?: HomeEnvironmen
         .filter((g) => HOME_PRIVATE_PERMISSION_RE.test(g.permission) && g.scope.kind === 'user' && g.scope.id === userId).map((g) => g.permission),
     },
     readGranted: async (appId, userId, name) =>
-      appGrantCounts(await auth().grants.get({ kind: 'app', id: appId }, credentialReadPermission(name), userScope(userId)), await mgr.appGrantBinding(appId)),
+      appGrantCounts(await auth().grants.get({ kind: 'app', id: appId }, credentialReadPermission(name), userScope(userId)), await at().appGrantBinding(appId)),
     home,
     maintenance: () => {
-      const m = mgr as unknown as Partial<MaintenanceStarter>;
-      return typeof m.startMaintenance === 'function' ? (mgr as unknown as MaintenanceStarter) : null;
+      const m = at() as unknown as Partial<MaintenanceStarter>;
+      return typeof m.startMaintenance === 'function' ? (at() as unknown as MaintenanceStarter) : null;
     },
-    stopWorkloads: (appId) => mgr.stopAll(appId, { reason: 'user' }),
+    stopWorkloads: (appId) => at().stopAll(appId, { reason: 'user' }),
     audit: async (e) => { await auth().audit.record(e); },
     emit: (e) => { OsEventBus.emit('app:setup-state', e); },
-    appIds: () => mgr.registry.getAll().map((m) => m.id),
+    appIds: () => at().registry.getAll().map((m) => m.id),
   });
 }
 
@@ -465,6 +487,267 @@ export function createInterfaces(instances: () => { getInstance(instanceId: stri
   const registry = new InterfaceRegistry((id) => instances()?.getInstance(id));
   return { registry, custom: createCustomInterfaceStore(registry) };
 }
+
+// ── D7 (D97 §3.3; COMPOSITION.md): the AppManager facade's modules ─────────────
+
+/** What `bootSystem()` hands the facade's composition (the lifecycle's options plus the collaborators of the other modules). */
+export type AppManagerOptions = LifecycleEngineOptions & {
+  /**
+   * Stream C: the app-source scanner of the one-time Context migration
+   * (System Management's `scanContractSources`), handed in by the composition
+   * point (the shell's kernel init until Phase 6 `bootSystem()`), so Execution
+   * never imports the contract module (D97). Absent: the migration waits.
+   */
+  contractScan?: (appDir: string, manifest: AppManifest, keys: readonly string[]) => ReturnType<ContextMigrationDeps['scan']>;
+  /**
+   * Phase 7a: finish or undo installs a crash interrupted (System
+   * Management's `NexusManager.reconcileInstalls`), handed in by the
+   * composition point and run in `init()` before the registry scans the
+   * scopes, so it never sees a half-switched app dir. Absent: none run.
+   */
+  installRecovery?: () => Array<{ scope: string; appId: string; outcome: string; detail?: string }>;
+  /** Phase 7a-int (D97): how to resolve a pull credential for an app's image (nexus, handed in by bootSystem). */
+  pullCredential?: (origin: InstallOrigin | null, image: string, secret: (key: string) => Promise<string | null>) => Promise<PullCredential | null>;
+  /**
+   * D108: builds the setup engine over the manager (`createSetupEngine`), late-bound: `mgr()` is the facade
+   * once composed. Absent: an app that declares setup or profiles never starts (`setupEngineMissing`).
+   */
+  setup?: (mgr: () => AppManager) => SetupEngine;
+  /**
+   * D2 (D97): the window-flight tracker (`flight/` `createFlightTracker`), handed in by
+   * `bootSystem()` in the `desktop` composition only. Absent: `presentation-unavailable`.
+   */
+  flight?: CreateFlightTracker;
+  /** D2 (D97): manifest projections outside the kernel (the `desktop` keymap hook), after the built-in ones. */
+  projections?: ReadonlyArray<{ name: string; reload(all: AppManifest[]): void }>;
+  /** R1: the Interface Registry (`createInterfaces`); default: one over this manager's table. */
+  interfaces?: InterfaceCatalog & InterfaceRegistryWriter;
+  /** R1: its custom-interface store (`createInterfaces`); absent: `saveCustomInterfaces` refuses. */
+  customInterfaces?: CustomInterfaceStore;
+};
+
+/**
+ * D7 (COMPOSITION.md): the AppManager facade's modules, built in today's order (golden in
+ * `test/bootstrap.test.mjs`): catalog, interfaces, builds (before the lifecycle: spawn uses them),
+ * the lifecycle engine, activities, sessions, the exec bridge, setup, flight (`desktop` only),
+ * previews, the supervisor; then `make(modules)` (`new AppManager`, or `initAppManager` from
+ * `bootSystem()`), whose constructor only stores the handles. The ports reach the facade (`mgr()`)
+ * and the modules built later at call time, never while composing, exactly as the constructor's
+ * `this` did before D7.
+ */
+export function composeAppManager(opts: AppManagerOptions, make: (modules: AppManagerModules) => AppManager = (m) => new AppManager(m)): AppManager {
+  let built: AppManager | null = null;
+  const mgr = (): AppManager => built as AppManager;
+  // Built below; read at call time.
+  let lifecycle: LifecycleEngine;
+  let activities: ActivityModule;
+  let sessions: ExecutionContexts & RunAsOwnership;
+  let setup: SetupEngine | null = null;
+  let flight: FlightTracker & FlightRules;
+  let supervisor: ServiceSupervisor;
+  const dataDir = opts.dataDir;
+  const auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
+  const appHosts = opts.appHosts ?? getAppHostServices;
+  const scopeRegistry = new ScopeRegistry({ systemAppsDir: opts.appsDir, dataDir: opts.dataDir });
+  // The catalog reads the setup engine at call time: it is built over the manager below (D108).
+  const catalog = new AppCatalogService({
+    scopeRegistry,
+    // Phase 6 O: the owner's grants (settings overlay), applied to every scope's manifests.
+    overlayAppsDir: releaseLayout(opts.dataDir).overlayApps,
+    // The start gate (D48, D108): the same audit style as a refused runtime module (`runtime.module-refused`).
+    onBlocked: (b) => {
+      void new AdminAudit(() => defaultRedis()).record({
+        by: { kind: 'system' }, action: CONTRACT_AUDIT_ACTIONS.refused, target: `app:${b.target}`, outcome: 'failed', detail: { code: b.error, reason: b.message, stage: 'load' },
+      }).catch(() => undefined);
+    },
+    installRecovery: opts.installRecovery ?? null,
+    pullCredential: opts.pullCredential ?? null,
+    sources: {
+      effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint,
+      secret: (key) => new ContextStore(dataDir).get(key),
+    },
+    auth: () => auth(),
+    settleAdoptedSlots: () => lifecycle.settleAdoptedSlots(),
+    rebindMounts: (appId) => { void mgr().mounts.rebindTarget(appId); },
+  }, {
+    get setup() { return setup; },
+    appHosts: () => appHosts(),
+    // Rebuilt in this order on every manifest reload (was refreshManifestDerived).
+    projections: [
+      { name: 'intents', reload: (all) => mgr().intents.reload(all) },
+      { name: 'interfaces', reload: (all) => interfaces.reload(all) },
+      // D2: the projections outside the kernel (the `desktop` keymap hook), after the built-in ones.
+      ...(opts.projections ?? []).map((p) => ({ name: p.name, reload: (all: readonly ScopedManifest[]) => p.reload([...all]) })),
+    ],
+  });
+  // R1: the Interface Registry; it reads liveness through the CURRENT instance record (the lifecycle's table).
+  const interfaces = opts.interfaces ?? new InterfaceRegistry((id) => lifecycle.getInstance(id));
+  // D4: the builds module (before the lifecycle: a spawn provisions and builds through it).
+  const builds = createBuildService({
+    builder: runtimeBuilder(() => lifecycle.runtimes.list()),
+    catalog: {
+      getManifest: (appId) => mgr().registry.getById(appId),
+      getManifests: () => mgr().registry.getAll(),
+      effectiveManifest: (appId) => mgr().effectiveManifest(appId),
+    },
+    lifecycle: {
+      getInstance: (id) => mgr().getInstance(id),
+      getInstancesByApp: (appId) => mgr().getInstancesByApp(appId),
+      getAllInstances: () => mgr().getAllInstances(),
+      instanceHome: (id) => lifecycle.instanceHomes.get(id) ?? null,
+      toolsOf: (id) => lifecycle.moduleOf(id).tools,
+      refreshSidecarTools: (id) => mgr().osSidecars.refreshTools(id),
+      adoptionPending: () => lifecycle.adoptionPending,
+    },
+    paths: { toolchainDir: opts.toolchainDir, baseRootfs: opts.baseRootfs, dataDir: opts.dataDir },
+  });
+  // D7: the lifecycle engine (instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports).
+  lifecycle = new LifecycleEngine(opts, {
+    catalog,
+    scopeRegistry,
+    builds,
+    interfaceWriter: interfaces,
+    // Built below (read at call time, never in the constructor).
+    late: () => ({ setup, activities, supervisor, sessions }),
+  });
+  // D1: the activity model (activities/).
+  activities = createActivityService({
+    lifecycle: {
+      getInstance: (id) => mgr().getInstance(id),
+      getInstancesByApp: (appId) => mgr().getInstancesByApp(appId),
+      callOptionalLifecycle: (id, hook, body) => lifecycle.runnerOf(id).callOptionalLifecycle(id, hook, body),
+      claimPoolMember: (id, userId) => lifecycle.claimPoolMember(id, userId),
+      start: (appId, o) => mgr().start(appId, o),
+      stop: (id, o) => mgr().stop(id, o),
+      resume: (id) => mgr().resume(id),
+      isRunning: (id) => lifecycle.runnerOf(id).isRunning(id),
+      refuseDisabled: (appId) => { if (!mgr().isEnabled(appId)) throw appDisabledError(appId); },
+      startGate: (appId, manifest, o) => lifecycle.startGate(appId, manifest, o),
+      installationIdOf: (appId) => mgr().installationIdOf(appId),
+    },
+    catalog: { getManifest: (appId) => mgr().registry.getById(appId) },
+    services: { startService: (appId, o) => mgr().startService(appId, o) },
+    previews: { previewTitle },
+    // Built below (D2); read at call time.
+    get flight() { return flight; },
+  });
+  // D6: the sessions module (sessions/).
+  sessions = createExecutionContexts({
+    lifecycle: {
+      getInstance: (id) => mgr().getInstance(id),
+      getInstancesByApp: (appId) => mgr().getInstancesByApp(appId),
+      getAllInstances: () => mgr().getAllInstances(),
+      instanceHome: (id) => lifecycle.instanceHomes.get(id) ?? null,
+      rememberInstanceHome: (id, home) => { lifecycle.instanceHomes.set(id, home); },
+      poolHome: (id) => lifecycle.poolHomes.get(id),
+      instanceInfra: (id) => lifecycle.instanceInfra?.get(id),
+      runnerOf: (id) => lifecycle.runnerOf(id),
+      sessionRuntimes: () => lifecycle.modulesWith('sessions'),
+      homeRequest: (...a) => lifecycle.homeRequest(...a),
+      serveState: (appDir, manifest) => serveState(appDir, manifest),
+      start: (appId, o) => mgr().start(appId, o),
+      stop: (id, o) => mgr().stop(id, o),
+      resolveRuntime: (appId, manifest, o) => mgr().resolveRuntime(appId, manifest, o),
+    },
+    catalog: {
+      getManifest: (appId) => mgr().registry.getById(appId),
+      effectiveManifest: (appId) => mgr().effectiveManifest(appId),
+      sourceModeOf: (appId) => mgr().sourceModeOf(appId),
+      getScopeRegistry: () => scopeRegistry,
+      ensureInstallation: (appId) => mgr().ensureInstallation(appId),
+    },
+    homes: lifecycle.homes, identities: lifecycle.identities, context: lifecycle.context, auth: () => auth(),
+    dataDir,
+  });
+  const execBridge = new ExecBridge({
+    instance: (id) => lifecycle.getInstance(id),
+    runner:   (id) => lifecycle.runnerOf(id),
+    logs:     (id) => lifecycle.moduleOf(id).logs,
+    workloads: (id) => lifecycle.moduleOf(id).workloads,
+    sidecars: (id) => mgr().getSidecars(id),
+    sessionContext: (id, req) => mgr().sessionContext(id, req),
+  });
+  setup = opts.setup ? opts.setup(mgr) : null;
+  // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).
+  flight = opts.flight ? opts.flight({
+    activities: activities.flightPort,
+    catalog: { getManifest: (appId) => mgr().registry.getById(appId) },
+  }) : NO_FLIGHT;
+  // D3: previews and the supervisor.
+  const lookup = {
+    getInstance: (id: string) => mgr().getInstance(id),
+    getInstancesByApp: (appId: string) => mgr().getInstancesByApp(appId),
+    getAllInstances: () => mgr().getAllInstances(),
+    instanceHome: (id: string) => lifecycle.instanceHomes.get(id) ?? null,
+  };
+  const previews = createPreviewService({
+    lifecycle: {
+      ...lookup,
+      spawnPreview: (appId, preview) => lifecycle.spawnInstance(appId, { inPool: false, preview }),
+      stop: (id, o) => mgr().stop(id, o),
+      forceKill: (id) => mgr().forceKill(id),
+      claimHostSlot: (appId, id) => mgr().claimHostSlot(appId, id),
+    },
+    activities: { getActivitiesByInstance: (id) => mgr().getActivitiesByInstance(id) },
+    catalog: {
+      getManifest: (appId) => catalog.getManifest(appId),
+      appDataDir: (appId) => {
+        const manifest = mgr().registry.getById(appId);
+        return manifest ? join(scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId) : null;
+      },
+    },
+  });
+  supervisor = createServiceSupervisor({
+    lifecycle: {
+      ...lookup,
+      start: (appId, o) => mgr().start(appId, o),
+      stop: (id, o) => mgr().stop(id, o),
+      spawnService: (appId, o) => lifecycle.spawnInstance(appId, { inPool: false, userId: o.userId }),
+      spawnPoolMember: (appId) => lifecycle.spawnInstance(appId, { inPool: true }).catch((err) => {
+        if (err instanceof PrivateHomePoolSkip) return null;   // not a failure: such an app has no pool
+        throw err;
+      }),
+      refillPaused: (appId) => lifecycle.uninstalling.has(appId) || lifecycle.maintenanceBusy.has(appId),
+      // Pool membership is instance state (app-manager): the idle members of an app.
+      poolSize: (appId) => lifecycle.poolSize(appId),
+      reconcileAdoption: () => lifecycle.reconcileAdoption(),
+      reconcileInstances: () => lifecycle.reconcileInstances(),
+      reconcileLeftovers: () => lifecycle.reconcileLeftovers(),
+    },
+    catalog: {
+      getManifests: () => catalog.getManifests(),
+      getManifest: (appId) => catalog.getManifest(appId),
+      isEnabled: (appId) => mgr().isEnabled(appId),
+    },
+    previews: { reapIdlePreviews: () => mgr().reapIdlePreviews() },
+    get setup() { return setup; },
+  });
+  // services[].prePull: fetch template images as soon as an app is
+  // installed (init() covers the apps already loaded at boot).
+  OsEventBus.on('app:installed', ({ appId }) => {
+    const m = mgr().registry.getById(appId);
+    if (m?.services?.some((x) => x.prePull)) void mgr().osSidecars.prePull(m);
+    void mgr().syncAppHost(appId);
+  });
+  built = make({
+    dataDir, auth, appHosts, contractScan: opts.contractScan ?? null, scopeRegistry,
+    catalog, interfaces, customInterfaces: opts.customInterfaces ?? null, builds, lifecycle,
+    setup, sessions, execBridge, rootGrants: new RootGrants(), activities, flight, previews, supervisor,
+  });
+  return built;
+}
+
+// ─── Window flight outside the `desktop` composition (D2) ───────────────────
+
+function presentationUnavailable(): never {
+  throw Object.assign(new Error('window flight is a Web Shell presentation: unavailable in this composition'), { code: 'presentation-unavailable' });
+}
+/** The `server` composition builds no flight tracker: every member answers `presentation-unavailable` (flight/types.ts). */
+const NO_FLIGHT: FlightTracker & FlightRules = {
+  updateFlight: presentationUnavailable, notifyFlight: presentationUnavailable, landFlight: presentationUnavailable,
+  takeOffActivity: presentationUnavailable, getFlights: presentationUnavailable,
+  assertMayFly: presentationUnavailable, normalize: presentationUnavailable, clone: presentationUnavailable,
+};
 
 let composed = false;
 /** Hand every factory and collaborator in. Idempotent; runs when the barrel loads. */

@@ -16,7 +16,7 @@ import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { moduleFeatures } from '../dist/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 
 const GiB = 1024 * 1024 * 1024;
@@ -62,7 +62,7 @@ test('feature view: container supported for build workloads (instances unsupport
 
 test('the kernel build path: limits always passed (the default profile); a build runtime without enforced limits is refused (fail closed)', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-limits-'));
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
   assert.equal(typeof mgr['builds']['builder']().build, 'function', 'the container module: supported');
   const container = mgr.runtimes.list().find((m) => m.descriptor.id === 'container');
   const without = { ...container, featureOverrides: () => ({ 'build.execute': { support: 'supported' } }) };

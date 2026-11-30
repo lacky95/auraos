@@ -328,10 +328,10 @@ test('after adoption the copies of the build of instances that did not survive a
 test('build copies: dropped on both destroy paths and with a dead record; no prune while the survivors are unknown', () => {
   const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
   assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 3);
-  // D4: the build lives in builds/BuildService.ts; AppManager hands it the lifecycle's adoption state and its instances (D7).
-  const facade = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
-  assert.match(facade, /adoptionPending: \(\) => this\.lifecycle\.adoptionPending,/);
-  assert.match(facade, /getInstancesByApp: \(appId\) => this\.getInstancesByApp\(appId\),/);
+  // D4: the build lives in builds/BuildService.ts; the composition (D7: system/compose.ts) hands it the lifecycle's adoption state and the facade's instances.
+  const facade = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf-8');
+  assert.match(facade, /adoptionPending: \(\) => lifecycle\.adoptionPending,/);
+  assert.match(facade, /getInstancesByApp: \(appId\) => mgr\(\)\.getInstancesByApp\(appId\),/);
   const svc = readFileSync(new URL('../src/builds/BuildService.ts', import.meta.url), 'utf-8');
   const build = svc.slice(svc.indexOf('async buildApp('), svc.indexOf('async ensureProductionBuild('));
   assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.lifecycle\.adoptionPending\(\) && this\.lifecycle\.getInstancesByApp\(appId\)\.length === 0 \}\)/);

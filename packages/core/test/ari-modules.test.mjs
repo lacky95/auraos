@@ -14,7 +14,7 @@ import {
   prootOwnerActions, PROOT_POOL_UNAVAILABLE, builtInRuntimeRecord,
 } from '../dist/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 
@@ -23,7 +23,7 @@ const ROOTFS = join(TMP, 'rootfs');
 mkdirSync(ROOTFS);
 const mgrOf = (extra = {}) => {
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
-  return new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), ...extra });
+  return composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), ...extra });
 };
 
 // ── CR: names, the module boundary ─────────────────────────────────────────

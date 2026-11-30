@@ -21,7 +21,8 @@ import {
 import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
 import { containerIdentityArgs, sidecarIdentityArgs, requireProotIdentity } from '../dist/runtimes/spawn/identityArgs.js';
-import { AppManager, adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { NexusManager } from '../dist/nexus/NexusManager.js';
 import { installExposure } from '../dist/nexus/PermissionDiff.js';
 import { buildPrivilegeReview } from '../dist/identity/privilegeReview.js';
@@ -239,7 +240,7 @@ function managerWith(policy = async () => 'approve') {
   const asked = [];
   const identities = { identityFor: async (req) => { asked.push(req); return req.runAs === 'app' ? { uid: 200007, gid: 200007, range: 'app' } : { uid: 0, gid: 0, range: 'root' }; } };
   const homes = { resolve: async () => ({ kind: 'app-global', hostPath: '/h', volumeSubpath: 'h', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 }) };
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), identities, homes, rootExecutionPolicy: policy });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), identities, homes, rootExecutionPolicy: policy });
   const ctx = (manifest, installation) => mgr.lifecycle['spawnContext'](manifest.id, `${manifest.id}-1`, {
     manifest, runtime: { runtime: 'container', capabilities: { identity: 'enforced' } }, installation,
   });

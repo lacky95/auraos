@@ -27,10 +27,12 @@ test('liveContextReadDeps.declared and the Authorizer follow the setup\'s effect
   };
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
-  const mgr = core.initAppManager({
+  // D7: the facade's modules are composed by core's composition root (system/compose.ts, the barrel's copy).
+  const { composeAppManager } = await import('../../core/dist/system/compose.js');
+  const mgr = composeAppManager({
     appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'),
     setup: () => engine as never,
-  });
+  }, core.initAppManager);
   const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system')!;
   mgr.registry.loadManifestFile(join(root, 'apps', appId, 'app.manifest.json'), sys);
 

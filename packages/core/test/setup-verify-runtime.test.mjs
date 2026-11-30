@@ -27,13 +27,13 @@ beforeEach(() => h.reset());
 
 /** A real AppManager over `raw` (written as the app's manifest) with the world's real engine as `opts.setup`. */
 async function managerFor(w, raw, extra = {}) {
-  const { AppManager } = await import('../dist/app-manager/AppManager.js');
+  const { composeAppManager } = await import('../dist/system/compose.js');
   const root = mkdtempSync(join(tmpdir(), 'aura-setup-verify-mgr-'));
   mkdirSync(join(root, 'apps', w.appId), { recursive: true });
   writeFileSync(join(root, 'apps', w.appId, 'app.manifest.json'), JSON.stringify(raw));
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
-  const mgr = new AppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
+  const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc'), setup: () => w.svc, ...extra });
   const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
   mgr.registry.loadManifestFile(join(root, 'apps', w.appId, 'app.manifest.json'), sys);
   mgr.installationIdOf = mgr.lifecycle.installationIdOf = async () => w.installationId;

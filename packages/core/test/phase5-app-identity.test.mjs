@@ -33,7 +33,8 @@ import {
 import {
   ASTRO_START_SHELL, BUILDER_CACHE_PATH, RAW_START_SHELL, builderProvisionEnv, builderProvisionShell, PROVISION_BEGIN,
 } from '../dist/builds/provisioning.js';
-import { AppManager, adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { adoptedIdentity } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { securityOption } from '../dist/security/options.js';
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-p5a-'));
@@ -146,7 +147,7 @@ test('spawnContext: an app identity on a runtime without an enforced identity is
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
   const ident = { identityFor: async (req) => (req.runAs === 'app' ? { ...APP } : { uid: 0, gid: 0, range: 'root' }) };
   const homes = { resolve: async () => ({ kind: 'app-global', hostPath: '/h', volumeSubpath: 'h', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 }) };
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), identities: ident, homes });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), identities: ident, homes });
   const manifest = { id: 'org.a.x', environmentScope: 'global' };
   const ctx = (identity, runAs) => mgr.lifecycle['spawnContext']('org.a.x', 'org.a.x', {
     manifest, runtime: { runtime: 'proot', capabilities: { identity } }, installation: { installationId: 'i-1', runAs },
