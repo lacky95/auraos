@@ -414,7 +414,7 @@ const routes: RouteAccessManifest['routes'] = {
   // the user's own System Terminal (its owner), and S1: only the owner lists (`?all=1`) or ends another user's.
   '/api/sessions': {
     methods: on(['GET', 'HEAD'], rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
-      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') })) },
+      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') })),
   },
   '/api/sessions/[sessionId]': {
     methods: { DELETE: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
