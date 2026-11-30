@@ -46,6 +46,9 @@ export type NotificationBusEventName = typeof NOTIFICATION_BUS_EVENTS[number];
  *   app:build               core/builds
  *   app:                    core/app-manager
  *   activity:flightChanged  core/flight
+ *   activity:flightClosing  core/flight
+ *   activity:flightKept     core/flight
+ *   activity:flightAction   core/flight
  *   activity:               core/activities
  *   os:shuttingDown         core/system
  *   os:systemModeChanged    shell

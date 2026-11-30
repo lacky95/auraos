@@ -12,3 +12,4 @@ import { createFlightTracker } from './tracker.js';
 export type CreateFlightTracker = (ports: FlightPorts) => FlightTracker & FlightRules;
 export { createFlightTracker };
 export { cleanNotice, patchOpensFlight, noticeClearsOnOpen } from './flight-notice.js';
+export { emitFlightSignal, type FlightSignal } from './signals.js';

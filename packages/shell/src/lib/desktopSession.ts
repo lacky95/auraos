@@ -270,7 +270,7 @@ export async function shutdownForSignal(): Promise<void> {
   const st = g();
   if (st.frozen) return;
   if (!st.restored) { st.frozen = true; return; }
-  core.OsEventBus.emit('os:shuttingDown', { restore: await restoreSettingOn(), graceMs: SIGNAL_GRACE_MS });
+  core.announceShutdown({ restore: await restoreSettingOn(), graceMs: SIGNAL_GRACE_MS });
   await new Promise((r) => setTimeout(r, SIGNAL_GRACE_MS));
   const snap = await flushAndFreeze('signal');
   console.log(`[desktop-session] shutdown: saved ${snap.activities.length} activities`);

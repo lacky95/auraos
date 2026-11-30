@@ -37,7 +37,7 @@ import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
   BootHook, BootHookContext, BootOptions, BootStatus, Composition, ReidentifyCounts, ReidentifyReport, ShutdownReason, SystemHandle,
 } from './types.js';
-import { OsEventBus } from '../ipc/OsEventBus.js';
+import { OsEventBus, type OsEvents } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
 import { getAuthServices, retireSharedAdminCredential } from '../auth/services.js';
@@ -416,6 +416,14 @@ export async function restartKernel(): Promise<void> {
   save(state);
   await bootKernel(state, { first: false });
   state.ready = true;
+}
+
+/**
+ * Announce that the OS is about to go down (`os:shuttingDown`, owned by core/system): the one emit the
+ * shell's signal shutdown and planned restart use, so the kernel event keeps one owner (D97 A2, 8.B).
+ */
+export function announceShutdown(event: OsEvents['os:shuttingDown']): void {
+  OsEventBus.emit('os:shuttingDown', event);
 }
 
 /**

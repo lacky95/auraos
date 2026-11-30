@@ -49,6 +49,8 @@ export { AuraError, auraErrorOf, sourceClosedBody } from './errors/auraError.js'
 export * from './theme/index.js';
 export { type LayoutStrategyMeta, layoutRegistry } from './layout/LayoutStrategyRegistry.js';
 export * from './keymap/index.js';
+// Window flight (presentation contract, D2): the signals the Web Shell's flight service raises.
+export { emitFlightSignal, type FlightSignal } from './flight/index.js';
 export * from './nexus/index.js';
 export * from './logger.js';
 export * from './scopes/index.js';
@@ -133,7 +135,7 @@ export { type ImportReportInstallation, type ImportReport, buildImportReport } f
 export { HomeImportMarkersError, loadHomeImportMarkers } from './homes/importMarkers.js';
 export { type HomePlanInstance, type HomePlanReport, homePlan } from './homes/plan.js';
 // Phase 6 K: the composition root. Loading the barrel hands every factory and collaborator in.
-export { bootSystem, getSystem, restartKernel, shutdownSystem, compositionFromEnv, reidentifyData, SHUTDOWN_BUDGET_MS, SHUTDOWN_HOOKS_MS } from './system/bootstrap.js';
+export { bootSystem, getSystem, restartKernel, shutdownSystem, announceShutdown, compositionFromEnv, reidentifyData, SHUTDOWN_BUDGET_MS, SHUTDOWN_HOOKS_MS } from './system/bootstrap.js';
 export type * from './system/types.js';
 import { composeKernel } from './system/compose.js';
 composeKernel();
