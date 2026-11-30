@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { PortAllocator } from '../dist/app-manager/PortAllocator.js';
@@ -71,7 +72,7 @@ esac
 });
 after(() => { process.env.PATH = savedPath; rmSync(dir, { recursive: true, force: true }); });
 
-const runner = () => Object.assign(Object.create(ContainerRunner.prototype), { ownedBy: { systemId: () => OWN } });
+const runner = () => Object.assign(Object.create(ContainerRunner.prototype), { ownedBy: { systemId: () => OWN, scope: () => deriveScope(OWN) } });
 
 test('the scan lists names only: no {{json .}}, which makes docker compute container sizes', async () => {
   rmSync(join(dir, 'ps.log'), { force: true });

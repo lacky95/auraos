@@ -75,7 +75,9 @@ test('F7: an unresolved volume is never replaced by a guessed name; sidecars, bu
     const overridden = new ContainerRunner({
       baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
     });
+    overridden.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
     assert.equal(overridden.sidecarRuntime().appDataVolume, 'explicit_app-data', 'the explicit override is used');
+    assert.equal(overridden.sidecarRuntime().network, 'aura-6cd3d3e7-net', 'D121 O3: the installation network by scope');
   } finally {
     for (const [k, v] of [['AURA_APP_DATA_VOLUME', saved.a], ['AURA_NODE_MODULES_VOLUME', saved.n]]) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
