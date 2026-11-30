@@ -303,6 +303,16 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     <button type="button" data-sel="close" aria-label="Clear selection" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:34px;padding:0 12px;border:0;border-right:1px solid var(--aura-color-border,rgba(0,255,65,0.2));border-radius:0;background:transparent;color:var(--aura-color-primary,#00ff41);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.68rem;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;outline:none;border-right:0;color:var(--aura-color-text-dim,#557755);">✕</button>
   </div>
 
+  <!-- Right-click menu (terminal-menu.ts). Inline styles for the same reason
+       as the selection bar above. -->
+  <div id="term-menu" role="menu" aria-label="Terminal"
+       style="display:none;position:fixed;z-index:48;flex-direction:column;min-width:150px;border:1px solid var(--aura-color-primary,#00ff41);background:var(--aura-color-surface,#0f0f0f);box-shadow:0 6px 20px rgba(0,0,0,0.5);-webkit-user-select:none;user-select:none;">
+    <button type="button" role="menuitem" data-menu="copy" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:30px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--aura-color-primary,#00ff41);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.72rem;text-align:left;cursor:pointer;outline:none;">Copy</button>
+    <button type="button" role="menuitem" data-menu="paste" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:30px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--aura-color-primary,#00ff41);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.72rem;text-align:left;cursor:pointer;outline:none;">Paste</button>
+    <button type="button" role="menuitem" data-menu="all" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:30px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--aura-color-primary,#00ff41);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.72rem;text-align:left;cursor:pointer;outline:none;">Select All</button>
+    <button type="button" role="menuitem" data-menu="dialog" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:30px;padding:0 12px;border:0;border-top:1px solid var(--aura-color-border,rgba(0,255,65,0.2));border-radius:0;background:transparent;color:var(--aura-color-text-dim,#557755);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.72rem;text-align:left;cursor:pointer;outline:none;">Paste dialog…</button>
+  </div>
+
   <!-- Review-before-insert dialog (input-dialog.ts). Opened by the MCP's
        type_text; the agent can also edit / insert / copy / close it. Inline
        styles for the same reason as the lock panel above. -->
@@ -339,6 +349,8 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     import { createLaunchGate } from '../launch-gate';
     import { attachTouchScroll } from '../touch-scroll';
     import { attachTouchSelect } from '../touch-select';
+    import { attachTerminalMenu } from '../terminal-menu';
+    import { osc52Text } from '../osc52';
     import { clipboardSafeText, detectIOS } from '../clipboard-text';
     import { proposeGrid, settleBoxes } from '../fit-model';
     import { createConnection } from '../connection';
@@ -420,6 +432,9 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       fontSize: 14,
       cursorBlink: true,
       allowProposedApi: true,
+      // While a program has mouse tracking on, Shift+drag (Option+drag on a
+      // Mac) still makes a terminal selection the right-click menu can copy.
+      macOptionClickForcesSelection: true,
     });
 
     // ─── One live view per session ───────────────────────────────────────
@@ -789,16 +804,22 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
         if (await touchSelect.copy()) flashSelBar('Copied', () => touchSelect.clear());
         else flashSelBar('No access');
       } else if (act === 'paste') {
-        const pasted = await touchSelect.paste();
-        if (pasted === 'pasted') touchSelect.clear();
-        else if (pasteDialogMode()) { touchSelect.clear(); openPasteDialog(); }
-        else showClipboardHint(pasted);
+        await pasteFromClipboard();
       } else if (act === 'all') {
         touchSelect.selectAll();
       } else if (act === 'close') {
         touchSelect.clear();
       }
     }
+    // Paste the clipboard into the program (selection bar and right-click
+    // menu). Without clipboard access: the paste dialog when chosen, else the hint.
+    async function pasteFromClipboard() {
+      const pasted = await touchSelect.paste();
+      if (pasted === 'pasted') touchSelect.clear();
+      else if (pasteDialogMode()) { touchSelect.clear(); openPasteDialog(); }
+      else showClipboardHint(pasted);
+    }
+
 
     // touch-scroll cancels every touchstart on the terminal (see there), so the
     // browser makes no click of its own: a tap is replayed here. Focus opens
@@ -825,6 +846,77 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     document.getElementById('terminal')?.addEventListener('contextmenu', (e) => {
       if (performance.now() - lastTouchAt < 1500) { e.preventDefault(); e.stopPropagation(); }
     }, { capture: true });
+
+    // Right-click menu (terminal-menu.ts): Paste works the same whether or not
+    // the program has mouse tracking on. Shift + right-click = browser menu.
+    // OSC 52 (osc52.ts): a program with mouse tracking owns the selection and
+    // copies it with OSC 52. Straight to the clipboard, the same way as the
+    // selection bar's Copy (touchSelect.copy): async clipboard, else the
+    // execCommand fallback. A browser that wants a user gesture for either
+    // gets it on the next press in this window (the right-click included).
+    // Kept for the menu's Copy either way.
+    let programCopy = '';
+    let pendingCopy: string | null = null;
+    // The execCommand fallback selects a scratch textarea; give focus back so
+    // typing into the terminal carries on.
+    function copyKeepingFocus(text: string): boolean {
+      const prev = document.activeElement as HTMLElement | null;
+      const ok = copyViaTextarea(text);
+      if (prev && prev !== document.activeElement) prev.focus({ preventScroll: true });
+      return ok;
+    }
+    async function copyText(raw: string): Promise<boolean> {
+      const text = clipboardSafeText(raw, IS_IOS);
+      try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; } }
+      catch { /* not allowed here — try the fallback */ }
+      return copyKeepingFocus(text);
+    }
+    function settle(text: string, ok: boolean) {
+      if (ok && pendingCopy === text) pendingCopy = null;
+    }
+    term.parser.registerOscHandler(52, (data) => {
+      const text = osc52Text(data);
+      if (text !== null) {
+        programCopy = text;
+        pendingCopy = text;
+        void copyText(text).then((ok) => settle(text, ok));
+      }
+      return true;
+    });
+    // Retry inside the gesture. A press: the fallback first, synchronously
+    // (browsers that tie copy to the gesture accept only that), then the async
+    // clipboard. A key: async clipboard only, so focus never moves mid-typing.
+    document.addEventListener('pointerdown', () => {
+      const text = pendingCopy;
+      if (text === null) return;
+      if (copyKeepingFocus(clipboardSafeText(text, IS_IOS))) { settle(text, true); return; }
+      navigator.clipboard?.writeText(clipboardSafeText(text, IS_IOS)).then(() => settle(text, true), () => {});
+    }, { capture: true });
+    document.addEventListener('keydown', () => {
+      const text = pendingCopy;
+      if (text === null) return;
+      navigator.clipboard?.writeText(clipboardSafeText(text, IS_IOS)).then(() => settle(text, true), () => {});
+    }, { capture: true });
+
+    const termMenuEl = document.getElementById('term-menu');
+    if (termMenuEl) {
+      attachTerminalMenu(document.getElementById('terminal')!, termMenuEl, {
+        // The terminal's selection first, else what the program last copied.
+        hasSelection: () => term.hasSelection() || programCopy !== '',
+        programMouse: () => term.modes.mouseTrackingMode !== 'none',
+        keepSelection: () => term.hasSelection(),
+        run: (act) => {
+          if (act === 'dialog') { openPasteDialog(); return; }
+          if (act === 'all') term.selectAll();
+          else if (act === 'paste') void pasteFromClipboard();
+          else {
+            const copied = term.hasSelection() ? touchSelect.copy() : copyText(programCopy);
+            void copied.then((ok) => { if (!ok) showClipboardHint('denied'); });
+          }
+          term.focus();
+        },
+      });
+    }
 
     attachTouchScroll(document.getElementById('terminal'), term, {
       rowHeight: () => cellH || 17,
