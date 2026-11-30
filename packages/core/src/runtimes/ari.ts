@@ -109,7 +109,8 @@ export interface SessionSpec {
   instanceId: string;
   /** `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: a root tab (J.6). */
   kind: 'user' | 'app' | 'root';
-  home: { mode: JumpHomeMode; hostPath: string | null };
+  /** `path`: where the session sees its home (D116: the user's /home/<account>; absent for `app`, which keeps the App Home). */
+  home: { mode: JumpHomeMode; hostPath: string | null; path?: string };
   uid: number;
   gid: number;
   groups: number[];

@@ -39,8 +39,8 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
   const contractCase = caseFactory('homes', gaps);
   const setup = (opts = {}) => {
     const ports = fakes();
-    ports.users.set('default', { uid: 1000, gid: 1000 });
-    ports.users.set('alice', { uid: 100_000, gid: 100_000 });
+    ports.users.set('default', { uid: 1000, gid: 1000, homePath: '/home/owner' });
+    ports.users.set('alice', { uid: 100_000, gid: 100_000, homePath: '/home/alice' });
     return { ports, ...factory(ports, opts) };
   };
   const app = (ports, over = {}) => ({
@@ -109,9 +109,19 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     assert.equal(home.hostPath, join(ports.dataDir, 'aura/home/alice'));
     assert.equal(home.volumeSubpath, 'aura/home/alice');
     assert.deepEqual([home.uid, home.gid], [100_000, 100_000]);
+    assert.equal(home.logicalPath, '/home/alice', 'D116: the user\'s own fixed home path, never /home/aura');
     assert.deepEqual(await resolver.resolve({ ...req, executionContext: 'terminal-session' }), home, 'the alias resolves the same home');
     const ownerHome = await resolver.resolve({ ...req, principal: OWNER, userId: 'default', appIdentity: { uid: 0, gid: 0 }, executionContext: 'user-environment' });
     assert.equal(ownerHome.uid, 1000, 'root only while the owner\'s home awaits its ownership apply; the home is still the owner\'s');
+  });
+
+  contractCase('personal-home-path', 'D116 Q5: a personal home without its assigned home path is refused (no /home/aura fallback); App Homes keep APP_HOME_PATH', async () => {
+    const { resolver, ports } = setup();
+    for (const homePath of [undefined, null, '/home/aura/x', '/etc', '/home/A']) {
+      ports.users.set('nohome', { uid: 100_001, gid: 100_001, homePath });
+      const req = { installationId: 'inst-term', environmentScope: 'global', runtime: ports.caps(), appIdentity: { uid: 100_001, gid: 100_001 }, principal: { userId: 'nohome', role: 'member' }, userId: 'nohome' };
+      await denied(() => resolver.resolve({ ...req, executionContext: 'user-environment' }), 'identity-unresolved');
+    }
   });
 
   contractCase('user-environment-refusals', 'user-environment refusals: no principal, another user, another identity, no namespace isolation', async () => {
@@ -152,7 +162,7 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
   contractCase('jump-ephemeral', 'jump --home ephemeral: a tmpfs home (no path), the user\'s identity, nothing created', async () => {
     const { resolver, ports } = setup();
     const home = await resolver.resolve({ installationId: INST, environmentScope: 'global', executionContext: 'jump', jumpHomeMode: 'ephemeral', runtime: ports.caps(), appIdentity: APP_ID, principal: MEMBER });
-    assert.deepEqual(home, { kind: 'ephemeral', hostPath: null, volumeSubpath: null, logicalPath: '/home/aura', uid: 100_000, gid: 100_000, mode: 0o700 });
+    assert.deepEqual(home, { kind: 'ephemeral', hostPath: null, volumeSubpath: null, logicalPath: '/home/alice', uid: 100_000, gid: 100_000, mode: 0o700 });
     assert.deepEqual(ports.chowns, []);
     assert.equal(existsSync(join(ports.dataDir, 'aura')), false);
   });

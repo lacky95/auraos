@@ -111,6 +111,15 @@ export function registerAdminUsers(admin: Command): void {
       warn('These accounts keep working under the Linux name shown (never renamed automatically). Recommended: give them a new username.');
     });
 
+  user
+    .command('rename <user> <new-username>')
+    .description('Host: rename an account (D116): id, uid, home folder, role and grants stay; new sessions use the new name.')
+    .action(async (ref: string, username: string) => {
+      hostOnly();
+      const r = await call<{ user: { username: string; previous: string }; changed: boolean }>('post', userPath(ref), { action: 'rename', username });
+      ok(r.changed ? `${r.user.previous} is now ${r.user.username} (new sessions use the new name)` : `${r.user.username}: no change`);
+    });
+
   for (const action of ['disable', 'enable'] as const) {
     user
       .command(`${action} <user>`)

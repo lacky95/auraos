@@ -275,7 +275,7 @@ test('privateHomeTeardown L5: revoke stops the user\'s private instances and end
 const userEnvDeps = {
   isUserEnvironment,
   ownerId: OWNER,
-  account: async (u) => ({ username: u === OWNER ? 'lukas' : u, disabled: false }),
+  account: async (u) => ({ username: u === OWNER ? 'lukas' : u, disabled: false, homePath: `/home/${u === OWNER ? 'lukas' : u}` }),
   identity: async (u) => (u === OWNER ? { uid: 1000, gid: 1000, state: 'active' } : { uid: 100001, gid: 100001, state: 'active' }),
 };
 const appBase = { identityFor: async () => ({ uid: 200001, gid: 200001, range: 'app' }) };
@@ -284,7 +284,7 @@ test('identity (A): a private start runs as its user (userApp), an app start kee
   const p = sessionHostIdentityProvider(appBase, userEnvDeps);
   assert.deepEqual(await p.identityFor({ appId: APP, installationId: INSTALL, runAs: 'app', userId: OWNER }), { uid: 200001, gid: 200001, range: 'app' });
   assert.deepEqual(await p.identityFor({ appId: APP, installationId: INSTALL, runAs: 'app', userId: OWNER, homeEnvironment: 'private' }),
-    { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas', userApp: true });
+    { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas', home: '/home/lukas', userApp: true });
   await assert.rejects(p.identityFor({ appId: APP, installationId: INSTALL, runAs: 'root', userId: OWNER, homeEnvironment: 'private' }), /root installation/);
   await assert.rejects(p.identityFor({ appId: APP, installationId: INSTALL, runAs: 'app', homeEnvironment: 'private' }), /for nobody/);
   // The Terminal is unchanged: a session host, no userApp.
@@ -297,14 +297,14 @@ test('identity (A): a private start runs as its user (userApp), an app start kee
 
 test('identity (A): a userApp container runs as the user with no capability, never the Terminal launcher\'s root', () => {
   const opts = { appDataVolume: 'vol', instanceId: `${APP}-1` };
-  const user = { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas', userApp: true };
+  const user = { uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas', home: '/home/lukas', userApp: true };
   const argv = containerIdentityArgs(user, opts);
   assert.deepEqual(argv.slice(0, 6), ['--user', '1000:1000', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']);
   assert.ok(!argv.includes('SETUID') && !argv.includes('0:0'));
   assert.ok(argv.includes('AURA_RUN_AS=user'));
   assert.ok(!renderIdentityFiles(user, INSTALL).passwd.includes('aura-terminal'), 'no Terminal service account');
   // The Terminal session host is byte-identical to before.
-  const host = containerIdentityArgs({ uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas' }, opts);
+  const host = containerIdentityArgs({ uid: 1000, gid: 1000, range: 'owner', userId: OWNER, account: 'lukas', home: '/home/lukas' }, opts);
   assert.deepEqual(host.slice(0, 8), ['--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'SETUID', '--cap-add', 'SETGID']);
   // An owner-environment sidecar of it runs as the user too (B12 base).
   assert.deepEqual(sidecarIdentityArgs({ image: 'ghcr.io/x/term', inheritHome: true }, user, { ...opts, baseImage: 'aura-base' }),
@@ -313,7 +313,7 @@ test('identity (A): a userApp container runs as the user with no capability, nev
 
 test('home (A): a private start resolves its user\'s Private Home as that user; never another user\'s; PRoot refused', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-p9h-'));
-  const r = kernelHomeResolver({ dataDir, userIdentity: async () => ({ uid: 1000, gid: 1000 }), mayJumpApp: async () => false, chown: () => undefined });
+  const r = kernelHomeResolver({ dataDir, userIdentity: async () => ({ uid: 1000, gid: 1000, homePath: '/home/lukas' }), mayJumpApp: async () => false, chown: () => undefined });
   const req = {
     installationId: INSTALL, environmentScope: 'global', executionContext: 'user-environment', userId: OWNER,
     principal: { userId: OWNER, role: 'owner' }, appIdentity: { uid: 1000, gid: 1000 }, runtime: CONTAINER_CAPS,

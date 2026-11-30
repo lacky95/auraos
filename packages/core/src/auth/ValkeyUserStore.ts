@@ -46,12 +46,20 @@ import {
   type PasswordPolicy, type PasswordRule,
 } from './passwordPolicy.js';
 import type { ChangeAttribution, UserRole } from './types.js';
-import { LEGACY_USERNAME_PATTERN, normalizeUsername, validateNewUsername } from '../identity/usernamePolicy.js';
+import { LEGACY_USERNAME_PATTERN, linuxAccountName, normalizeUsername, validateNewUsername } from '../identity/usernamePolicy.js';
 
 export const userRecordKey = (userId: string): string => `user:${userId}`;
 export const OWNER_RECORD_KEY = userRecordKey(DEFAULT_OWNER_ID);
 /** The username index (I.2): authentication's one lookup from a name to an id. */
 export const usernameIndexKey = (username: string): string => `ident:username:${username}`;
+/**
+ * D116 Q7: a personal home path (`/home/<segment>`) and the account it is assigned to. Written once at
+ * creation (or by the boot migration), never moved by a rename, never deleted except by an explicit
+ * authorized release; independent of the username index.
+ */
+export const homePathIndexKey = (segment: string): string => `ident:home:${segment}`;
+/** D116: the user's assigned personal home path, `<path>\n<mac>` (MAC'd with the identity key). */
+export const userHomeKey = (userId: string): string => `ident:user:home:${userId}`;
 /** Reserved: a retired user id, never handed out again. Nothing writes it in Phase 5. */
 export const userTombstoneKey = (userId: string): string => `ident:user:tomb:${userId}`;
 /** The profile record (D46), versioned. Not sealed: it holds nothing that grants anything. */
@@ -89,14 +97,41 @@ const CREATE_ACCOUNT = `
 local holder = redis.call('GET', KEYS[2])
 if holder and holder ~= ARGV[2] then return {'existing', holder} end
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 then return {'collision'} end
+local home = redis.call('GET', KEYS[4])
+if home and home ~= ARGV[2] then return {'home-taken', home} end
 redis.call('SET', KEYS[1], ARGV[1])
 redis.call('SET', KEYS[2], ARGV[2])
+redis.call('SET', KEYS[4], ARGV[2])
+redis.call('SET', KEYS[5], ARGV[3])
 return {'ok'}
+`;
+/**
+ * D116 Q4/Q6: a rename. KEYS: record, new name's index, old name's index; ARGV: the record as read,
+ * the re-sealed record, the id. {'ok'} | {'taken'} (another account holds the name) | {'conflict'}
+ * (the record changed). The old name is free at once (no tombstone, Q6); the home path is untouched.
+ */
+const RENAME_ACCOUNT = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'conflict'} end
+local holder = redis.call('GET', KEYS[2])
+if holder and holder ~= ARGV[3] then return {'taken'} end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('SET', KEYS[2], ARGV[3])
+if KEYS[3] ~= KEYS[2] and redis.call('GET', KEYS[3]) == ARGV[3] then redis.call('DEL', KEYS[3]) end
+return {'ok'}
+`;
+/** D116 boot migration: a home path for an account that has none. KEYS: index, user home; ARGV: id, entry. */
+const ASSIGN_HOME = `
+if redis.call('EXISTS', KEYS[2]) == 1 then return 'has' end
+local holder = redis.call('GET', KEYS[1])
+if holder and holder ~= ARGV[1] then return 'taken' end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[2], ARGV[2])
+return 'ok'
 `;
 
 export class UserStoreError extends Error {
   constructor(
-    readonly code: 'invalid-username' | 'invalid-password' | 'invalid-policy' | 'invalid-role',
+    readonly code: 'invalid-username' | 'home-path-taken' | 'username-taken' | 'invalid-password' | 'invalid-policy' | 'invalid-role',
     message: string,
     /** For `invalid-password`: the rule the password broke. */
     readonly rule?: PasswordRule,
@@ -225,6 +260,13 @@ export function generateUserId(now: number = Date.now()): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+/** D116: a personal home path, `/home/<one segment>`. */
+const HOME_PATH_RE = /^\/home\/[a-z_][a-z0-9_-]{0,31}$/;
+
+function homeTaken(username: string): UserStoreError {
+  return new UserStoreError('home-path-taken', `the home path /home/${username} is assigned to another account; choose another username`);
+}
+
 function assertNewUsername(raw: unknown): string {
   const c = validateNewUsername(raw);
   if (!c.ok) throw new UserStoreError('invalid-username', c.message);
@@ -335,6 +377,32 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     const key = deriveIdentitySubkey(this.identityKeyFile, 'user-record');
     const canonical = JSON.stringify([OWNER_RECORD_KEY, u.id, u.username, u.passwordHash, u.role, u.createdAt, u.disabled]);
     return createHmac('sha256', key).update(canonical).digest();
+  }
+
+  /** D116: a personal home path entry, bound to its account by a MAC (a Valkey writer can't move it). */
+  private homeEntry(userId: string, path: string): string {
+    return `${path}\n${this.homeMac(userId, path)}`;
+  }
+
+  private homeMac(userId: string, path: string): string {
+    const key = deriveIdentitySubkey(this.identityKeyFile, 'user-home');
+    return createHmac('sha256', key).update(JSON.stringify([userHomeKey(userId), userId, path])).digest('base64url');
+  }
+
+  /**
+   * D116: the account's assigned personal home path (`/home/<segment>`, fixed at creation, never
+   * moved by a rename), or null when none is assigned or its entry does not verify (fail closed).
+   */
+  async homePathOf(userId: string): Promise<string | null> {
+    if (typeof userId !== 'string' || !USER_ID_PATTERN.test(userId)) return null;
+    const raw = await this.redis().get(userHomeKey(userId));
+    if (!raw) return null;
+    const [path, mac] = raw.split('\n');
+    if (!path || !mac || !HOME_PATH_RE.test(path)) return null;
+    let want: string;
+    try { want = this.homeMac(userId, path); } catch { return null; }
+    const a = Buffer.from(mac); const b = Buffer.from(want);
+    return a.length === b.length && timingSafeEqual(a, b) ? path : null;
   }
 
   private seal(u: StoredUser): string {
@@ -470,8 +538,10 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       id: DEFAULT_OWNER_ID, username, passwordHash: await hashPassword(input.password),
       role: 'owner', createdAt: this.now(), disabled: false, externalIdentities: [],
     };
-    const out = await this.redis().eval(CREATE_ACCOUNT, 3,
-      OWNER_RECORD_KEY, usernameIndexKey(username), userTombstoneKey(DEFAULT_OWNER_ID), this.seal(user), DEFAULT_OWNER_ID) as string[];
+    const out = await this.redis().eval(CREATE_ACCOUNT, 5,
+      OWNER_RECORD_KEY, usernameIndexKey(username), userTombstoneKey(DEFAULT_OWNER_ID), homePathIndexKey(username), userHomeKey(DEFAULT_OWNER_ID),
+      this.seal(user), DEFAULT_OWNER_ID, this.homeEntry(DEFAULT_OWNER_ID, `/home/${username}`)) as string[];
+    if (out[0] === 'home-taken') throw homeTaken(username);
     return out[0] === 'ok' ? accountOf(user) : null;
   }
 
@@ -499,8 +569,10 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
         id: generateUserId(), username, passwordHash: null,
         role: 'member', createdAt: this.now(), disabled: false, externalIdentities: [],
       };
-      const out = await this.redis().eval(CREATE_ACCOUNT, 3,
-        userRecordKey(user.id), usernameIndexKey(username), userTombstoneKey(user.id), this.seal(user), user.id) as string[];
+      const out = await this.redis().eval(CREATE_ACCOUNT, 5,
+        userRecordKey(user.id), usernameIndexKey(username), userTombstoneKey(user.id), homePathIndexKey(username), userHomeKey(user.id),
+        this.seal(user), user.id, this.homeEntry(user.id, `/home/${username}`)) as string[];
+      if (out[0] === 'home-taken') throw homeTaken(username);
       if (out[0] === 'existing') {
         const existing = await this.getUser(out[1]!);
         if (!existing) throw new Error('the username index names an account that does not verify');
@@ -515,7 +587,69 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   }
 
   /**
-   * Disable or enable an account (D82). Disabling takes effect on the next
+   * D116 Q4/Q6: rename an account (the one Identity operation behind the self-service route, Settings
+   * and `aura admin user rename`). The new name passes the one username policy and must be free;
+   * the old one is free again at once. Changes the username (and with it the Linux account name,
+   * passwd/group name, USER and LOGNAME of NEW sessions); never the id, uid/gid, home path,
+   * storage, role, grants, credentials or audit history. Atomic; audited. Running sessions keep
+   * the environment they were started with.
+   */
+  async renameUser(userId: string, rawName: unknown, by: ChangeAttribution): Promise<{ ok: true; user: UserAccount; changed: boolean } | { ok: false; reason: 'no-user' | 'conflict' }> {
+    const username = assertNewUsername(rawName);
+    const r = this.redis();
+    const key = userRecordKey(userId);
+    const raw = typeof userId === 'string' && USER_ID_PATTERN.test(userId) ? await r.get(key) : null;
+    const found = raw ? this.unseal(key, raw) : null;
+    if (!raw || !found) return { ok: false, reason: 'no-user' };
+    if (found.username === username) return { ok: true, user: accountOf(found), changed: false };
+    const next: StoredUser = { ...found, username };
+    const out = await r.eval(RENAME_ACCOUNT, 3, key, usernameIndexKey(username), usernameIndexKey(found.username), raw, this.seal(next), userId) as string[];
+    if (out[0] === 'taken') throw new UserStoreError('username-taken', `the username "${username}" is taken; choose another username`);
+    if (out[0] !== 'ok') return { ok: false, reason: 'conflict' };
+    this.epoch += 1;
+    await this.record({ by, action: IDENTITY_AUDIT_ACTIONS.userRenamed, target: `user:${userId}`, detail: { from: found.username, to: username } });
+    return { ok: true, user: accountOf(next), changed: true };
+  }
+
+  /**
+   * D116 Q4: a user renames their own account, confirmed with their password (fresh authentication,
+   * rate limited like a sign-in). `invalid` covers a wrong password and a disabled account alike.
+   */
+  async renameOwnAccount(
+    userId: string, password: string, rawName: unknown, opts: { rateLimitKey?: string } = {},
+  ): Promise<{ ok: true; user: UserAccount; changed: boolean } | { ok: false; reason: 'invalid' | 'rate-limited' | 'no-user' | 'conflict' }> {
+    const user = await this.getUser(userId);
+    if (!user || user.disabled) return { ok: false, reason: 'invalid' };
+    // The new name is checked first: a refused name costs no password attempt.
+    assertNewUsername(rawName);
+    const check = await this.verifyPassword(user.username, password, opts);
+    if (!check.ok) return { ok: false, reason: check.reason };
+    if (check.user.id !== userId) return { ok: false, reason: 'invalid' };
+    return this.renameUser(userId, rawName, userAttribution({ userId }));
+  }
+
+  /**
+   * D116 boot migration (idempotent): every verifying account without a personal home path gets
+   * `/home/<its Linux account name>` (the username, or `user-<uid>` for a legacy name, Q2). A path
+   * held by another account is never shared: that account stays without one (its sessions fail
+   * closed) and is counted in `conflicts`.
+   */
+  async migrateHomePaths(uidOf: (userId: string) => Promise<number | null>): Promise<{ assigned: number; conflicts: number; unresolved: number }> {
+    const out = { assigned: 0, conflicts: 0, unresolved: 0 };
+    const r = this.redis();
+    for (const u of await this.listUsers()) {
+      if (await r.exists(userHomeKey(u.id))) continue;
+      const uid = await uidOf(u.id);
+      let segment: string;
+      try { segment = linuxAccountName({ username: u.username, uid: uid ?? -1 }).name; } catch { out.unresolved++; continue; }
+      const res = await r.eval(ASSIGN_HOME, 2, homePathIndexKey(segment), userHomeKey(u.id), u.id, this.homeEntry(u.id, `/home/${segment}`));
+      if (res === 'ok') out.assigned++;
+      else if (res === 'taken') out.conflicts++;
+    }
+    return out;
+  }
+
+ Disabling takes effect on the next
    * request everywhere (the per-request checks read the record) and revokes
    * the user's login sessions and shell screens (D87 B1). Deletes nothing. The owner is never disabled
    * (break-glass). Audited by id.
@@ -595,6 +729,16 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       const found = this.unsealPolicy(policy);
       if (found) await swap(PASSWORD_POLICY_KEY, policy, next.sealPolicy(found));
       else if (next.unsealPolicy(policy)) counts.rekeyed++;
+      else counts.unverified++;
+    }
+    // D116: the personal home path entries are MAC'd with the identity key too.
+    for (const key of await this.scanKeys('ident:user:home:*')) {
+      const userId = key.slice('ident:user:home:'.length);
+      const raw = await r.get(key);
+      if (!raw) continue;
+      const path = await this.homePathOf(userId);
+      if (path) await swap(key, raw, next.homeEntry(userId, path));
+      else if (await next.homePathOf(userId)) counts.rekeyed++;
       else counts.unverified++;
     }
     return counts;

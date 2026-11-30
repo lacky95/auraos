@@ -96,6 +96,22 @@ export async function listUsers(ctx: Ctx): Promise<Response> {
 }
 
 /**
+ * D116 Q4: the host operator renames an account (`aura admin user rename`): the same Identity
+ * operation as the self-service route (one policy, atomic, audited); id, uid/gid, home path,
+ * role and grants stay. Existing sessions keep their environment; new ones use the new name.
+ */
+async function renameAccount(account: core.UserAccount, username: unknown): Promise<Response> {
+  let r: Awaited<ReturnType<ReturnType<typeof core.getAuthServices>['users']['renameUser']>>;
+  try { r = await core.getAuthServices().users.renameUser(account.id, username, core.operatorAttribution()); }
+  catch (err) {
+    if (err instanceof core.UserStoreError) return json({ error: err.code, message: err.message }, err.code === 'invalid-username' ? 400 : 409);
+    throw err;
+  }
+  if (!r.ok) return json({ error: r.reason }, r.reason === 'no-user' ? 404 : 409);
+  return json({ ok: true, user: { id: account.id, username: r.user.username, previous: account.username }, changed: r.changed });
+}
+
+/**
  * D116 Q2: the Linux account the user has in personal environments: the username, or the legacy
  * compatibility name `user-<uid>` (with why), or `null` when none is safe (their sessions fail closed).
  */
@@ -131,9 +147,10 @@ export async function setUserStatus(ctx: Ctx): Promise<Response> {
   const b = await body(ctx);
   if (b instanceof Response) return b;
   const action = b['action'];
-  if (action !== 'disable' && action !== 'enable') return json({ error: 'invalid-request', message: 'expected { action: "disable" | "enable" }' }, 400);
+  if (action !== 'disable' && action !== 'enable' && action !== 'rename') return json({ error: 'invalid-request', message: 'expected { action: "disable" | "enable" | "rename" }' }, 400);
   const account = await accountOf(ctx.params['id']);
   if (!account) return json({ error: 'no-user' }, 404);
+  if (action === 'rename') return renameAccount(account, b['username']);
   const disabled = action === 'disable';
   const r = await core.getAuthServices().users.setDisabled(account.id, disabled, core.operatorAttribution());
   if (!r.ok) {

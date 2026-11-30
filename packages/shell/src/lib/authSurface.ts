@@ -450,7 +450,7 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   if (!(await svc.setupTickets.claim(code, 'setup'))) return setupRejected();
   let owner: UserAccount | null;
   try { owner = await svc.users.createOwner({ username, password }); }
-  catch (err) { return policyError(err); }
+  catch (err) { return usernameError(err); }
   if (!owner) return setupRejected();
   // The code came from the host, so the operator is the actor.
   await audit(svc, 'setup', () => core.operatorAttribution(), `user:${owner.id}`);
@@ -571,6 +571,59 @@ export function authChangePassword(ctx: AuthContext, deps: AuthSurfaceDeps = def
     } catch (err) { return policyError(err); }
     return result.ok ? json({ ok: true }) : credentialRefused(result.reason);
   });
+}
+
+/**
+ * D116 Q4: a user renames their own account, confirmed with their password (fresh authentication):
+ *   the shell's own document with a login session   Settings → Account through the shell's dialog
+ *   the user's own System Terminal (its instance)    `aura user rename` (the CLI asks for the password)
+ * Any other app instance is refused, password or not. The one Identity operation
+ * (`ValkeyUserStore.renameOwnAccount`) validates, renames atomically and audits.
+ */
+export async function authRenameUsername(ctx: AuthContext, deps: AuthSurfaceDeps = defaultDeps()): Promise<Response> {
+  const rename = async (svc: AuthSurfaceServices, body: Body, userId: string): Promise<Response> => {
+    const { current: password, username } = body;
+    if (typeof password !== 'string' || typeof username !== 'string') return json({ error: 'invalid-request' }, 400);
+    let result: Awaited<ReturnType<AuthSurfaceServices['users']['renameOwnAccount']>>;
+    try {
+      result = await svc.users.renameOwnAccount(userId, password, username, { rateLimitKey: clientRateKey(ctx, deps.env) });
+    } catch (err) { return usernameError(err); }
+    if (!result.ok) return result.reason === 'invalid' || result.reason === 'rate-limited' || result.reason === 'conflict' ? credentialRefused(result.reason) : json({ error: result.reason }, 404);
+    return json({ ok: true, username: result.user.username, changed: result.changed });
+  };
+  if (/^bearer\s/i.test(ctx.request.headers.get('authorization') ?? '')) {
+    const p = await authenticate(ctx.request);
+    if (p instanceof Response) return p;
+    const userId = await terminalUser(p);
+    if (!userId) return json({ error: 'forbidden', message: 'only your own System Terminal (or the desktop) may rename your account' }, 403);
+    let body: Body | Response;
+    try { body = await readBody(ctx.request); } catch { return json({ error: 'invalid-request' }, 400); }
+    if (body instanceof Response) return body;
+    const parsed = body;
+    return guarded(deps, (svc) => rename(svc, parsed, userId));
+  }
+  return shellOnly(ctx, deps, async (svc, body, scheme) => {
+    const current = await currentSession(ctx, svc, scheme);
+    if (!current) return loginRequired();
+    return rename(svc, body, current.user.id);
+  });
+}
+
+/** The user whose own System Terminal instance this principal is; null for anything else. */
+async function terminalUser(p: CallerPrincipal): Promise<string | null> {
+  if (p.kind !== 'instance') return null;
+  const { SESSION_HOST_APPS } = await import('../../server/session-hosts.mjs');
+  let inst: { appId?: string; owner?: string } | undefined;
+  try { inst = core.getAppManager().getInstance(p.instanceId) as typeof inst; } catch { inst = undefined; }
+  return inst && inst.appId === p.appId && SESSION_HOST_APPS.has(p.appId) && inst.owner ? inst.owner : null;
+}
+
+/** A refused username (D116 Q3/Q6/Q7): the one policy's clear message, never a suggested name. */
+export function usernameError(err: unknown): Response {
+  if (err instanceof core.UserStoreError && (err.code === 'invalid-username' || err.code === 'username-taken' || err.code === 'home-path-taken')) {
+    return json({ error: err.code, message: err.message }, err.code === 'invalid-username' ? 400 : 409);
+  }
+  return policyError(err);
 }
 
 /** The owner sets the password policy, confirmed with the password in the shell's dialog. */

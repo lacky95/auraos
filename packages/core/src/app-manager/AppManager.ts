@@ -62,7 +62,7 @@ import { AuraError } from '../errors/auraError.js';
 import type { SetupEngine, SetupGateDecision } from '../setup/ports.js';
 import type { AuthServices } from '../auth/services.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
-import { HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
+import { APP_HOME_PATH, HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
 import { kernelHomeResolver } from '../homes/HomeResolver.js';
 import { isUserEnvironment, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { requirePrivateHomeIsolation } from './privateHomeNetwork.js';
@@ -483,8 +483,11 @@ export class AppManager {
     // D65: the kernel Home Resolver. App Homes for app processes, a Private Home only for a user's own session.
     this.homes      = opts.homes ?? kernelHomeResolver({
       dataDir: opts.dataDir,
-      userIdentity: async (userId) => this.auth().identity.getUser(userId)
-        .then((r) => (r && r.state === 'active' ? { uid: r.uid, gid: r.gid } : null)),
+      // D116: with the user's fixed personal home path (/home/<linux account>), never a constant.
+      userIdentity: async (userId) => {
+        const r = await this.auth().identity.getUser(userId);
+        return r && r.state === 'active' ? { uid: r.uid, gid: r.gid, homePath: await this.auth().users.homePathOf(userId) } : null;
+      },
       mayJumpApp: async (p, installationId) => !!(await this.auth().grants
         .get({ kind: 'user', id: p.userId }, appJumpPermission(installationId))),
     });
@@ -495,7 +498,11 @@ export class AppManager {
       {
         isUserEnvironment,
         ownerId: DEFAULT_OWNER_ID,
-        account: async (userId) => this.auth().users.getUser(userId),
+        account: async (userId) => {
+          const users = this.auth().users;
+          const u = await users.getUser(userId);
+          return u ? { ...u, homePath: await users.homePathOf(userId) } : null;
+        },
         identity: async (userId) => this.auth().identity.ensureUser(userId),
       },
     );
@@ -2904,7 +2911,7 @@ export class AppManager {
     // container, so the infrastructure defaults this instance was started with (and whose render it
     // has mounted) come along; an instance adopted after a shell restart gets them at its next start.
     // Non-secret only; a user's own credentials stay theirs (BT-I).
-    const base = { ...infraEnvFor(this.instanceInfra?.get(instanceId)), HOME: '/home/aura', SHELL: '/bin/bash', TMPDIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
+    const base = { ...infraEnvFor(this.instanceInfra?.get(instanceId)), HOME: APP_HOME_PATH, SHELL: '/bin/bash', TMPDIR: '/run/aura-session', AURA_SESSION_HOME: req.mode };
     const files = (accounts: PasswdEntry[]) => ({
       passwd: renderPasswd(BASE_PASSWD, accounts),
       group: renderGroup(BASE_GROUP, accounts.map((a) => ({ name: a.name, gid: a.gid }))),
@@ -2937,8 +2944,8 @@ export class AppManager {
       }
       const home = await this.homes.resolve({ ...homeReq, executionContext: 'user-environment' });
       return {
-        kind: 'root', home: { mode: 'private', hostPath: home.hostPath }, uid: 0, gid: 0, groups: [],
-        env: { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
+        kind: 'root', home: { mode: 'private', hostPath: home.hostPath, path: home.logicalPath }, uid: 0, gid: 0, groups: [],
+        env: { ...base, HOME: home.logicalPath, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
       };
     }
 
@@ -2959,13 +2966,14 @@ export class AppManager {
     if (id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', 'a user identity is never root');
     // The same passwd name as the user's own Terminal (stream T: the username, else user-<uid>).
     const name = identityAccountName({ ...id, range: user.userId === DEFAULT_OWNER_ID ? 'owner' : 'user', userId: user.userId }, null);
-    const accounts: PasswdEntry[] = [...appAccount.filter((a) => a.uid !== id.uid), { name, uid: id.uid, gid: id.gid, gecos: 'AuraOS user' }];
+    // D116: the user's own home path (/home/<linux account>) is the pw_dir, HOME and the session's mount target.
+    const accounts: PasswdEntry[] = [...appAccount.filter((a) => a.uid !== id.uid), { name, uid: id.uid, gid: id.gid, gecos: 'AuraOS user', home: home.logicalPath }];
     return {
-      kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? home.hostPath : null },
+      kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? home.hostPath : null, path: home.logicalPath },
       // Owner answer 2: only the user's own group. Jump authorization never implies the app's group;
       // --home app is the way to act as the app, and authorized access to app files is a mount (D80, 5b).
       uid: id.uid, gid: id.gid, groups: [id.gid],
-      env: { ...base, USER: name, LOGNAME: name }, ...files(accounts), userId: user.userId,
+      env: { ...base, HOME: home.logicalPath, USER: name, LOGNAME: name }, ...files(accounts), userId: user.userId,
     };
   }
 

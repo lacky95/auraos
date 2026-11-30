@@ -42,6 +42,8 @@ export const IDENTITY_AUDIT_ACTIONS = {
   sessionsRevoked: 'auth.sessions-revoked',
   // I.2 (D82): member accounts. Created and disabled only by the host operator (5-main).
   userCreated: 'auth.user-created',
+  /** D116 Q4: a username changed (by id; `detail` names the old and new name). */
+  userRenamed: 'auth.user-renamed',
   userDisabled: 'auth.user-disabled',
   userEnabled: 'auth.user-enabled',
   /** D82 disable: the user's Terminal instances and jump sessions ended (kernel `endUserSessions`). */

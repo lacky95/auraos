@@ -31,8 +31,9 @@
  *      hidepid=invisible on the app's /proc (the app never sees a session);
  *   3  unshare(CLONE_NEWNS), / made rslave: binds added to the app later
  *      still arrive, nothing from the session goes back;
- *   4  the home: private = the cloned Private Home on /home/aura, ephemeral =
- *      a tmpfs, app = the app's own App Home (nothing to do);
+ *   4  the home (D116): private = a tmpfs /home holding only the cloned Private Home at the
+ *      user's /home/<account> (homeTarget), ephemeral = a tmpfs there,
+ *      app = the app's own App Home (nothing to do);
  *   5  /run/aura-session (tmpfs, the session's TMPDIR); the session's passwd
  *      and group bound read-only over /etc/passwd and /etc/group; a root
  *      session also gets the Docker socket and the docker CLI (J.6);
@@ -298,7 +299,7 @@ enum { KIND_USER, KIND_APP, KIND_ROOT };
 enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL };
 
 struct spec {
-  const char *sid, *container, *cwd, *passwd, *group, *home_path, *socket, *docker_cli;
+  const char *sid, *container, *cwd, *passwd, *group, *home_path, *home_target, *socket, *docker_cli;
   pid_t pid;
   int kind, home, tty;
   uid_t uid;
@@ -322,6 +323,19 @@ static int valid_abs_path(const char *s) {
   return !(n >= 3 && !strcmp(s + n - 3, "/..")) && !(n >= 2 && !strcmp(s + n - 2, "/."));
 }
 
+/* D116: /home/<one Linux account name>: [a-z_][a-z0-9_-]{0,31}. */
+static int valid_home_target(const char *p) {
+  if (!p || strncmp(p, "/home/", 6)) return 0;
+  const char *n = p + 6;
+  size_t len = strlen(n);
+  if (len < 1 || len > 32 || !(islower((unsigned char)n[0]) || n[0] == '_')) return 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)n[i];
+    if (!(islower(c) || isdigit(c) || c == '_' || c == '-')) return 0;
+  }
+  return 1;
+}
+
 static void read_spec(const char *json, struct spec *sp) {
   memset(sp, 0, sizeof *sp);
   jp = json;
@@ -341,6 +355,9 @@ static void read_spec(const char *json, struct spec *sp) {
   if (sp->home < 0) { errno = 0; die("spec: unknown home %s", home); }
   sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE);
   if (sp->home == HOME_PRIVATE && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
+  /* D116: where a personal session sees its home, the user's own /home/<account> (no /home/aura fallback). */
+  sp->home_target = jstr(o, "homeTarget", sp->home != HOME_APP);
+  if (sp->home != HOME_APP && !valid_home_target(sp->home_target)) { errno = 0; die("spec: homeTarget must be /home/<account>"); }
   sp->uid = (uid_t)jnum(o, "uid", 0, 0x7ffffffe);
   sp->gid = (gid_t)jnum(o, "gid", 0, 0x7ffffffe);
   jv *g = jget(o, "groups");
@@ -620,13 +637,20 @@ static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
   if (unshare(CLONE_NEWNS) < 0) die("a mount namespace of its own");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) < 0) die("make / rslave");
 
+  if (sp->home != HOME_APP) {
+    /* D116: the session's own /home: a root-owned tmpfs holding only this user's home at
+     * /home/<account> (the app's App Home at /home/aura is not visible here, as before). */
+    if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
+    tmpfs_on("/home", "0755", 0, 0, "1m", 0);
+    if (mkdir(sp->home_target, 0755) < 0) die("%s", sp->home_target);
+  }
   if (sp->home == HOME_PRIVATE) {
-    int target = open_target("/home/aura", 1);
+    int target = open_target(sp->home_target, 1);
     attach(pn->home_tree, target, "the Private Home");
     close(target);
     pn->home_tree = -1;
   } else if (sp->home == HOME_EPHEMERAL) {
-    tmpfs_on("/home/aura", "0700", sp->uid, sp->gid, "512m", 0);
+    tmpfs_on(sp->home_target, "0700", sp->uid, sp->gid, "512m", 0);
   }
 
   /* /run/aura-session: an empty root-owned mount point in the app (created once), a tmpfs in the session. */
@@ -785,8 +809,9 @@ static void drop(const struct spec *sp, const struct pinned *pn) {
 }
 
 static void run_command(const struct spec *sp) {
-  if (sp->cwd && chdir(sp->cwd) < 0 && chdir("/home/aura") < 0 && chdir("/") < 0) die("chdir");
-  if (!sp->cwd && chdir("/home/aura") < 0 && chdir("/") < 0) die("chdir");
+  const char *home = sp->home_target ? sp->home_target : "/home/aura"; /* an app session: its App Home */
+  if (sp->cwd && chdir(sp->cwd) < 0 && chdir(home) < 0 && chdir("/") < 0) die("chdir");
+  if (!sp->cwd && chdir(home) < 0 && chdir("/") < 0) die("chdir");
   execvpe(sp->argv[0], sp->argv, sp->env);
   fprintf(stderr, "aura-session-enter: %s: %s\n", sp->argv[0], strerror(errno));
   _exit(errno == ENOENT ? 127 : 126);

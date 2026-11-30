@@ -103,6 +103,15 @@ const MAX = 128;
           The password is typed only into AuraOS's own dialog, never into this page. Changing it signs out
           your other sessions; this one stays.
         </p>
+        <form class="acc-rename" id="form-rename">
+          <label for="acc-new-username">New username</label>
+          <input id="acc-new-username" type="text" autocomplete="off" spellcheck="false" maxlength="32" />
+          <button class="btn" id="btn-rename" type="submit">CHANGE USERNAME…</button>
+        </form>
+        <p class="acc-note">
+          Your id, home folder, files, permissions and sessions stay; new sessions use the new name. You confirm
+          with your password in AuraOS's own dialog.
+        </p>
       </section>
 
       <section class="acc-section">
@@ -203,7 +212,7 @@ const MAX = 128;
     </div>
   </main>
 
-  <footer class="settings-foot">PROVIDER · /api/auth/account · /api/admin/credentials · /api/user/me · /api/user/me/profile · /api/auth/password-policy · /api/admin/security-options · /api/auth/sessions/revoke-others</footer>
+  <footer class="settings-foot">PROVIDER · /api/auth/account · /api/auth/username · /api/admin/credentials · /api/user/me · /api/user/me/profile · /api/auth/password-policy · /api/admin/security-options · /api/auth/sessions/revoke-others</footer>
 
   <script is:inline define:vars={{ MIN, MAX }}>
     (() => {
@@ -359,6 +368,7 @@ const MAX = 128;
         unchanged: 'Nothing changed.',
         'invalid-policy': 'Those rules are out of range.',
         unavailable: 'AuraOS could not read the password rules. Try again.',
+        'invalid-username': 'Choose another username.',
       };
       /** Settings asks; the shell's dialog takes the password and answers {ok, error?}. */
       function askShell(type, extra) {
@@ -376,6 +386,17 @@ const MAX = 128;
           window.auraOs.postToShell({ type, requestId, ...extra });
         });
       }
+
+      // D116 Q4: the new name goes to the shell's dialog, which takes the password; the server's one policy decides.
+      $('form-rename').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const username = $('acc-new-username').value.trim();
+        if (!username) return;
+        const r = await askShell('aura.account.username.request', { username });
+        if (r.ok) { setStatus('Username changed. New sessions use the new name.'); $('acc-new-username').value = ''; }
+        else if (r.error && ERRORS[r.error] !== '') setStatus(ERRORS[r.error] ?? `ERROR — ${r.error}`, 'error');
+        await loadAccount();
+      });
 
       $('btn-password').addEventListener('click', async () => {
         const r = await askShell('aura.account.password.request', {});

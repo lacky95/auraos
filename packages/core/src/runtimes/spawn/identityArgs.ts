@@ -11,7 +11,7 @@
  *   --user <uid>:<gid>                    never root; no `--group-add`
  *   --cap-drop ALL                        no capability at all (D89's NET_RAW drop stays)
  *   --security-opt no-new-privileges      setuid binaries of the image (su, mount, passwd) gain nothing
- *   /etc/passwd, /etc/group read-only     rendered per instance (`app-<id>`, `pw_dir=/home/aura`), so
+ *   /etc/passwd, /etc/group read-only     rendered per instance (`app-<id>`, `pw_dir=APP_HOME_PATH`), so
  *                                         git, ssh and `id` know the account
  *   AURA_RUN_AS=app                       for the start shell's messages only; it decides by `id -u`
  *   ASTRO_TELEMETRY_DISABLED=1            no telemetry state in the App Home, and no first-run prompt
@@ -23,7 +23,7 @@
  * SETGID (`--cap-drop ALL --cap-add SETUID --cap-add SETGID`,
  * no-new-privileges) for its session launcher (os/term-launch, sessionArgs.ts),
  * which drops to those two uids and nothing else; every other process has no
- * capability. Its passwd names U by username (`pw_dir=/home/aura`) and the
+ * capability. Its passwd names U by Linux account (`pw_dir` = U's `/home/<account>`, D116) and the
  * service account (`/nonexistent`, nologin); `AURA_RUN_AS=user`.
  *
  * There is no fallback: the runner never retries a failed non-root start as
@@ -117,8 +117,11 @@ export function renderIdentityFiles(identity: SpawnIdentity, installationId: str
   const gecos = session ? 'AuraOS user' : 'AuraOS app';
   // A session host's server runs as the Terminal service account (stream T2).
   const service = isSessionHostIdentity(identity) ? [{ name: TERMINAL_SERVICE_ACCOUNT, uid: TERMINAL_SERVICE_UID, gid: TERMINAL_SERVICE_GID, gecos: 'AuraOS Terminal server', home: '/nonexistent', shell: '/usr/sbin/nologin' }] : [];
+  // D116: a person's pw_dir is their own personal home path (HOME, `~` and getent agree); never assumed.
+  if (session && !identity.home) throw new Error('a session identity needs its personal home path (D116)');
+  const home = session ? { home: identity.home! } : {};
   return {
-    passwd: renderPasswd(BASE_PASSWD, [{ name, uid: identity.uid, gid: identity.gid, gecos }, ...service]),
+    passwd: renderPasswd(BASE_PASSWD, [{ name, uid: identity.uid, gid: identity.gid, gecos, ...home }, ...service]),
     group: renderGroup(BASE_GROUP, [{ name, gid: identity.gid }, ...service.map((x) => ({ name: x.name, gid: x.gid }))]),
   };
 }
