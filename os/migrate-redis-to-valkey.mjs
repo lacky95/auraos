@@ -30,18 +30,23 @@
  *
  *   node os/migrate-redis-to-valkey.mjs recover
  *
- * Both halves discover the running server's port from its process args, so
- * there's nothing to configure — pass `--port <n>` to override (needed when
- * old and new servers are up at once, e.g. a dry run). `import` refuses to
+ * Both halves find the running server: its unix socket `/data/kv/valkey.sock`
+ * (the shell's Valkey has no TCP listener since Q6), else a TCP port from its
+ * process args (an older shell), so there's nothing to configure — pass
+ * `--port <n>` to override (needed when old and new servers are up at once,
+ * e.g. a dry run). `import` refuses to
  * clobber existing keys unless --force is passed, so re-running it is safe.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createConnection } from 'node:net';
 
-/** Locate the embedded server by its listen address in `ps` output. */
+const SOCKET = '/data/kv/valkey.sock';
+
+/** Locate the embedded server: its unix socket, else its listen address in `ps` output. */
 function discoverPort() {
+  if (existsSync(SOCKET)) return SOCKET;
   const ps = execFileSync('ps', ['ax', '-o', 'args='], { encoding: 'utf8' });
   const hit = ps.match(/(?:redis|valkey)-server 127\.0\.0\.1:(\d+)/);
   if (!hit) throw new Error('no embedded redis-server/valkey-server found in `ps` — is the shell running?');
@@ -54,7 +59,7 @@ function discoverPort() {
  * re-run, so it stays dependency-free.
  */
 function connect(port) {
-  const sock = createConnection({ host: '127.0.0.1', port });
+  const sock = createConnection(typeof port === 'string' ? { path: port } : { host: '127.0.0.1', port });
   let buf = Buffer.alloc(0);
   let waiter = null;
 
@@ -224,7 +229,7 @@ async function recover(quarantineDir) {
 }
 
 const port = portFlag === -1 ? discoverPort() : Number(argv[portFlag + 1]);
-if (!Number.isInteger(port) || port <= 0) {
+if (port !== SOCKET && (!Number.isInteger(port) || port <= 0)) {
   console.error(`invalid --port: ${argv[portFlag + 1]}`);
   process.exit(2);
 }
@@ -237,7 +242,7 @@ const redis  = info.match(/^redis_version:(.*)$/m);
 const flavour = valkey ? `valkey ${valkey[1].trim()}`
               : redis  ? `redis ${redis[1].trim()}`
               : 'unknown';
-console.log(`[migrate] connected to 127.0.0.1:${port} (${flavour})`);
+console.log(`[migrate] connected to ${port === SOCKET ? SOCKET : `127.0.0.1:${port}`} (${flavour})`);
 
 if (mode === 'export') {
   const keys = await scanAll(db);
