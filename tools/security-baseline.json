@@ -413,13 +413,6 @@
       "id": "security-update-policy",
       "reason": "The follow-signed path is tested in the updater suites without a registry link yet; linking them is D117.9 work.",
       "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
-    },
-    {
-      "check": "controls/no-test",
-      "file": "packages/core/src/security/options.ts",
-      "id": "infra-proxy",
-      "reason": "The proxy option has registry and doctor tests only; a test of the configured proxy reaching builders and apps is owed (D117.9).",
-      "owner": "D117.9 (R4, Phase 8 main agent): zero controls debt by the alpha gate"
     }
   ]
 }

@@ -110,7 +110,10 @@ beforeEach(() => {
   approvals = new MemoryApprovals();
   kv = memoryRedis();
   tampered = 0;
-  store = new core.SecurityPolicyStore({ identityKeyFile: keyFile, redis: () => kv.redis as never, onTampered: () => { tampered += 1; } });
+  // Its own marker and quarantine per test: a reconfirm completes initialization (D117.5), which must not leak.
+  const own = mkdtempSync(join(tmpdir(), 'sec-opt-init-'));
+  store = new core.SecurityPolicyStore({ identityKeyFile: keyFile, redis: () => kv.redis as never, onTampered: () => { tampered += 1; },
+    initializedFile: join(own, 'security-policy.initialized'), quarantineDir: join(own, 'quarantine') });
   caller = SETTINGS;
   audits = [];
   env = {};
