@@ -35,6 +35,7 @@
 import * as core from '@aura/core';
 import type { ownerAction } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
+import { failureResponse } from './appResponse.ts';
 import { liveRuntimesDeps, type RuntimesDeps } from './runtimes.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
@@ -203,7 +204,7 @@ export async function postMigrationAccept(ctx: Ctx, deps: OwnershipDeps = liveRu
     rec = await target.group.acceptMigration!({ journalId, reportDigest, decisions: decided as Record<string, core.AmbiguousDecision>, actor: actor.by.kind === 'user' ? `user:${actor.by.userId}` : 'operator' });
   } catch (e) {
     const code = (e as { code?: string }).code ?? '';
-    if (code in MIGRATION_ERRORS) return json({ error: code, message: (e as Error).message }, MIGRATION_ERRORS[code]);
+    if (code in MIGRATION_ERRORS) return failureResponse(ctx, e, { status: MIGRATION_ERRORS[code], error: code });
     throw e;
   }
   if (!rec.again) {
