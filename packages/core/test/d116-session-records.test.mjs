@@ -149,11 +149,11 @@ const prootModule = () => prootRuntime({
   capabilities: (s) => ProotRunner.prototype.capabilities.call({}, s), toolsDir: () => '/x', getHost: () => null, getPort: () => null,
 }, { baseRootfs: tmpdir(), env: { AURA_USE_PROOT: 'true' } });
 
-test('features (N13/N14): container terminate supported, reconcile conditional with L1/L4 prerequisites, detach unsupported (no attach yet); PRoot all unsupported (L3)', () => {
+test('features (N13/N14): container terminate supported, reconcile and detach conditional with L1/L4 prerequisites; PRoot all unsupported (L3)', () => {
   const c = Object.fromEntries(moduleFeatures(containerModule(), {}).filter((f) => f.id.startsWith('sessions.')).map((f) => [f.id, f]));
   assert.deepEqual(c['sessions.terminate'], { id: 'sessions.terminate', support: 'supported' });
   assert.deepEqual(c['sessions.reconcile'], { id: 'sessions.reconcile', support: 'conditional', prerequisites: ['broker-running', 'app-container-running', 'engine-live'] });
-  assert.deepEqual(c['sessions.detach'], { id: 'sessions.detach', support: 'unsupported' });
+  assert.deepEqual(c['sessions.detach'], { id: 'sessions.detach', support: 'conditional', prerequisites: ['broker-running', 'app-container-running', 'engine-live'] });
   const p = moduleFeatures(prootModule(), { placement: 'master' }).filter((f) => f.id.startsWith('sessions.'));
   assert.deepEqual(p.map((f) => f.support), ['unsupported', 'unsupported', 'unsupported']);
 });
@@ -161,9 +161,10 @@ test('features (N13/N14): container terminate supported, reconcile conditional w
 test('gate (N14): a detachable session is refused up front where detach is missing (D105 shape, no downgrade); PRoot refuses every session guarantee', () => {
   const c = containerModule();
   requireSessionFeatures(c, {}, ['sessions.terminate']);
-  assert.throws(() => requireSessionFeatures(c, {}, ['sessions.terminate', 'sessions.detach', 'sessions.reconcile']), (e) => {
+  requireSessionFeatures(c, {}, ['sessions.terminate', 'sessions.detach', 'sessions.reconcile']);
+  assert.throws(() => requireSessionFeatures(prootModule(), { placement: 'master' }, ['sessions.terminate', 'sessions.detach', 'sessions.reconcile']), (e) => {
     assert.equal(e.code, 'feature-unsupported');
-    assert.deepEqual(runtimeRefusal(e).missing, ['sessions.detach']);
+    assert.deepEqual(runtimeRefusal(e).missing, ['sessions.terminate', 'sessions.detach', 'sessions.reconcile']);
     return true;
   });
   const p = prootModule();
@@ -176,4 +177,179 @@ test('gate (N14): a detachable session is refused up front where detach is missi
   // A conditional feature that names no prerequisite is never accepted.
   assert.deepEqual(unmetSessionFeatures([{ id: 'sessions.detach', support: 'conditional' }], ['sessions.detach']), ['sessions.detach']);
   assert.deepEqual(unmetSessionFeatures([{ id: 'sessions.detach', support: 'conditional', prerequisites: ['broker-running'] }], ['sessions.detach']), []);
+});
+
+// ─── D116 WP-S: detachable sessions (owner S1-S5) ──────────────────────────
+import { engineSession } from '../dist/app-manager/DockerApi.js';
+import { assertDetachable, truncationNotice } from '../dist/sessions/SessionBroker.js';
+import { detachLimitsOf } from '../dist/sessions/ExecutionContexts.js';
+import { parseSessionOpen } from '../dist/sessions/ExecBridge.js';
+
+/** A fake engine whose execs live until the test ends them: `enter` streams stay open, `attach` prints the header. */
+function liveBroker(t, { dir, header = '{"attached":1,"buffered":5,"dropped":0}\n', now = () => Date.parse('2026-11-30T10:00:00Z'), list = '' } = {}) {
+  const execs = [];
+  const engine = {
+    async execCreate(container, spec) { execs.push({ container, cmd: spec.Cmd, running: true, pid: 1000 + execs.length, stream: null }); return String(execs.length); },
+    async execStart(id) {
+      const e = execs[Number(id) - 1];
+      const s = new PassThrough();
+      e.stream = s;
+      if (e.cmd[1] === 'attach') setImmediate(() => s.write(header));
+      else if (e.cmd[1] !== 'enter') setImmediate(() => { if (e.cmd[1] === 'list') s.write(list); e.running = false; s.end(); });
+      return s;
+    },
+    async execInspect(id) { const e = execs[Number(id) - 1]; return { Running: e.running, Pid: e.pid, ExitCode: e.running ? null : 0 }; },
+    async execResize() {},
+    async containerInspect() { return { State: { Running: true } }; },
+  };
+  const helper = join(dir, 'helper-src');
+  writeFileSync(helper, '#!/bin/true\n');
+  const broker = new SessionBroker({
+    engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
+    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker b1 t1' : ''),
+    helperBinary: async () => helper, bootId: () => 'boot1', now,
+  });
+  t.after(() => { clearInterval(broker['reaper']); clearInterval(broker['watcher']); });
+  return { broker, execs };
+}
+const DETACH = { ringBytes: 256 << 10, maxPerUser: 2, idleTtlMs: 60_000 };
+const dspec = (n, o = {}) => ({
+  sessionId: SID(n), instanceId: 'io.test.app-1', kind: 'user', home: { mode: 'private', hostPath: '/data/aura/home/u1', path: '/home/lukas' },
+  uid: 1000, gid: 1000, groups: [1000], env: {}, argv: ['bash'], tty: true, cols: 80, rows: 24, userId: 'u1', detach: DETACH, ...o,
+});
+const TARGET = { containerId: CID('a'), pid: 4321 };
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('WP-S S3/S5: a root or non-terminal session never detaches; the helper input carries detach + ring', () => {
+  assert.throws(() => assertDetachable(dspec(1, { kind: 'root', uid: 0, gid: 0, groups: [] })), (e) => e.code === 'not-detachable');
+  assert.throws(() => assertDetachable(dspec(1, { tty: false })), (e) => e.code === 'not-detachable');
+  assert.throws(() => assertDetachable(dspec(1, { detach: { ...DETACH, maxPerUser: 0 } })), /session limit/);
+  assert.equal(assertDetachable(dspec(1, { detach: undefined })), null);
+  assert.deepEqual(assertDetachable(dspec(1)), DETACH);
+});
+
+test('WP-S S5: the per-user limit holds under concurrent opens (atomic); other users are not counted', async (t) => {
+  const dir = tmp(t);
+  const { broker } = liveBroker(t, { dir });
+  const results = await Promise.allSettled([1, 2, 3].map((n) => broker.openSession(dspec(n), TARGET, () => {})));
+  assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'fulfilled', 'rejected']);
+  assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'session-limit');
+  await broker.openSession(dspec(4, { userId: 'u2' }), TARGET, () => {});
+  assert.equal(broker.sessions().filter((r) => r.detachable).length, 3);
+});
+
+test('WP-S S1/S2/S5: a client loss detaches (never ends); attach reports what was kept; a new attach takes over', async (t) => {
+  const dir = tmp(t);
+  const { broker, execs } = liveBroker(t, { dir, header: '{"attached":1,"buffered":5,"dropped":42}\nhello' });
+  const first = await broker.openSession(dspec(1), TARGET, () => {});
+  first.close();                                   // the client went away
+  await tick(); await tick();
+  assert.ok(execs.some((e) => e.cmd[1] === 'end' && e.cmd[2] === '1001'), 'the launcher is told: detach (not terminate)');
+  assert.ok(!execs.some((e) => e.cmd[1] === 'terminate'));
+  const [s] = broker.sessions();
+  assert.equal(s.detachable, true);
+  assert.ok(s.detachedAt, 'detached, still open');
+  const outA = [];
+  const a = await broker.attach(SID(1), { cols: 100, rows: 30 }, (_c, d) => outA.push(d.toString()));
+  assert.deepEqual(a.attached, { buffered: 5, dropped: 42 });
+  assert.equal(outA.join(''), truncationNotice(42) + 'hello', 'the truncation is reported explicitly, then the kept output');
+  assert.equal(broker.sessions()[0].detachedAt, undefined);
+  let aClosed = false;
+  void a.exited.then(() => { aClosed = true; });
+  await broker.attach(SID(1), { cols: 100, rows: 30 }, () => {});
+  await tick(); await tick();
+  assert.ok(aClosed, 'S2: the previous client is let go');
+  await assert.rejects(broker.attach(SID(9), { cols: 80, rows: 24 }, () => {}), (e) => e.status === 404);
+  assert.equal(broker.sessions().length, 1, 'still one session: attaches never duplicate it');
+});
+
+test('WP-S S4: a detached session past its idle TTL ends with its whole namespace (terminate, reason ttl)', async (t) => {
+  const dir = tmp(t);
+  let now = Date.parse('2026-11-30T10:00:00Z');
+  const { broker, execs } = liveBroker(t, { dir, now: () => now });
+  const s = await broker.openSession(dspec(1), TARGET, () => {});
+  s.close();
+  await tick(); await tick();
+  now += 59_000;
+  await broker.checkDetached();
+  assert.ok(!execs.some((e) => e.cmd[1] === 'terminate'), 'not before the TTL');
+  now += 2_000;
+  await broker.checkDetached();
+  assert.ok(execs.some((e) => e.cmd[1] === 'terminate' && e.cmd[2] === '1001'), 'terminate: the launcher sweeps the session mount namespace');
+  execs[0].running = false;                       // the launcher ended
+  await broker.checkDetached();
+  assert.deepEqual(broker.sessions(), []);
+  assert.equal(broker.ended()[0].reason, 'ttl');
+});
+
+test('WP-S S4: unlimited TTL never expires a detached session, and never lifts the count limit', async (t) => {
+  const dir = tmp(t);
+  let now = Date.parse('2026-11-30T10:00:00Z');
+  const { broker, execs } = liveBroker(t, { dir, now: () => now });
+  const unlimited = { ...DETACH, idleTtlMs: null, maxPerUser: 1 };
+  (await broker.openSession(dspec(1, { detach: unlimited }), TARGET, () => {})).close();
+  await tick(); await tick();
+  now += 365 * 86_400_000;
+  await broker.checkDetached();
+  assert.ok(!execs.some((e) => e.cmd[1] === 'terminate'));
+  await assert.rejects(broker.openSession(dspec(2, { detach: unlimited }), TARGET, () => {}), (e) => e.code === 'session-limit');
+});
+
+test('WP-S N14: after a kernel restart a running detachable session is re-adopted detached (kept by the reap), never client-lost', async (t) => {
+  const dir = tmp(t);
+  const store = new SessionRecordStore(join(dir, SESSION_BROKER_SUBPATH));
+  store.opened(rec(1, { detachable: true, idleTtlMs: null }), { ...FACTS, execId: 'e1' });
+  store.opened(rec(2), FACTS);
+  const { broker, execs } = liveBroker(t, { dir, list: `101 ${SID(1)}\n102 ${SID(2)}\n` });
+  const r = await broker.reconcile();
+  assert.deepEqual(r.open.map((s) => [s.sessionId, s.detachable, !!s.detachedAt]), [[SID(1), true, true]]);
+  assert.deepEqual(r.ended.map((e) => [e.sessionId, e.reason]), [[SID(2), 'client-lost']]);
+  const reap = execs.find((e) => e.cmd[1] === 'reap');
+  assert.deepEqual(reap.cmd.slice(2), ['101'], 'the re-adopted launcher is kept; the other is reaped');
+});
+
+test('WP-S S4/S5 limits from the security options: defaults 24 h / 16 / 256 KiB; a per-user TTL override up to unlimited', () => {
+  assert.deepEqual(detachLimitsOf({}, 'u1'), { idleTtlMs: 86_400_000, maxPerUser: 16, ringBytes: 262_144 });
+  const policy = { 'session-detach-ttl': '1h', 'session-detach-ttl@u2': 'unlimited', 'session-detach-max': '4', 'session-detach-ring': '1m' };
+  assert.deepEqual(detachLimitsOf(policy, 'u1'), { idleTtlMs: 3_600_000, maxPerUser: 4, ringBytes: 1 << 20 });
+  assert.deepEqual(detachLimitsOf(policy, 'u2'), { idleTtlMs: null, maxPerUser: 4, ringBytes: 1 << 20 }, 'unlimited for u2 only; the limits stay');
+});
+
+test('WP-S open frames: detach is a terminal jump only; attach names a session only', () => {
+  assert.equal(parseSessionOpen({ op: 'open', kind: 'jump', tty: true, detach: true }).detach, true);
+  for (const bad of [{ kind: 'exec', argv: ['x'], tty: true, detach: true }, { kind: 'jump', tty: false, detach: true },
+    { kind: 'jump', tty: true, detach: true, root: 'x' }, { kind: 'attach', tty: true }, { kind: 'attach', tty: true, session: SID(1), argv: ['sh'] },
+    { kind: 'attach', tty: false, session: SID(1) }, { kind: 'jump', tty: true, session: SID(1) }]) {
+    assert.throws(() => parseSessionOpen({ op: 'open', ...bad }), undefined, JSON.stringify(bad));
+  }
+  assert.deepEqual(parseSessionOpen({ op: 'open', kind: 'attach', tty: true, session: SID(1), cols: 100, rows: 30 }),
+    { kind: 'attach', session: SID(1), tty: true, cols: 100, rows: 30, env: {} });
+});
+
+test('WP-S S1 + re-authorization: only the session\'s own user reattaches, decided again each time; others see 404', async () => {
+  const { ExecBridge } = await import('../dist/sessions/ExecBridge.js');
+  const open = [{ sessionId: SID(1), instanceId: 'i1', kind: 'user', home: 'private', uid: 1000, userId: 'u1', startedAt: '', detachable: true },
+    { sessionId: SID(2), instanceId: 'i1', kind: 'user', home: 'private', uid: 1000, userId: 'u1', startedAt: '' }];
+  let ctxUid = 1000;
+  const asked = [];
+  const attached = [];
+  const bridge = new ExecBridge({
+    instance: () => ({ instanceId: 'i1' }),
+    runner: () => ({ isRunning: () => true, capabilities: () => ({}), openSessions: () => open,
+      attachSession: async (sid) => { attached.push(sid); return { attached: { buffered: 0, dropped: 0 } }; } }),
+    logs: () => undefined, workloads: () => undefined, sidecars: () => [],
+    sessionContext: async (_i, req) => { asked.push(req); return { kind: 'user', uid: ctxUid, userId: req.caller.user.userId }; },
+  });
+  const frame = (sid) => ({ kind: 'attach', session: sid, tty: true, cols: 80, rows: 24, env: {} });
+  const u1 = { user: { userId: 'u1', role: 'member' } };
+  await bridge.openSession('i1', frame(SID(1)), () => {}, u1);
+  assert.deepEqual(attached, [SID(1)]);
+  assert.deepEqual(asked[0], { mode: 'private', caller: u1, attach: SID(1) }, 'every reattach is decided again');
+  const owner = { user: { userId: 'owner', role: 'owner' } };
+  await assert.rejects(bridge.openSession('i1', frame(SID(1)), () => {}, owner), (e) => e.status === 404, 'the owner never attaches to another user\'s session');
+  await assert.rejects(bridge.openSession('i1', frame(SID(2)), () => {}, u1), (e) => e.status === 404, 'a non-detachable session is not attachable');
+  await assert.rejects(bridge.openSession('i1', frame(SID(1)), () => {}, { ...u1, root: true }), (e) => e.code === 'not-detachable');
+  ctxUid = 1001;
+  await assert.rejects(bridge.openSession('i1', frame(SID(1)), () => {}, u1), (e) => e.status === 403, 'an identity change since open refuses');
+  assert.equal(attached.length, 1);
 });

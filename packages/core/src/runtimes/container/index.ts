@@ -35,7 +35,7 @@ import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolS
 
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
 export type ContainerRunnerSurface = SandboxRunner & Partial<Pick<ContainerRunner,
-  'openSessions' | 'endSession' | 'reconcileSessions' | 'endedSessions' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
+  'openSessions' | 'endSession' | 'reconcileSessions' | 'attachSession' | 'endedSessions' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
   | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath'>>;
 
 type OrphanRecord = NonNullable<Awaited<ReturnType<NonNullable<SandboxRunner['listOrphanRecords']>>>>[number] & { user?: string };
@@ -67,8 +67,12 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     ...toolsFeatureOverrides(runner.capabilities({}), toolsMode()),
     // D116 N14/N15 (owner-accepted L1/L4): session records survive a kernel restart and are reconciled
     // while the session broker, the app container and the engine keep running; each prerequisite that
-    // stops holding ends the sessions it carries, with that reason. Detach waits for the helper's attach.
-    ...(caps.sessionExec ? { 'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] } } : {}),
+    // stops holding ends the sessions it carries, with that reason. A detachable session (the helper's relay
+    // keeps it with no client; `attach <sid>` reattaches) holds under the same prerequisites (L1/L4).
+    ...(caps.sessionExec ? {
+      'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] },
+      'sessions.detach': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] },
+    } : {}),
   });
   // Requested limits are mandatory: validated, then each must be enforced here, before anything runs.
   const checkLimits = (limits: ResourceLimits | undefined): void => {
@@ -135,9 +139,13 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     } satisfies RuntimeAdoption } : {}),
     ...(caps.sessionExec ? { sessions: {
       // The broker's launcher pid stays in here (no PIDs at the contract).
-      list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, ...r }) => r),
+      list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, idleTtlMs: _ttl, ...r }) => r),
       end: (sessionId, reason) => runner.endSession?.(sessionId, reason) ?? Promise.resolve(false),
       reconcile: async () => (await runner.reconcileSessions?.()) ?? { open: [], ended: [] },
+      attach: (sessionId, size, onOutput) => {
+        if (!runner.attachSession) throw new RuntimeExecError('engine', 'no session attach: the runner has no session broker');
+        return runner.attachSession(sessionId, size, onOutput);
+      },
       ended: () => runner.endedSessions?.() ?? [],
     } satisfies RuntimeSessions } : {}),
     ...(caps.sidecars ? { workloads: {

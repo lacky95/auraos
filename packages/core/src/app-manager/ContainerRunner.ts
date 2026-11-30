@@ -1694,6 +1694,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return this.broker?.end(sessionId, reason) ?? Promise.resolve(false);
   }
 
+  /** D116 WP-S: one client for an open detachable session (the kernel re-authorized the caller). */
+  attachSession(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    return this.sessionBroker().broker.attach(sessionId, size, onOutput);
+  }
+
   /** D116 N14: the persisted session records against what still runs (no broker is made for it, D78). */
   reconcileSessions(): Promise<RuntimeSessionReconcile> {
     return this.sessionBroker().broker.reconcile();

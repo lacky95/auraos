@@ -90,7 +90,8 @@ export interface SessionCaller {
 
 /** The validated first frame of a session. */
 export interface SessionOpen {
-  kind: 'jump' | 'exec';
+  /** `attach`: reattach the detachable session `session` (D116 WP-S; only its own user, re-authorized). */
+  kind: 'jump' | 'exec' | 'attach';
   /** `aura jump --home` (D67); default `private` for a user, `app` for the instance itself. */
   home?: JumpHomeMode;
   argv?: string[];
@@ -103,6 +104,10 @@ export interface SessionOpen {
   sidecar?: string;
   /** A root tab (J.6): the single-use grant `POST /api/admin/root` issued; the shell consumes it. */
   root?: string;
+  /** D116 WP-S: a jump that outlives its client (`aura jump --detach`); never root, needs a TTY. */
+  detach?: true;
+  /** `attach` only: the session id. */
+  session?: string;
 }
 
 /** A session's process, its stdio streamed (the ARI shape). */
@@ -143,14 +148,14 @@ interface InstanceLike { appId: string; instanceId: string; state?: string }
 
 export interface ExecBridgeDeps {
   instance(instanceId: string): InstanceLike | undefined;
-  runner(instanceId: string): Pick<SandboxRunner, 'isRunning' | 'outputLog' | 'openSession' | 'capabilities'>;
+  runner(instanceId: string): Pick<SandboxRunner, 'isRunning' | 'outputLog' | 'openSession' | 'capabilities' | 'openSessions' | 'attachSession' | 'reconcileSessions'>;
   /** The instance runtime's `logs` (absent: the runner's output ring, if it keeps one). */
   logs(instanceId: string): RuntimeLogs | undefined;
   /** The instance runtime's associated workloads (absent: the runtime has none). */
   workloads(instanceId: string): Pick<RuntimeWorkloads, 'exec' | 'logs'> | undefined;
   sidecars(instanceId: string): SidecarInfo[];
   /** The kernel's decision for a session (identity, home, env): throws HomeDeniedError / RuntimeCapabilityError. */
-  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext>;
+  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string }): Promise<SessionContext>;
 }
 
 const MAX_ARGV = 1024;
@@ -185,7 +190,18 @@ const dimension = (v: unknown, fallback: number): number =>
 export function parseSessionOpen(frame: unknown): SessionOpen {
   if (!frame || typeof frame !== 'object' || (frame as { op?: unknown }).op !== 'open') throw bad('the first frame must be {op:"open", …}');
   const f = frame as Record<string, unknown>;
-  if (f['kind'] !== 'jump' && f['kind'] !== 'exec') throw bad('kind must be jump or exec');
+  if (f['kind'] === 'attach') {
+    // D116 WP-S: a reattach names the session only; identity, home and command are the session's own.
+    if (typeof f['session'] !== 'string' || !SESSION_ID.test(f['session'])) throw bad('attach needs a session id');
+    for (const k of ['argv', 'home', 'cwd', 'sidecar', 'root', 'detach']) if (f[k] !== undefined) throw bad(`attach takes no ${k}`);
+    if (f['tty'] !== true) throw bad('attach is a terminal session (tty)');
+    return { kind: 'attach', session: f['session'], tty: true, cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24), env: {} };
+  }
+  if (f['kind'] !== 'jump' && f['kind'] !== 'exec') throw bad('kind must be jump, exec or attach');
+  if (f['session'] !== undefined) throw bad('session: attach only');
+  if (f['detach'] !== undefined && (f['detach'] !== true || f['kind'] !== 'jump' || f['tty'] !== true || f['sidecar'] !== undefined || f['root'] !== undefined)) {
+    throw bad('detach: a terminal jump into the instance itself, never a root tab');
+  }
   if (f['home'] !== undefined && !HOME_MODES.includes(f['home'] as JumpHomeMode)) throw bad('home must be private, app or ephemeral');
   const argv = f['argv'] === undefined ? undefined : checkArgv(f['argv'], 'argv');
   if (f['kind'] === 'exec' && !argv) throw bad('exec needs argv');
@@ -212,8 +228,12 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
     ...(typeof f['cwd'] === 'string' ? { cwd: f['cwd'] } : {}),
     ...(typeof f['sidecar'] === 'string' ? { sidecar: f['sidecar'] } : {}),
     ...(typeof f['root'] === 'string' ? { root: f['root'] } : {}),
+    ...(f['detach'] === true ? { detach: true as const } : {}),
   };
 }
+
+/** A session id as the kernel issues it (`randomUUID`). */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * A logs `since`: UNIX seconds, an RFC 3339 time, or a duration back from
@@ -300,7 +320,7 @@ export class ExecBridge {
     }
     let ctx: SessionContext;
     try {
-      ctx = await this.deps.sessionContext(instanceId, { mode, caller });
+      ctx = await this.deps.sessionContext(instanceId, { mode, caller, ...(open.detach ? { detach: true } : {}) });
     } catch (err) {
       throw engineError(err);
     }
@@ -320,6 +340,7 @@ export class ExecBridge {
     instanceId: string, open: SessionOpen, onOutput: (channel: 1 | 2, data: Buffer) => void, caller: SessionCaller = {},
   ): Promise<ExecSession> {
     this.instanceOf(instanceId);
+    if (open.kind === 'attach') return this.attachSession(instanceId, open, onOutput, caller);
     if (open.sidecar) {
       const t = this.sidecarTarget(instanceId, open.sidecar);
       const exec = this.workloadExec(instanceId);
@@ -335,6 +356,41 @@ export class ExecBridge {
     const spec = await this.sessionSpec(instanceId, open, caller);
     try {
       return await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
+    } catch (err) {
+      throw engineError(err);
+    }
+  }
+
+  /**
+   * D116 WP-S: reattach a detachable session. Only the session's own user (S1: the owner lists and ends
+   * others' sessions, never attaches); every reattach is decided again as a new session would be (account
+   * active, app.jump, the same identity and home: S1 + "re-authorize every reattach"), and the runtime must
+   * still provide detach (N13). Another user's session and a missing one look the same (404).
+   */
+  private async attachSession(
+    instanceId: string, open: SessionOpen, onOutput: (channel: 1 | 2, data: Buffer) => void, caller: SessionCaller,
+  ): Promise<ExecSession> {
+    if (caller.root) throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable');
+    if (!caller.user) throw new ExecBridgeError(403, 'forbidden', 'a session is reattached by its own user only');
+    const runner = this.deps.runner(instanceId);
+    const find = () => runner.openSessions?.().find((r) => r.sessionId === open.session);
+    let rec = find();
+    // After a kernel restart the runtime re-adopts its detachable sessions at its reconcile.
+    if (!rec && runner.reconcileSessions) { await runner.reconcileSessions().catch(() => undefined); rec = find(); }
+    if (!rec || rec.instanceId !== instanceId || !rec.detachable || rec.userId !== caller.user.userId || !runner.attachSession) {
+      throw new ExecBridgeError(404, 'not-found', `no detachable session ${open.session} of yours is open in ${instanceId}`);
+    }
+    let ctx: SessionContext;
+    try {
+      ctx = await this.deps.sessionContext(instanceId, { mode: rec.home, caller, attach: rec.sessionId });
+    } catch (err) {
+      throw engineError(err);
+    }
+    if (ctx.kind !== rec.kind || ctx.uid !== rec.uid || ctx.userId !== rec.userId) {
+      throw new ExecBridgeError(403, 'forbidden', 'the session\'s identity is no longer yours to attach (it changed since it opened)');
+    }
+    try {
+      return await runner.attachSession(open.session!, { cols: open.cols, rows: open.rows }, onOutput);
     } catch (err) {
       throw engineError(err);
     }

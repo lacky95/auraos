@@ -38,8 +38,8 @@ import type { Duplex } from 'node:stream';
 import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
 import { DOCKER_SOCKET_PATH } from '../runtimes/spawn/socketArgs.js';
-import type { RuntimeSessionEnded, RuntimeSessionReconcile, SessionEndReason, SessionEndRequest } from '../runtimes/ari.js';
-import { goneReason, SessionRecordStore, type SessionRunFacts } from './SessionRecords.js';
+import type { RuntimeSessionEnded, RuntimeSessionReconcile, SessionDetach, SessionEndReason, SessionEndRequest } from '../runtimes/ari.js';
+import { goneReason, SessionRecordStore, type PersistedSession, type SessionRunFacts } from './SessionRecords.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -53,6 +53,10 @@ export const SESSION_BROKER_SUBPATH = 'aura/runtime/session-broker';
 /** The helper's exit status when the session could not be set up (nothing ran). */
 export const SESSION_SETUP_FAILED = 125;
 const REAP_INTERVAL_MS = 10 * 60_000;
+/** How often detachable sessions are checked (exit while detached, idle TTL; D116 WP-S). */
+export const DETACH_WATCH_MS = 15_000;
+/** The notice a reattaching client gets in its stream when the output ring overflowed (S5). */
+export const truncationNotice = (dropped: number) => `\r\n[aura] ${dropped} bytes of output were dropped while detached (output buffer full).\r\n`;
 
 /** One open session (J.2 session record): the shell's view; persisted with its run facts (`SessionRecords.ts`). */
 export interface SessionRecord {
@@ -65,6 +69,18 @@ export interface SessionRecord {
   /** The launcher's pid in the host's PID namespace (the broker's exec). */
   launcherPid: number;
   startedAt: string;
+  /** D116 WP-S: a detachable session (never root); `detachedAt` while no client is attached. */
+  detachable?: boolean;
+  detachedAt?: string;
+  /** Its idle TTL while detached (ms; null = unlimited), decided by the kernel at open. */
+  idleTtlMs?: number | null;
+}
+
+/** The live side of a detachable session: its current client, if any. */
+interface DetachState {
+  execId: string;
+  /** The attached client (the opening exec or an `attach` exec) and its token; null while detached. */
+  client: { token: number; session: ExecSession; attachPid?: number } | null;
 }
 
 /** The target container as the engine reports it. */
@@ -127,7 +143,20 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     ...(spec.passwd !== undefined ? { passwd: spec.passwd } : {}),
     ...(spec.group !== undefined ? { group: spec.group } : {}),
     ...(root && spec.dockerSocket ? { socket: DOCKER_SOCKET_PATH, ...(paths.dockerCli ? { dockerCli: paths.dockerCli } : {}) } : {}),
+    ...(spec.detach ? { detach: true, ring: spec.detach.ringBytes } : {}),
   };
+}
+
+/** D116 WP-S (S3): only a terminal session of a user or the app detaches; a root session never. */
+export function assertDetachable(spec: SessionSpec): SessionDetach | null {
+  if (!spec.detach) return null;
+  if (spec.kind === 'root') throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable: it ends with its client');
+  if (!spec.tty) throw new ExecBridgeError(400, 'not-detachable', 'only a terminal session (a TTY) can detach');
+  const d = spec.detach;
+  if (!Number.isInteger(d.ringBytes) || d.ringBytes < 4096 || d.ringBytes > 16 << 20) throw new ExecBridgeError(400, 'bad-request', 'detach: ring out of range');
+  if (!Number.isInteger(d.maxPerUser) || d.maxPerUser < 1) throw new ExecBridgeError(400, 'bad-request', 'detach: a session limit is required');
+  if (d.idleTtlMs !== null && !(Number.isInteger(d.idleTtlMs) && d.idleTtlMs > 0)) throw new ExecBridgeError(400, 'bad-request', 'detach: bad idle TTL');
+  return d;
 }
 
 export interface SessionBrokerDeps {
@@ -147,6 +176,8 @@ export interface SessionBrokerDeps {
   dockerCli?: () => string | null;
   /** The host's boot id (tests); default /proc/sys/kernel/random/boot_id ('' when unreadable). */
   bootId?: () => string;
+  /** The clock (tests). */
+  now?: () => number;
 }
 
 /** The host kernel's boot id: a session never outlives a reboot (D116 L1, reason `host-rebooted`). */
@@ -167,9 +198,16 @@ export class SessionBroker {
   private readonly endReasons = new Map<string, SessionEndRequest>();
   /** Sessions whose client went away (they hang up: `client-lost` when they end). */
   private readonly clientGone = new Set<string>();
+  /** D116 WP-S: the detachable sessions' live state, and the opens in flight per user (the atomic limit). */
+  private readonly detached = new Map<string, DetachState>();
+  private readonly pendingDetach = new Map<string, number>();
+  private watcher: NodeJS.Timeout | null = null;
+  private clientSeq = 0;
+  private readonly now: () => number;
 
   constructor(private readonly deps: SessionBrokerDeps) {
-    this.records = new SessionRecordStore(join(deps.dataDir, SESSION_BROKER_SUBPATH));
+    this.now = deps.now ?? Date.now;
+    this.records = new SessionRecordStore(join(deps.dataDir, SESSION_BROKER_SUBPATH), this.now);
   }
 
   private bootId(): string {
@@ -301,6 +339,12 @@ export class SessionBroker {
     const now = { bootId: this.bootId(), brokerId: this.broker.id, brokerStartedAt: this.broker.startedAt, brokerCreated,
       appRunning: (c: string) => appRunning.get(c) ?? null };
     for (const r of stale) {
+      // D116 WP-S: a detachable session that still runs is re-adopted, detached (its client went with the
+      // previous kernel); it is reattachable by id and its idle TTL counts from when it was detached.
+      if (alive(r) && r.detachable && r.execId) {
+        this.adopt(r);
+        continue;
+      }
       const e = this.records.ended(r.sessionId, alive(r) ? 'client-lost' : goneReason(r, now));
       if (e) ended.push(e);
     }
@@ -318,7 +362,140 @@ export class SessionBroker {
       if (!(await this.inspectBroker())) return { open: [], ended: await this.endStale(new Map(), true) };
     }
     await this.ensure();
-    return { open: this.sessions().map(({ launcherPid: _pid, ...rest }) => rest), ended: this.reconciled?.ended ?? [] };
+    return { open: this.sessions().map(({ launcherPid: _pid, idleTtlMs: _ttl, ...rest }) => rest), ended: this.reconciled?.ended ?? [] };
+  }
+
+  /** A recorded, still running detachable session taken over by this kernel, with no client. */
+  private adopt(r: PersistedSession): void {
+    const record: SessionRecord = {
+      sessionId: r.sessionId, instanceId: r.instanceId, ...(r.userId ? { userId: r.userId } : {}), kind: r.kind, home: r.home,
+      uid: r.uid, launcherPid: r.launcherPid, startedAt: r.startedAt, detachable: true,
+      detachedAt: r.detachedAt ?? new Date(this.now()).toISOString(), idleTtlMs: r.idleTtlMs ?? null,
+    };
+    this.open.set(r.sessionId, record);
+    this.detached.set(r.sessionId, { execId: r.execId!, client: null });
+    this.persist(() => this.records.opened(record, { brokerId: r.brokerId, brokerStartedAt: r.brokerStartedAt, bootId: r.bootId, containerId: r.containerId, execId: r.execId! }));
+    this.watch();
+  }
+
+  /** Rewrites an open record after a detach/attach (the facts stay as recorded at open). */
+  private rewrite(sessionId: string): void {
+    const r = this.open.get(sessionId);
+    const prev = this.records.open().find((x) => x.sessionId === sessionId);
+    if (r && prev) {
+      this.persist(() => this.records.opened(r, {
+        brokerId: prev.brokerId, brokerStartedAt: prev.brokerStartedAt, bootId: prev.bootId, containerId: prev.containerId,
+        ...(prev.execId ? { execId: prev.execId } : {}),
+      }));
+    }
+  }
+
+  /** The detachable sessions' watch: exit while detached, idle TTL (whole namespace ends: `terminate`). */
+  private watch(): void {
+    if (this.watcher || !this.detached.size) return;
+    this.watcher = setInterval(() => { void this.checkDetached(); }, DETACH_WATCH_MS);
+    this.watcher.unref?.();
+  }
+
+  /** One watch round (exported for tests through `checkDetached`). */
+  async checkDetached(): Promise<void> {
+    for (const [sid, st] of [...this.detached]) {
+      const r = this.open.get(sid);
+      if (!r) { this.detached.delete(sid); continue; }
+      const live = await this.deps.engine.execInspect(st.execId).then((x) => !!x.Running, (err: { status?: number }) => (err?.status === 404 ? false : null));
+      if (live === false) { this.finish(sid, r.launcherPid, 'exited'); continue; }
+      if (!st.client && r.detachedAt && r.idleTtlMs != null && this.now() - Date.parse(r.detachedAt) >= r.idleTtlMs) {
+        await this.end(sid, 'ttl').catch(() => false);
+      }
+    }
+    if (!this.detached.size && this.watcher) { clearInterval(this.watcher); this.watcher = null; }
+  }
+
+  /** A session's end (exit, explicit end, TTL): the open record goes, the persisted one says why. */
+  private finish(sessionId: string, launcherPid: number, fallback: SessionEndReason): void {
+    const reason: SessionEndReason = this.endReasons.get(sessionId) ?? (this.clientGone.has(sessionId) ? 'client-lost' : fallback);
+    this.endReasons.delete(sessionId);
+    this.clientGone.delete(sessionId);
+    if (!this.open.has(sessionId)) return;
+    this.open.delete(sessionId);
+    const st = this.detached.get(sessionId);
+    this.detached.delete(sessionId);
+    if (st?.client) { const c = st.client; st.client = null; try { c.session.close(); } catch { /* gone */ } }
+    if (launcherPid) this.persist(() => this.records.ended(sessionId, reason));
+  }
+
+  /** The open detachable sessions of one user (attached or not) plus their opens in flight (S5). */
+  private detachableCount(userId: string): number {
+    let n = this.pendingDetach.get(userId) ?? 0;
+    for (const r of this.open.values()) if (r.detachable && r.userId === userId) n++;
+    return n;
+  }
+
+  /**
+   * D116 WP-S: one client for an open detachable session (`attach <sid>` in the broker). The kernel
+   * re-authorized the caller (S1). The previous client is told by the relay and let go here (S2); the
+   * header the helper prints first says what was kept while detached, and a truncation is reported (S5).
+   */
+  async attach(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    const helper = await this.ensure(); // after a kernel restart: the reconcile re-adopts it first
+    const r = this.open.get(sessionId);
+    const st = this.detached.get(sessionId);
+    if (!r || !st || !r.detachable) throw new ExecBridgeError(404, 'not-found', `no detachable session ${sessionId} is open`);
+    const { engine } = this.deps;
+    const id = await engine.execCreate(SESSION_BROKER_NAME, { Cmd: [helper, 'attach', sessionId], Tty: true, AttachStdin: true, User: '0' });
+    const sock: Duplex = await engine.execStart(id, true, size);
+    let header = '';
+    let headerDone = false;
+    let resolveHeader!: (h: { buffered: number; dropped: number } | null) => void;
+    const headerP = new Promise<{ buffered: number; dropped: number } | null>((res) => { resolveHeader = res; });
+    const token = ++this.clientSeq;
+    let attachPid = 0;
+    const session = this.deps.engineSession(engine, id, sock, { tty: true, cols: size.cols, rows: size.rows }, (ch, data) => {
+      if (headerDone) { onOutput(ch, data); return; }
+      const text = header + data.toString('latin1');
+      const nl = text.indexOf('\n');
+      if (nl < 0) { header = text.slice(0, 512); return; }
+      headerDone = true;
+      let h: { buffered: number; dropped: number } | null = null;
+      try {
+        const j = JSON.parse(text.slice(0, nl)) as { attached?: number; buffered?: number; dropped?: number };
+        if (j.attached === 1) h = { buffered: Number(j.buffered) || 0, dropped: Number(j.dropped) || 0 };
+      } catch { /* not a header: refused below */ }
+      resolveHeader(h);
+      if (h?.dropped) onOutput(1, Buffer.from(truncationNotice(h.dropped)));
+      const rest = Buffer.from(text.slice(nl + 1), 'latin1');
+      if (rest.length) onOutput(ch, rest);
+    }, {
+      // This client went away: the attacher ends, the session stays (detached again unless another took over).
+      onEnd: () => { if (attachPid) void this.brokerCommand([helper, 'end', String(attachPid)]).catch(() => undefined); },
+      exitCode: async () => null,
+    });
+    void session.exited.then(() => this.clientLeft(sessionId, token));
+    const timer = setTimeout(() => resolveHeader(null), 10_000);
+    const h = await headerP;
+    clearTimeout(timer);
+    if (!h) {
+      session.close();
+      throw new ExecBridgeError(409, 'not-attachable', `session ${sessionId} could not be attached (it ended or is not detachable here)`);
+    }
+    attachPid = (await engine.execInspect(id).catch(() => null))?.Pid ?? 0;
+    const prev = st.client;
+    st.client = { token, session, ...(attachPid ? { attachPid } : {}) };
+    if (prev) { try { prev.session.close(); } catch { /* gone */ } }
+    delete r.detachedAt;
+    this.rewrite(sessionId);
+    return Object.assign(session, { attached: h });
+  }
+
+  /** A client of a detachable session ended: if it was the current one, the session is detached from now. */
+  private clientLeft(sessionId: string, token: number): void {
+    const st = this.detached.get(sessionId);
+    const r = this.open.get(sessionId);
+    if (!st || !r || st.client?.token !== token) return;
+    st.client = null;
+    r.detachedAt = new Date(this.now()).toISOString();
+    this.rewrite(sessionId);
+    this.watch();
   }
 
   /** The sessions that ended recently, with their reasons (D116 N15), newest first. */
@@ -336,11 +513,30 @@ export class SessionBroker {
     const helper = await this.ready;
     if (!this.endReasons.has(sessionId)) this.endReasons.set(sessionId, reason);
     await this.brokerCommand([helper, 'terminate', String(r.launcherPid)]);
+    // A detachable session's exec may have no client stream left to report its end: look soon.
+    if (this.detached.has(sessionId)) setTimeout(() => { void this.checkDetached(); }, 1500).unref?.();
     return true;
   }
 
   /** Opens one session in the target container. */
   async openSession(spec: SessionSpec, target: SessionTarget, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    const detach = assertDetachable(spec);
+    if (!detach) return this.openCounted(spec, target, onOutput, null);
+    // S5: the per-user limit, checked and reserved in one synchronous step (atomic under concurrent opens).
+    const user = spec.userId ?? `uid:${spec.uid}`;
+    if (this.detachableCount(user) >= detach.maxPerUser) {
+      throw new ExecBridgeError(429, 'session-limit', `at most ${detach.maxPerUser} detachable sessions per user are open; end one first (aura session ls, aura session end <id>)`);
+    }
+    this.pendingDetach.set(user, (this.pendingDetach.get(user) ?? 0) + 1);
+    try {
+      return await this.openCounted(spec, target, onOutput, detach);
+    } finally {
+      const n = (this.pendingDetach.get(user) ?? 1) - 1;
+      if (n > 0) this.pendingDetach.set(user, n); else this.pendingDetach.delete(user);
+    }
+  }
+
+  private async openCounted(spec: SessionSpec, target: SessionTarget, onOutput: (channel: 1 | 2, data: Buffer) => void, detach: SessionDetach | null): Promise<ExecSession> {
     const helper = await this.ensure();
     const input = enterSpec(spec, target, { dockerCli: spec.kind === 'root' ? this.deps.dockerCli?.() ?? null : null });
     const { engine } = this.deps;
@@ -351,13 +547,18 @@ export class SessionBroker {
     let launcherPid = 0;
     // The session takes the stream at once, before the launcher's pid is read: a command that writes nothing
     // ends its stream right away, and an `end`/`close` nobody listened to is lost (the session never ended).
+    const token = ++this.clientSeq;
     const session = this.deps.engineSession(engine, id, sock, spec, onOutput, {
       // The caller went away (disconnect, timeout): the session hangs up; a detached background process
-      // keeps running (owner part 4.3; reattach/persistence is plan Q11). An explicit end is `terminate` (end()).
+      // keeps running (owner part 4.3). A detachable session only detaches (the launcher tells its relay;
+      // D116 WP-S). An explicit end is `terminate` (end()).
       onEnd: () => {
-        this.clientGone.add(spec.sessionId);
+        if (!detach) this.clientGone.add(spec.sessionId);
+        else if (this.detached.get(spec.sessionId)?.client?.token !== token) return; /* taken over: nothing to tell */
         if (launcherPid) void this.brokerCommand([helper, 'end', String(launcherPid)]).catch(() => undefined);
       },
+      // A detachable session's exec outlives its client: its stream ending says nothing about the session.
+      ...(detach ? { exitCode: async () => { const r = await engine.execInspect(id).catch(() => null); return r && !r.Running ? r.ExitCode ?? null : null; } } : {}),
     });
     for (let i = 0; i < 20 && !launcherPid; i++) {
       const r = await engine.execInspect(id).catch(() => null);
@@ -367,22 +568,29 @@ export class SessionBroker {
     }
     const record: SessionRecord = {
       sessionId: spec.sessionId, instanceId: spec.instanceId, ...(spec.userId ? { userId: spec.userId } : {}),
-      kind: spec.kind, home: spec.home.mode, uid: spec.uid, launcherPid, startedAt: new Date().toISOString(),
+      kind: spec.kind, home: spec.home.mode, uid: spec.uid, launcherPid, startedAt: new Date(this.now()).toISOString(),
+      ...(detach ? { detachable: true, idleTtlMs: detach.idleTtlMs } : {}),
     };
     if (launcherPid) {
       this.open.set(spec.sessionId, record);
+      if (detach) this.detached.set(spec.sessionId, { execId: id, client: { token, session } });
       this.persist(() => this.records.opened(record, {
         brokerId: this.broker.id, brokerStartedAt: this.broker.startedAt, bootId: this.bootId(), containerId: target.containerId,
+        ...(detach ? { execId: id } : {}),
       } satisfies SessionRunFacts));
     }
-    const done = () => {
-      this.open.delete(spec.sessionId);
-      const reason: SessionEndReason = this.endReasons.get(spec.sessionId) ?? (this.clientGone.has(spec.sessionId) ? 'client-lost' : 'exited');
-      this.endReasons.delete(spec.sessionId);
-      this.clientGone.delete(spec.sessionId);
-      if (launcherPid) this.persist(() => this.records.ended(spec.sessionId, reason));
-    };
-    void session.exited.then(done, done);
+    if (!detach) {
+      const done = () => this.finish(spec.sessionId, launcherPid, 'exited');
+      void session.exited.then(done, done);
+      return session;
+    }
+    // Detachable: the stream ending is the client leaving, unless the launcher itself has ended.
+    void session.exited.then(async (code) => {
+      const r = await engine.execInspect(id).catch(() => null);
+      if (code !== null || (r && !r.Running)) this.finish(spec.sessionId, launcherPid, 'exited');
+      else this.clientLeft(spec.sessionId, token);
+    });
+    this.watch();
     return session;
   }
 }

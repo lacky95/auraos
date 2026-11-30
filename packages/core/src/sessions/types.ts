@@ -27,7 +27,7 @@ import type { ExecutionApproval } from '../identity/execution.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs, SpawnIdentityProvider } from '../identity/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
-import type { RuntimeSessionEnded, RuntimeSessionInfo, RuntimeSessions, SessionEndRequest } from '../runtimes/ari.js';
+import type { RuntimeModule, RuntimeSessionEnded, RuntimeSessionInfo, RuntimeSessions, SessionEndRequest } from '../runtimes/ari.js';
 import type { SourceModeInfo } from '../app-manager/contracts.js';
 import type { InstallationPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
@@ -63,7 +63,7 @@ export interface ExecutionContexts {
   instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }>;
   resolveAppHome(appId: string, opts?: { userId?: string }): Promise<AppHomeResolution>;
   appHomeOf(instanceId: string): Promise<ResolvedHome | null>;
-  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext>;
+  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string }): Promise<SessionContext>;
   openSessions(): RuntimeSessionInfo[];
   /** `reason` (D116 N15) defaults to `terminated`. */
   endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
@@ -108,7 +108,7 @@ export interface SessionLifecyclePort {
   /** The runner of an instance's latched runtime (throws as `runnerOf`). */
   runnerOf(instanceId: string): Pick<SandboxRunner, 'capabilities' | 'isRunning' | 'exec'>;
   /** Every runtime module with the `sessions` group. */
-  sessionRuntimes(): Array<{ sessions: RuntimeSessions }>;
+  sessionRuntimes(): Array<Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides' | 'runner'> & { sessions: RuntimeSessions }>;
   /** An app's serve state (appBuild `serveState`; builds after D4): the run-as input's `devServed`. */
   serveState(appDir: string, manifest: AppManifest): ServeState;
   /** The Home Resolver request of an app process (the lifecycle's `homeRequest`). */

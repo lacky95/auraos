@@ -127,6 +127,21 @@ export interface SessionSpec {
   dockerSocket?: boolean;
   /** The human user the session acts for (audit, the session table). */
   userId?: string;
+  /**
+   * D116 WP-S (owner Q11, S3-S5): a detachable session (a terminal session of a user or the app, never root):
+   * it outlives its client and is reattached by id. The kernel decides the limits from the security options;
+   * the runtime enforces them: at most `maxPerUser` detachable sessions of the user (atomic under concurrent
+   * opens), `ringBytes` of output kept while detached (truncation reported on reattach), and after
+   * `idleTtlMs` detached the whole session ends (`ttl`; null = unlimited, which never lifts the other limits).
+   */
+  detach?: SessionDetach;
+}
+
+/** The limits of a detachable session (D116 WP-S), decided by the kernel. */
+export interface SessionDetach {
+  ringBytes: number;
+  maxPerUser: number;
+  idleTtlMs: number | null;
 }
 
 /** The identity a runtime realises for a workload (D70): logical ids, mapped by the runtime. */
@@ -396,6 +411,9 @@ export interface RuntimeSessionInfo {
   home: SessionSpec['home']['mode'];
   uid: number;
   startedAt: string;
+  /** D116 WP-S: a detachable session; `detachedAt` while no client is attached. */
+  detachable?: boolean;
+  detachedAt?: string;
 }
 /**
  * Why a session ended (D116 N15), as the runtime knows it: `exited` its own
@@ -444,6 +462,12 @@ export interface RuntimeSessions {
    * a duplicate). Idempotent.
    */
   reconcile?(): Promise<RuntimeSessionReconcile>;
+  /**
+   * `sessions.detach` (present ⇔ that feature is not `unsupported`): one client for an open detachable
+   * session. The kernel re-authorized the caller first (S1: the session's own user only). A previous client
+   * is told and let go (S2, takeover); `attached` reports what was kept while detached (S5).
+   */
+  attach?(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<RuntimeExecSession>;
   /** The sessions that ended recently (bounded retention), newest first. */
   ended?(): RuntimeSessionEnded[];
 }
@@ -468,6 +492,11 @@ export interface RuntimeExecSession {
   close(): void;
   /** The exit code; null when it could not be read (the session was cut). */
   readonly exited: Promise<number | null>;
+  /**
+   * D116 WP-S, a reattach only: what the session kept while detached. `dropped` > 0: the output ring was
+   * full and that many bytes were lost (the client is told explicitly; the stream also carries a notice).
+   */
+  readonly attached?: { buffered: number; dropped: number };
 }
 
 /** A process to run in an associated workload (5b-2 D-X: `jump --sidecar`, `exec sc`), with the workload's own user unless `user`. */

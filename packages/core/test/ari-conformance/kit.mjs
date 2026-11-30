@@ -260,6 +260,7 @@ export function describeRuntime(name, makeModule, harness = {}) {
         } else assert.equal(x.prerequisites, undefined, `${id}: prerequisites only on a conditional feature`);
       }
       assert.equal(typeof m.sessions?.reconcile === 'function', f('sessions.reconcile').support !== 'unsupported', 'reconcile present exactly when declared');
+      assert.equal(typeof m.sessions?.attach === 'function', f('sessions.detach').support !== 'unsupported', 'attach present exactly when detach is declared');
       // Detachable needs detach + reconcile; a runtime that can't is refused before anything opens, naming what is missing.
       const needs = ['sessions.terminate', 'sessions.detach', 'sessions.reconcile'];
       const unmet = needs.filter((id) => f(id).support === 'unsupported');

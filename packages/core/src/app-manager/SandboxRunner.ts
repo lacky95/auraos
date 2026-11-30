@@ -5,6 +5,7 @@ import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
 import type { LifecycleStatus } from './lifecycleGate.js';
 import type { RuntimeCapabilities, RuntimeSettings } from '../runtimes/types.js';
 import type { ExecSession, SessionSpec } from '../sessions/ExecBridge.js';
+import type { RuntimeSessionInfo, RuntimeSessionReconcile } from '../runtimes/ari.js';
 import type { OutputLog } from './outputLog.js';
 
 /**
@@ -122,6 +123,12 @@ export interface SandboxRunner {
    * can't enforce.
    */
   openSession?(instanceId: string, spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession>;
+  /** The open in-environment sessions (D116 WP-S: detachable ones say so); runners with `sessionExec` only. */
+  openSessions?(): RuntimeSessionInfo[];
+  /** D116 WP-S (`sessions.detach`): one client for an open detachable session; the kernel re-authorized it. */
+  attachSession?(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession>;
+  /** D116 N14: the persisted session records against what still runs (re-adopts detachable sessions). */
+  reconcileSessions?(): Promise<RuntimeSessionReconcile>;
 
   /**
    * Optional — runners whose sandboxes outlive the shell process (currently

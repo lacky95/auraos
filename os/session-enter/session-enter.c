@@ -16,6 +16,7 @@
  *   aura-session-enter terminate <pid>  end the session and every process in its mount namespace (D116)
  *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
  *   aura-session-enter list             every launcher: "<pid> <sid>" (session reconcile after a kernel restart)
+ *   aura-session-enter attach <sid>     reattach to a detachable session (D116 WP-S): its relay's socket
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
  *   aura-session-enter idmap-bind <src> <dst> <from> <to>   D80: an idmapped writable bind
@@ -73,13 +74,15 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#define VERSION "3"
+#define VERSION "4"
 #define SETUP_FAILED 125
 
 #ifndef OPEN_TREE_CLONE
@@ -309,12 +312,21 @@ struct spec {
   gid_t groups[32];
   int ngroups;
   char **env, **argv;
+  int detach;               /* D116 WP-S: a terminal session that outlives its client (never root) */
+  size_t ring;              /* the output kept while detached, in bytes */
 };
 
 static int valid_hex_id(const char *s) {
   size_t n = strlen(s);
   if (n != 64) return 0;
   for (size_t i = 0; i < n; i++) if (!isxdigit((unsigned char)s[i]) || isupper((unsigned char)s[i])) return 0;
+  return 1;
+}
+/* A session id as the kernel makes it (UUID): it names the session's attach socket. */
+static int valid_sid(const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n < 1 || n > 64) return 0;
+  for (size_t i = 0; i < n; i++) if (!(isdigit((unsigned char)s[i]) || (s[i] >= 'a' && s[i] <= 'f') || s[i] == '-')) return 0;
   return 1;
 }
 static int valid_abs_path(const char *s) {
@@ -391,6 +403,11 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->env = jstrv(o, "env", 0);
   for (char **e = sp->env; *e; e++) if (!strchr(*e, '=') || **e == '=') { errno = 0; die("spec: env entries are KEY=value"); }
   sp->argv = jstrv(o, "argv", 1);
+  /* D116 WP-S (owner S3, S5): only a terminal session of a user or the app detaches; a root session never. */
+  sp->detach = jbool(o, "detach");
+  sp->ring = jget(o, "ring") ? (size_t)jnum(o, "ring", 4096, 16 << 20) : 256 << 10;
+  if (sp->detach && (!sp->tty || sp->kind == KIND_ROOT)) { errno = 0; die("spec: only a terminal session of a user or the app can detach, a root session never"); }
+  if (sp->detach && !valid_sid(sp->sid)) { errno = 0; die("spec: a detachable session needs a session id of [0-9a-f-]"); }
 }
 
 /* ─── helpers ─────────────────────────────────────────────────────────────── */
@@ -825,33 +842,120 @@ static void on_winch(int s) { (void)s; winch = 1; }
 
 static int status_code(int st) { return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1; }
 
-static int relay(int master, pid_t child, int parent_alive) {
+/*
+ * D116 WP-S (owner Q11, S1-S5): a detachable session's relay. The client is the
+ * exec's stdio at first, later one connection on the session's attach socket
+ * (`attach <sid>`). A client going away (the launcher's SIGUSR2 for the exec,
+ * EOF for a connection) detaches: the session keeps running and its output
+ * goes into a fixed ring (`ring` bytes; what does not fit is counted as
+ * dropped). A new connection takes over (S2): the previous client gets an
+ * explicit notice and is let go. Every connection first reads one header line
+ * {"attached":1,"buffered":<n>,"dropped":<n>} (truncation reported, S5), then
+ * the buffered output, then the live stream. Connection input is framed:
+ * 'd' <len16> <bytes> (input) | 'w' 4 <rows16> <cols16> (size).
+ * Only root in the broker reaches the socket (0700 dir; peer uid checked).
+ */
+static volatile sig_atomic_t detach_req = 0;
+static void on_detach(int s) { (void)s; detach_req = 1; }
+
+struct ring { char *b; size_t cap, head, len; unsigned long long dropped; };
+static void ring_put(struct ring *r, const char *d, size_t n) {
+  if (!r->cap) return;
+  for (size_t i = 0; i < n; i++) {
+    if (r->len == r->cap) { r->head = (r->head + 1) % r->cap; r->len--; r->dropped++; }
+    r->b[(r->head + r->len) % r->cap] = d[i];
+    r->len++;
+  }
+}
+static int write_full(int fd, const char *d, size_t n) {
+  size_t off = 0;
+  while (off < n) { ssize_t w = write(fd, d + off, n - off); if (w < 0) { if (errno == EINTR) continue; return -1; } off += (size_t)w; }
+  return 0;
+}
+static const char TAKEOVER_NOTICE[] = "\r\n[aura] this session was attached by another client; it keeps running there. Detached.\r\n";
+
+static int relay(int master, pid_t child, int parent_alive, int lsock, size_t ring_size) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_winch;
   sigaction(SIGWINCH, &sa, NULL);
+  if (lsock >= 0) { sa.sa_handler = on_detach; sigaction(SIGUSR2, &sa, NULL); }
   char buf[16384];
   int in_open = 1;
+  /* The client: the exec's stdio (cin 0, cout 1), a connection (conn), or none (detached). */
+  int cin = 0, cout = 1, conn = -1;
+  struct ring rg = { NULL, 0, 0, 0, 0 };
+  if (lsock >= 0) { rg.b = malloc(ring_size); if (rg.b) rg.cap = ring_size; }
+  unsigned char fb[4 + 16384];
+  size_t fl = 0;
   for (;;) {
+    if (detach_req) {
+      detach_req = 0;
+      if (lsock >= 0 && cin == 0) { cin = cout = -1; rg.len = 0; rg.dropped = 0; } /* the exec's client went away */
+    }
     if (winch) {
       winch = 0;
       struct winsize ws;
-      if (ioctl(0, TIOCGWINSZ, &ws) == 0) ioctl(master, TIOCSWINSZ, &ws);
+      if (cin == 0 && ioctl(0, TIOCGWINSZ, &ws) == 0) ioctl(master, TIOCSWINSZ, &ws);
     }
-    struct pollfd p[3] = { { master, POLLIN, 0 }, { in_open ? 0 : -1, POLLIN, 0 }, { parent_alive, POLLIN, 0 } };
-    int r = poll(p, 3, -1);
+    struct pollfd p[4] = { { master, POLLIN, 0 }, { (cin >= 0 && in_open) ? cin : -1, POLLIN, 0 },
+                           { parent_alive, POLLIN, 0 }, { lsock, POLLIN, 0 } };
+    int r = poll(p, 4, -1);
     if (r < 0) { if (errno == EINTR) continue; break; }
-    if (p[2].revents) break; /* the launcher is gone: the session ends (bridge disconnect, End) */
+    if (p[2].revents) break; /* the launcher is gone or ends the session (terminate, revoke, TTL, reap) */
     if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(master, buf, sizeof buf);
       if (n <= 0) break; /* EIO: the session's terminal has no process left */
-      size_t off = 0;
-      while (off < (size_t)n) { ssize_t w = write(1, buf + off, (size_t)n - off); if (w < 0) { if (errno == EINTR) continue; goto out; } off += (size_t)w; }
+      if (cout >= 0 && write_full(cout, buf, (size_t)n) < 0) {
+        if (lsock < 0) goto out;
+        if (conn >= 0) { close(conn); conn = -1; }
+        cin = cout = -1; rg.len = 0; rg.dropped = 0; /* the client is gone: detached from here on */
+        ring_put(&rg, buf, (size_t)n);
+      } else if (cout < 0) ring_put(&rg, buf, (size_t)n);
     }
     if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
-      ssize_t n = read(0, buf, sizeof buf);
-      if (n <= 0) in_open = 0;
-      else { size_t off = 0; while (off < (size_t)n) { ssize_t w = write(master, buf + off, (size_t)n - off); if (w < 0) { if (errno == EINTR) continue; break; } off += (size_t)w; } }
+      if (cin == conn) {
+        ssize_t n = read(conn, fb + fl, sizeof fb - fl);
+        if (n <= 0) { close(conn); conn = cin = cout = -1; fl = 0; rg.len = 0; rg.dropped = 0; continue; }
+        fl += (size_t)n;
+        size_t at = 0;
+        while (fl - at >= 3) {
+          size_t len = ((size_t)fb[at + 1] << 8) | fb[at + 2];
+          if (len > 16384) { fl = 0; at = 0; close(conn); conn = cin = cout = -1; break; }
+          if (fl - at < 3 + len) break;
+          const unsigned char *pl = fb + at + 3;
+          if (fb[at] == 'd') write_full(master, (const char *)pl, len);
+          else if (fb[at] == 'w' && len == 4) {
+            struct winsize ws = { (unsigned short)((pl[0] << 8) | pl[1]), (unsigned short)((pl[2] << 8) | pl[3]), 0, 0 };
+            if (ws.ws_row && ws.ws_col) ioctl(master, TIOCSWINSZ, &ws);
+          }
+          at += 3 + len;
+        }
+        if (at && conn >= 0) { memmove(fb, fb + at, fl - at); fl -= at; }
+      } else {
+        ssize_t n = read(0, buf, sizeof buf);
+        if (n <= 0) { if (lsock >= 0) { cin = cout = -1; rg.len = 0; rg.dropped = 0; } else in_open = 0; }
+        else write_full(master, buf, (size_t)n);
+      }
+    }
+    if (lsock >= 0 && (p[3].revents & POLLIN)) {
+      int c = accept4(lsock, NULL, NULL, SOCK_CLOEXEC);
+      if (c < 0) continue;
+      struct ucred cr;
+      socklen_t cl = sizeof cr;
+      if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || cr.uid != 0) { close(c); continue; }
+      /* S2: one attached client; the previous one is told and let go (the exec's stdio is simply no longer used). */
+      if (cout >= 0) { (void)write_full(cout, TAKEOVER_NOTICE, sizeof TAKEOVER_NOTICE - 1); if (conn >= 0) close(conn); }
+      char hdr[128];
+      int hl = snprintf(hdr, sizeof hdr, "{\"attached\":1,\"buffered\":%zu,\"dropped\":%llu}\n", rg.len, rg.dropped);
+      int ok = write_full(c, hdr, (size_t)hl) == 0;
+      if (ok && rg.len) {
+        size_t first = rg.cap - rg.head < rg.len ? rg.cap - rg.head : rg.len;
+        ok = write_full(c, rg.b + rg.head, first) == 0 && write_full(c, rg.b, rg.len - first) == 0;
+      }
+      rg.head = rg.len = 0; rg.dropped = 0;
+      if (!ok) { close(c); conn = cin = cout = -1; continue; }
+      conn = cin = cout = c; fl = 0;
     }
   }
 out:;
@@ -890,7 +994,10 @@ out:;
  */
 static volatile sig_atomic_t ending = 0, terminating = 0;
 static int alive_w = -1;
+/* D116 WP-S: a detachable session's relay; a client loss (SIGTERM, `end`) only detaches it. */
+static volatile pid_t detach_relay = 0;
 static void on_term(int sig) {
+  if (sig == SIGTERM && detach_relay > 0) { kill(detach_relay, SIGUSR2); return; }
   ending = 1;
   if (sig == SIGUSR1) terminating = 1;
   if (alive_w >= 0) { close(alive_w); alive_w = -1; }
@@ -918,6 +1025,57 @@ static void sweep_session(dev_t dev, ino_t ino) {
   for (int round = 0; round < 50 && sweep_once(dev, ino) > 0; round++) usleep(100000);
 }
 
+/* ─── the attach socket (D116 WP-S) ───────────────────────────────────────── */
+
+/*
+ * The broker's private runtime dir (where the shell staged this binary, root
+ * 0700) holds `attach/<sid>.sock`. Opened before the launcher enters the app's
+ * namespaces, so the socket lives in the broker's filesystem only; the app and
+ * the session never see it.
+ */
+static int attach_dir(void) {
+  char exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n <= 0) die("own path");
+  exe[n] = '\0';
+  char *slash = strrchr(exe, '/');
+  if (!slash || slash == exe) { errno = 0; die("own dir"); }
+  *slash = '\0';
+  int dfd = open(exe, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (dfd < 0) die("%s", exe);
+  if (mkdirat(dfd, "attach", 0700) < 0 && errno != EEXIST) die("attach dir");
+  int afd = openat(dfd, "attach", O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  close(dfd);
+  if (afd < 0) die("attach dir");
+  struct stat st;
+  if (fstat(afd, &st) < 0 || st.st_uid != 0 || (st.st_mode & 077)) { errno = 0; die("the attach dir is not root's 0700"); }
+  return afd;
+}
+
+/* bind/connect a unix socket by a name relative to dfd (no sun_path length limit on the dir). */
+static int unix_at(int dfd, const char *name, int listen_it) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) die("socket");
+  struct sockaddr_un a;
+  memset(&a, 0, sizeof a);
+  a.sun_family = AF_UNIX;
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", name);
+  int cwd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (fchdir(dfd) < 0) die("attach dir");
+  int r;
+  if (listen_it) {
+    unlinkat(dfd, name, 0);
+    mode_t old = umask(077);
+    r = bind(fd, (struct sockaddr *)&a, sizeof a);
+    umask(old);
+    if (r == 0) r = listen(fd, 4);
+  } else r = connect(fd, (struct sockaddr *)&a, sizeof a);
+  int e = errno;
+  if (cwd >= 0) { if (fchdir(cwd) < 0) { /* best effort */ } close(cwd); }
+  if (r < 0) { close(fd); errno = e; return -1; }
+  return fd;
+}
+
 /* ─── enter ───────────────────────────────────────────────────────────────── */
 
 static int cmd_enter(const char *json) {
@@ -925,6 +1083,13 @@ static int cmd_enter(const char *json) {
   read_spec(json, &sp);
   struct pinned pn;
   pin(&sp, &pn);
+  int adir = -1, lsock = -1;
+  char sock_name[80];
+  if (sp.detach) {
+    adir = attach_dir();
+    snprintf(sock_name, sizeof sock_name, "%s.sock", sp.sid);
+    if ((lsock = unix_at(adir, sock_name, 1)) < 0) die("the session's attach socket");
+  }
   enter_and_isolate(&sp, &pn);
 
   /* The launcher's liveness, for the session side: EOF on this pipe = the launcher was ended. */
@@ -937,8 +1102,10 @@ static int cmd_enter(const char *json) {
     close(nsid[1]);
     close(pn.pidfd);
     close(pn.cgroup_procs);
+    if (lsock >= 0) close(lsock);
     signal(SIGHUP, SIG_IGN);
     alive_w = alive[1];
+    if (sp.detach) detach_relay = child;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_term;
@@ -957,6 +1124,7 @@ static int cmd_enter(const char *json) {
     }
     /* A client disconnect (SIGTERM alone) leaves detached processes running (plan Q11). */
     if (got == (ssize_t)sizeof ns && (!ending || terminating)) sweep_session(ns.dev, ns.ino);
+    if (adir >= 0) unlinkat(adir, sock_name, 0);
     return status_code(st);
   }
   close(alive[1]);
@@ -1011,7 +1179,74 @@ static int cmd_enter(const char *json) {
   none.selinux[0] = '\0';
   drop(&relay_identity, &none);
   prctl(PR_SET_PDEATHSIG, SIGHUP);
-  return relay(master, shell, alive[0]);
+  return relay(master, shell, alive[0], lsock, sp.ring);
+}
+
+/* ─── attach: one client of a detachable session (D116 WP-S) ──────────────── */
+
+/*
+ * `attach <sid>` (a broker exec, root, a terminal): connects to the session's
+ * socket, prints the relay's header line first (the shell reads it: truncation),
+ * then relays: its terminal (raw) to the session as framed input and sizes, the
+ * session's output to its terminal. Its stdin closing or SIGTERM (`end`) lets the
+ * session go (detached again); a takeover ends this client with the notice.
+ */
+static volatile sig_atomic_t attach_stop = 0;
+static void on_attach_stop(int s) { (void)s; attach_stop = 1; }
+static int send_frame(int fd, char t, const void *d, size_t n) {
+  unsigned char h[3] = { (unsigned char)t, (unsigned char)(n >> 8), (unsigned char)n };
+  return write_full(fd, (const char *)h, 3) == 0 && write_full(fd, d, n) == 0 ? 0 : -1;
+}
+static void send_size(int fd) {
+  struct winsize ws;
+  if (ioctl(0, TIOCGWINSZ, &ws) < 0 || !ws.ws_row || !ws.ws_col) return;
+  unsigned char d[4] = { (unsigned char)(ws.ws_row >> 8), (unsigned char)ws.ws_row, (unsigned char)(ws.ws_col >> 8), (unsigned char)ws.ws_col };
+  send_frame(fd, 'w', d, 4);
+}
+static int cmd_attach(const char *sid) {
+  if (!valid_sid(sid)) { errno = 0; die("attach: not a session id"); }
+  int adir = attach_dir();
+  char name[80];
+  snprintf(name, sizeof name, "%s.sock", sid);
+  int fd = unix_at(adir, name, 0);
+  if (fd < 0) { fprintf(stderr, "aura-session-enter: attach: session %s is not detachable here or has ended\n", sid); return 3; }
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_attach_stop;
+  sigaction(SIGTERM, &sa, NULL);
+  sigaction(SIGUSR1, &sa, NULL);
+  sigaction(SIGHUP, &sa, NULL);
+  sa.sa_handler = on_winch;
+  sigaction(SIGWINCH, &sa, NULL);
+  struct termios t;
+  if (isatty(0) && tcgetattr(0, &t) == 0) { cfmakeraw(&t); tcsetattr(0, TCSANOW, &t); }
+  /* The header line first, byte by byte (the shell strips it before the client sees output). */
+  char c;
+  for (;;) {
+    ssize_t n = read(fd, &c, 1);
+    if (n <= 0) return 3;
+    if (write_full(1, &c, 1) < 0) return 1;
+    if (c == '\n') break;
+  }
+  char buf[16384];
+  int in_open = 1;
+  while (!attach_stop) {
+    if (winch) { winch = 0; send_size(fd); }
+    struct pollfd p[2] = { { fd, POLLIN, 0 }, { in_open ? 0 : -1, POLLIN, 0 } };
+    if (poll(p, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+    if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(fd, buf, sizeof buf);
+      if (n <= 0) break; /* the session ended, or another client took it over */
+      if (write_full(1, buf, (size_t)n) < 0) break;
+    }
+    if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(0, buf, sizeof buf);
+      if (n <= 0) break; /* the client went away: the session is detached again */
+      if (send_frame(fd, 'd', buf, (size_t)n) < 0) break;
+    }
+  }
+  close(fd);
+  return 0;
 }
 
 /* ─── end / reap: only launchers of this broker ───────────────────────────── */
@@ -1052,6 +1287,24 @@ static int is_launcher_sid(pid_t pid, const char *own_cgroup, char sid[65]) {
 }
 static int is_launcher(pid_t pid, const char *own_cgroup) { return is_launcher_sid(pid, own_cgroup, NULL); }
 
+/* A client of a detachable session (`attach`, D116 WP-S) of this broker. */
+static int is_attacher(pid_t pid, const char *own_cgroup) {
+  char *cg = cgroup_of(pid);
+  int same = cg && !strcmp(cg, own_cgroup);
+  free(cg);
+  if (!same) return 0;
+  char path[64], buf[256];
+  snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = '\0';
+  const char *arg1 = buf + strlen(buf) + 1;
+  return arg1 < buf + n && !strcmp(arg1, "attach");
+}
+
 /* `list`: every launcher of this broker, one "<pid> <sid>" line each ("-" when it names none). */
 static int cmd_list(void) {
   char *own = cgroup_of(getpid());
@@ -1076,7 +1329,9 @@ static int cmd_end(int argc, char **argv, int reap) {
   if (reap != 1) {
     if (argc != 1) { errno = 0; die("usage: end|terminate <pid>"); }
     pid_t pid = (pid_t)atoi(argv[0]);
-    if (pid <= 1 || !is_launcher(pid, own)) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
+    /* `end` also lets one attached client go (its session stays detached); `terminate` is a launcher's only. */
+    int ok = pid > 1 && (is_launcher(pid, own) || (reap == 0 && is_attacher(pid, own)));
+    if (!ok) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
     return kill(pid, reap == 2 ? SIGUSR1 : SIGTERM) == 0 ? 0 : 1;
   }
   char procs[4200];
@@ -1089,6 +1344,7 @@ static int cmd_end(int argc, char **argv, int reap) {
     int keep = 0;
     for (int i = 0; i < argc; i++) if (atoi(argv[i]) == pid) keep = 1;
     if (!keep && is_launcher(pid, own) && kill(pid, SIGUSR1) == 0) { printf("%d\n", pid); ended++; }
+    else if (!keep && is_attacher(pid, own)) kill(pid, SIGTERM); /* a client nobody relays any more */
   }
   fclose(f);
   return 0;
@@ -1215,12 +1471,17 @@ int main(int argc, char **argv) {
       sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
       procfs_hidden(sp.kind) ? "invisible" : "full");
+    printf("detach=%d ring=%zu\n", sp.detach, sp.ring);
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
   if (argc >= 2 && !strcmp(argv[1], "terminate")) return cmd_end(argc - 2, argv + 2, 2);
   if (argc >= 2 && !strcmp(argv[1], "reap")) return cmd_end(argc - 2, argv + 2, 1);
   if (argc == 2 && !strcmp(argv[1], "list")) return cmd_list();
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | list | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  if (argc == 3 && !strcmp(argv[1], "attach")) {
+    if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
+    return cmd_attach(argv[2]);
+  }
+  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }

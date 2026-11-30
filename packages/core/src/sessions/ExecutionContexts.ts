@@ -24,11 +24,12 @@ import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
-import type { RuntimeSessionEnded, RuntimeSessionInfo, SessionEndRequest } from '../runtimes/ari.js';
+import { requireSessionFeatures, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
+import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPolicyValueFor, type SecurityPolicy } from '../security/options.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/spawn/identityArgs.js';
 import { infraEnvFor } from '../runtimes/spawn/infraArgs.js';
 import { isUserEnvironment } from '../system/systemApps.js';
-import type { SessionCaller, SessionContext } from './ExecBridge.js';
+import { ExecBridgeError, type SessionCaller, type SessionContext } from './ExecBridge.js';
 import { seedHomeAs } from './homeSeed.js';
 import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts } from './types.js';
 
@@ -136,7 +137,33 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
    * installation say `runAs: app` (the runtime flag `identity: enforced` is
    * static, phase5b P-2).
    */
-  async sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext> {
+  async sessionContext(instanceId: string, req: SessionContextRequest): Promise<SessionContext> {
+    const ctx = await this.baseSessionContext(instanceId, req);
+    if (!req.detach && !req.attach) return ctx;
+    // D116 WP-S: a detachable session (open or reattach). Refused up front, never downgraded (N13/N14).
+    if (ctx.kind === 'root') throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable: it ends with its client');
+    if (!ctx.userId || !req.caller.user) throw new ExecBridgeError(403, 'not-detachable', 'only a human user\'s session is detachable (it is reattached by that user only)');
+    this.requireDetach(instanceId);
+    return req.detach ? { ...ctx, detach: await this.detachLimits(ctx.userId) } : ctx;
+  }
+
+  /** The runtime of the instance provides terminate + detach + reconcile, or the session is refused (D105 shape). */
+  private requireDetach(instanceId: string): void {
+    const runner = this.lifecycle.runnerOf(instanceId);
+    const modules = this.lifecycle.sessionRuntimes();
+    const m = modules.find((x) => x.runner === runner);
+    if (!m) throw new ExecBridgeError(409, 'feature-unsupported', 'this runtime has no sessions: a detachable session is refused');
+    requireSessionFeatures(m, {}, ['sessions.terminate', 'sessions.detach', 'sessions.reconcile'], modules);
+  }
+
+  /** S4/S5: the detachable session limits from the security options (the TTL per user). */
+  private async detachLimits(userId: string): Promise<SessionDetach> {
+    let policy: SecurityPolicy = {};
+    try { policy = (await this.auth().securityPolicy.get()) ?? {}; } catch { /* unreadable: the defaults (fail closed: 24 h, 16, 256k) */ }
+    return detachLimitsOf(policy, userId);
+  }
+
+  private async baseSessionContext(instanceId: string, req: SessionContextRequest): Promise<SessionContext> {
     const inst = this.lifecycle.getInstance(instanceId);
     const manifest = inst ? this.catalog.getManifest(inst.appId) : undefined;
     if (!inst || !manifest) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${instanceId}`);
@@ -412,4 +439,29 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
 /** The sessions module (COMPOSITION.md step 6). */
 export function createExecutionContexts(ports: SessionPorts): ExecutionContexts & RunAsOwnership {
   return new SessionsModule(ports);
+}
+
+/** What a session context is asked for: a new session (optionally detachable) or the re-authorization of a reattach. */
+export interface SessionContextRequest {
+  mode: JumpHomeMode;
+  caller: SessionCaller;
+  /** D116 WP-S: a detachable session. */
+  detach?: boolean;
+  /** D116 WP-S: re-authorizing a reattach of this session (S1: decided again, as for a new session). */
+  attach?: string;
+}
+
+const TTL_MS: Record<string, number | null> = { '1h': 3_600_000, '8h': 28_800_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, unlimited: null };
+const RING_BYTES: Record<string, number> = { '64k': 64 << 10, '256k': 256 << 10, '1m': 1 << 20, '4m': 4 << 20 };
+
+/** The detachable session limits of one user under a security policy (S4: TTL per user; S5: count and ring). */
+export function detachLimitsOf(policy: SecurityPolicy, userId: string): SessionDetach {
+  const ttl = String(securityPolicyValueFor(policy, SESSION_DETACH_TTL, userId));
+  const max = Number(securityPolicyValueFor(policy, SESSION_DETACH_MAX, userId));
+  const ring = String(securityPolicyValueFor(policy, SESSION_DETACH_RING, userId));
+  return {
+    idleTtlMs: ttl in TTL_MS ? TTL_MS[ttl]! : TTL_MS['24h']!,
+    maxPerUser: Number.isInteger(max) && max > 0 ? max : 16,
+    ringBytes: RING_BYTES[ring] ?? RING_BYTES['256k']!,
+  };
 }

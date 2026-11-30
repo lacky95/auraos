@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import type { RuntimeSessionEnded, SessionEndReason } from '../runtimes/ari.js';
 import type { SessionRecord } from './SessionBroker.js';
 
+
 /** How long an ended session stays reportable (`sessions.ended()`, reconcile reports). */
 export const ENDED_RETENTION_MS = 24 * 60 * 60_000;
 /** At most this many ended records are kept (the newest). */
@@ -32,6 +33,8 @@ export interface SessionRunFacts {
   bootId: string;
   /** The app container the session runs in (its full id). */
   containerId: string;
+  /** D116 WP-S: a detachable session's launcher exec (the engine's exec id; how its end is seen across kernel restarts). */
+  execId?: string;
 }
 
 export interface PersistedSession extends SessionRecord, SessionRunFacts {

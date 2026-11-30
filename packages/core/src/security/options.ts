@@ -55,6 +55,11 @@ export interface SecurityOption {
    * authority, so nothing on the host can quietly weaken it.
    */
   envStricterOnly?: true;
+  /**
+   * `policy` options set per user too (D116 WP-S S4): the record may also hold `<id>@<userId>`, which wins
+   * over `<id>` for that user (`securityPolicyValueFor`). Set with `aura admin security set <id>@<userId> <value>`.
+   */
+  perUser?: true;
   /** A change takes effect only after `aura restart os`. */
   restartRequired: boolean;
   /**
@@ -72,6 +77,11 @@ export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
 
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
+
+/** D116 WP-S (owner S4, S5): detachable sessions. */
+export const SESSION_DETACH_TTL = 'session-detach-ttl';
+export const SESSION_DETACH_MAX = 'session-detach-max';
+export const SESSION_DETACH_RING = 'session-detach-ring';
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
@@ -277,6 +287,33 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-26', phase: '5 (D55, P5-4)',
   },
   {
+    id: SESSION_DETACH_TTL,
+    title: 'Detached session idle time',
+    description: 'How long a detachable session (`aura jump --detach`) keeps running with no client attached before it '
+      + 'is ended with every process in it (reason ttl). 24h (default); unlimited keeps it until it exits, is ended, '
+      + 'or its app, the session broker or the host stops (long-running agent work). Per user: '
+      + '`aura admin security set session-detach-ttl@<userId> unlimited` overrides it for that user only. It never lifts '
+      + 'the session-count limit or the output buffer. Root sessions are never detachable.',
+    type: 'enum', values: ['1h', '8h', '24h', '7d', '30d', 'unlimited'], default: '24h', source: 'policy', perUser: true,
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S4)',
+  },
+  {
+    id: SESSION_DETACH_MAX,
+    title: 'Detachable sessions per user',
+    description: 'How many detachable sessions one user may have open at the same time (attached or not); one more is '
+      + 'refused (session-limit) until one ends. 16 (default). Enforced atomically, whatever the idle time.',
+    type: 'enum', values: ['1', '4', '8', '16', '32', '64'], default: '16', source: 'policy',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S5)',
+  },
+  {
+    id: SESSION_DETACH_RING,
+    title: 'Detached session output buffer',
+    description: 'How much of a detached session\'s output is kept for the next attach; older output is dropped and the '
+      + 'attaching client is told how much. 256k (default). Full history needs tmux inside the session.',
+    type: 'enum', values: ['64k', '256k', '1m', '4m'], default: '256k', source: 'policy',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S5)',
+  },
+  {
     id: UPDATE_CHANNEL,
     title: 'Update channel',
     description: 'Where release updates come from. signed (default): signed release tags only; a missing, invalid or '
@@ -381,7 +418,16 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
 ].map((o) => Object.freeze(o as SecurityOption)));
 
-export const securityOption = (id: string): SecurityOption | undefined => SECURITY_OPTIONS.find((o) => o.id === id);
+/** A user id as a per-user policy key names it (`<id>@<userId>`). */
+const PER_USER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** An option by id; `<id>@<userId>` names a `perUser` option's value for one user. */
+export const securityOption = (id: string): SecurityOption | undefined => {
+  const at = id.indexOf('@');
+  if (at < 0) return SECURITY_OPTIONS.find((o) => o.id === id);
+  const base = SECURITY_OPTIONS.find((o) => o.id === id.slice(0, at));
+  return base?.perUser && PER_USER_ID.test(id.slice(at + 1)) ? base : undefined;
+};
 
 /** The ids a policy record may hold. */
 export const POLICY_OPTION_IDS: readonly string[] = SECURITY_OPTIONS.filter((o) => o.source === 'policy').map((o) => o.id);
@@ -516,6 +562,18 @@ function stricterOnly(
   if (!values.includes(v)) return { ...base, invalidEnv: true, envIgnored: true };
   if (values.indexOf(v) > values.indexOf(base.value as string)) return { ...o, value: v, effectiveSource: `env ${o.env}`, writable };
   return values.indexOf(v) < values.indexOf(base.value as string) ? { ...base, envIgnored: true } : base;
+}
+
+/** A `perUser` option's value for one user: their own `<id>@<userId>` if set and valid, else the option's value. */
+export function securityPolicyValueFor(
+  policy: SecurityPolicy, id: string, userId: string | undefined, env: Record<string, string | undefined> = process.env,
+): SecurityOptionValue {
+  const option = securityOption(id);
+  if (option?.perUser && userId) {
+    const own = parseOptionValue(option, policy[`${id}@${userId}`]);
+    if (own !== undefined) return own;
+  }
+  return securityPolicyValue(policy, id, env);
 }
 
 /** The effective value of one `policy` option (a host variable wins; `envStricterOnly`: only when stricter). */
