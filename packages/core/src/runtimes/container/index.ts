@@ -252,7 +252,14 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
         self: selfId,
       }),
-      revalidate: () => guard.evaluate(),
+      // D121 F6: a guard that blocked at boot (or later) and clears on a tick joins this installation's networks then,
+      // before the reconciler adopts Terminals the shell could not reach otherwise (init's join was skipped). Idempotent.
+      revalidate: async () => {
+        const wasBlocked = guard.blocked();
+        const verdict = await guard.evaluate();
+        if (wasBlocked && !guard.blocked()) runner.joinOwnedNetworks?.();
+        return verdict;
+      },
     },
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',
