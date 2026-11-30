@@ -37,6 +37,8 @@ export interface SealedPolicyRecordOptions<T> {
 export interface SealedRead<T> {
   value: T | null;
   stored: string | null;
+  /** Why a stored record gave no value: its MAC or shape failed, or identity.key is unusable (D117.5). */
+  problem?: 'tampered' | 'unreadable';
 }
 
 export class SealedPolicyRecord<T> {
@@ -53,8 +55,8 @@ export class SealedPolicyRecord<T> {
     return JSON.stringify({ v: 1, values: value, mac: this.mac(value).toString('base64url') });
   }
 
-  /** The stored value if the MAC holds, else null. Reports a bad record once. */
-  private unseal(raw: string): T | null {
+  /** The stored value if the MAC holds, else why not. Reports a bad record once. */
+  private unseal(raw: string): T | 'tampered' | 'unreadable' {
     try {
       const o = JSON.parse(raw) as Record<string, unknown>;
       const value = o['v'] === 1 ? this.opts.parse(o['values']) : null;
@@ -64,20 +66,22 @@ export class SealedPolicyRecord<T> {
       if (given.length !== want.length || !timingSafeEqual(given, want)) throw new Error('mac');
       return value;
     } catch (err) {
-      if (err instanceof IdentityKeyError) return null;
+      if (err instanceof IdentityKeyError) return 'unreadable';
       const digest = createHash('sha256').update(raw).digest('hex');
       if (digest !== this.reportedTamper) {
         this.reportedTamper = digest;
         this.opts.onTampered?.();
       }
-      return null;
+      return 'tampered';
     }
   }
 
   /** The trusted value and the stored bytes. A Valkey error throws. */
   async read(): Promise<SealedRead<T>> {
     const stored = await this.opts.redis().get(this.opts.key);
-    return { value: stored ? this.unseal(stored) : null, stored };
+    if (!stored) return { value: null, stored };
+    const v = this.unseal(stored);
+    return v === 'tampered' || v === 'unreadable' ? { value: null, stored, problem: v } : { value: v, stored };
   }
 
   /** Throws before a write when identity.key is unusable. */

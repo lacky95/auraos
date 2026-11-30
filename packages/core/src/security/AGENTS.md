@@ -11,6 +11,10 @@ Read `packages/core/AGENTS.md` first. This module is the one list of AuraOS's se
 - **Reserved:** `scopes` accepts only `['system']`; `lockedBy` is typed `never` (Q11). A reader that meets an unknown lock treats the entry as locked.
 - **Stable ids.** An id is a key in the sealed record and the audit: never renamed or reused. A rename adds the old id to `aliases`. New ids: `deploy.*`, `inv.*`, `<domain>.*`; grammar `SECURITY_CONTROL_ID`. The golden list in `test/security-options.test.mjs` fails on a removed id.
 
+## The policy record's states (D117.5, owner Q3, RQ1, RQ2)
+
+`SecurityPolicyStore.state()`: `uninitialized` (fresh, before owner setup: defaults), `ok`, or failed closed: `missing` (after setup), `tampered`, `unreadable`. Failed closed means `failClosedPolicy()` (every policy option with a `failClosed`/`secure` value at it). Setup and the one-time boot migration call `initialize()`, which writes the marker beside identity.key (never in Valkey). `set` is refused while failed closed; `reconfirm()` keeps the bad bytes (quarantine dir) and writes the fail-closed values. Never write the record any other way.
+
 ## Annotations (linking the registry to code and tests)
 
 - At every enforcement point (the line or function that decides): `// @security-control <id>`.

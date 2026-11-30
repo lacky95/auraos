@@ -8,11 +8,12 @@ import {
   exportPatches, moveToDevBranch, systemModeState, workspaceTree, writeSystemMode, type WorkspaceTree,
 } from '../../../lib/systemMode.ts';
 import { accessMode } from '../../../../server/access-mode.mjs';
+import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
 
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem }
+ *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem, securityPolicyState }
  *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
  *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
@@ -86,6 +87,8 @@ export const GET: APIRoute = async ({ url }) => json({
   accessEnforce: accessMode(),
   // D117.2: why Context is refused, if it is (never the key); `aura status` warns.
   contextKeyProblem: (await core.contextKeyStatus()).problem,
+  // D117.5: the security policy's state (ok, uninitialized, or failed closed: missing, tampered, unreadable).
+  securityPolicyState: currentSecurityPolicyState() ?? null,
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 

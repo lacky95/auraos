@@ -69,6 +69,8 @@ export interface AuthSurfaceServices {
   setupTickets: SetupTickets;
   audit?: AuthAudit;
   notify?: (notice: AuthNotice) => Promise<unknown>;
+  /** D117.5 (RQ1): owner setup initializes the sealed security policy. */
+  securityPolicy?: Pick<core.SecurityPolicyStore, 'initialize'>;
 }
 
 export interface AuthSurfaceDeps {
@@ -94,6 +96,7 @@ export function coreAuthServices(): AuthSurfaceServices | null {
   if (!svc?.users?.setPasswordWithTicket || !svc.users.credentialEpoch || !svc.loginSessions || !svc.setupTickets) return null;
   return {
     users: svc.users, loginSessions: svc.loginSessions, setupTickets: svc.setupTickets, audit: svc.audit,
+    ...(svc.securityPolicy ? { securityPolicy: svc.securityPolicy } : {}),
     notify: (notice) => core.getNotificationService().create(
       { type: 'simple', ...NOTICES[notice] } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
       core.SYSTEM_CALLER,
@@ -453,6 +456,14 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   if (!owner) return setupRejected();
   // The code came from the host, so the operator is the actor.
   await audit(svc, 'setup', () => core.operatorAttribution(), `user:${owner.id}`);
+  // D117.5 (RQ1, sealed at setup): from now on a missing policy record fails closed. A failure here is
+  // made up by the boot migration (an owner without the marker), never by treating the install as fresh.
+  try {
+    const init = await svc.securityPolicy?.initialize('setup');
+    if (init?.initialized) {
+      await svc.audit?.record({ by: core.operatorAttribution(), action: core.SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'ok', detail: { source: 'setup', state: init.state } });
+    }
+  } catch (err) { console.warn(`[auth] security policy initialization at setup failed (the boot migration retries): ${(err as Error).message}`); }
   raiseNotice(svc, 'setup');
   return json({ ok: true });
 }

@@ -345,8 +345,10 @@ function registerAdminSecurity(admin: Command): void {
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
     .action(async (opts: { output?: string }) => {
-      const { options } = await api.get<{ options: SecurityOptionDto[] }>('/api/admin/security-options');
+      const { options, policy } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string } }>('/api/admin/security-options');
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
+      // D117.5: a failed-closed configuration says so first, with its recovery.
+      if (policy?.recovery) warn(policy.recovery);
       console.log(table(options.map((o) => ({
         ID: o.id,
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
@@ -367,6 +369,15 @@ function registerAdminSecurity(admin: Command): void {
       const r = await api.put<{ changed: boolean; option: SecurityOptionDto }>('/api/admin/security-options', { id, value: v });
       if (r.changed) ok(`${color.bold(r.option.id)} = ${showValue(r.option.value)}`);
       else info(`${r.option.id} is already ${showValue(r.option.value)}`);
+    });
+
+  security
+    .command('reconfirm')
+    .description('Recover a missing, tampered or unreadable security configuration (D117.5): writes every option at its fail-closed value and keeps the damaged record for review. Needs the owner\'s password, or run it on the host.')
+    .action(async () => {
+      const r = await api.post<{ ok: boolean; previous: string }>('/api/admin/security-options/reconfirm', {});
+      ok(`security configuration reconfirmed (was ${r.previous}); every option is at its fail-closed value`);
+      warn('Set any permissive option again on purpose: aura admin security set <id> <value>.');
     });
 }
 

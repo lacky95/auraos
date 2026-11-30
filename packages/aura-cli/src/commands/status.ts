@@ -58,9 +58,12 @@ export function registerStatus(program: Command): void {
       let release: ReleaseView | null = null;
       let accessLine = '-';
       let contextKeyLine: string | null = null;
+      let securityLine: string | null = null;
       if (shellOk) {
         try {
-          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null; accessEnforce?: string; contextKeyProblem?: string | null }>('/api/admin/system-mode');
+          const m = await api.get<{ mode: string; normalEnforced?: boolean; release?: ReleaseView | null; accessEnforce?: string; contextKeyProblem?: string | null; securityPolicyState?: string | null }>('/api/admin/system-mode');
+          // D117.5: a missing, tampered or unreadable security configuration runs every option at its fail-closed value.
+          if (m.securityPolicyState && !['ok', 'uninitialized'].includes(m.securityPolicyState)) securityLine = color.red(`${m.securityPolicyState.toUpperCase()}: every security option runs at its fail-closed value; aura admin security reconfirm`);
           // D117.2 (Q8): an unusable Context master key refuses Context; never a new key over sealed values.
           if (m.contextKeyProblem) contextKeyLine = color.red(`UNAVAILABLE (key ${m.contextKeyProblem}): Context is refused; restore the key on the host, or aura admin context-key reinit`);
           // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
@@ -87,6 +90,7 @@ export function registerStatus(program: Command): void {
         console.log(`  System changes: ${SYSTEM_CHANGES}`);
       }
       console.log(`  Access:       ${accessLine}`);
+      if (securityLine) console.log(`  Security:     ${securityLine}`);
       if (contextKeyLine) console.log(`  Context key:  ${contextKeyLine}`);
       console.log(`  Apps:         ${installed} installed, ${running} running (${instances} instances, ${activities} activities)`);
       console.log(`  Toolchain:    ${toolchain}/bin (${toolchainBins} binaries)`);

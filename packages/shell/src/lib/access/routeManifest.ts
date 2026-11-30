@@ -220,6 +220,9 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/context-key/reinit': {
     methods: { POST: ownerManages('Re-initializes Context with a new master key for an unusable key (D117.2, Q8): the owner decides with the password; the unreadable values are archived, never deleted.') },
   },
+  '/api/admin/security-options/reconfirm': {
+    methods: { POST: ownerManages('Reconfirms a missing, tampered or unreadable security configuration (D117.5): the owner decides with the password (fresh); the operator directly. Writes the fail-closed values; nothing becomes permissive by itself.') },
+  },
   '/api/admin/manifest-edit': {
     methods: { POST: ownerManages('Edits an app\'s permissions and tools: the owner decides.') },
   },

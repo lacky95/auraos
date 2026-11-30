@@ -19,9 +19,9 @@ aura admin security set <id> <value>
 - **policy**: stored by AuraOS in one sealed record (`user:policy:security`)
   that only the owner changes. A change needs your password in AuraOS's own
   dialog (`fresh`), from Settings or the System Terminal; on the host,
-  `docker exec -it aura-shell aura admin security set …` acts directly. A
-  record that fails its integrity check counts as the defaults, and the audit
-  trail says so.
+  `docker exec -it aura-shell aura admin security set …` acts directly. See
+  **When the security configuration is damaged** below for a record that is
+  missing or fails its integrity check.
 - **env**: set on the host, in `docker-compose.yml` or `.env`, then
   `aura restart os`. Shown here, never set here: the API answers 409 with the
   variable to set.
@@ -78,6 +78,32 @@ A host variable always wins over the stored value.
 | `runtimes.overrides` | per installation | record (`user:policy:runtimes` overrides) | **Per-installation runtime overrides** (domain policy, part of the runtimes record). `aura runtime` or Settings → Runtimes. |
 | `apphost.manifest-hosts` | per installation | record (`apphost:manifest-hosts`) | **Manifest App Host names** the owner accepted (domain policy, owned by the App Host registry). Changed by an app's install or update approval. |
 | `apps.enabled` | per installation | record (`os:app-enabled`) | **Enabled apps** (domain policy, owned by the app manager). `aura enable\|disable app` or Settings → Apps. |
+
+## When the security configuration is damaged
+
+Owner setup seals the first security configuration and leaves a marker beside
+the installation's identity key (`/data/aura/secrets/security-policy.initialized`);
+an existing installation gets both once at its first start after the update.
+From then on:
+
+- **Missing, tampered or unreadable:** if the record is deleted, fails its
+  integrity check, or cannot be checked because the identity key is unusable,
+  every option runs at its **fail-closed value**: the strictest one
+  (`access-enforce` enforce, `aura-root` disabled, `fresh-auth-require-https`
+  on, `update-channel` signed, `infra-public-fallback` deny, `app-root-execution`
+  refuse …). Nothing becomes permissive by itself, and deleting the record never
+  makes AuraOS look freshly installed. The desktop, `aura status`,
+  `aura admin security` and the audit trail say so.
+- **No silent repair:** `aura admin security set` is refused until you
+  reconfirm. Nothing rewrites or resets the record by itself.
+- **Recovery:** `aura admin security reconfirm` (your password; with
+  `fresh-auth-require-https` failed closed on, over HTTP that is
+  `aura approve <id>` on the host, or the host runs the command directly). The
+  damaged record is kept for review under
+  `/data/aura/secrets/security-policy.quarantine/`, and every option is written
+  at its fail-closed value. Set the permissive options you want again on
+  purpose. If the identity key itself is unusable, the host operator restores
+  `/data/aura/secrets/identity.key` from its backup first.
 
 ## Classes (Central Security Registry, D117)
 

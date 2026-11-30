@@ -2,7 +2,7 @@
 // route `/api/admin/security-options` (lib/securityOptions.ts), with the
 // real `ownerAction`: Settings and the CLI need the owner's `fresh` approval
 // (the password), the host operator acts directly, `env` options are set on
-// the host. And the sealed store: a tampered record means the defaults.
+// the host. And the sealed store: a tampered record means the fail-closed values (D117.5).
 //
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach } from 'node:test';
@@ -14,7 +14,7 @@ import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuditInput } from '@aura/core';
 import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
-import { getSecurityOptions, putSecurityOption, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
+import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 import { resolveAccessMode } from '../server/access-mode.mjs';
 import { hostPolicy, desktopHosts } from '../server/host-policy.mjs';
@@ -217,7 +217,7 @@ test('registry: a file option reads its switch file; the host variable wins; gar
 
 // ── the sealed store ────────────────────────────────────────────────────────
 
-test('store: sealed in the private user: namespace; a tampered record means the defaults, reported once', async () => {
+test('store: sealed in the private user: namespace; a tampered record means the fail-closed values (D117.5), reported once', async () => {
   assert.deepEqual(await store.get(), {});
   assert.deepEqual(await store.set(core.FRESH_AUTH_REQUIRE_HTTPS, true), { ok: true, changed: true, previous: false, value: true });
   assert.match(core.SECURITY_POLICY_KEY, /^user:/);
@@ -228,19 +228,21 @@ test('store: sealed in the private user: namespace; a tampered record means the 
   const raw = JSON.parse(kv.data.get(core.SECURITY_POLICY_KEY)!);
   raw.values[core.FRESH_AUTH_REQUIRE_HTTPS] = false;
   kv.data.set(core.SECURITY_POLICY_KEY, JSON.stringify(raw));
-  assert.deepEqual(await store.get(), {}, 'the defaults');
-  assert.deepEqual(await store.get(), {});
+  assert.deepEqual(await store.get(), core.failClosedPolicy(), 'the fail-closed values, never the defaults');
+  assert.equal((await store.get())[core.FRESH_AUTH_REQUIRE_HTTPS], true, 'RQ2: the recovery switch stays strict');
   assert.equal(tampered, 1, 'reported once');
   kv.data.set(core.SECURITY_POLICY_KEY, JSON.stringify({ v: 1, values: { 'access-enforce': 'off' }, mac: raw.mac }));
-  assert.deepEqual(await store.get(), {}, 'a forged access-enforce off is the default (enforce)');
+  assert.equal((await store.get())['access-enforce'], 'enforce', 'a forged access-enforce off is enforce');
   assert.equal(tampered, 2);
 
   await assert.rejects(store.set('lifecycle-strict', 'warn'), /not stored by AuraOS/);
   await assert.rejects(store.set('nope', true), /unknown security option/);
   await assert.rejects(store.set(core.FRESH_AUTH_REQUIRE_HTTPS, 'maybe'), /invalid value/);
-  // The owner's write re-seals over the tampered record.
-  assert.equal((await store.set(core.FRESH_AUTH_REQUIRE_HTTPS, true)).ok, true);
-  assert.deepEqual(await store.get(), { [core.FRESH_AUTH_REQUIRE_HTTPS]: true });
+  // D117.5: a write never silently replaces the tampered record; the recovery is reconfirm.
+  await assert.rejects(store.set(core.FRESH_AUTH_REQUIRE_HTTPS, true), (e: { code?: string }) => e.code === 'policy-failed-closed');
+  assert.equal((await store.reconfirm()).previous, 'tampered');
+  assert.equal((await store.set(core.FRESH_AUTH_REQUIRE_HTTPS, false)).ok, true, 'then the owner sets a permissive value on purpose');
+  assert.equal((await store.get())[core.FRESH_AUTH_REQUIRE_HTTPS], false);
 });
 
 test('store: a concurrent change is never overwritten', async () => {
@@ -391,4 +393,51 @@ test('the switch management routes keep their rule in every access mode (guard)'
     ['/api/approvals/blocked/[appId]', 'DELETE'], ['/api/auth/password', 'POST'], ['/api/auth/password-policy', 'PUT'],
     ['/api/auth/account', 'GET'], ['/api/auth/sessions/revoke-others', 'POST'],
   ] as const) assert.equal(guarded(route, method), 'rule', `${method} ${route}`);
+});
+
+// ── D117.5: a failed-closed security configuration (owner Q3, RQ1, RQ2) ─────
+
+/** A store of its own (its own initialization marker), initialized like after owner setup. */
+async function initializedStore() {
+  const dir = mkdtempSync(join(tmpdir(), 'sec-opt-fc-'));
+  const s = new core.SecurityPolicyStore({ identityKeyFile: join(dir, 'secrets', 'identity.key'), redis: () => kv.redis as never });
+  await s.initialize('setup');
+  return s;
+}
+
+test('D117.5 route: a deleted record after setup is failed closed: GET says so with the recovery, PUT is refused', async () => {
+  caller = OPERATOR;
+  const s = await initializedStore();
+  kv.data.delete(core.SECURITY_POLICY_KEY);
+  const d = { ...deps(), store: s };
+  const r = await read(await getSecurityOptions(req('GET'), d));
+  assert.equal(r.body.policy.state, 'missing');
+  assert.match(r.body.policy.recovery, /fail-closed value[\s\S]*aura admin security reconfirm/);
+  const root = option(r.body.options, 'aura-root');
+  assert.deepEqual([root.value, root.failedClosed], ['disabled', 'missing'], 'RQ2: the recovery switch is not permissive');
+  assert.equal(option(r.body.options, 'fresh-auth-require-https').value, true);
+  const put = await read(await putSecurityOption(req('PUT', { id: 'aura-root', value: 'enabled' }), d));
+  assert.deepEqual([put.status, put.body.error], [409, 'policy-failed-closed']);
+  assert.equal(kv.data.has(core.SECURITY_POLICY_KEY), false, 'never silently rewritten');
+});
+
+test('D117.5 route: reconfirm needs the owner\'s password (fresh); the host operator acts directly; audited; refused when valid', async () => {
+  const s = await initializedStore();
+  kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
+  const d = { ...deps(), store: s };
+  caller = SETTINGS;
+  const ask = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([ask.status, ask.body.level], [202, 'fresh']);
+  caller = OPERATOR;
+  const done = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([done.status, done.body.previous], [200, 'tampered']);
+  assert.equal(option(done.body.options, 'aura-root').value, 'disabled');
+  assert.equal(option(done.body.options, 'aura-root').failedClosed, undefined, 'a valid record again');
+  assert.deepEqual(audits.at(-1), { action: 'security.policy-reconfirmed', opts: { target: 'security:policy', detail: { previous: 'tampered', quarantined: true } } });
+  const again = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
+});
+
+test('D117.5: the reconfirm route is an owner route in the access manifest', () => {
+  assert.ok(ROUTE_ACCESS_MANIFEST.routes['/api/admin/security-options/reconfirm']?.methods['POST']);
 });

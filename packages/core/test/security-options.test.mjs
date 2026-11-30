@@ -14,7 +14,7 @@ import {
   FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue,
   parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue, lifecycleStrictMode,
   resetLifecycleStrictModeForTests, SECURITY_CONTROL_ID, securityEntryClass, securityOrder, failClosedValue,
-  knownSecurityControlId,
+  knownSecurityControlId, failClosedPolicy,
 } from '../dist/index.js';
 
 function memoryRedis() {
@@ -84,7 +84,7 @@ test('lifecycle strict mode is read through the registry', () => {
   }
 });
 
-test('store: sealed; tampering or a swapped key means the defaults, reported once', async () => {
+test('store: sealed; tampering or a swapped key means the fail-closed values (D117.5), reported once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'secpol-'));
   const kv = memoryRedis();
   let tampered = 0;
@@ -92,10 +92,10 @@ test('store: sealed; tampering or a swapped key means the defaults, reported onc
   await store.set(FRESH_AUTH_REQUIRE_HTTPS, true);
   assert.deepEqual(await store.get(), { [FRESH_AUTH_REQUIRE_HTTPS]: true });
   const other = new SecurityPolicyStore({ identityKeyFile: join(mkdtempSync(join(tmpdir(), 'secpol-')), 'identity.key'), redis: () => kv.redis });
-  assert.deepEqual(await other.get(), {}, 'another identity key cannot read it as valid');
+  assert.deepEqual(await other.get(), failClosedPolicy(), 'another identity key cannot read it as valid: fail closed, never the defaults');
   kv.data.set(SECURITY_POLICY_KEY, 'not json');
-  assert.deepEqual(await store.get(), {});
-  assert.deepEqual(await store.get(), {});
+  assert.deepEqual(await store.get(), failClosedPolicy());
+  assert.deepEqual(await store.get(), failClosedPolicy());
   assert.equal(tampered, 1);
 });
 

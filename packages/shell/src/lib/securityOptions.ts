@@ -24,7 +24,7 @@ type Ctx = Parameters<typeof ownerAction>[0];
 
 export interface SecurityOptionsDeps {
   ownerAction(ctx: Ctx, req: Parameters<typeof ownerAction>[1]): Promise<OwnerActor | Response>;
-  store: Pick<core.SecurityPolicyStore, 'get' | 'set'>;
+  store: Pick<core.SecurityPolicyStore, 'get' | 'set' | 'state' | 'reconfirm'>;
   audit(actor: OwnerActor, action: string, opts: Parameters<typeof auditOwner>[2]): Promise<void>;
   env: Record<string, string | undefined>;
   /** After a change: apply it to the next request (access-enforce, lib/access/policyMode.ts). */
@@ -70,7 +70,58 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
     action: 'admin.read', payload: { view: 'security-options' }, level: 'session', title: 'Show the security options',
   });
   if (actor instanceof Response) return actor;
-  return json({ options: core.resolveSecurityOptions(await deps.store.get(), deps.env) });
+  const read = await deps.store.state();
+  return json({
+    options: resolved(read, deps.env),
+    // D117.5: where the policy stands; anything failed closed is shown with its recovery.
+    policy: { state: read.state, initialized: read.initialized,
+      ...(core.isPolicyFailedClosed(read.state) ? { recovery: POLICY_RECOVERY(read.state) } : {}) },
+  });
+}
+
+const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>) =>
+  core.resolveSecurityOptions(read.policy, env, undefined,
+    core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {});
+
+/** D117.5 (RQ2): what to do while the security configuration is failed closed. */
+export const POLICY_RECOVERY = (state: string) =>
+  `The security configuration is ${state}: every security option runs at its fail-closed value (the strictest), `
+  + (state === 'unreadable'
+    ? 'because identity.key is unusable. The host operator restores /data/aura/secrets/identity.key from its backup, then reconfirms.'
+    : 'and nothing becomes permissive by itself. Reconfirm it with `aura admin security reconfirm` (your password; on the host the '
+      + 'operator acts directly): the damaged record is kept for review and the fail-closed values are written; set any '
+      + 'permissive option again on purpose afterwards.');
+
+/**
+ * D117.5 recovery: `POST /api/admin/security-options/reconfirm`, the owner at
+ * `fresh` or the host operator; only while the policy is failed closed.
+ */
+export async function reconfirmSecurityPolicy(ctx: Ctx, deps: SecurityOptionsDeps = liveSecurityOptionsDeps()): Promise<Response> {
+  const read = await deps.store.state();
+  if (!core.isPolicyFailedClosed(read.state)) {
+    return json({ error: 'policy-usable', category: 'conflict', message: 'The security configuration is valid: there is nothing to reconfirm.' }, 409);
+  }
+  if (read.state === 'unreadable') {
+    // The record can't be checked or written without identity.key: the host's recovery, not this route.
+    return json({ error: 'identity-key-unusable', category: 'unavailable', message: POLICY_RECOVERY(read.state) }, 409);
+  }
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', payload: { op: 'security.policy-reconfirm', state: read.state }, level: 'fresh',
+    title: 'Reconfirm the security configuration',
+    details: [POLICY_RECOVERY(read.state), 'Every security option is written at its fail-closed value; permissive ones are set again one by one.'],
+  });
+  if (actor instanceof Response) return actor;
+  let result: Awaited<ReturnType<core.SecurityPolicyStore['reconfirm']>>;
+  try { result = await deps.store.reconfirm(); }
+  catch (err) {
+    if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'conflict', message: err.message }, 409);
+    throw err;
+  }
+  await deps.audit(actor, core.SECURITY_AUDIT_ACTIONS.policyReconfirmed, {
+    target: 'security:policy', detail: { previous: result.previous, quarantined: result.quarantined !== null },
+  });
+  await deps.applied?.().catch(() => undefined);
+  return json({ ok: true, previous: result.previous, options: resolved(await deps.store.state(), deps.env) });
 }
 
 export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = liveSecurityOptionsDeps()): Promise<Response> {
@@ -121,6 +172,10 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
   let result: core.SecurityOptionChangeResult;
   try { result = await deps.store.set(option.id, value); }
   catch (err) {
+    if (err instanceof core.SecurityOptionError && err.code === 'policy-failed-closed') {
+      return json({ error: err.code, category: 'conflict', policy: option.id, message: err.message,
+        hint: 'aura admin security reconfirm (your password), then set it again.' }, 409);
+    }
     if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'invalid-input', policy: option.id, message: err.message }, 400);
     throw err;
   }

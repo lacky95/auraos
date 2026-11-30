@@ -100,7 +100,7 @@ export function createAuthServices(): AuthServices {
       identityKeyFile: defaultIdentityKeyFile(),
       redis,
       onTampered: () => {
-        console.warn('[auth] the security options failed their integrity check; the defaults apply');
+        console.warn('[auth] the security options failed their integrity check: every option runs at its fail-closed value until `aura admin security reconfirm`');
         void audit.record({ by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyTampered, outcome: 'failed' }).catch(() => undefined);
       },
     }),
@@ -124,6 +124,9 @@ export function createAuthServices(): AuthServices {
   void auditCreatedTickets().catch((err) => console.warn(`[auth] ticket audit failed: ${(err as Error).message}`));
   // I.2 / stream I: v1 → v2 owner record, the username index, the accounts' Linux identities (once, idempotent).
   void migrateIdentityRecords(svc);
+  // D117.5 (RQ1): an existing installation (an owner, no initialization marker) gets its initial sealed security
+  // policy once; a valid record (the owner's authorized choices) is kept, a bad one stays failed closed.
+  void initializeSecurityPolicyOnce(svc);
   // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
   void grants.migrateLegacy().then(async (moved) => {
     for (const m of moved) {
@@ -136,6 +139,19 @@ export function createAuthServices(): AuthServices {
     }
   }).catch((err) => console.warn(`[auth] grant migration failed: ${(err as Error).message}`));
   return svc;
+}
+
+/** D117.5: the one-time migration of an existing installation into the initialized security policy. */
+async function initializeSecurityPolicyOnce(svc: AuthServices): Promise<void> {
+  try {
+    if (svc.securityPolicy.initialized() || !(await svc.users.hasOwner())) return;
+    const r = await svc.securityPolicy.initialize('migration');
+    if (!r.initialized) return;
+    console.log(`[auth] security policy initialized for this existing installation (state ${r.state})`);
+    await svc.audit.record({ by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.policyInitialized, target: 'security:policy', outcome: 'ok', detail: { source: 'migration', state: r.state } });
+  } catch (err) {
+    console.warn(`[auth] security policy initialization failed, retried at the next start: ${(err as Error).message}`);
+  }
 }
 
 /** The App Host registry, lifecycle and guard on the central Valkey. Constructing never connects. */

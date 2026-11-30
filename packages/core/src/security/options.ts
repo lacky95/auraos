@@ -706,6 +706,18 @@ export function resolveSecurityOptions(
   policy: SecurityPolicy,
   env: Record<string, string | undefined> = process.env,
   readFile: SecurityOptionFileReader = readDataFile,
+  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable' } = {},
+): EffectiveSecurityOption[] {
+  const resolved = resolveEach(policy, env, readFile);
+  if (!opts.failedClosed) return resolved;
+  // D117.5: the policy record is missing after setup, tampered or unreadable; `policy` holds the fail-closed values.
+  const why = opts.failedClosed;
+  return resolved.map((o) => (o.source === 'policy' && o.effectiveSource === 'policy'
+    ? { ...o, effectiveSource: `failed-closed (${why})`, failedClosed: why } : o));
+}
+
+function resolveEach(
+  policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {
     const writable = o.source === 'policy';
