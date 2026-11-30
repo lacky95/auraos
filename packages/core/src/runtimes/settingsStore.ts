@@ -13,7 +13,8 @@
 import { createHash } from 'node:crypto';
 import type { Redis } from '@aura/kv-store';
 import { requirementsOf, type RequirementsInstallation, type RequirementsManifest } from './requirements.js';
-import { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
+import { dirname, join } from 'node:path';
+import { initMarker, SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
 import { builtInRuntimeRecord, type RuntimeRegistry } from './registry.js';
 import { RuntimeSettingsError, settingsDefaults, validateSettings } from './settingsSchema.js';
 import { healthRefusal } from './ari.js';
@@ -36,6 +37,8 @@ export const RUNTIME_AUDIT_ACTIONS = {
   migrationDecided: 'runtime.migration-decided',
   migrationRecorded: 'runtime.migration-recorded',
   policyTampered: 'runtime.policy-tampered',
+  /** D117.5: the failed-closed record was reconfirmed (container only written, the bad bytes kept). */
+  policyReconfirmed: 'runtime.policy-reconfirmed',
   /** ARI §4.3: a runtime's stored settings failed to migrate; it is disabled until they are fixed (kernel, once). */
   settingsInvalid: 'runtime.settings-invalid',
   /** ARI §4.3: a runtime module was refused at registration (ARI version, id, descriptor; kernel). */
@@ -106,7 +109,11 @@ export type RuntimeChangeCode =
   /** ARI-3: a D75 decision is open for the installation: `aura runtime migrate` decides it first. */
   | 'decision-open'
   /** The record changed after the owner approved the change (compare-and-set on what was shown). */
-  | 'conflict';
+  | 'conflict'
+  /** D117.5: the stored record is missing after initialization, tampered or unreadable: reconfirm first. */
+  | 'policy-failed-closed'
+  /** D117.5: reconfirm on a valid record. */
+  | 'policy-usable';
 
 /**
  * D100 §17: the category of each change refusal, so clients tell "not
@@ -123,6 +130,8 @@ const CHANGE_CATEGORY: Readonly<Record<RuntimeChangeCode, RuntimeErrorCategory>>
   'capability-missing': CATEGORY_OF_CODE['capability-missing'],
   'decision-open': CATEGORY_OF_CODE['runtime-decision-needed'],
   conflict: 'conflict',
+  'policy-failed-closed': 'conflict',
+  'policy-usable': 'conflict',
 });
 
 export class RuntimeChangeError extends Error {
@@ -192,11 +201,39 @@ export interface RuntimeSettingsStoreOptions {
   redis: () => Redis;
   registry: RuntimeRegistry;
   onTampered?: () => void;
+  /** D117.5: the initialization marker; default `<dir of identity.key>/runtime-policy.initialized`. */
+  initializedFile?: string;
+  /** D117.5: where `reconfirm` keeps a bad record's bytes; default `<dir of identity.key>/runtime-policy.quarantine`. */
+  quarantineDir?: string;
+  now?: () => number;
+}
+
+/**
+ * D117.5: where the Runtime Settings stand (as the security policy's,
+ * SecurityPolicyStore): `uninitialized` (no record yet: the built-in
+ * defaults), `ok`, or failed closed: `missing` (after initialization),
+ * `tampered`, `unreadable` (identity.key unusable).
+ */
+export type RuntimePolicyState = 'uninitialized' | 'ok' | 'missing' | 'tampered' | 'unreadable';
+export const isRuntimePolicyFailedClosed = (s: RuntimePolicyState): boolean => s === 'missing' || s === 'tampered' || s === 'unreadable';
+
+/**
+ * D117.5 (classification §3, `runtimes` fail closed = container only): what a
+ * missing-after-initialization, tampered or unreadable record means. Only the
+ * container runtime, as the default; no overrides (an installation whose
+ * manifest names another runtime is refused at its start, never moved).
+ */
+// @security-control runtimes
+export function failClosedRuntimeRecord(registry: RuntimeRegistry): RuntimeSettingsRecord {
+  return { ...builtInRuntimeRecord(registry), default: 'container', enabled: ['container'], overrides: {} };
 }
 
 export class RuntimeSettingsStore {
   private readonly record: SealedPolicyRecord<RuntimeSettingsRecord>;
   private readonly registry: RuntimeRegistry;
+  private readonly initializedFile: string;
+  private readonly quarantineDir: string;
+  private readonly now: () => number;
 
   constructor(opts: RuntimeSettingsStoreOptions) {
     this.registry = opts.registry;
@@ -206,12 +243,58 @@ export class RuntimeSettingsStore {
       parse: parseRuntimeRecord, canonical,
       ...(opts.onTampered ? { onTampered: opts.onTampered } : {}),
     });
+    this.initializedFile = opts.initializedFile ?? join(dirname(opts.identityKeyFile), 'runtime-policy.initialized');
+    this.quarantineDir = opts.quarantineDir ?? join(dirname(opts.identityKeyFile), 'runtime-policy.quarantine');
+    this.now = opts.now ?? Date.now;
   }
 
-  /** The record (built-in defaults when missing or tampered) and whether one is stored and trusted. */
-  async read(): Promise<{ record: RuntimeSettingsRecord; stored: string | null; trusted: boolean }> {
-    const { value, stored } = await this.record.read();
-    return { record: value ?? builtInRuntimeRecord(this.registry), stored, trusted: value !== null };
+  initialized(): boolean {
+    return initMarker.exists(this.initializedFile);
+  }
+
+  /**
+   * The record that runs and its state (D117.5): the stored one; the built-in
+   * defaults before initialization; container only when failed closed. A
+   * Valkey error throws (a start then cannot resolve: `runtime-unresolved`).
+   */
+  // @security-control runtimes
+  async read(): Promise<{ record: RuntimeSettingsRecord; stored: string | null; trusted: boolean; state: RuntimePolicyState }> {
+    const r = await this.record.read();
+    if (r.value) return { record: r.value, stored: r.stored, trusted: true, state: 'ok' };
+    if (r.problem) return { record: failClosedRuntimeRecord(this.registry), stored: r.stored, trusted: false, state: r.problem };
+    return this.initialized()
+      ? { record: failClosedRuntimeRecord(this.registry), stored: null, trusted: false, state: 'missing' }
+      : { record: builtInRuntimeRecord(this.registry), stored: null, trusted: false, state: 'uninitialized' };
+  }
+
+  /**
+   * D117.5 (RQ1), once per installation at kernel init: the record is written
+   * if there is none (the built-in defaults that ran until now; a valid
+   * record, the owner's choices, is kept; a bad one stays failed closed),
+   * then the marker. Idempotent.
+   */
+  async initialize(source: 'boot' | 'setup' = 'boot'): Promise<{ initialized: boolean; state: RuntimePolicyState }> {
+    if (this.initialized()) return { initialized: false, state: (await this.read()).state };
+    this.record.assertKey();
+    const r = await this.record.read();
+    if (!r.stored) await this.record.compareAndSet(null, builtInRuntimeRecord(this.registry));
+    initMarker.write(this.initializedFile, RUNTIME_POLICY_KEY, source, this.now());
+    return { initialized: true, state: (await this.read()).state };
+  }
+
+  /**
+   * D117.5 recovery (the owner at `fresh` or the host operator, through
+   * `aura admin security reconfirm`): only while failed closed. The bad bytes
+   * are kept in the quarantine dir, and the container-only record is written
+   * explicitly; the owner enables other runtimes and sets overrides again.
+   */
+  async reconfirm(): Promise<{ previous: RuntimePolicyState; quarantined: string | null }> {
+    const before = await this.read();
+    if (!isRuntimePolicyFailedClosed(before.state)) throw new RuntimeChangeError('policy-usable', 'the Runtime Settings are valid: there is nothing to reconfirm');
+    const { written, quarantined } = await this.record.quarantineAndReplace(before.stored, failClosedRuntimeRecord(this.registry), this.quarantineDir, this.now());
+    if (!written) throw new RuntimeChangeError('conflict', 'the Runtime Settings changed meanwhile: try again');
+    if (!this.initialized()) initMarker.write(this.initializedFile, RUNTIME_POLICY_KEY, 'reconfirm', this.now());
+    return { previous: before.state, quarantined };
   }
 
   async get(): Promise<RuntimeSettingsRecord> {
@@ -225,7 +308,12 @@ export class RuntimeSettingsStore {
    */
   async update<T = undefined>(mutate: (cur: RuntimeSettingsRecord) => { next: RuntimeSettingsRecord; result?: T }): Promise<RuntimeChange<T>> {
     this.record.assertKey();
-    const { record: previous, stored } = await this.read();
+    const { record: previous, stored, state } = await this.read();
+    // D117.5: no silent rewrite of a missing, tampered or unreadable record.
+    if (isRuntimePolicyFailedClosed(state)) {
+      throw new RuntimeChangeError('policy-failed-closed',
+        `the Runtime Settings are ${state}: only the container runtime runs until they are reconfirmed (aura admin security reconfirm)`);
+    }
     const { next, result } = mutate(structuredClone(previous));
     const changed = canonical(next) !== canonical(previous);
     if (changed && !(await this.record.compareAndSet(stored, next))) return { ok: false, reason: 'conflict' };

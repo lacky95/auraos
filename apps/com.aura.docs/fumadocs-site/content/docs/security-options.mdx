@@ -94,6 +94,14 @@ From then on:
   refuse …). Nothing becomes permissive by itself, and deleting the record never
   makes AuraOS look freshly installed. The desktop, `aura status`,
   `aura admin security` and the audit trail say so.
+- **Runtime Settings** (`runtimes`) are sealed the same way and written once
+  at the first start (`/data/aura/secrets/runtime-policy.initialized`).
+  Deleted, tampered or unreadable, **only the container runtime runs**: no
+  other runtime, no per-app overrides; an app that needs another runtime is
+  refused at its start, never moved. Changes are refused until
+  `aura admin security reconfirm`, which also recovers them (the damaged record
+  is kept under `/data/aura/secrets/runtime-policy.quarantine/`); enable other
+  runtimes and set overrides again afterwards.
 - **`infra-proxy` comes from the infrastructure configuration** (D94 is its
   one source): the current rendered config if it is intact, else the last
   valid one AuraOS sealed when it applied it (or the previous render kept for

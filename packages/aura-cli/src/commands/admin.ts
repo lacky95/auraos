@@ -345,10 +345,11 @@ function registerAdminSecurity(admin: Command): void {
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
     .action(async (opts: { output?: string }) => {
-      const { options, policy } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string } }>('/api/admin/security-options');
+      const { options, policy, runtimes } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string } }>('/api/admin/security-options');
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
       // D117.5: a failed-closed configuration says so first, with its recovery.
       if (policy?.recovery) warn(policy.recovery);
+      if (runtimes?.recovery) warn(runtimes.recovery);
       console.log(table(options.map((o) => ({
         ID: o.id,
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)

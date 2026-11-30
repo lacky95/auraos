@@ -486,7 +486,7 @@ export class AppManager {
       redis: () => defaultRedis(),
       registry: this.runtimes,
       onTampered: () => {
-        console.warn('[AppManager] the Runtime Settings failed their integrity check; the built-in defaults apply');
+        console.warn('[AppManager] the Runtime Settings failed their integrity check: only the container runtime runs until `aura admin security reconfirm`');
         void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action: RUNTIME_AUDIT_ACTIONS.policyTampered, outcome: 'failed' })
           .catch(() => undefined);
       },
@@ -1919,6 +1919,9 @@ export class AppManager {
     // S1: app grants pinned to their installation, before the Context migration grants more.
     await this.migrateGrantInstallations();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
+    // D117.5 (RQ1): the Runtime Settings record exists from here on; a later deletion fails closed (container only).
+    try { await this.runtimeSettings.initialize(); }
+    catch (err) { console.warn(`[AppManager] Runtime Settings not initialized, retried at the next start: ${(err as Error).message}`); }
     await this.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
     await this.migrateContext();

@@ -441,3 +441,23 @@ test('D117.5 route: reconfirm needs the owner\'s password (fresh); the host oper
 test('D117.5: the reconfirm route is an owner route in the access manifest', () => {
   assert.ok(ROUTE_ACCESS_MANIFEST.routes['/api/admin/security-options/reconfirm']?.methods['POST']);
 });
+
+test('D117.5 route: tampered Runtime Settings (security policy valid) show with their recovery; reconfirm recovers them, audited', async () => {
+  const s = await initializedStore();
+  let state: core.RuntimePolicyState = 'tampered';
+  const runtimes = {
+    read: async () => ({ record: {} as never, stored: 'x', trusted: false, state }),
+    reconfirm: async () => { const previous = state; state = 'ok'; return { previous, quarantined: '/q/1.json' }; },
+  };
+  const d = { ...deps(), store: s, runtimes };
+  caller = OPERATOR;
+  const r = await read(await getSecurityOptions(req('GET'), d));
+  assert.equal(r.body.policy.state, 'ok');
+  assert.equal(r.body.runtimes.state, 'tampered');
+  assert.match(r.body.runtimes.recovery, /only the container runtime[\s\S]*aura admin security reconfirm/);
+  const done = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([done.status, done.body.runtimes], [200, { previous: 'tampered' }]);
+  assert.deepEqual(audits.at(-1), { action: 'runtime.policy-reconfirmed', opts: { target: 'runtime:policy', detail: { previous: 'tampered', quarantined: true } } });
+  const again = await read(await reconfirmSecurityPolicy(req('POST', {}), d));
+  assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
+});

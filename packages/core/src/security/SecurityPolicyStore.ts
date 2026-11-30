@@ -24,11 +24,9 @@
  * Who may change it, and the audit entry naming them, are the caller's: the
  * shell's `/api/admin/security-options`, at the `fresh` level.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { SealedPolicyRecord } from './SealedPolicyRecord.js';
+import { initMarker, SealedPolicyRecord } from './SealedPolicyRecord.js';
 import {
   failClosedValue, parseOptionValue, parseSecurityPolicy, SECURITY_OPTIONS, securityOption, type SecurityPolicy,
 } from './options.js';
@@ -123,7 +121,7 @@ export class SecurityPolicyStore {
 
   /** Whether owner setup (or the one-time migration) initialized the policy: a file on the data volume. */
   initialized(): boolean {
-    return existsSync(this.initializedFile);
+    return initMarker.exists(this.initializedFile);
   }
 
   /**
@@ -185,8 +183,7 @@ export class SecurityPolicyStore {
     this.record.assertKey();
     const read = await this.record.read();
     if (!read.stored) await this.record.compareAndSet(null, {});
-    mkdirSync(dirname(this.initializedFile), { recursive: true, mode: 0o700 });
-    writeFileSync(this.initializedFile, `${JSON.stringify({ v: 1, key: SECURITY_POLICY_KEY, source, at: this.now() })}\n`, { mode: 0o600, flag: 'wx' });
+    initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, source, this.now());
     return { initialized: true, state: (await this.state()).state };
   }
 
@@ -202,19 +199,10 @@ export class SecurityPolicyStore {
     if (!isPolicyFailedClosed(before.state)) {
       throw new SecurityOptionError('policy-usable', 'the security configuration is valid: there is nothing to reconfirm');
     }
-    this.record.assertKey();
     const read = await this.record.read();
-    let quarantined: string | null = null;
-    if (read.stored) {
-      mkdirSync(this.quarantineDir, { recursive: true, mode: 0o700 });
-      const digest = createHash('sha256').update(read.stored).digest('hex').slice(0, 16);
-      quarantined = join(this.quarantineDir, `${this.now()}-${digest}.json`);
-      writeFileSync(quarantined, read.stored, { mode: 0o600, flag: 'wx' });
-      // Check what was kept before replacing it.
-      if (readFileSync(quarantined, 'utf8') !== read.stored) throw new Error('quarantine copy differs');
-    }
     const policy = failClosedPolicy();
-    if (!(await this.record.compareAndSet(read.stored, policy))) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    const { written, quarantined } = await this.record.quarantineAndReplace(read.stored, policy, this.quarantineDir, this.now());
+    if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
     return { previous: before.state, quarantined, policy };
   }
 }
