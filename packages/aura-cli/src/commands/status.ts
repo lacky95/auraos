@@ -69,6 +69,19 @@ export function registerStatus(program: Command): void {
       if (!version && shellOk) {
         try { version = (await api.get<{ version?: string }>('/api/os/about')).version ?? null; } catch { /* unknown */ }
       }
+      // The access policy (access-enforce, D36/D64): anything but enforce is a loud warning.
+      let accessLine = '-';
+      if (shellOk) {
+        try {
+          const r = await api.get<{ options: Array<{ id: string; value: unknown; effectiveSource: string }> }>('/api/admin/security-options');
+          const o = r.options.find((x) => x.id === 'access-enforce');
+          if (o) {
+            accessLine = o.value === 'enforce'
+              ? color.green('enforce')
+              : color.red(`${String(o.value).toUpperCase()}: NOT ENFORCED (${o.effectiveSource}) — any signed-in caller or app token reaches routes without their own check; aura admin security set access-enforce enforce`);
+          }
+        } catch { /* not the owner's */ }
+      }
 
       console.log(color.bold('AuraOS') + ' ' + color.dim(version ? `v${version}` : 'version unknown'));
       console.log('  Shell:        ' + (shellOk ? color.green(shellUrl()) : color.red(`${shellUrl()} (unreachable)`)));
@@ -77,6 +90,7 @@ export function registerStatus(program: Command): void {
         console.log(`  Release:      ${provenanceLine(release)}`);
         console.log(`  System changes: ${SYSTEM_CHANGES}`);
       }
+      console.log(`  Access:       ${accessLine}`);
       console.log(`  Apps:         ${installed} installed, ${running} running (${instances} instances, ${activities} activities)`);
       console.log(`  Toolchain:    ${toolchain}/bin (${toolchainBins} binaries)`);
       console.log(`  Base-Rootfs:  ${rootfs} (${dirSize(rootfs)})`);
