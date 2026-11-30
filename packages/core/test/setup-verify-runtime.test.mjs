@@ -238,7 +238,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   assert.equal((await ww.summary()).state, 'ready');
   const m2 = await managerFor(ww, raw);
   let tried = 0;
-  m2.spawnInstance = async () => { tried++; return 'x'; };
+  m2.lifecycle.spawnInstance = async () => { tried++; return 'x'; };
   m2.scheduleRefill(ww.appId);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(tried, 1, 'an App Home app is warmed as before');

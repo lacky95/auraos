@@ -89,7 +89,7 @@ test('CR: a tokenless survivor (D89) is never kept as an adopted instance: stopp
   mgr.stop = mgr.lifecycle.stop = async (id) => { stopped.push(id); };
   await mgr.lifecycle['adoptOrphans']();
   assert.equal(mgr.getInstance('org.mock.app-1')?.sandbox, 'mock');
-  await mgr['stopTokenlessSurvivors']();
+  await mgr.lifecycle['stopTokenlessSurvivors']();
   assert.deepEqual(stopped, ['org.mock.app-1']);
 });
 
