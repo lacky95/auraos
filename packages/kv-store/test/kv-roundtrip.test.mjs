@@ -9,7 +9,7 @@
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -215,5 +215,39 @@ test('createRedis() gives a dedicated raw connection (ZSET + stream round-trip)'
     assert.deepEqual(entries[0][1], ['k', 'v']);
   } finally {
     r.disconnect();
+  }
+});
+
+// Q6 (fix/proot-valkey-isolation): PRoot `master` apps share the shell's network
+// namespace and Valkey has no auth, so it must not listen on TCP at all; its unix
+// socket and data dir are closed to every other uid by their mode.
+test('Valkey listens on no TCP port, only on a 0700 unix socket in its 0700 data dir', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aura-kv-sock-'));
+  const server = new KvServer();
+  try {
+    const uri = await server.start({ dataDir: dir });
+    assert.equal(uri, join(dir, 'valkey.sock'));
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    const sock = statSync(uri);
+    assert.equal(sock.isSocket(), true);
+    assert.equal(sock.mode & 0o077, 0, 'no group/other bits on the socket');
+
+    // The child's sockets vs the kernel's TCP LISTEN table (state 0A), v4 and v6.
+    const pid = server['child'].pid;
+    const inodes = new Set(readdirSync(`/proc/${pid}/fd`)
+      .map((fd) => { try { return readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { return ''; } })
+      .map((l) => /^socket:\[(\d+)\]$/.exec(l)?.[1]).filter(Boolean));
+    const listening = ['/proc/net/tcp', '/proc/net/tcp6'].flatMap((f) => {
+      try { return readFileSync(f, 'utf8').trim().split('\n').slice(1); } catch { return []; }
+    }).map((l) => l.trim().split(/\s+/)).filter((c) => c[3] === '0A' && inodes.has(c[9]));
+    assert.deepEqual(listening.map((c) => c[1]), [], 'no TCP listener of the Valkey child');
+
+    const c = new KvClient(uri);
+    await c.set('os', 'q6', { ok: true });
+    assert.deepEqual(await c.getValue('os', 'q6'), { ok: true });
+    await c.close();
+  } finally {
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
