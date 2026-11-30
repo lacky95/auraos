@@ -74,8 +74,8 @@ and host recovery use (`os/release-ctl.sh up`), so a later update or rollback ke
 the release's own boot renders the stored config and exports the proxy and CA before the shell
 starts, and `network.dns` (the one setting Docker applies to the container itself) is kept on the
 data volume as `aura/release/compose.infra.yml`. Nothing from `--state-dir` is needed after the
-install. Unattended, a signed install also needs the trust anchor confirmed: `--trusted-key
-<file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
+install. Unattended, a signed install also needs the trust anchor confirmed:
+`--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
 fingerprint of every key it trusts.
 
 When the import is confirmed, the installer deletes its copy of the credentials
