@@ -19,6 +19,11 @@ import { stripShellCredentials } from '../server/shell-credentials.mjs';
 import type { GatewayOwnerDeps } from '../src/lib/access/identify.ts';
 import { authenticate, type AuthDeps } from '../src/lib/auth.ts';
 import { localSystemId } from '@aura/core/system-identity';
+import { setAccessPolicy } from './helpers/accessPolicy.ts';
+
+// App Host routing and its own checks, not the access policy (that is access-enforce.test.ts): these ran in
+// `report`, the default before the fail-closed hotfix (2026-11-30), and keep running there explicitly.
+setAccessPolicy('report');
 /** The test data dir's own system id (D47): every resolved principal carries it. */
 const SYS = localSystemId();
 

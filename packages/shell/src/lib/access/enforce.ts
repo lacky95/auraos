@@ -31,6 +31,15 @@ import type {
  *   off       itself before Phase 3 (D36). Everything else is counted, never
  *             refused (observer.ts), and in `off` not even counted.
  *
+ * The authentication floor (owner Q5, 2026-11-30): report and off turn the
+ * manifest's AUTHORIZATION off, never authentication. In every mode an
+ * anonymous caller (no verified principal: no or an invalid credential) is
+ * refused, 401, on every route whose rules do not allow `public` (the
+ * manifest's public allowlist: auth status, login, setup, static assets…).
+ * An authorization-level deny of a verified caller is what report counts and
+ * serves. A separate boundary, not the enforce flag: `deps.authenticationFloor`
+ * (default on) is where a later, independently configurable control plugs in.
+ *
  * One verdict per request: the principal resolved here (identify.ts
  * `resolvePrincipal`, verifying; never an address, D89 B6) is the one the
  * report counts and the route reads (`locals.access`). A refusal is JSON in
@@ -50,6 +59,8 @@ export interface GateDeps extends ObserverDeps {
   /** The verifying resolver (auth.ts): records API key use. */
   principal(request: Request): Promise<ResolvedPrincipal>;
   mode?(): string;
+  /** The authentication floor outside enforce (owner Q5); default on. Not the enforce flag. */
+  authenticationFloor?(): boolean;
 }
 
 export interface GateResult {
@@ -208,7 +219,8 @@ export async function accessGate(
   const facts = { query: new URLSearchParams(snapshot.search), namespace: kvNamespace(snapshot), params: snapshot.params };
   let candidates = candidateRules(manifest, info, method, facts);
   const guarded = candidates.some((c) => c.rule.guard);
-  if (!enforcing && !guarded) return PASS;
+  const floor = !enforcing && (deps.authenticationFloor?.() ?? true);
+  if (!enforcing && !guarded && !floor) return PASS;
 
   // The shell's own loopback lookups (the WS proxy, the App Host router).
   if (isInternalCall(snapshot, deps.internalSecret())) return PASS;
@@ -224,6 +236,12 @@ export async function accessGate(
   const settled = read.bodyVariant === undefined ? {} : { bodyVariant: read.bodyVariant };
   // Decided at the gateway, in every mode; the route still gets its caller.
   if (enforcing && gateway) return { refused: null, identity, ...settled };
+  // Outside enforce: the authentication floor (owner Q5), then only the guards.
+  if (floor && identity.principal.kind === 'anonymous' && !candidates.some((c) => c.rule.allow.includes('public'))) {
+    const view = refusalView(deps, identity.principal as AccessPrincipal, identity.via, { route, method });
+    return { refused: refusal({ outcome: 'deny', reason: 'unauthenticated' }, view), identity, ...settled };
+  }
+  if (!enforcing && !guarded) return { refused: null, identity, ...settled };
 
   const seen = identity;
   const req: CandidateRequest = {

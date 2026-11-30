@@ -184,7 +184,7 @@ test('registry: access-enforce resolves exactly as its read point (access-mode.m
 test('registry: env wins, then the policy record, then the default; sources say which', () => {
   const list = core.resolveSecurityOptions({ [core.FRESH_AUTH_REQUIRE_HTTPS]: true }, { AURA_ACCESS_ENFORCE: 'enforce', AURA_HOST_POLICY: 'bogus' });
   assert.deepEqual([option(list, 'fresh-auth-require-https').value, option(list, 'fresh-auth-require-https').effectiveSource], [true, 'policy']);
-  assert.deepEqual([option(list, 'access-enforce').value, option(list, 'access-enforce').effectiveSource], ['enforce', 'env AURA_ACCESS_ENFORCE']);
+  assert.deepEqual([option(list, 'access-enforce').value, option(list, 'access-enforce').effectiveSource], ['enforce', 'default'], 'a host enforce adds nothing to the default (it only tightens)');
   assert.deepEqual([option(list, 'host-policy').value, option(list, 'host-policy').invalidEnv], ['enforce', true]);
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
@@ -334,7 +334,7 @@ test('route: access-enforce off/report is the owner\'s deliberate choice: the pa
     const ask = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }), d));
     assert.equal(ask.status, 202);
     assert.equal(ask.body.level, 'fresh', 'the password');
-    assert.match(ask.body.display.details[0], /WITHOUT authentication/);
+    assert.match(ask.body.display.details[0], /AUTHORIZATION is off[\s\S]*anonymous callers are still refused/);
     assert.equal((await approvals.approve(ask.body.approvalId, CLICK_OWNER)).ok, false, 'one click is not enough');
     assert.equal((await approvals.approve(ask.body.approvalId, FRESH_OWNER)).ok, true);
     const done = await read(await putSecurityOption(req('PUT', { id: 'access-enforce', value }, { 'x-aura-approval': ask.body.approvalId }), d));

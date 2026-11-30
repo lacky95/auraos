@@ -315,9 +315,12 @@ decides what happens with the result:
 | `report` | Nothing is refused because of the manifest. Every decision is counted in the access report, and a row the manifest would refuse is marked `wouldEnforce`. |
 | `off` | No access report at all. |
 
-`report` and `off` switch the policy off for everyone: routes without their own
-check become reachable without authentication. Only the owner sets them, on
-purpose: `aura admin security set access-enforce report` (or Settings), with the
+`report` and `off` switch the policy's authorization off for everyone: routes
+without their own check become reachable by any signed-in caller or app token,
+whatever its permissions. Authentication is a separate boundary and stays in
+every mode: an anonymous caller is refused (401) outside the public routes
+(auth status, login, setup, static assets). Only the owner sets them, on
+purpose: `aura admin security set access-enforce report`, with the
 password and an audit row; the desktop shows a red warning, and `aura status`
 and the diagnostics flag it, until `enforce` is back. The mode is
 **fail-closed**: a missing or damaged record, an update, a restart or a
