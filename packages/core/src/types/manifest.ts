@@ -74,11 +74,10 @@ export const BUILTIN_PERMISSIONS = [
    */
   'terminal.sessions.input',
   /**
-   * The Terminal filesystem API (D115, `POST /api/terminal/sessions/fs`),
-   * each together with `terminal.sessions.list`: `read` lists, stats and
-   * reads files; `write` creates, edits and makes folders; `move` renames;
-   * `delete` deletes and covers every destructive class (replace, truncate,
-   * a replacing move). Ops run as the session's user in the session's own
+   * The Terminal filesystem API (D115, `POST /api/terminal/sessions/fs`):
+   * list, stat and read files in a listed Terminal session, together with
+   * `terminal.sessions.list` (the write, move and delete grants follow).
+   * Ops run as the session's user in the session's own
    * environment. Privileged like `terminal.embed`; every destructive op also
    * needs the owner's approval, once per op. Independent of input, screen
    * and embed. Not a filesystem boundary: an app that also holds
@@ -86,8 +85,14 @@ export const BUILTIN_PERMISSIONS = [
    * same through the shell.
    */
   'terminal.fs.read',
+  /** Create and edit files and make folders in a listed Terminal session (D115), with `terminal.sessions.list`. Privileged. */
   'terminal.fs.write',
+  /** Rename and move within one filesystem in a listed Terminal session (D115), with `terminal.sessions.list`. Privileged. */
   'terminal.fs.move',
+  /**
+   * Delete, and every destructive class (replace, truncate, a replacing move) in a listed Terminal
+   * session (D115), with `terminal.sessions.list`. Privileged; each such op also needs the owner's approval.
+   */
   'terminal.fs.delete',
   /**
    * Ask the owner to confirm an action in the shell's own dialog
