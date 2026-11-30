@@ -734,6 +734,8 @@ test('D121 adopt preview (O6, H-O6-3): a legacy sidecar\'s dependency is its par
   const side = plan.items.find((i) => i.name === `aura-${parent}--db`);
   assert.ok(side, 'the legacy sidecar is a claim target');
   assert.ok(side.dependencies.includes(`container:${'9'.repeat(64)}`), 'its owned, scoped parent is its dependency');
+});
+
 // ── The master target (OQ-7, container/master.ts) ───────────────────────────
 import { resolveMasterTarget, LEGACY_MASTER_NAME } from '../dist/runtimes/container/master.js';
 
