@@ -36,6 +36,22 @@ test('a view keeps the logical address saved desktops already hold', () => {
   );
 });
 
+test('apps.embed 400 regression: the activity joins a path\'s own query, never a second ?', () => {
+  // A window opened at a path with a query (/embed?app=…): the app reads its own parameters unchanged.
+  const url = logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'com.e2e.embedder#a1', path: '/embed?app=com.e2e.embedtarget' });
+  assert.equal(url, '/api/proxy/i/embed?app=com.e2e.embedtarget&_aura_activity=com.e2e.embedder%23a1');
+  assert.equal(new URL(url, 'http://x').searchParams.get('app'), 'com.e2e.embedtarget');
+  assert.equal(new URL(url, 'http://x').searchParams.get('_aura_activity'), 'com.e2e.embedder#a1');
+  // A fragment stays last.
+  assert.equal(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'x', path: '/p?q=1#top' }), '/api/proxy/i/p?q=1&_aura_activity=x#top');
+  assert.equal(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'x', path: '/p#top' }), '/api/proxy/i/p?_aura_activity=x#top');
+  // And it round-trips: the app's query and fragment stay in the path, the activity is read back.
+  for (const path of ['/embed?app=com.e2e.embedtarget', '/p?q=1&r=a%20b#top', '/p#top', '/']) {
+    assert.deepEqual(parseLogicalFrameUrl(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'act 1', path }), 'a'),
+      { appId: 'a', instanceId: 'i', path, activityId: 'act 1' }, path);
+  }
+});
+
 test('every app resolves through the handoff with the shared attributes', async () => {
   let body: Record<string, unknown> = {};
   let url = '';
