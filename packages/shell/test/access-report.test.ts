@@ -29,9 +29,10 @@ import {
 } from '../server/access-bridge.mjs';
 import { dropServiceWorkerScope, stripSessionCookie, stripShellCredentials } from '../server/shell-credentials.mjs';
 import { attachWsProxy } from '../server/attach.mjs';
-import { ACCESS_MODES, accessMode, parseAccessMode, wouldEnforce } from '../server/access-mode.mjs';
+import { ACCESS_MODES, accessMode, parseAccessMode, resolveAccessMode, wouldEnforce } from '../server/access-mode.mjs';
 import { enumerateRoutes } from './helpers/enumerateRoutes.ts';
 import { localSystemId } from '@aura/core/system-identity';
+import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 /** The test data dir's own system id (D47): every resolved principal carries it. */
 const SYS = localSystemId();
 
@@ -114,11 +115,11 @@ const fields = (key: string) => {
   return { surface, subject, method, variant, principal, appId, decision, reason, status, via, wouldEnforce };
 };
 
-/** Run `fn` with AURA_ACCESS_ENFORCE set to `value` (undefined: unset). */
+/** Run `fn` with the owner's access-enforce policy at `value` (undefined: none, so enforce). */
 function withMode<T>(value: string | undefined, fn: () => T): T {
-  const prev = process.env['AURA_ACCESS_ENFORCE'];
-  if (value === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = value;
-  const restore = () => { if (prev === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prev; };
+  const prev = getAccessPolicy();
+  setAccessPolicy(value);
+  const restore = () => { setAccessPolicy(prev); };
   try {
     const out = fn();
     if (out instanceof Promise) return out.finally(restore) as T;
@@ -500,21 +501,49 @@ test('fail-open: a failing pipeline keeps the counts', async () => {
 
 // ── kill switch and body ────────────────────────────────────────────────────
 
-test('access mode: AURA_ACCESS_ENFORCE is off|report|enforce, default report', () => {
+test('access mode: fail-closed matrix (access-enforcement incident 2026-11-30): only the owner\'s policy weakens it, the host only tightens', () => {
   assert.deepEqual([...ACCESS_MODES], ['off', 'report', 'enforce']);
-  assert.equal(withMode(undefined, accessMode), 'report');
-  assert.equal(withMode('', accessMode), 'report');
-  assert.equal(withMode(' Enforce ', accessMode), 'enforce');
-  assert.equal(withMode('off', accessMode), 'off');
+  // [policy record value, AURA_ACCESS_ENFORCE] → mode
+  const matrix: Array<[string | undefined | null, string | undefined, string]> = [
+    [undefined, undefined, 'enforce'], [undefined, '', 'enforce'], [undefined, '  ', 'enforce'],
+    [undefined, 'report', 'enforce'], [undefined, 'off', 'enforce'], [undefined, 'enforce', 'enforce'], [undefined, 'bogus', 'enforce'],
+    [null, undefined, 'enforce'], ['', undefined, 'enforce'], ['bogus', undefined, 'enforce'], ['Enforced', 'off', 'enforce'],
+    ['enforce', undefined, 'enforce'], ['enforce', 'off', 'enforce'], ['enforce', 'report', 'enforce'],
+    ['report', undefined, 'report'], ['report', 'off', 'report'], ['report', 'enforce', 'enforce'], ['report', 'bogus', 'report'],
+    ['off', undefined, 'off'], ['off', ' REPORT ', 'report'], ['off', 'enforce', 'enforce'], [' Off ', '', 'off'],
+  ];
+  for (const [policy, env, want] of matrix) assert.equal(resolveAccessMode(policy, env).mode, want, `policy ${policy}, env ${env}`);
+  assert.deepEqual(resolveAccessMode('enforce', 'off').ignored, ['env-weaker']);
+  assert.deepEqual(resolveAccessMode('bogus', 'nope').ignored, ['invalid-policy', 'invalid-env']);
+  assert.equal(parseAccessMode(''), 'enforce');
   assert.equal(parseAccessMode('enforced'), null);
+  // The live read point: the bridge's policy value, never the variable alone.
+  const prevEnv = process.env['AURA_ACCESS_ENFORCE'];
   const warn = console.warn;
   let warned = 0;
   console.warn = () => { warned += 1; };
   try {
-    assert.equal(withMode('enforced', accessMode), 'report', 'a typo is the default, never off');
-    withMode('nonsense', accessMode);
-  } finally { console.warn = warn; }
-  assert.ok(warned <= 1, 'an unknown value is logged once');
+    for (const env of [undefined, '', 'report', 'off', 'bogus']) {
+      if (env === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = env;
+      assert.equal(withMode(undefined, accessMode), 'enforce', `no policy, env ${env}`);
+    }
+    process.env['AURA_ACCESS_ENFORCE'] = 'off';
+    assert.equal(withMode('report', accessMode), 'report');
+    process.env['AURA_ACCESS_ENFORCE'] = 'enforce';
+    assert.equal(withMode('off', accessMode), 'enforce', 'the host tightens');
+    delete process.env['AURA_ACCESS_ENFORCE'];
+    assert.equal(withMode('off', accessMode), 'off', 'the owner\'s deliberate choice');
+    assert.equal(withMode('garbage', accessMode), 'enforce');
+    const g = globalThis as unknown as Record<symbol, Record<string, unknown> | undefined>;
+    const prevBridge = g[Symbol.for('aura.access')];
+    g[Symbol.for('aura.access')] = { accessPolicyMode: () => { throw new Error('broken'); } };
+    try { assert.equal(accessMode(), 'enforce', 'a broken bridge is enforce'); }
+    finally { if (prevBridge === undefined) delete g[Symbol.for('aura.access')]; else g[Symbol.for('aura.access')] = prevBridge; }
+  } finally {
+    console.warn = warn;
+    if (prevEnv === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prevEnv;
+  }
+  assert.ok(warned <= 3, 'each kind of ignored value is logged once');
 });
 
 test('access mode: the env variable is read in exactly one place (D36)', () => {
@@ -693,14 +722,14 @@ test('report: a sample carries wouldEnforce', async () => {
 test('observer: wouldEnforce follows the mode; a gateway refusal is already enforced', async () => {
   const gatewayIdentity = { verified: { principal: inst('com.a.app'), via: 'gateway' as const }, referer: null, instanceId: null };
   const flags = async (mode: string, over: Partial<RequestSnapshot> = {}) => {
-    const prev = process.env['AURA_ACCESS_ENFORCE'];
-    process.env['AURA_ACCESS_ENFORCE'] = mode;
+    const prev = getAccessPolicy();
+    setAccessPolicy(mode);
     try {
       const { report, observer } = observerWith();
       await observer.observeRequest(snapshot({ routePattern: '/404', pathname: '/nope', ...over }));
       return [...(report as unknown as { counts: Map<string, number> }).counts.keys()].map(fields)[0]!;
     } finally {
-      if (prev === undefined) delete process.env['AURA_ACCESS_ENFORCE']; else process.env['AURA_ACCESS_ENFORCE'] = prev;
+      setAccessPolicy(prev);
     }
   };
   const report = await flags('report');

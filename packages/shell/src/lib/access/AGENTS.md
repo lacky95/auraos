@@ -9,7 +9,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 | Route manifest | `routeManifest.ts` | **Deny by default:** a route without a rule is refused in `enforce` mode. Every new or changed route needs its row in the same commit. `pnpm security` (routes) and `access-enforce.test.ts` check this |
 | Decision | `decide.ts` | Pure. Don't add I/O to it |
 | Principal | `identify.ts` | One verified principal per request, including the D28 network caller and the workload token (D89). Never trust the client's address alone |
-| Modes | `enforce.ts`, `server/access-mode.mjs` | `enforce` / `report` / `off` |
+| Modes | `enforce.ts`, `server/access-mode.mjs`, `policyMode.ts` | `enforce` (default, fail-closed) / `report` / `off`, from the owner's sealed policy (`access-enforce`); the host variable only tightens. Security options, approvals and password routes are `guard`ed (every mode) |
 | Observer | `observer.ts` | Counts in `report` mode. Registered at the first request today (Phase 6 K: at boot). **Before it is registered, the surfaces fail closed** |
 
 ## Invariants

@@ -18,6 +18,7 @@
 import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
+import { refreshAccessPolicy } from './access/policyMode.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
 
@@ -26,6 +27,8 @@ export interface SecurityOptionsDeps {
   store: Pick<core.SecurityPolicyStore, 'get' | 'set'>;
   audit(actor: OwnerActor, action: string, opts: Parameters<typeof auditOwner>[2]): Promise<void>;
   env: Record<string, string | undefined>;
+  /** After a change: apply it to the next request (access-enforce, lib/access/policyMode.ts). */
+  applied?(): Promise<void>;
 }
 
 export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
@@ -34,8 +37,16 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
     store: core.getAuthServices().securityPolicy,
     audit: (actor, action, opts) => auditOwner(actor, action, opts),
     env: process.env,
+    applied: () => refreshAccessPolicy({ force: true }),
   };
 }
+
+/** The plain warning for access-enforce other than enforce (the approval dialog, the desktop badge, `aura status`). */
+export const ACCESS_POLICY_OFF_WARNING = (mode: string) =>
+  `WARNING: access enforcement is ${mode}. The access policy is not enforced for anyone: every route without its own check `
+  + '(about 58 route files, e.g. stopping and removing apps, Nexus uninstall and registry credentials) becomes reachable '
+  + 'WITHOUT authentication, by any app, agent or anyone who can reach AuraOS. Only the security options, approvals and '
+  + 'password routes and App Host gateway calls stay protected. Set it back with `aura admin security set access-enforce enforce`.';
 
 const show = (v: core.SecurityOptionValue): string =>
   v === true ? 'on' : v === false ? 'off' : Array.isArray(v) ? (v.join(', ') || '(none)') : String(v ?? '-');
@@ -64,7 +75,8 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     return json({ error: 'own-setting', message: `${option.title} keeps its own switch (/data/${option.file}) and is changed where it always was.` }, 409);
   }
   if (option.source === 'reserved') return json({ error: 'not-yet-available' }, 409);
-  if (option.env && (deps.env[option.env] ?? '').trim() !== '') {
+  // envStricterOnly (access-enforce): the record stays the owner's to set; a host value only ever tightens it.
+  if (option.env && !option.envStricterOnly && (deps.env[option.env] ?? '').trim() !== '') {
     return json({ error: 'set-on-host', message: `${option.env} on the host decides it; remove it there first.` }, 409);
   }
   const value = core.parseOptionValue(option, raw);
@@ -74,7 +86,9 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', payload: { securityOption: option.id, value }, level: option.change,
     title: `${option.title}: ${show(before.value)} → ${show(value)}`,
-    details: [option.description],
+    details: option.id === core.ACCESS_ENFORCE_OPTION && value !== 'enforce'
+      ? [ACCESS_POLICY_OFF_WARNING(value), option.description]
+      : [option.description],
   });
   if (actor instanceof Response) return actor;
 
@@ -89,6 +103,7 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     await deps.audit(actor, core.SECURITY_AUDIT_ACTIONS.optionChanged, {
       target: `security:${option.id}`, detail: { from: result.previous, to: result.value },
     });
+    await deps.applied?.().catch(() => undefined);
   }
   const now = core.resolveSecurityOptions(await deps.store.get(), deps.env).find((o) => o.id === option.id)!;
   return json({ ok: true, changed: result.changed, option: now });

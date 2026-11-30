@@ -17,7 +17,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { renderUpdaterScript, UPDATE_STEPS } from '../dist/index.js';
+import { composeConfigFiles, renderUpdaterScript, UPDATE_STEPS } from '../dist/index.js';
 
 /** A fake `docker`/`git`/`curl` that answers plausibly and changes nothing. */
 function stubBin(dir) {
@@ -28,13 +28,18 @@ function stubBin(dir) {
     chmodSync(p, 0o755);
   };
   // Container ids differ before/after the rebuild so `recreate` verifies true.
+  // STUB_ACCESS: what \`aura admin security -o json\` answers in the new shell;
+  // STUB_LABEL: the config_files label of the recreated container;
+  // STUB_ARGS: where each compose invocation's arguments are appended.
   write('docker', `
 case "$*" in
+  *"exec aura-shell aura admin security"*) printf %s "$STUB_ACCESS" ;;
+  *"com.docker.compose.project.config_files"*) printf %s "\${STUB_LABEL:-}" ;;
   *"inspect -f {{.Id}}"*)          [ -f /tmp/rebuilt ] && echo newidnewidnewid || echo oldidoldidoldid ;;
   *"inspect -f {{.State.Running}}"*) echo true ;;
   *"inspect -f {{.State.StartedAt}}"*) [ -f /tmp/restarted ] && echo 2026-01-01T00:00:01Z || echo 2026-01-01T00:00:00Z ;;
   *"compose version"*)             echo 2.40.3 ;;
-  *"compose"*up*)                  touch /tmp/rebuilt; echo "Container aura-shell Recreated" ;;
+  *"compose"*up*)                  touch /tmp/rebuilt; [ -n "\${STUB_ARGS:-}" ] && echo "$*" >> "$STUB_ARGS"; echo "Container aura-shell Recreated" ;;
   *restart*)                       touch /tmp/restarted; echo aura-shell ;;
   *logs*)                          echo "some build output" ;;
   *)                               echo "docker $*" ;;
@@ -51,14 +56,19 @@ case "$*" in
   *rebase*)                    touch /tmp/rebased ;;
   *)                           : ;;
 esac`);
-  write('curl', 'echo 200');            // health check always answers
+  // The health check always answers; an anonymous owner-route probe is
+  // refused (401) unless STUB_ANON says otherwise.
+  write('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
   write('stat',  'echo 1000:1000');     // workspace owner
   write('chown', 'true');
   return dir;
 }
 
-function runMode(mode, { dryRun = false } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [] } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
+  const composeFiles = files.map((f) => join(work, f));
+  for (const f of composeFiles) if (!missing.some((m) => f.endsWith(m))) writeFileSync(f, 'services: {}\n');
+  const argsFile = join(work, 'compose-args');
   const jobFile = join(work, 'job.json');
   const logFile = join(work, 'job.log');
   // Seed the job the way SelfUpdater.start() does: `action` records which
@@ -72,7 +82,7 @@ function runMode(mode, { dryRun = false } = {}) {
   }, null, 2));
 
   const script = renderUpdaterScript({
-    jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun,
+    jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
   });
   const scriptFile = join(work, 'run.sh');
   writeFileSync(scriptFile, script);
@@ -86,14 +96,16 @@ function runMode(mode, { dryRun = false } = {}) {
   try {
     execFileSync('bash', [scriptFile], {
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_ACCESS: access({}), ...env },
     });
   } catch (err) {
     status = err.status ?? 1;
   }
   const job = JSON.parse(readFileSync(jobFile, 'utf-8'));
+  let composeArgs = '';
+  try { composeArgs = readFileSync(argsFile, 'utf-8'); } catch { /* compose never ran */ }
   rmSync(work, { recursive: true, force: true });
-  return { status, job, step: (k) => job.steps.find((s) => s.key === k) };
+  return { status, job, composeFiles, composeArgs, step: (k) => job.steps.find((s) => s.key === k) };
 }
 
 for (const mode of ['update', 'rebuild', 'restart']) {
@@ -127,3 +139,83 @@ test('rebuild and restart do not touch git', () => {
     }
   }
 });
+
+// ── access-enforcement incident (2026-11-30): every compose file, and the gate ──
+
+const access = (o) => JSON.stringify([{ id: 'fresh-auth-require-https', value: false, effectiveSource: 'default' },
+  { id: 'access-enforce', value: 'enforce', effectiveSource: 'default', ...o }]);
+
+test('compose config files: every label entry, in order', () => {
+  assert.deepEqual(composeConfigFiles('/srv/a/docker-compose.yml,/srv/a/docker-compose.override.yml'),
+    ['/srv/a/docker-compose.yml', '/srv/a/docker-compose.override.yml']);
+  assert.deepEqual(composeConfigFiles(' /x.yml , ,/y.yml,'), ['/x.yml', '/y.yml']);
+  assert.deepEqual(composeConfigFiles(undefined), []);
+});
+
+for (const mode of ['update', 'rebuild']) {
+  test(`${mode}: compose recreates with every config file, in order (never only the first)`, () => {
+    const { status, composeFiles, composeArgs, step } = runMode(mode);
+    assert.equal(status, 0);
+    const want = composeFiles.map((f) => `-f ${f}`).join(' ');
+    assert.ok(composeArgs.split('\n').filter(Boolean).every((l) => l.includes(want)), `compose ran with ${composeArgs}`);
+    assert.match(step('compose').detail, /docker-compose\.override\.yml/);
+    assert.equal(step('recreate').status, 'done');
+    assert.equal(step('security').status, 'done');
+  });
+}
+
+test('a recorded compose file that is missing stops the rebuild before compose runs', () => {
+  const { status, composeArgs, step } = runMode('rebuild', { missing: ['docker-compose.override.yml'] });
+  assert.equal(status, 1);
+  assert.equal(composeArgs, '', 'compose never ran');
+  assert.equal(step('compose').status, 'failed');
+  assert.match(step('complete').detail, /docker-compose\.override\.yml/);
+});
+
+test('a recreated container that lost a compose file is a failed recreate', () => {
+  const { step } = runMode('rebuild', { env: { STUB_LABEL: '/elsewhere/docker-compose.yml' } });
+  assert.equal(step('recreate').status, 'failed');
+});
+
+for (const mode of ['rebuild', 'restart']) {
+  for (const [name, env] of [
+    ['report by default (a build before the hotfix)', { STUB_ACCESS: access({ value: 'report' }), STUB_ANON: '200' }],
+    ['report from a host variable', { STUB_ACCESS: access({ value: 'report', effectiveSource: 'env AURA_ACCESS_ENFORCE' }), STUB_ANON: '200' }],
+    ['off by default', { STUB_ACCESS: access({ value: 'off' }), STUB_ANON: '200' }],
+    ['enforce but an anonymous owner route answers', { STUB_ANON: '200' }],
+    ['an unreadable registry', { STUB_ACCESS: 'garbage' }],
+  ]) {
+    test(`security gate: ${mode} fails when the shell is ${name}`, () => {
+      const { status, job, step } = runMode(mode, { env });
+      assert.equal(status, 1);
+      assert.equal(step('security').status, 'failed');
+      assert.equal(step('complete').status, 'failed');
+      assert.equal(job.phase, 'failed');
+    });
+  }
+}
+
+test('security gate: an update whose new shell does not enforce is rolled back, never reported healthy', () => {
+  const { status, job, step } = runMode('update', { env: { STUB_ACCESS: access({ value: 'report' }), STUB_ANON: '200' } });
+  assert.equal(status, 1);
+  assert.equal(step('verify').status, 'done', 'it answered');
+  assert.equal(step('security').status, 'failed');
+  assert.notEqual(job.phase, 'done');
+  assert.ok(job.log.some((l) => /SECURITY GATE FAILED/.test(l)));
+  assert.ok(job.log.some((l) => /restoring/.test(l)), 'the rollback ran');
+});
+
+test('security gate: enforce from a host variable passes', () => {
+  const { status, step } = runMode('rebuild', { env: { STUB_ACCESS: access({ effectiveSource: 'env AURA_ACCESS_ENFORCE' }) } });
+  assert.equal(status, 0);
+  assert.match(step('security').detail, /enforce \(env\).*401/);
+});
+
+for (const value of ['report', 'off']) {
+  test(`security gate: ${value} passes only as the owner's sealed choice (source policy), with a warning`, () => {
+    const { status, job, step } = runMode('rebuild', { env: { STUB_ACCESS: access({ value, effectiveSource: 'policy' }), STUB_ANON: '200' } });
+    assert.equal(status, 0);
+    assert.match(step('security').detail, /owner's sealed choice/);
+    assert.ok(job.log.some((l) => /WARNING: the access policy is NOT enforced/.test(l)));
+  });
+}
