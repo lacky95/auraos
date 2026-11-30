@@ -15,6 +15,14 @@
  * so the database survives container restarts via RDB + AOF on the
  * mounted `/data` volume.
  *
+ * No TCP listener (Q6, fix/proot-valkey-isolation): Valkey has no auth, and
+ * PRoot `master` apps run in the shell's network namespace, where any
+ * loopback port is theirs to dial. It listens only on a unix socket in its
+ * data dir; the dir is 0700 and the socket 0700, both owned by the shell's
+ * uid, so the kernel refuses every other uid (every app identity, D70), the
+ * same boundary that keeps them out of /data/aura/secrets. The data files in
+ * that dir are closed by the same 0700.
+ *
  * Lifetime: a globalThis singleton matches the AppManager / OsEventBus
  * pattern (`packages/core/src/app-manager/AppManager.ts:931-963`,
  * `packages/core/src/ipc/OsEventBus.ts:48-55`) so the shell's
@@ -22,12 +30,16 @@
  * respawning it on every code-reload tick.
  */
 
-import { mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
 
 const DEFAULT_DATA_DIR = '/data/kv';
 const DEFAULT_DB_FILE  = 'aura.rdb';
+/** The unix socket, inside the (0700) data dir. */
+const SOCKET_FILE      = 'valkey.sock';
+/** sockaddr_un.sun_path is 108 bytes on Linux, including the NUL. */
+const MAX_SOCKET_PATH  = 107;
 
 /** Overridable so a host-side `pnpm test` can point at its own build. */
 const VALKEY_BIN = process.env.AURA_VALKEY_BIN ?? 'valkey-server';
@@ -47,28 +59,6 @@ export interface KvServerOpts {
    */
   saveSeconds?: number;
   saveChanges?: number;
-}
-
-/**
- * Ask the kernel for a free loopback port, then hand it to Valkey. There
- * is a race window between close() and the child's bind(), which is why
- * `start()` retries on a bind failure rather than assuming success.
- */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const addr = probe.address();
-      if (addr === null || typeof addr === 'string') {
-        probe.close(() => reject(new Error('[KvServer] could not resolve a free port')));
-        return;
-      }
-      const { port } = addr;
-      probe.close(() => resolve(port));
-    });
-  });
 }
 
 /**
@@ -121,16 +111,22 @@ export class KvServer {
     // this the child errors out with ENOENT and we'd see "did not become
     // ready" mid-spawn.
     mkdirSync(dataDir, { recursive: true });
+    // Closed to every other uid: the socket's only gate (Valkey has no auth)
+    // and the AOF/RDB files. Also tightens an existing install's 0755 dir.
+    chmodSync(dataDir, 0o700);
+    const socket = join(dataDir, SOCKET_FILE);
+    if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) {
+      throw new Error(`[KvServer] socket path too long for a unix socket (${Buffer.byteLength(socket)} > ${MAX_SOCKET_PATH} bytes): ${socket}`);
+    }
 
     this.startingPromise = (async () => {
       let lastErr: Error | null = null;
       let quarantined = false;
-      // Retries cover the freePort() race: another process can claim the
-      // port between our probe closing and Valkey binding it.
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const port = await freePort();
+      // Retries cover a start that failed once (a timeout under load, or the
+      // retry after moving an unreadable Redis snapshot aside).
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          this.child = await this.spawnValkey(port, dataDir, dbFilename, saveSecs, saveChgs);
+          this.child = await this.spawnValkey(socket, dataDir, dbFilename, saveSecs, saveChgs);
         } catch (err) {
           lastErr = err as Error;
           // Match on the server's own message rather than sniffing RDB version
@@ -150,7 +146,8 @@ export class KvServer {
           }
           continue;
         }
-        this.uri = `redis://127.0.0.1:${port}`;
+        // ioredis takes a bare path as a unix socket (`{ path }`).
+        this.uri = socket;
         this.installExitHook();
         console.log(`[KvServer] embedded Valkey ready at ${this.uri} (data=${dataDir})`);
         return this.uri;
@@ -173,11 +170,10 @@ export class KvServer {
 
   /**
    * Spawn the binary and resolve once it logs readiness. Rejects (after
-   * killing the child) on early exit, spawn failure, or timeout — the
-   * caller treats every rejection as "try another port".
+   * killing the child) on early exit, spawn failure, or timeout.
    */
   private spawnValkey(
-    port: number,
+    socket: string,
     dataDir: string,
     dbFilename: string,
     saveSecs: number,
@@ -185,8 +181,10 @@ export class KvServer {
   ): Promise<ChildProcess> {
     return new Promise((resolve, reject) => {
       const child = spawn(VALKEY_BIN, [
-        '--bind',        '127.0.0.1',
-        '--port',        String(port),
+        // No TCP at all (see the header): `port 0` closes the listener.
+        '--port',           '0',
+        '--unixsocket',     socket,
+        '--unixsocketperm', '700',
         '--dir',         dataDir,
         '--dbfilename',  dbFilename,
         '--save',        `${saveSecs} ${saveChgs}`,
