@@ -495,6 +495,16 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.2)',
   },
   {
+    id: 'inv.tool-grants-enforced', class: 'invariant', decisions: ['D117 Q7'],
+    title: 'Tool grants are enforced, or no tools are given',
+    description: 'An app gets exactly the tools it was granted, hardlinked into its own allowlist (/aura/my-tools). '
+      + 'The whole toolchain is never mounted instead: when the data volume cannot hardlink, or the toolchain mirror is '
+      + 'not ready, a start with tool grants is refused (tool-allowlist-unenforceable) with a warning, and nothing it '
+      + 'could still run is left behind. No silent fallback, on new and existing installs. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.3)',
+  },
+  {
     id: 'access-profile',
     class: 'control', decisions: ['D92', 'D117'], secure: 'zero-trust',
     title: 'Access profile',

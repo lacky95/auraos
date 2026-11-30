@@ -45,6 +45,11 @@
 // docker gets it, `--env-file` right after `run`, as the file's lines in
 // order; every other argv entry is unchanged.
 //
+// D117.3 (owner Q7, owner-approved difference): no automatic legacy tool mode. The fixtures used to run on an
+// empty toolchain mirror, which picked the symlink mode and mounted the WHOLE toolchain at /aura/all-tools into
+// every sandbox (grants advisory). Now the mirror is ready, every start is hardlink mode (AURA_TOOLS_MODE=hardlink)
+// and no argv mounts or binds /aura/all-tools; every other entry is unchanged.
+//
 // Run via: node tools/run-tests.mjs --only=core
 
 import { test } from 'node:test';
@@ -76,6 +81,10 @@ const dataDir = join(TMP, 'data');
 const rootfs = join(TMP, 'rootfs');
 const toolchain = join(TMP, 'toolchain');
 for (const d of [dataDir, rootfs, join(toolchain, 'bin')]) mkdirSync(d, { recursive: true });
+// D117.3 (owner Q7): a ready toolchain mirror, so tool grants hardlink. Without one a start with tool grants is
+// refused (tool-allowlist-unenforceable); the whole store (/aura/all-tools) is never mounted automatically.
+mkdirSync(join(dataDir, 'aura', 'toolchain', 'bin'), { recursive: true });
+for (const bin of ['git', 'rg', 'docker']) writeFileSync(join(dataDir, 'aura', 'toolchain', 'bin', bin), `ELF ${bin}`, { mode: 0o755 });
 
 const opts = { baseRootfs: rootfs, toolchainDir: toolchain, appsDir: join(TMP, 'apps'), dataDir, osApiBase: 'http://127.0.0.1:3000' };
 const stubStores = (runner, volumes) => {
