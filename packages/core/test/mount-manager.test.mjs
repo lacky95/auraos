@@ -74,7 +74,7 @@ function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails
       canPropagateMounts: () => ({ ok: true }),
       mountRootDir,
       toDaemonHostPath: (p) => p,
-    }, { helperImage: 'aura-base' }),
+    }, { helperImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     instanceDataDir: (k) => join(dataDir, 'scopes', 'system', 'apps', 'io.test.app', parentOfConsumer(k)),
     fanoutTargets: () => targets,
     sourceMode: (id) => (closed.has(id) ? 'closed' : 'open'),
@@ -102,6 +102,9 @@ test('a sidecar mount lands under its own root, verified, and is declared under 
   assert.equal(w.kernel.get(m.hostDest), 'ro');
   assert.deepEqual(w.decls(SC).map((d) => d.targetAppId), ['com.aura.docs']);
   assert.ok(w.calls.some((a) => Array.isArray(a) && a.includes(`aura.parent=${INST}`)), 'helpers are labelled with the parent instance');
+  // D121 (C8): and with this installation's ownership labels (kind helper).
+  assert.ok(w.calls.some((a) => Array.isArray(a) && a.includes('aura.system-id=11111111-2222-4333-8444-555555555555') && a.includes('aura.kind=helper')),
+    'helpers carry the ownership labels');
 });
 
 test('a sidecar without /mnt/aura is refused (no legacy /data/.mnt for sidecars)', async (t) => {

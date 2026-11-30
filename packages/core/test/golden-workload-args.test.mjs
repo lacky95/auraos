@@ -324,7 +324,7 @@ function mounts(t, { noCat = new Set(), noMountRoot = new Set(), idmap = false }
       idmapHelperHostPath: () => '/helper/aura-session-enter',
       mountRootDir,
       toDaemonHostPath: (p) => p.replace(dataDir, `${dataDir}/daemon`),
-    }, { helperImage: 'aura-base' }),
+    }, { helperImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     instanceDataDir: (k) => join(dataDir, 'scopes', 'global', 'apps', APP, k.split('--')[0]),
     fanoutTargets: (inst) => (inst === CONSUMER ? [{ consumer: SC, exclude: [], forceRo: true }] : []),
     sourceMode: () => 'open',

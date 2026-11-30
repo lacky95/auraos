@@ -226,7 +226,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         if (!runner.toDaemonHostPath) throw new Error('the container runner has no daemon path map');
         return runner.toDaemonHostPath(p);
       },
-    }, { helperImage: deps.baseImage ?? 'aura-base' }), ['attach', 'detach'], gate) } : {}),
+    }, { helperImage: deps.baseImage ?? 'aura-base', systemId }), ['attach', 'detach'], gate) } : {}),
     ...(caps.portExpose ? { endpoints: gated(containerEndpoints(() => {
       if (!runner.forwarderFacts) throw new Error('the container runner has no forwarder facts');
       return runner.forwarderFacts();
