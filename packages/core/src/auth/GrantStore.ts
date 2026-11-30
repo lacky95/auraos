@@ -41,7 +41,7 @@ import type { Redis } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { describeReadScope, normalizeReadScope, type ReadGrant } from '../notifications/access.js';
 import { APP_ACCESS_PERMISSIONS, isAppAccessPermission } from './appAccess.js';
-import { isProtectedContextKey } from '../security/options.js';
+import { isProtectedContextKey } from './contextKeys.js';
 import {
   OS_SCOPE, type AppGrantBinding, type ChangeAttribution, type GrantScope, type LegacyAdminAttribution, type GrantSubject, type GrantSubjectKind,
 } from './types.js';
