@@ -34,6 +34,8 @@ function stubBin(dir) {
   write('docker', `
 case "$*" in
   *"exec aura-shell aura admin security"*) printf %s "$STUB_ACCESS" ;;
+  *"{{.HostConfig.Memory}}"*)      if [ -f /tmp/rebuilt ] && [ ! -f /tmp/updated ]; then echo "\${STUB_LIMITS_AFTER:-$STUB_LIMITS}"; else echo "$STUB_LIMITS"; fi ;;
+  update*)                         echo "$*" >> /tmp/limits-updates; [ -n "\${STUB_UPDATE_FAILS:-}" ] && exit 1; touch /tmp/updated ;;
   *"com.docker.compose.project.config_files"*) printf %s "\${STUB_LABEL:-}" ;;
   *"inspect -f {{.Id}}"*)          [ -f /tmp/rebuilt ] && echo newidnewidnewid || echo oldidoldidoldid ;;
   *"inspect -f {{.State.Running}}"*) echo true ;;
@@ -90,13 +92,13 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   // Syntax first: a truncated template fails here with a clear message.
   execFileSync('bash', ['-n', scriptFile], { stdio: ['ignore', 'pipe', 'pipe'] });
 
-  for (const f of ['/tmp/rebuilt', '/tmp/restarted', '/tmp/rebased']) rmSync(f, { force: true });
+  for (const f of ['/tmp/rebuilt', '/tmp/restarted', '/tmp/rebased', '/tmp/updated', '/tmp/limits-updates']) rmSync(f, { force: true });
   const bin = stubBin(join(work, 'bin'));
   let status = 0;
   try {
     execFileSync('bash', [scriptFile], {
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_ACCESS: access({}), ...env },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env },
     });
   } catch (err) {
     status = err.status ?? 1;
@@ -104,8 +106,10 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   const job = JSON.parse(readFileSync(jobFile, 'utf-8'));
   let composeArgs = '';
   try { composeArgs = readFileSync(argsFile, 'utf-8'); } catch { /* compose never ran */ }
+  let limitUpdates = '';
+  try { limitUpdates = readFileSync('/tmp/limits-updates', 'utf-8'); } catch { /* none */ }
   rmSync(work, { recursive: true, force: true });
-  return { status, job, composeFiles, composeArgs, step: (k) => job.steps.find((s) => s.key === k) };
+  return { status, job, composeFiles, composeArgs, limitUpdates, step: (k) => job.steps.find((s) => s.key === k) };
 }
 
 for (const mode of ['update', 'rebuild', 'restart']) {
@@ -219,3 +223,39 @@ for (const value of ['report', 'off']) {
     assert.ok(job.log.some((l) => /WARNING: the access policy is NOT enforced/.test(l)));
   });
 }
+
+// ── owner 2026-11-30: resource limits survive the recreate ──────────────────
+
+test('limits: a recreate that keeps the limits passes without touching them', () => {
+  const { status, step, limitUpdates } = runMode('rebuild');
+  assert.equal(status, 0);
+  assert.equal(step('limits').status, 'done');
+  assert.equal(limitUpdates, '', 'no docker update');
+});
+
+test('limits: a recreate that drops a docker-update limit (10 GiB) re-applies it, then passes', () => {
+  const { status, step, limitUpdates } = runMode('rebuild', { env: { STUB_LIMITS_AFTER: '0 0 0 0' } });
+  assert.equal(status, 0);
+  assert.equal(step('limits').status, 'done');
+  assert.match(limitUpdates, /update --memory 10737418240 --memory-swap 10737418240 aura-shell/);
+});
+
+test('limits: a limit that cannot be restored fails the gate; an update rolls back', () => {
+  const r = runMode('rebuild', { env: { STUB_LIMITS_AFTER: '0 0 0 0', STUB_UPDATE_FAILS: '1' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('limits').status, 'failed');
+  assert.equal(r.job.phase, 'failed');
+  const u = runMode('update', { env: { STUB_LIMITS_AFTER: '0 0 0 0', STUB_UPDATE_FAILS: '1' } });
+  assert.equal(u.status, 1);
+  assert.ok(u.job.log.some((l) => /DEPLOYMENT GATE FAILED: resource limits/.test(l)));
+  assert.ok(u.job.log.some((l) => /restoring/.test(l)), 'the rollback ran');
+});
+
+test('limits: compose adding a limit the old container lacked is stricter and kept; a restart checks them too', () => {
+  const { status, step } = runMode('rebuild', { env: { STUB_LIMITS: '0 0 0 0', STUB_LIMITS_AFTER: '5368709120 5368709120 0 0' } });
+  assert.equal(status, 0);
+  assert.equal(step('limits').status, 'done');
+  const r = runMode('restart');
+  assert.equal(r.status, 0);
+  assert.equal(r.step('limits').status, 'done');
+});
