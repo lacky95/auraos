@@ -14,7 +14,7 @@ import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
 import { BUILD_SECRET_IDS, INFRA_ROOT } from '../dist/infra/types.js';
 import { InfraCredentialError, InfraPropagationError, buildSecrets, infraExecEnv, readInfraManifest, renderDigest } from '../dist/infra/propagate.js';
 import { importBootstrapCredentials, credentialResolver, systemKeyFor } from '../dist/infra/credentials.js';
-import { artifactUrl, infraPolicyOf, infraSpawnView, refusePublic, seedInfraPolicy } from '../dist/infra/policy.js';
+import { artifactUrl, infraPolicyOf, infraSpawnView, readInfraPolicy, refusePublic, seedInfraPolicy } from '../dist/infra/policy.js';
 import { DEFAULT_ENDPOINTS, infraEndpoints } from '../dist/infra/endpoints.js';
 import { infraImageRef } from '../dist/infra/images.js';
 import { isInternalHost, noProxyMatches } from '../dist/infra/kernel.js';
@@ -379,4 +379,13 @@ test('builder call site (IC-5): propagatedInfra = core releaseBuildInfra field f
   assert.ok(args.join(' ').includes('target=/etc/aura/infra') && args.join(' ').includes('j/infra-public'), 'the render, read-only, where its env points');
   noCanary(JSON.stringify(args), 'the build container argv');
   await viaBuilder.dispose();
+});
+
+test('D117 OD6: an unreadable or unavailable policy store means deny, never allow, and says why', async () => {
+  const down = await readInfraPolicy(() => ({ get: async () => { throw new Error('Valkey unreachable'); } }));
+  assert.deepEqual([down.publicFallback, down.unavailable], ['deny', 'Valkey unreachable']);
+  const noKernel = await readInfraPolicy(() => { throw new Error('auth services not up'); });
+  assert.deepEqual([noKernel.publicFallback, noKernel.unavailable], ['deny', 'auth services not up']);
+  const ok = await readInfraPolicy(() => ({ get: async () => ({}) }));
+  assert.deepEqual([ok.publicFallback, ok.unavailable], ['allow', undefined], 'a readable store: the owner\'s values (no config = today)');
 });

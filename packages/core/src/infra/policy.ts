@@ -19,6 +19,8 @@ export interface InfraPolicy {
   proxy: 'off' | 'configured';
   inherit: 'defaults' | 'none';
   publicRoots: 'keep' | 'replace';
+  /** D117 OD6: why the security policy could not be read (publicFallback is then deny); for diagnostics. */
+  unavailable?: string;
 }
 
 export const DEFAULT_INFRA_POLICY: Readonly<InfraPolicy> = Object.freeze({ publicFallback: 'allow', proxy: 'off', inherit: 'defaults', publicRoots: 'keep' });
@@ -36,11 +38,22 @@ export function infraPolicyOf(policy: SecurityPolicy): InfraPolicy {
   };
 }
 
-/** The running system's `infra-*` values; the defaults before the kernel is up. */
-export async function readInfraPolicy(): Promise<InfraPolicy> {
-  let store: ReturnType<typeof getAuthServices>['securityPolicy'];
-  try { store = getAuthServices().securityPolicy; } catch { return { ...DEFAULT_INFRA_POLICY }; }
-  return infraPolicyOf(await store.get());
+/**
+ * The running system's `infra-*` values. D117 OD6 (owner): an unreadable or
+ * unavailable policy store (the kernel not up, a Valkey error) never means
+ * allow: publicFallback is deny, the rest keep their defaults, and `unavailable`
+ * says why (doctor, logs). A missing, tampered or unreadable record is the
+ * store's fail-closed policy (deny as well, D117.5).
+ */
+export async function readInfraPolicy(
+  store: () => Pick<ReturnType<typeof getAuthServices>['securityPolicy'], 'get'> = () => getAuthServices().securityPolicy,
+): Promise<InfraPolicy> {
+  try {
+    return infraPolicyOf(await store().get());
+  } catch (err) {
+    // @security-control infra-public-fallback
+    return { ...DEFAULT_INFRA_POLICY, publicFallback: 'deny', unavailable: (err as Error).message || String(err) };
+  }
 }
 
 export class InfraPublicFallbackError extends Error {
