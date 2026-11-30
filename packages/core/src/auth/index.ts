@@ -18,6 +18,6 @@ export type { AuthServices } from './services.js';
 export {
   USER_ID_AUDIT_ACTIONS, USER_ID_MIGRATION_KIND, USER_ID_PERMISSIONS, USER_ID_STEPS, UserIdMigrationError,
   armUserIdMigration, armUserIdRollback, finalizeUserIdMigration, liveUserIdReport, runUserIdMigrationAtBoot,
-  userIdFinalizeReport, userIdMigrationDir, userIdMigrationStatus,
+  userIdFinalizeReport, userIdMigrationDir, userIdMigrationReidentifyRefusal, userIdMigrationStatus,
 } from './userIdMigration.js';
 export type { ArmedUserIdMigration, UserIdBootResult, UserIdFinalizeReport, UserIdMigrationDeps, UserIdMigrationStatus } from './userIdMigration.js';

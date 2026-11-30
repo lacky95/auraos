@@ -150,10 +150,20 @@ export function registerIdentity(program: Command): void {
   registerSystemPatch(system);
   system
     .command('reidentify')
-    .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped.')
+    .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped. Refused while the owner\'s user-id migration is armed or not finalized: run `aura admin user-id finalize` or `rollback` first.')
     .option('--yes', 'do not ask; for scripts (the test-instance copy runs it this way)')
     .action(async (opts: { yes?: boolean }) => {
       if (inSandbox()) fail('this is a host command. Run it from the host: docker exec -it aura-shell aura system reidentify');
+      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
+      const { reidentifyData, userIdMigrationReidentifyRefusal } = await import('@aura/core');
+      const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
+      const refusal = (err: unknown) => {
+        const e = err as Error & { body?: { hint?: string } };
+        return `reidentify: ${e.message}${e.body?.hint ? `\n  Fix: ${e.body.hint}` : ''}`;
+      };
+      // The ordering rule (D116 M2): asked before the prompt; reidentifyData checks it again.
+      const pending = userIdMigrationReidentifyRefusal(dataDir);
+      if (pending) fail(refusal(pending));
       if (!opts.yes) {
         if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
         process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
@@ -161,13 +171,11 @@ export function registerIdentity(program: Command): void {
         process.stdin.pause();
         if (answer !== 'reidentify') fail('cancelled');
       }
-      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
-      const { reidentifyData } = await import('@aura/core');
       let report: ReidentifyReport;
       try {
-        report = await reidentifyData(process.env['AURA_DATA_DIR'] ?? '/data');
+        report = await reidentifyData(dataDir);
       } catch (err) {
-        fail(`reidentify: ${(err as Error).message}`);
+        fail(refusal(err));
       }
       for (const line of reidentifyLines(report)) console.log(line);
       console.log('Start the shell for it to take effect.');

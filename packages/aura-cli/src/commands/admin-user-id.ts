@@ -9,7 +9,8 @@
  *   aura admin user-id rollback <journal>    restore everything from before the migration, exactly
  *   aura admin user-id finalize [journal] [--yes]
  *                                            the finalization checks; with --yes delete the parked old keys
- *                                            (no rollback after that; never automatic)
+ *                                            (crosses the rollback boundary; never automatic)
+ * Ordering rule (owner): `aura system reidentify` is refused while a migration is armed or not finalized.
  */
 import type { Command } from 'commander';
 import { api } from '../lib/client.js';
@@ -96,8 +97,8 @@ export function registerAdminUserId(admin: Command): void {
 
   cmd
     .command('finalize [journal]')
-    .description('The finalization checks; with --yes delete the parked old keys (no rollback after that). Asks for your password. Never automatic.')
-    .option('--yes', 'finalize when every check holds')
+    .description('The finalization checks; with --yes delete the parked old keys. This crosses the rollback boundary: no rollback after it. Run it before any `aura system reidentify` (refused while a migration is armed or not finalized). Asks for your password; --yes never skips it or a check. Never automatic.')
+    .option('--yes', 'finalize when every check holds (crosses the rollback boundary; still asks for your password)')
     .option('-o, --output <format>', 'json')
     .action(async (journalArg: string | undefined, opts: { yes?: boolean; output?: string }) => {
       let journal = journalArg;
@@ -107,12 +108,13 @@ export function registerAdminUserId(admin: Command): void {
         if (!journal) fail('no applied migration to finalize');
       }
       const path = `/api/admin/identity/user-id/finalize?journal=${encodeURIComponent(journal)}`;
+      if (opts.yes && opts.output !== 'json') warn(`finalizing ${journal} crosses the rollback boundary: the parked old keys are deleted and \`aura admin user-id rollback\` no longer works.`);
       const r = opts.yes
         ? await call<FinalizeReport>('post', '/api/admin/identity/user-id/finalize', { journal })
         : await call<FinalizeReport>('get', path);
       if (opts.output === 'json') { json(r); return; }
       printFinalize(r);
       if (opts.yes) ok(`finalized ${r.journal}: ${r.deleted ?? 0} old key(s) deleted`);
-      else if (r.checks.every((c) => c.ok)) info(`to finalize: aura admin user-id finalize ${r.journal} --yes`);
+      else if (r.checks.every((c) => c.ok)) info(`to finalize (crosses the rollback boundary, no rollback after it): aura admin user-id finalize ${r.journal} --yes`);
     });
 }

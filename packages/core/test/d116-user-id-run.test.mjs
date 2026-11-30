@@ -15,8 +15,9 @@ import {
 } from '../dist/auth/index.js';
 import {
   armUserIdMigration, armUserIdRollback, finalizeUserIdMigration, liveUserIdReport, runUserIdMigrationAtBoot,
-  userIdFinalizeReport, userIdMigrationDir, userIdMigrationStatus,
+  userIdFinalizeReport, userIdMigrationDir, userIdMigrationReidentifyRefusal, userIdMigrationStatus,
 } from '../dist/auth/userIdMigration.js';
+import { reidentifyData } from '../dist/system/bootstrap.js';
 import { LinuxIdentityStore, identityUserKey } from '../dist/identity/LinuxIdentityStore.js';
 import { ValkeyApprovalStore } from '../dist/approvals/ValkeyApprovalStore.js';
 import { StepJournal } from '../dist/system/stepJournal.js';
@@ -161,6 +162,38 @@ test('M2: exact rollback until finalize; finalize is validated, explicit and end
   assert.equal(await users.resolveUserAlias('default'), toId, 'the alias stays forever');
   assert.equal(StepJournal.open(userIdMigrationDir(dataDir), res.journal).view().state, 'finalized');
   assert.throws(() => armUserIdRollback(deps, res.journal, OWNER), (e) => e.code === 'state');
+});
+
+test('M2 ordering rule: reidentify fails closed while a run is armed or unfinalized, naming finalize or rollback', async () => {
+  const { deps, dataDir } = await legacySystem();
+  assert.equal(userIdMigrationReidentifyRefusal(dataDir), null, 'nothing pending: reidentify may run');
+  const refused = async (expectHint) => {
+    const e = userIdMigrationReidentifyRefusal(dataDir);
+    assert.ok(e, 'refused');
+    assert.equal(e.status, 409);
+    assert.equal(e.body.error, 'user-id-migration-unfinalized');
+    assert.equal(e.body.category, 'conflict');
+    assert.match(e.body.hint, expectHint);
+    const before = await snapshot();
+    await assert.rejects(reidentifyData(dataDir), (err) => err.code === 'user-id-migration-unfinalized');
+    assert.equal(existsSync(`${defaultIdentityKeyFile(dataDir)}.next`), false, 'refused before any key is staged');
+    assert.deepEqual(await snapshot(), before, 'nothing changed');
+  };
+  const rep = await liveUserIdReport(deps);
+  await armUserIdMigration(deps, rep.digest, OWNER);
+  await refused(/start the shell.*aura admin user-id finalize.*aura admin user-id rollback/);
+  const { journal } = await runUserIdMigrationAtBoot(deps);
+  await refused(new RegExp(`aura admin user-id finalize ${journal} .*aura admin user-id rollback ${journal}`));
+  armUserIdRollback(deps, journal, OWNER);
+  await refused(/start the shell/);
+  assert.equal((await runUserIdMigrationAtBoot(deps)).ran, 'rolled-back');
+  assert.equal(userIdMigrationReidentifyRefusal(dataDir), null, 'rolled back: reidentify may run');
+  await deps.users.ensureOwnerId();
+  await armUserIdMigration(deps, (await liveUserIdReport(deps)).digest, OWNER);
+  const res = await runUserIdMigrationAtBoot(deps);
+  await refused(/finalize/);
+  await finalizeUserIdMigration(deps, res.journal, OWNER);
+  assert.equal(userIdMigrationReidentifyRefusal(dataDir), null, 'finalized: reidentify may run');
 });
 
 test('M2: a run that failed mid-way is rolled back at boot (fail closed to the old id); a blocker found at boot runs nothing', async () => {

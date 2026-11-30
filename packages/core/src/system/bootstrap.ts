@@ -66,7 +66,7 @@ import { ApiKeyStore } from '../auth/ApiKeyStore.js';
 import { removeSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
 import { AdminAudit } from '../auth/AdminAudit.js';
-import { runUserIdMigrationAtBoot } from '../auth/userIdMigration.js';
+import { runUserIdMigrationAtBoot, userIdMigrationReidentifyRefusal } from '../auth/userIdMigration.js';
 import { defaultRedis } from '@aura/kv-store';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
@@ -545,12 +545,16 @@ const parkedKvDirs = (dataDir: string): string[] => {
  * old files only after the KV work is saved, so a run that stops half way is
  * simply run again. Refused, before anything changes, when the master key
  * comes from `AURA_CONTEXT_KEY` (the operator's key, not this system's to
- * rotate). Passwords stay: the copy's accounts sign in as before.
+ * rotate), and while the owner's user-id migration (D116 M2) is armed or
+ * not finalized (the ordering rule: finalize or roll back first).
+ * Passwords stay: the copy's accounts sign in as before.
  */
 export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<ReidentifyReport> {
   if (masterKeyFromEnv()) {
     throw new Error('AURA_CONTEXT_KEY is set: the Context master key is the operator\'s and reidentify cannot rotate it. Nothing was changed. Run it without AURA_CONTEXT_KEY (the copy then uses its own key file).');
   }
+  const userIdPending = userIdMigrationReidentifyRefusal(dataDir);
+  if (userIdPending) throw userIdPending;
   const kvDir = join(dataDir, 'kv');
   const holder = kvServerHolding(kvDir);
   if (holder !== null) throw new Error(`a Valkey (pid ${holder}) serves ${kvDir}: stop the shell first. Nothing was changed.`);

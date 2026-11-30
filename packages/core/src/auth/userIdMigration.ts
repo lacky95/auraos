@@ -35,6 +35,7 @@ import {
 import { GRANT_INDEX_KEY, rekeyUserGrants } from './GrantStore.js';
 import { OWNER_INDEX_KEY, generateUserId, userAliasKey, userRecordKey, userHomeKey, type ValkeyUserStore } from './ValkeyUserStore.js';
 import type { AuditInput } from './AdminAudit.js';
+import { AuraError } from '../errors/auraError.js';
 
 export const USER_ID_MIGRATION_KIND = 'user-id';
 /** D124 future permission ids (Alpha: the owner, fresh, through the shell's owner boundary). */
@@ -172,6 +173,30 @@ export async function armUserIdMigration(deps: UserIdMigrationDeps, digest: stri
   writeArmed(dir, { v: 1, action: 'migrate', digest, toId, by, armedAt: new Date((deps.now ?? Date.now)()).toISOString() });
   await deps.audit.record({ by, action: USER_ID_AUDIT_ACTIONS.armed, target: `user:${LEGACY_OWNER_ID}`, detail: { digest, to: toId } }).catch(() => undefined);
   return { toId, report };
+}
+
+/**
+ * The ordering rule (owner, 2026-11-30): `aura system reidentify` runs only once no user-id migration is
+ * armed or unfinalized. Reidentify re-seals every record under a new identity.key; the journal's exact
+ * rollback restores the DUMPs captured under the old one, and parked records are never re-sealed. So it
+ * fails closed (D105) and names the way out: finalize (end the rollback window) or roll back. Reads files
+ * only (the shell is stopped for reidentify). Null when nothing is pending.
+ */
+export function userIdMigrationReidentifyRefusal(dataDir: string): AuraError | null {
+  const dir = userIdMigrationDir(dataDir);
+  const armed = readArmed(dir);
+  const open = StepJournal.list(dir, USER_ID_MIGRATION_KIND).find((j) => j.state !== 'rolled-back' && j.state !== 'finalized');
+  if (!armed && !open) return null;
+  const what = open ? `journal ${open.id} is ${open.state}` : `a ${armed!.action} is armed for the next start of the shell`;
+  const hint = open?.state === 'applied' && !armed
+    ? `aura admin user-id finalize ${open.id} (ends the rollback window), or aura admin user-id rollback ${open.id}; then reidentify.`
+    : `start the shell so the pending run completes, then aura admin user-id finalize${open ? ` ${open.id}` : ''} or aura admin user-id rollback${open ? ` ${open.id}` : ''}; then reidentify.`;
+  return new AuraError(409, {
+    error: 'user-id-migration-unfinalized',
+    category: 'conflict',
+    message: `the owner's user-id migration is not finalized (${what}): reidentify would re-seal the records its exact rollback restores. Nothing was changed.`,
+    hint,
+  });
 }
 
 /** Arms the exact rollback of an applied (not finalized) journal at the next boot. */
