@@ -382,12 +382,12 @@ COPY os/toolchain-path.sh /etc/profile.d/aura-toolchain.sh
 # EVERY tool at once, with no per-tool list of "paths worth keeping" to
 # maintain and no work needed when a new tool shows up.
 #
-# Same philosophy as the user's home, DIFFERENT home: the master is the OS,
-# not a user, so it gets its own home beside them (/data/aura/home/master)
-# while apps get the user's (/data/aura/home/default, mounted at
-# /home/aura in every sandbox). See packages/core/src/scopes/home.ts. Both
-# symlinks exist here because non-prooted apps run inside this container and
-# must still land in the USER's home.
+# Same philosophy as a user's home, DIFFERENT home: the master is the OS
+# operator context, not a user, so it gets its own home
+# (/data/aura/home/master) and never sees a user's Private Home (D116 M-e:
+# the former /home/aura link to the owner's home is gone; personal sessions
+# get /home/<account> through the Home Resolver). See
+# packages/core/src/homes/HomeResolver.ts.
 #
 # Symlinks rather than compose `volume-subpath` mounts: a subpath mount fails
 # on a first boot when the dir doesn't exist yet. The CMD creates both dirs

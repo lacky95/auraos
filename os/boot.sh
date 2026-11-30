@@ -1,7 +1,7 @@
 #!/bin/sh
 # AuraOS shell boot — the Dockerfile `development` CMD.
 #
-#   1. home symlinks (/home/aura, /home/master → the data volume)
+#   1. the master's own home symlink (/home/master → the data volume; no user home, D116 M-e)
 #   2. "AuraOS is starting" splash on :3000 (os/boot-splash.mjs)
 #   3. pnpm install, build every package, install the CLI shim and bashrc
 #   4. stop the splash, start the shell (it takes :3000 over)
@@ -80,10 +80,12 @@ fail() {
   exit 1
 }
 
-mkdir -p /data/aura/home/master /data/aura/home/default \
-  && rm -f /home/master /home/aura \
-  && ln -s /data/aura/home/master /home/master \
-  && ln -s /data/aura/home/default /home/aura
+# The master operator context has its own HOME (/home/master); it never sees a user's Private Home (D116 M-e):
+# the former /home/aura link to the owner's home is removed (an old one from a restarted container too).
+mkdir -p /data/aura/home/master \
+  && rm -f /home/master \
+  && { [ ! -L /home/aura ] || rm -f /home/aura; } \
+  && ln -s /data/aura/home/master /home/master
 
 if [ "${AURA_BOOT_SPLASH:-1}" != "0" ] && [ -f /workspace/os/boot-splash.mjs ]; then
   node /workspace/os/boot-splash.mjs &

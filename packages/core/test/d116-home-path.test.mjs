@@ -38,3 +38,17 @@ test('no resolved home: no mount, no HOME (no shared-home fallback)', () => {
   assert.throws(() => containerHomeEnv(undefined), HomeMountError);
   assert.throws(() => containerHomeMount({ appDataVolume: 'vol', home: undefined }), HomeMountError);
 });
+
+// D116 M-e (owner 2026-11-30): the master operator context has its own HOME (/home/master) and never a
+// user's Private Home: neither shell entry links /home/aura (or anything) to a user's home any more.
+test('M-e: the master entries link only /home/master, never a user home', async () => {
+  const { readFileSync: read } = await import('node:fs');
+  const root = new URL('../../../', import.meta.url);
+  for (const f of ['os/boot.sh', 'os/release-entry.sh']) {
+    const text = read(new URL(f, root), 'utf-8');
+    const links = [...text.matchAll(/ln -s\s+(\S+)\s+(\S+)/g)].map((m) => `${m[1]} ${m[2]}`);
+    assert.deepEqual(links.map((l) => l.split(' ')[1]).filter((t) => t.startsWith('/home')), ['/home/master'], `${f}: only the master home is linked`);
+    assert.ok(!/aura\/home\/default/.test(text), `${f}: no user home is created or linked`);
+  }
+  assert.match(read(new URL('Dockerfile', root), 'utf-8'), /^ENV HOME=\/home\/master$/m);
+});
