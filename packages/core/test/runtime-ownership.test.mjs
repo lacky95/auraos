@@ -13,6 +13,7 @@ import {
   deriveScope, SCOPE_ALGORITHM, physicalNameProblem, hostnameOf, physicalName, legacyName, physical, composeProject,
   createContainerResolver, dockerOwnershipEngine, READ_ONLY_DOCKER_VERBS, selfContainerId, isAuraShaped,
   reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord,
+  persistedEvidence, mergeEvidence, offlineInventory, containerOwnership,
 } from '../dist/runtimes/container/ownership.js';
 import { OWN, OTHER, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
 
@@ -222,6 +223,104 @@ test('D121 adopt preview (--legacy): evidence from persisted state, refusals wit
   const before = resolverOn(d).res.adoptPreview({ legacy: true, evidence: { instanceIds: ['io.x.app-1'] } }).planId;
   d.containers[1].State.Status = 'exited';
   assert.notEqual(resolverOn(d).res.adoptPreview({ legacy: true, evidence: { instanceIds: ['io.x.app-1'] } }).planId, before);
+});
+
+// ── The D-4 claim inventory (O9/O11 stage 1) ────────────────────────────────
+
+const TOOL = '0'.repeat(64);
+/** The legacy daemon plus the new release's ctl container (unnamed, /data from the same volume, read-only). */
+function legacyWithTool({ secondShell = false, otherAura = false } = {}) {
+  const d = daemon({ legacyOnly: true });
+  const c = (id, name, labels, status, mounts) => ({ Id: id, Name: `/${name}`, Config: { Labels: labels }, State: { Status: status }, Mounts: mounts, NetworkSettings: { Networks: {} } });
+  d.containers.push(c(TOOL, 'eloquent_ctl', {}, 'running', [{ Type: 'volume', Name: 'aura_aura-app-data', Destination: '/data' }]));
+  // A legacy instance that mounts the data volume (homes, tools): exact evidence besides its record.
+  d.containers.push(c('2'.repeat(64), 'aura-io.y.app-4', {}, 'running', [{ Type: 'volume', Name: 'aura_aura-app-data', Destination: '/home/aura' }]));
+  // A shell of this systemId already running (e.g. the new release started early) beside the legacy one.
+  if (secondShell) d.containers.push(c('3'.repeat(64), 'aura-1a2b3c4d-shell', { 'aura.system-id': OWN, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell', 'aura.contract': '1' }, 'running', [{ Type: 'volume', Name: 'aura-1a2b3c4d-app-data', Destination: '/data' }]));
+  if (otherAura) d.containers.push(c('4'.repeat(64), 'aura-shell', { 'com.docker.compose.project': 'other' }, 'running', [{ Type: 'volume', Name: 'other_aura-app-data', Destination: '/data' }]));
+  return d;
+}
+const toolResolver = (d) => {
+  const rec = recordingDocker(d);
+  return { rec, res: createContainerResolver({ systemId: OWN, engine: dockerOwnershipEngine(rec.cli), self: TOOL, selfRole: 'tool' }) };
+};
+
+test('D121 inventory (tool): the ctl container finds the own shell by the data volume it mounts, is never a claim target, and the guard holds', () => {
+  const { rec, res } = toolResolver(legacyWithTool());
+  assert.equal(res.guard().state, 'ok', 'the one unlabelled shell on this data volume is this installation\'s');
+  const inv = res.inventory({ evidence: { instanceIds: ['io.x.app-1'], instanceSources: { 'io.x.app-1': ['runtime-dir', 'warm-pool'] } }, required: { instanceIds: ['io.x.app-1'] }, basis: 'offline' });
+  const it = Object.fromEntries(inv.claim.items.map((i) => [i.name, i]));
+  assert.deepEqual(it['aura-shell'].evidence, ['own-shell']);
+  assert.deepEqual(it['aura-io.x.app-1'].evidence, ['runtime-dir:io.x.app-1', 'warm-pool:io.x.app-1']);
+  assert.deepEqual(it['aura-io.y.app-4'].evidence, ['mounts-own-data-volume:aura_aura-app-data']);
+  assert.ok(it['aura_aura-app-data'].evidence.includes('mounted-by-own-shell'));
+  assert.ok(!inv.claim.items.some((i) => i.ref === `container:${TOOL}`), 'the tool itself is never claimed');
+  assert.deepEqual(inv.unreferenced.map((u) => u.name), ['aura-io.gone.app-9']);
+  assert.match(inv.unreferenced[0].why, /never touched/);
+  assert.equal(inv.basis, 'offline');
+  assert.deepEqual(inv.evidence, { instances: 1, users: 0, sources: { 'runtime-dir': 1, 'warm-pool': 1 } });
+  assert.deepEqual(inv.gc.items, [], 'nothing is owned yet: GC deletes nothing on a legacy daemon');
+  assert.equal(inv.gc.skipped.ambiguous, inv.counts.ambiguous);
+  assert.equal(inv.inventoryId, res.inventory({ evidence: { instanceIds: ['io.x.app-1'], instanceSources: { 'io.x.app-1': ['runtime-dir', 'warm-pool'] } }, required: { instanceIds: ['io.x.app-1'] }, basis: 'offline' }).inventoryId, 'stable');
+  assertReadOnly(rec.calls);
+});
+
+test('D121 inventory (tool): a labelled shell of this systemId beside the legacy one → duplicate-identity; an unlabelled shell on another volume → conflicting; nothing adoptable', () => {
+  const dup = toolResolver(legacyWithTool({ secondShell: true })).res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'offline' });
+  assert.equal(dup.guard.state, 'duplicate-identity');
+  assert.equal(dup.claim.adoptable, 0);
+  const other = toolResolver(legacyWithTool({ otherAura: true })).res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'offline' });
+  assert.equal(other.guard.state, 'conflicting-installation');
+  assert.deepEqual(other.guard.conflicts.map((c) => c.ref), [`container:${'4'.repeat(64)}`]);
+  assert.equal(other.claim.adoptable, 0);
+});
+
+test('D121 inventory: owned and foreign are listed, untouched; the GC dry run is the owned set (labelled daemon)', () => {
+  const { res } = resolverOn(daemon());
+  const inv = res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: { instanceIds: ['io.x.app-1', 'io.x.app-3'] }, basis: 'kernel' });
+  assert.ok(inv.owned.some((o) => o.name === 'aura-io.x.app-1'));
+  assert.ok(inv.foreign.every((f) => f.systemId === OTHER));
+  assert.ok(!inv.claim.items.some((i) => i.current.class !== 'ambiguous'), 'the legacy claim only ever names ambiguous resources');
+  assert.deepEqual(inv.gc.items.map((i) => i.name).sort(), ['aura-1a2b3c4d-inst-io.x.app-2', 'aura-io.x.app-2', 'aura-io.x.app-2--db']);
+});
+
+test('D121 persisted evidence: runtime dirs, warm pool, respawn record, homes; system dirs and junk ignored; read only', () => {
+  const files = {
+    '/d/aura/warm-pool.json': JSON.stringify(['io.x.app-2', '../etc']),
+    '/d/aura/warm-pool-homes.json': JSON.stringify({ 'io.x.app-2': 'default', 'io.x.app-3': '' }),
+    '/d/aura/runtime-respawn.json': JSON.stringify({ v: 1, entries: [{ instanceId: 'io.p.app-1', appId: 'io.p' }, { instanceId: 7 }] }),
+  };
+  const dirs = { '/d/aura/runtime': ['io.x.app-1', 'io.x.app-1--db', 'session-broker', 'migration-d121'], '/d/aura/home': ['default', 'u-2', '.hidden'] };
+  const ev = persistedEvidence('/d/', { readdir: (d) => dirs[d] ?? [], read: (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; } });
+  assert.deepEqual(ev.instanceIds, ['io.p.app-1', 'io.x.app-1', 'io.x.app-1--db', 'io.x.app-2', 'io.x.app-3']);
+  assert.deepEqual(ev.instanceSources['io.x.app-2'], ['warm-pool']);
+  assert.deepEqual(ev.instanceSources['io.p.app-1'], ['respawn-record']);
+  assert.deepEqual(ev.userIds, ['default', 'u-2']);
+  const m = mergeEvidence({ instanceIds: ['io.x.app-1', 'io.k.app-1'] }, ev);
+  assert.deepEqual(m.instanceSources['io.x.app-1'], ['instance-record', 'runtime-dir']);
+  assert.deepEqual(m.instanceSources['io.k.app-1'], ['instance-record']);
+});
+
+test('D121 offline inventory: systemId from system.json (none → refused, D105), evidence from /data, the resolver as a tool', () => {
+  const d = legacyWithTool();
+  const rec = recordingDocker(d);
+  const sys = JSON.stringify({ systemId: OWN });
+  const fs = { readdir: (dir) => (dir === '/data/aura/runtime' ? ['io.x.app-1'] : []), read: () => { throw new Error('ENOENT'); } };
+  const inv = offlineInventory('/data', { engine: dockerOwnershipEngine(rec.cli), self: TOOL, read: (f) => { if (f === '/data/aura/system.json') return sys; throw new Error('ENOENT'); }, fs });
+  assert.equal(inv.systemId, OWN);
+  assert.equal(inv.guard.state, 'ok');
+  assert.deepEqual(Object.fromEntries(inv.claim.items.map((i) => [i.name, i.evidence]))['aura-io.x.app-1'], ['runtime-dir:io.x.app-1']);
+  assertReadOnly(rec.calls);
+  assert.throws(() => offlineInventory('/data', { engine: dockerOwnershipEngine(rec.cli), self: TOOL, read: () => '{}', fs }), (e) => e.code === 'runtime-ownership-ambiguous');
+});
+
+test('D121 the ownership group answers the inventory with the persisted evidence merged in', async () => {
+  const rec = recordingDocker(daemon({ legacyOnly: true }));
+  const g = containerOwnership({ systemId: () => OWN, engine: dockerOwnershipEngine(rec.cli), self: () => SELF, dataDir: () => '/nonexistent-d121' });
+  const inv = await g.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'kernel' });
+  assert.equal(inv.basis, 'kernel');
+  assert.deepEqual(Object.fromEntries(inv.claim.items.map((i) => [i.name, i.evidence]))['aura-io.x.app-1'], ['instance-record:io.x.app-1']);
+  assertReadOnly(rec.calls);
 });
 
 test('D121 adopt preview: an active foreign owner is refused, an inactive one needs release first', () => {

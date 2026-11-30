@@ -13,6 +13,11 @@
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
 #                              aura/release/compose.infra.yml when install.sh --config wrote one)
+#   inventory [<id>] [-o json] D121 D-4 stage 1, read-only: the runtime ownership inventory
+#                              (what `aura runtime adopt --legacy` would claim, with its evidence;
+#                              the ambiguous resources nothing references; the GC dry run) from
+#                              release <id>'s own CLI (default: the current one). /data may be
+#                              mounted read-only (`-v <volume>:/data:ro`); Docker is only read.
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -27,7 +32,24 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+if [ "$1" = inventory ]; then
+  # Read-only: no lock, no pointer write. /workspace becomes the release (as release-entry.sh does)
+  # so the release's absolute paths resolve; the throwaway container's own filesystem only.
+  shift
+  DATA=${AURA_DATA_DIR:-/data}
+  ID=
+  case "${1:-}" in ''|-*) ;; *) ID=$1; shift ;; esac
+  [ -n "$ID" ] || ID=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).current||""))}catch{}' "$DATA/aura/release/pointer.json")
+  case "$ID" in ''|*/*|.*) echo "release-ctl: inventory: no release id (none current; name one)" >&2; exit 64 ;; esac
+  REL="$DATA/aura/releases/$ID"
+  [ -f "$REL/packages/aura-cli/dist/aura.cjs" ] || { echo "release-ctl: inventory: release $ID has no CLI build ($REL)" >&2; exit 1; }
+  if [ "$(readlink /workspace 2>/dev/null || true)" != "$REL" ]; then
+    if [ -L /workspace ]; then rm -f /workspace; elif [ -d /workspace ]; then rmdir /workspace; fi
+    ln -s "$REL" /workspace
+  fi
+  exec node /workspace/packages/aura-cli/dist/aura.cjs runtime adopt --legacy --preview --offline --data "$DATA" "$@"
+fi
 exec node --input-type=module - "$@" <<'NODE'
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';

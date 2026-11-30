@@ -355,6 +355,11 @@ export interface AdoptEvidence {
   instanceIds?: string[];
   /** User ids with this installation's Terminal networks. */
   userIds?: string[];
+  /**
+   * Where each instance id was found (`instance-record` = the kernel's live records; `runtime-dir`,
+   * `warm-pool`, `respawn-record`: persisted state under /data). Absent: `instance-record`.
+   */
+  instanceSources?: Record<string, string[]>;
 }
 
 export interface AdoptPreviewRequest {
@@ -421,6 +426,44 @@ export interface GcPlan {
 }
 
 /**
+ * The D-4 claim inventory (stage 1; PLAN §4.4 L1/A1, OQ-13): one read of the runtime giving the
+ * classification, the legacy claim plan (what would be adopted, with evidence), the ambiguous
+ * resources no state of this installation references (never touched; listed with identity,
+ * evidence and reason for the owner's per-item decision) and the GC dry run (what GC would delete
+ * and why). Read-only. `inventoryId` binds the A1 approval to exactly this inventory.
+ */
+export interface LegacyInventory {
+  v: 1;
+  inventoryId: string;
+  runtime: string;
+  systemId: string;
+  scope?: string;
+  /** Where the evidence came from: the running kernel's records, or persisted state read offline. */
+  basis: 'kernel' | 'offline';
+  guard: OwnershipGuard;
+  counts: Record<OwnershipClass, number>;
+  /** The `adopt --legacy` plan: its adoptable items are the claim. */
+  claim: AdoptPlan;
+  /** Ambiguous resources without evidence (OQ-13): never touched, decided per item by the owner. */
+  unreferenced: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: OwnershipReason; state?: string; why: string }>;
+  /** This installation's resources (labelled with its systemId): untouched by the claim. */
+  owned: Array<{ ref: string; name: string; kind: RuntimeResourceKind; logical?: string; state?: string }>;
+  /** Scope collisions (OQ-3): while any exists nothing is adopted. */
+  collisions: OwnershipCollision[];
+  /** Foreign resources: informational (D-5), never touched. */
+  foreign: Array<{ ref: string; name: string; kind: RuntimeResourceKind; systemId?: string; state?: string }>;
+  gc: GcPlan;
+  /** The evidence the plan was computed from (counts per source, for the report). */
+  evidence: { instances: number; users: number; sources: Record<string, number> };
+}
+
+export interface InventoryRequest {
+  evidence: AdoptEvidence;
+  required: GcRequired;
+  basis: LegacyInventory['basis'];
+}
+
+/**
  * The ownership group (feature-less, like `diagnostics`): read-only in this
  * release. Mutating mechanics (adopt apply, gc apply) join with the 8.O
  * conversion; until then a runtime omits them and callers refuse with
@@ -430,6 +473,8 @@ export interface RuntimeOwnership {
   report(): Promise<RuntimeOwnershipReport>;
   adoptPreview(req: AdoptPreviewRequest): Promise<AdoptPlan>;
   gcPlan(required: GcRequired): Promise<GcPlan>;
+  /** The D-4 claim inventory from one read of the runtime (read-only). Absent: the caller composes it. */
+  inventory?(req: InventoryRequest): Promise<LegacyInventory>;
   /**
    * D121 O4 (D-7): check the runtime's duplicate-identity / conflicting-installation guard again now and record
    * the verdict (the lifecycle calls it on every reconcile tick; the runtime's `init()` runs the first check).

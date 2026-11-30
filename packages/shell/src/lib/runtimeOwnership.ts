@@ -7,7 +7,10 @@
  *   GET  /api/admin/runtimes/ownership              each runtime's owned / foreign / ambiguous report,
  *                                                   collisions and guard state (`aura runtime ownership`)
  *   POST /api/admin/runtimes/ownership/adopt  {preview: {runtime?, refs?, legacy?}}  the read-only adopt
- *                                                   plan(s) (D-6, D-4 evidence from this kernel's instances)
+ *                                                   plan(s) (D-6). `legacy`: the D-4 claim inventory per
+ *                                                   runtime (`inventories`: claim, unreferenced ambiguous,
+ *                                                   foreign, GC dry run; evidence = this kernel's instances
+ *                                                   plus the persisted records the runtime reads)
  *                                             {apply: planId}   refused (feature-unsupported) until the
  *                                                   adopt mechanics land with Phase 8 stream 8.O
  *   POST /api/admin/runtimes/ownership/gc     {dryRun: true}    the GC plan(s) (D-10), read-only
@@ -77,7 +80,19 @@ export async function postAdopt(ctx: Ctx, deps: OwnershipDeps = liveRuntimesDeps
     return json({ error: 'invalid-request', message: 'name resource refs (from aura runtime ownership) or legacy: true' }, 400);
   }
   // D-4 evidence: this kernel's own instance records (exact ids), never names.
-  const instanceIds = deps.mgr.getAllInstances().map((i) => i.instanceId);
+  const instances = deps.mgr.getAllInstances();
+  const instanceIds = instances.map((i) => i.instanceId);
+  if (legacy === true && !list?.length) {
+    // The D-4 inventory: one read per runtime (claim + unreferenced + GC dry run); GC keeps every live instance.
+    const required = { instanceIds: instances.filter((i) => i.state !== 'destroyed').map((i) => i.instanceId) };
+    const inventories = await each(deps, runtime, (g) => (g.inventory
+      ? g.inventory({ evidence: { instanceIds }, required, basis: 'kernel' })
+      : g.adoptPreview({ legacy: true, evidence: { instanceIds } })));
+    return json({
+      plans: inventories.map((x) => ('claim' in x ? x.claim : x)),
+      inventories: inventories.filter((x): x is core.LegacyInventory => 'claim' in x),
+    });
+  }
   return json({ plans: await each(deps, runtime, (g) => g.adoptPreview({ ...(list ? { refs: list } : {}), ...(legacy ? { legacy: true } : {}), evidence: { instanceIds } })) });
 }
 

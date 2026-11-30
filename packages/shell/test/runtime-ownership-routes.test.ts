@@ -53,6 +53,22 @@ test('D121 adopt: the preview carries this kernel\'s instance ids as evidence; a
   assert.equal(seen.length, 1, 'apply reached no runtime');
 });
 
+test('D121 adopt --legacy: a runtime with the inventory answers one inventory (claim + unreferenced + GC dry run); evidence and required from the kernel', async () => {
+  const { d, seen } = deps();
+  const modules = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>);
+  const claim = { planId: 'p', runtime: 'container', systemId: OWN, guard: 'ok' as const, items: [], notFound: [], adoptable: 0 };
+  modules[0]!.ownership!.inventory = async (req) => {
+    seen.push({ op: 'inventory', arg: req });
+    return { v: 1, inventoryId: 'i', runtime: 'container', systemId: OWN, basis: req.basis, guard: { state: 'ok', conflicts: [] }, counts: { owned: 0, foreign: 0, ambiguous: 0 },
+      claim, unreferenced: [], owned: [], collisions: [], foreign: [], gc: { planId: 'g', runtime: 'container', systemId: OWN, guard: 'ok', items: [], protected: [], skipped: { foreign: 0, ambiguous: 0 } },
+      evidence: { instances: 2, users: 0, sources: {} } };
+  };
+  const body = await (await postAdopt(ctx({ preview: { legacy: true } }), d)).json();
+  assert.deepEqual(seen, [{ op: 'inventory', arg: { evidence: { instanceIds: ['io.x.app-1', 'io.x.app-2'] }, required: { instanceIds: ['io.x.app-1'] }, basis: 'kernel' } }]);
+  assert.equal(body.inventories[0].inventoryId, 'i');
+  assert.equal(body.plans[0].planId, 'p', 'plans stay the claim plans (older clients)');
+});
+
 test('D121 gc: only the dry run; required = the kernel\'s live instances', async () => {
   const { d, seen } = deps();
   assert.equal((await postGc(ctx({ dryRun: true }), d)).status, 200);

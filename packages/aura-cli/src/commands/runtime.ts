@@ -292,12 +292,27 @@ interface GcPlanView {
   planId: string; runtime: string; guard: string; skipped: { foreign: number; ambiguous: number };
   items: Array<{ ref: string; name: string; kind: string; reason: string }>; protected: Array<{ ref: string; name: string; kind: string; reason: string }>;
 }
+interface InventoryView {
+  v: 1; inventoryId: string; runtime: string; systemId: string; scope?: string; basis: 'kernel' | 'offline';
+  guard: OwnershipReportView['guard']; counts: Record<string, number>; claim: AdoptPlanView;
+  unreferenced: Array<{ ref: string; name: string; kind: string; reason: string; state?: string; why: string }>;
+  owned: Array<{ ref: string; name: string; kind: string; logical?: string; state?: string }>;
+  collisions: Array<{ resource: OwnershipResourceView; detail: string }>;
+  foreign: Array<{ ref: string; name: string; kind: string; systemId?: string; state?: string }>;
+  gc: GcPlanView; evidence: { instances: number; users: number; sources: Record<string, number> };
+}
 const isUnavailable = (x: object): x is Unavailable => 'error' in x;
 const shortRef = (ref: string) => ref.replace(/^(\w+):([0-9a-f]{12})[0-9a-f]{52}$/, '$1:$2');
 const classText = (c: string) => (c === 'owned' ? color.green(c) : c === 'foreign' ? c : color.yellow(c));
 const guardText = (g: string) => (g === 'ok' ? 'ok' : color.yellow(g));
 
-async function ownership(json: boolean): Promise<void> {
+async function ownership(json: boolean, o: OfflineOpts = {}): Promise<void> {
+  if (o.offline) {
+    const inv = await offlineInventory(o);
+    if (json) { console.log(JSON.stringify(inv, null, 2)); return; }
+    printInventory(inv);
+    return;
+  }
   const r = await api.get<{ runtimes: Array<OwnershipReportView | Unavailable> }>(`${ROUTE}/ownership`);
   if (json) { console.log(JSON.stringify(r, null, 2)); return; }
   for (const rep of r.runtimes) {
@@ -315,17 +330,89 @@ async function ownership(json: boolean): Promise<void> {
   console.log(color.dim('\nForeign resources are informational; foreign and ambiguous ones are never touched. Claim own legacy resources with: aura runtime adopt --legacy --preview'));
 }
 
-async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string }, refs: string[]): Promise<void> {
+// ── The D-4 claim inventory (O9/O11 stage 1) ──
+
+interface OfflineOpts { offline?: boolean; data?: string }
+
+/**
+ * `--offline`: the inventory computed right here, without a shell, from a one-off container on the
+ * installation's data volume (the new release's ctl container: `/data` read-only, the Docker socket
+ * for reads). The CLI loads the container runtime's resolver from this release's core.
+ */
+async function offlineInventory(o: OfflineOpts): Promise<InventoryView> {
+  const dataDir = o.data ?? process.env['AURA_DATA_DIR'] ?? '/data';
+  const core = await import('@aura/core') as unknown as { offlineInventory?: (dir: string) => InventoryView };
+  if (typeof core.offlineInventory !== 'function') fail('this release has no offline ownership inventory (D121 O9)');
+  try { return core.offlineInventory(dataDir); }
+  catch (err) {
+    const e = err as { code?: string; message?: string; hint?: string };
+    fail(`offline inventory of ${dataDir}: ${e.code ? `${e.code}: ` : ''}${e.message ?? String(err)}${e.hint ? ` (${e.hint})` : ''}`);
+  }
+}
+
+const countsText = (c: Record<string, number>) => `owned ${c['owned'] ?? 0}, foreign ${c['foreign'] ?? 0}, ambiguous ${c['ambiguous'] ?? 0}`;
+const indent = (t: string) => t.split('\n').map((l) => `  ${l}`).join('\n');
+
+function printGc(p: GcPlanView): void {
+  console.log(color.bold(`GC dry run`) + color.dim(` (plan ${p.planId}, guard ${p.guard}): ${p.items.length} would be deleted, ${p.protected.length} kept; never collected: foreign ${p.skipped.foreign}, ambiguous ${p.skipped.ambiguous}`));
+  if (p.items.length) console.log(indent(table(p.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, REF: shortRef(i.ref) })))));
+  const kept: Record<string, number> = {};
+  for (const i of p.protected) kept[i.reason] = (kept[i.reason] ?? 0) + 1;
+  if (p.protected.length) console.log(color.dim(`  kept: ${Object.entries(kept).map(([k, n]) => `${k} ${n}`).join(', ')}`));
+}
+
+/** The inventory for people: what would be claimed (with evidence), what stays untouched and why, what GC would delete. */
+export function printInventory(inv: InventoryView): void {
+  const src = Object.entries(inv.evidence.sources).map(([k, n]) => `${k} ${n}`).join(', ');
+  console.log(color.bold(inv.runtime) + color.dim(` systemId ${inv.systemId}${inv.scope ? `, scope ${inv.scope}` : ''}; inventory ${inv.inventoryId} (${inv.basis})`));
+  console.log(`  ${countsText(inv.counts)}; guard ${guardText(inv.guard.state)}`);
+  console.log(color.dim(`  evidence: ${inv.evidence.instances} instance record(s)${src ? ` (${src})` : ''}, ${inv.evidence.users} user(s)`));
+  for (const c of inv.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+  for (const c of inv.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
+  const claim = inv.claim;
+  const adoptable = claim.items.filter((i) => !i.refusal);
+  const refused = claim.items.filter((i) => i.refusal && i.refusal.code !== 'no-evidence');
+  console.log(color.bold(`\nClaim`) + color.dim(` (adopt --legacy, plan ${claim.planId}): ${adoptable.length} of ${claim.items.length} ambiguous resource(s) would become this installation's`));
+  if (adoptable.length) {
+    console.log(indent(table(adoptable.map((i) => ({ NAME: i.name, KIND: i.kind, NOW: i.current.reason, CHANGE: i.change, EVIDENCE: i.evidence.join(', '), REF: shortRef(i.ref) })))));
+  }
+  if (refused.length) {
+    console.log(color.yellow(`  refused (${refused.length}):`));
+    console.log(indent(table(refused.map((i) => ({ NAME: i.name, KIND: i.kind, CODE: i.refusal!.code, WHY: i.refusal!.message, REF: shortRef(i.ref) })))));
+  }
+  console.log(color.bold(`\nAmbiguous, not referenced`) + color.dim(` (${inv.unreferenced.length}): never touched; you decide per item (adopt it, or remove it outside Aura)`));
+  if (inv.unreferenced.length) console.log(indent(table(inv.unreferenced.map((u) => ({ NAME: u.name, KIND: u.kind, STATE: u.state ?? '-', REASON: u.reason, REF: shortRef(u.ref) })))));
+  if (inv.foreign.length) {
+    console.log(color.bold(`\nForeign`) + color.dim(` (${inv.foreign.length}, informational, never touched)`));
+    console.log(indent(table(inv.foreign.map((f) => ({ NAME: f.name, KIND: f.kind, SYSTEM: f.systemId ?? '-', STATE: f.state ?? '-' })))));
+  }
+  console.log('');
+  printGc(inv.gc);
+}
+
+async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts, refs: string[]): Promise<void> {
   if (o.apply) {
     await change('adopt', () => api.post(`${ROUTE}/ownership/adopt`, { apply: o.apply }));
     return;
   }
   if (!o.preview) fail('aura runtime adopt --preview <ref…> | --legacy   (apply: --apply <plan-id>)');
   if (!refs.length && !o.legacy) fail('name the resource refs (aura runtime ownership) or --legacy');
-  const r = await change('adopt preview', () => api.post<{ plans: Array<AdoptPlanView | Unavailable> }>(`${ROUTE}/ownership/adopt`, {
+  if (o.offline) {
+    if (!o.legacy || refs.length) fail('--offline takes --legacy only (the D-4 inventory)');
+    const inv = await offlineInventory(o);
+    if (o.output === 'json') console.log(JSON.stringify(inv, null, 2)); else printInventory(inv);
+    return;
+  }
+  const r = await change('adopt preview', () => api.post<{ plans: Array<AdoptPlanView | Unavailable>; inventories?: InventoryView[] }>(`${ROUTE}/ownership/adopt`, {
     preview: { ...(refs.length ? { refs } : {}), ...(o.legacy ? { legacy: true } : {}), ...(o.runtime ? { runtime: o.runtime } : {}) },
   }));
   if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  if (r.inventories?.length) {
+    for (const inv of r.inventories) printInventory(inv);
+    for (const p of r.plans) if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; }
+    console.log(color.dim('\nA preview changes nothing.'));
+    return;
+  }
   for (const p of r.plans) {
     if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; continue; }
     if (!p.items.length && !p.notFound.length) continue;
@@ -341,9 +428,15 @@ async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; r
   console.log(color.dim('\nA preview changes nothing. Applying a plan (owner approval bound to the plan id) lands with Phase 8 stream 8.O.'));
 }
 
-async function gc(o: { dryRun?: boolean; runtime?: string; output: string }): Promise<void> {
+async function gc(o: { dryRun?: boolean; runtime?: string; output: string } & OfflineOpts): Promise<void> {
   if (!o.dryRun) {
+    if (o.offline) fail('--offline is read-only: aura runtime gc --dry-run --offline');
     await change('gc', () => api.post(`${ROUTE}/ownership/gc`, { dryRun: false }));
+    return;
+  }
+  if (o.offline) {
+    const inv = await offlineInventory(o);
+    if (o.output === 'json') console.log(JSON.stringify({ plans: [inv.gc] }, null, 2)); else printGc(inv.gc);
     return;
   }
   const r = await change('gc --dry-run', () => api.post<{ plans: Array<GcPlanView | Unavailable> }>(`${ROUTE}/ownership/gc`, { dryRun: true, ...(o.runtime ? { runtime: o.runtime } : {}) }));
@@ -469,23 +562,27 @@ export function registerRuntime(program: Command): void {
       ok(`removed the ${o.source} override of ${o.appId ?? o.installationId} (${o.runtime}); applies at its next start`);
     });
 
-  rt.command('ownership').description('D121: the runtime resources each runtime sees, classified owned / foreign / ambiguous by their ownership metadata (never by name); collisions and the duplicate-identity guard. Read-only.')
-    .option('-o, --output <fmt>', 'table | json', 'table')
-    .action(async (o: { output: string }) => ownership(o.output === 'json'));
+  const offlineOpts = (c: Command): Command => c
+    .option('--offline', 'Without a shell: read the runtime and the persisted state under --data directly (the D-4 inventory from the release ctl container; read-only)')
+    .option('--data <dir>', 'With --offline: the installation\'s data dir (default $AURA_DATA_DIR, else /data)');
 
-  rt.command('adopt [refs...]').description('D121: make foreign or ambiguous resources this installation\'s. --preview shows the plan (evidence, dependencies, changes; read-only); applying it needs owner approval bound to the plan id.')
+  offlineOpts(rt.command('ownership').description('D121: the runtime resources each runtime sees, classified owned / foreign / ambiguous by their ownership metadata (never by name); collisions and the duplicate-identity guard. Read-only.')
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (o: { output: string } & OfflineOpts) => ownership(o.output === 'json', o));
+
+  offlineOpts(rt.command('adopt [refs...]').description('D121: make foreign or ambiguous resources this installation\'s. --preview shows the plan (evidence, dependencies, changes; read-only); applying it needs owner approval bound to the plan id.')
     .option('--preview', 'Show the plan only (read-only)')
     .option('--legacy', 'Every unlabelled Aura-shaped resource, with the evidence from this installation\'s state (the D-4 claim)')
     .option('--apply <plan-id>', 'Apply a previewed plan (lands with Phase 8 stream 8.O; refused until then)')
     .option('--runtime <id>', 'Only this runtime')
-    .option('-o, --output <fmt>', 'table | json', 'table')
-    .action(async (refs: string[], o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string }) => adopt(o, refs ?? []));
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (refs: string[], o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => adopt(o, refs ?? []));
 
-  rt.command('gc').description('D121: collect owned runtime resources nothing requires (exited workloads, unused instance networks). Never volumes, images, foreign or ambiguous resources.')
+  offlineOpts(rt.command('gc').description('D121: collect owned runtime resources nothing requires (exited workloads, unused instance networks). Never volumes, images, foreign or ambiguous resources.')
     .option('--dry-run', 'Show what would be collected (read-only)')
     .option('--runtime <id>', 'Only this runtime')
-    .option('-o, --output <fmt>', 'table | json', 'table')
-    .action(async (o: { dryRun?: boolean; runtime?: string; output: string }) => gc(o));
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (o: { dryRun?: boolean; runtime?: string; output: string } & OfflineOpts) => gc(o));
 
   rt.command('migrate').description('The open runtime migration decisions (D75): apps that do not start until you decide.')
     .option('--adopt-default <app>', 'Run the app on the default runtime (recommended)')
