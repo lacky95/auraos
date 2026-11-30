@@ -532,6 +532,21 @@ const routes: RouteAccessManifest['routes'] = {
       DELETE: ownerManages('Ends the root tabs of an instance (End): the session hangs up, the socket goes with its namespace.'),
     },
   },
+  // D116 M2: the owner's user-id migration (`aura admin user-id`). D124 future permission ids
+  // system.user-id.migrate|rollback|finalize (Alpha: the owner, fresh; decided in ownerAction).
+  '/api/admin/identity/user-id': { methods: { GET: ownerManages('The read-only dry-run report of the owner\'s user-id migration (default -> UUIDv7): key families, storage, blockers, digest; the armed run and journals (step states only). An owner view.') } },
+  '/api/admin/identity/user-id/migrate': {
+    methods: { POST: ownerManages('Arms the reviewed user-id migration report (its digest) and runs it in a soft restart: every app stops, every session is signed out (D124 future permission system.user-id.migrate; the owner, fresh). Journaled, audited.') },
+  },
+  '/api/admin/identity/user-id/rollback': {
+    methods: { POST: ownerManages('The exact rollback of an unfinalized user-id migration journal, in a soft restart (D124 future permission system.user-id.rollback; the owner, fresh). Audited.') },
+  },
+  '/api/admin/identity/user-id/finalize': {
+    methods: {
+      GET: ownerManages('The finalization report of a user-id migration journal (read-only checks): an owner view.'),
+      POST: ownerManages('`aura admin user-id finalize`: deletes the parked old keys once every check holds; ends the rollback window (D124 future permission system.user-id.finalize; the owner, fresh; never automatic). Audited.'),
+    },
+  },
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
   },

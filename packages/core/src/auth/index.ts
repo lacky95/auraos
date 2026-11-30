@@ -15,3 +15,9 @@ export * from './ClientSessions.js';
 export { getAuthServices, resetAuthServices, retireSharedAdminCredential, migrateIdentityRecords, loadOwnerId, AUTH_SERVICES_VERSION } from './services.js';
 export { ownerUserId, isOwnerUserId } from './owner.js';
 export type { AuthServices } from './services.js';
+export {
+  USER_ID_AUDIT_ACTIONS, USER_ID_MIGRATION_KIND, USER_ID_PERMISSIONS, USER_ID_STEPS, UserIdMigrationError,
+  armUserIdMigration, armUserIdRollback, finalizeUserIdMigration, liveUserIdReport, runUserIdMigrationAtBoot,
+  userIdFinalizeReport, userIdMigrationDir, userIdMigrationStatus,
+} from './userIdMigration.js';
+export type { ArmedUserIdMigration, UserIdBootResult, UserIdFinalizeReport, UserIdMigrationDeps, UserIdMigrationStatus } from './userIdMigration.js';

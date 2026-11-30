@@ -132,7 +132,7 @@ test('report: families with owner and action, unclassified keys block, members c
   assert.deepEqual(fam, {
     audit: ['auth', 'keep-alias', 1], grants: ['auth', 'rewrite-subject', 1], 'home-index': ['auth', 'rename-key', 1],
     'linux-identity': ['identity', 'module-rekey', 2], 'login-sessions': ['auth', 'revoke', 1], 'owner-index': ['auth', 'rewrite-value', 1],
-    'user-policies': ['security, runtimes, auth, capabilities', 'module-rekey', 1], 'user-prefs': ['users', 'module-rekey', 1],
+    'user-policies': ['security, runtimes, auth, capabilities', 'keep-alias', 1], 'user-prefs': ['users', 'module-rekey', 1],
     'user-record': ['auth', 're-seal', 2], 'user-scope': ['scopes', 'module-rekey', 1], 'username-index': ['auth', 'rewrite-value', 1],
   });
   assert.deepEqual(r.unclassified, [{ key: 'mystery:default:thing', why: 'name' }]);
@@ -142,9 +142,15 @@ test('report: families with owner and action, unclassified keys block, members c
   assert.match(r.digest, /^[0-9a-f]{64}$/);
   // Deterministic: the same state in another order gives the same digest; a change gives another.
   assert.equal((await userIdMigrationReport({ ...input, keys: [...keys].reverse() })).digest, r.digest);
-  assert.notEqual((await userIdMigrationReport({ ...input, open: { approvals: 1, tickets: 0 } })).digest, r.digest);
+  // Open approvals are cancelled by the run (counted, never a blocker); history and revoked families do not move the digest.
+  assert.equal((await userIdMigrationReport({ ...input, open: { approvals: 1, tickets: 0 } })).digest, r.digest);
+  assert.equal((await userIdMigrationReport({ ...input, keys: [...keys, k('usersess:s2', '{"userId":"default"}')] })).digest, r.digest);
+  assert.notEqual((await userIdMigrationReport({ ...input, keys: [...keys, k('user/default:theme', '{}')] })).digest, r.digest);
   const blocked = await userIdMigrationReport({ ...input, keys: keys.filter((x) => !x.key.startsWith('mystery')), open: { approvals: 2, tickets: 1 } });
-  assert.equal(blocked.blockers.length, 2);
+  assert.deepEqual(blocked.blockers, ['1 open setup/reset ticket(s): none may be pending']);
+  // A value naming the id in a family no owner rewrites blocks (fail closed).
+  const val = await userIdMigrationReport({ ...input, keys: [...keys.filter((x) => !x.key.startsWith('mystery')), k('context:x', '{"userId":"default"}')] });
+  assert.ok(val.blockers.some((b) => /no owner rewrites/.test(b)));
   const none = await userIdMigrationReport({ ...input, userIds: ['0190a0b0-0000-7000-8000-000000000001'] });
   assert.ok(none.blockers.some((b) => /nothing to migrate/.test(b)));
 });

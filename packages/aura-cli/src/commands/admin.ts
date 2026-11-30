@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { registerAdminHomes } from './admin-homes.js';
 import { registerAdminUsers } from './admin-users.js';
+import { registerAdminUserId } from './admin-user-id.js';
 import { registerAdminApps } from './admin-apps.js';
 import { registerAdminOverlay } from './admin-overlay.js';
 import { api } from '../lib/client.js';
@@ -247,6 +248,7 @@ export function registerAdmin(program: Command): void {
   registerAdminInfra(admin);
   registerAdminHomes(admin);
   registerAdminUsers(admin);
+  registerAdminUserId(admin);
   registerAdminApps(admin);
   registerAdminOverlay(admin);
 }

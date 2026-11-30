@@ -65,6 +65,9 @@ import { ClientSessionStore } from '../auth/ClientSessions.js';
 import { ApiKeyStore } from '../auth/ApiKeyStore.js';
 import { removeSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
+import { AdminAudit } from '../auth/AdminAudit.js';
+import { runUserIdMigrationAtBoot } from '../auth/userIdMigration.js';
+import { defaultRedis } from '@aura/kv-store';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
 import { RuntimeRegistry } from '../runtimes/registry.js';
@@ -235,6 +238,28 @@ async function runHook(state: SystemState, hook: BootHook): Promise<void> {
   save(state);
 }
 
+/**
+ * D116 M2: resumes an unfinished user-id migration journal or runs the one the owner armed, before
+ * anything reads the owner's id (auth/userIdMigration.ts). Its own stores on the shared connection, so
+ * no composed service's boot work (`migrateIdentityRecords`) races it. Never blocks the boot.
+ */
+async function userIdMigrationStep(state: SystemState): Promise<void> {
+  const redis = () => defaultRedis();
+  const identityKeyFile = defaultIdentityKeyFile(state.opts.dataDir);
+  const r = await runUserIdMigrationAtBoot({
+    dataDir: state.opts.dataDir, redis,
+    users: new ValkeyUserStore({ identityKeyFile, redis }),
+    loginSessions: new LoginSessionStore({ identityKeyFile, redis }),
+    clientSessions: new ClientSessionStore({ redis }),
+    approvals: new ValkeyApprovalStore({ redis }),
+    audit: new AdminAudit(redis),
+  });
+  if (r.ran === 'none') return;
+  state.status.userIdMigration = { ...r, at: now() };
+  save(state);
+  (r.ran === 'failed' ? console.warn : console.log)(`[boot] D116 user-id migration: ${r.ran}${r.journal ? ` (${r.journal})` : ''}${r.error ? `: ${r.error}` : ''}`);
+}
+
 /** Steps 1–5; `first: false` is the soft restart (identity, KV and seeds are already up). */
 async function bootKernel(state: SystemState, { first }: { first: boolean }): Promise<void> {
   const { dataDir } = state.opts;
@@ -265,6 +290,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     st.kv.version = await valkeyVersion();
     // D116 M1: the owner's id from the sealed owner index (written once: an existing owner keeps its id, a fresh
     // installation reserves a UUIDv7 for its owner setup), before anything places or spawns the owner's state.
+    await userIdMigrationStep(state);
     try { await loadOwnerId(getAuthServices()); }
     catch (err) { console.warn(`[boot] the owner index could not be loaded: ${(err as Error).message}`); }
     await bootstrapKv({
@@ -315,6 +341,13 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     catch (err) { console.warn(`[boot] context materialize failed: ${(err as Error).message}`); }
     try { await new VolumeStore(dataDir).ensureAll(); }
     catch (err) { console.warn(`[boot] context volumes ensure failed: ${(err as Error).message}`); }
+  }
+
+  if (!first) {
+    // Soft restart: an owner-armed user-id migration (D116 M2) runs here, every instance already stopped.
+    await userIdMigrationStep(state);
+    try { await loadOwnerId(getAuthServices()); }
+    catch (err) { console.warn(`[boot] the owner index could not be loaded: ${(err as Error).message}`); }
   }
 
   // 5. The app manager. R1: the Interface Registry first (the manager reads it as

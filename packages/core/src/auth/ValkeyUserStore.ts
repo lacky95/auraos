@@ -69,6 +69,11 @@ export const homePathIndexKey = (segment: string): string => `ident:home:${segme
 export const userHomeKey = (userId: string): string => `ident:user:home:${userId}`;
 /** Reserved: a retired user id, never handed out again. Nothing writes it in Phase 5. */
 export const userTombstoneKey = (userId: string): string => `ident:user:tomb:${userId}`;
+/**
+ * D116 M2: a migrated user id's permanent sealed alias, `<newId>\n<MAC>`: historical references (audit
+ * rows, approvals, attributions) keep naming the old id and resolve through it. Never deleted.
+ */
+export const userAliasKey = (legacyId: string): string => `ident:user:alias:${legacyId}`;
 /** The profile record (D46), versioned. Not sealed: it holds nothing that grants anything. */
 export const profileKey = (userId: string): string => `user:${userId}:profile`;
 /** The sealed password policy (passwordPolicy.ts). Missing means the defaults. */
@@ -851,7 +856,60 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       const path = await this.homePathOf(userId);
       if (path && (await r.eval(SET_IF_UNCHANGED, 1, key, raw, next.homeEntry(userId, path))) !== 1) throw new Error(`${key} changed during the rekey`);
     }
+    // D116 M2: the sealed aliases of migrated user ids.
+    for (const key of await this.scanKeys('ident:user:alias:*')) {
+      const legacyId = key.slice('ident:user:alias:'.length);
+      const raw = await r.get(key);
+      const toId = raw ? await this.resolveUserAlias(legacyId) : null;
+      if (raw && toId && (await r.eval(SET_IF_UNCHANGED, 1, key, raw, next.aliasEntry(legacyId, toId))) !== 1) throw new Error(`${key} changed during the rekey`);
+    }
     return counts;
+  }
+
+  // ── D116 M2: the owner's `default` → UUIDv7 migration (system/userIdMigration.ts runs it in one transaction) ──
+
+  /** The record `raw` stored at `user:<fromId>` (it must verify) re-sealed as `toId`'s, every other field unchanged. */
+  resealUserRecordAs(raw: string, fromId: string, toId: string): string {
+    if (!USER_ID_PATTERN.test(toId)) throw new Error(`not a user id: ${toId}`);
+    const u = this.unseal(userRecordKey(fromId), raw, false);
+    if (!u || u.id !== fromId) throw new Error(`${userRecordKey(fromId)} does not verify: it is not migrated`);
+    return this.seal({ ...u, id: toId });
+  }
+
+  /** The sealed owner index entry naming `userId`. */
+  ownerIndexEntry(userId: string): string {
+    return this.ownerEntry(userId);
+  }
+
+  /** `fromId`'s personal home path entry `raw` (it must verify) re-sealed for `toId`, same path (Q7: a path never moves). */
+  resealHomeEntryAs(raw: string, fromId: string, toId: string): string {
+    const [path, mac] = raw.split('\n');
+    if (!path || !mac || !HOME_PATH_RE.test(path)) throw new Error(`${userHomeKey(fromId)} is malformed`);
+    const a = Buffer.from(mac); const b = Buffer.from(this.homeMac(fromId, path));
+    if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error(`${userHomeKey(fromId)} does not verify: it is not migrated`);
+    return this.homeEntry(toId, path);
+  }
+
+  private aliasMac(legacyId: string, toId: string): string {
+    const key = deriveIdentitySubkey(this.identityKeyFile, 'user-alias');
+    return createHmac('sha256', key).update(JSON.stringify([userAliasKey(legacyId), legacyId, toId])).digest('base64url');
+  }
+
+  /** The sealed alias entry `legacyId` → `toId` (written once by the migration, at `userAliasKey(legacyId)`). */
+  aliasEntry(legacyId: string, toId: string): string {
+    return `${toId}\n${this.aliasMac(legacyId, toId)}`;
+  }
+
+  /** The id a migrated `legacyId` now has (its sealed alias), or null: no alias, or one that does not verify (fail closed). */
+  async resolveUserAlias(legacyId: string): Promise<string | null> {
+    if (typeof legacyId !== 'string' || !USER_ID_PATTERN.test(legacyId)) return null;
+    const raw = await this.redis().get(userAliasKey(legacyId));
+    const [toId, mac] = (raw ?? '').split('\n');
+    if (!toId || !mac || !USER_ID_PATTERN.test(toId)) return null;
+    let want: string;
+    try { want = this.aliasMac(legacyId, toId); } catch { return null; }
+    const a = Buffer.from(mac); const b = Buffer.from(want);
+    return a.length === b.length && timingSafeEqual(a, b) ? toId : null;
   }
 
   /**

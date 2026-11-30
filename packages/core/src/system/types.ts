@@ -71,6 +71,8 @@ export interface BootStatus {
   pid: number;
   systemId: string | null;
   identity: { ok: boolean; error?: string };
+  /** D116 M2: the last boot that ran or resumed a user-id migration (absent when none ran). */
+  userIdMigration?: { ran: 'migrated' | 'rolled-back' | 'failed'; journal?: string; error?: string; at: string };
   entry: BootEntry;
   composition: Composition;
   /** Phase 6b: the locked release; null in Developer Mode. */

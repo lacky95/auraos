@@ -1,6 +1,5 @@
 import type { APIRoute } from 'astro';
-import * as core from '@aura/core';
-import { getAppManager } from '@aura/core';
+import { stopAppsAndRestartKernel } from '../../../lib/kernelRestart.ts';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 
 /**
@@ -32,36 +31,12 @@ export const POST: APIRoute = async (ctx) => {
   });
   if (actor instanceof Response) return actor;
   await auditOwner(actor, 'os.soft-restart');
-  let mgr;
-  try { mgr = getAppManager(); }
-  catch { return json({ ok: true, note: 'no AppManager singleton to restart' }, 200); }
-
-  const tracked = mgr.getAllInstances();
-  const blocking = tracked.filter((i) =>
-    i.state === 'creating' || i.state === 'starting' || i.state === 'resuming'
-  );
-  if (blocking.length > 0) {
-    return json({
-      ok: false,
-      error: 'instances mid-spawn — retry after they reach resumed/error',
-      blocking: blocking.map((i) => ({ instanceId: i.instanceId, state: i.state })),
-    }, 409);
+  const r = await stopAppsAndRestartKernel();
+  if (!r.ok) {
+    const { ok: _ok, status, ...body } = r;
+    return json({ ok: false, ...body }, status);
   }
-
-  const killed: string[] = [];
-  const errors: string[] = [];
-  for (const inst of tracked) {
-    try { mgr.forceKill(inst.instanceId); killed.push(inst.instanceId); }
-    catch (err) { errors.push(`${inst.instanceId}: ${(err as Error).message}`); }
-  }
-
-  try { await core.restartKernel(); }
-  catch (err) {
-    errors.push(`restart: ${(err as Error).message}`);
-    return json({ ok: false, killed, errors }, 500);
-  }
-
-  return json({ ok: true, killed, errors, note: 'the kernel restarted' }, 200);
+  return json({ ...r, note: r.note ?? 'the kernel restarted' }, 200);
 };
 
 function json(body: unknown, status: number): Response {

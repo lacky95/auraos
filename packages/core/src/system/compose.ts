@@ -18,6 +18,7 @@ import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { LoginSessionStore, loginSessionKey } from '../auth/LoginSessionStore.js';
 import { defaultSetupTicketDir, FileSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyUserStore } from '../auth/ValkeyUserStore.js';
+import type { UserIdMigrationDeps } from '../auth/userIdMigration.js';
 import {
   AUTH_SERVICES_VERSION, getAuthServices, installAuthServicesFactory, isCurrentAuthServices, migrateIdentityRecords, pinAuthServices,
   type AuthServices,
@@ -65,6 +66,14 @@ import type { AppInstance } from '../types/instance.js';
 
 function registry() {
   try { return getAppManager().registry; } catch { return null; }
+}
+
+/** D116 M2: the user-id migration's collaborators from the composed services (the shell's owner routes hand them in). */
+export function userIdMigrationDeps(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data', svc: AuthServices = getAuthServices()): UserIdMigrationDeps {
+  return {
+    dataDir, redis: () => defaultRedis(), users: svc.users, loginSessions: svc.loginSessions,
+    clientSessions: svc.clientSessions, approvals: svc.approvals, audit: svc.audit,
+  };
 }
 
 /** The identity-and-security services on the central Valkey. */
