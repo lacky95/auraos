@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 import { containerHomeEnv, containerHomeMount, prootHomeBind, HomeMountError } from '../dist/runtimes/spawn/homeArgs.js';
 import { APP_HOME_PATH, isMountableHomePath } from '../dist/homes/types.js';
-import { SHARED_HOME_PATH } from '../dist/app-manager/tool-provision.js';
+import { SHARED_HOME_PATH } from '../dist/builds/tool-provision.js';
 
 const home = (logicalPath) => ({
   kind: 'private', hostPath: '/data/aura/home/u1', volumeSubpath: 'aura/home/u1', logicalPath, uid: 100000, gid: 100000, mode: 0o700,

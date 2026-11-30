@@ -453,7 +453,7 @@ test('getAuthServices initializes with a malformed identity.key; recovery is aud
     const entries = await svc.audit.list(20);
     const entry = entries.find((e) => e.action === IDENTITY_AUDIT_ACTIONS.ownerRecovered);
     assert.equal(entry.actor, 'operator');
-    assert.equal(entry.target, 'user:default', 'by id (C6)');
+    assert.equal(entry.target, `user:${await ownerId()}`, 'by id (C6)');
     assert.equal(entry.detail.username, 'lukas');
     assert.equal(entry.detail.recordTrusted, false);
     assert.equal(entry.detail.usernameSource, 'ticket');

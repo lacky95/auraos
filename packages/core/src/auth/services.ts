@@ -71,7 +71,7 @@ export function getAuthServices(): AuthServices {
 export function pinAuthServices(svc: AuthServices): void {
   const prev = (globalThis as G)[GLOBAL_KEY];
   // D116 M1: the owner id the boot loaded stays known to a replacement (a newer module copy).
-  if (prev && prev !== svc) svc.users.adoptOwnerId?.(prev.users.knownOwnerId?.() ?? null);
+  if (prev && prev !== svc) svc.users?.adoptOwnerId?.(prev.users?.knownOwnerId?.() ?? null);
   (globalThis as G)[GLOBAL_KEY] = svc;
 }
 

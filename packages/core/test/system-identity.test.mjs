@@ -248,10 +248,10 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
     assert.ok(JSON.parse(await b.redis.get('context:user:default:GH_TOKEN')).value.credential, 'the vault metadata is kept');
 
     // MAC'd records verify with the copy's key, and not with the original's.
-    assert.equal((await B.users.getUser('default'))?.username, 'owner');
+    assert.equal((await B.users.getOwner())?.username, 'owner');
     assert.deepEqual(await B.policy.get(), { [orig.policy.id]: orig.policy.value });
     const withOrigKey = storesOf(copy, b, defaultIdentityKeyFile(orig.dir));
-    assert.equal(await withOrigKey.users.getUser('default'), null);
+    assert.equal(await withOrigKey.users.getOwner(), null);
     assert.deepEqual(await withOrigKey.policy.get(), {});
     assert.deepEqual(Object.keys(await B.caps.list()), ['mynano']);
     assert.deepEqual(Object.keys(await withOrigKey.caps.list()), []);
@@ -285,7 +285,7 @@ test('reidentify: a run that stopped after the KV work (keys staged, files not r
   const b = await kvOn(copy);
   try {
     const B = storesOf(copy, b);
-    assert.equal((await B.users.getUser('default'))?.username, 'owner');
+    assert.equal((await B.users.getOwner())?.username, 'owner');
     assert.equal(opensWith(JSON.parse(await b.redis.get('context:system:API_TOKEN')).value.sealed, masterOf(copy)), 'system-secret');
   } finally { await b.close(); }
 });

@@ -274,7 +274,7 @@ test('privateHomeTeardown L5: revoke stops the user\'s private instances and end
 
 const userEnvDeps = {
   isUserEnvironment,
-  ownerId: OWNER,
+  ownerId: () => OWNER,
   account: async (u) => ({ username: u === OWNER ? 'lukas' : u, disabled: false, homePath: `/home/${u === OWNER ? 'lukas' : u}` }),
   identity: async (u) => (u === OWNER ? { uid: 1000, gid: 1000, state: 'active' } : { uid: 100001, gid: 100001, state: 'active' }),
 };
