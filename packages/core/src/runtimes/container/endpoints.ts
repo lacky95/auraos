@@ -25,10 +25,20 @@
  * its full record, so a shell restart rehydrates the live set with one
  * `docker ps`. The `aura.parent=<ownerInstanceId>` label ties a forwarder to
  * its owner: the runner's `reapSiblingsOf` removes it when the owner restarts.
+ *
+ * D121 (F2): a forwarder carries this installation's ownership labels (kind
+ * `forwarder`, logical `<ownerInstanceId>/<exposure id>`, parent = its owner).
+ * `list` is this installation's own forwarders only (filtered by systemId and
+ * kind, each row classified), so "already exposed" and the dead-owner reap
+ * count owned ones only; `remove` re-verifies ownership on an inspect and
+ * removes by the container id; a foreign or ambiguous holder is never removed
+ * (D105 `runtime-ownership-collision`).
  */
 import { execFileSync } from 'node:child_process';
 import type { RuntimeEndpoints, RuntimeExposure } from '../ari.js';
-import { containerName as instanceContainer } from './names.js';
+import { OWNERSHIP_PS_COLUMNS, containerName as instanceContainer, labelArgs, ownedFilterArgs } from './names.js';
+import { OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata } from '../ownership.js';
+import { RuntimeOwnershipError } from '../types.js';
 
 /** The runtime facts a forwarder is created with (the container runner's). */
 export interface ForwarderFacts {
@@ -88,18 +98,40 @@ function containerLogs(name: string): string {
   } catch { return ''; }
 }
 
-function forceRemove(name: string): void {
-  execFileSync('docker', ['rm', '-f', name], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 });
+/** Removes a container by its exact id (one this module created, or one an inspect verified as owned). */
+function forceRemove(id: string): void {
+  execFileSync('docker', ['rm', '-f', id], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 });
 }
 
-export function containerEndpoints(facts: () => ForwarderFacts): RuntimeEndpoints {
+/** A container's id and labels; null when there is no such container. */
+function inspectLabels(name: string): { id: string; labels: Record<string, string> } | null {
+  let out: string;
+  try {
+    out = execFileSync('docker', ['inspect', '--type', 'container', '--format', '{{.Id}}\t{{json .Config.Labels}}', name],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8' }).toString().trim();
+  } catch (err) {
+    if (/no such (object|container)/i.test(stderrOf(err))) return null;
+    throw err;
+  }
+  const tab = out.indexOf('\t');
+  const id = tab < 0 ? out : out.slice(0, tab);
+  let labels: Record<string, string> = {};
+  try { labels = (JSON.parse(tab < 0 ? 'null' : out.slice(tab + 1)) ?? {}) as Record<string, string>; } catch { /* none: ambiguous */ }
+  return id ? { id, labels } : null;
+}
+
+/** `deps.systemId`: this installation's D47 systemId (D121): its forwarders carry it; only those are listed and removed. */
+export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId: () => string }): RuntimeEndpoints {
   return {
     list() {
       let out = '';
+      let systemId = '';
       try {
+        systemId = deps.systemId();
         out = execFileSync(
           'docker',
-          ['ps', '-a', '--filter', 'label=aura.port=1', '--format', '{{.Label "aura.port.spec"}}'],
+          ['ps', '-a', '--filter', 'label=aura.port=1', ...ownedFilterArgs(systemId, 'forwarder'),
+            '--format', `{{.Label "aura.port.spec"}}\t${OWNERSHIP_PS_COLUMNS}`],
           { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, encoding: 'utf-8' },
         );
       } catch (err) {
@@ -109,8 +141,11 @@ export function containerEndpoints(facts: () => ForwarderFacts): RuntimeEndpoint
       const exposes: RuntimeExposure[] = [];
       for (const line of out.split('\n')) {
         if (!line.trim()) continue;
+        const [spec, ...own] = line.split('\t');
+        // D121 (F2): each row classified on its own labels; a foreign or ambiguous forwarder is never listed.
+        if (classifyOwnership(ownershipFromFields(own), systemId, { expectKind: 'forwarder' }).class !== 'owned') continue;
         try {
-          exposes.push(JSON.parse(line) as RuntimeExposure);
+          exposes.push(JSON.parse(spec ?? '') as RuntimeExposure);
         } catch {
           /* a forwarder without a parseable spec label — ignore */
         }
@@ -134,8 +169,8 @@ export function containerEndpoints(facts: () => ForwarderFacts): RuntimeEndpoint
       };
       const labels = [
         '--label', 'aura.port=1',
-        '--label', `aura.parent=${ownerInstanceId}`,
-        '--label', `aura.app=${req.sourceAppId}`,
+        // D121 (F2): system ownership, the lifecycle parent (aura.parent = the owner) and the app; throws when invalid.
+        ...labelArgs(ownershipMetadata({ systemId: deps.systemId(), kind: 'forwarder', logical: `${ownerInstanceId}/${id}`, parent: ownerInstanceId, app: req.sourceAppId })),
         '--label', `aura.port.spec=${JSON.stringify(record)}`,
       ];
       const env = [
@@ -196,14 +231,28 @@ export function containerEndpoints(facts: () => ForwarderFacts): RuntimeEndpoint
       // there) and exit after `docker start` has already returned success. Confirm
       // it is still up; if not, surface its logs and clean up.
       await sleep(400);
-      if (!isContainerRunning(containerName)) {
-        const logs = containerLogs(containerName);
-        forceRemove(containerName);
+      const created = createdId as string;
+      if (!isContainerRunning(created)) {
+        const logs = containerLogs(created);
+        forceRemove(created);
         throw new Error(`forwarder for ${id} exited immediately: ${logs || '(no output)'}`);
       }
       return record;
     },
 
-    remove: (name) => forceRemove(name),
+    // D121 (F2): removal only after an inspect that re-verifies ownership, by the container's exact id.
+    remove(name) {
+      const found = inspectLabels(name);
+      if (!found) throw new Error(`no forwarder ${name}`);
+      const systemId = deps.systemId();
+      const v = classifyOwnership(found.labels, systemId, { expectKind: 'forwarder' });
+      if (v.class !== 'owned') {
+        throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+          `${name} is held by ${v.class} container ${found.id.slice(0, 12)} (${v.reason}); it is not removed`,
+          'aura runtime ownership names it; adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
+          { ref: `container:${found.id}`, name, kind: found.labels[OWNERSHIP_KEYS.kind] ?? 'forwarder', class: v.class, reason: v.reason, ...(v.systemId ? { systemId: v.systemId } : {}) });
+      }
+      forceRemove(found.id);
+    },
   };
 }

@@ -158,7 +158,7 @@ function fakeDocker(t, { failCreate = false } = {}) {
     else if (verb === 'inspect') {
       const c = containers.get(args.at(-1));
       if (!c) reply(cb, 1, '', 'No such object');
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\t${c.name}\n`);
     } else if (verb === 'ps') reply(cb, 0, '');
     else if (verb === 'create') {
       if (failCreate) { reply(cb, 125, '', 'Error response from daemon: Conflict'); return { stdin: { end() {} } }; }
@@ -192,7 +192,7 @@ function manager(t, env, setupValues, tpl = {}) {
     toolsDir: (k) => join(dataDir, 't', k), clearToolsDir: () => undefined,
   };
   return new SidecarManager({
-    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     registry: { getById: (id) => (id === APP ? { id: APP, services: [{ ...services(env)[0], ...tpl }], tools: [], permissions: [] } : undefined) },
     permissions: { hasPermission: () => false },
     tokens: new InstanceTokens(join(dataDir, 'k')),

@@ -647,18 +647,24 @@
       [
         "inspect",
         "--format",
-        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
         "aura-io.test.app-2--homeforeign"
       ],
       [
         "ps",
         "-a",
         "--filter",
+        "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+        "--filter",
+        "label=aura.managed-by=auraos",
+        "--filter",
+        "label=aura.kind=sidecar",
+        "--filter",
         "label=aura.managed=os",
         "--filter",
         "label=aura.parent=io.test.app-2",
         "--format",
-        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
       ],
       [
         "image",
@@ -666,6 +672,12 @@
         "--format",
         "{{.Id}}",
         "ghcr.io/example/webui:1"
+      ],
+      [
+        "inspect",
+        "--format",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+        "aura-io.test.app-2--homeforeign"
       ],
       [
         "create",
@@ -681,6 +693,16 @@
         "unless-stopped",
         "--cap-drop",
         "NET_RAW",
+        "--label",
+        "aura.system-id=11111111-2222-4333-8444-555555555555",
+        "--label",
+        "aura.managed-by=auraos",
+        "--label",
+        "aura.kind=sidecar",
+        "--label",
+        "aura.logical=io.test.app-2--homeforeign",
+        "--label",
+        "aura.contract=1",
         "--label",
         "aura.parent=io.test.app-2",
         "--label",
@@ -712,8 +734,8 @@
       [
         "inspect",
         "--format",
-        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-        "aura-io.test.app-2--homeforeign"
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+        "id1"
       ],
       [
         "volume",
@@ -763,18 +785,24 @@
       [
         "inspect",
         "--format",
-        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
         "aura-io.test.app-2--homeforeign-root"
       ],
       [
         "ps",
         "-a",
         "--filter",
+        "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+        "--filter",
+        "label=aura.managed-by=auraos",
+        "--filter",
+        "label=aura.kind=sidecar",
+        "--filter",
         "label=aura.managed=os",
         "--filter",
         "label=aura.parent=io.test.app-2",
         "--format",
-        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
       ],
       [
         "image",
@@ -782,6 +810,12 @@
         "--format",
         "{{.Id}}",
         "ghcr.io/example/webui:1"
+      ],
+      [
+        "inspect",
+        "--format",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+        "aura-io.test.app-2--homeforeign-root"
       ],
       [
         "image",
@@ -808,18 +842,24 @@
       [
         "inspect",
         "--format",
-        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
         "aura-io.test.app-2--homeuser-root"
       ],
       [
         "ps",
         "-a",
         "--filter",
+        "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+        "--filter",
+        "label=aura.managed-by=auraos",
+        "--filter",
+        "label=aura.kind=sidecar",
+        "--filter",
         "label=aura.managed=os",
         "--filter",
         "label=aura.parent=io.test.app-2",
         "--format",
-        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
       ],
       [
         "image",
@@ -827,6 +867,12 @@
         "--format",
         "{{.Id}}",
         "ghcr.io/example/webui:1"
+      ],
+      [
+        "inspect",
+        "--format",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+        "aura-io.test.app-2--homeuser-root"
       ],
       [
         "volume",
@@ -921,18 +967,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--box"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -946,6 +998,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--box"
     ],
     [
       "create",
@@ -970,6 +1028,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--box",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1001,8 +1069,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--box"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ],
     [
       "logs",
@@ -1013,7 +1081,7 @@
     [
       "rm",
       "-f",
-      "aura-io.test.app-2--box"
+      "id1"
     ]
   ],
   "sidecar:fail-start": [
@@ -1035,18 +1103,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--box"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1060,6 +1134,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--box"
     ],
     [
       "create",
@@ -1084,6 +1164,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--box",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1171,18 +1261,24 @@
       [
         "inspect",
         "--format",
-        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+        "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
         "aura-io.test.app-2--priv"
       ],
       [
         "ps",
         "-a",
         "--filter",
+        "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+        "--filter",
+        "label=aura.managed-by=auraos",
+        "--filter",
+        "label=aura.kind=sidecar",
+        "--filter",
         "label=aura.managed=os",
         "--filter",
         "label=aura.parent=io.test.app-2",
         "--format",
-        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+        "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
       ],
       [
         "image",
@@ -1222,18 +1318,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1247,6 +1349,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--kid"
     ],
     [
       "create",
@@ -1271,6 +1379,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--kid",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1302,8 +1420,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--kid"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ],
     [
       "volume",
@@ -1323,18 +1441,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--grandkid"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1348,6 +1472,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--grandkid"
     ],
     [
       "create",
@@ -1372,6 +1502,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--grandkid",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1403,13 +1543,13 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--grandkid"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id2"
     ],
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
@@ -1430,7 +1570,7 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
@@ -1446,40 +1586,64 @@
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--format",
-      "{{.Names}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.sidecar.spec\"}}"
-    ],
-    [
-      "rm",
-      "-f",
-      "aura-gone.app--x"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-gone.app--x"
+    ],
+    [
+      "rm",
+      "-f",
+      "zz"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
       "ps",
       "-aq",
+      "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
       "--filter",
       "label=aura.managed=os",
       "--filter",
@@ -1490,18 +1654,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "id2"
     ],
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--grandkid"
     ],
     [
       "ps",
       "-aq",
+      "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
       "--filter",
       "label=aura.managed=os",
       "--filter",
@@ -1510,14 +1680,26 @@
       "label=aura.sidecar.owner=grandkid"
     ],
     [
-      "rm",
-      "-f",
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--grandkid"
     ],
     [
       "rm",
       "-f",
+      "id2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
+    ],
+    [
+      "rm",
+      "-f",
+      "id1"
     ]
   ],
   "sidecar:spawn-basic": [
@@ -1539,18 +1721,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--box"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1564,6 +1752,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--box"
     ],
     [
       "create",
@@ -1588,6 +1782,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--box",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1619,8 +1823,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--box"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-grandchild-adopt-recreate": [
@@ -1642,18 +1846,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1667,6 +1877,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--kid"
     ],
     [
       "create",
@@ -1691,6 +1907,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--kid",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1722,8 +1948,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--kid"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ],
     [
       "volume",
@@ -1743,18 +1969,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--grandkid"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1768,6 +2000,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--grandkid"
     ],
     [
       "create",
@@ -1792,6 +2030,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--grandkid",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1823,8 +2071,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--grandkid"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id2"
     ],
     [
       "volume",
@@ -1844,7 +2092,7 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
@@ -1865,13 +2113,19 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--kid"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--kid"
     ],
     [
       "rm",
       "-f",
-      "aura-io.test.app-2--kid"
+      "id1"
     ],
     [
       "image",
@@ -1885,6 +2139,12 @@
       "--format",
       "{{range .Config.Env}}{{println .}}{{end}}",
       "aura-io.test.app-2"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--kid"
     ],
     [
       "create",
@@ -1910,6 +2170,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--kid",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -1941,8 +2211,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--kid"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id3"
     ]
   ],
   "sidecar:spawn-inherit-home-identity": [
@@ -1964,18 +2234,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--home"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -1983,6 +2259,12 @@
       "--format",
       "{{.Id}}",
       "aura-base"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--home"
     ],
     [
       "create",
@@ -2005,6 +2287,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--home",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2044,8 +2336,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--home"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-inherit-tools-symlink": [
@@ -2067,18 +2359,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--inh"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2086,6 +2384,12 @@
       "--format",
       "{{.Id}}",
       "alpine:3"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--inh"
     ],
     [
       "image",
@@ -2104,6 +2408,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--inh",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2139,8 +2453,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--inh"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-isolated-adopt": [
@@ -2162,18 +2476,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--iso"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2192,9 +2512,25 @@
       "--label",
       "aura.mount=1",
       "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=helper",
+      "--label",
+      "aura.logical=io.test.app-2--iso--seed",
+      "--label",
+      "aura.contract=1",
+      "--label",
       "aura.parent=io.test.app-2",
       "redis:7",
       "true"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--iso"
     ],
     [
       "create",
@@ -2206,6 +2542,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--iso",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2230,7 +2576,28 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
+    ],
+    [
+      "volume",
+      "inspect",
+      "aura-io.test.app-data"
+    ],
+    [
+      "volume",
+      "inspect",
+      "aura-io.test.app-pg"
+    ],
+    [
+      "volume",
+      "inspect",
+      "aura-io.test.app-legacy"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--iso"
     ],
     [
@@ -2251,39 +2618,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--iso"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
-      "inspect",
-      "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--homeshared"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2291,6 +2643,12 @@
       "--format",
       "{{.Id}}",
       "alpine:3"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--homeshared"
     ],
     [
       "create",
@@ -2306,6 +2664,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--homeshared",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2337,8 +2705,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--homeshared"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id2"
     ]
   ],
   "sidecar:spawn-legacy-volume": [
@@ -2360,18 +2728,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--legacy"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2379,6 +2753,12 @@
       "--format",
       "{{.Id}}",
       "alpine:3"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--legacy"
     ],
     [
       "create",
@@ -2390,6 +2770,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--legacy",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2415,8 +2805,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--legacy"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-own-tools-mount-root": [
@@ -2438,18 +2828,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--worker"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2457,6 +2853,12 @@
       "--format",
       "{{.Id}}",
       "alpine:3"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--worker"
     ],
     [
       "image",
@@ -2485,6 +2887,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--worker",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2524,8 +2936,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--worker"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-privileged-net": [
@@ -2547,18 +2959,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--net"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2568,6 +2986,12 @@
       "nettool:1"
     ],
     [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--net"
+    ],
+    [
       "create",
       "--name",
       "aura-io.test.app-2--net",
@@ -2575,6 +2999,16 @@
       "aura-net",
       "--restart",
       "always",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--net",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2617,8 +3051,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--net"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ],
   "sidecar:spawn-seed": [
@@ -2640,18 +3074,24 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-io.test.app-2--db"
     ],
     [
       "ps",
       "-a",
       "--filter",
+      "label=aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--filter",
+      "label=aura.managed-by=auraos",
+      "--filter",
+      "label=aura.kind=sidecar",
+      "--filter",
       "label=aura.managed=os",
       "--filter",
       "label=aura.parent=io.test.app-2",
       "--format",
-      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}"
+      "{{.Names}}\t{{.State}}\t{{.Label \"aura.sidecar.spec\"}}\t{{.Label \"aura.system-id\"}}\t{{.Label \"aura.managed-by\"}}\t{{.Label \"aura.kind\"}}\t{{.Label \"aura.logical\"}}\t{{.Label \"aura.contract\"}}\t{{.Label \"aura.parent\"}}\t{{.Label \"aura.app\"}}\t{{.Label \"aura.app-installation\"}}\t{{.Label \"aura.owner\"}}"
     ],
     [
       "image",
@@ -2674,11 +3114,27 @@
       "--label",
       "aura.mount=1",
       "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=helper",
+      "--label",
+      "aura.logical=io.test.app-2--db--seed",
+      "--label",
+      "aura.contract=1",
+      "--label",
       "aura.parent=io.test.app-2",
       "--mount",
       "type=volume,source=appvol,target=/var/lib/postgresql/data,volume-subpath=scopes/users/default/apps/io.test.app/.sidecars/db/pg",
       "postgres:16",
       "init-db"
+    ],
+    [
+      "inspect",
+      "--format",
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "aura-io.test.app-2--db"
     ],
     [
       "create",
@@ -2694,6 +3150,16 @@
       "unless-stopped",
       "--cap-drop",
       "NET_RAW",
+      "--label",
+      "aura.system-id=11111111-2222-4333-8444-555555555555",
+      "--label",
+      "aura.managed-by=auraos",
+      "--label",
+      "aura.kind=sidecar",
+      "--label",
+      "aura.logical=io.test.app-2--db",
+      "--label",
+      "aura.contract=1",
       "--label",
       "aura.parent=io.test.app-2",
       "--label",
@@ -2719,8 +3185,8 @@
     [
       "inspect",
       "--format",
-      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}",
-      "aura-io.test.app-2--db"
+      "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
+      "id1"
     ]
   ]
 }

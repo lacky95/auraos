@@ -27,12 +27,12 @@ function fakeDocker(t) {
       const c = containers.get(args.at(-1)) ?? [...containers.values()].find((x) => x.id === args.at(-1));
       if (args[2]?.startsWith('{{range .Config.Env}}')) reply(cb, 0, '');
       else if (!c) reply(cb, 1, '', 'No such object');
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\t${c.id}\n`);
     } else if (verb === 'create') {
       const name = args[args.indexOf('--name') + 1];
       const ef = args.indexOf('--env-file');
       const env = ef >= 0 ? readFileSync(args[ef + 1], 'utf8').trimEnd().split('\n') : [];
-      containers.set(name, { id: `id-${name}`, name, state: 'created', labels: {}, args, env });
+      containers.set(name, { id: `id-${name}`, name, state: 'created', labels: Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '--label' ? [[a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]] : []))), args, env });
       reply(cb, 0, `id-${name}\n`);
     } else if (verb === 'start') {
       const c = [...containers.values()].find((x) => x.id === args[1] || x.name === args[1]);
@@ -62,7 +62,7 @@ function sidecarFixture(t, { template, authorized }) {
   };
   const asked = [];
   const mgr = new SidecarManager({
-    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     registry: { getById: (id) => (id === APP ? { id: APP, services: [template], tools: [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: () => false },
     tokens: new InstanceTokens(join(dataDir, 'aura', 'secrets', 'k')),

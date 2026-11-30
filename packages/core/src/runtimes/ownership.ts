@@ -118,6 +118,20 @@ export const ASSOCIATION_KEYS = Object.freeze({
   user: 'aura.owner',
 } as const);
 
+/**
+ * Every key a reader needs to classify a resource (ownership, then associations), in one fixed order: a runtime
+ * that lists resources with their metadata as columns (Docker `ps --format`) reads them back with
+ * `ownershipFromFields` and classifies the result (D-5), instead of trusting its list filter alone.
+ */
+export const OWNERSHIP_READ_KEYS: readonly string[] = Object.freeze([...Object.values(OWNERSHIP_KEYS), ...Object.values(ASSOCIATION_KEYS)]);
+
+/** The metadata of one resource from its values in `OWNERSHIP_READ_KEYS` order; an empty or missing value is an absent key. */
+export function ownershipFromFields(fields: ReadonlyArray<string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  OWNERSHIP_READ_KEYS.forEach((k, i) => { const v = fields[i]?.trim(); if (v) out[k] = v; });
+  return out;
+}
+
 /** Records (never selectors; annotations on Kubernetes). They stay until 8.DS moves them into kernel state. */
 export const RECORD_KEYS = Object.freeze(['aura.sidecar.spec', 'aura.port.spec'] as const);
 

@@ -16,8 +16,8 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/spawn/sessionArgs.js';
-import { containerName, sidecarContainerName } from '../runtimes/container/names.js';
-import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, ownedFilterArgs, sidecarContainerName } from '../runtimes/container/names.js';
+import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
@@ -38,7 +38,7 @@ import { ExecBridgeError } from '../sessions/index.js';
 import { DockerApi, engineExec, engineLogs, engineSession, type EngineClient } from './DockerApi.js';
 import { SessionBroker, stageSessionEnter } from '../sessions/index.js';
 import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
-import { SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
+import { SIDECAR_PS_COLUMNS, SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
 import type { InstanceSpawnContext } from './SandboxRunner.js';
 import { OWNER_LABEL, PREVIEW_LABEL } from './instanceOwner.js';
 import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
@@ -1193,25 +1193,48 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   // ─── Sidecars (OS abstraction; container encoding in ./sidecars.ts) ───
+  /**
+   * D121 (F2): this installation's sidecars only (labelled with its systemId and kind `sidecar`, each row
+   * classified on its own labels): the orphan reaper never sees, and so never removes, a foreign or ambiguous
+   * container (app-SDK siblings without ownership labels included). Unset identity: unknown (null), nothing reaped.
+   */
   async listSidecars(): Promise<SidecarInfo[] | null> {
+    if (!this.ownedBy) return null;
     try {
+      const systemId = this.ownedBy.systemId();
       const { stdout } = await execFileAsync(
-        'docker', ['ps', '-a', '--filter', 'label=aura.parent', '--format', SIDECAR_PS_FORMAT],
+        'docker', ['ps', '-a', ...ownedFilterArgs(systemId, 'sidecar'), '--format', `${SIDECAR_PS_FORMAT}\t${OWNERSHIP_PS_COLUMNS}`],
         { timeout: 10_000, encoding: 'utf-8' },
       );
-      return parseSidecarPs(stdout);
+      const owned: string[] = [];
+      const ids = new Map<string, string>();
+      for (const line of stdout.split('\n')) {
+        if (!line.trim()) continue;
+        const fields = line.split('\t');
+        if (classifyOwnership(ownershipFromFields(fields.slice(SIDECAR_PS_COLUMNS)), systemId, { expectKind: 'sidecar' }).class !== 'owned') continue;
+        owned.push(fields.slice(0, SIDECAR_PS_COLUMNS).join('\t'));
+        if (fields[0] && fields[1]) ids.set(fields[1], fields[0]);
+      }
+      this.ownedSidecarIds = ids;
+      return parseSidecarPs(owned.join('\n'));
     } catch (err) {
       console.warn(`[ContainerRunner] listSidecars: docker ps failed: ${(err as Error).message}`);
       return null;
     }
   }
 
+  /** The container ids of the last owned sidecar list, by name: removal is by id from an owned list only (D121 F2). */
+  private ownedSidecarIds = new Map<string, string>();
+
   removeSidecars(ids: string[]): void {
     this.ownershipGate();
-    for (const id of ids) {
+    for (const name of ids) {
+      const id = this.ownedSidecarIds.get(name);
+      if (!id) { console.warn(`[ContainerRunner] ${name} is not in this installation's sidecar list: not removed`); continue; }
       try {
-        execSync(`docker rm -f ${JSON.stringify(id)}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] reaped orphan sidecar ${id}`);
+        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
+        this.ownedSidecarIds.delete(name);
+        console.log(`[ContainerRunner] reaped orphan sidecar ${name} (${id})`);
       } catch { /* already gone */ }
     }
   }

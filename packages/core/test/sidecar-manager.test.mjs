@@ -16,9 +16,16 @@ import { SidecarManager, ImageAuthError } from '../dist/app-manager/SidecarManag
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { resolvePullCredential, sealedLoginValue } from '../dist/nexus/RegistryAuth.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
 
 const APP = 'io.test.app';
 const INST = 'io.test.app-2';
+/** D121: this installation's systemId, and another installation's. */
+const SID = '11111111-2222-4333-8444-555555555555';
+const OTHER = '99999999-2222-4333-8444-555555555555';
+const own = (c) => OWNERSHIP_READ_KEYS.map((k) => c.labels[k] ?? '').join('\t');
+/** The ownership labels of an OS sidecar `<parent>--<name>` of installation `systemId`. */
+const sidecarLabels = (systemId, parent, name) => ownershipMetadata({ systemId, kind: 'sidecar', logical: `${parent}--${name}`, parent, app: APP });
 
 /** In-memory docker: just enough of the CLI for SidecarManager. */
 function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [], onCreate, onPull, imageUsers = {} } = {}) {
@@ -52,7 +59,7 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       if (args[2]?.startsWith('{{range .Config.Env}}')) { reply(cb, 0, 'PARENT_ONLY=yes\nK1=from-parent\nUNGRANTED_KEY=leaked-from-a-pre-C-container\n'); return { stdin: { end() {} } }; }
       const c = byRef(ref);
       if (!c) reply(cb, 1, '', `No such object: ${ref}`);
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t${c.restarts ?? 0}\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t${c.restarts ?? 0}\t${c.id}\n`);
     } else if (verb === 'ps') {
       const filters = args.flatMap((a, i) => (args[i - 1] === '--filter' ? [a.replace(/^label=/, '')] : []));
       const match = [...containers.values()].filter((c) => filters.every((f) => {
@@ -61,8 +68,8 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       }));
       const fmt = args[args.indexOf('--format') + 1];
       if (args.includes('-aq')) reply(cb, 0, match.map((c) => c.id).join('\n'));
-      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
-      else reply(cb, 0, match.map((c) => `${c.name}\t${c.labels['aura.parent']}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
+      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}\t${own(c)}`).join('\n'));
+      else reply(cb, 1, '', `unexpected ps format ${fmt}`);
     } else if (verb === 'create') {
       const name = args[args.indexOf('--name') + 1];
       const labels = {};
@@ -120,7 +127,7 @@ function fixture(t, opts = {}) {
   };
   const mgr = new SidecarManager({
     runner,
-    workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => SID }),
     registry: { getById: (id) => (id === APP ? { id: APP, scopeId: opts.scopeId ?? 'system', services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: (_app, p) => perms.includes(p) },
     tokens,
@@ -167,6 +174,8 @@ test('spawn: labels, network, env order, own token, mount root, no socket', asyn
   assert.equal(c.labels['aura.app'], APP);
   assert.equal(c.labels['aura.service'], 'box');
   assert.equal(c.labels['aura.managed'], 'os');
+  // D121 (F2): this installation's ownership labels, the parent as the lifecycle parent.
+  assert.deepEqual(Object.fromEntries(Object.entries(c.labels).filter(([k]) => OWNERSHIP_READ_KEYS.includes(k))), sidecarLabels(SID, INST, 'box'));
   assert.equal(flag(c.args, '--network')[0], 'aura-net');
   assert.deepEqual(flag(c.args, '--cap-drop'), ['NET_RAW'], 'no raw sockets on a shell network (D88 S1)');
   const env = Object.fromEntries(c.env.map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
@@ -271,8 +280,16 @@ test('reconcile re-learns live sidecars (token, fan-out) and reaps dead parents'
   await first.mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
   const env = d.containers.get(`aura-${INST}--box`).env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN='));
   const token = env.slice('AURA_INSTANCE_TOKEN='.length);
+  const spec = (name, nonce) => JSON.stringify({ name, template: 'x', image: 'i', specHash: 'h', ...(nonce ? { nonce } : {}), mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' });
   d.containers.set('aura-gone.app--x', { id: 'zz', name: 'aura-gone.app--x', state: 'running',
-    labels: { 'aura.managed': 'os', 'aura.parent': 'gone.app', 'aura.sidecar.spec': JSON.stringify({ name: 'x', template: 'x', image: 'i', specHash: 'h', mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' }) } });
+    labels: { ...sidecarLabels(SID, 'gone.app', 'x'), 'aura.managed': 'os', 'aura.sidecar.spec': spec('x') } });
+  // D121 (F2): another installation's, a legacy unlabelled and a half-labelled OS sidecar with dead parents are
+  // never reaped, and their nonces are never registered (F8).
+  const half = { ...sidecarLabels(SID, 'gone.app', 'h') };
+  delete half['aura.contract'];
+  for (const [name, labels] of [['f', sidecarLabels(OTHER, 'gone.app', 'f')], ['l', { 'aura.parent': 'gone.app' }], ['h', half], ['g', sidecarLabels(OTHER, INST, 'g')]]) {
+    d.containers.set(`aura-x--${name}`, { id: `foreign-${name}`, name: `aura-x--${name}`, state: 'running', labels: { ...labels, 'aura.managed': 'os', 'aura.sidecar.spec': spec(name, `n-${name}`) } });
+  }
 
   // "Shell restart": fresh manager + fresh token memory, same key file.
   const tokens2 = new InstanceTokens(join(first.dataDir, 'aura', 'secrets', 'k'));
@@ -281,6 +298,9 @@ test('reconcile re-learns live sidecars (token, fan-out) and reaps dead parents'
   const res = await mgr2.reconcile(new Set([INST]));
   assert.deepEqual(res, { adopted: 1, reaped: 1 });
   assert.ok(!d.containers.has('aura-gone.app--x'));
+  for (const name of ['f', 'l', 'h', 'g']) assert.ok(d.containers.has(`aura-x--${name}`), `${name} is not this installation's: untouched`);
+  assert.ok(!d.calls.some((a) => a[0] === 'rm' && String(a.at(-1)).startsWith('foreign-')));
+  assert.equal(tokens2.hasNonce(INST, 'g'), false, 'a foreign sidecar\'s nonce is never registered');
   assert.deepEqual(tokens2.verify(token), { instanceId: INST, sidecar: 'box' });
   assert.deepEqual(mgr2.liveConsumerKeys(), [`${INST}--box`]);
 });
@@ -300,15 +320,21 @@ test('exec: -i only with stdin, exit codes pass through, cmd validated', async (
   await assert.rejects(mgr.exec(INST, 'box', { cmd: ['x'], stdin: 'y'.repeat(70_000) }), /64 KiB/);
 });
 
-test("an app-managed container of the same name is never touched — unless the app takes over its own", async (t) => {
+test("a container of the same name that is not this installation's is never touched, takeover included (D121 F2)", async (t) => {
   const d = fakeDocker(t);
   const { mgr } = fixture(t);
-  d.containers.set(`aura-${INST}--box`, { id: 'sdk1', name: `aura-${INST}--box`, state: 'running', labels: { 'aura.parent': INST, 'aura.service': 'box' } });
-  await assert.rejects(mgr.spawn(INST, { template: 'box' }, { instanceId: INST }), /not OS-managed/);
-  assert.equal(d.containers.get(`aura-${INST}--box`).id, 'sdk1');
-  const res = await mgr.spawn(INST, { template: 'box', takeover: true }, { instanceId: INST });
-  assert.equal(res.created, true);
-  assert.equal(d.containers.get(`aura-${INST}--box`).labels['aura.managed'], 'os');
+  // An app-managed sibling (SDK docker mode: no ownership labels), a foreign OS sidecar, a legacy unlabelled one.
+  for (const labels of [{ 'aura.parent': INST, 'aura.service': 'box' }, { ...sidecarLabels(OTHER, INST, 'box'), 'aura.managed': 'os' }, { 'aura.parent': INST, 'aura.managed': 'os' }]) {
+    d.containers.set(`aura-${INST}--box`, { id: 'held1', name: `aura-${INST}--box`, state: 'running', labels });
+    for (const takeover of [false, true]) {
+      await assert.rejects(mgr.spawn(INST, { template: 'box', takeover }, { instanceId: INST }), (err) => err.code === 'runtime-ownership-collision');
+      assert.equal(d.containers.get(`aura-${INST}--box`).id, 'held1');
+    }
+    assert.equal(await mgr.get(INST, 'box'), null, 'not reported as an OS sidecar of this installation');
+    await assert.rejects(mgr.remove(INST, 'box'), /no OS sidecar 'box'/);
+    assert.equal(d.containers.get(`aura-${INST}--box`).id, 'held1');
+  }
+  assert.ok(!d.calls.some((a) => a[0] === 'rm' && a.at(-1) === 'held1'));
 });
 
 test('no sidecar gets the docker socket, whatever the app\'s tools (J.7, stream C)', async (t) => {

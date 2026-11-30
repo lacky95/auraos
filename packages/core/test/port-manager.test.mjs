@@ -6,9 +6,13 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PortManager } from '../dist/app-manager/PortManager.js';
 import { containerEndpoints } from '../dist/runtimes/container/endpoints.js';
+import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
+
+const SID = '11111111-2222-4333-8444-555555555555';
+const OTHER = '99999999-2222-4333-8444-555555555555';
 
 const spec = { kind: 'host', sourceAppId: 'test.source', sourcePort: 5174, port: 15174, bindAddr: '192.0.2.10' };
-function fixture(t, failure) {
+function fixture(t, failure, { ps = '', inspect } = {}) {
   const calls = [];
   let probes = 0;
   t.mock.method(net, 'createServer', () => {
@@ -22,15 +26,15 @@ function fixture(t, failure) {
     assert.equal(command, 'docker');
     calls.push(args);
     failure?.(args);
-    if (args[0] === 'ps') return '';
+    if (args[0] === 'ps') return ps;
     if (args[0] === 'create') return Buffer.from('new-forwarder-id\n');
-    if (args[0] === 'inspect') return 'true\n';
+    if (args[0] === 'inspect') return inspect && args.includes('{{.Id}}\t{{json .Config.Labels}}') ? inspect(args.at(-1)) : 'true\n';
     return Buffer.from('');
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   // The container module's endpoints (5b-2 D-P): the Docker mechanism the manager drives.
-  const endpoints = containerEndpoints(() => ({ image: 'aura-base', network: 'aura-net', rawSocketArgs: ['--cap-drop', 'NET_RAW'] }));
+  const endpoints = containerEndpoints(() => ({ image: 'aura-base', network: 'aura-net', rawSocketArgs: ['--cap-drop', 'NET_RAW'] }), { systemId: () => SID });
   const manager = new PortManager({ dataDir: '/unused', runner: { isRunning: () => true }, endpoints, registry: {}, resolveRunningInstance: () => ({ instanceId: 'test.source' }) });
   return { manager, calls, probes: () => probes };
 }
@@ -73,4 +77,48 @@ test('into forwarding still joins the target namespace without publishing a host
   assert.equal(create[create.indexOf('--network') + 1], 'container:aura-test.target');
   assert.equal(create.includes('-p'), false);
   assert.equal(create[create.indexOf('--cap-drop') + 1], 'NET_RAW', 'no raw sockets in the target namespace (D88 S1)');
+});
+
+// ─── D121 F2: forwarders of this installation only ──────────────────────────
+
+const fwdLabels = (systemId, owner, id) => ownershipMetadata({ systemId, kind: 'forwarder', logical: `${owner}/${id}`, parent: owner, app: 'test.source' });
+const psRow = (rec, labels) => [JSON.stringify(rec), ...OWNERSHIP_READ_KEYS.map((k) => labels[k] ?? '')].join('\t');
+
+test('a forwarder is created with this installation\'s ownership labels (parent = its owner)', async t => {
+  const { manager, calls } = fixture(t);
+  await manager.expose('test.target', { kind: 'into', sourceAppId: 'test.source', sourcePort: 5174 });
+  const create = calls.find(args => args[0] === 'create');
+  for (const [k, v] of Object.entries(fwdLabels(SID, 'test.target', 'into-5174'))) assert.ok(create.includes(`${k}=${v}`), `${k}=${v}`);
+  assert.ok(create.includes('aura.port=1'));
+  manager.list();
+  const ps = calls.filter(a => a[0] === 'ps');
+  assert.ok(ps.at(-1).includes(`label=aura.system-id=${SID}`) && ps[0].includes('label=aura.kind=forwarder'), 'the list is filtered by this systemId and kind');
+});
+
+test('list counts owned forwarders only: foreign, legacy unlabelled and half-labelled rows are skipped', t => {
+  const rec = (owner, id) => ({ id, kind: 'into', ownerInstanceId: owner, containerName: `aura-port--${owner}--1`, sourceAppId: 'test.source' });
+  const half = { ...fwdLabels(SID, 'o4', 'into-4') };
+  delete half['aura.contract'];
+  const ps = [
+    psRow(rec('o1', 'into-1'), fwdLabels(SID, 'o1', 'into-1')),
+    psRow(rec('o2', 'into-2'), fwdLabels(OTHER, 'o2', 'into-2')),
+    psRow(rec('o3', 'into-3'), {}),
+    psRow(rec('o4', 'into-4'), half),
+  ].join('\n');
+  const { manager, calls } = fixture(t, undefined, { ps, inspect: () => `fid1\t${JSON.stringify(fwdLabels(SID, 'o1', 'into-1'))}\n` });
+  assert.deepEqual(manager.list().map(e => e.ownerInstanceId), ['o1']);
+  // The dead-owner reap removes nothing it did not list (o2-o4 are not this installation's).
+  assert.equal(manager.reconcile(new Set()).reaped, 1);
+  assert.deepEqual(calls.filter(a => a[0] === 'rm'), [['rm', '-f', 'fid1']], 'removed by the inspected id');
+});
+
+test('remove re-verifies ownership: a foreign or unlabelled holder of the name is never removed (D105 collision)', t => {
+  const rec = { id: 'into-1', kind: 'into', ownerInstanceId: 'o1', containerName: 'aura-port--o1--1', sourceAppId: 'test.source' };
+  const ps = psRow(rec, fwdLabels(SID, 'o1', 'into-1'));
+  let held;
+  const { manager, calls } = fixture(t, undefined, { ps, inspect: () => `fid9\t${JSON.stringify(held)}\n` });
+  for (held of [fwdLabels(OTHER, 'o1', 'into-1'), {}]) {
+    assert.throws(() => manager.remove('o1', 'into-1'), (err) => err.code === 'runtime-ownership-collision');
+    assert.equal(calls.filter(a => a[0] === 'rm').length, 0);
+  }
 });

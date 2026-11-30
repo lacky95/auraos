@@ -205,7 +205,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
           if (!runner.isolatedNetwork) throw new Error('the container runner has no instance networks');
           return runner.isolatedNetwork(instanceId);
         },
-      }, { baseImage: deps.baseImage ?? 'aura-base' }),
+      }, { baseImage: deps.baseImage ?? 'aura-base', systemId }),
     } satisfies RuntimeWorkloads, ['remove', 'removeOf', 'seed', 'create', 'start', 'attachInstance', 'destroy'], gate) } : {}),
     // The instance's own output: the engine's log (5b-2 D-X).
     ...(runner.instanceLogs ? { logs: (instanceId: string, req: RuntimeLogsRequest, onChunk: (stream: RuntimeOutputStream, data: Buffer) => void) => runner.instanceLogs!(instanceId, req, onChunk) } : {}),
@@ -226,7 +226,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     ...(caps.portExpose ? { endpoints: gated(containerEndpoints(() => {
       if (!runner.forwarderFacts) throw new Error('the container runner has no forwarder facts');
       return runner.forwarderFacts();
-    }), ['expose', 'remove'], gate) } : {}),
+    }, { systemId }), ['expose', 'remove'], gate) } : {}),
     // App builds and provisioning in a throwaway builder container (D-B; the runner's `buildApp`/`provisionApp`).
     build: gated({
       // Limits: valid (`invalid-resource-limits`) and enforced, or refused before anything runs; absent: DEFAULT_BUILD_LIMITS.
