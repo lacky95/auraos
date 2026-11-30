@@ -328,6 +328,9 @@ export class GrantStore {
       }
       if (!forRevoke && (typeof scope.installationId !== 'string' || !SUBJECT_ID.test(scope.installationId))) {
         throw new GrantError(409, `'${permission}' for ${scope.id} needs the target's installation, and ${scope.id} has none`);
+      }
+      return;
+    }
     if (CONTEXT_KEY_GRANT_PERMISSION_RE.test(permission)) {
       // @security-control inv.context-protected-keys
       const selector = permission.slice(CONTEXT_KEY_GRANT_PREFIX.length);
