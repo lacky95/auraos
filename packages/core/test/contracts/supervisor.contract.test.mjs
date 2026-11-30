@@ -37,6 +37,7 @@ function setup({ manifests = [], instances = [], disabled = [], paused = [], set
     async spawnPoolMember(appId) {
       calls.push(['spawnPoolMember', appId]);
       if (poolSpawn) return poolSpawn(appId);
+      await null;   // as a real spawn: the member joins the pool only after the call returned
       const id = `${appId}-p${++n}`;
       inst.set(id, { instanceId: id, appId, state: 'resumed', inPool: true });
       return id;
