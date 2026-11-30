@@ -13,8 +13,8 @@
  *
  * Where it comes from (access-enforcement incident, 2026-11-30): the owner's
  * sealed security policy record (`user:policy:security`, option
- * `access-enforce`, D64), changed only with `aura admin security set` or
- * Settings at `fresh` (the password), audited. lib/access/policyMode.ts reads
+ * `access-enforce`, D64), changed only with `aura admin security set`
+ * at `fresh` (the password), audited. lib/access/policyMode.ts reads
  * the record; the access bridge hands this module its value. The
  * host variable AURA_ACCESS_ENFORCE may only make it STRICTER (off < report <
  * enforce), never weaker: a weaker or unknown value is ignored and logged.

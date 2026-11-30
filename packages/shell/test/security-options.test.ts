@@ -182,7 +182,7 @@ test('registry: access-enforce resolves exactly as its read point (access-mode.m
 test('registry: env wins, then the policy record, then the default; sources say which', () => {
   const list = core.resolveSecurityOptions({ [core.FRESH_AUTH_REQUIRE_HTTPS]: true }, { AURA_ACCESS_ENFORCE: 'enforce', AURA_HOST_POLICY: 'bogus' });
   assert.deepEqual([option(list, 'fresh-auth-require-https').value, option(list, 'fresh-auth-require-https').effectiveSource], [true, 'policy']);
-  assert.deepEqual([option(list, 'access-enforce').value, option(list, 'access-enforce').effectiveSource], ['enforce', 'env AURA_ACCESS_ENFORCE']);
+  assert.deepEqual([option(list, 'access-enforce').value, option(list, 'access-enforce').effectiveSource], ['enforce', 'default'], 'a host enforce adds nothing to the default (it only tightens)');
   assert.deepEqual([option(list, 'host-policy').value, option(list, 'host-policy').invalidEnv], ['enforce', true]);
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
