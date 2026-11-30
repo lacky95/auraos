@@ -93,6 +93,10 @@ export const UPDATE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'compose',  label: 'Docker Compose available' },
   { key: 'build',    label: 'Image rebuilt' },
   { key: 'recreate', label: 'Master container recreated' },
+  // Owner 2026-11-30: deployment overrides and resource limits survive a
+  // recreate. A limit set with \`docker update\` (the 10 GiB cap) is not in
+  // compose, so the recreate would drop it: the updater re-applies it.
+  { key: 'limits',   label: 'Resource limits kept (memory, swap, CPUs, pids)' },
   { key: 'restart',  label: 'Master container restarted' },
   { key: 'verify',   label: 'New shell answered a health check' },
   // The deployment security gate (access-enforcement incident, 2026-11-30):
@@ -776,7 +780,7 @@ chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 
 if [ "$FROM_REV" = "$TO_REV" ]; then
   step rebase done "already at \${TO_REV:0:12}"
-  for k in compose build recreate restart verify security rollback; do step "$k" skipped "nothing to update"; done
+  for k in compose build recreate restart limits verify security rollback; do step "$k" skipped "nothing to update"; done
   step complete done "nothing to do"
   say done "already up to date at \${TO_REV:0:12} — nothing to build"
   exit 0
@@ -786,7 +790,7 @@ say pulling "updated \${FROM_REV:0:12} → \${TO_REV:0:12}"
 fi   # end MODE=update git section
 
 if [ "$DRY" = "1" ]; then
-  for k in compose build recreate restart verify security rollback; do step "$k" skipped "dry run"; done
+  for k in compose build recreate restart limits verify security rollback; do step "$k" skipped "dry run"; done
   step complete done "dry run finished"
   say done "dry run: would $MODE '$PROJECT' from $COMPOSE_LABEL"
   exit 0
@@ -905,6 +909,46 @@ access_gate() {
   say verifying "SECURITY GATE FAILED: the shell does not enforce its access policy (access-enforce \${mode:-unreadable}, source \${source:-?}, anonymous owner route -> $code)"
   return 1
 }
+# Resource limits (owner 2026-11-30): what the container ran with before the
+# recreate or restart must hold after it. compose may set a limit the old
+# container did not have (stricter, kept); a limit the old one had and the new
+# one lost (a \`docker update\` value compose knows nothing of) is re-applied,
+# and a value that still differs fails the deployment gate.
+limits_of() { docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' aura-shell 2>/dev/null | sed 's/<nil>/0/g; s/<no value>/0/g'; }
+OLD_LIMITS=""
+limits_lost() { # prints the indexes (1-4) the new container lost
+  local i b n
+  set -- $OLD_LIMITS; local before=("$@")
+  set -- $(limits_of); local now=("$@")
+  for i in 0 1 2 3; do
+    b=\${before[$i]:-0}; n=\${now[$i]:-0}
+    [ "$b" = 0 ] || [ "$b" = -1 ] || [ "$b" = "$n" ] || printf '%s ' "$((i + 1))"
+  done
+}
+limits_kept() {
+  [ -n "$OLD_LIMITS" ] || { step limits skipped "no limits recorded"; return 0; }
+  local lost args
+  lost=$(limits_lost)
+  if [ -n "$lost" ]; then
+    set -- $OLD_LIMITS; args=()
+    [ "$1" != 0 ] && args+=(--memory "$1")
+    [ "$2" != 0 ] && [ "$2" != -1 ] && args+=(--memory-swap "$2")
+    [ "$3" != 0 ] && args+=(--cpus "$(awk "BEGIN { print $3 / 1000000000 }")")
+    [ "$4" != 0 ] && [ "$4" != -1 ] && args+=(--pids-limit "$4")
+    say verifying "resource limits lost in the recreate (was $OLD_LIMITS, now $(limits_of)): re-applying"
+    docker update "\${args[@]}" aura-shell >/dev/null 2>&1 || true
+    lost=$(limits_lost)
+  fi
+  if [ -z "$lost" ]; then
+    step limits done "memory, swap, CPUs, pids: $(limits_of) (before: $OLD_LIMITS)"
+    return 0
+  fi
+  step limits failed "was $OLD_LIMITS, now $(limits_of)"
+  say verifying "DEPLOYMENT GATE FAILED: resource limits changed across the recreate (was $OLD_LIMITS, now $(limits_of))"
+  return 1
+}
+# The deployment gate after a recreate or restart: limits, then the access policy.
+deploy_gate() { limits_kept && access_gate; }
 # The compose files the recreated container records: the same list, in order.
 compose_files_kept() {
   local now
@@ -920,6 +964,7 @@ if [ "$MODE" = "restart" ]; then
   step restart running
   say building "restarting aura-shell"
   OLD_STARTED=$(docker inspect -f '{{.State.StartedAt}}' aura-shell 2>/dev/null || echo none)
+  OLD_LIMITS=$(limits_of)
   if ! docker restart aura-shell >/dev/null 2>&1; then
     step restart failed "docker restart failed"
     fail "could not restart aura-shell"
@@ -934,7 +979,7 @@ if [ "$MODE" = "restart" ]; then
   say verifying "waiting for the shell to come back"
   if healthy; then
     step verify done "answered after the restart"
-    if ! access_gate; then fail "aura-shell restarted but does not enforce its access policy (deployment security gate)"; fi
+    if ! deploy_gate; then fail "aura-shell restarted but failed the deployment gate (resource limits or access policy)"; fi
     step complete done "restart finished"
     say done "aura-shell restarted, healthy and enforcing"
     exit 0
@@ -959,6 +1004,7 @@ step compose done "$(docker compose version --short 2>/dev/null || echo availabl
 # a compose run can succeed and leave an unchanged container (nothing to do),
 # which would otherwise be reported as a successful recreate.
 OLD_ID=$(docker inspect -f '{{.Id}}' aura-shell 2>/dev/null || echo none)
+OLD_LIMITS=$(limits_of)
 
 step build running
 say building "[$MODE] rebuilding the image and recreating aura-shell — this blocks until the build finishes, so no rollback can interrupt it (kills the old shell at the end)"
@@ -973,7 +1019,7 @@ say rolling-back "build failed — restoring \${FROM_REV:0:12}"
   g reset --hard "$FROM_REV" >/dev/null 2>&1
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
   rebuild || true
-  if healthy && access_gate; then
+  if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
   step complete done "finished — build failed, previous revision restored"
   say rolled-back "build failed; restored \${FROM_REV:0:12}"
@@ -1004,7 +1050,7 @@ say verifying "waiting for the new shell — a first boot installs deps and buil
 GATE_FAILED=0
 if healthy; then
   step verify done "answered on the new revision"
-  if access_gate; then
+  if deploy_gate; then
     step rollback skipped "not needed"
     step complete done "$MODE finished"
     finish_ok
@@ -1021,7 +1067,7 @@ else
     say verifying "still working after all — resuming the wait"
     if healthy; then
       step verify done "answered on the new revision (after a longer wait)"
-      if access_gate; then
+      if deploy_gate; then
         step rollback skipped "not needed"
         step complete done "$MODE finished"
         finish_ok
@@ -1035,10 +1081,11 @@ else
 fi
 
 if [ "$GATE_FAILED" = 1 ]; then
-  REASON="the new shell does not enforce its access policy (deployment security gate)"
+  REASON="the new shell failed the deployment gate (resource limits or access policy)"
 else
   step verify failed "no response from the new shell"
   step security skipped "the new shell never answered"
+  step limits skipped "the new shell never answered"
   REASON="the rebuilt shell never answered"
 fi
 if [ "$MODE" != "update" ]; then
@@ -1050,7 +1097,7 @@ say rolling-back "\${TO_REV:0:12}: $REASON — restoring \${FROM_REV:0:12}"
 g reset --hard "$FROM_REV" >/dev/null 2>&1
 chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 rebuild || true
-if healthy && access_gate; then
+if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
   step complete done "finished — update reverted"
   say rolled-back "restored \${FROM_REV:0:12}; the update to \${TO_REV:0:12} was reverted ($REASON)"
