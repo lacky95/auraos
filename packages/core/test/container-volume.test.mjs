@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { pickVolumeByDestination } from '../dist/app-manager/ContainerRunner.js';
+import { ContainerRunner, pickVolumeByDestination } from '../dist/app-manager/ContainerRunner.js';
 
 const MOUNTS = [
   { Type: 'volume', Name: 'aura_aura-app-data',     Destination: '/data' },
@@ -54,4 +54,31 @@ test('returns undefined for an empty mounts array', () => {
 test('ignores a volume entry that is missing a Name', () => {
   const noName = [{ Type: 'volume', Destination: '/data' }];
   assert.equal(pickVolumeByDestination(noName, '/data'), undefined);
+});
+
+// D121 F7: no fallback name. An undiscoverable volume without its override leaves the runner unable to start
+// anything (fail closed): a guessed `aura_*` name could be another installation's volume on the same daemon.
+test('F7: an unresolved volume is never replaced by a guessed name; sidecars, builds and provisioning refuse', async () => {
+  const saved = { a: process.env['AURA_APP_DATA_VOLUME'], n: process.env['AURA_NODE_MODULES_VOLUME'] };
+  delete process.env['AURA_APP_DATA_VOLUME'];
+  delete process.env['AURA_NODE_MODULES_VOLUME'];
+  try {
+    const runner = new ContainerRunner({
+      baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
+    });
+    // No own container id in a test process: nothing is discovered.
+    assert.throws(() => runner.sidecarRuntime(), /volume is unknown.*No fallback name/);
+    await assert.rejects(runner.buildApp('io.x.app', '/nonexistent'), /volume is unknown/);
+    await assert.rejects(runner.provisionApp('io.x.app', '/nonexistent', 'raw'), /volume is unknown/);
+    process.env['AURA_APP_DATA_VOLUME'] = 'explicit_app-data';
+    process.env['AURA_NODE_MODULES_VOLUME'] = 'explicit_node-modules';
+    const overridden = new ContainerRunner({
+      baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir: '/nonexistent', osApiBase: 'http://127.0.0.1:3000',
+    });
+    assert.equal(overridden.sidecarRuntime().appDataVolume, 'explicit_app-data', 'the explicit override is used');
+  } finally {
+    for (const [k, v] of [['AURA_APP_DATA_VOLUME', saved.a], ['AURA_NODE_MODULES_VOLUME', saved.n]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });

@@ -256,8 +256,13 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     },
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',
-      // As the `cap doctor` route always named it (the compose project's app-data volume).
-      appDataVolume: () => (deps.env ?? process.env)['AURA_APP_DATA_VOLUME'] ?? 'aura_aura-app-data',
+      // The runner's resolved app-data volume (override, else discovered from the shell's mounts); D121 F7: never a
+      // guessed name (it could be another installation's volume): unresolved, the probe refuses.
+      appDataVolume: () => {
+        const volume = runner.sidecarRuntime ? runner.sidecarRuntime().appDataVolume : (deps.env ?? process.env)['AURA_APP_DATA_VOLUME'];
+        if (!volume) throw new Error('the app-data volume is unknown (not discovered, AURA_APP_DATA_VOLUME not set); no fallback name is used (D121)');
+        return volume;
+      },
     }),
     ...(caps.usage ? { usage: async (req: { instanceIds: string[]; sidecarIds: string[] }) => (runner.usage ? Object.fromEntries(await runner.usage(req)) : {}) } : {}),
   };

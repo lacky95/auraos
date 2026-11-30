@@ -549,6 +549,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * app containers: the shared volumes, network and OS coordinates.
    */
   public sidecarRuntime(): SidecarRuntimeFacts {
+    this.requireVolumes('sidecar');
     return {
       dataDir: this.dataDir,
       appDataVolume: this.appDataVolume,
@@ -574,6 +575,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.ownershipGate();
     // D121: never create a workload this installation could not verify as its own later.
     if (!this.ownedBy) throw new Error(`${instanceId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
+    this.requireVolumes(instanceId);
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
     await this.baseImage.whenReady();
@@ -1657,6 +1659,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   async buildApp(appId: string, appDir: string, opts: { timeoutMs?: number; limits?: ResourceLimits } = {}): Promise<{ ok: boolean; output: string }> {
+    this.requireVolumes(`build ${appId}`);
     await this.baseImage.whenReady();
     const name = builderName('build', appId);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
@@ -1691,6 +1694,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async provisionApp(
     appId: string, appDir: string, runtime: 'astro' | 'raw', opts: { timeoutMs?: number; onLine?: (line: string) => void; limits?: ResourceLimits } = {},
   ): Promise<{ ok: boolean; output: string }> {
+    this.requireVolumes(`provision ${appId}`);
     await this.baseImage.whenReady();
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
@@ -1878,11 +1882,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   //   1. explicit env override (AURA_APP_DATA_VOLUME / AURA_NODE_MODULES_VOLUME)
   //      — for setups where discovery can't work (e.g. a remote daemon).
   //   2. auto-discovered from `docker inspect` of this container's mounts.
-  //   3. legacy `aura_*` default — last resort so a discovery failure still
-  //      spawns on the historical dev layout.
+  //   (D121 F7) nothing else: no `aura_*` default. A guessed name could be another
+  //   installation's volume on the same daemon; an unresolved volume leaves the
+  //   name empty and every spawn, sidecar and build refuses (`requireVolumes`)
+  //   until the override is set. The kernel stays up.
   private resolveVolumeNames(): void {
     const discovered = this.discoverVolumeNames();
-    const pick = (envName: string, dest: string, found: string | undefined, fallback: string): string => {
+    const pick = (envName: string, dest: string, found: string | undefined): string => {
       const env = process.env[envName];
       if (env) {
         console.log(`[ContainerRunner] ${dest} volume = ${env} (override ${envName})`);
@@ -1892,11 +1898,19 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         console.log(`[ContainerRunner] ${dest} volume = ${found} (auto-discovered)`);
         return found;
       }
-      console.warn(`[ContainerRunner] ${dest} volume not discoverable; falling back to ${fallback}. Set ${envName} to override.`);
-      return fallback;
+      console.error(`[ContainerRunner] ${dest} volume not discoverable and ${envName} not set: no workload can start until it is (D121 F7: no fallback name)`);
+      return '';
     };
-    this.appDataVolume     = pick('AURA_APP_DATA_VOLUME',     '/data',                   discovered.appData,     'aura_aura-app-data');
-    this.nodeModulesVolume = pick('AURA_NODE_MODULES_VOLUME', '/workspace/node_modules', discovered.nodeModules, 'aura_aura-node-modules');
+    this.appDataVolume     = pick('AURA_APP_DATA_VOLUME',     '/data',                   discovered.appData);
+    this.nodeModulesVolume = pick('AURA_NODE_MODULES_VOLUME', '/workspace/node_modules', discovered.nodeModules);
+  }
+
+  /** D121 F7: refuses while a volume this runtime mounts into workloads is unresolved (fail closed, never a guessed name). */
+  private requireVolumes(what: string): void {
+    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
+    if (missing.length) {
+      throw new Error(`${what}: the shell's ${missing.join(' and ')} volume is unknown (not discovered from its own mounts); set the override. No fallback name is used (D121)`);
+    }
   }
 
   /**
