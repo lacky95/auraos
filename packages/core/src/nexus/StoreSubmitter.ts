@@ -25,7 +25,7 @@
  * 2. github   — branch, push, open or update the PR.
  */
 
-import { infraEndpoints } from '../infra/endpoints.js';
+import { infraEndpoints } from '../infra/index.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';

@@ -21,7 +21,7 @@ import { join, relative } from 'node:path';
 import { AppManifestSchema } from '../types/manifest.js';
 import {
   AURA_NPMRC, needsNpmrc, portPackageJsonForScope, portToolsForScope,
-} from '../scopes/portability.js';
+} from '../scopes/index.js';
 import type { ScopeId } from '../scopes/types.js';
 
 export const APP_ID_PATTERN = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/;

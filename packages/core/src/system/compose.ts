@@ -84,6 +84,7 @@ import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
 import { createCustomInterfaceStore, type CustomInterfaceStore } from '../interfaces/custom.js';
 import type { InterfaceCatalog, InterfaceRegistryWriter, InterfaceWrites } from '../interfaces/types.js';
 import type { AppInstance } from '../types/instance.js';
+import { perCallKvPort } from './kvPort.js';
 
 function registry() {
   try { return getAppManager().registry; } catch { return null; }
@@ -584,6 +585,8 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
       // D2: the projections outside the kernel (the `desktop` keymap hook), after the built-in ones.
       ...(opts.projections ?? []).map((p) => ({ name: p.name, reload: (all: readonly ScopedManifest[]) => p.reload([...all]) })),
     ],
+    // 8.B (A3 part 2): the catalog's keys through the storage port, not its own defaultKv().
+    kv: perCallKvPort(),
   });
   // R1: the Interface Registry; it reads liveness through the CURRENT instance record (the lifecycle's table).
   const interfaces = opts.interfaces ?? new InterfaceRegistry((id) => lifecycle.getInstance(id));

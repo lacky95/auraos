@@ -33,7 +33,7 @@ import { promisify } from 'node:util';
 import type { Duplex } from 'node:stream';
 import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
-import { DOCKER_SOCKET_PATH } from '../runtimes/spawn/socketArgs.js';
+import { DOCKER_SOCKET_PATH } from '../runtimes/index.js';
 
 const execFileAsync = promisify(execFile);
 

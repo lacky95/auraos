@@ -9,12 +9,13 @@
  * it serves (tools/arch/appmanager-plan.json, module `app-manager`), so the
  * facade's delegation is one line per member.
  *
- * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts
+ * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot
  */
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { RuntimeDiagnostics, RuntimeFeature, RuntimeOrphanProcess, RuntimeToolsStatus } from '../runtimes/ari.js';
 import type { MigrationApp, MigrationReport } from '../runtimes/migrateLegacy.js';
 import type { ResolvedRuntime } from '../runtimes/registry.js';
+import type { RespawnEntry } from '../runtimes/respawn.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ResolvedHome } from '../homes/types.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
@@ -130,6 +131,28 @@ export interface InstanceExitPort {
 export interface InstanceRestart {
   restart(appId: string, instanceIds?: string[]): Promise<InstanceRestartResult>;
 }
+
+/**
+ * The boot steps the facade's `init()` calls, in the boot-order golden's order (D7, Phase 6 K). Part of the
+ * module handle so the facade holds no engine reference (8.B, lead 6 decision item 2).
+ */
+export interface LifecycleBoot {
+  ensureAppsDir(): void;
+  readRespawn(): readonly RespawnEntry[];
+  probeMounts(): void;
+  bootAdopt(): Promise<void>;
+  migrateRuntimes(): Promise<void>;
+  migrateContext(): Promise<void>;
+  respawnFromRecord(entries: readonly RespawnEntry[]): void;
+  prePullAll(): void;
+}
+
+/**
+ * The public module handle `AppManager.lifecycle` (D97 §3.3): the lifecycle contract, the restart that keeps
+ * activities and the boot steps. Typed as the contract, not the engine class: shell code cannot bind to engine
+ * internals (runnerOf, instanceHomes, ...); the composition root keeps the engine reference.
+ */
+export type LifecycleModule = InstanceLifecycle & InstanceRestart & LifecycleBoot;
 
 /** An app's optional lifecycle hooks (`onActivityCreate`, `onIntent`, `onBack`, ...): the runner's `callOptionalLifecycle`, through the lifecycle. */
 export interface InstanceHookPort {

@@ -33,7 +33,7 @@
  * is "unrestricted", so a name can never widen OR narrow a result. When
  * verified agent identities exist, `actorScopeAllows` intersects for real.
  */
-import { ENFORCED_PERMISSIONS } from '../permissions/PermissionManager.js';
+import { ENFORCED_PERMISSIONS } from '../permissions/index.js';
 
 const warnedLegacy = new Set<string>();
 function warnLegacy(appId: string, legacy: string, current: string): void {

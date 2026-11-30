@@ -27,7 +27,7 @@ import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { InstallRecord, ResolvedRef } from './types.js';
 import type { ScopeId } from '../scopes/types.js';
-import { APP_ID_PATTERN, isOriginId, readOriginId } from '../app-manager/AppIdentity.js';
+import { APP_ID_PATTERN, isOriginId, readOriginId } from '../app-manager/index.js';
 import { readPublishMarker, type AppSourceInfo, type SourceMode } from './AppSource.js';
 import { isRuntimeDataEntry } from './PublishFiles.js';
 import type { FaultPoint } from '../release/faults.js';

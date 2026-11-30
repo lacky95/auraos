@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  OsEventBus, RuntimeRegistry, containerName, readRespawnRecord, writeRespawnRecord, respawnEntries, respawnFile,
-  prootOwnerActions, PROOT_POOL_UNAVAILABLE, builtInRuntimeRecord,
-} from '../dist/index.js';
+import { OsEventBus, RuntimeRegistry, prootOwnerActions, PROOT_POOL_UNAVAILABLE } from '../dist/index.js';
+import { containerName } from '../dist/runtimes/container/names.js';
+import { readRespawnRecord, writeRespawnRecord, respawnEntries, respawnFile } from '../dist/runtimes/respawn.js';
+import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { composeAppManager } from '../dist/system/compose.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';

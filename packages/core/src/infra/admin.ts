@@ -13,7 +13,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
-import { ContextStore } from '../context/ContextStore.js';
+import { ContextStore } from '../context/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { dataRootOf, renderDigest } from './propagate.js';
 import { credentialResolver, systemKeyFor, type InfraCredential } from './credentials.js';

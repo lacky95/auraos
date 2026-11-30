@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 // The composition root (Phase 6 K) wires the service accessors when the barrel loads.
 import * as core from '../dist/index.js';
+import { RuntimeSettingsError, validateSettings } from '../dist/runtimes/settingsSchema.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { resolveSidecarSpec, SpecError } from '../dist/app-manager/sidecar-spec.js';
 
@@ -172,10 +173,10 @@ test('runtime settings keep their behaviour on the lifted field model (D36)', ()
     list: { type: 'array', items: { type: 'string' }, title: 'L' },
   } };
   assert.deepEqual(core.settingsDefaults(schema), { placement: 'own' });
-  assert.deepEqual(core.validateSettings(schema, { n: '3', list: 'a, b' }), { placement: 'own', n: 3, list: ['a', 'b'] });
-  assert.throws(() => core.validateSettings(schema, { placement: 'x' }), (e) => e instanceof core.RuntimeSettingsError && e.message === 'invalid value for placement (one of: own, pool)');
-  assert.throws(() => core.validateSettings(schema, { zz: 1 }), /unknown setting: zz/);
-  assert.throws(() => core.validateSettings(schema, []), /settings must be an object/);
+  assert.deepEqual(validateSettings(schema, { n: '3', list: 'a, b' }), { placement: 'own', n: 3, list: ['a', 'b'] });
+  assert.throws(() => validateSettings(schema, { placement: 'x' }), (e) => e instanceof RuntimeSettingsError && e.message === 'invalid value for placement (one of: own, pool)');
+  assert.throws(() => validateSettings(schema, { zz: 1 }), /unknown setting: zz/);
+  assert.throws(() => validateSettings(schema, []), /settings must be an object/);
 });
 
 // ── sidecars: references fail closed until value delivery (P4) ──────────────

@@ -35,7 +35,7 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SpawnIdentity } from '../../identity/types.js';
 import type { AuraErrorBody } from '../../errors/contracts.js';
-import { appAccountName, renderGroup, renderPasswd } from '../../identity/passwd.js';
+import { appAccountName, renderGroup, renderPasswd } from '../../identity/index.js';
 import { TERMINAL_SERVICE_ACCOUNT, TERMINAL_SERVICE_GID, TERMINAL_SERVICE_UID } from '../../identity/types.js';
 
 /** Where an instance's rendered identity files live, relative to the root dataDir. */

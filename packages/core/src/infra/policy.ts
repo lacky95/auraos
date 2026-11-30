@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import {
   INFRA_INHERIT, INFRA_PROXY, INFRA_PUBLIC_FALLBACK, INFRA_PUBLIC_ROOTS, resolveSecurityOptions, type SecurityPolicy,
 } from '../security/options.js';
-import { getAuthServices } from '../auth/services.js';
+import { getAuthServices } from '../auth/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { dataRootOf, readInfraManifest, renderedSubpath } from './propagate.js';
 import type { InfraSpawnView } from './types.js';

@@ -77,11 +77,13 @@ test('localSystemId is cached per data dir; qualifiedRef is userId@systemId', ()
 const core = await import('../dist/index.js');
 const { KvServer, createRedis } = await import('@aura/kv-store');
 const { signRelayClaim } = await import('../dist/app-hosts/relayClaim.js');
+const { instanceTokenKeyFile } = await import('../dist/app-manager/InstanceTokens.js');
+const { newLifecycleToken } = await import('../dist/app-manager/lifecycleGate.js');
 const { masterKeyFile } = await import('../dist/context/seal.js');
 const { nextIdentityKeyFile } = await import('../dist/auth/identityKey.js');
 const {
   reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
-  POLICY_OPTION_IDS, securityOption, InstanceTokens, instanceTokenKeyFile, relayKey, verifyRelayClaim, newLifecycleToken,
+  POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim,
   seal, open, createSetupTicket, defaultSetupTicketDir, defaultIdentityKeyFile, payloadHash, userRecordKey,
   CapabilityRegistryStore, SetupConfigStore,
 } = core;

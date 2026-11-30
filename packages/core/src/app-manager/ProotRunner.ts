@@ -4,18 +4,18 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync,
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { ALL_TOOLS_PATH, MY_TOOLS_PATH, SHARED_HOME_PATH, currentToolsMode, provisionAllowlist } from '../builds/index.js';
-import { prootHomeBind } from '../runtimes/spawn/homeArgs.js';
-import { prootContextBinds } from '../runtimes/spawn/contextArgs.js';
-import { infraEnvFor, prootInfraBinds } from '../runtimes/spawn/infraArgs.js';
-import { prootIdentityLaunch, requireProotIdentity, writeIdentityFiles } from '../runtimes/spawn/identityArgs.js';
-import { WORKSPACE_ROOT_FILES } from '../runtimes/spawn/systemTreeArgs.js';
+import { prootHomeBind } from '../runtimes/index.js';
+import { prootContextBinds } from '../runtimes/index.js';
+import { infraEnvFor, prootInfraBinds } from '../runtimes/index.js';
+import { prootIdentityLaunch, requireProotIdentity, writeIdentityFiles } from '../runtimes/index.js';
+import { WORKSPACE_ROOT_FILES } from '../runtimes/index.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { RuntimeCapabilities, RuntimeSettings } from '../runtimes/types.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
 import { OutputLog } from './outputLog.js';
 import type { SpawnContext } from '../scopes/types.js';
-import { VolumeStore } from '../context/VolumeStore.js';
-import { prootUnavailable } from '../runtimes/proot/host.js';
+import { VolumeStore } from '../context/index.js';
+import { prootUnavailable } from '../runtimes/index.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, ProvisionWatch,
 } from '../builds/index.js';

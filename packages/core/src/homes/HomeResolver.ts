@@ -48,7 +48,7 @@ import type { LinuxIdentity } from '../identity/types.js';
 import { RuntimeCapabilityError, missingCapabilities, type RuntimeCapabilities, type RuntimeCapability } from '../runtimes/types.js';
 import { requestNeeds } from '../runtimes/requirements.js';
 import { APP_HOMES_SUBPATH, planHomeTarget } from './plan.js';
-import { HOMES_ROOT_SUBPATH } from '../scopes/home.js';
+import { HOMES_ROOT_SUBPATH } from '../scopes/index.js';
 import { HomeDeniedError, LOGICAL_HOME_PATH, canonicalExecutionContext, type ExecutionContext, type HomeRequest, type HomeResolver, type JumpHomeMode, type ResolvedHome } from './types.js';
 
 /** Mode of every home directory (D65: private by default). */

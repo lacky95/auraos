@@ -18,7 +18,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
-import { refusedStoreInstallFiles } from '../scopes/scaffoldPayload.js';
+import { refusedStoreInstallFiles } from '../scopes/index.js';
 import { Resolver } from './Resolver.js';
 
 type OsEventBus = typeof OsEventBusSingleton;
@@ -50,7 +50,7 @@ import { needsProvisioning } from '../builds/index.js';
 import {
   APP_ID_PATTERN, classifyIdentity, rewriteAppIdentity, scanInstalledIdentities, suggestFreeAppId, tracksSource,
   type InstalledIdentity,
-} from '../app-manager/AppIdentity.js';
+} from '../app-manager/index.js';
 import { compareVersions } from './version.js';
 import { ActivationBusyError, acquireActivation, activationHolder, appActivationTarget, heldAppActivations } from '../release/index.js';
 import { injectFault } from '../release/index.js';

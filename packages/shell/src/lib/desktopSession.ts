@@ -270,7 +270,7 @@ export async function shutdownForSignal(): Promise<void> {
   const st = g();
   if (st.frozen) return;
   if (!st.restored) { st.frozen = true; return; }
-  core.OsEventBus.emit('os:shuttingDown', { restore: await restoreSettingOn(), graceMs: SIGNAL_GRACE_MS });
+  core.announceShutdown({ restore: await restoreSettingOn(), graceMs: SIGNAL_GRACE_MS });
   await new Promise((r) => setTimeout(r, SIGNAL_GRACE_MS));
   const snap = await flushAndFreeze('signal');
   console.log(`[desktop-session] shutdown: saved ${snap.activities.length} activities`);
@@ -497,7 +497,7 @@ function readWorkspaces(userId: string): Promise<RemapState | null> {
 /** Store one user's workspace document and tell the browsers (same events as a KV PUT). */
 async function writeWorkspaces(userId: string, next: RemapState): Promise<void> {
   const stored = await withKv((kv) => core.writeUserPref(kv, userId, 'workspaces', next));
-  core.OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: stored.value, userId });
+  core.emitKvChanged({ namespace: 'os', key: 'workspaces', value: stored.value, userId });
   core.OsEventBus.emit('workspaces:changed', {
     workspaces: next.workspaces.map((w) => ({
       id: String(w.id ?? ''),

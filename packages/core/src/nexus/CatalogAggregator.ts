@@ -17,8 +17,8 @@
  * Merge rule: sources are visited in ascending `priority`; the FIRST source to
  * provide a given app id wins (lower priority number = higher precedence).
  */
-import { readInfraPolicy, refusePublic } from '../infra/policy.js';
-import { renderDigest } from '../infra/propagate.js';
+import { readInfraPolicy, refusePublic } from '../infra/index.js';
+import { renderDigest } from '../infra/index.js';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync, mkdirSync, readFileSync, statSync, writeFileSync,

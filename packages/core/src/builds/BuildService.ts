@@ -19,7 +19,7 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
 import { masterHomeDir, userHomeDir } from '../scopes/index.js';
 import { seedPrivateHome } from '../sessions/index.js';
-import { DEFAULT_BUILD_LIMITS } from '../runtimes/container/limits.js';
+import { DEFAULT_BUILD_LIMITS } from '../runtimes/index.js';
 import { operationResult, requireLimits, type ResourceLimits, type RuntimeBuild, type RuntimeModule, type RuntimeOperationResult } from '../runtimes/ari.js';
 import { SHARED_HOME_PATH, healImageTools, toolchainMirrorBin } from './tool-provision.js';
 import { readLibMap, replaceLibFile, restoreLibsFromStore, toolchainLibFor, toolchainMirrorLib } from './tool-libs.js';

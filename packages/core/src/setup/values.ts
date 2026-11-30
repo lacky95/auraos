@@ -47,7 +47,7 @@
  * revocation by delete-app-data are audited (`vault.generated`,
  * `vault.read`, `vault.revoked`), never with a value or handle.
  */
-import { setupSecretName, type CredentialVault, type SetupSecretBinding } from '../context/CredentialVault.js';
+import { setupSecretName, type CredentialVault, type SetupSecretBinding } from '../context/index.js';
 import type { ConfigField, ConfigValue } from '../config/schema.js';
 import type { EnvValue, FromSetupRef } from '../types/setupManifest.js';
 import type { AuditInput } from '../auth/AdminAudit.js';

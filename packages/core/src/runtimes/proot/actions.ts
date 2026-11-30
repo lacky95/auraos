@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
-import { aptInstallArgv, aptUpdateArgv } from '../../capabilities/apt.js';
+import { aptInstallArgv, aptUpdateArgv } from '../../capabilities/index.js';
 import type { RuntimeAction, RuntimeActionHost } from '../ari.js';
 import { ensureChrootDevices } from './chrootDevices.js';
 

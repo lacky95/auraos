@@ -40,7 +40,8 @@ import { PREVIEW_IDLE_MS, type PreviewService } from '../previews/index.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
 import type { MaintenanceStartOptions, MaintenanceStartResult, StopReason, UpdateInstanceOptions, UpdateInstanceOutcome } from './maintenance.js';
 import type { AppManagerModules } from './facadeModules.js';
-import type { LifecycleEngine, KernelAuthServices as EngineKernelAuthServices } from './LifecycleEngine.js';
+import type { KernelAuthServices as EngineKernelAuthServices } from './LifecycleEngine.js';
+import type { LifecycleModule } from './lifecycle-types.js';
 
 /** The verified user a launch or hook call is for (D46). Absent: the OS itself, which acts for the local owner. */
 export interface LaunchUser { userId?: string }
@@ -96,8 +97,8 @@ export class AppManager {
   readonly catalog: AppCatalogService;
   /** Window flight (module `flight`, D2; module handle): built only in the `desktop` composition; else every member answers `presentation-unavailable`. */
   readonly flight: FlightTracker & FlightRules;
-  /** D7 (§3.3 module handle): the instance lifecycle (LifecycleEngine.ts): instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports, restart. */
-  readonly lifecycle: LifecycleEngine;
+  /** D7 (§3.3 module handle): the instance lifecycle as its contract (`LifecycleModule`: instances, runtimes, adoption, respawn, the pool, sidecars, ports, restart, boot steps); the engine class stays with the composition root (8.B). */
+  readonly lifecycle: LifecycleModule;
 
   /**
    * D7 (D97 §3.3): stores the module handles `bootSystem()` built (`system/compose.ts`

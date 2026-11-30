@@ -19,7 +19,7 @@
  * capability checks stay with stream H's resolver.
  */
 import { join } from 'node:path';
-import { homeDirFor, homeSubpathFor } from '../scopes/home.js';
+import { homeDirFor, homeSubpathFor } from '../scopes/index.js';
 import { HomeDeniedError, canonicalExecutionContext, type EnvironmentScope, type ExecutionContext, type HomeKind, type JumpHomeMode } from './types.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 

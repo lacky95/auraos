@@ -4,7 +4,7 @@
  * the persisted multi-registry config.
  */
 import { NexusManager } from './NexusManager.js';
-import { getAppManager } from '../app-manager/AppManager.js';
+import { getAppManager } from '../app-manager/index.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { getAppHostServices } from '../app-hosts/index.js';
 import type { SourcesConfig } from './SourcesConfig.js';

@@ -88,17 +88,17 @@ export interface InstallRecord {
 
 /** How the user resolved an identity conflict (re-sent with the install). */
 export interface IdentityDecision {
-  action: import('../app-manager/AppIdentity.js').IdentityAction;
+  action: import('../app-manager/index.js').IdentityAction;
   /** The local id to install under (install-as / install-copy); default suggested. */
   appId?: string;
 }
 
 /** An install the user must decide about (scenarios A, B, D). */
 export interface IdentityConflict {
-  kind:     import('../app-manager/AppIdentity.js').IdentityConflictKind;
+  kind:     import('../app-manager/index.js').IdentityConflictKind;
   incoming: { appId: string; originId: string | null; version: string; name: string; sourceName?: string; ref: string };
   existing: { appId: string; originId: string | null; scope: ScopeId; sourceName?: string; ref?: string };
-  choices:  import('../app-manager/AppIdentity.js').IdentityAction[];
+  choices:  import('../app-manager/index.js').IdentityAction[];
   /** A free local id for install-as / install-copy. */
   suggestedAppId: string;
 }

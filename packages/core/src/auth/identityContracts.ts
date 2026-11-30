@@ -5,7 +5,7 @@
  *
  * No method returns a password hash, and tickets hold only the code's SHA-256.
  */
-import { DEFAULT_USER_ID } from '../scopes/ScopeRegistry.js';
+import { DEFAULT_USER_ID } from '../scopes/index.js';
 import type { UserRole } from './types.js';
 import type { ProfileFieldName, UserProfile } from '../users/profileRegistry.js';
 
