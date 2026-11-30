@@ -204,7 +204,9 @@ export interface SandboxRunner {
    * Remove an instance's cross-app mount root. Container-only; PRoot instances
    * have no mount root because they get no volume mount to propagate into.
    * Call only AFTER the mounts themselves are detached — removing the dir out
-   * from under a live bind would leave the bind pinned and unreachable.
+   * from under a live bind would leave the bind pinned and unreachable. Never
+   * deletes across a mount: a root that still holds one (a failed detach) is
+   * left in place, and only empty directories are removed.
    */
   clearMountRoot?(instanceId: string): void;
 }

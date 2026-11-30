@@ -1,6 +1,6 @@
 import { spawn, spawnSync, execSync, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
@@ -190,6 +190,65 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
     await deps.sleep(pollMs);
   }
   throw new Error(`container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
+}
+
+/** Mount points in this process's mount namespace (`/proc/self/mountinfo` field 5, octal escapes decoded); null if unreadable. */
+export function readMountPoints(): string[] | null {
+  try {
+    return readFileSync('/proc/self/mountinfo', 'utf-8').split('\n')
+      .map((l) => l.split(' ')[4])
+      .filter((p): p is string => !!p)
+      .map((p) => p.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8))));
+  } catch { return null; }
+}
+
+/**
+ * Remove an instance's cross-app mount root WITHOUT ever deleting across a mount.
+ *
+ * The root holds the binds of other apps' sources and data, patch workspaces, patch
+ * repositories and the AuraOS checkout (MountManager). They are detached before this runs,
+ * but a detach can fail (the privileged helper timing out on a busy daemon, a bind made
+ * outside the shell's bookkeeping), and a recursive delete would then go THROUGH the live
+ * bind and delete the mounted source's files. So:
+ *  - any mount point at or below the root (the shell's own mountinfo, where every bind is
+ *    visible) leaves the whole root in place, and so does an unreadable mountinfo;
+ *  - otherwise only EMPTY directories are removed, bottom-up (`rmdir`): a bind that appears
+ *    in between fails it with EBUSY, so no file can be lost, and a directory on another
+ *    device or a symlink is never entered. Files are never deleted (the root is root-owned
+ *    0755: an app cannot write there); what is left is reported.
+ * Never throws.
+ */
+export function clearMountRootDir(
+  root: string,
+  mountPoints: () => string[] | null = readMountPoints,
+): { removed: boolean; mounted: string[]; left: string[] } {
+  let rootDev: number;
+  try {
+    const st = lstatSync(root);
+    if (!st.isDirectory()) return { removed: false, mounted: [], left: [root] };
+    rootDev = st.dev;
+  } catch { return { removed: false, mounted: [], left: [] }; }   // absent: nothing to do
+  const points = mountPoints();
+  if (points === null) return { removed: false, mounted: ['(mountinfo unreadable)'], left: [root] };
+  const mounted = points.filter((p) => p === root || p.startsWith(`${root}/`));
+  if (mounted.length) return { removed: false, mounted, left: [root] };
+  const left: string[] = [];
+  const prune = (dir: string): boolean => {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { left.push(dir); return false; }
+    let empty = true;
+    for (const name of names) {
+      const path = join(dir, name);
+      let st;
+      try { st = lstatSync(path); } catch { continue; }   // gone meanwhile
+      if (st.isDirectory() && st.dev === rootDev) { if (!prune(path)) empty = false; }
+      else { left.push(path); empty = false; }
+    }
+    if (!empty) return false;
+    try { rmdirSync(dir); return true; } catch { left.push(dir); return false; }   // mounted meanwhile (EBUSY) or not empty
+  };
+  const removed = prune(root);
+  return { removed, mounted: [], left };
 }
 
 async function dockerInspectState(name: string): Promise<ContainerNameState | null> {
@@ -461,7 +520,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return `aura/mounts/${instanceId}`;
   }
   public clearMountRoot(instanceId: string): void {
-    try { rmSync(this.mountRootDir(instanceId), { recursive: true, force: true }); } catch { /* ignore */ }
+    const root = this.mountRootDir(instanceId);
+    const { mounted, left } = clearMountRootDir(root);
+    if (mounted.length) {
+      console.warn(`[ContainerRunner] mount root ${root} left in place: still mounted at ${mounted.join(', ')} (the detach failed; nothing deleted)`);
+    } else if (left.length) {
+      console.warn(`[ContainerRunner] mount root ${root} not fully removed: ${left.length} entr${left.length === 1 ? 'y' : 'ies'} left (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''})`);
+    }
   }
 
   /**
