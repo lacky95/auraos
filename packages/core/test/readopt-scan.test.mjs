@@ -327,7 +327,11 @@ test('after adoption the copies of the build of instances that did not survive a
 
 test('build copies: dropped on both destroy paths and with a dead record; no prune while the survivors are unknown', () => {
   const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
-  assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 3);
+  // One place (dropRecord), run by stop, forceKill and the reconciler's drop of a dead record.
+  assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 1);
+  const drop = src.slice(src.indexOf('  private dropRecord('), src.indexOf('  private handleUnexpectedExit('));
+  assert.match(drop, /clearBuildSnapshot\(this\.dataDir, instanceId\)/);
+  assert.equal(src.match(/this\.dropRecord\(/g)?.length, 3, 'stop, forceKill, the dead-record drop');
   // D4: the build lives in builds/BuildService.ts; the composition (D7: system/compose.ts) hands it the lifecycle's adoption state and the facade's instances.
   const facade = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf-8');
   assert.match(facade, /adoptionPending: \(\) => lifecycle\.adoptionPending,/);
