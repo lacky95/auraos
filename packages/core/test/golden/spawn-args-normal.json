@@ -244,6 +244,8 @@
     "--mount",
     "type=volume,source=golden_app-data,target=/etc/profile.d/aura-prompt.sh,volume-subpath=releases/0.1.0-0123456789ab-cafebabe/os/bashrc.aura.sh,readonly",
     "--mount",
+    "type=tmpfs,destination=/home,tmpfs-mode=0755,tmpfs-size=1m",
+    "--mount",
     "type=volume,source=golden_app-data,target=/home/lukas,volume-subpath=aura/home/default",
     "-e",
     "APP_ID=com.aura.terminal",
