@@ -717,7 +717,7 @@ export class AppManager {
       catalog: {
         getManifest: (appId) => this.catalog.getManifest(appId),
         appDataDir: (appId) => {
-          const manifest = this.catalog.getManifest(appId);
+          const manifest = this.registry.getById(appId);
           return manifest ? join(this.scopeRegistry.getById(manifest.scopeId).dataDir, 'apps', appId) : null;
         },
       },
