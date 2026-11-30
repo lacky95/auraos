@@ -89,9 +89,19 @@ export async function listUsers(ctx: Ctx): Promise<Response> {
     rows.push({
       id: u.id, username: u.username, role: u.role, status: u.disabled ? 'disabled' : 'active',
       uid: ident?.uid ?? null, gid: ident?.gid ?? null, createdAt: u.createdAt, grants: await grantsOf(u.id, appOf),
+      linux: linuxAccountOf(u.username, ident?.uid ?? null),
     });
   }
   return json({ users: rows });
+}
+
+/**
+ * D116 Q2: the Linux account the user has in personal environments: the username, or the legacy
+ * compatibility name `user-<uid>` (with why), or `null` when none is safe (their sessions fail closed).
+ */
+function linuxAccountOf(username: string, uid: number | null): { name: string | null; legacy: boolean; reason?: string } {
+  if (uid === null) return { name: null, legacy: false, reason: 'no-linux-identity' };
+  try { return core.personalLinuxAccount(username, uid); } catch { return { name: null, legacy: true, reason: 'no-safe-account' }; }
 }
 
 export async function addUser(ctx: Ctx): Promise<Response> {

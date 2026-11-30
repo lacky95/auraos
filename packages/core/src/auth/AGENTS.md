@@ -23,6 +23,8 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 - The audit drops secret-named fields at any depth (`auth.test.mjs`).
 - Grants change only through `GrantStore` and are audited by the caller (`approvals.test.mjs`, `phase5-context.test.mjs`).
 - No password, code, token or hash in any audit `detail`.
+- **Usernames (D116 Q1-Q3, normative):** one policy, `identity/usernamePolicy.ts` (a contract leaf). Setup, member creation, a future rename and future IdP provisioning call `validateNewUsername`: Linux-compatible (`^[a-z_][a-z0-9_-]{0,31}$`), not reserved (the system/administrative/Aura list, `systemd-*`/`app-*`/`aura-*`, `user-<uid>`); a refusal is a clear error, never a suffixed name. Sign-in and recovery look existing (legacy) names up with `LEGACY_USERNAME_PATTERN`. A reservation never implies a role or privilege; display names are not usernames (`d116-username-policy.test.mjs`, `auth-surface.test.ts`).
+- **User ids (D116 Q0):** new users get a UUIDv7 (`generateUserId`), opaque and immutable; ids issued before keep their form (the owner's `default`, members' `u…`). No privilege is derived from an id value.
 
 ## Tests
 

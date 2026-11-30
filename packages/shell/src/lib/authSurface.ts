@@ -30,7 +30,6 @@ export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const STAY_SIGNED_IN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_BODY_BYTES = 8 * 1024;
 
-const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const MAX_CODE_CHARS = 128;
 
 type Env = Record<string, string | undefined>;
@@ -242,7 +241,7 @@ async function readBody(request: Request): Promise<Body | Response> {
 
 // ── input rules ─────────────────────────────────────────────────────────────
 
-const normalizeUsername = (name: string) => name.trim().toLowerCase();
+const normalizeUsername = core.normalizeUsername;
 
 const codeAcceptable = (code: unknown): code is string =>
   typeof code === 'string' && code.length > 0 && code.length <= MAX_CODE_CHARS;
@@ -438,8 +437,10 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   if (!codeAcceptable(code) || typeof rawName !== 'string' || typeof password !== 'string') {
     return json({ error: 'invalid-request' }, 400);
   }
-  const username = normalizeUsername(rawName);
-  if (!USERNAME_RE.test(username)) return json({ error: 'invalid-username' }, 400);
+  // D116 Q3: the one username policy (core identity), never a rule of its own here.
+  const checked = core.validateNewUsername(rawName);
+  if (!checked.ok) return json({ error: 'invalid-username', reason: checked.reason, message: checked.message }, 400);
+  const username = checked.username;
   const rule = await svc.users.checkNewPassword(password, username);
   if (rule) return passwordRefused(rule);
 
@@ -486,7 +487,7 @@ export function authLogin(ctx: AuthContext, deps: AuthSurfaceDeps = defaultDeps(
     const { username: rawName, password, staySignedIn } = body;
     if (typeof rawName !== 'string' || typeof password !== 'string') return badCredentials();
     const username = normalizeUsername(rawName);
-    if (!USERNAME_RE.test(username) || !password || !core.passwordWithinMax(password)) return badCredentials();
+    if (!core.LEGACY_USERNAME_PATTERN.test(username) || !password || !core.passwordWithinMax(password)) return badCredentials();
 
     const epoch = svc.users.credentialEpoch();
     const check = await svc.users.verifyPassword(username, password, { rateLimitKey: clientRateKey(ctx, deps.env) });

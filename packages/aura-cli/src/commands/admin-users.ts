@@ -24,7 +24,7 @@ import { issueSetupCode, SetupCodeRefused } from '../lib/setup-ticket.js';
 
 const HOST_ONLY = 'this is a host command. Run it from the host: docker exec -it aura-shell aura admin user …';
 
-interface UserRow { id: string; username: string; role: string; status: string; uid: number | null; gid: number | null; createdAt: number; grants: string[] }
+interface UserRow { id: string; username: string; role: string; status: string; uid: number | null; gid: number | null; createdAt: number; grants: string[]; linux?: { name: string | null; legacy: boolean; reason?: string } }
 
 function hostOnly(): void {
   if (inSandbox()) fail(HOST_ONLY);
@@ -93,6 +93,22 @@ export function registerAdminUsers(admin: Command): void {
         STATUS: u.status === 'active' ? u.status : color.yellow(u.status),
         UID: u.uid ?? '-', CREATED: fmt(u.createdAt), GRANTS: u.grants.join(',') || color.dim('-'),
       }))));
+    });
+
+  user
+    .command('check')
+    .description('Host: accounts whose username is not a valid Linux name (D116): they use user-<uid> in sessions; rename recommended.')
+    .option('-o, --output <format>', 'json')
+    .action(async (opts: { output?: string }) => {
+      hostOnly();
+      const r = await call<{ users: UserRow[] }>('get', '/api/admin/users');
+      const flagged = r.users.filter((u) => u.linux && (u.linux.legacy || !u.linux.name));
+      if (opts.output === 'json') { console.log(JSON.stringify(flagged.map((u) => ({ id: u.id, username: u.username, linux: u.linux })), null, 2)); return; }
+      if (!flagged.length) { ok('every account\'s username is its Linux account name'); return; }
+      console.log(table(flagged.map((u) => ({
+        ID: u.id, USERNAME: u.username, 'LINUX NAME': u.linux?.name ?? color.yellow('none (sessions refused)'), REASON: u.linux?.reason ?? '-',
+      }))));
+      warn('These accounts keep working under the Linux name shown (never renamed automatically). Recommended: give them a new username.');
     });
 
   for (const action of ['disable', 'enable'] as const) {

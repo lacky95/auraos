@@ -23,6 +23,9 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the Aura Runti
 - **A4:** host paths (`appDir`, `instanceDataDir`, tools dir, `home.hostPath`) only reach a runtime with `hostFilesystem`.
 - **D64/D92:** every runtime switch is a security option (`runtimes`, `proot-host`, `runtime-install`).
 - **R9:** the module activation record and the capability validator (`ariRefusal`, `missingCapabilities`) serve system-service providers too (BT-S): keep them neutral.
+- **Homes (D116 Q1, normative):** a runtime mounts a home at `ResolvedHome.logicalPath` and sets `HOME` to it; it never computes a home path (`runtimes/spawn/homeArgs.ts`, refused unless `/home/<one segment>`). App processes, sidecars and `--home app` get `APP_HOME_PATH` (`/home/aura`); personal sessions get the user's own `/home/<linux account>`.
+- **Personal Linux accounts (D116 Q2/Q3):** passwd/group, `USER`, `LOGNAME` and the visible personal home use `personalLinuxAccount()` (the username, else the legacy `user-<uid>`, else fail closed); a collision with the runtime's own accounts is never a takeover.
+- **Session end (D116 §8):** an explicit end (`terminate`, `reap`) and the session's own exit end every process in the session's mount namespace; a client disconnect (`end`) only hangs up (plan Q11).
 - Golden argv (`test/golden-spawn-args.test.mjs`, `golden-workload-args.test.mjs`) stays byte-identical unless the owner approves a listed diff.
 
 ## Tests

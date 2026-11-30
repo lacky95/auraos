@@ -402,6 +402,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/patches/types.ts', 'core/src/app-manager/contracts.ts', 'core/src/app-manager/provisioning.ts', 'core/src/release/lock.ts', 'core/src/release/faults.ts',
   'core/src/auth/identityKey.ts', 'core/src/app-hosts/relayClaim.ts', 'core/src/capabilities/tool-allowlist.ts', 'core/src/identity/execution.ts',
   'core/src/security/options.ts', 'core/src/system/privateDir.ts',
+  // D116: the one username policy (identity), used by auth and the spawn identity files.
+  'core/src/identity/usernamePolicy.ts',
   // Phase 7c (D108): the setup contracts.
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
 ]);

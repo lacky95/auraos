@@ -9,8 +9,10 @@
  *
  * The owner keeps `id = default` (D47 rule 2) and is created only by
  * `createOwner` (the setup code): exactly one owner, and it always has a
- * password (break-glass, D83 §3). Members get generated ids (`u` + 15
- * lowercase base32 characters), never derived from the username.
+ * password (break-glass, D83 §3). New members get a UUIDv7 (D116 Q0, opaque,
+ * never derived from the username); members created before keep their
+ * `u` + 15 base32 id. Usernames follow the one username policy
+ * (identity/usernamePolicy.ts, D116 Q1-Q3).
  *
  * Each record carries a MAC from identity.key over its key and every field,
  * so a Valkey writer cannot swap the hash, username or role, move a record
@@ -44,6 +46,7 @@ import {
   type PasswordPolicy, type PasswordRule,
 } from './passwordPolicy.js';
 import type { ChangeAttribution, UserRole } from './types.js';
+import { LEGACY_USERNAME_PATTERN, normalizeUsername, validateNewUsername } from '../identity/usernamePolicy.js';
 
 export const userRecordKey = (userId: string): string => `user:${userId}`;
 export const OWNER_RECORD_KEY = userRecordKey(DEFAULT_OWNER_ID);
@@ -56,14 +59,17 @@ export const profileKey = (userId: string): string => `user:${userId}:profile`;
 /** The sealed password policy (passwordPolicy.ts). Missing means the defaults. */
 export { PASSWORD_POLICY_KEY } from './keys.js';
 import { PASSWORD_POLICY_KEY } from './keys.js';
-export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+/** Names an existing account may carry (sign-in and recovery lookups); new names: `validateNewUsername`. */
+export const USERNAME_PATTERN = LEGACY_USERNAME_PATTERN;
 /**
  * Every local user id: the owner's `default` and the generated ones. It fits
  * the instance owner label, the GrantStore id and `aura-term-<userId>` (C10).
  */
 export const USER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-/** A generated id: `u` plus 15 lowercase base32 characters (75 random bits). */
-export const GENERATED_USER_ID_PATTERN = /^u[a-z2-7]{15}$/;
+/** A generated id (D116 Q0): a lowercase UUIDv7. */
+export const GENERATED_USER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** The generated ids of members created before D116 (`u` + 15 base32): kept, never re-issued. */
+export const LEGACY_GENERATED_USER_ID_PATTERN = /^u[a-z2-7]{15}$/;
 export const USER_RECORD_VERSION = 2;
 export const LOGIN_ATTEMPTS_PER_KEY_PER_MINUTE = 10;
 
@@ -203,13 +209,26 @@ async function checkHash(password: string, stored: string): Promise<boolean> {
 const dummyHash = (): string =>
   `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${randomBytes(SCRYPT.saltLen).toString('base64url')}$${Buffer.alloc(SCRYPT.keyLen).toString('base64url')}`;
 
-const normalizeUsername = (u: string) => u.trim().toLowerCase();
 const accountOf = ({ passwordHash: _omit, externalIdentities: _ext, ...account }: StoredUser): UserAccount => account;
 
-const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-/** A fresh user id (C10): random, lowercase, never derived from the username. */
-export function generateUserId(): string {
-  return `u${[...randomBytes(15)].map((b) => BASE32[b & 31]!).join('')}`;
+/**
+ * A fresh user id (C10, D116 Q0): a UUIDv7 (RFC 9562: 48-bit Unix ms, version 7,
+ * 74 random bits), lowercase, opaque, never derived from the username.
+ */
+export function generateUserId(now: number = Date.now()): string {
+  const b = randomBytes(16);
+  const ms = BigInt(Math.max(0, Math.floor(now)));
+  for (let i = 0; i < 6; i++) b[i] = Number((ms >> BigInt(8 * (5 - i))) & 0xffn);
+  b[6] = (b[6]! & 0x0f) | 0x70;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+function assertNewUsername(raw: unknown): string {
+  const c = validateNewUsername(raw);
+  if (!c.ok) throw new UserStoreError('invalid-username', c.message);
+  return c.username;
 }
 
 /** The id a record key names, or null for any other `user:` key (profiles, the policy). */
@@ -443,10 +462,7 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   }
 
   async createOwner(input: { username: string; password: string }): Promise<UserAccount | null> {
-    const username = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
-    if (!USERNAME_PATTERN.test(username)) {
-      throw new UserStoreError('invalid-username', 'username must be 1-32 letters, digits, ".", "_" or "-"');
-    }
+    const username = assertNewUsername(input.username);
     assertPassword(input.password, { username, policy: await this.getPasswordPolicy() });
     if (await this.hasOwner()) return null; // Skip the expensive hash; the script below is the real guard.
     deriveIdentitySubkey(this.identityKeyFile, 'user-record'); // Fail before hashing on a bad key.
@@ -471,10 +487,12 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
    */
   async createUser(input: { username: string; role?: UserRole }, by: ChangeAttribution): Promise<{ user: UserAccount; created: boolean }> {
     if (input.role !== undefined && input.role !== 'member') throw new UserStoreError('invalid-role', 'only member accounts can be created; there is one owner');
-    const username = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
-    if (!USERNAME_PATTERN.test(username)) {
-      throw new UserStoreError('invalid-username', 'username must be 1-32 letters, digits, ".", "_" or "-"');
-    }
+    // An existing account is returned unchanged (also one whose legacy name the policy no longer admits, Q2).
+    const asked = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
+    const held = LEGACY_USERNAME_PATTERN.test(asked) ? await this.userIdOf(asked) : null;
+    const existingAccount = held ? await this.getUser(held) : null;
+    if (existingAccount) return { user: existingAccount, created: false };
+    const username = assertNewUsername(input.username);
     deriveIdentitySubkey(this.identityKeyFile, 'user-record');
     for (let attempt = 0; attempt < 8; attempt++) {
       const user: StoredUser = {

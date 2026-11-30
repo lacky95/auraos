@@ -491,7 +491,7 @@ test('audit targets name users by id only (C6)', async () => {
   await users.setPasswordWithTicket(await claim({ userId: bob.id }), 'bobs first password');
   await users.setDisabled(bob.id, true, operatorAttribution());
   for (const e of await audit.list()) {
-    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15})$/, `${e.action} → ${e.target}`);
+    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15}|[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/, `${e.action} → ${e.target}`);
   }
 });
 
