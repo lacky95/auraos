@@ -102,6 +102,8 @@ export const INVENTORY = [
   // D107 (Phase 6 net-iso): new runtime-dependent features, through ARI from the start
   { id: 'feat.workload-network-isolation', surface: 'per-instance sidecar networks (services[].network; workloads.create on the instance network, attachInstance; mandatory, fail closed)', status: 'ari', feature: 'network.isolation', group: 'workloads' },
   { id: 'feat.user-namespaces', surface: 'nested sandboxes in workloads (services[].userNamespaces → capability userNamespaces; fail closed, never by weakening the runtime)', status: 'ari', feature: 'execution.userNamespaces' },
+  // D116 WP-S (N13-N15): the session lifecycle guarantees, through ARI from the start
+  { id: 'feat.session-lifecycle', surface: 'session terminate with reasons, persisted records reconciled after a kernel restart (sessions.end/reconcile/ended; refused up front via requireSessionFeatures, never downgraded)', status: 'ari', feature: 'sessions.reconcile', group: 'sessions' },
 ];
 
 /**
@@ -214,8 +216,8 @@ const byId = new Map(ALL.map((r) => [r.id, r]));
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
-test('ARI coverage: the §2 inventory has its 49 rows (+2 D107), each well-formed (status, feature, row → group)', () => {
-  assert.equal(INVENTORY.length, 51);
+test('ARI coverage: the §2 inventory has its 49 rows (+2 D107, +1 D116), each well-formed (status, feature, row → group)', () => {
+  assert.equal(INVENTORY.length, 52);
   assert.equal(new Set(ALL.map((r) => r.id)).size, ALL.length, 'unique ids');
   const counts = { ari: 0, fixed: 0, bypass: 0 };
   for (const r of ALL) {
@@ -232,7 +234,7 @@ test('ARI coverage: the §2 inventory has its 49 rows (+2 D107), each well-forme
   for (const r of INVENTORY) counts[r.status]++;
   // §2.3: 18 through ARI and 31 bypasses at 283378f; 5b-1 (K..G) and 5-main B6 closed 13 of the 31,
   // 5b-2 stream D the rest row by row (D-T, D-R, D-C, D-#11, D-X, D-P, D-B), Phase 6 ari-rest D-S and D-M.
-  assert.deepEqual(counts, { ari: 20, fixed: 31, bypass: 0 });
+  assert.deepEqual(counts, { ari: 21, fixed: 31, bypass: 0 });
 });
 
 test('ARI coverage: every group an ari/fixed row is served by is declared by the reference provider (container)', () => {

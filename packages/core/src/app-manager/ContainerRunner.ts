@@ -19,7 +19,7 @@ import {
 import { containerName, sidecarContainerName } from '../runtimes/container/names.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
-import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeWorkloadExec } from '../runtimes/ari.js';
+import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeSessionEnded, RuntimeSessionReconcile, RuntimeWorkloadExec, SessionEndRequest } from '../runtimes/ari.js';
 import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/container/backends.js';
 // Value import, but MountManager imports ContainerRunner type-only, so there
 // is no runtime cycle.
@@ -1689,9 +1689,19 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return this.broker?.sessions() ?? [];
   }
 
-  /** Ends one open session (End of a root tab). */
-  endSession(sessionId: string): Promise<boolean> {
-    return this.broker?.end(sessionId) ?? Promise.resolve(false);
+  /** Ends one open session (End of a root tab, revocation; D116 N15 records the reason). */
+  endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean> {
+    return this.broker?.end(sessionId, reason) ?? Promise.resolve(false);
+  }
+
+  /** D116 N14: the persisted session records against what still runs (no broker is made for it, D78). */
+  reconcileSessions(): Promise<RuntimeSessionReconcile> {
+    return this.sessionBroker().broker.reconcile();
+  }
+
+  /** D116 N15: the sessions that ended recently, with their reasons. */
+  endedSessions(): RuntimeSessionEnded[] {
+    return this.sessionBroker().broker.ended();
   }
 
   /**

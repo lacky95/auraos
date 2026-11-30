@@ -185,6 +185,7 @@ const FEATURE_ORDER = {
   'build.execute': 23, 'build.sourceSync': 24,
   'observability.logs': 25, 'observability.metrics': 26, 'observability.events': 27,
   'execution.userNamespaces': 28,
+  'sessions.terminate': 29, 'sessions.detach': 30, 'sessions.reconcile': 31,
 } as const;
 export type RuntimeFeatureId = keyof typeof FEATURE_ORDER;
 export const RUNTIME_FEATURE_IDS: readonly RuntimeFeatureId[] = Object.freeze(
@@ -204,7 +205,27 @@ export interface RuntimeFeature {
   support: RuntimeFeatureSupport;
   applyMode?: RuntimeApplyMode;
   constraints?: Record<string, string | number | boolean>;
+  /**
+   * D116 N13/N15: what a `conditional` feature holds under, machine-readable
+   * (ids from `RUNTIME_PREREQUISITES`). Only on a `conditional` feature.
+   */
+  prerequisites?: RuntimePrerequisite[];
 }
+
+/**
+ * The conditions a `conditional` feature names (D116 N15, owner-accepted
+ * limitations L1/L4 of detachable sessions): when one stops holding, what
+ * depends on it ends, and the kernel reports why.
+ */
+export const RUNTIME_PREREQUISITES = Object.freeze([
+  /** The runtime's session launcher process host (container: the session broker) keeps running. */
+  'broker-running',
+  /** The instance's own environment (container: the app container) keeps running. */
+  'app-container-running',
+  /** The engine keeps its workloads across its own restart (container: Docker without a restart, or live-restore). */
+  'engine-live',
+] as const);
+export type RuntimePrerequisite = typeof RUNTIME_PREREQUISITES[number];
 
 /** A module's refinements of the derived view: `conditional`, an apply mode, constraints. */
 export type RuntimeFeatureOverrides = Partial<Record<RuntimeFeatureId, Partial<Omit<RuntimeFeature, 'id'>>>>;
@@ -260,6 +281,14 @@ const FEATURE_OF_CAPS: Record<RuntimeFeatureId, (c: RuntimeCapabilities) => Omit
   'observability.events': () => ({ support: 'supported' }),
   // D107: a nested sandbox inside a workload, only under the runtime's own confinement.
   'execution.userNamespaces': (c) => ({ support: yes(c.userNamespaces) }),
+  // D116 N13 (Q12): the session lifecycle guarantees, checked by the kernel before create and reattach.
+  // `terminate`: ending a session ends every process of it and releases its mounts (not just its process
+  // group); a runtime with sessions must guarantee it, so it follows `sessionExec`. `detach` (a session
+  // outlives its client and can be reattached by id) and `reconcile` (after a kernel restart the session
+  // list is reality: no ghost, no duplicate) are declared by the module that implements them.
+  'sessions.terminate': (c) => ({ support: yes(c.sessionExec) }),
+  'sessions.detach': () => ({ support: 'unsupported' }),
+  'sessions.reconcile': () => ({ support: 'unsupported' }),
 };
 
 /** The features of a runtime under its capabilities: the derived view plus the module's overrides. Plain data. */
@@ -270,6 +299,7 @@ export function featuresOf(caps: RuntimeCapabilities, overrides: RuntimeFeatureO
       id, support: f.support,
       ...(f.applyMode ? { applyMode: f.applyMode } : {}),
       ...(f.constraints && Object.keys(f.constraints).length ? { constraints: { ...f.constraints } } : {}),
+      ...(f.support === 'conditional' && f.prerequisites?.length ? { prerequisites: [...f.prerequisites] } : {}),
     };
   });
 }
@@ -367,10 +397,55 @@ export interface RuntimeSessionInfo {
   uid: number;
   startedAt: string;
 }
+/**
+ * Why a session ended (D116 N15), as the runtime knows it: `exited` its own
+ * command ended; `terminated` an explicit end; `revoked` its authorization
+ * went (jump revoke, account deactivation); `ttl` a detached session's idle
+ * time ran out; `client-lost` a session that can't detach lost its client
+ * (also across a kernel restart); `app-stopped` its instance's environment
+ * ended; `broker-recreated`, `engine-restarted`, `host-rebooted` a
+ * `conditional` prerequisite stopped holding; `unknown` none of these is
+ * provable.
+ */
+export const SESSION_END_REASONS = Object.freeze([
+  'exited', 'terminated', 'revoked', 'ttl', 'client-lost',
+  'app-stopped', 'broker-recreated', 'engine-restarted', 'host-rebooted', 'unknown',
+] as const);
+export type SessionEndReason = typeof SESSION_END_REASONS[number];
+/** The reasons a kernel gives an explicit end. */
+export type SessionEndRequest = Extract<SessionEndReason, 'terminated' | 'revoked' | 'ttl'>;
+
+/** A session that ended, with its reason (D116 N15). Plain data. */
+export interface RuntimeSessionEnded {
+  sessionId: string;
+  instanceId: string;
+  kind: SessionSpec['kind'];
+  userId?: string;
+  reason: SessionEndReason;
+  endedAt: string;
+}
+
+/** The outcome of `reconcile()`: the sessions still open, and those that ended while nobody watched. */
+export interface RuntimeSessionReconcile {
+  open: RuntimeSessionInfo[];
+  ended: RuntimeSessionEnded[];
+}
+
 /** `execution.interactive` session management (present ⇔ `sessionExec`). */
 export interface RuntimeSessions {
   list(): RuntimeSessionInfo[];
-  end(sessionId: string): Promise<boolean>;
+  /** `sessions.terminate`: every process of the session ends and its mounts go; `reason` is recorded (default `terminated`). */
+  end(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
+  /**
+   * `sessions.reconcile` (present ⇔ that feature is not `unsupported`): after a
+   * kernel restart, matches the persisted session records against what still
+   * runs. A record whose session is gone is reported ended with its reason
+   * (never listed as open); a session process without a record is ended (never
+   * a duplicate). Idempotent.
+   */
+  reconcile?(): Promise<RuntimeSessionReconcile>;
+  /** The sessions that ended recently (bounded retention), newest first. */
+  ended?(): RuntimeSessionEnded[];
 }
 
 /**
@@ -753,6 +828,46 @@ export function requireNetworkIsolation(
     suggest.length
       ? `run the app on a runtime that isolates its workloads (${suggest.join(', ')}): the owner moves it with aura runtime set <app> <runtime>`
       : 'no installed runtime isolates workloads per instance; aura runtime show <id> lists each runtime\'s network.isolation');
+}
+
+/** The session lifecycle features (D116 N13). */
+export type SessionFeatureId = Extract<RuntimeFeatureId, `sessions.${string}`>;
+
+/**
+ * The session features of `features` that `needs` asks for and the runtime
+ * cannot give: `unsupported` ones always; `conditional` ones only when they
+ * name no prerequisite (an undeclared condition is never accepted).
+ */
+export function unmetSessionFeatures(features: readonly RuntimeFeature[], needs: readonly SessionFeatureId[]): SessionFeatureId[] {
+  return needs.filter((id) => {
+    const f = features.find((x) => x.id === id);
+    return !f || f.support === 'unsupported' || (f.support === 'conditional' && !f.prerequisites?.length);
+  });
+}
+
+/**
+ * D116 N13/N14: refuses (throws `RuntimeFeatureError`, D105 shape) unless
+ * `module` provides every session lifecycle guarantee `needs` names. The
+ * kernel calls it before it creates a session (`sessions.terminate`; a
+ * detachable one also `sessions.detach` and `sessions.reconcile`) and before
+ * a reattach. Never a downgrade to a non-detachable session, never another
+ * runtime chosen for it: `suggest` only names where it could run.
+ */
+export function requireSessionFeatures(
+  module: Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides'>, settings: RuntimeSettings, needs: readonly SessionFeatureId[],
+  others: ReadonlyArray<Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides' | 'sessions'>> = [],
+): void {
+  const missing = unmetSessionFeatures(moduleFeatures(module, settings), needs);
+  if (!missing.length) return;
+  const id = module.descriptor.id;
+  const suggest = others.filter((m) => m.descriptor.id !== id && m.sessions && !unmetSessionFeatures(moduleFeatures(m, settings), needs).length)
+    .map((m) => m.descriptor.id);
+  throw new RuntimeFeatureError(id, missing,
+    `runtime ${id} can't give this session ${missing.join(', ')}: the guarantee is required, so the session is not opened (never a weaker one)`,
+    suggest,
+    suggest.length
+      ? `run the app on a runtime that provides it (${suggest.join(', ')}): the owner moves it with aura runtime set <app> <runtime>`
+      : 'no installed runtime provides it; aura runtime show <id> lists each runtime\'s sessions.* features');
 }
 
 /**

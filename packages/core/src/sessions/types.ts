@@ -27,7 +27,7 @@ import type { ExecutionApproval } from '../identity/execution.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs, SpawnIdentityProvider } from '../identity/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
-import type { RuntimeSessionInfo, RuntimeSessions } from '../runtimes/ari.js';
+import type { RuntimeSessionEnded, RuntimeSessionInfo, RuntimeSessions, SessionEndRequest } from '../runtimes/ari.js';
 import type { SourceModeInfo } from '../app-manager/contracts.js';
 import type { InstallationPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
@@ -65,7 +65,12 @@ export interface ExecutionContexts {
   appHomeOf(instanceId: string): Promise<ResolvedHome | null>;
   sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext>;
   openSessions(): RuntimeSessionInfo[];
-  endSession(sessionId: string): Promise<boolean>;
+  /** `reason` (D116 N15) defaults to `terminated`. */
+  endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
+  /** D116 N14: the persisted session records reconciled after a kernel restart; the ended ones with reasons. */
+  reconcileSessions(): Promise<RuntimeSessionEnded[]>;
+  /** D116 N15: recently ended sessions with their reasons. */
+  endedSessions(): RuntimeSessionEnded[];
   endRootSessions(instanceId?: string): Promise<string[]>;
   endUserSessions(userId: string): Promise<UserSessionsEnded>;
   installationRunAs(appId: string): Promise<InstallationRunAs | null>;

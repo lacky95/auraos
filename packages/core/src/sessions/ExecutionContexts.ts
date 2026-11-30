@@ -24,7 +24,7 @@ import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
-import type { RuntimeSessionInfo } from '../runtimes/ari.js';
+import type { RuntimeSessionEnded, RuntimeSessionInfo, SessionEndRequest } from '../runtimes/ari.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/spawn/identityArgs.js';
 import { infraEnvFor } from '../runtimes/spawn/infraArgs.js';
 import { isUserEnvironment } from '../system/systemApps.js';
@@ -225,18 +225,40 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     return { uid: r.uid, gid: r.gid, ...(account?.username ? { account: account.username } : {}) };
   }
 
-  /** The open in-environment sessions of every runtime with the `sessions` group (stream J; never persisted). */
+  /** The open in-environment sessions of every runtime with the `sessions` group (stream J; reconciled, D116 N14). */
   openSessions(): RuntimeSessionInfo[] {
     return this.lifecycle.sessionRuntimes().flatMap((m) => m.sessions.list());
   }
 
   /** Ends one open session through the runtime that holds it (also the D107-a teardown of a revoked Private Home). */
-  async endSession(sessionId: string): Promise<boolean> {
+  async endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean> {
     for (const m of this.lifecycle.sessionRuntimes()) {
       if (!m.sessions.list().some((r) => r.sessionId === sessionId)) continue;
-      return m.sessions.end(sessionId).catch(() => false);
+      return m.sessions.end(sessionId, reason).catch(() => false);
     }
     return false;
+  }
+
+  /**
+   * D116 N14/N15: after a kernel restart, every runtime with `sessions.reconcile` matches its persisted
+   * records against what still runs; the sessions that ended meanwhile come back with their reasons (and
+   * are logged). A runtime without it has no records to reconcile. Never throws.
+   */
+  async reconcileSessions(): Promise<RuntimeSessionEnded[]> {
+    const ended: RuntimeSessionEnded[] = [];
+    for (const m of this.lifecycle.sessionRuntimes()) {
+      if (!m.sessions.reconcile) continue;
+      try { ended.push(...(await m.sessions.reconcile()).ended); }
+      catch (err) { console.warn(`[sessions] reconcile failed: ${(err as Error).message}`); }
+    }
+    for (const e of ended) console.log(`[sessions] session ${e.sessionId} (${e.kind}, ${e.instanceId}) ended while no kernel ran: ${e.reason}`);
+    return ended;
+  }
+
+  /** D116 N15: the recently ended sessions of every runtime, with their reasons, newest first. */
+  endedSessions(): RuntimeSessionEnded[] {
+    return this.lifecycle.sessionRuntimes().flatMap((m) => m.sessions.ended?.() ?? [])
+      .sort((a, b) => b.endedAt.localeCompare(a.endedAt));
   }
 
   /** Ends the open root tabs of an instance (or every one): `aura root end`, Settings End. */
@@ -366,7 +388,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     let ended = 0;
     for (const r of this.openSessions()) {
       if (r.userId !== userId) continue;
-      if (await this.endSession(r.sessionId)) ended++;
+      if (await this.endSession(r.sessionId, 'revoked')) ended++;
       else console.warn(`[AppManager] could not end jump session ${r.sessionId} of a disabled user`);
     }
     return ended;

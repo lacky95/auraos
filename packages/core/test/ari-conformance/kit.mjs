@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import {
   ARI_VERSION, RUNTIME_ID_PATTERN, RUNTIME_VERSION_PATTERN, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES,
   RuntimeRegistry, RuntimeCapabilityError, builtInRuntimeRecord, settingsDefaults, validateSettings, healthRefusal,
-  requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch,
+  requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RUNTIME_PREREQUISITES, SESSION_END_REASONS, requireSessionFeatures, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch,
 } from '../../dist/index.js';
 import { buildSpawnSpec } from '../../dist/runtimes/spawnSpec.js';
 
@@ -244,6 +244,45 @@ export function describeRuntime(name, makeModule, harness = {}) {
   });
 
   // D107 S2: where a runtime can give a Private Home, as derived constraints (no behaviour change).
+  // D116 N13-N15 (Q11-Q13): the session lifecycle guarantees are declared, honest and gate creation; no downgrade.
+  test(`[ARI ${name}] sessions.* (D116): terminate follows the sessions group; detach/reconcile declared with their prerequisites; reconcile present exactly when declared; missing ones refuse (D105 shape)`, async () => {
+    const m = makeModule();
+    for (const settings of settingsList()) {
+      const fs = moduleFeatures(m, settings);
+      const f = (id) => fs.find((x) => x.id === id);
+      assert.equal(f('sessions.terminate').support === 'unsupported', m.sessions === undefined, 'a runtime with sessions ends every session process (sessions.terminate)');
+      for (const id of ['sessions.terminate', 'sessions.detach', 'sessions.reconcile']) {
+        const x = f(id);
+        if (m.sessions === undefined) assert.equal(x.support, 'unsupported', `${id}: no sessions, no ${id} (L3: never a downgrade)`);
+        if (x.support === 'conditional') {
+          assert.ok(x.prerequisites?.length, `${id}: conditional names its prerequisites`);
+          for (const p of x.prerequisites) assert.ok(RUNTIME_PREREQUISITES.includes(p), `${id}: ${p} is a known prerequisite`);
+        } else assert.equal(x.prerequisites, undefined, `${id}: prerequisites only on a conditional feature`);
+      }
+      assert.equal(typeof m.sessions?.reconcile === 'function', f('sessions.reconcile').support !== 'unsupported', 'reconcile present exactly when declared');
+      // Detachable needs detach + reconcile; a runtime that can't is refused before anything opens, naming what is missing.
+      const needs = ['sessions.terminate', 'sessions.detach', 'sessions.reconcile'];
+      const unmet = needs.filter((id) => f(id).support === 'unsupported');
+      if (unmet.length) {
+        assert.throws(() => requireSessionFeatures(m, settings, needs), (e) => {
+          const r = runtimeRefusal(e);
+          assert.equal(e.code, 'feature-unsupported');
+          assert.equal(r?.category, 'unsupported-feature');
+          assert.deepEqual(r.missing, unmet);
+          return true;
+        });
+      } else requireSessionFeatures(m, settings, needs);
+    }
+    if (m.sessions?.reconcile) {
+      const r = await m.sessions.reconcile();
+      assert.ok(Array.isArray(r.open) && Array.isArray(r.ended));
+      for (const s of r.open) assert.ok(!('launcherPid' in s));
+      for (const e of r.ended) assert.ok(SESSION_END_REASONS.includes(e.reason), e.reason);
+      assert.deepEqual(plain(r), r);
+    }
+    if (m.sessions?.ended) for (const e of m.sessions.ended()) { assert.ok(SESSION_END_REASONS.includes(e.reason)); assert.deepEqual(plain(e), e); }
+  });
+
   test(`[ARI ${name}] storage.privateHome (D107 S2): constraints {session, instance}, derived from the capabilities; support follows session`, () => {
     const m = makeModule();
     for (const settings of settingsList()) {

@@ -15,6 +15,7 @@
  *   aura-session-enter end <pid>        the client went away: hang the session up (detached processes stay)
  *   aura-session-enter terminate <pid>  end the session and every process in its mount namespace (D116)
  *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
+ *   aura-session-enter list             every launcher: "<pid> <sid>" (session reconcile after a kernel restart)
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
  *   aura-session-enter idmap-bind <src> <dst> <from> <to>   D80: an idmapped writable bind
@@ -78,7 +79,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#define VERSION "2"
+#define VERSION "3"
 #define SETUP_FAILED 125
 
 #ifndef OPEN_TREE_CLONE
@@ -1015,7 +1016,15 @@ static int cmd_enter(const char *json) {
 
 /* ─── end / reap: only launchers of this broker ───────────────────────────── */
 
-static int is_launcher(pid_t pid, const char *own_cgroup) {
+/*
+ * A launcher of this broker (`enter`, in the broker's own cgroup). With `sid`,
+ * also its session id: the spec the shell built starts with {"v":1,"sid":"...
+ * (SessionBroker `enterSpec`), so the id is read from the cmdline as is;
+ * anything else leaves it empty. The pair (pid, sid) is what the kernel's
+ * persisted record names: a reused pid never carries the same session id.
+ */
+static int is_launcher_sid(pid_t pid, const char *own_cgroup, char sid[65]) {
+  if (sid) sid[0] = '\0';
   char *cg = cgroup_of(pid);
   int same = cg && !strcmp(cg, own_cgroup);
   free(cg);
@@ -1030,7 +1039,35 @@ static int is_launcher(pid_t pid, const char *own_cgroup) {
   if (n <= 0) return 0;
   buf[n] = '\0';
   const char *arg1 = buf + strlen(buf) + 1;
-  return arg1 < buf + n && !strcmp(arg1, "enter");
+  if (!(arg1 < buf + n && !strcmp(arg1, "enter"))) return 0;
+  const char *arg2 = arg1 + strlen(arg1) + 1;
+  static const char lead[] = "{\"v\":1,\"sid\":\"";
+  if (sid && arg2 < buf + n && !strncmp(arg2, lead, sizeof lead - 1)) {
+    const char *b = arg2 + sizeof lead - 1;
+    size_t len = 0;
+    while (len < 64 && b + len < buf + n && (isxdigit((unsigned char)b[len]) || b[len] == '-')) len++;
+    if (len > 0 && b + len < buf + n && b[len] == '"') { memcpy(sid, b, len); sid[len] = '\0'; }
+  }
+  return 1;
+}
+static int is_launcher(pid_t pid, const char *own_cgroup) { return is_launcher_sid(pid, own_cgroup, NULL); }
+
+/* `list`: every launcher of this broker, one "<pid> <sid>" line each ("-" when it names none). */
+static int cmd_list(void) {
+  char *own = cgroup_of(getpid());
+  if (!own) die("own cgroup");
+  char procs[4200];
+  snprintf(procs, sizeof procs, "/sys/fs/cgroup%s/cgroup.procs", own);
+  FILE *f = fopen(procs, "re");
+  if (!f) die("%s", procs);
+  int pid;
+  char sid[65];
+  while (fscanf(f, "%d", &pid) == 1) {
+    if (pid == getpid() || pid <= 1) continue;
+    if (is_launcher_sid(pid, own, sid)) printf("%d %s\n", pid, sid[0] ? sid : "-");
+  }
+  fclose(f);
+  return 0;
 }
 
 static int cmd_end(int argc, char **argv, int reap) {
@@ -1183,6 +1220,7 @@ int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
   if (argc >= 2 && !strcmp(argv[1], "terminate")) return cmd_end(argc - 2, argv + 2, 2);
   if (argc >= 2 && !strcmp(argv[1], "reap")) return cmd_end(argc - 2, argv + 2, 1);
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  if (argc == 2 && !strcmp(argv[1], "list")) return cmd_list();
+  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | list | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }

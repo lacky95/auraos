@@ -23,7 +23,7 @@
 import type { ContainerRunner } from '../../app-manager/ContainerRunner.js';
 import type { SandboxRunner } from '../../app-manager/SandboxRunner.js';
 import {
-  requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
+  RUNTIME_PREREQUISITES, requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
 } from '../ari.js';
 import { containerDiagnostics } from './diagnostics.js';
 import { containerEndpoints } from './endpoints.js';
@@ -35,7 +35,7 @@ import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolS
 
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
 export type ContainerRunnerSurface = SandboxRunner & Partial<Pick<ContainerRunner,
-  'openSessions' | 'endSession' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
+  'openSessions' | 'endSession' | 'reconcileSessions' | 'endedSessions' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
   | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath'>>;
 
 type OrphanRecord = NonNullable<Awaited<ReturnType<NonNullable<SandboxRunner['listOrphanRecords']>>>>[number] & { user?: string };
@@ -65,6 +65,10 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     'resources.limits': { support: 'supported', applyMode: 'recreate-required',
       constraints: { workloads: 'build', instances: 'unsupported', cpus: 'supported', memoryBytes: 'supported', pids: 'supported' } },
     ...toolsFeatureOverrides(runner.capabilities({}), toolsMode()),
+    // D116 N14/N15 (owner-accepted L1/L4): session records survive a kernel restart and are reconciled
+    // while the session broker, the app container and the engine keep running; each prerequisite that
+    // stops holding ends the sessions it carries, with that reason. Detach waits for the helper's attach.
+    ...(caps.sessionExec ? { 'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] } } : {}),
   });
   // Requested limits are mandatory: validated, then each must be enforced here, before anything runs.
   const checkLimits = (limits: ResourceLimits | undefined): void => {
@@ -132,7 +136,9 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     ...(caps.sessionExec ? { sessions: {
       // The broker's launcher pid stays in here (no PIDs at the contract).
       list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, ...r }) => r),
-      end: (sessionId) => runner.endSession?.(sessionId) ?? Promise.resolve(false),
+      end: (sessionId, reason) => runner.endSession?.(sessionId, reason) ?? Promise.resolve(false),
+      reconcile: async () => (await runner.reconcileSessions?.()) ?? { open: [], ended: [] },
+      ended: () => runner.endedSessions?.() ?? [],
     } satisfies RuntimeSessions } : {}),
     ...(caps.sidecars ? { workloads: {
       list: async () => (runner.listSidecars ? runner.listSidecars() : []),
