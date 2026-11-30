@@ -83,7 +83,12 @@ record_values() { # bind proot source
   printf '# %s %s: %s (D117.6/D117.7, os/developer-env.sh)\n' "$(stamp)" "$3" "$(describe "$1" "$2")" >> "$ENV"
   [ -n "$b" ] || put AURA_BIND "$1"
   [ -n "$p" ] || put AURA_PROOT_HOST "$2"
-  if [ "$2" = false ] && [ -z "$(get COMPOSE_FILE)" ]; then put COMPOSE_FILE "$NO_PROOT_FILES"; fi
+  if [ "$2" = false ] && [ -z "$(get COMPOSE_FILE)" ]; then
+    # COMPOSE_FILE replaces compose's automatic docker-compose.override.yml: one in use is named here too.
+    files=$NO_PROOT_FILES; [ -f "$DIR/docker-compose.override.yml" ] && files=$files:docker-compose.override.yml
+    echo '# COMPOSE_FILE: compose then reads only these files; add docker-compose.override.yml here if you start using one' >> "$ENV"
+    put COMPOSE_FILE "$files"
+  fi
   check || exit 1
   echo "developer-env: recorded $(describe "$1" "$2") in $ENV ($3)"
 }

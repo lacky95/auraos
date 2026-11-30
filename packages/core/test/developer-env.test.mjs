@@ -92,6 +92,13 @@ test('write: a fresh install records its choice; a recorded value is never chang
   }
 });
 
+test('PRoot off with a docker-compose.override.yml in use: COMPOSE_FILE keeps it (compose would drop it otherwise)', () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'docker-compose.override.yml'), 'services: {}\n');
+  assert.equal(run(['write', '--dir', dir, '--bind', '127.0.0.1', '--proot', 'false']).status, 0);
+  assert.equal(values(dir).COMPOSE_FILE, 'docker-compose.yml:docker-compose.no-proot.yml:docker-compose.override.yml');
+});
+
 test('check: missing, invalid or inconsistent settings fail (PRoot off without the overlay keeps SYS_PTRACE)', () => {
   const dir = tmp();
   assert.equal(run(['check', '--dir', dir]).status, 1, 'no .env');
