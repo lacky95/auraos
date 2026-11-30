@@ -177,3 +177,16 @@ test('D69: a session host serves only calls the shell authorized for its user (r
   assert.equal(relayServesSessionUser({ ok: true, verdict: 'missing', claim: null }, 'u2'), true, 'warn mode serves an unclaimed call');
   assert.equal(relayServesSessionUser(valid({ u: 'default' }), undefined), true, 'no session user: the relay alone decides');
 });
+
+test('D115: only the shell\'s own call (claim c: system) reaches a gate-only route (relayIsShellItself)', async () => {
+  const { relayIsShellItself } = await import('../dist/shell-peer.js');
+  const valid = (claim) => ({ ok: true, verdict: 'valid', claim: { v: 1, i: 'com.aura.terminal-2', m: 'POST', p: '/api/sessions/fs', iat: 1, exp: 2, ...claim } });
+  assert.equal(relayIsShellItself(valid({ c: 'system' })), true);
+  for (const c of ['user', 'instance:com.aura.terminal-2', 'owner-through:com.example.a', 'api-key', 'anonymous', 'operator', undefined]) {
+    assert.equal(relayIsShellItself(valid({ u: 'u1', c })), false, String(c));
+  }
+  assert.equal(relayIsShellItself({ ok: true, verdict: 'self', claim: null }), false, 'the container itself');
+  assert.equal(relayIsShellItself({ ok: true, verdict: 'kernel', claim: null }), false, 'a lifecycle call');
+  assert.equal(relayIsShellItself({ ok: true, verdict: 'missing', claim: null }), false, 'warn mode');
+  assert.equal(relayIsShellItself({ ok: false, verdict: 'invalid', claim: null }), false);
+});

@@ -88,3 +88,22 @@ test('PTY: both upgrade paths (production server.mjs, dev astro.config.mjs) chec
     assert.ok(src.includes('relayServesSessionUser(await checkShellRelay({'), `${f}: for this instance's user only (D69)`);
   }
 });
+
+test('D115: the fs executor and the session attestation answer only the shell\'s own call (c: system)', async () => {
+  process.env.AURA_RELAY_STRICT = 'strict';
+  try {
+    for (const path of ['/api/sessions/fs?id=s1', '/api/sessions/attest']) {
+      const p = path;
+      const own = await onRequest(ctx('10.9.9.2', p, claim(p, { method: 'POST', u: null, c: 'system' }), 'POST'), next);
+      assert.equal(await own.text(), 'ok', `${p}: the shell's own call`);
+      for (const c of ['user', 'instance:com.example.a-1', 'owner-through:com.example.a']) {
+        const relayed = await onRequest(ctx('10.9.9.2', p, claim(p, { method: 'POST', c }), 'POST'), next);
+        assert.equal(relayed.status, 403, `${p}: a call the shell relayed for ${c} (its proxy, an App Host)`);
+      }
+      const self = await onRequest(ctx('127.0.0.1', p, {}, 'POST'), next);
+      assert.equal(self.status, 403, `${p}: not even the Terminal's own container`);
+    }
+    const input = await onRequest(ctx('10.9.9.2', '/api/sessions/input', claim('/api/sessions/input', { method: 'POST' }), 'POST'), next);
+    assert.equal(await input.text(), 'ok', 'other routes keep their rule');
+  } finally { process.env.AURA_RELAY_STRICT = 'warn'; }
+});

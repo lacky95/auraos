@@ -26,7 +26,12 @@ test('tools/list: the agent tool set; dialog tools hidden unless review mode', a
   const { client } = await connect();
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(),
-    ['act', 'get_screen', 'get_status', 'kill_session', 'list_sessions', 'open_session', 'run_command', 'select_menu_option', 'select_option', 'send_keys', 'type_text']);
+    ['act', 'fs_delete', 'fs_list', 'fs_mkdir', 'fs_move', 'fs_read', 'fs_stat', 'fs_write', 'get_screen', 'get_status', 'kill_session',
+      'list_sessions', 'open_session', 'run_command', 'select_menu_option', 'select_option', 'send_keys', 'type_text']);
+  // D115: the fs tools are thin clients of the shell's gate; the mutating ones are marked destructive.
+  for (const n of ['fs_write', 'fs_move', 'fs_delete']) assert.equal(tools.find((t) => t.name === n).annotations.destructiveHint, true, n);
+  for (const n of ['fs_list', 'fs_stat', 'fs_read']) assert.equal(tools.find((t) => t.name === n).annotations.readOnlyHint, true, n);
+  assert.ok(tools.find((t) => t.name === 'fs_delete').inputSchema.properties.approval_id, 'retry with approval_id');
   const screen = tools.find((t) => t.name === 'get_screen');
   assert.equal(screen.inputSchema.type, 'object');
   assert.ok(screen.inputSchema.properties.target, 'target field');
