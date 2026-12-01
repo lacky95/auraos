@@ -15,14 +15,19 @@
 //              Activity. Its `frame-ancestors` would refuse this frame anyway.
 //   self       the Browser's own App Host: refused.
 //   shell      the desktop's own origin: refused.
+//   local      a file cached in the Webviewer (`file:///notes/a.md`, MCP
+//              set_content): never loaded into the engine, the viewer panel
+//              shows it (scripts/content-viewer.ts). Only paths of the
+//              content store count; `file://host/…` is refused.
 //   refused    every other scheme (data:, blob:, about:, file:, javascript:,
 //              …): they would run as an opaque or inherited origin with
 //              nothing for the user to gain.
 // A refused or reset frame shows about:blank under BLANK_SANDBOX, so even
 // that empty document is opaque instead of inheriting this page's origin.
 import { parseAppHost } from '@aura/app-sdk';
+import { fileAddress, pathFromAddress } from './content-types.ts';
 
-export type EngineKind = 'external' | 'app' | 'self' | 'shell' | 'refused';
+export type EngineKind = 'external' | 'app' | 'self' | 'shell' | 'local' | 'refused';
 
 export interface EngineTarget {
   kind: EngineKind;
@@ -72,6 +77,10 @@ export function desktopHostOf(ctx: EngineContext): string | null {
 }
 
 export function classifyEngineUrl(raw: string, ctx: EngineContext): EngineTarget {
+  if (/^file:/i.test(String(raw).trim())) {
+    const path = pathFromAddress(String(raw));
+    return path ? { kind: 'local', url: fileAddress(path) } : { kind: 'refused', url: String(raw) };
+  }
   let u: URL;
   try { u = new URL(String(raw).trim()); } catch { return { kind: 'refused', url: String(raw) }; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { kind: 'refused', url: u.href };

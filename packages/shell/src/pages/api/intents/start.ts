@@ -53,7 +53,7 @@ interface IntentBody {
  * to the System Terminal (held by the rules above) stay open.
  *
  * A VIEW of an App Host address goes to the app holding that App Host, not
- * to whatever handles http(s): Aura Browser opens other apps this way, as
+ * to whatever handles http(s): Webviewer opens other apps this way, as
  * their own Activity (lib/appHostIntent.ts). It then counts as naming that
  * app, so every check on an explicit target applies.
  */
