@@ -55,6 +55,8 @@ export const SESSION_SETUP_FAILED = 125;
 const REAP_INTERVAL_MS = 10 * 60_000;
 /** How often detachable sessions are checked (exit while detached, idle TTL; D116 WP-S). */
 export const DETACH_WATCH_MS = 15_000;
+/** After an attached client left: the second look, inside the relay's 2 s settle window (exec-bridge.mjs). */
+export const CLIENT_LEFT_RECHECK_MS = 1_000;
 /** The notice a reattaching client gets in its stream when the output ring overflowed (S5). */
 export const truncationNotice = (dropped: number) => `\r\n[aura] ${dropped} bytes of output were dropped while detached (output buffer full).\r\n`;
 
@@ -500,6 +502,11 @@ export class SessionBroker {
     r.detachedAt = new Date(this.now()).toISOString();
     this.rewrite(sessionId);
     this.watch();
+    // The client may have left because the session itself ended (its shell exited while attached): look now and
+    // once more inside the relay's settle window, not at the next watch round, so the relay answers `exit`, not
+    // `detached` for a session that is gone.
+    void this.checkDetached();
+    setTimeout(() => { void this.checkDetached(); }, CLIENT_LEFT_RECHECK_MS).unref?.();
   }
 
   /** The sessions that ended recently, with their reasons (D116 N15), newest first. */

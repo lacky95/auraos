@@ -263,6 +263,20 @@ test('WP-S S1/S2/S5: a client loss detaches (never ends); attach reports what wa
   assert.equal(broker.sessions().length, 1, 'still one session: attaches never duplicate it');
 });
 
+test('WP-S: a shell that exits while attached ends the session at once (the relay says exit, not detached)', async (t) => {
+  const dir = tmp(t);
+  const { broker, execs } = liveBroker(t, { dir });
+  const s = await broker.openSession(dspec(1), TARGET, () => {});
+  s.close();
+  await tick(); await tick();
+  const a = await broker.attach(SID(1), { cols: 80, rows: 24 }, () => {});
+  execs.find((e) => e.cmd[1] === 'enter').running = false; // the shell exited: the launcher ends
+  a.close();                                                  // and with it the attacher's stream
+  await tick(); await tick(); await tick();
+  assert.deepEqual(broker.sessions(), [], 'gone before any watch round (DETACH_WATCH_MS)');
+  assert.equal(broker.ended()[0].reason, 'exited');
+});
+
 test('WP-S S4: a detached session past its idle TTL ends with its whole namespace (terminate, reason ttl)', async (t) => {
   const dir = tmp(t);
   let now = Date.parse('2026-11-30T10:00:00Z');
