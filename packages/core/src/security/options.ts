@@ -456,7 +456,10 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_INHERIT,
-    class: 'domain-policy', decisions: ['D94'],
+    // D117 owner decision 2026-12-01 (A): a control (an owner switch in the sealed policy record), not domain-policy.
+    class: 'control', decisions: ['D94', 'D117'], order: ['none', 'defaults'], secure: 'defaults', failClosed: 'defaults',
+    weakens: 'none: apps and sidecars start without the configured proxy, NO_PROXY, corporate CA bundle and registry pointers, '
+      + 'so they reach the network outside the infrastructure config.',
     title: 'Apps inherit the infrastructure defaults',
     description: 'defaults (default): every app and sidecar gets the non-secret infrastructure settings with no manifest '
       + 'change: the CA bundle, the proxy without credentials, NO_PROXY and the registry pointers (read-only under '
@@ -467,7 +470,11 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_PUBLIC_ROOTS,
-    class: 'domain-policy', decisions: ['D94'],
+    // D117 owner decision 2026-12-01 (A): a control, the owner's key of the D94 two-key rule (the config's
+    // trust.publicRoots is the other). Failed closed it is keep: a damaged record is never the owner's replace.
+    class: 'control', decisions: ['D94', 'D117'], order: ['replace', 'keep'], secure: 'keep', failClosed: 'keep',
+    weakens: 'replace: only the corporate CAs are trusted (public roots dropped); valid only when the infrastructure config '
+      + 'says replace as well.',
     title: 'Public certificate roots',
     description: 'keep (default): the corporate CAs are added to the public roots. replace: only the corporate CAs are '
       + 'trusted; the infrastructure config must say trust.publicRoots: replace as well (both are needed: an explicit '

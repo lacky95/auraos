@@ -35,7 +35,9 @@ export function infraPolicyOf(policy: SecurityPolicy): InfraPolicy {
     publicFallback: v.get(INFRA_PUBLIC_FALLBACK) === 'deny' ? 'deny' : 'allow',
     // @security-control infra-proxy
     proxy: v.get(INFRA_PROXY) === 'configured' ? 'configured' : 'off',
+    // @security-control infra-inherit
     inherit: v.get(INFRA_INHERIT) === 'none' ? 'none' : 'defaults',
+    // @security-control infra-public-roots
     publicRoots: v.get(INFRA_PUBLIC_ROOTS) === 'replace' ? 'replace' : 'keep',
   };
 }
@@ -155,6 +157,7 @@ export async function seedInfraPolicy(dataDir: string, deps: InfraSeedDeps): Pro
 export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'>): Promise<InfraSpawnView | null> {
   const m = readInfraManifest(dataDir);
   if (!m) return null;
+  // @security-control infra-inherit
   if ((policy ?? await readInfraPolicy()).inherit === 'none') return null;
   return { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } };
 }
