@@ -34,6 +34,7 @@ import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine 
 import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
+import { GC_RETENTION_FIELDS } from '../ownership.js';
 import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolStore, type ToolsMode } from '../hostTools.js';
 
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
@@ -131,7 +132,8 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         + 'cross-app mounts and port expose. Instances survive a shell restart. The default.',
       builtIn: true,
       alwaysEnabled: true,
-      settingsSchema: { type: 'object', properties: {} },
+      // D121 O10 (OQ-1): GC retention; Settings → Runtimes renders it, `retentionOf(settings)` reads it with the defaults.
+      settingsSchema: { type: 'object', properties: { ...GC_RETENTION_FIELDS } },
       settingsVersion: 1,
     },
     runner,
