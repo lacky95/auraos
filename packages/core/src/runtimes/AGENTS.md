@@ -16,7 +16,6 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the Aura Runti
 - **Groups are neutral and honest (D100):** `adoption`, `sessions`, `workloads`, `tools`, `usage`, `endpoints`, `build`, `mounts`; present exactly when their feature is supported (`GROUP_FEATURE`, refused at `register`); feature-less: `logs`, `diagnostics`, `orphans`, `actions`, `ownership`. Opaque refs at the contract (no PID, container name or engine handle); the kernel reaches groups through the registry, never a runner. Managers keep policy only; `ari-coverage.test.mjs` allows no new bypass.
 - **Features are a derived view** (`featuresOf`, one table over the capabilities; `featureOverrides` only refines). Refusals carry a `category` (`CATEGORY_OF_CODE`); live operations return a `RuntimeOperationResult` with a terminal state.
 - **Capabilities are honest and exhaustive.** A new flag goes into `RuntimeCapabilities`, `CAPABILITY_ORDER`, every module and the conformance kit in one change. A false capability fails closed, never downgrades.
-- D116 `sessions.*`: `requireSessionFeatures`.
 - **Never auto-pick a runtime (Q17).** `suggest` only names candidates.
 - **No installation changes runtime without a recorded decision (D75).** An override is capability-checked when set and at every start.
 - **G1:** a runtime reports exits through `onExit` only; it never imports `OsEventBus`. The kernel emits `app:*`.
