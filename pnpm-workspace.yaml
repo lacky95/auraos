@@ -13,8 +13,6 @@ allowBuilds:
   node-pty: true
   sharp: true
   '@img/sharp-libvips-linux-x64': true
-minimumReleaseAgeExclude:
-  - marked@18.4.0
 onlyBuiltDependencies:
   - esbuild
   - msw
