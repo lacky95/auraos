@@ -30,3 +30,6 @@ onlyBuiltDependencies:
 # major and API; drop this once Next itself ships a fixed postcss.
 overrides:
   next>postcss: ^8.5.33
+  # GHSA-ghv9-86vm-4v8m (critical; command injection when spawning Windows batch files): cross-spawn 7.0.6 via execa
+  # and @modelcontextprotocol/sdk. 7.1.x is the same major and API; drop this once those ship a fixed range.
+  cross-spawn@<7.1.0: ^7.1.2
