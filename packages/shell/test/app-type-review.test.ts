@@ -111,10 +111,10 @@ test('the System Terminal (and its agents) only ask: the owner approves exactly 
   const rec = approvals.records.get(first.body.approvalId)!;
   assert.equal(rec.level, 'fresh');
   assert.ok(JSON.stringify(rec.display).includes('Turn type review on for com.aura.terminal'), 'the dialog names exactly this change');
-  // A different value is not what was approved.
   await approvals.approve(rec.id, FRESH_OWNER);
-  const other = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: false }, rec.id), deps()));
-  assert.notEqual(other.status, 200);
+  // Off while already off is a no-op that needs no approval and leaves the approval unused.
+  const noop = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: false }, rec.id), deps()));
+  assert.deepEqual([noop.status, noop.body.changed], [200, false]);
   assert.equal(records.get('i-term')!.typeReview, undefined);
   const done = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: true }, rec.id), deps()));
   assert.deepEqual([done.status, done.body.changed, done.body.typeReview], [200, true, true]);
@@ -123,10 +123,11 @@ test('the System Terminal (and its agents) only ask: the owner approves exactly 
   assert.equal(audits[0]!.action, 'app.type-review-changed');
   assert.deepEqual(audits[0]!.by, { kind: 'user', userId: 'default', sessionId: 'sess-desk-0001' }, 'the owner who approved is the actor');
   assert.deepEqual(audits[0]!.opts.detail, { appId: 'com.aura.terminal', from: 'off', to: 'on', permission: 'app.type-review.set' });
-  // Used up: the same approval does not change it again.
+  // Used up, and bound to its value: the same approval does not turn it off.
   const again = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: false }, rec.id), deps()));
   assert.notEqual(again.status, 200);
   assert.equal(records.get('i-term')!.typeReview, true);
+  assert.equal(audits.length, 1);
 });
 
 test('the host operator acts directly; off removes the field (absent = off); unchanged is a no-op', async () => {
