@@ -153,6 +153,7 @@ test('owner: TTY round trip, resize, signal, exit code; audited with duration', 
   assert.equal(r.audits[1]!.detail['mode'], 'jump');
   assert.equal(r.audits[0]!.detail['home'], 'private', 'a user\'s default home');
   assert.equal(r.audits[0]!.detail['identity'], 'user', 'the default keeps the user\'s identity (D67)');
+  assert.equal(r.audits[0]!.detail['appCredentials'], undefined, 'an ordinary jump never acquires the app\'s credentials (R-A)');
   assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' } });
 });
 
@@ -367,4 +368,6 @@ test('D79 (D116 D-3): --home app is audited as an explicit switch to the app ide
   await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ home: 'app' })], { then: [stdin('exit\r')] });
   assert.equal(r.audits[0]!.detail['home'], 'app');
   assert.equal(r.audits[0]!.detail['identity'], 'app');
+  // R-A (owner 2026-12-01 §2): the app-identity session can read the app's credentials; the audit says so (never a value).
+  assert.equal(r.audits[0]!.detail['appCredentials'], 'readable');
 });

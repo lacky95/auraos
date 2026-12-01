@@ -3,7 +3,7 @@ import { stdin, stdout, env as procEnv } from 'node:process';
 import { moveCursor, clearScreenDown } from 'node:readline';
 import { api } from '../lib/client.js';
 import { color, fail, info, warn } from '../lib/format.js';
-import { enterSandbox, enterSidecar, parseHomeMode, setTerminalHost, callerHostLabel } from '../lib/enter-sandbox.js';
+import { APP_CREDENTIALS_NOTICE, enterSandbox, enterSidecar, parseHomeMode, setTerminalHost, callerHostLabel } from '../lib/enter-sandbox.js';
 import type { HomeMode } from '../lib/exec-client.js';
 import { resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/resolve.js';
 import { sidecarId } from '../lib/resources.js';
@@ -149,6 +149,7 @@ async function jumpRoot(target: string, home: 'private' | 'root', network: Netwo
     .catch((err: Error) => ({ error: 'refused', message: err.message }) as { grant?: string; error?: string; message?: string; hint?: string });
   if (!r.grant) fail(`${r.message ?? r.error ?? 'refused'}${r.hint ? `\n${r.hint}` : ''}`);
   warn(`${color.bold('ROOT')} in ${instanceId}, HOME ${home === 'root' ? '/root (your Private Home is not mounted)' : 'your Private Home (idmapped)'}; no Docker socket. \`exit\` ends it.`);
+  if (instanceId !== MASTER_TARGET) warn(APP_CREDENTIALS_NOTICE);
   const restore = callerHostLabel();
   setTerminalHost(`ROOT ${instanceId}`);
   const s = await runSession({ instanceId, kind: 'jump', tty: true, home, root: r.grant!, ...(network ? { network } : {}) });

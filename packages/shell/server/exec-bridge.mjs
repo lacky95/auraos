@@ -207,6 +207,9 @@ function serve(ws, ctx, deps) {
       mode: req.kind, tty: req.tty, ...(home ? { home } : {}), ...(req.sidecar ? { sidecar: req.sidecar } : {}), ...(req.root ? { root: true } : {}),
       // D79 (owner, D116 D-3): `--home app` is an explicit switch to the APP's identity, audited as such.
       ...(home === 'app' ? { identity: 'app' } : home ? { identity: req.root ? 'root' : 'user' } : {}),
+      // R-A (owner 2026-12-01 §2): an app-identity or root session in an instance can read the app's credentials and act
+      // as the app (alpha limitation); the audit says so, attributed to the real initiating user (execAudit). Never a value.
+      ...((home === 'app' || req.root) && ctx.instanceId !== MASTER_TARGET && !req.sidecar ? { appCredentials: 'readable' } : {}),
       ...(req.detach ? { detach: true } : {}), ...(req.session ? { session: req.session } : {}),
       ...(req.network ? { network: req.network } : {}),
     };

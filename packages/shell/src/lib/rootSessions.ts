@@ -45,6 +45,12 @@ export function liveRootSessionDeps(): RootSessionDeps {
 const TARGET = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 /** The approval screen's lines (§3): what runs where, as whom, with which HOME, and what it can't do. */
+/**
+ * R-A (owner 2026-12-01 §2): what an app-identity (`--home app`) or root session in an instance can do with the app's
+ * credentials, said before it is entered. The CLI prints the same sentence (aura-cli lib/enter-sandbox.ts).
+ */
+export const APP_CREDENTIALS_NOTICE = 'This session can read the app\'s credentials and act as the app (alpha limitation R-A).';
+
 export function rootApprovalDetails(plan: Plan): string[] {
   const where = plan.master ? 'the master (this installation\'s shell container)' : `the instance ${plan.target}`;
   return [
@@ -56,6 +62,8 @@ export function rootApprovalDetails(plan: Plan): string[] {
     plan.master
       ? `Restrictions: no Docker socket, no host privileges; the data directory, keys, KV, secrets and socket are masked and /workspace is read-only. Network: ${plan.network === 'none' ? 'none (isolated)' : 'outbound (the reach of your own Terminal; never the master\'s loopback services)'}. Root can still signal the master\'s processes.`
       : 'Restrictions: no Docker socket, no host privileges; the container\'s seccomp and security profile stay. Root can affect the app and anything in its container.',
+    // R-A (owner 2026-12-01 §2: an accepted, bounded alpha limitation; beta removes the token from process environments).
+    ...(plan.master ? [] : [APP_CREDENTIALS_NOTICE]),
     'This approval is for one session only, for two minutes; it never detaches and ends with its client.',
   ];
 }
@@ -93,7 +101,7 @@ export async function postRootSession(ctx: Ctx, deps: RootSessionDeps = liveRoot
   if (actor instanceof Response) return actor;
   const g = deps.grants.issue(deps.ownerId(), { target, home, ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, config: plan.config });
   await deps.audit(actor, core.ROOT_AUDIT_ACTIONS.granted, {
-    target: target === 'master' ? 'master' : `instance:${target}`, detail: { home, identity: 'root', ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, session: g.sessionId, expiresAt: g.expiresAt },
+    target: target === 'master' ? 'master' : `instance:${target}`, detail: { home, identity: 'root', ...(plan.master ? {} : { appCredentials: 'readable' }), ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, session: g.sessionId, expiresAt: g.expiresAt },
   });
   return json({ ok: true, target, home, ...(plan.network ? { network: plan.network } : {}), grant: g.grant, expiresAt: g.expiresAt, sessionId: g.sessionId });
 }

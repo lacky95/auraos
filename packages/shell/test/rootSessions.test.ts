@@ -43,6 +43,12 @@ test('the approval says when Private Home data becomes accessible (§3)', () => 
   assert.match(rootApprovalDetails(plan('io.x-1', 'private')).join('\n'), /the instance io\.x-1/);
 });
 
+test('R-A (owner 2026-12-01 §2): a root session in an instance says before approval that it can read the app\'s credentials; the master does not', () => {
+  assert.match(rootApprovalDetails(plan('io.x-1', 'root')).join('\n'), /can read the app's credentials and act as the app/);
+  assert.match(rootApprovalDetails(plan('io.x-1', 'private')).join('\n'), /can read the app's credentials and act as the app/);
+  assert.doesNotMatch(rootApprovalDetails({ ...plan('master', 'root'), master: true }).join('\n'), /app's credentials/);
+});
+
 test('refused before anything is asked: bad body, an unsupported or unconfigured runtime, an unknown instance; not approved = no grant', async () => {
   for (const body of [{}, { target: 'master' }, { target: 'master', home: 'master' }, { target: 'master', home: 'app' }, { target: '../x', home: 'root' }]) {
     const t = deps();
