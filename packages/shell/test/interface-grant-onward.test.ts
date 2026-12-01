@@ -249,6 +249,8 @@ test('protected targets and non-delegable rules: refused for the consumer, whate
   // Protected apps, by the kernel's records (P3/P4).
   await no('/api/apps/com.aura.terminal/start', '/api/apps/[id]/start', { id: 'com.aura.terminal' });
   await no(`/api/apps/${SHELL}/start`, '/api/apps/[id]/start', { id: SHELL });
+  // IR-3: the Console (the owner's collected logs) is protected like the owner agents.
+  await no('/api/apps/com.aura.console/start', '/api/apps/[id]/start', { id: 'com.aura.console' });
   await no('/api/activities/act-term/close', '/api/activities/[activityId]/close', { activityId: 'act-term' });
   await no('/api/activities/act-unknown/close', '/api/activities/[activityId]/close', { activityId: 'act-unknown' }, 'POST');
   // Not delegable.

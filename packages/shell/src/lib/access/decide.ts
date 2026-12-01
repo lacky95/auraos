@@ -351,7 +351,8 @@ const NOT_DELEGABLE_TARGETS: ReadonlySet<AccessTarget> = new Set([...OWNER_AGENT
  * instance or activity the kernel can't place is refused too.
  */
 function protectedTarget(rule: AccessRule, resource: PolicyResource): boolean {
-  if (resource.appId && OWNER_AGENT_APPS.has(resource.appId)) return true;
+  // OWNER_UPSTREAM_APPS: the owner agents and (IR-3) the Console, whose collected logs are the owner's.
+  if (resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId)) return true;
   if (resource.instanceId !== undefined && !resource.appId) return true;
   return (rule.target === 'instance' || rule.target === 'activity' || rule.target === 'sidecar') && !resource.instanceId;
 }
