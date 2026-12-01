@@ -22,13 +22,17 @@ import type { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
 import type { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 11;
+export const AUTH_SERVICES_VERSION = 13;
 
 export interface AuthServices {
   version: number;
   grants: GrantStore;
   apiKeys: ApiKeyStore;
   audit: AdminAudit;
+  /** D112 (owner decision 9 A): delegated interface calls and refusals, a stream of their own (`audit:interface`). */
+  interfaceAudit: AdminAudit;
+  /** D112 F6: aggregated refusals of delegated requests, their own retention. */
+  interfaceRefusalAudit: AdminAudit;
   authorizer: Authorizer;
   /** Phase 5: lock state per shell client (tab). Not a credential. */
   clientSessions: ClientSessionStore;

@@ -22,6 +22,15 @@
  * The one long-lived thing — the stop/kill challenge table — is NOT tied to this
  * per-request lifetime; it lives in module scope (src/challenges.ts).
  *
+ * D112 (P2): this service offers `shell` for delegation (`provides[].delegation`).
+ * It acts for its caller, never as itself: each request runs inside
+ * `withRelayContext`, so every onward OS call (`osAuthHeaders`, src/shell-api.ts)
+ * carries the shell's relay note back and the shell judges it as the caller
+ * (the owner, or an app holding an `interface.use` grant). Without the note
+ * the service's own token is an ordinary app's (the shell refuses owner
+ * routes): there is no fallback to owner authority. Module-scope state is
+ * kept per caller (src/caller.ts).
+ *
  * The transport implements the Streamable HTTP spec on Web-standard
  * Request/Response, which is exactly what an Astro API route gets and returns.
  */
@@ -29,6 +38,7 @@ import type { APIRoute } from 'astro';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { RELAY_CLAIM_HEADER, checkShellRelay as liveCheck, shellOnlyResponse, type ShellRelayResult } from '@aura/app-sdk/shell-peer';
+import { withRelayContext } from '@aura/app-sdk/relay-context';
 
 /** The shell-relay check (app-sdk shell-peer): the peer address plus the shell's relay claim (D89 B4). */
 export type RelayCheck = (call: { peer: string | undefined; header: string | null; method: string; path: string }) => Promise<Pick<ShellRelayResult, 'ok'>>;
@@ -66,7 +76,8 @@ export function createMcpRoute(
     });
     try {
       await server.connect(transport);
-      return await transport.handleRequest(request);
+      // D112: the tools' onward calls carry this request's relay note (and only this one's).
+      return await withRelayContext(request, () => transport.handleRequest(request));
     } finally {
       // Per-request lifetime: the JSON body is complete by the time
       // handleRequest resolves, so nothing is cut off.

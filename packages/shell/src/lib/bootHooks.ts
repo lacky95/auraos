@@ -67,6 +67,12 @@ export const SHELL_BOOT_HOOKS: readonly BootHook[] = [
     name: 'approval-hold-notices', layer: 'server',
     run: async () => { const m = await import('./approvals/service.js'); await m.reconcileHoldNotices(m.liveApprovalDeps()); },
   },
+  // D112: interface grants that expired while the shell was down are announced (event + audit) now,
+  // then every 30 s (lib/interfaceGrants.ts). Best effort.
+  {
+    name: 'interface-grant-sweeper', layer: 'server',
+    run: async () => { const m = await import('./interfaceGrants.js'); m.startInterfaceGrantSweeper(m.liveSweeperDeps()); },
+  },
   // Terminal session grants whose session ended while the shell was down (server/terminal-embed.mjs).
   {
     name: 'terminal-grant-sweep', layer: 'server',

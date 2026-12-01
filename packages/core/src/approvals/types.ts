@@ -93,6 +93,12 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      click); approving it grants `apps.embed` for that
  *                      target until revoked. D102 class: deferrable (owner
  *                      decision 5, 2026-11-27)
+ *   interface.grant    an app (`osClient.interfaces.request`) or the CLI
+ *                      (`aura grant iface`) asks for one protected interface
+ *                      of another app (D112): `fresh`; the owner ticks the
+ *                      tools and picks the expiry in the dialog (`choices`),
+ *                      and approving it grants `interface.use:<provider>/<name>`
+ *                      with exactly that subset and expiry
  *
  * The owner's management routes (D50), asked for from a sandbox (the CLI in
  * the System Terminal) or through Settings; shell `lib/approvals/admin.ts`:
@@ -130,7 +136,7 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  */
 export const APPROVAL_ACTIONS = [
   'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
-  'credential.store', 'credential.read', 'apps.view', 'apps.embed',
+  'credential.store', 'credential.read', 'apps.view', 'apps.embed', 'interface.grant',
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
   'app.patch.activate', 'app.source.open', 'app.create',
   'system.release.activate',
@@ -156,6 +162,7 @@ export const APPROVAL_CLASS: Readonly<Record<ApprovalAction, ApprovalClass>> = {
   'app.adapter-change': 'deferrable',
   'credential.store': 'deferrable',
   'credential.read': 'deferrable',
+  'interface.grant': 'deferrable',
   'admin.grant': 'deferrable',
   'admin.revoke': 'deferrable',
   'admin.api-key': 'deferrable',
@@ -239,11 +246,64 @@ export interface ApprovalDisplay {
    * check it; it never replaces `title`, `details` or `highRisk`.
    */
   explanation?: ApprovalExplanation;
+  /**
+   * What the owner chooses in the dialog besides approve or deny (D112 N, Q1):
+   * a subset of the requested items (checkboxes, all ticked, never more) and
+   * an expiry. Built by the server for the actions that take them
+   * (`interface.grant`); absent for every other approval, which then looks and
+   * behaves as before. The approve request answers with `ApprovalChoice`,
+   * which the server validates against the record again.
+   */
+  choices?: ApprovalChoices;
 }
 
 export interface ApprovalExplanation {
   format: 'markdown';
   text: string;
+}
+
+/** The choices block of an approval dialog (D112). */
+export interface ApprovalChoices {
+  /** The requested items, all ticked; the owner may untick, never add. Approve needs one left. */
+  items?: ApprovalChoiceItem[];
+  /** An expiry dropdown: the options offered and the preselected one. */
+  expiry?: { options: readonly ExpiryOption[]; default: ExpiryOption };
+}
+
+export interface ApprovalChoiceItem {
+  /** The value sent back (a tool name). */
+  id: string;
+  /** What the dialog shows (the tool's title, else its name). */
+  label: string;
+  /** A server-built word about it ("read-only", "changes things", "destructive"), never the provider's text. */
+  hint?: string;
+}
+
+/**
+ * The expiry options of a grant that supports one (D112 Q1, owner wording):
+ * 15 minutes, 1 hour, 24 hours, 7 days, 30 days, 90 days, Never, Custom
+ * (a date and time).
+ */
+export const EXPIRY_OPTIONS = ['15m', '1h', '24h', '7d', '30d', '90d', 'never', 'custom'] as const;
+export type ExpiryOption = (typeof EXPIRY_OPTIONS)[number];
+/** The duration of each fixed option, ms. */
+export const EXPIRY_DURATION_MS: Readonly<Record<Exclude<ExpiryOption, 'never' | 'custom'>, number>> = Object.freeze({
+  '15m': 15 * 60_000, '1h': 3_600_000, '24h': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000, '90d': 90 * 86_400_000,
+});
+/** A Custom expiry must lie at least this far ahead. */
+export const MIN_CUSTOM_EXPIRY_MS = 60_000;
+
+/** The expiry the owner picked: an option, with the time for `custom` (ms since the epoch). */
+export interface ExpiryChoice {
+  option: ExpiryOption;
+  at?: number;
+}
+
+/** What the owner's approve request carries for an approval with `choices`. */
+export interface ApprovalChoice {
+  /** The ticked item ids (tools). */
+  items?: string[];
+  expiry?: ExpiryChoice;
 }
 
 /** One high-risk item of an approval: what, and why it is dangerous, in one line. */

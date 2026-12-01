@@ -17,7 +17,7 @@ import { watchEmbedLabels } from './app-view.mjs';
 import { buildAppHost } from '@aura/core/host-rules';
 import { originOf, plainProxyPath } from './host-policy.mjs';
 import {
-  countSurfaceEvent, followIdentity, instanceOwnerOf, internalServiceHeaders, relayClaimOf, reportSurface, requestIdentity, surfaceGate, surfaceIdentity,
+  countSurfaceEvent, followIdentity, instanceOwnerOf, internalServiceHeaders, relayClaimOf, releaseRelayOf, reportSurface, requestIdentity, surfaceGate, surfaceIdentity,
 } from './access-bridge.mjs';
 import { stripShellCredentials } from './shell-credentials.mjs';
 import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
@@ -265,7 +265,11 @@ export function attachWsProxy(httpServer) {
       appId: chosenAppId, instanceId: chosenInstanceId, method: 'GET', path: `/${proxyPath}${upstreamQuery}`,
       principal: verified?.principal ?? null,
     });
-    if (relay) upstreamHeaders[RELAY_CLAIM_HEADER] = relay;
+    if (relay) {
+      upstreamHeaders[RELAY_CLAIM_HEADER] = relay;
+      // P2: the note lives as long as this socket (either leg closing ends it).
+      socket.once('close', () => releaseRelayOf(relay));
+    }
     // Offer the browser's subprotocols upstream and answer the browser with the
     // one upstream chose: servers such as Vite's HMR refuse an upgrade without
     // theirs (`vite-hmr`). An upstream that ignores them makes the `ws` client

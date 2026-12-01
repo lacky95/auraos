@@ -40,7 +40,7 @@ import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { TERMINAL_APP_ID } from './session-hosts.mjs';
 import {
   SESSION_COOKIES, countSurfaceEvent, followIdentity, gatedHttpSurface, internalServiceHeaders, observeHttpSurface,
-  relayClaimOf, reportSurface, requestIdentity, surfaceGate,
+  relayClaimOf, releaseRelayOf, reportSurface, requestIdentity, surfaceGate,
 } from './access-bridge.mjs';
 import {
   appHostAppEmbedCookieName, appHostAuth, appHostEmbedCookieName, appHostManifestCookieName, appHostViewCookieName, safeReturnPath,
@@ -910,7 +910,11 @@ export function createAppHostRouter({
     // D89 B4: to an owner-agent app, the shell's relay claim (the session's user), bound to this call.
     // Never on a D104 view read (like the owner claim): it carries no login session.
     const relay = session.view || session.appEmbed ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
-    if (relay) headers.push(RELAY_CLAIM_HEADER, relay);
+    if (relay) {
+      headers.push(RELAY_CLAIM_HEADER, relay);
+      // P2 (D112): the note lives exactly as long as this call (the response finished, or the connection went).
+      res.once('close', () => releaseRelayOf(relay));
+    }
     // D104 apps.embed: the target sees that it is framed, and by whom; a stream ends with the grant.
     if (session.appEmbed) {
       headers.push(ACCESS_HEADER, 'embed', ACCESS_BY_HEADER, session.appEmbed.by);
@@ -988,7 +992,11 @@ export function createAppHostRouter({
     // D89 B4: the Terminal's PTY on its App Host gets the shell's relay claim for this upgrade.
     // M3: never on a delegated session (embed, view): the relay claim is the owner's own authority.
     const relay = session.view || session.appEmbed ? null : relayClaimOf({ appId: t.appId, instanceId: t.instanceId, method: req.method, path: url, session });
-    if (relay) extra[RELAY_CLAIM_HEADER] = relay;
+    if (relay) {
+      extra[RELAY_CLAIM_HEADER] = relay;
+      // P2 (D112): the note lives as long as this socket.
+      socket.once('close', () => releaseRelayOf(relay));
+    }
     const raw = appRequestHeaders(req, 'app-hosts-upgrade', { keepUpgrade: true });
     const lines = [`${req.method} ${url} HTTP/${req.httpVersion}`];
     for (let i = 0; i + 1 < raw.length; i += 2) lines.push(`${raw[i]}: ${raw[i + 1]}`);

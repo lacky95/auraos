@@ -183,6 +183,13 @@ const REASON_TEXT: Readonly<Record<AccessReason, TextFn>> = {
   'system': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'auto-granted': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'own-session': () => ({ message: 'Refused.', category: 'permission-denied' }),
+  'interface-grant': () => ({ message: 'Refused.', category: 'permission-denied' }),
+  'delegated': () => ({ message: 'Refused.', category: 'permission-denied' }),
+  // D112: a provider acting for an app under an interface grant; never which check failed.
+  'not-delegable': () => ({
+    message: 'This operation is not available to an app acting through an interface grant.',
+    category: 'not-grantable',
+  }),
   'unclassified': (_f, v) => ({
     message: v.gateway
       ? `${routeName(v) ?? 'This path'} is not an OS API apps can call.`

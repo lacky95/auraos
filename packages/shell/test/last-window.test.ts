@@ -107,7 +107,8 @@ test('the desktop asks only on a user close: chrome and layout close yes, an age
   const page = readFileSync(new URL('../src/desktop-pages/index.astro', import.meta.url), 'latin1');
   assert.match(page, /if \(action === 'close'\)\s+\{ e\.preventDefault\(\); closeView_\(viewId, \{ user: true \}\); \}/);
   assert.match(page, /close: \(viewId\) => closeView_\(viewId, \{ user: true \}\)/);
-  assert.match(page, /registerUiCommand\('closeWindow',\s+\(\{ viewId \}\) => \{ const v = needView\(viewId\); closeView_\(v\.viewId\);/);
+  // D112: the handler also passes the server-set constraint to needView; still no `user: true`.
+  assert.match(page, /registerUiCommand\('closeWindow',\s+\(\{ viewId, constraint \}\) => \{ const v = needView\(viewId, constraint\); closeView_\(v\.viewId\);/);
   assert.match(page, /if \(opts\.user\) void closing\.then\(\(body\) => afterUserClose\(/);
   // A workspace move or a takeoff closes no activity: the desktop's only
   // activity close is closeView_ (the server's count is what decides "last").

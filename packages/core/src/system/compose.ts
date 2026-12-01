@@ -9,7 +9,10 @@
 import { defaultRedis } from '@aura/kv-store';
 import { getAppManager } from '../app-manager/AppManager.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
-import { AdminAudit, IDENTITY_AUDIT_ACTIONS, operatorAttribution } from '../auth/AdminAudit.js';
+import {
+  AdminAudit, IDENTITY_AUDIT_ACTIONS, INTERFACE_AUDIT_KEY, INTERFACE_AUDIT_MAXLEN, INTERFACE_REFUSAL_AUDIT_KEY, INTERFACE_REFUSAL_AUDIT_MAXLEN,
+  operatorAttribution,
+} from '../auth/AdminAudit.js';
 import { ApiKeyStore } from '../auth/ApiKeyStore.js';
 import { ClientSessionStore } from '../auth/ClientSessions.js';
 import { Authorizer } from '../auth/Authorizer.js';
@@ -94,6 +97,13 @@ export function createAuthServices(): AuthServices {
   const setupTickets: FileSetupTickets = new FileSetupTickets({ dir: defaultSetupTicketDir(), beforeClaim: auditCreatedTickets });
   const svc: AuthServices = {
     version: AUTH_SERVICES_VERSION, grants, apiKeys: new ApiKeyStore(redis), audit, authorizer,
+    // D112 (owner decision 9 A, F6): delegated interface calls and their aggregated refusals, streams of their own.
+    interfaceAudit: new AdminAudit(redis, Date.now, undefined, {
+      key: INTERFACE_AUDIT_KEY, maxlen: INTERFACE_AUDIT_MAXLEN, exactTrim: true, counted: true,
+    }),
+    interfaceRefusalAudit: new AdminAudit(redis, Date.now, undefined, {
+      key: INTERFACE_REFUSAL_AUDIT_KEY, maxlen: INTERFACE_REFUSAL_AUDIT_MAXLEN, exactTrim: true, counted: true,
+    }),
     clientSessions,
     users, identity, loginSessions, setupTickets,
     approvals: new ValkeyApprovalStore({ redis }),

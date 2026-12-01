@@ -290,6 +290,8 @@ export function kindProtocol(kind: string): string {
 
 /** Interface names are app-local; the globally unique ref is `<appId>/<name>`. */
 const INTERFACE_NAME_RE = /^[a-z][a-z0-9-]*$/;
+/** An MCP tool name (MCP spec): as auth GrantStore `INTERFACE_TOOL_RE`. */
+const INTERFACE_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
 /** Kinds whose `address` is a path on the providing app's own server: every http and ws kind but `http/host`. */
 export const INTERFACE_PATH_KINDS = new Set<string>(INTERFACE_KINDS.filter((k) => kindTransport(k) !== 'os' && k !== 'http/host'));
@@ -317,11 +319,29 @@ export const ProvidedInterfaceSchema = z.object({
   /** Pointer to a schema doc (app-relative path or URL). Descriptive only. */
   schema: z.string().optional(),
   /**
-   * Permission a consumer will be REQUIRED to hold once grants land. Advisory
-   * today: surfaced in discovery and the Settings panel, never enforced.
+   * Advisory only: surfaced in discovery and the Settings panel, never
+   * enforced, and it grants nothing. A protected interface is reached through
+   * an `interface.use` grant (D112, `delegation` below), not through this.
    */
   permission: z.string().optional(),
+  /**
+   * D112: this interface may be granted to other apps (`interface.use`), on
+   * the owner's password approval with an explicit tool list. Only on
+   * `http/mcp`. Present means the provider attests that it answers only calls
+   * the shell relays and carries the shell's relay note on every onward OS
+   * call it makes for such a caller (app-sdk `relay-context`). Absent (the
+   * default): never grantable, whatever else the manifest says.
+   *   never  tools no grant may include (enforced at request, approval and
+   *          runtime); a provider can only restrict, never widen, the
+   *          kernel's rules
+   */
+  delegation: z.object({
+    never: z.array(z.string().regex(INTERFACE_TOOL_NAME_RE, { message: 'a tool name is 1–128 letters, digits, _ - or .' })).default([]),
+  }).strict().optional(),
 }).refine(
+  (i) => i.delegation === undefined || i.kind === 'http/mcp',
+  { message: 'delegation is only for http/mcp interfaces (tool allowlists are MCP only)', path: ['delegation'] },
+).refine(
   (i) => i.kind !== 'http/host',
   { message: "http/host is not declared in provides — declare the app host in the manifest's hosts[]", path: ['kind'] },
 ).refine(

@@ -99,6 +99,15 @@ export interface AccessRule {
    * one installed: an app of the same id in another scope doesn't qualify.
    */
   systemApp?: string;
+  /**
+   * D112 (P2): a principal acting through an interface grant (identify.ts:
+   * a provider's onward call carrying a verified relay note, `via`
+   * `relay-delegation`) may take this rule's `owner` level, on a target
+   * that isn't protected (decide.ts). Absent: never, so every rule not
+   * marked here is closed to delegated calls (fail closed). The list is
+   * pinned in test/route-access-manifest.test.ts.
+   */
+  delegable?: true;
 }
 
 export const ACCESS_GUARDS = ['rule', 'app-callers', 'target-permissions'] as const;
@@ -211,6 +220,11 @@ export const ACCESS_REASONS = [
   'missing-permission', 'missing-target-permission', 'rule-denied', 'ambiguous-rule',
   // D85 A1: a principal of another Aura, refused before any role or grant rule
   'foreign-system',
+  // D112: allowed by an interface grant (the proxy upstream of a protected interface) /
+  // allowed for a provider acting for a consumer under one (a `delegable` rule)
+  'interface-grant', 'delegated',
+  // D112: refused to a principal acting through an interface grant (not delegable, or a protected target)
+  'not-delegable',
   // a further step is needed
   'approval-required', 'fresh-auth-required', 'https-required', 'operator-required',
   'policy-error',
@@ -222,6 +236,8 @@ export const ACCESS_VIAS = [
   'login-session', 'instance-token', 'api-key', 'operator-ticket',
   // a signed App Host gateway claim / a verified App Host cookie session
   'gateway', 'app-host',
+  // D112: a provider's onward call carrying a verified relay note of a granted consumer's call (identify.ts)
+  'relay-delegation',
   'referer-hint', 'instance-id-hint', 'internal', 'sse-mux',
   // a credential that isn't a valid Aura one / one that can't be checked right now
   'foreign-or-invalid', 'unverified',
@@ -318,6 +334,10 @@ export interface SurfaceDecision {
 export interface VerifiedIdentity {
   principal: AccessPrincipal;
   via: AccessVia;
+  /** D112 (P2): an instance's call carrying a verified owner-level relay note (DecideInput `auth.relayedFor`). */
+  relayedFor?: 'owner';
+  /** D112: the interface grant the access gate allowed this call by (`locals.access.grant`, the proxy). */
+  grant?: InterfaceGrantRef;
 }
 
 /** What an observation knows of its caller. Transient, never stored, and never a credential. */
@@ -420,6 +440,8 @@ export interface PolicyResource {
   sidecar?: string;
   /** The other side of an `instance-pair`. */
   peerInstanceId?: string;
+  /** `proxy-upstream`: the path the upstream receives, query included (D112: an interface's exact `address`). */
+  path?: string;
 }
 
 export interface DecideInput {
@@ -428,7 +450,16 @@ export interface DecideInput {
   resource: PolicyResource;
   transport: PolicyTransport;
   /** `via`: how the principal was established, for `credentials`. */
-  auth: { fresh: boolean; via?: AccessVia };
+  auth: {
+    fresh: boolean;
+    via?: AccessVia;
+    /**
+     * D112 (P2): the instance's call carries a verified relay note of an
+     * owner-level caller's call (identify.ts): a deputy (an app that offers
+     * `delegation`) has the owner-agent level only then.
+     */
+    relayedFor?: 'owner';
+  };
   /**
    * `enforce` (D36 fold of core's ENFORCED_PERMISSIONS): a permission core
    * only auto-grants does not count. Outside `enforce` it does, as before.
@@ -444,6 +475,37 @@ export interface DecideResult {
   reason: AccessReason;
   /** A refusal only: what it knows beyond its reason, for its answer (refusalText.ts). */
   facts?: RefusalFacts;
+  /** `interface-grant` only: the grant that let the call through (the proxy's MCP filter reads it, enforce.ts). */
+  grant?: InterfaceGrantRef;
+}
+
+/**
+ * D112: an interface grant that counts now (interfaceGrants.ts
+ * `interfaceGrantFor`), as the access decision, the proxy's MCP filter and
+ * the relay note use it. Plain data, never a credential.
+ */
+export interface InterfaceGrantRef {
+  /** `interface.use:<provider>/<interface>`. */
+  permission: string;
+  provider: string;
+  interface: string;
+  /** The interface's declared address (the exact upstream path). */
+  address: string;
+  providerInstallationId: string;
+  consumer: string;
+  consumerInstanceId: string;
+  consumerInstallationId: string;
+  /** The user the grant is for (its scope), whom the consumer instance acts for. */
+  userId: string;
+  /** The effective tools now: the approved ones minus the provider's current `delegation.never`. */
+  tools: readonly string[];
+  /** The provider's current `delegation.never`. */
+  never: readonly string[];
+  /** Null: Never. */
+  expiresAt: number | null;
+  approval?: string;
+  /** One grant record (consumer, permission, user): interfaceGrants.ts `grantKey`. */
+  key: string;
 }
 
 /**

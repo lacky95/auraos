@@ -99,7 +99,7 @@ import {
 import { PermissionManager } from '../permissions/PermissionManager.js';
 import { ContentProviderRegistry } from '../content/ContentProviderRegistry.js';
 import { InterfaceRegistry } from '../interfaces/InterfaceRegistry.js';
-import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
+import { RELAY_CLAIM_HEADER, signRelayClaim, type RelayGrant } from '../app-hosts/relayClaim.js';
 import type { InterfaceView } from '../interfaces/InterfaceRegistry.js';
 import { keymapRegistry } from '../keymap/KeymapRegistry.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
@@ -135,6 +135,13 @@ export function ownerHomeAwaitsOwnership(
 ): boolean {
   if (userId !== DEFAULT_OWNER_ID || home?.kind !== 'private' || !home.hostPath) return false;
   return stat(home.hostPath)?.uid === 0;
+}
+
+/** Stream T: why the owner's Terminal does not start while its existing Private Home is root's, and what to run. */
+export function ownershipPendingMessage(appId: string): string {
+  return `${appId}: the owner's Private Home still belongs to root, so the owner's `
+    + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
+    + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).';
 }
 
 /**
@@ -1284,7 +1291,11 @@ export class AppManager {
 
     // Pre-create the master's home (the OS's own, see scopes/home.ts). Private
     // Homes and App Homes are created lazily by the Home Resolver, owned by
-    // their identity (D65): never pre-created here as root.
+    // their identity (D65, D70): never pre-created here or by os/boot.sh as
+    // root. On a fresh install the owner's Private Home is therefore born at
+    // the owner's first Terminal start, 1000:1000 0700, and seeded as uid 1000
+    // there (startInstance → seedPrivateHome); the seed below only reaches a
+    // home that already exists.
     try {
       mkdirSync(masterHomeDir(this.dataDir), { recursive: true });
     } catch (err) {
@@ -1335,6 +1346,14 @@ export class AppManager {
     if (!existsSync(legacy)) return;
     let entries: string[];
     try { entries = readdirSync(legacy); } catch { return; }
+    // Existing data of an old install: its home is made as before (root's) and handed
+    // over only by the owner-approved ownership apply (D70), like any existing home.
+    if (entries.length && !existsSync(target)) {
+      try { mkdirSync(target, { mode: 0o700 }); } catch (err) {
+        console.warn(`[AppManager] home migration: could not create ${target}: ${(err as Error).message}`);
+        return;
+      }
+    }
     const moved: string[] = [];
     const kept:  string[] = [];
     for (const name of entries) {
@@ -2750,9 +2769,7 @@ export class AppManager {
       // @security-control terminal-root-transition
       const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
       if (!effective) {
-        throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `
-          + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
-          + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).');
+        throw new HomeDeniedError('ownership-pending', ownershipPendingMessage(appId));
       }
       if (effective !== identity) {
         console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
@@ -3819,15 +3836,28 @@ export class AppManager {
     return claim ? { [RELAY_CLAIM_HEADER]: claim } : {};
   }
 
-  relayClaim(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string }): string | null {
+  relayClaim(
+    instanceId: string,
+    call: { method: string; path: string; userId?: string; sid?: string; caller?: string; grant?: RelayGrant },
+  ): string | null {
     if (!this.instances.get(instanceId)?.sandbox) return null;
-    let key: Buffer | null = null;
-    try { key = this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { key = null; }
+    const key = this.relayKey(instanceId);
     if (!key) return null;
     return signRelayClaim(key, {
       i: instanceId, m: call.method, p: call.path,
       ...(call.userId ? { u: call.userId } : {}), ...(call.sid ? { sid: call.sid } : {}), ...(call.caller ? { c: call.caller } : {}),
+      ...(call.grant ? { g: call.grant } : {}),
     });
+  }
+
+  /**
+   * D112: the relay key of an instance's current start, for the shell to
+   * verify a note the instance sends back (app-hosts/relayClaim.ts
+   * `verifyRelayNote`). Null when it is not running or has no lifecycle token.
+   */
+  relayKey(instanceId: string): Buffer | null {
+    if (!this.instances.get(instanceId)?.sandbox) return null;
+    try { return this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { return null; }
   }
 
   /**

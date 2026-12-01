@@ -51,6 +51,16 @@ export const GRANT_INDEX_KEY = 'grant:idx';
 export const grantKey = (s: GrantSubject) => `grant:${s.kind}:${s.id}`;
 
 /**
+ * HSET `field` to `next` only while it still holds `expected`, in ONE step (Lua): a revoke
+ * (HDEL, or DEL of the emptied hash) or a re-grant between read and write is never undone,
+ * and an emptied hash is never recreated outside the index. True when written.
+ */
+const CAS_FIELD = "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then redis.call('HSET', KEYS[1], ARGV[1], ARGV[3]) return 1 end return 0";
+async function casField(r: Redis, key: string, f: string, expected: string, next: string): Promise<boolean> {
+  return (await r.eval(CAS_FIELD, 1, key, f, expected, next)) === 1;
+}
+
+/**
  * Permissions that only take effect when the owner grants them.
  * `notifications.read` (phase 5) additionally carries a read scope
  * (`GrantRecord.read`): which senders, and whether secret items count.
@@ -178,7 +188,42 @@ export function contextKeyGrantCovers(record: Pick<GrantRecord, 'permission' | '
 export function isPrivilegedPermission(p: string): boolean {
   return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p)
     || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p)
-    || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p);
+    || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p)
+    || INTERFACE_USE_PERMISSION_RE.test(p);
+}
+
+/**
+ * D112: an app's use of one protected interface of another app
+ * (`interface.use:<providerAppId>/<interfaceName>`, e.g.
+ * `interface.use:com.aura.aurashelld/shell`). One grant per consumer app,
+ * provider interface and user (scope `{kind: 'user', id}`), given only on the
+ * owner's `fresh` `interface.grant` approval. The record also carries the
+ * provider binding (`interface`), the approved tools and an expiry; whether it
+ * counts is `interfaceGrantCounts()` (auth/interfaceGrants.ts).
+ */
+export const INTERFACE_USE_PERMISSION_RE = /^interface\.use:([a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+)\/([a-z][a-z0-9-]{0,127})$/;
+export const interfaceUsePermission = (providerAppId: string, interfaceName: string): string =>
+  `interface.use:${providerAppId}/${interfaceName}`;
+/** The provider and interface an `interface.use:` permission names, or null. */
+export function parseInterfaceUsePermission(p: string): { provider: string; name: string } | null {
+  const m = INTERFACE_USE_PERMISSION_RE.exec(p);
+  return m ? { provider: m[1]!, name: m[2]! } : null;
+}
+/** An MCP tool name as a grant lists it (MCP spec: 1–128 of letters, digits, `_`, `-`, `.`). */
+export const INTERFACE_TOOL_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/**
+ * Which grants may carry an expiry (D112 Q1): a reusable extension of the
+ * grant store, opted into per permission family. Everything else keeps its
+ * "until revoked" semantics and refuses an `expiresAt`.
+ */
+export function supportsExpiry(permission: string): boolean {
+  return INTERFACE_USE_PERMISSION_RE.test(permission);
+}
+
+/** Whether a record's expiry has passed at `now` (absent or null: Never). */
+export function isGrantExpired(rec: Pick<GrantRecord, 'expiresAt'>, now: number): boolean {
+  return typeof rec.expiresAt === 'number' && rec.expiresAt <= now;
 }
 
 const SUBJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
@@ -220,6 +265,37 @@ export interface GrantRecord {
   binding?: string;
   /** A Context key grant only (D120): which keys a wildcard covers. */
   context?: ContextKeyGrant;
+  /**
+   * D112, `interface.use` only: the provider side of the binding. The
+   * consumer side is `installationId` (S1).
+   */
+  interface?: InterfaceGrantBinding;
+  /** D112, `interface.use` only: the tools the owner approved (sorted, explicit, never a wildcard). */
+  tools?: string[];
+  /**
+   * When the grant stops counting (ms since the epoch); absent or null: Never
+   * (revocable). Only where `supportsExpiry(permission)`. Enforced on every
+   * read, so it holds across restarts.
+   */
+  expiresAt?: number | null;
+  /** The approval that created this record (audit, Settings). */
+  approval?: string;
+  /** D112: the first and the latest successful use (`touch`). */
+  firstUsedAt?: number;
+  lastUsedAt?: number;
+  /** Set once `expireDue()` announced the expiry (event + audit), so it is announced once. */
+  expiredNotified?: boolean;
+}
+
+/** D112: the provider an `interface.use` grant is bound to. */
+export interface InterfaceGrantBinding {
+  /** The provider app id and interface name (as in the permission). */
+  provider: string;
+  name: string;
+  /** Only MCP interfaces carry tool allowlists (D112 Q4). */
+  kind: 'http/mcp';
+  /** The provider installation the owner approved; another installation under the same id gets nothing. */
+  providerInstallationId: string;
 }
 
 /**
@@ -241,7 +317,14 @@ export interface PermissionsChangedEvent {
   subjectKind: GrantSubjectKind;
   subjectId: string;
   permission: string;
-  change: 'granted' | 'revoked';
+  /** `expired`: an expiring grant passed its `expiresAt` (D112), announced once by `expireDue()`. */
+  change: 'granted' | 'revoked' | 'expired';
+}
+
+/** Options of the list reads. */
+export interface GrantListOptions {
+  /** Include records past their `expiresAt` (the owner's view). Default: they are left out, as for authorization. */
+  includeExpired?: boolean;
 }
 
 export class GrantError extends Error {
@@ -263,6 +346,9 @@ export function appGrantCounts(record: Pick<GrantRecord, 'appScope' | 'installat
   if (record.appScope && current.scope && record.appScope !== current.scope) return false;
   return typeof record.installationId === 'string' && record.installationId === current.installationId;
 }
+
+/** `touch()` writes `lastUsedAt` at most this often. */
+export const TOUCH_INTERVAL_MS = 60_000;
 
 /** A valid `context` of a `context.key:<selector>` grant, or a GrantError (D120). */
 function normalizeContextKeyGrant(selector: string, raw: ContextKeyGrant | undefined): ContextKeyGrant {
@@ -310,7 +396,7 @@ export class GrantStore {
       return;
     }
     if (!isPrivilegedPermission(permission)) {
-      throw new GrantError(400, `'${permission}' cannot be granted here — grantable: ${GRANTABLE_PERMISSIONS.join(', ')}, system.kv.os.<topic>.write, credential.read:<NAME>, context.read:<KEY>, home.inherit.sidecar:<template>`);
+      throw new GrantError(400, `'${permission}' cannot be granted here — grantable: ${GRANTABLE_PERMISSIONS.join(', ')}, system.kv.os.<topic>.write, credential.read:<NAME>, context.read:<KEY>, home.inherit.sidecar:<template>, interface.use:<provider>/<interface>`);
     }
     if (CONTEXT_READ_PERMISSION_RE.test(permission) && (subject.kind !== 'app' || scope.kind !== 'os')) {
       throw new GrantError(400, 'a context.read:<KEY> grant is an app\'s, OS-wide');
@@ -343,9 +429,12 @@ export class GrantStore {
       return;
     }
     const credential = CREDENTIAL_READ_PERMISSION_RE.test(permission);
-    if (credential || scope.kind === 'user') {
-      if (!credential || scope.kind !== 'user' || subject.kind !== 'app' || typeof scope.id !== 'string' || !USER_ID.test(scope.id)) {
-        throw new GrantError(400, 'a credential.read:<NAME> grant is an app\'s, for one user\'s vault');
+    const iface = INTERFACE_USE_PERMISSION_RE.test(permission);
+    if (credential || iface || scope.kind === 'user') {
+      if ((!credential && !iface) || scope.kind !== 'user' || subject.kind !== 'app' || typeof scope.id !== 'string' || !USER_ID.test(scope.id)) {
+        throw new GrantError(400, iface
+          ? 'an interface.use:<provider>/<interface> grant is an app\'s, for one user'
+          : 'a credential.read:<NAME> grant is an app\'s, for one user\'s vault');
       }
       return;
     }
@@ -367,6 +456,13 @@ export class GrantStore {
     opts: {
       by: GrantedBy; appScope?: string; installationId?: string; scope?: GrantScope;
       read?: { scope: unknown; includeSecret?: boolean }; binding?: string;
+      /** D112 `interface.use`: required; must name the permission's provider and interface. */
+      interface?: InterfaceGrantBinding;
+      /** D112 `interface.use`: required, non-empty, explicit tool names. */
+      tools?: readonly string[];
+      /** Only where `supportsExpiry(permission)`: a future time, or null/absent for Never. */
+      expiresAt?: number | null;
+      approval?: string;
       context?: ContextKeyGrant;
     },
   ): Promise<{ record: GrantRecord; changed: boolean }> {
@@ -386,6 +482,7 @@ export class GrantStore {
       && (scope.kind !== 'terminal-session' || typeof opts.binding !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(opts.binding))) {
       throw new GrantError(400, 'only a Terminal session grant can be bound to an instance life');
     }
+    const ext = this.interfaceFields(permission, opts);
     let read: ReadGrant | undefined;
     if (permission === NOTIFICATIONS_READ_PERMISSION) {
       if (!opts.read) throw new GrantError(400, `'${permission}' needs a read scope: apps, senders or all (e.g. --scope app:com.example.x)`);
@@ -406,6 +503,7 @@ export class GrantStore {
       grantedBy: opts.by,
       ...(read ? { read } : {}),
       ...(opts.binding ? { binding: opts.binding } : {}),
+      ...ext,
       ...(context ? { context } : {}),
     };
     const r = this.redis();
@@ -414,10 +512,13 @@ export class GrantStore {
     await r.multi().hset(key, field(permission, scope), JSON.stringify(record)).sadd(GRANT_INDEX_KEY, key).exec();
     const prevRec = prev ? (JSON.parse(prev) as GrantRecord) : null;
     // An app-access grant changes with every approval: the credentials of the old one end (they name its time).
+    // D112: a re-grant (renewal, expansion, narrowing) is always a change: it replaces tools,
+    // expiry and approval, and an open stream on the old record must re-check.
     const changed = !prevRec || prevRec.appScope !== record.appScope || prevRec.installationId !== record.installationId || prevRec.binding !== record.binding
       || isAppAccessPermission(permission)
       || JSON.stringify(prevRec.scope) !== JSON.stringify(record.scope)
       || JSON.stringify(prevRec.read ?? null) !== JSON.stringify(record.read ?? null)
+      || !!ext.interface
       || JSON.stringify(prevRec.context ?? null) !== JSON.stringify(record.context ?? null);
     if (changed) this.emit({ subjectKind: subject.kind, subjectId: subject.id, permission, change: 'granted' });
     return { record, changed };
@@ -473,34 +574,154 @@ export class GrantStore {
     return n;
   }
 
-  /** The grant record of one permission, or null. Read live on every check (no cache). */
-  async get(subject: GrantSubject, permission: string, scope: GrantScope = OS_SCOPE): Promise<GrantRecord | null> {
+  /**
+   * The grant record of one permission, or null. Read live on every check (no
+   * cache). A record past its `expiresAt` reads as null (D112): expiry is
+   * enforced here, on the stored time, so it holds across restarts with no timer.
+   */
+  async get(subject: GrantSubject, permission: string, scope: GrantScope = OS_SCOPE, opts: GrantListOptions = {}): Promise<GrantRecord | null> {
     permission = canonicalPermission(permission);
     const raw = await this.redis().hget(grantKey(subject), field(permission, scope));
-    return raw ? (JSON.parse(raw) as GrantRecord) : null;
+    if (!raw) return null;
+    const rec = JSON.parse(raw) as GrantRecord;
+    return !opts.includeExpired && isGrantExpired(rec, this.now()) ? null : rec;
   }
 
-  /** Every grant of one subject. */
-  async listFor(subject: GrantSubject): Promise<GrantRecord[]> {
+  /** Every grant of one subject (unexpired, unless `includeExpired`). */
+  async listFor(subject: GrantSubject, opts: GrantListOptions = {}): Promise<GrantRecord[]> {
     const all = await this.redis().hgetall(grantKey(subject));
+    const now = this.now();
     return Object.values(all).map((v) => JSON.parse(v) as GrantRecord)
+      .filter((g) => opts.includeExpired || !isGrantExpired(g, now))
       .sort((a, b) => a.permission.localeCompare(b.permission));
   }
 
-  /** Every grant in the OS. */
-  async listAll(): Promise<GrantRecord[]> {
+  /** Every grant in the OS (unexpired, unless `includeExpired`). */
+  async listAll(opts: GrantListOptions = {}): Promise<GrantRecord[]> {
     const r = this.redis();
     const keys = (await r.smembers(GRANT_INDEX_KEY)).sort();
+    const now = this.now();
     const out: GrantRecord[] = [];
     for (const k of keys) {
-      for (const v of Object.values(await r.hgetall(k))) out.push(JSON.parse(v) as GrantRecord);
+      for (const v of Object.values(await r.hgetall(k))) {
+        const g = JSON.parse(v) as GrantRecord;
+        if (opts.includeExpired || !isGrantExpired(g, now)) out.push(g);
+      }
     }
     return out;
   }
 
+  /**
+   * D112: record a successful use of a grant. Sets `firstUsedAt` once and
+   * `lastUsedAt` at most once a minute (no Valkey write per call). Returns
+   * `first: true` exactly once per record (the first-use notification), or
+   * null when there is no live record. Emits no event: rights don't change.
+   */
+  async touch(
+    subject: GrantSubject, permission: string, scope: GrantScope, at: number = this.now(),
+  ): Promise<{ first: boolean; record: GrantRecord } | null> {
+    permission = canonicalPermission(permission);
+    const r = this.redis();
+    const key = grantKey(subject);
+    const f = field(permission, scope);
+    const raw = await r.hget(key, f);
+    if (!raw) return null;
+    const rec = JSON.parse(raw) as GrantRecord;
+    if (isGrantExpired(rec, at)) return null;
+    const first = rec.firstUsedAt === undefined;
+    if (!first && rec.lastUsedAt !== undefined && at - rec.lastUsedAt < TOUCH_INTERVAL_MS) return { first, record: rec };
+    const next: GrantRecord = { ...rec, ...(first ? { firstUsedAt: at } : {}), lastUsedAt: at };
+    // Compare-and-set by value, atomically: a re-grant or revoke meanwhile wins (its record is newer, or gone).
+    if (!(await casField(r, key, f, raw, JSON.stringify(next)))) return first ? null : { first: false, record: rec };
+    return { first, record: next };
+  }
+
+  /**
+   * D112: announce every grant that passed its `expiresAt` and was not
+   * announced yet: marks it `expiredNotified`, emits `permissions:changed`
+   * `{change: 'expired'}` (open streams end) and returns it (for the audit).
+   * The record stays (Settings shows "expired") until revoked or re-granted.
+   * Idempotent; run by the shell's sweeper and at boot.
+   */
+  async expireDue(): Promise<GrantRecord[]> {
+    const r = this.redis();
+    const now = this.now();
+    const out: GrantRecord[] = [];
+    for (const key of await r.smembers(GRANT_INDEX_KEY)) {
+      for (const [f, raw] of Object.entries(await r.hgetall(key))) {
+        let rec: GrantRecord;
+        try { rec = JSON.parse(raw) as GrantRecord; } catch { continue; }
+        if (!isGrantExpired(rec, now) || rec.expiredNotified) continue;
+        const next: GrantRecord = { ...rec, expiredNotified: true };
+        if (!(await casField(r, key, f, raw, JSON.stringify(next)))) continue;
+        out.push(next);
+        this.emit({ subjectKind: rec.subject.kind, subjectId: rec.subject.id, permission: rec.permission, change: 'expired' });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Revoke every grant (any subject, scope, expired or not) that `pred`
+   * selects, e.g. every `interface.use:<provider>/…` when the provider is
+   * deleted (D112). Each emits `permissions:changed`. Returns what was removed.
+   */
+  async revokeMatching(pred: (rec: GrantRecord) => boolean): Promise<GrantRecord[]> {
+    const r = this.redis();
+    const out: GrantRecord[] = [];
+    for (const key of await r.smembers(GRANT_INDEX_KEY)) {
+      for (const raw of Object.values(await r.hgetall(key))) {
+        let rec: GrantRecord;
+        try { rec = JSON.parse(raw) as GrantRecord; } catch { continue; }
+        if (!pred(rec)) continue;
+        const removed = await this.revoke(rec.subject, rec.permission, rec.scope ?? OS_SCOPE);
+        if (removed) out.push(removed);
+      }
+    }
+    return out;
+  }
+
+  /** The D112 fields of a grant, validated; `{}` for every other permission (which refuses them). */
+  private interfaceFields(
+    permission: string,
+    opts: { interface?: InterfaceGrantBinding; tools?: readonly string[]; expiresAt?: number | null; approval?: string },
+  ): Pick<GrantRecord, 'interface' | 'tools' | 'expiresAt' | 'approval'> {
+    if (opts.expiresAt !== undefined && opts.expiresAt !== null) {
+      if (!supportsExpiry(permission)) throw new GrantError(400, `'${permission}' does not expire: it lasts until revoked`);
+      if (typeof opts.expiresAt !== 'number' || !Number.isFinite(opts.expiresAt) || opts.expiresAt <= this.now()) {
+        throw new GrantError(400, 'expiresAt must be a time in the future (ms since the epoch), or null for Never');
+      }
+    }
+    if (opts.approval !== undefined && (typeof opts.approval !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(opts.approval))) {
+      throw new GrantError(400, 'invalid approval id');
+    }
+    const target = parseInterfaceUsePermission(permission);
+    if (!target) {
+      if (opts.interface !== undefined || opts.tools !== undefined) {
+        throw new GrantError(400, 'only an interface.use grant carries an interface binding and tools');
+      }
+      return opts.approval ? { approval: opts.approval } : {};
+    }
+    const b = opts.interface;
+    if (!b || b.provider !== target.provider || b.name !== target.name || b.kind !== 'http/mcp'
+      || typeof b.providerInstallationId !== 'string' || !SUBJECT_ID.test(b.providerInstallationId)) {
+      throw new GrantError(400, `an ${permission} grant names its provider ${target.provider}, interface ${target.name}, kind http/mcp and the provider installation`);
+    }
+    const tools = [...new Set(opts.tools ?? [])].sort();
+    if (tools.length === 0 || tools.length !== (opts.tools ?? []).length || !tools.every((t) => typeof t === 'string' && INTERFACE_TOOL_RE.test(t))) {
+      throw new GrantError(400, 'an interface grant lists at least one tool, each by its exact name, once');
+    }
+    return {
+      interface: { provider: b.provider, name: b.name, kind: 'http/mcp', providerInstallationId: b.providerInstallationId },
+      tools,
+      expiresAt: opts.expiresAt ?? null,
+      ...(opts.approval ? { approval: opts.approval } : {}),
+    };
+  }
+
   /** Drop every grant of a subject (e.g. its API key was revoked). */
   async revokeAll(subject: GrantSubject): Promise<number> {
-    const recs = await this.listFor(subject);
+    const recs = await this.listFor(subject, { includeExpired: true });
     for (const rec of recs) await this.revoke(subject, rec.permission, rec.scope);
     return recs.length;
   }
@@ -515,7 +736,7 @@ export class GrantStore {
    */
   async revokeAppScope(appId: string, appScope: string): Promise<GrantRecord[]> {
     const subject: GrantSubject = { kind: 'app', id: appId };
-    const drop = (await this.listFor(subject)).filter((g) => !g.appScope || g.appScope === appScope);
+    const drop = (await this.listFor(subject, { includeExpired: true })).filter((g) => !g.appScope || g.appScope === appScope);
     for (const g of drop) await this.revoke(subject, g.permission, g.scope ?? OS_SCOPE);
     return drop;
   }

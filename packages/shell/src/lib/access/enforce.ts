@@ -48,6 +48,11 @@ import type {
  * `needs-approval`, …). Its body is the one structured error body
  * (refusalText.ts): the reason, the missing permission and the fix, as far
  * as this caller may know them.
+ *
+ * D112: an allow by an interface grant (decide.ts (a)) puts the grant on
+ * `locals.access.grant`; the proxy's MCP filter reads it there and never
+ * decides access again. A verified owner-level relay note (identify.ts)
+ * travels as `locals.access.relayedFor`.
  */
 
 export interface GateDeps extends ObserverDeps {
@@ -106,9 +111,11 @@ export function refusal(result: DecideResult, view: RefusalView = { audience: 'a
 /** Who reads a refusal (refusalText.ts): the owner, or anyone else. */
 export function refusalView(
   deps: Pick<GateDeps, 'ownerAgent' | 'mgr'>, principal: AccessPrincipal, via: string, extra: Omit<RefusalView, 'audience' | 'callerAppId' | 'scopeOf'> = {},
+  relayedFor?: 'owner',
 ): RefusalView {
   const owner = principal.kind === 'operator' || (principal.kind === 'user' && principal.role === 'owner')
-    || (principal.kind === 'instance' && via === 'instance-token' && deps.ownerAgent?.(principal) === true);
+    || (principal.kind === 'instance' && via === 'instance-token'
+      && deps.ownerAgent?.(principal, { relayedForOwner: relayedFor === 'owner' }) === true);
   const app = principal.kind === 'instance' ? principal.appId : actingInstance(principal)?.appId ?? null;
   const registry = (() => { try { return deps.mgr()?.registry; } catch { return undefined; } })();
   return {
@@ -219,7 +226,8 @@ export async function accessGate(
   if (isInternalCall(snapshot, deps.internalSecret())) return PASS;
 
   const resolved = await deps.principal(ctx.request);
-  const identity: VerifiedIdentity = { principal: resolved.principal, via: resolved.via };
+  const relayed = resolved.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {};
+  const identity: VerifiedIdentity = { principal: resolved.principal, via: resolved.via, ...relayed };
 
   // Before the gateway's early return too: the report counts the variant the body settles, never both (ambiguous).
   const read = await settleBody(manifest, info, method, facts, candidates, ctx.request);
@@ -238,7 +246,7 @@ export async function accessGate(
   const seen = identity;
   const req: CandidateRequest = {
     snapshot, principal: seen.principal as AccessPrincipal, via: seen.via,
-    surface: 'api', subject: route, method, strict: enforcing,
+    surface: 'api', subject: route, method, strict: enforcing, ...relayed,
   };
   const decideFn = createDecide(deps);
   const results = await Promise.all(candidates.map(async (c) => ({
@@ -247,9 +255,13 @@ export async function accessGate(
   })));
   // No rule at all: unclassified, refused in `enforce` (combineCandidates).
   const { result } = enforcing || results.length ? combineCandidates(results) : { result: allowed() };
-  const verdict: VerifiedIdentity = { principal: seen.principal, via: seen.via };
+  const verdict: VerifiedIdentity = {
+    principal: seen.principal, via: seen.via, ...relayed,
+    // Only an allow decided here by an interface grant carries one (never in report mode: the proxy then has no grant to filter by).
+    ...(enforcing && result.outcome === 'allow' && result.reason === 'interface-grant' && result.grant ? { grant: result.grant } : {}),
+  };
   if (result.outcome === 'allow') return { refused: null, identity: verdict, ...settled };
-  const view = refusalView(deps, seen.principal as AccessPrincipal, seen.via, { route, method });
+  const view = refusalView(deps, seen.principal as AccessPrincipal, seen.via, { route, method }, resolved.relayedFor);
   return { refused: refusal(result, view), identity: verdict, ...settled };
 }
 

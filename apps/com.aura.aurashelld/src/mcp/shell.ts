@@ -42,6 +42,7 @@ import {
 } from '../overview.ts';
 import { issueChallenge, verifyChallenge } from '../challenges.ts';
 import { LOOP_WINDOW_MS, dedupe, noteMutation, recordRead, rememberAnswer, stopMessage } from '../dedupe.ts';
+import { callerKey, isDelegatedCall } from '../caller.ts';
 
 const INSTRUCTIONS =
   'Remote control for the AuraOS shell (the desktop in the browser). Start with get_shell_overview. '
@@ -963,6 +964,8 @@ const TOOLS: OwnTool[] = [
     schema: z.object({ mode: z.enum(['on', 'off']) }),
     annotations: WRITE,
     run: async ({ mode }) => {
+      // D112: dismissing the lock screen stays with the owner (the kernel refuses it too).
+      if (mode === 'off' && isDelegatedCall()) return fail('lock_screen off is not available to a delegated caller: only the owner unlocks the screen.');
       const r = await ui<{ locked: boolean | null }>('lockScreen', { mode });
       if (r.ok) return ok({ locked: r.result.locked ?? (mode === 'on') });
       if (!noUi(r)) return fail(r.message);
@@ -1056,6 +1059,10 @@ const TOOLS: OwnTool[] = [
     }),
     annotations: KILL,
     run: async ({ process: ref, mode, challenge }) => {
+      // D112: never for a delegated caller (the kernel refuses the call and the
+      // onward stop/kill too; this refuses before a code is issued or checked).
+      if (isDelegatedCall()) return fail('stop_process is not available to a delegated caller: stopping or killing a process stays with the owner.');
+      const caller = callerKey();
       const state = await loadState();
       const procs = processes(state);
       const m = resolveProcess(procs, ref);
@@ -1064,7 +1071,7 @@ const TOOLS: OwnTool[] = [
       const p = (m as { value: typeof procs[number] }).value;
       const summary = { app: p.app, instanceId: p.instanceId, state: p.label, kind: p.kind, windows: p.activities.length };
       if (!challenge) {
-        const code = issueChallenge(p.instanceId, mode);
+        const code = issueChallenge(p.instanceId, mode, caller);
         return ok({
           challenge: code,
           process: summary,
@@ -1072,7 +1079,7 @@ const TOOLS: OwnTool[] = [
           next: `If the user agrees, call stop_process again with process="${p.instanceId}", mode="${mode}" and challenge="${code}" within 2 minutes.`,
         });
       }
-      const v = verifyChallenge(challenge, p.instanceId, mode);
+      const v = verifyChallenge(challenge, p.instanceId, mode, caller);
       if (!v.ok) {
         const why = v.reason === 'expired' ? 'has expired' : v.reason === 'mismatch' ? 'was issued for a different process or mode' : 'is not one I issued (or was already used)';
         return fail(`The challenge code ${why}. Call stop_process without a challenge to get a new one.`);
@@ -1224,11 +1231,13 @@ export function buildShellServer(): Server {
     // Reading the same thing again and again, with nothing changed in
     // between, is a loop the answers themselves cannot break — so stop
     // answering with data and say so. A mutating call clears the count.
+    // D112: every piece of state below is kept per caller (src/caller.ts).
+    const caller = callerKey();
     const readOnly = tool.annotations.readOnlyHint === true;
     if (readOnly) {
-      const { count, tripped } = recordRead(tool.name);
+      const { count, tripped } = recordRead(caller, tool.name);
       if (tripped) {
-        const msg = stopMessage(tool.name, count, Math.round(LOOP_WINDOW_MS / 1000));
+        const msg = stopMessage(caller, tool.name, count, Math.round(LOOP_WINDOW_MS / 1000));
         console.warn(`[mcp] loop brake: ${tool.name} ×${count}`);
         return { content: [{ type: 'text', text: msg }] };
       }
@@ -1242,7 +1251,7 @@ export function buildShellServer(): Server {
     // would hand back the first reset's answer and never zoom — the shell
     // stayed at 150 % while the result said 100 %. Commands always run.
     const exec = () => Promise.resolve(tool.run(args, ctx));
-    const { duplicate, result } = readOnly ? dedupe(tool.name, args, exec) : { duplicate: false, result: exec() };
+    const { duplicate, result } = readOnly ? dedupe(caller, tool.name, args, exec) : { duplicate: false, result: exec() };
     let out: CallToolResult;
     try { out = await result; }
     catch (err) { return fail(`${tool.name} failed: ${(err as Error).message}`); }
@@ -1253,7 +1262,7 @@ export function buildShellServer(): Server {
     const first = head && typeof head.text === 'string' ? head.text.split('\n')[0] ?? '' : '';
     const summary = out.structuredContent?.['summary'];
     const headline = first && !first.startsWith('{') ? first : (typeof summary === 'string' ? summary : '');
-    if (headline) rememberAnswer(tool.name, headline);
+    if (headline) rememberAnswer(caller, tool.name, headline);
     if (!duplicate) return out;
     // Same call, moments ago: hand back that answer and say so, so a model
     // that repeated itself sees it already has what it asked for.

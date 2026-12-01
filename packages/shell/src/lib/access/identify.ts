@@ -1,7 +1,7 @@
 import type {
   AccessPrincipal, AppInstance, AppManager, InstancePrincipal, OperatorPrincipal, Principal, UserPrincipal, UserRole,
 } from '@aura/core';
-import { DEFAULT_OWNER_ID, isForeignPrincipal } from '@aura/core';
+import { DEFAULT_OWNER_ID, RELAY_CLAIM_HEADER, isForeignPrincipal } from '@aura/core';
 // The file-only entry, as the CLI uses it: one subject rule on both sides.
 import { operatorRequestSubject } from '@aura/core/setup-tickets';
 import { localSystemId } from '@aura/core/system-identity';
@@ -9,6 +9,7 @@ import { isIP } from 'node:net';
 import { loadAppHostServices, type AppHostServices } from '../../../server/app-host-auth.mjs';
 import { gatewayClaimOf, ownerSsrClaimOf, ownerUiActs, ownerUiApp } from '../../../server/gateway-identity.mjs';
 import { OWNER_AGENT_APPS as OWNER_AGENT_APP_IDS, OWNER_UPSTREAM_APPS as OWNER_UPSTREAM_APP_IDS, SESSION_HOST_APPS } from '../../../server/session-hosts.mjs';
+import { declaresDelegation, resolveRelayNote, liveInterfaceGrantDeps, type InterfaceGrantDeps } from './interfaceGrants.ts';
 import type { AccessTarget, AccessVia, VerifiedIdentity } from './types.ts';
 
 /**
@@ -147,7 +148,9 @@ export type CredentialRejection =
   | 'unsupported-scheme'
   | 'credential-invalid'
   | 'instance-not-running'
-  | 'operator-ticket-invalid';
+  | 'operator-ticket-invalid'
+  /** D112 (P2): a relay note that doesn't verify, isn't in flight, or no longer matches a live grant. */
+  | 'delegation-invalid';
 
 /** Who a request can authenticate as: a core principal, or the host operator (`X-Aura-Operator`). */
 export type CallerPrincipal = Principal | OperatorPrincipal;
@@ -186,6 +189,11 @@ export interface PrincipalDeps {
     claim?(code: string, purpose: 'operator'): Promise<{ subject?: string } | null>;
     peek?(code: string, purpose: 'operator'): Promise<{ subject?: string } | null>;
   } | null;
+  /**
+   * D112: what a relay note a provider sends back is checked against
+   * (interfaceGrants.ts `resolveRelayNote`). Absent: the running shell's.
+   */
+  relayNotes?: InterfaceGrantDeps;
 }
 
 /**
@@ -353,6 +361,31 @@ function resolveOperator(request: Request, code: string, deps: PrincipalDeps): P
 }
 
 /**
+ * D112 (P2): a call that carries a relay note (`x-aura-relay`): a provider's
+ * onward OS call, sending back the note of the relayed call it serves. Only
+ * with its own instance token (never a sidecar's, a gateway call or any other
+ * credential), and only a note `resolveRelayNote` verifies: genuine (the
+ * instance's per-start key), in flight for THIS instance, bound to the same
+ * caller, installations and operation, its grant still live. Then:
+ *   owner-level note  the provider itself, `relayedFor: 'owner'`
+ *   grant note        the CONSUMER, with `delegation`, via `relay-delegation`
+ * Anything else is a 401 (`delegation-invalid`), never the provider's own rights.
+ */
+async function resolveNoted(request: Request, token: string | null, note: string, deps: PrincipalDeps): Promise<ResolvedPrincipal> {
+  if (gatewayClaimOf(request) !== null || token === null || !token.startsWith(INSTANCE_TOKEN_PREFIX)) return rejected('delegation-invalid');
+  const r = await resolveBearer(token, deps);
+  if (r.rejected || r.via !== 'instance-token' || r.principal.kind !== 'instance' || r.principal.sidecar) {
+    return r.rejected ? r : rejected('delegation-invalid');
+  }
+  let found: Awaited<ReturnType<typeof resolveRelayNote>> = null;
+  try { found = await resolveRelayNote(note, r.principal, deps.relayNotes ?? liveInterfaceGrantDeps()); } catch { found = null; }
+  if (!found) return rejected('delegation-invalid', r.principal.instanceId);
+  if (found.kind === 'owner') return { ...r, relayedFor: 'owner' };
+  const lifetime = lifetimeOf(deps, found.principal.instanceId);
+  return seen({ ...found.principal, ...(lifetime ? { lifetime } : {}), ...systemOf() }, 'relay-delegation');
+}
+
+/**
  * THE principal resolver (D36): `authenticate()` and the access observer both
  * ask it, for Astro routes and for the plain servers' surfaces alike.
  *
@@ -361,6 +394,9 @@ function resolveOperator(request: Request, code: string, deps: PrincipalDeps): P
  *                              instance, acting for the claim's session user
  *   Bearer aura1.…           → instance, acting for its `u` claim or owner;
  *     + owner SSR claim        user through that trusted system UI (D45, `ssrOwner`)
+ *     + relay note (D112)      the provider for an owner-level caller, or the
+ *                              consumer it acts for under a grant (`resolveNoted`)
+ *   relay note otherwise     → rejected
  *   Bearer aura_k1_…         → apiKey
  *   Bearer aura-sess1.…      → user (a live password session of an enabled user; role from the record)
  *   any other Authorization  → rejected
@@ -379,6 +415,8 @@ export async function resolvePrincipal(
     return seen(userPrincipal(userId, sid, role, { appId, ...(instanceId ? { instanceId } : {}) }), 'app-host');
   }
   const token = bearerToken(request);
+  const note = request.headers.get(RELAY_CLAIM_HEADER);
+  if (note !== null) return resolveNoted(request, token, note, deps);
   if (gatewayClaimOf(request) !== null) return resolveGateway(request, deps);
   if (token !== null) {
     const r = await resolveBearer(token, deps);
@@ -428,7 +466,10 @@ export function actingInstance(p: AccessPrincipal): InstancePrincipal | null {
  *                        before Phase 3). Its MCP answers only calls the shell
  *                        relays (src/mcp/serve.ts), and the shell relays an
  *                        app's call to it only for the System Terminal
- *                        (decide.ts, H2, H3). Phase 5 scopes who may call it.
+ *                        (decide.ts, H2, H3), or for an app holding an
+ *                        interface grant for its MCP (D112, decide.ts (a)).
+ *                        It offers that MCP for delegation, so it is a deputy:
+ *                        owner agent only on an owner-level note (P2).
  *
  * Their upstreams take the `owner` level only (decide.ts, H2, D89 B6): no
  * other app instance reaches them through /api/proxy, whatever its token.
@@ -460,15 +501,35 @@ export { SESSION_HOST_APPS };
  * be disabled (ValkeyUserStore `setDisabled`). An unclaimed pool member has
  * no owner and is never trusted; a member's System Terminal is an ordinary
  * instance acting for that member.
+ *
+ * D112 P2 (fail-closed deputy mode, updates D29): an app whose `provides[]`
+ * offers an interface for delegation (aurashelld first; generic, by its
+ * manifest, never by id) acts for other principals, so its bare token is no
+ * owner agent: only a call carrying a verified owner-level relay note
+ * (`relayedForOwner`, identify.ts `resolveNoted`) is. Its own lifecycle and
+ * service calls run as an ordinary app, on the permissions it declares.
  */
 export function isTrustedOwnerAgent(
-  p: InstancePrincipal, mgr: Pick<AppManager, 'isTrustedSystemCopy' | 'getInstance'> | null,
+  p: InstancePrincipal,
+  mgr: (Pick<AppManager, 'isTrustedSystemCopy' | 'getInstance'> & { getManifest?: AppManager['getManifest'] }) | null,
+  opts: { relayedForOwner?: boolean } = {},
 ): boolean {
-  if (!OWNER_AGENT_APPS.has(p.appId) || p.sidecar || !mgr) return false;
+  if (!OWNER_AGENT_APPS.has(p.appId) || p.sidecar || p.delegation || !mgr) return false;
   if (mgr.isTrustedSystemCopy(p.appId) !== true) return false;
+  if (!opts.relayedForOwner && deputy(p.appId, mgr)) return false;
   const inst = mgr.getInstance(p.instanceId) as (AppInstance & { owner?: string; inPool?: boolean }) | undefined;
   if (!inst || inst.appId !== p.appId || inst.inPool || inst.owner !== DEFAULT_OWNER_ID) return false;
   return p.userId === undefined || p.userId === DEFAULT_OWNER_ID;
+}
+
+/**
+ * P2: whether an app offers delegation (then its bare token is no owner
+ * agent). A manifest that can't be read counts as offering it (fail closed);
+ * a manager without a manifest reader (a structural fake) reads none.
+ */
+function deputy(appId: string, mgr: { getManifest?: AppManager['getManifest'] }): boolean {
+  if (!mgr.getManifest) return false;
+  try { return declaresDelegation(mgr.getManifest(appId) as Parameters<typeof declaresDelegation>[0]); } catch { return true; }
 }
 
 // ── peer addresses: report-only (D89 B7), never identity (D28 removed, B6) ──

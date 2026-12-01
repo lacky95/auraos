@@ -151,14 +151,16 @@ test('registry: every option has a title, a description, a source and the fresh 
   }
   assert.equal(core.securityOption(core.FRESH_AUTH_REQUIRE_HTTPS)?.default, false, 'D63: off by default');
   assert.deepEqual([...core.POLICY_OPTION_IDS],
-    [core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.AURA_ROOT_OPTION, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
+    [core.INTERFACE_GRANTS_OPTION, core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.AURA_ROOT_OPTION, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
       core.INFRA_PUBLIC_FALLBACK, core.INFRA_PROXY, core.INFRA_INHERIT, core.INFRA_PUBLIC_ROOTS],
-    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce');
+    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce; D112: interface-grants');
   // Stage 1b (D71, owner answer c): signed by default; main only by the owner's own fresh decision.
   assert.equal(core.securityOption(core.UPDATE_CHANNEL)?.default, 'signed');
   assert.deepEqual(core.securityOption(core.UPDATE_CHANNEL)?.values, ['signed', 'main']);
   assert.equal(core.securityOption(core.RELEASE_AUTO_UPDATE)?.source, 'reserved');
   assert.equal(core.securityOption(core.RELEASE_TRUSTED_KEYS)?.source, 'record');
+  assert.equal(core.securityOption(core.INTERFACE_GRANTS_OPTION)?.default, true, 'D112 P5: on by default (the mechanism, not a permission)');
+  assert.equal(core.securityOption(core.INTERFACE_GRANTS_OPTION)?.change, 'fresh');
   const ae = core.securityOption(core.ACCESS_ENFORCE_OPTION)!;
   assert.deepEqual([ae.source, ae.default, ae.change, ae.envStricterOnly, [...ae.values!]], ['policy', 'enforce', 'fresh', true, ['off', 'report', 'enforce']],
     'access-enforce: the owner\'s sealed policy, enforce by default, the password to change, the host only tightens');
@@ -199,7 +201,7 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
   assert.equal(option(list, 'access-profile').effectiveSource, 'reserved');
-  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['fresh-auth-require-https', 'access-enforce', 'app-root-execution', 'aura-root', 'update-channel', 'security-update-policy',
+  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['interface-grants', 'fresh-auth-require-https', 'access-enforce', 'app-root-execution', 'aura-root', 'update-channel', 'security-update-policy',
     'infra-public-fallback', 'infra-proxy', 'infra-inherit', 'infra-public-roots']);
   assert.deepEqual([option(list, 'aura-root').value, option(list, 'aura-root').effectiveSource], ['enabled', 'default']);
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);

@@ -19,10 +19,19 @@
  *      (`aura.pointerdown` from the proxy) or a shell field that had focus;
  *   5. nothing — the key is dropped rather than sprayed into the page.
  *
+ * Scope (`setScope`, lib/keyboard/dialogHost.ts): while the keyboard lives in
+ * a shell dialog (the owner dialog: approvals and passwords), only a text
+ * field inside that dialog is a target. No iframe, no pinned activity, no
+ * field outside it: a key typed there never reaches an app (D29). While the
+ * dialog carries `data-guarded` (its keyboard guard, ownerDialog.ts) every
+ * key is dropped here already, at the tap; the dialog's own listeners drop
+ * it again on delivery.
+ *
  * Singleton on `window`: the overlay script and the React island are
  * separate module instances.
  */
 import { postToFrame } from '../appFrame.ts';
+import { dialogKey } from './dialogKeys.ts';
 import { focusedNestedFrame, isHostNestedSender, onAuraChannel } from '../auraChannelShell.ts';
 
 export interface AuraKeyboardInput {
@@ -46,6 +55,9 @@ export interface AuraInputManager {
   press(key: KeySpec, modifiers?: AuraKeyboardInput['modifiers']): Promise<boolean>;
   setTargetActivity(viewId: string | null): void;
   getTargetActivity(): string | null;
+  /** Confine input to text fields inside `el` (a shell dialog); null lifts it. */
+  setScope(el: HTMLElement | null): void;
+  getScope(): HTMLElement | null;
   releaseAllKeys(): Promise<void>;
   resolveTarget(): InputTarget | null;
   subscribe(cb: (t: InputTarget | null) => void): () => void;
@@ -91,6 +103,7 @@ function shellLabel(el: HTMLElement): string {
 
 function create(): AuraInputManager {
   let pinnedViewId: string | null = null;
+  let scope: HTMLElement | null = null;
   let lastFrame: HTMLIFrameElement | null = null;
   let lastFrameAt = 0;
   let lastShell: HTMLElement | null = null;
@@ -131,7 +144,18 @@ function create(): AuraInputManager {
       `.app-slot[data-view-id="${CSS.escape(pinnedViewId)}"] iframe`);
   }
 
+  /** A shell text field inside the scope: the focused one, else the one that had focus last. */
+  function scopedTarget(s: HTMLElement): InputTarget | null {
+    const a = document.activeElement;
+    if (isEditable(a) && !inKeyboard(a) && s.contains(a)) return { kind: 'shell', element: a, label: shellLabel(a) };
+    if (lastShell?.isConnected && isEditable(lastShell) && s.contains(lastShell) && !lastShell.closest('[hidden]')) {
+      return { kind: 'shell', element: lastShell, label: shellLabel(lastShell) };
+    }
+    return null;
+  }
+
   function resolveTarget(): InputTarget | null {
+    if (scope) return scopedTarget(scope);
     const pinned = pinnedFrame();
     if (pinned) return { kind: 'iframe', frame: pinned, label: frameLabel(pinned) };
 
@@ -154,6 +178,8 @@ function create(): AuraInputManager {
   }
 
   function deliver(t: InputTarget, input: AuraKeyboardInput): boolean {
+    // Scoped: nothing leaves the dialog (a keyup of a key held before included).
+    if (scope && (t.kind !== 'shell' || !scope.contains(t.element))) return false;
     const m = input.modifiers ?? {};
     const msg = {
       type: MSG, action: input.action,
@@ -176,6 +202,8 @@ function create(): AuraInputManager {
         return postToFrame(t.frame, msg);
       }
       if (document.activeElement !== t.element) t.element.focus({ preventScroll: true });
+      // In a shell dialog (scoped): straight to the dialog's own handler, never through the receiver (D17).
+      if (scope) return dialogKey(input);
       window.postMessage(msg, location.origin);
       return true;
     } catch {
@@ -191,6 +219,8 @@ function create(): AuraInputManager {
       held.delete(id);
       return deliver(h.target, input);
     }
+    // The dialog's keyboard guard: a virtual key is a key, dropped at the tap.
+    if (scope?.hasAttribute('data-guarded')) return false;
     const t = resolveTarget();
     notify();
     if (!t) return false;
@@ -218,6 +248,16 @@ function create(): AuraInputManager {
     press,
     setTargetActivity(viewId) { pinnedViewId = viewId; notify(); },
     getTargetActivity: () => pinnedViewId,
+    setScope(el) {
+      if (el === scope) return;
+      // What is held goes up where it went down, before the scope changes.
+      const all = [...held.values()];
+      held.clear();
+      for (const h of all) deliver(h.target, { ...h.input, action: 'keyup', repeat: false });
+      scope = el;
+      notify();
+    },
+    getScope: () => scope,
     releaseAllKeys,
     resolveTarget,
     subscribe(cb) { subs.add(cb); cb(resolveTarget()); return () => subs.delete(cb); },
@@ -229,6 +269,8 @@ const SSR_STUB: AuraInputManager = {
   press: async () => false,
   setTargetActivity: () => undefined,
   getTargetActivity: () => null,
+  setScope: () => undefined,
+  getScope: () => null,
   releaseAllKeys: async () => undefined,
   resolveTarget: () => null,
   subscribe: () => () => undefined,

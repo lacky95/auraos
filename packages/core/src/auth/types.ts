@@ -67,7 +67,27 @@ export type InstancePrincipal = InstanceCaller & WithActor & WithSystem & {
    * the same id (an approval) binds this as well.
    */
   lifetime?: string;
+  /**
+   * D112: set ONLY by the shell's principal resolver, never from a request,
+   * when this is a consumer judged on a provider's onward call: the provider
+   * instance acts for this app under its `interface.use` grant (a verified
+   * relay note). The principal is the consumer; this records through whom
+   * and for which grant and operation. It is the delegation of D112, not the
+   * reserved `agent` kind and not `actor` (display only).
+   */
+  delegation?: InstanceDelegation;
 };
+
+/** D112: a provider acting for a consumer under an interface grant (see `InstancePrincipal.delegation`). */
+export interface InstanceDelegation {
+  /** The provider app and instance that made the onward call. */
+  provider: string;
+  providerInstanceId: string;
+  /** `interface.use:<provider>/<interface>`. */
+  permission: string;
+  /** The operation of the relayed call (`tools/call:<tool>`, an MCP method). */
+  operation: string;
+}
 export type ApiKeyPrincipal = ApiKeyCaller & WithActor & {
   /** The key's scopes (permission names), fixed by the owner at creation. */
   scopes: string[];

@@ -8,6 +8,12 @@
  * browser tab claims it (first claim wins, so two open tabs never both
  * create a workspace), runs it, and posts the result back here.
  *
+ * D112 (P3/P4): a command dispatched for a provider acting under an
+ * interface grant carries the server-set `constraint` param (the protected
+ * apps, lib/access/interfaceGrants.ts `uiConstraint`); the desktop refuses
+ * such a command on a protected app's window (index.astro `needView`). A
+ * `constraint` any caller sends is dropped, so only the server sets one.
+ *
  * Pinned on globalThis like keymapRegistry: the routes that dispatch, claim
  * and resolve are separate modules under Vite, and a pending command must be
  * found by all three.
@@ -43,8 +49,10 @@ class UiCommandBroker {
   dispatch(
     action: string,
     params?: Record<string, unknown>,
-    opts: { timeoutMs?: number; claimWindowMs?: number } = {},
+    opts: { timeoutMs?: number; claimWindowMs?: number; constraint?: { protectedApps: string[] } } = {},
   ): Promise<UiCommandOutcome> {
+    const { constraint: _callerSent, ...rest } = params ?? {};
+    params = opts.constraint ? { ...rest, constraint: { protectedApps: [...opts.constraint.protectedApps] } } : (params ? rest : undefined);
     const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, 100), MAX_TIMEOUT_MS);
     const claimWindowMs = opts.claimWindowMs ?? CLAIM_WINDOW_MS;
     const id = randomUUID();

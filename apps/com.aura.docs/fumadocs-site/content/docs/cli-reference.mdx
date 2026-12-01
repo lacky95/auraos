@@ -245,6 +245,9 @@ aura port expose at.oebb.opsconsole:5173 --host --sticky
 | `aura revoke caps <app> <names...>` | Remove capabilities from the app's manifest and restart its running instances. Also gone from every OS sidecar of the app. | — |
 | `aura grant\|revoke caps <app> <caps...> --template <tpl>` | Tools of a `services[]` template: every OS sidecar of it holds them at `/aura/my-tools`, capped at the app's own `tools[]`. Persistent (the app's settings overlay), works from anywhere, applied live. The app also needs the permission `sidecars.tools`; the CLI prints the `aura grant perms <app> sidecars.tools` command when it lacks it. | `--template <tpl>` |
 | `aura grant\|revoke caps <inst\|app> <caps...> --sidecar <name>` | Tools of one running OS sidecar (runtime; its template must declare `tools`). Needs the app's token: run it inside the app. Revoke removes runtime grants only. | `--sidecar <name>` |
+| `aura grant iface <app> <provider>/<interface>` | D112: ask the owner to let `<app>` use another app's protected interface (e.g. `com.aura.aurashelld/shell`). The app must declare it in `consumes[]`. The owner ticks the tools and picks the expiry in the desktop dialog with the password; the CLI waits and prints what was approved, never a token. More tools or a later expiry is a new request. | `--tools a,b` (a request; the owner may untick), `--purpose <text>` |
+| `aura revoke iface <app> <provider>/<interface>` | Revoke it (one click in the desktop); open connections end. Remove single tools in Settings → Users & Identities → Interface grants. | — |
+| `aura get grants` | Every grant the owner gave: privileged permissions and interface grants with status (`active`, `suspended`, `expired`, …), tools and expiry. | `-a <app>`, `-o wide\|json` |
 | `aura cap ...` | Manage the capability registry (below). | — |
 
 `install cap` adds a tool to the OS-wide toolchain; `grant cap` exposes it
@@ -265,7 +268,11 @@ login and no shared admin credential (`aura admin login`, `--save`,
   approve, the command sends the same request again with the approval, which
   the server uses up once.
 - **On the host** (`docker exec -it aura-shell aura …`) the host operator acts
-  directly, and `aura approve <id>` approves any pending request.
+  directly, and `aura approve <id>` approves any pending request. For an
+  interface grant (D112), `--tools a,b` approves only those of the requested
+  tools and `--expires 15m|1h|24h|7d|30d|90d|never|<date and time>` sets the
+  expiry (default: every requested tool, 24h); the server checks both against
+  the request again.
 - **Later** (D102): the owner may put a deferrable request (a grant, `aura dev
   open`, `aura secret ask`, …) on hold. In a terminal the command keeps waiting
   (Ctrl-C withdraws the request); without one (an agent) it exits with code
@@ -377,6 +384,7 @@ the owner first; the CLI waits for the decision in the desktop. See [Approvals](
 | `aura admin user grant\|revoke <user> use\|jump <app>` | Host command: let a member open and start **its own** instance of an app (`use`, `app.use:<installation>`), or jump into it (`jump`, `app.jump:<installation>`). Nothing is granted implicitly; the owner's management UIs (Settings, Nexus) are not granted to members. | — |
 | `aura admin user disable\|enable <user>` | Host command: `disable` refuses sign-in, signs the user out everywhere (logins, App Host sign-ins, screens), stops its Terminal instances and ends its jump sessions. Nothing is deleted: `enable` restores the same id, uid, Private Home and grants. The owner is never disabled. | — |
 | `aura admin user reset-password <user>` | Host command: a one-time reset code bound to that account (by id or username). | — |
+| `aura admin audit` | The audit trails, newest first. Default: the owner's changes (approvals, grant changes, revocations; about the newest 10,000 are kept). `--stream interface`: every call through an [interface grant](/docs/interfaces#protected-interfaces-and-grants) (consumer, provider, tool, user, result; never arguments or results), with how many entries the cap kept and trimmed; `--stream interface-refusals`: the refused requests, aggregated per minute with a count. The same view as Settings → Notifications & access → Audit. | `-n <limit>`, `--stream admin\|interface\|interface-refusals`, `--consumer <app>`, `--provider <app>[/<iface>]`, `--tool <name>`, `--before <id>` |
 | `aura admin security [list\|options]` | Every [security option](/docs/security-options): its value, where it comes from (default, policy, `env AURA_…`) and how to change it. | `-o json` |
 | `aura runtime ls\|show <id>` | The runtimes apps run in (container, PRoot): version and ARI, enabled, default, health checks, capabilities, settings, the apps on each and the instances to restart. | `-o json` |
 | `aura runtime default [<id>]` · `set <id> <key>=<value>` · `enable\|disable <id>` | Change the default runtime, a runtime's settings (e.g. `set proot placement=master`) or whether it is enabled. Needs your password; applies to the next start of an app. | `disable --stop-instances` |
@@ -412,9 +420,11 @@ eval "$(aura completion bash)"        # add to ~/.bashrc
 | `mounts` | `mount` | get, delete | Cross-app mounts into a container instance (`aura mount`) |
 | `ports` | `port` | get, delete | Port exposes into another app or onto the host (`aura port`) |
 | `hosts` | `host` | get | Manifest `hosts[]` entries (not served; see [App hosts](/docs/app-hosts#labels)) |
+| `interfaces` | `interface`, `iface` | get, grant, revoke | Interface Registry; `grant`/`revoke` an app's use of a protected interface (D112) |
 | `scopes` | `scope` | get | App installation scopes (system / global / user) |
 | `themes` | `theme` | get, set | Theme presets; ACTIVE marks the dark/light slot in use |
 | `permissions` | `permission`, `perms`, `perm` | get, grant, revoke | Apps' declared manifest permissions |
+| `grants` | `grant` | get | Grants the owner gave: privileged permissions and interface grants (tools, expiry, status) |
 
 Sidecars are reached through their instance: `aura exec inst <id> -c <sc>`
 and `aura logs inst <id> -c <sc>`.

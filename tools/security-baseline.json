@@ -73,13 +73,6 @@
     },
     {
       "check": "patterns/html-sink",
-      "file": "apps/com.aura.settings/src/pages/access.astro",
-      "source": "$('audit-body').innerHTML = d.entries.length ? d.entries.map((e) => `",
-      "reason": "Proven safe (review fixes, 2026-11-25): Every audit field goes through esc().",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
       "file": "apps/com.aura.settings/src/pages/context.astro",
       "source": "statusEl.innerHTML = danger",
       "reason": "Proven safe (review fixes, 2026-11-25): setStatus(): every caller builds its markup with esc() around keys, names, paths and error messages; the other values are the page's own select constants (kind, mode) and fixed `how` strings.",

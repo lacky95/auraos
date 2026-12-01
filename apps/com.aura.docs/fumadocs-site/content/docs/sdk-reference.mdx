@@ -518,6 +518,8 @@ perch on a screen edge as a tab. The full guide is [Flights](/docs/flights).
 | `context.get` | `(key: string) => Promise<string \| null>` | **(S)** A Context key the manifest declares in `context[]`; `null` when not set. Undeclared: `OsError` 403 `context-undeclared`. |
 | `approvals.request` | `(ask: { action, payload?, level?, reason? } \| { approvalId }) => Promise<{ approved, outcome, approvalId? }>` | **(B+S)** Asks the owner; the `approvalId` is a single-use grant for `X-Aura-Approval`. Creating one needs `user.confirm`. |
 | `credentials.request` | `(req: { name, label?, purpose?, scope?: 'app' \| { app } }, opts?) => Promise<{ ok: true, handle, name } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** The owner types the secret into AuraOS's dialog; you get a handle, never the value (D56). Needs `credentials.request`. |
+| `interfaces.request` | `(req: { appId, name, tools?, purpose? }, opts?) => Promise<{ ok: true, tools, expiresAt } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** D112: ask the owner to let this app use another app's protected interface (declared in `consumes[]`). The owner ticks the tools and picks the expiry (`expiresAt` null: Never) in AuraOS's dialog with the password. Never a token. Refusals (`interface-undeclared`, an unknown or never-delegable tool, grants off) are `OsError`. See [Interfaces](/docs/interfaces#protected-interfaces-and-grants). |
+| `interfaces.grantStatus` | `({ appId, name }) => Promise<{ state, tools, expiresAt?, reason? }>` | **(B+S)** This app's grant as the kernel judges it now: `active`, or why not (`none`, `expired`, `suspended`, `undeclared`, …). Display only; every call is checked on its own. |
 | `credentials.get` | `(handle: string) => Promise<string \| null>` | **(S)** The value, on your server. The first read waits for the owner's `fresh` approval, which grants `credential.read:<NAME>` until revoked. `null`: refused, unknown or revoked. |
 | `approvals.wait` / `approvals.get` | `(approvalId, opts?) => …` | **(B+S)** Wait for / read an approval this app asked for. Outcomes: `approved`, `denied` (with the owner's optional `feedback`), `expired`, `cancelled`, `blocked`, `busy`, `unavailable`; with `{ returnOnHold: true }` also `on_hold` (`heldUntil`) when the owner chose Later ([Approvals](/docs/approvals)). |
 | `approvals.cancel` | `(approvalId) => Promise<boolean>` | **(B+S)** Withdraw a request this app no longer needs. |
@@ -573,6 +575,20 @@ How a page reaches the shell. See [Building an app for App Hosts](/docs/building
 | `postToShell` | `(message) => void` | **(B)** Posts an AuraChannel message to the shell at its exact origin. |
 | `isFromShell` | `(ev: MessageEvent) => boolean` | **(B)** Whether a message came from the shell (origin and window). |
 | `AURA_RUNTIME_LOADER_JS` | `string` (`@aura/app-sdk/runtime/loader`) | Inline script for a non-Astro document head; loads `/_aura/runtime.js` on an App Host. |
+
+### Relay context (`@aura/app-sdk/relay-context`, server only)
+
+For a provider whose `provides[]` entry has `delegation` (D112): its onward OS
+calls carry the shell's relay note, so the kernel judges them as the caller.
+
+| Export | Note |
+|---|---|
+| `withRelayContext(request, fn)` | Run `fn` with the request's `x-aura-relay` note as context; inside it `osAuthHeaders()` adds the note next to the instance token on shell calls only (never a proxied path, another origin or a page). Contexts never overlap; a request without a note clears an outer one. |
+| `currentRelayNote()` | The note of the request being served, or `undefined`. |
+| `relayCallerKey()` | A per-caller key (caller, user, consumer app and instance) for state the provider keeps apart; read unverified, so it keys, never authorizes. |
+| `relayNoteOf(request)` | The well-formed inbound note, or `undefined`. |
+
+The package root never imports it, so a page bundle never loads `node:async_hooks`.
 
 ### Lifecycle (`packages/app-sdk/src/lifecycle.ts`)
 

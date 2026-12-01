@@ -153,6 +153,15 @@ export function authorizeShellMessage<E>(
 }
 
 /**
+ * The verified system Settings window itself (not a frame nested in it): the
+ * only sender whose `aura.account.*` request can be human-initiated (owner,
+ * D112: the dialog guards are skipped only for Settings plus a user gesture).
+ */
+export function isSettingsSender<E>(sender: ChannelSender<E>): boolean {
+  return sender.direct && isSystemApp(sender.frame, SETTINGS_APP_ID);
+}
+
+/**
  * Whether an approval may be shown for this sender: the app that requested it
  * (as the server recorded it) is the app in the sender's frame. An app can't
  * raise another app's request, or a Terminal agent's.
