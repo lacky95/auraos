@@ -1,5 +1,5 @@
 import * as core from '@aura/core';
-import { forgetWrittenUsers } from './desktopSession.js';
+import { holdForKernelRestart } from './desktopSession.js';
 
 /**
  * The soft restart (`/api/admin/soft-restart`, and the D116 M2 user-id migration that runs inside it):
@@ -21,14 +21,18 @@ export async function stopAppsAndRestartKernel(): Promise<
   }
   const killed: string[] = [];
   const errors: string[] = [];
-  for (const inst of tracked) {
-    try { mgr.forceKill(inst.instanceId); killed.push(inst.instanceId); }
-    catch (err) { errors.push(`${inst.instanceId}: ${(err as Error).message}`); }
-  }
-  try { await core.restartKernel(); forgetWrittenUsers(); }
-  catch (err) {
-    errors.push(`restart: ${(err as Error).message}`);
-    return { ok: false, status: 500, error: 'the kernel did not restart', killed, errors };
-  }
-  return { ok: true, killed, errors };
+  // The desktop writer holds still across the restart (the user ids may change inside it, D116 M2).
+  const resume = await holdForKernelRestart();
+  try {
+    for (const inst of tracked) {
+      try { mgr.forceKill(inst.instanceId); killed.push(inst.instanceId); }
+      catch (err) { errors.push(`${inst.instanceId}: ${(err as Error).message}`); }
+    }
+    try { await core.restartKernel(); }
+    catch (err) {
+      errors.push(`restart: ${(err as Error).message}`);
+      return { ok: false, status: 500, error: 'the kernel did not restart', killed, errors };
+    }
+    return { ok: true, killed, errors };
+  } finally { resume(); }
 }

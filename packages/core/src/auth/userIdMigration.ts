@@ -335,9 +335,34 @@ async function planKv(deps: UserIdMigrationDeps, from: string, to: string): Prom
   return { from, to, snaps, writes };
 }
 
-async function execKv(redis: Redis, pre: KvPre, apply: boolean): Promise<void> {
+/**
+ * The rollback is exact (owner): what the system wrote under the new id while it was migrated (a desktop
+ * snapshot, preferences, App Host state of a new start, …) is not part of the state before the run, so the
+ * revert deletes every key whose NAME carries the new id, except history (the keep-alias families: audit,
+ * attributions) and the captured keys (restored from their DUMPs). The new id is a fresh UUIDv7 of this run,
+ * so no other state carries it.
+ */
+async function keysOfNewId(redis: Redis, pre: KvPre): Promise<string[]> {
+  const captured = new Set(pre.snaps.map((s) => s.key));
+  const named = new RegExp(`(^|[:/@])${pre.to.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([:/@]|$)`);
+  const out: string[] = [];
+  let cursor = '0';
+  do {
+    const [next, keys] = await redis.scan(cursor, 'COUNT', 500);
+    cursor = next;
+    for (const key of keys) {
+      if (captured.has(key) || !named.test(key)) continue;
+      if (USER_ID_FAMILIES.find((f) => f.match.test(key))?.action === 'keep-alias') continue;
+      out.push(key);
+    }
+  } while (cursor !== '0');
+  return out.sort();
+}
+
+async function execKv(redis: Redis, pre: KvPre, apply: boolean, dropKeys: readonly string[] = []): Promise<void> {
   const m = redis.multi();
   restoreOps(m, pre.snaps);
+  for (const key of dropKeys) m.del(key);
   if (apply) {
     for (const w of pre.writes) {
       if (w.op === 'restore') { m.del(w.key); m.restore(w.key, w.ttl, Buffer.from(w.dump, 'base64')); }
@@ -407,8 +432,13 @@ export function userIdSteps(deps: UserIdMigrationDeps, from: string, to: string)
           approvals: await deps.approvals.cancelOpen('the owner\'s user id was migrated (D116 M2): sign in again'),
         },
       }),
-      // Ended sessions stay ended (spec §11: re-login), also after a rollback.
-      revert: async () => undefined,
+      // Ended sessions stay ended (spec §11: re-login), also after a rollback; the sessions signed in under the new
+      // id meanwhile end too (their user is gone again: the rollback is exact).
+      revert: async () => {
+        await deps.loginSessions.revokeByUser(to);
+        await deps.clientSessions.endBy({ userId: to });
+        await deps.approvals.cancelOpen('the owner\'s user-id migration was rolled back (D116 M2): sign in again');
+      },
     },
     {
       id: 'kv',
@@ -417,7 +447,7 @@ export function userIdSteps(deps: UserIdMigrationDeps, from: string, to: string)
         await execKv(redis(), pre as KvPre, true);
         return { summary: { keys: (pre as KvPre).snaps.length, writes: (pre as KvPre).writes.length } };
       },
-      revert: async (pre) => { await execKv(redis(), pre as KvPre, false); },
+      revert: async (pre) => { await execKv(redis(), pre as KvPre, false, await keysOfNewId(redis(), pre as KvPre)); },
       verify: async () => (await deps.users.isOwner(to)) && (await deps.users.resolveUserAlias(from)) === to,
     },
     storageStep(deps, from, to),

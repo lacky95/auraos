@@ -178,9 +178,18 @@ test('M2: exact rollback until finalize; finalize is validated, explicit and end
   const rep = await liveUserIdReport(deps);
   await armUserIdMigration(deps, rep.digest, OWNER);
   const { journal } = await runUserIdMigrationAtBoot(deps);
+  // While migrated, the system writes under the new id (vm6 20261201-025729: a desktop snapshot, preferences, App
+  // Host state of a new start); the history (audit) grows.
+  const to = (await users.getOwner()).id;
+  await redis.set(`user/${to}/prefs:session`, JSON.stringify({ v: 1, value: { schema: 1 } }));
+  await redis.set(`app/com.x/u/${to}:state`, 'x');
+  await redis.hset(`apphost:install:${to}:com.example.other`, 'id', 'inst-x');
+  const auditBefore = await redis.keys('audit:*');
   armUserIdRollback(deps, journal, OWNER);
   assert.equal((await runUserIdMigrationAtBoot(deps)).ran, 'rolled-back');
-  assert.deepEqual(await snapshot(), before, 'every key exactly as before');
+  assert.deepEqual(await snapshot(), before, 'every key exactly as before (also those written under the new id meanwhile)');
+  for (const k of auditBefore) assert.equal(await redis.exists(k), 1, `history kept: ${k}`);
+  assert.equal((await liveUserIdReport(deps)).digest, rep.digest, 'the dry-run digest is the one from before');
   assert.ok(existsSync(join(dataDir, 'aura/home/default/.profile')));
   await users.ensureOwnerId();
   assert.equal((await users.getOwner()).id, 'default');

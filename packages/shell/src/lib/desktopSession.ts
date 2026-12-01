@@ -122,11 +122,28 @@ const g = (): SessionGlobal => ((globalThis as { [G_KEY]?: SessionGlobal })[G_KE
 // A state made by an older module copy has no `users` yet.
 const writtenUsers = (): Set<string> => (g().users ??= new Set());
 /**
- * After a kernel restart the user ids written before may be gone (D116 M2 re-keys `default` to the owner's new id
- * inside the soft restart): forget them, so the next snapshot writes only the current owner and the instance owners
- * and never re-creates a migrated user's `prefs:session` under the old id.
+ * The soft restart (lib/kernelRestart.ts) holds the desktop writer still around the kernel restart: no pending or
+ * in-flight snapshot or member sweep may write across it, because the user ids may change inside it (D116 M2
+ * re-keys `default` to the owner's new id, and its rollback back). A write that started before would land under
+ * the old id after the migration (it re-created `user/default/prefs:session`, vm6 20261201-070115) or under the
+ * new id after the rollback, and the rollback would no longer be exact. Returns the resume: it forgets the users
+ * written before (the next snapshot writes only the current owner and the instance owners), then writes again
+ * unless something else froze the writer meanwhile.
  */
-export function forgetWrittenUsers(): void { writtenUsers().clear(); }
+export async function holdForKernelRestart(): Promise<() => void> {
+  const st = g();
+  const wasFrozen = st.frozen;
+  st.frozen = true;
+  if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+  if (st.writing) await st.writing.catch(() => undefined);
+  for (let i = 0; st.sweep?.running && i < 200; i++) await new Promise((r) => setTimeout(r, 50)); // a sweep is a few KV calls; 10 s at most
+  return () => {
+    writtenUsers().clear();
+    if (wasFrozen) return;
+    st.frozen = false;
+    scheduleSave();
+  };
+}
 // A stop runs `shutdownForSignal` as the kernel shutdown's Web Shell hook (lib/bootHooks.ts, Phase 6 K).
 
 async function withKv<T>(fn: (kv: ReturnType<typeof defaultKv>) => Promise<T>): Promise<T> {
