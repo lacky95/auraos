@@ -17,7 +17,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { composeConfigFiles, renderUpdaterScript, UPDATE_STEPS } from '../dist/updater/SelfUpdater.js';
+import { composeConfigFiles, renderUpdaterScript, shellAliasNetwork, UPDATE_STEPS } from '../dist/updater/SelfUpdater.js';
 
 /** A fake `docker`/`git`/`curl` that answers plausibly and changes nothing. */
 function stubBin(dir) {
@@ -294,4 +294,22 @@ for (const mode of ['restart', 'rebuild']) {
 
 test('a shell container name that is not a plain docker name is refused at render time', () => {
   assert.throws(() => renderUpdaterScript({ jobFile: '/j', logFile: '/l', fetchUrl: '', mode: 'restart', branch: 'main', dryRun: false, shellContainer: 'x; rm -rf /' }), /not a shell container name/);
+});
+
+// vm5 2026-12-01 (job 2026-12-01T15-32-41-058Z): the shell had joined a D107 instance network, which docker inspect
+// lists before aura-<scope>-net; the updater took "the first network", where `aura-shell` does not resolve, and the
+// restart's health probe waited out its cap while the job held the update lock.
+test('the updater joins the network on which the shell answers as aura-shell, never just the first one', () => {
+  const scoped = {
+    'aura-89def3fe-inst-com.e2e.netiso': { Aliases: [], DNSNames: ['aura-89def3fe-shell', '1748977bfe43'] },
+    'aura-89def3fe-net': { Aliases: ['aura-89def3fe-shell', 'aura-os', 'aura-shell'], DNSNames: ['aura-89def3fe-shell', 'aura-os', 'aura-shell'] },
+    'aura-89def3fe-term-default': { Aliases: [], DNSNames: ['aura-89def3fe-shell'] },
+  };
+  assert.equal(shellAliasNetwork(scoped), 'aura-89def3fe-net');
+  // Only DNSNames (newer daemons fill both; either names the alias).
+  assert.equal(shellAliasNetwork({ 'aura-a-inst-x': { DNSNames: ['x'] }, 'aura-a-net': { DNSNames: ['aura-shell'] } }), 'aura-a-net');
+  // No network carries the alias: null (probe() refuses), never a guess.
+  assert.equal(shellAliasNetwork({ 'aura-89def3fe-inst-x': { Aliases: null, DNSNames: ['aura-89def3fe-shell'] } }), null);
+  assert.equal(shellAliasNetwork(undefined), null);
+  assert.equal(shellAliasNetwork({}), null);
 });
