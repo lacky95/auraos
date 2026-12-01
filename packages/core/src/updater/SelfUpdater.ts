@@ -262,6 +262,14 @@ export const developerAheadMessage = (ahead: number, branch: string): string =>
   `Developer Mode: ${ahead} local commit(s) are not on ${branch}; the owner manages git (push or move them, then update). The updater only fast-forwards.`;
 
 const UPDATER_NAME = 'aura-updater';
+/** A docker container name the scripts may embed (the shell's own, from docker inspect). */
+const SHELL_CONTAINER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+/** The scripts' docker handle of the shell: the probed name, the legacy `aura-shell` when none is given; never an unchecked string. */
+function shellHandle(name: string | undefined): string {
+  const n = name ?? 'aura-shell';
+  if (!SHELL_CONTAINER.test(n)) throw new Error(`not a shell container name: ${JSON.stringify(n)}`);
+  return n;
+}
 
 /**
  * D121 (C11): the `--label` args of an updater or release-builder container of installation `systemId` (D-11
@@ -402,14 +410,14 @@ export class SelfUpdater {
    * container. Returns null with a reason when self-update can't work here —
    * the caller turns that into a plain message rather than a half-attempt.
    */
-  probe(): { ok: true; image: string; project: string; composeFiles: string[]; workDir: string; appDataVolume: string; network: string }
+  probe(): { ok: true; image: string; project: string; composeFiles: string[]; workDir: string; appDataVolume: string; network: string; container: string }
        | { ok: false; reason: string } {
     if (!existsSync('/var/run/docker.sock')) {
       return { ok: false, reason: 'No docker socket — self-update needs /var/run/docker.sock bound into the shell.' };
     }
     const ref = this.ownContainerRef();
     if (!ref) return { ok: false, reason: 'Could not identify the shell container.' };
-    let info: { Config?: { Image?: string; Labels?: Record<string, string> }; Mounts?: DockerMount[];
+    let info: { Name?: string; Config?: { Image?: string; Labels?: Record<string, string> }; Mounts?: DockerMount[];
                 NetworkSettings?: { Networks?: Record<string, unknown> } };
     try {
       const out = execFileSync('docker', ['inspect', '-f', '{{json .}}', ref],
@@ -440,7 +448,12 @@ export class SelfUpdater {
     // present by default or self-provisioned, never a prerequisite the user
     // has to satisfy by hand.
     const network = Object.keys(info.NetworkSettings?.Networks ?? {})[0] ?? 'bridge';
-    return { ok: true, image, project, composeFiles, workDir, appDataVolume, network };
+    // The shell's container NAME: the docker handle every updater/release script acts on (restart, inspect, stop,
+    // exec). D121 O3 names it aura-<scope>-shell; `aura-shell` is then only its DNS alias, which docker CLI
+    // commands do not resolve (L3 20261201-082533-vm5: \`aura restart os\` restarted nothing on a scoped install).
+    const container = (info.Name ?? '').replace(/^\//, '');
+    if (!SHELL_CONTAINER.test(container)) return { ok: false, reason: 'Could not resolve the shell container name.' };
+    return { ok: true, image, project, composeFiles, workDir, appDataVolume, network, container };
   }
 
   /**
@@ -614,6 +627,7 @@ export class SelfUpdater {
       project: probed.project,
       composeFiles: probed.composeFiles,
       workDir: probed.workDir,
+      shellContainer: probed.container,
     });
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
@@ -672,7 +686,7 @@ export class SelfUpdater {
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode,
       from, to, restoreSnapshot, fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
-      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir,
+      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
@@ -723,7 +737,7 @@ export class SelfUpdater {
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode: 'to-normal',
       from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
-      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, confirmInsecure: '',
+      project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container, confirmInsecure: '',
       dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
       sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
       ...(opts.infra ? { infra: opts.infra } : {}),
@@ -893,7 +907,7 @@ COMPOSE_ARGS=(); for f in "\${COMPOSE_FILES[@]}"; do COMPOSE_ARGS+=(-f "$f"); do
  */
 const ACCESS_GATE = `OWNER_PROBE=\${SHELL_URL:-http://aura-shell:3000}/api/os/context
 access_state() {
-  timeout 90 docker exec aura-shell aura admin security -o json </dev/null 2>/dev/null | node -e '
+  timeout 90 docker exec "$SHELL_CT" aura admin security -o json </dev/null 2>/dev/null | node -e '
     let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => {
       try {
         const o = JSON.parse(s).find((x) => x.id === "access-enforce");
@@ -925,7 +939,7 @@ access_gate() {
 # container did not have (stricter, kept); a limit the old one had and the new
 # one lost (a \`docker update\` value compose knows nothing of) is re-applied,
 # and a value that still differs fails the deployment gate.
-limits_of() { docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' aura-shell 2>/dev/null | sed 's/<nil>/0/g; s/<no value>/0/g'; }
+limits_of() { docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$SHELL_CT" 2>/dev/null | sed 's/<nil>/0/g; s/<no value>/0/g'; }
 OLD_LIMITS=""
 limits_lost() { # prints the indexes (1-4) the new container lost
   local i b n
@@ -947,7 +961,7 @@ limits_kept() {
     [ "$3" != 0 ] && args+=(--cpus "$(awk "BEGIN { print $3 / 1000000000 }")")
     [ "$4" != 0 ] && [ "$4" != -1 ] && args+=(--pids-limit "$4")
     say verifying "resource limits lost in the recreate (was $OLD_LIMITS, now $(limits_of)): re-applying"
-    docker update "\${args[@]}" aura-shell >/dev/null 2>&1 || true
+    docker update "\${args[@]}" "$SHELL_CT" >/dev/null 2>&1 || true
     lost=$(limits_lost)
   fi
   if [ -z "$lost" ]; then
@@ -964,7 +978,7 @@ deploy_gate() { limits_kept && access_gate; }
 # The compose files the recreated container records: the same list, in order.
 compose_files_kept() {
   local now
-  now=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' aura-shell 2>/dev/null || echo)
+  now=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$SHELL_CT" 2>/dev/null || echo)
   if [ "$now" != "$COMPOSE_LABEL" ]; then
     say verifying "compose files changed across the recreate: was '$COMPOSE_LABEL', now '$now'"
     return 1
@@ -1051,7 +1065,7 @@ fail() {
  */
 export function renderUpdaterScript(o: {
   jobFile: string; logFile: string; fetchUrl: string; mode: UpdateMode; branch: string; dryRun: boolean;
-  project?: string; composeFiles?: string[]; workDir?: string; composeUrl?: string | null;
+  project?: string; composeFiles?: string[]; workDir?: string; composeUrl?: string | null; shellContainer?: string;
 }): string {
   return updaterScript({
     composeUrl: COMPOSE_PLUGIN_URL,
@@ -1070,6 +1084,8 @@ export function renderUpdaterScript(o: {
 function updaterScript(o: {
   jobFile: string; logFile: string; fetchUrl: string; mode: UpdateMode; branch: string; dryRun: boolean;
   project: string; composeFiles: string[]; workDir: string;
+  /** The shell's container name (probe(); D121 aura-<scope>-shell), the scripts' docker handle; default the legacy aura-shell. */
+  shellContainer?: string;
   /** The compose plugin URL without its architecture suffix; null = refused (infra-public-fallback=deny). */
   composeUrl: string | null;
 }): string {
@@ -1090,6 +1106,7 @@ FROM_REV=none
 TO_REV=none
 DRY=${dry}
 PROJECT=${JSON.stringify(o.project)}
+SHELL_CT=${JSON.stringify(shellHandle(o.shellContainer))}
 ${composeVars(o.composeFiles)}
 # The public, minimal health probe (the route access manifest allows it
 # without a credential; /api/os/about is the owner's).
@@ -1235,12 +1252,12 @@ finish_ok() {
   if [ "$MODE" = "update" ]; then
     say done "updated to \${TO_REV:0:12} and healthy"
   else
-    say done "$MODE finished — aura-shell is up and healthy"
+    say done "$MODE finished — $SHELL_CT is up and healthy"
   fi
 }
 ping_ok() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$HEALTH" 2>/dev/null)" = 200 ]; }
-shell_running() { [ "$(docker inspect -f '{{.State.Running}}' aura-shell 2>/dev/null || echo false)" = true ]; }
-shell_log_size() { docker logs aura-shell 2>&1 | wc -c | tr -d ' '; }
+shell_running() { [ "$(docker inspect -f '{{.State.Running}}' "$SHELL_CT" 2>/dev/null || echo false)" = true ]; }
+shell_log_size() { docker logs "$SHELL_CT" 2>&1 | wc -c | tr -d ' '; }
 
 # Wait for the new shell, distinguishing "slow" from "stuck":
 #   • answers 200                        → healthy, done
@@ -1273,14 +1290,14 @@ healthy() {
       else
         stalled=$(( stalled + 1 ))
         if [ "$stalled" -ge "$STALL_LIMIT" ]; then
-          say verifying "no output from aura-shell for $(( STALL_LIMIT * POLL / 60 ))m and still not answering — treating as stuck"
+          say verifying "no output from $SHELL_CT for $(( STALL_LIMIT * POLL / 60 ))m and still not answering — treating as stuck"
           return 1
         fi
       fi
     else
       gone=$(( gone + 1 ))
       if [ "$gone" -ge "$GONE_LIMIT" ]; then
-        say verifying "aura-shell is not running $(( GONE_LIMIT * POLL ))s after the rebuild — treating as failed"
+        say verifying "$SHELL_CT is not running $(( GONE_LIMIT * POLL ))s after the rebuild — treating as failed"
         return 1
       fi
     fi
@@ -1291,14 +1308,14 @@ healthy() {
 if [ "$MODE" = "restart" ]; then
   for k in compose build recreate rollback; do step "$k" skipped "restart only"; done
   step restart running
-  say building "restarting aura-shell"
-  OLD_STARTED=$(docker inspect -f '{{.State.StartedAt}}' aura-shell 2>/dev/null || echo none)
+  say building "restarting $SHELL_CT"
+  OLD_STARTED=$(docker inspect -f '{{.State.StartedAt}}' "$SHELL_CT" 2>/dev/null || echo none)
   OLD_LIMITS=$(limits_of)
-  if ! docker restart aura-shell >/dev/null 2>&1; then
+  if ! docker restart "$SHELL_CT" >/dev/null 2>&1; then
     step restart failed "docker restart failed"
-    fail "could not restart aura-shell"
+    fail "could not restart $SHELL_CT"
   fi
-  NEW_STARTED=$(docker inspect -f '{{.State.StartedAt}}' aura-shell 2>/dev/null || echo none)
+  NEW_STARTED=$(docker inspect -f '{{.State.StartedAt}}' "$SHELL_CT" 2>/dev/null || echo none)
   if [ "$NEW_STARTED" = "$OLD_STARTED" ]; then
     step restart failed "container start time unchanged"
   else
@@ -1308,13 +1325,13 @@ if [ "$MODE" = "restart" ]; then
   say verifying "waiting for the shell to come back"
   if healthy; then
     step verify done "answered after the restart"
-    if ! deploy_gate; then fail "aura-shell restarted but failed the deployment gate (resource limits or access policy)"; fi
+    if ! deploy_gate; then fail "$SHELL_CT restarted but failed the deployment gate (resource limits or access policy)"; fi
     step complete done "restart finished"
-    say done "aura-shell restarted, healthy and enforcing"
+    say done "$SHELL_CT restarted, healthy and enforcing"
     exit 0
   fi
   step verify failed "no response after the restart"
-  fail "aura-shell did not come back after the restart"
+  fail "$SHELL_CT did not come back after the restart"
 fi
 
 # rebuild and update share everything from here down.
@@ -1324,7 +1341,7 @@ if ! ensure_compose; then
   fail "docker compose is unavailable and could not be downloaded — cannot rebuild."
 fi
 for f in "\${COMPOSE_FILES[@]}"; do
-  [ -f "$f" ] || fail "compose file $f (recorded on aura-shell) is not readable here — refusing to recreate without it"
+  [ -f "$f" ] || fail "compose file $f (recorded on $SHELL_CT) is not readable here — refusing to recreate without it"
 done
 step compose done "$(docker compose version --short 2>/dev/null || echo available); files: $COMPOSE_LABEL"
 
@@ -1332,11 +1349,11 @@ step compose done "$(docker compose version --short 2>/dev/null || echo availabl
 # turns "compose exited 0" into "the master container was really replaced" —
 # a compose run can succeed and leave an unchanged container (nothing to do),
 # which would otherwise be reported as a successful recreate.
-OLD_ID=$(docker inspect -f '{{.Id}}' aura-shell 2>/dev/null || echo none)
+OLD_ID=$(docker inspect -f '{{.Id}}' "$SHELL_CT" 2>/dev/null || echo none)
 OLD_LIMITS=$(limits_of)
 
 step build running
-say building "[$MODE] rebuilding the image and recreating aura-shell — this blocks until the build finishes, so no rollback can interrupt it (kills the old shell at the end)"
+say building "[$MODE] rebuilding the image and recreating $SHELL_CT — this blocks until the build finishes, so no rollback can interrupt it (kills the old shell at the end)"
 if ! rebuild; then
   step build failed "compose build/up failed"
   if [ "$MODE" != "update" ]; then
@@ -1361,9 +1378,9 @@ fi
 fi
 
 step build done
-NEW_ID=$(docker inspect -f '{{.Id}}' aura-shell 2>/dev/null || echo none)
+NEW_ID=$(docker inspect -f '{{.Id}}' "$SHELL_CT" 2>/dev/null || echo none)
 if [ "$NEW_ID" = none ]; then
-  step recreate failed "aura-shell is not present after the rebuild"
+  step recreate failed "$SHELL_CT is not present after the rebuild"
 elif [ "$NEW_ID" = "$OLD_ID" ]; then
   # Same container: compose decided nothing changed. The new code is on disk
   # but is NOT running, so say so instead of implying a restart happened.
@@ -1445,6 +1462,8 @@ interface ReleaseScriptInput {
   jobFile: string; logFile: string; jobId: string; mode: UpdateMode;
   from: string; to: string; restoreSnapshot: string | null; fromImage: string; toImage: string;
   project: string; composeFiles: string[]; workDir: string; confirmInsecure: string;
+  /** The shell's container name (probe(); D121 aura-<scope>-shell), the script's docker handle; default the legacy aura-shell. */
+  shellContainer?: string;
   /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
@@ -1501,6 +1520,7 @@ RELEASE_CTL=${JSON.stringify(o.releaseCtl ?? '/os/release-ctl.sh')}
 SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
 PROJECT=${JSON.stringify(o.project)}
+SHELL_CT=${JSON.stringify(shellHandle(o.shellContainer))}
 ${composeVars(o.composeFiles)}
 WS=${JSON.stringify(o.workDir)}
 POLL=${o.poll ?? 5}
@@ -1514,8 +1534,8 @@ ${ACCESS_GATE}
 act() { node "$ACT" "$@" --data "$DATA" 2>>"$LOGFILE"; }
 field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(v==null?"":String(v));}catch{}})' "$1"; }
 ping_ok() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$HEALTH" 2>/dev/null)" = 200 ]; }
-shell_running() { [ "$(docker inspect -f '{{.State.Running}}' aura-shell 2>/dev/null || echo false)" = true ]; }
-running_image() { docker inspect -f '{{.Config.Image}}' aura-shell 2>/dev/null || echo none; }
+shell_running() { [ "$(docker inspect -f '{{.State.Running}}' "$SHELL_CT" 2>/dev/null || echo false)" = true ]; }
+running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null || echo none; }
 
 # Start the master container on the release the pointer names. compose.env has
 # one writer, the image's os/release-ctl.sh (stream L): "env <id>" for the
@@ -1535,7 +1555,7 @@ start_shell() {
   local img="$1" id="$2"
   if [ "$MODE" = "to-normal" ]; then
     # The stopped container goes (its apps keep running and are adopted), then the layout's own compose.
-    docker rm -f aura-shell >/dev/null 2>&1 || true
+    docker rm -f "$SHELL_CT" >/dev/null 2>&1 || true
     if [ "$id" = developer ]; then
       # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
       (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
@@ -1548,7 +1568,7 @@ start_shell() {
   if [ -n "$img" ] && [ "$(running_image)" != "$img" ]; then
     ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
   else
-    docker start aura-shell >/dev/null 2>&1
+    docker start "$SHELL_CT" >/dev/null 2>&1
   fi
 }
 
@@ -1564,7 +1584,7 @@ wait_healthy() {
     if [ "$code" = 0 ] && ping_ok; then return 0; fi
     if [ "$code" = 1 ]; then HEALTH_REASON=$(printf '%s' "$verdict" | field failed); return 1; fi
     if shell_running; then gone=0; else gone=$(( gone + 1 )); fi
-    if [ "$gone" -ge 6 ]; then HEALTH_REASON="aura-shell is not running"; return 1; fi
+    if [ "$gone" -ge 6 ]; then HEALTH_REASON="$SHELL_CT is not running"; return 1; fi
     now=$(date +%s)
     if [ $(( now - started )) -ge "$BUDGET" ]; then
       HEALTH_REASON="not healthy after \${BUDGET}s; waiting for: $(printf '%s' "$verdict" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write((JSON.parse(s).waiting||[]).join(", ")||"the health probe")}catch{process.stdout.write("the health probe")}})')"
@@ -1621,29 +1641,29 @@ step verify done "$TO: $(printf '%s' "$V" | field provenance)"
 
 step stop running
 say building "stopping the kernel (apps keep running and are adopted)"
-docker stop -t 15 aura-shell >/dev/null 2>&1 || true
-if shell_running; then step stop failed "aura-shell still running"; fail "could not stop aura-shell"; fi
+docker stop -t 15 "$SHELL_CT" >/dev/null 2>&1 || true
+if shell_running; then step stop failed "$SHELL_CT still running"; fail "could not stop $SHELL_CT"; fi
 step stop done
 
 if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
   step snapshot running
-  S=$(act snapshot --from "$FROM" --to "$TO" --job "$ID") || { step snapshot failed "$(printf '%s' "$S" | field error)"; docker start aura-shell >/dev/null 2>&1; fail "the data snapshot failed; nothing was switched: $(printf '%s' "$S" | field error)"; }
+  S=$(act snapshot --from "$FROM" --to "$TO" --job "$ID") || { step snapshot failed "$(printf '%s' "$S" | field error)"; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the data snapshot failed; nothing was switched: $(printf '%s' "$S" | field error)"; }
   SNAP=$(printf '%s' "$S" | field id)
   setrev snapshot "$SNAP"
   step snapshot done "$SNAP"
   step switch running
   if [ "$MODE" = "to-normal" ]; then
-    P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start aura-shell >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
+    P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
     printf 'normal\n' > "$MODE_FILE"
   else
-    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start aura-shell >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
+    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
   fi
   step switch done "$FROM → $TO (writes held)"
   step restore skipped "a release activation keeps the data"
 else
   step snapshot skipped "a rollback takes no new snapshot"
   step switch running
-  P=$(act revert --job "$ID") || { step switch failed "$(printf '%s' "$P" | field error)"; docker start aura-shell >/dev/null 2>&1; fail "the rollback switch failed: $(printf '%s' "$P" | field error)"; }
+  P=$(act revert --job "$ID") || { step switch failed "$(printf '%s' "$P" | field error)"; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the rollback switch failed: $(printf '%s' "$P" | field error)"; }
   step switch done "$FROM → $TO"
   # A rollback never boots held: this also ends an abandoned activation's hold.
   act release-hold >/dev/null
@@ -1703,7 +1723,7 @@ fi
 step rollback running
 setrev error "$HEALTH_REASON"
 say rolling-back "$TO failed before accepting writes ($HEALTH_REASON) — restoring $FROM and its data"
-docker stop -t 15 aura-shell >/dev/null 2>&1 || true
+docker stop -t 15 "$SHELL_CT" >/dev/null 2>&1 || true
 if [ "$MODE" = "to-normal" ]; then
   act abandon-first --job "$ID" >/dev/null || { step rollback failed "pointer not set aside"; fail "the fallback to the Developer layout could not set the first pointer aside (manual attention)"; }
   printf 'developer\n' > "$MODE_FILE"

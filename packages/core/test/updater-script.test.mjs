@@ -32,8 +32,9 @@ function stubBin(dir) {
   // STUB_LABEL: the config_files label of the recreated container;
   // STUB_ARGS: where each compose invocation's arguments are appended.
   write('docker', `
+[ -n "\${STUB_DOCKER_LOG:-}" ] && echo "$*" >> "$STUB_DOCKER_LOG"
 case "$*" in
-  *"exec aura-shell aura admin security"*) printf %s "$STUB_ACCESS" ;;
+  "exec \${STUB_SHELL:-aura-shell} aura admin security"*) printf %s "$STUB_ACCESS" ;;
   *"{{.HostConfig.Memory}}"*)      if [ -f /tmp/rebuilt ] && [ ! -f /tmp/updated ]; then echo "\${STUB_LIMITS_AFTER:-$STUB_LIMITS}"; else echo "$STUB_LIMITS"; fi ;;
   update*)                         echo "$*" >> /tmp/limits-updates; [ -n "\${STUB_UPDATE_FAILS:-}" ] && exit 1; touch /tmp/updated ;;
   *"com.docker.compose.project.config_files"*) printf %s "\${STUB_LABEL:-}" ;;
@@ -67,11 +68,12 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [] } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
   const composeFiles = files.map((f) => join(work, f));
   for (const f of composeFiles) if (!missing.some((m) => f.endsWith(m))) writeFileSync(f, 'services: {}\n');
   const argsFile = join(work, 'compose-args');
+  const dockerLog = join(work, 'docker-calls');
   const jobFile = join(work, 'job.json');
   const logFile = join(work, 'job.log');
   // Seed the job the way SelfUpdater.start() does: `action` records which
@@ -86,6 +88,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
 
   const script = renderUpdaterScript({
     jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
+    ...(shellContainer ? { shellContainer } : {}),
   });
   const scriptFile = join(work, 'run.sh');
   writeFileSync(scriptFile, script);
@@ -99,7 +102,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   try {
     execFileSync('bash', [scriptFile], {
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-      env: { ...process.env, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_DOCKER_LOG: dockerLog, ...(shellContainer ? { STUB_SHELL: shellContainer } : {}), STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env, PATH: `${bin}:${process.env.PATH}` },
     });
   } catch (err) {
     status = err.status ?? 1;
@@ -107,10 +110,12 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   const job = JSON.parse(readFileSync(jobFile, 'utf-8'));
   let composeArgs = '';
   try { composeArgs = readFileSync(argsFile, 'utf-8'); } catch { /* compose never ran */ }
+  let dockerCalls = '';
+  try { dockerCalls = readFileSync(dockerLog, 'utf-8'); } catch { /* docker never ran */ }
   let limitUpdates = '';
   try { limitUpdates = readFileSync('/tmp/limits-updates', 'utf-8'); } catch { /* none */ }
   rmSync(work, { recursive: true, force: true });
-  return { status, job, composeFiles, composeArgs, limitUpdates, step: (k) => job.steps.find((s) => s.key === k) };
+  return { status, job, composeFiles, composeArgs, limitUpdates, dockerCalls, step: (k) => job.steps.find((s) => s.key === k) };
 }
 
 for (const mode of ['update', 'rebuild', 'restart']) {
@@ -271,4 +276,22 @@ test('limits: compose adding a limit the old container lacked is stricter and ke
   const r = runMode('restart');
   assert.equal(r.status, 0);
   assert.equal(r.step('limits').status, 'done');
+});
+
+// D121 O3: the shell is the container aura-<scope>-shell; `aura-shell` is only its DNS alias, which docker CLI commands
+// do not resolve. Every docker handle in the script is the probed name (L3 20261201-082533-vm5: a restart restarted nothing).
+for (const mode of ['restart', 'rebuild']) {
+  test(`scoped shell (D121): ${mode} acts on the probed container name, never on the alias aura-shell`, () => {
+    const { status, job, dockerCalls } = runMode(mode, { shellContainer: 'aura-0e39b142-shell' });
+    assert.equal(status, 0, `script exited ${status}`);
+    assert.equal(job.phase, 'done', JSON.stringify(job.log ?? []).slice(-400));
+    const calls = dockerCalls.split('\n').filter(Boolean);
+    assert.ok(calls.some((c) => / aura-0e39b142-shell$/.test(c) || /^(restart|exec) aura-0e39b142-shell\b/.test(c)), calls.join('\n'));
+    if (mode === 'restart') assert.ok(calls.includes('restart aura-0e39b142-shell'), calls.join('\n'));
+    assert.deepEqual(calls.filter((c) => /(^|\s)aura-shell(\s|$)/.test(c)), [], 'no docker call names the alias aura-shell');
+  });
+}
+
+test('a shell container name that is not a plain docker name is refused at render time', () => {
+  assert.throws(() => renderUpdaterScript({ jobFile: '/j', logFile: '/l', fetchUrl: '', mode: 'restart', branch: 'main', dryRun: false, shellContainer: 'x; rm -rf /' }), /not a shell container name/);
 });

@@ -283,3 +283,17 @@ test('release: an enforcing release passes the gate; the owner\'s sealed report 
   assert.equal(owner.status, 0);
   assert.match(owner.log, /WARNING: the access policy is NOT enforced/);
 });
+
+// D121 O3: every docker handle of the release script is the probed shell container (aura-<scope>-shell); the
+// DNS alias aura-shell stays only in URLs (the health probe), never as a docker CLI argument.
+test('scoped shell (D121): the release script stops/starts/inspects the probed container, never the alias', () => {
+  const s = renderReleaseScript({
+    jobFile: '/j.json', logFile: '/j.log', jobId: JOB, mode: 'release', from: AID, to: BID, restoreSnapshot: null,
+    fromImage: 'x', toImage: 'y', confirmInsecure: '', shellContainer: 'aura-0e39b142-shell',
+  });
+  assert.match(s, /^SHELL_CT="aura-0e39b142-shell"$/m);
+  const handles = s.split('\n').filter((l) => /\bdocker\b/.test(l) && /(^|[\s'"])aura-shell([\s'"]|$)/.test(l));
+  assert.deepEqual(handles, [], 'no docker command names aura-shell');
+  assert.match(s, /docker stop -t 15 "\$SHELL_CT"/);
+  assert.throws(() => renderReleaseScript({ jobFile: '/j', logFile: '/l', jobId: JOB, mode: 'release', from: AID, to: BID, restoreSnapshot: null, fromImage: 'x', toImage: 'y', confirmInsecure: '', shellContainer: '$(id)' }), /not a shell container name/);
+});
