@@ -67,7 +67,6 @@ import { removeSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
 import { AdminAudit } from '../auth/AdminAudit.js';
 import { runUserIdMigrationAtBoot, userIdMigrationReidentifyRefusal } from '../auth/userIdMigration.js';
-import { defaultRedis } from '@aura/kv-store';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
 import { RuntimeRegistry } from '../runtimes/registry.js';
