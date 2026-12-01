@@ -28,7 +28,7 @@ import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import { moduleFeatures, requireRootSession, requireSessionFeatures, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
 import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPolicyValue, securityPolicyValueFor, type SecurityPolicy } from '../security/options.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/index.js';
-import { infraEnvFor } from '../runtimes/index.js';
+import { DOCKER_SOCKET_PATH, infraEnvFor } from '../runtimes/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 import { ExecBridgeError, MASTER_TARGET, type SessionCaller, type SessionContext } from './ExecBridge.js';
 import { AURA_ROOT_OPTION, type RootBinding } from './rootTabs.js';
@@ -565,7 +565,7 @@ export interface RootSessionPlan {
  * socket. Masked in the session's own mount namespace (the master's own view is untouched).
  */
 export function masterMasks(dataDir: string): string[] {
-  return [dataDir, '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock'];
+  return [dataDir, '/run/context', '/run/secrets', DOCKER_SOCKET_PATH, '/run/docker.sock'];
 }
 
 /** What a session context is asked for: a new session (optionally detachable) or the re-authorization of a reattach. */

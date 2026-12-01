@@ -610,7 +610,8 @@ test('every .mjs surface asks the one surface gate', () => {
   assert.match(hosts, /hostGate\(route, req, 'app-hosts', req\.method\)/);
   assert.match(hosts, /hostGate\(route, req, mux \? 'sse-mux' : 'app-hosts', 'UPGRADE'\)/);
   assert.match(hosts, /surfaceGate\(\{ subject: 'vite-dev-server'/);
-  assert.match(src('exec-bridge.mjs'), /deps\.decide\(\{ subject: SUBJECT, method: 'UPGRADE', instanceId, identity \}\)/, 'the exec bridge decides in every mode');
+  // D116 §2.2: the master target is decided without an instance (the owner rule only); every other target with it.
+  assert.match(src('exec-bridge.mjs'), /deps\.decide\(\{ subject: SUBJECT, method: 'UPGRADE', \.\.\.\(master \? \{\} : \{ instanceId \}\), identity \}\)/, 'the exec bridge decides in every mode');
 });
 
 test('no route keeps its own guard (D36)', () => {
