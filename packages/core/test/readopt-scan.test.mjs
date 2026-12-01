@@ -293,5 +293,5 @@ test('adopting a survivor on a port another instance holds says so (and keeps bo
   const warn = console.warn; console.warn = (m) => warned.push(String(m));
   try { assert.equal(await adopt(), true); } finally { console.warn = warn; }
   assert.ok(fake.instances.has('io.ex.board') && fake.ports.isInUse(4002));
-  assert.ok(warned.some((m) => /io\.ex\.board on port 4002, which com\.aura\.browser holds too/.test(m)), warned.join('\n'));
+  assert.ok(warned.some((m) => /io\.ex\.board on port 4002, which com\.aura\.webviewer holds too/.test(m)), warned.join('\n'));
 });
