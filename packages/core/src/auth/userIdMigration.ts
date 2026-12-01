@@ -515,18 +515,19 @@ export async function userIdFinalizeReport(deps: UserIdMigrationDeps, journal: s
   const redis = deps.redis();
   let parked = 0;
   let legacyNamed = 0;
+  const legacyKeys: string[] = [];
   for await (const k of scanValkeyKeys(redis as never)) {
     if (k.key.startsWith(LEGACY_PARK_PREFIX)) { parked++; continue; }
     const why = candidateWhy(k, from);
     const fam = why ? USER_ID_FAMILIES.find((f) => f.match.test(k.key)) : undefined;
-    if (why && (!fam || keyPlanOf(fam, why) !== 'keep')) legacyNamed++;
+    if (why && (!fam || keyPlanOf(fam, why) !== 'keep')) { legacyNamed++; if (legacyKeys.length < 20) legacyKeys.push(k.key); }
   }
   const ownerRaw = await redis.get(OWNER_INDEX_KEY);
   const checks = [
     { check: 'journal applied', ok: j.state === 'applied' },
     { check: `the owner index names ${to} and its record verifies as the owner`, ok: (await deps.users.isOwner(to)) && ownerRaw === deps.users.ownerIndexEntry(to) },
     { check: `the sealed alias ${from} -> ${to} verifies`, ok: (await deps.users.resolveUserAlias(from)) === to },
-    { check: `no live key names ${from} outside history`, ok: legacyNamed === 0 },
+    { check: `no live key names ${from} outside history${legacyNamed ? ` (${legacyNamed}: ${legacyKeys.join(', ')}${legacyNamed > legacyKeys.length ? ', …' : ''})` : ''}`, ok: legacyNamed === 0 },
     { check: `no storage directory of ${from} is left`, ok: legacyStoragePaths(from, appHomeInstallations(deps.dataDir)).every((p) => !existsSync(join(deps.dataDir, p))) },
   ];
   return { journal: j.id, from, to, checks, parkedKeys: parked };
