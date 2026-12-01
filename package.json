@@ -1,6 +1,6 @@
 {
   "name": "aura",
-  "version": "0.0.67",
+  "version": "0.0.71",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.18.0",
