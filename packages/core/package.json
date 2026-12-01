@@ -26,6 +26,10 @@
       "import": "./dist/system/systemIdentity.js",
       "types": "./dist/system/systemIdentity.d.ts"
     },
+    "./runtime-master": {
+      "import": "./dist/runtimes/container/master.js",
+      "types": "./dist/runtimes/container/master.d.ts"
+    },
     "./logger": {
       "import": "./dist/logger.js",
       "types": "./dist/logger.d.ts"

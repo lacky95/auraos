@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap flight
 
 ## Public contract
 
-- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`.
+- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `runtime-master` (D121 OQ-7 master target resolver), `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`.
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, a cross-module import targets the other module's `index.ts`, a leaf (`types.ts`, `contracts.ts`, `keys.ts`, `ari.ts`) or a declared contract leaf (`CONTRACT_LEAVES` in `tools/dep-check.mjs`); Foundation is imported directly. The rest is baselined (Phase 8).
 - **Module files** (contract, keys, events, invariants): `src/auth/`, `src/approvals/`, `src/nexus/`, `src/app-hosts/`, `src/app-manager/`, `src/runtimes/` each have an `AGENTS.md`.
