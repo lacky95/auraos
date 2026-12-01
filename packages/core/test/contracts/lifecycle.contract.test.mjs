@@ -419,6 +419,26 @@ async function dropAfterGrace(engine, id) {
   await engine.reconcileInstances();
 }
 
+contractCase('restart-keeps-mount-declarations', 'a restart stop detaches the binds but keeps the mount declarations (reapply restores them); any other stop forgets them', async () => {
+  const t = await exitEngine('single');
+  const calls = [];
+  const real = t.engine.mounts;
+  t.engine.mounts = new Proxy(real, { get: (o, k) => {
+    if (k === 'removeAll' || k === 'forget') return (id) => { calls.push([k, id]); return o[k](id); };
+    const v = o[k]; return typeof v === 'function' ? v.bind(o) : v;
+  } });
+  const log = console.log; const warn = console.warn; console.log = console.warn = () => {};
+  try {
+    const a = await t.engine.start(EXIT_APP);
+    await t.engine.stop(a, { reason: 'restart' });
+    assert.deepEqual(calls, [['removeAll', a]], 'restart: binds detached, declarations kept');
+    calls.length = 0;
+    const b = await t.engine.start(EXIT_APP);
+    await t.engine.stop(b);
+    assert.deepEqual(calls, [['forget', b]], 'a user stop forgets');
+  } finally { console.log = log; console.warn = warn; }
+});
+
 for (const mode of ['single', 'multi']) {
   contractCase(`exit-cycles-${mode}`, `exit paths (${mode}): ${EXIT_CYCLES} cycles of each exit kind over a one-port range release the port and every per-instance resource; the next start succeeds`, async () => {
     const t = await exitEngine(mode);

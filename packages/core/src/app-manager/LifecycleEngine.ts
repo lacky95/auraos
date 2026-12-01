@@ -2008,7 +2008,11 @@ export class LifecycleEngine {
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onDestroy', { reason }).catch(() => undefined);
     // Detach cross-app mounts BEFORE the container goes: a live bind under the
     // instance's data dir pins the source filesystem and would outlive it.
-    this.mounts.forget(instanceId);
+    // A restart keeps the DECLARATIONS (like a crash): the restarted instance
+    // gets its mounts back through reapply, read-only stays read-only. Any
+    // other stop forgets them (instance ids recycle).
+    if (reason === 'restart') this.mounts.removeAll(instanceId);
+    else this.mounts.forget(instanceId);
     this.tokens.forgetInstance(instanceId);
     this.osSidecars.forget(instanceId);
     this.portExpose.removeAll(instanceId);
