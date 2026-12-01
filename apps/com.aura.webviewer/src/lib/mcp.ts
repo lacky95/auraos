@@ -6,6 +6,8 @@
 // Tools: open (URL, Aura app ref or cached file; reuse / new / flight),
 // set_content (cache content with a content type as a file, optionally open
 // it), get_content, list_content, remove_content, list_windows.
+// Callers: only through the shell (src/middleware.ts, lib/caller-guard.ts):
+// a direct call from another app on aura-net is refused `shell-only`.
 import { classifyInput } from './omnibox.ts';
 import { fileAddress, pathFromAddress } from './content-types.ts';
 import * as store from './content-store.ts';
