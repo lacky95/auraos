@@ -179,6 +179,11 @@ export interface AppHostStore extends AppHostRegistry {
    * `setRunAs(…, migrated)` clears it with the flip.
    */
   setRunAsMigration(installationId: string, expect: 'root' | 'app', migration: AppRunAsMigration | null): Promise<{ ok: boolean; installation: AppInstallation | null }>;
+  /**
+   * D117.8: the owner's type-review setting of one installation, compare-and-set on the record
+   * (`off` removes the field: absent = off). The caller has passed the owner gate (fresh).
+   */
+  setTypeReview(installationId: string, on: boolean): Promise<{ ok: boolean; installation: AppInstallation | null }>;
   /** `null` until the first boot migration recorded them. */
   getKnownManifestHosts(): Promise<Set<string> | null>;
   addKnownManifestHosts(claims: readonly string[]): Promise<void>;
@@ -318,6 +323,20 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
         );
         return ok ? next : undefined;
       });
+    },
+
+    async setTypeReview(id, on) {
+      if (typeof on !== 'boolean') throw new Error('invalid type-review value');
+      const cur = await readInstallation(id);
+      if (!cur) return { ok: false, installation: null };
+      if ((cur.value.typeReview === undefined ? false : cur.value.typeReview) === on) return { ok: true, installation: cur.value };
+      const { typeReview: _old, ...rest } = cur.value;
+      const next: AppInstallation = { ...rest, ...(on ? { typeReview: true } : {}), updatedAt: now() };
+      const ok = await commit(
+        [{ key: installKey(id), expect: cur.raw }],
+        [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
+      );
+      return ok ? { ok: true, installation: next } : { ok: false, installation: cur.value };
     },
 
     async setRunAs(id, runAs, expect, execution, migrated) {

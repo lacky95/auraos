@@ -568,6 +568,20 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
   },
   {
+    id: 'terminal.type-review', class: 'domain-policy', decisions: ['D117', 'D29'], index: { service: 'app installations (app-hosts)', route: '/api/admin/apps/type-review' },
+    secure: true,
+    openByDecision: { decision: 'D29', reason: 'RQ13 (owner): off by default and listed; the owner can turn it on per installation.' },
+    weakens: 'Agents type into the Terminal (type_text) without the human review dialog by default.',
+    title: 'Terminal type review',
+    description: 'Per installation of the System Terminal: whether type_text asks a human to review the text first (the review '
+      + 'dialog by default, its tools listed). Owner-only at fresh, never by the Terminal or its agents: `aura admin app '
+      + 'set-type-review <app> on|off` (future permission app.type-review.set, D124). The kernel hands it to the start '
+      + '(AURA_TERM_TYPE_REVIEW=1) after every value the app or its user controls; an invalid stored value means on. Off by '
+      + 'default. Listed here; the installation record owns it (D117: indexed, never copied). Applies at the next start.',
+    type: 'record', default: null, source: 'record', record: 'apphost:install:<installationId> typeReview', restartRequired: true, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.8)',
+  },
+  {
     id: 'grants.context', class: 'domain-policy', decisions: ['D117'], index: { service: 'ContextStore and CredentialVault (context)' },
     title: 'Context grants',
     description: 'Which Context keys, secrets and credentials each installation may read (context.read, context.key). Changed with `aura grant ctx` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',

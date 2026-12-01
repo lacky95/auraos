@@ -7,8 +7,10 @@
 aura-base:
 	docker compose build aura-base
 
-## up — bring AuraOS up; compose builds aura-base first (depends_on).
+## up — bring AuraOS up; compose builds aura-base first (depends_on). The checkout's .env must record the
+## port binding and PRoot setting (D117.6/D117.7): os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 up:
+	sh os/developer-env.sh check --dir .
 	docker compose up -d --build aura-os
 
 down:
