@@ -7,6 +7,7 @@ settings:
 overrides:
   next>postcss: ^8.5.33
   cross-spawn@<7.1.0: ^7.1.2
+  ws@<8.23.0: ^8.23.0
 
 importers:
 
@@ -70,7 +71,7 @@ importers:
         specifier: ^4.1.0
         version: 4.3.0
       ws:
-        specifier: ^8.18.0
+        specifier: ^8.23.0
         version: 8.23.0
       zod:
         specifier: ^3.25.76
@@ -287,7 +288,7 @@ importers:
         specifier: ^1.0.0
         version: 1.1.0
       ws:
-        specifier: ^8.18.0
+        specifier: ^8.23.0
         version: 8.23.0
       zod:
         specifier: ^3.25.76
@@ -501,7 +502,7 @@ importers:
         specifier: ^4.1.0
         version: 4.3.0
       ws:
-        specifier: ^8.18.0
+        specifier: ^8.23.0
         version: 8.23.0
       yaml:
         specifier: ^2.5.1
@@ -6050,18 +6051,6 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
-    engines: {node: '>=10.0.0'}
-    peerDependencies:
-      bufferutil: ^4.0.1
-      utf-8-validate: '>=5.0.2'
-    peerDependenciesMeta:
-      bufferutil:
-        optional: true
-      utf-8-validate:
-        optional: true
-
   ws@8.23.0:
     resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
     engines: {node: '>=10.0.0'}
@@ -9061,7 +9050,7 @@ snapshots:
       '@socket.io/component-emitter': 3.1.2
       debug: 4.4.3
       engine.io-parser: 5.2.3
-      ws: 8.21.3
+      ws: 8.23.0
       xmlhttprequest-ssl: 2.1.2
     transitivePeerDependencies:
       - bufferutil
@@ -11797,8 +11786,6 @@ snapshots:
       strip-ansi: 7.2.0
 
   wrappy@1.0.2: {}
-
-  ws@8.21.3: {}
 
   ws@8.23.0: {}
 

@@ -33,3 +33,6 @@ overrides:
   # GHSA-ghv9-86vm-4v8m (critical; command injection when spawning Windows batch files): cross-spawn 7.0.6 via execa
   # and @modelcontextprotocol/sdk. 7.1.x is the same major and API; drop this once those ship a fixed range.
   cross-spawn@<7.1.0: ^7.1.2
+  # GHSA-37g9-w4hg-h9qr (high; memory exhaustion DoS via unbounded automatic pong responses): ws 8.21.3 via
+  # socket.io-client > engine.io-client. 8.23 is the same major and API; drop this once engine.io-client ships a fixed range.
+  ws@<8.23.0: ^8.23.0
