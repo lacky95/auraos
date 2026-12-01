@@ -124,6 +124,7 @@ const EXEMPT = {
   'packages/core/src/builds/BaseImage.ts': 'OS image infrastructure (Phase 6 release builder)',
   'packages/core/src/updater/SelfUpdater.ts': 'OS self-update (Phase 6 updater)',
   'packages/aura-cli/src/commands/jump.ts': 'jump -m: the host operator into the master',
+  'packages/aura-cli/src/lib/master-exec.ts': 'aura exec master (D121 OQ-7, coordinator-confirmed): the host operator into the master, through the one resolver',
   'os/migrate-redis-to-valkey.mjs': 'OS data migration on the host',
   // The release builder's docker CLI runner (os/release/proc.mjs, split out of builder.mjs; gc.mjs and builder.mjs use it).
   'os/release/proc.mjs': 'the Phase 6 release builder: OS infrastructure, builds the OS before any runtime exists (ari-gap-review §5.3, owner answer 2)',

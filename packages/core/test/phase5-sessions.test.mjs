@@ -312,8 +312,12 @@ test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump 
     }
   };
   walk(cli);
-  assert.equal(hits.length, 1, hits.join(', '));
-  assert.match(hits[0], /^commands\/jump\.ts:/, 'only enterMasterContainer, which refuses without the socket');
+  // jump -m (enterMasterContainer) and `aura exec master` (D121 OQ-7, the one master resolver): both host-operator
+  // paths into the master, both refuse without the Docker socket. Nothing else in the CLI spawns docker.
+  hits.sort();
+  assert.equal(hits.length, 2, hits.join(', '));
+  assert.match(hits[0], /^commands\/jump\.ts:/, 'enterMasterContainer, which refuses without the socket');
+  assert.match(hits[1], /^lib\/master-exec\.ts:/, 'execInMaster, which refuses without the socket');
   assert.ok(!readFileSync(join(cli, 'lib', 'exec-client.ts'), 'utf-8').includes('AURA_EXEC_VIA'));
 });
 
