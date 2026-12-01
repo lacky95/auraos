@@ -5,6 +5,8 @@
 // install-time mTLS (adapter + the image build helper).
 // @security-test infra-public-fallback
 // @security-test infra-proxy
+// @security-test infra-inherit
+// @security-test infra-public-roots
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -22,7 +24,8 @@ import { isInternalHost, noProxyMatches } from '../dist/infra/kernel.js';
 import { runInfraDoctor } from '../dist/infra/doctor.js';
 import { derivedInfraProxy, infraValidatedRecord, noteValidatedInfra } from '../dist/infra/validated.js';
 import { containerInfraArgs, prootInfraBinds, sidecarInfraEnv } from '../dist/runtimes/spawn/infraArgs.js';
-import { SECURITY_OPTIONS, securityOption, POLICY_OPTION_IDS, INFRA_PUBLIC_FALLBACK, INFRA_PROXY, INFRA_INHERIT, INFRA_PUBLIC_ROOTS, INFRA_CREDENTIAL_GRANTS } from '../dist/security/options.js';
+import { failClosedPolicy } from '../dist/security/SecurityPolicyStore.js';
+import { SECURITY_OPTIONS, failClosedValue, securityOption, POLICY_OPTION_IDS, INFRA_PUBLIC_FALLBACK, INFRA_PROXY, INFRA_INHERIT, INFRA_PUBLIC_ROOTS, INFRA_CREDENTIAL_GRANTS } from '../dist/security/options.js';
 
 const C = await import(join(ROOT, 'os/infra/config.mjs'));
 const STORE = await import(join(ROOT, 'os/infra/store.mjs'));
@@ -286,6 +289,25 @@ test('doctor (IC-7) offline: config, render, certificates, policy consistency, c
   assert.ok(net.checks.some((c) => c.id === 'registry:python' && c.status === 'fail' && /TLS verification failed/.test(c.message)));
   assert.ok(net.checks.some((c) => c.id === 'registry:npm' && c.status === 'ok'));
   noCanary(JSON.stringify(net), 'the doctor report');
+});
+
+test('D117 (owner decision 2026-12-01 A): infra-inherit and infra-public-roots are controls; no data migration', async () => {
+  for (const [id, order, secure] of [[INFRA_INHERIT, ['none', 'defaults'], 'defaults'], [INFRA_PUBLIC_ROOTS, ['replace', 'keep'], 'keep']]) {
+    const o = securityOption(id);
+    assert.deepEqual([o.class, o.source, [...o.order], o.secure, failClosedValue(o)], ['control', 'policy', order, secure, secure], id);
+    // Failed closed = the default each already had: a damaged record changes nothing that runs and never means replace or none.
+    assert.equal(failClosedPolicy()[id], o.default, id);
+  }
+  // Stored values stay valid as they are (no migration): the same ids, values and reading.
+  assert.deepEqual(infraPolicyOf({ [INFRA_INHERIT]: 'none', [INFRA_PUBLIC_ROOTS]: 'replace' }), { publicFallback: 'allow', proxy: 'off', inherit: 'none', publicRoots: 'replace' });
+  const d = renderedData();
+  assert.equal(await infraSpawnView(d.data, { inherit: 'none' }), null, 'none: an app start gets no infrastructure view');
+  // The two-key rule: the owner's switch alone (config keep) is a doctor failure, and so is the config alone.
+  const mismatch = (r) => r.checks.some((c) => c.id === 'policy' && c.status === 'fail' && /both must say replace/.test(c.message));
+  assert.ok(mismatch(await runInfraDoctor({ dataDir: d.data, network: false, policy: infraPolicyOf({ [INFRA_PUBLIC_ROOTS]: 'replace' }) })), 'switch replace, config keep');
+  const both = renderedData(EXAMPLE.replace('publicRoots: keep', 'publicRoots: replace'));
+  assert.ok(mismatch(await runInfraDoctor({ dataDir: both.data, network: false, policy: infraPolicyOf({}) })), 'config replace, switch keep');
+  assert.ok(!mismatch(await runInfraDoctor({ dataDir: both.data, network: false, policy: infraPolicyOf({ [INFRA_PUBLIC_ROOTS]: 'replace' }) })), 'both replace');
 });
 
 test('IC-8 mTLS: public certificates and the host table render; keys only in infra_mtls; one rule per tool', () => {

@@ -85,6 +85,7 @@ export interface InfraExecEnvOptions {
 export function infraExecEnv(consumer: InfraConsumer, opts: InfraExecEnvOptions = {}): Readonly<Record<string, string>> {
   const m = readInfraManifest(opts.dataDir);
   if (!m) return {};
+  // @security-control infra-inherit
   if ((consumer === 'app' || consumer === 'sidecar') && opts.inherit === 'none') return {};
   return Object.freeze(withNoProxy(m.env, opts.noProxyExtra ?? []));
 }

@@ -119,6 +119,7 @@ export async function runInfraDoctor(opts: InfraDoctorOptions = {}): Promise<Inf
   const hasProxy = !!cfg['network']?.proxy;
   if (hasProxy && policy.proxy !== 'configured') add('policy', 'warn', 'a proxy is configured but infra-proxy is off: `aura admin security set infra-proxy configured`');
   else if (!hasProxy && policy.proxy === 'configured') add('policy', 'warn', 'infra-proxy is configured but the config has no network.proxy');
+  // @security-control infra-public-roots (the D94 two-key rule: the config and the owner's switch must both say replace)
   const roots = cfg['trust']?.publicRoots === 'replace' ? 'replace' : 'keep';
   if (roots !== policy.publicRoots) add('policy', 'fail', `trust.publicRoots is ${roots} but infra-public-roots is ${policy.publicRoots}: both must say replace`);
   if (policy.publicFallback === 'deny') {
