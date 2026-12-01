@@ -47,7 +47,7 @@ export interface InterfaceGrantDeps {
     appGrantBinding(appId: string): Promise<AppGrantBinding>;
     installationIdOf(appId: string): Promise<string | null>;
     getInstance(instanceId: string): { appId: string; instanceId: string; inPool?: boolean; preview?: unknown; owner?: string } | undefined;
-    /** The relay key of an instance's current start (AppManager `relayKey`), for its notes. */
+    /** The relay key of an instance's current start (the lifecycle's `relayKey`), for its notes. */
     relayKey?(instanceId: string): Buffer | null;
   } | null;
 }
@@ -56,7 +56,18 @@ export interface InterfaceGrantDeps {
 export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
   const svc = (): core.AuthServices | null => { try { return core.getAuthServices(); } catch { return null; } };
   const mgr = (): InterfaceGrantDeps['mgr'] => {
-    try { return core.getAppManager() as unknown as InterfaceGrantDeps['mgr']; } catch { return null; }
+    try {
+      const m = core.getAppManager();
+      // Phase 8 (D97 §3.3): the relay key is the lifecycle module's (no new facade member).
+      return {
+        getManifest: (appId) => m.getManifest(appId),
+        isTrustedSystemCopy: (appId) => m.isTrustedSystemCopy(appId),
+        appGrantBinding: (appId) => m.appGrantBinding(appId),
+        installationIdOf: (appId) => m.installationIdOf(appId),
+        getInstance: (instanceId) => m.getInstance(instanceId),
+        relayKey: (instanceId) => m.lifecycle.relayKey(instanceId),
+      } as InterfaceGrantDeps['mgr'];
+    } catch { return null; }
   };
   return {
     now: () => Date.now(),

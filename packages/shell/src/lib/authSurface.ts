@@ -99,7 +99,7 @@ export function coreAuthServices(): AuthSurfaceServices | null {
   return {
     users: svc.users, loginSessions: svc.loginSessions, setupTickets: svc.setupTickets, audit: svc.audit,
     ...(svc.securityPolicy ? { securityPolicy: svc.securityPolicy } : {}),
-    initializeRuntimeSettings: async () => { await core.getAppManager().initializeRuntimeSettingsOnce('setup'); },
+    initializeRuntimeSettings: async () => { await core.getAppManager().lifecycle.initializeRuntimeSettingsOnce('setup'); },
     notify: (notice) => core.getNotificationService().create(
       { type: 'simple', ...NOTICES[notice] } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
       core.SYSTEM_CALLER,

@@ -60,6 +60,8 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     'await this.lifecycle.bootAdopt()',
     'await this.catalog.migrateAppHosts()',
     'await this.catalog.migrateGrantInstallations()',
+    // D117.5 (R3): the one-time Runtime Settings sealing, before the D75 migration reads them.
+    "await this.lifecycle.initializeRuntimeSettingsOnce('boot')",
     'await this.lifecycle.migrateRuntimes()',
     'await this.lifecycle.migrateContext()',
     'this.lifecycle.respawnFromRecord(respawn)',

@@ -162,10 +162,6 @@ export class AppManager {
   getUpstreamUrl(instanceId: string): { host: string; port: number } | null { return this.lifecycle.getUpstreamUrl(instanceId); }
   getInstanceAddresses(instanceId: string): string[] { return this.lifecycle.getInstanceAddresses(instanceId); }
   relayClaim(instanceId: string, call: RelayCall): string | null { return this.lifecycle.relayClaim(instanceId, call); }
-  /** D112: the relay key of an instance's current start (the shell verifies a relay note with it). */
-  relayKey(instanceId: string): Buffer | null { return this.lifecycle.relayKey(instanceId); }
-  /** D117.5: the one-time sealing of the Runtime Settings (boot, or the owner's setup). */
-  async initializeRuntimeSettingsOnce(source: 'boot' | 'setup'): Promise<void> { return this.lifecycle.initializeRuntimeSettingsOnce(source); }
   getInstancesByApp(appId: string): AppInstance[] { return this.lifecycle.getInstancesByApp(appId); }
   getAllInstances(): AppInstance[] { return this.lifecycle.getAllInstances(); }
   getRecord(idOrInstanceId: string): AppInstance | undefined { return this.lifecycle.getRecord(idOrInstanceId); }

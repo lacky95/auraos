@@ -134,6 +134,7 @@ test(`${label} init: the boot order as module calls (the boot-order golden, run)
     'lifecycle.bootAdopt',
     'catalog.migrateAppHosts',
     'catalog.migrateGrantInstallations',
+    'lifecycle.initializeRuntimeSettingsOnce',
     'lifecycle.migrateRuntimes',
     'lifecycle.migrateContext',
     'lifecycle.respawnFromRecord',
