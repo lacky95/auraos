@@ -1,4 +1,4 @@
-// A VIEW of an App Host address names the app that holds it (Aura Browser
+// A VIEW of an App Host address names the app that holds it (Webviewer
 // opens other apps as their own Activity this way), over a fake registry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,9 +54,9 @@ test('integration: a VIEW of a system app\'s App Host is refused like naming it 
   const intent: { action: string; uri: string; appId?: string } = { action: VIEW_ACTION, uri: 'http://settings1--10-201-1-2.nip.io:3000/' };
   const target = await appHostViewTarget(intent, { registry: sysRegistry });
   if (target) intent.appId = target;
-  assert.match(String(explicitTargetRefusal(intent, { appId: 'com.aura.browser' }, mgr)), /may not name com\.aura\.settings/);
+  assert.match(String(explicitTargetRefusal(intent, { appId: 'com.aura.webviewer' }, mgr)), /may not name com\.aura\.settings/);
   // An ordinary app's App Host still opens.
   const notes: { action: string; uri: string; appId?: string } = { action: VIEW_ACTION, uri: 'http://notes1234--10-201-1-2.nip.io:3000/' };
   notes.appId = (await appHostViewTarget(notes, { registry: sysRegistry })) ?? undefined;
-  assert.equal(explicitTargetRefusal(notes, { appId: 'com.aura.browser' }, mgr), null);
+  assert.equal(explicitTargetRefusal(notes, { appId: 'com.aura.webviewer' }, mgr), null);
 });

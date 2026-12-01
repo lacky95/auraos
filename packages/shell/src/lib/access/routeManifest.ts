@@ -645,7 +645,7 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/intents/start': {
     methods: {
       POST: rule(INSTANCE, 'system', { guard: 'rule', ...why(
-        'The owner and any verified app instance: apps open each other through intents (TerminalX\'s OPEN_TERMINAL embed, D25; Aura Browser\'s VIEW of an App Host address, lib/appHostIntent.ts). An owner grant for a trusted terminal (D24) is Phase 5.') }),
+        'The owner and any verified app instance: apps open each other through intents (TerminalX\'s OPEN_TERMINAL embed, D25; Webviewer\'s VIEW of an App Host address, lib/appHostIntent.ts). An owner grant for a trusted terminal (D24) is Phase 5.') }),
     },
     variants: [{
       // Types a line and presses Enter as the owner (5.16). Matched on any

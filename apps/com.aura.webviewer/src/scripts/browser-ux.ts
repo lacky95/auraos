@@ -1,15 +1,14 @@
-// Address bar + bookmarks for the Browser page: search-or-URL resolution,
-// a suggestion dropdown over history and bookmarks with inline completion,
+// Address bar + bookmarks for the Webviewer page: address and Aura-ref
+// resolution (no search), a suggestion dropdown over history and bookmarks with inline completion,
 // the ☆ button and the bookmarks bar. Also the engine policy hand-over and
 // the notice for addresses that do not load in the engine. index.astro's
 // inline script owns the engine (iframe / native window) and hands us
 // `window.__browser`.
 //
 // Page titles / URLs are untrusted: always textContent, never innerHTML.
-import { OsClient, appHostRuntime, postToShell } from '@aura/app-sdk';
+import { OsClient, OsError, appHostRuntime, postToShell } from '@aura/app-sdk';
 import {
-  resolveInput, classifyInput, searchUrl, rankEntries, inlineCompletion,
-  displayUrl, SEARCH_ENGINE, type Entry,
+  classifyInput, rankEntries, inlineCompletion, displayUrl, type AuraRef, type Entry,
 } from '../lib/omnibox';
 import {
   BLANK_SANDBOX, classifyEngineUrl, readableLoadAllowed, sandboxFor,
@@ -35,6 +34,8 @@ interface EnginePolicy {
 interface EngineNotice { kind: EngineKind | 'reset' | 'slow' | 'needs-top-level' | 'loaded'; url: string; user: boolean }
 interface Bookmark { id: string; title: string; url: string }
 interface HistoryEntry { url: string; title: string; visitCount: number; lastVisit: number }
+/** What initEngine hands the address bar: Aura refs and the "not an address" hint. */
+interface Viewer { openRef(ref: AuraRef): void; hint(message: string): void }
 
 const BAR_PREF_KEY = 'aura.browser.bookmarksBar';
 
@@ -63,7 +64,7 @@ function hostInitial(url: string) {
 
 const isWeb = (url: string) => /^https?:/i.test(url);
 
-function init(host: Host) {
+function init(host: Host, viewer: Viewer) {
   const urlInput = document.getElementById('url-input') as HTMLInputElement;
   const urlForm = document.getElementById('url-form') as HTMLFormElement;
   const goBtn = document.getElementById('go-btn')!;
@@ -78,12 +79,12 @@ function init(host: Host) {
   let history: HistoryEntry[] = [];
 
   async function loadBookmarks() {
-    try { bookmarks = (await api('api/bookmarks')).bookmarks; } catch (err) { console.warn('[browser] bookmarks', err); }
+    try { bookmarks = (await api('api/bookmarks')).bookmarks; } catch (err) { console.warn('[webviewer] bookmarks', err); }
     renderBar();
     updateStar();
   }
   async function loadHistory() {
-    try { history = (await api('api/history?limit=2000')).history; } catch (err) { console.warn('[browser] history', err); }
+    try { history = (await api('api/history?limit=2000')).history; } catch (err) { console.warn('[webviewer] history', err); }
   }
 
   // ---- visits --------------------------------------------------------------
@@ -96,7 +97,7 @@ function init(host: Host) {
     clearTimeout(visitTimer);
     if (!isWeb(url)) return;
     visitTimer = setTimeout(() => {
-      api('api/history', { method: 'POST', json: { url, title } }).catch((err) => console.warn('[browser] visit', err));
+      api('api/history', { method: 'POST', json: { url, title } }).catch((err) => console.warn('[webviewer] visit', err));
     }, 800);
   }
 
@@ -110,7 +111,7 @@ function init(host: Host) {
   host.onUrlChange(onUrl);
 
   // ---- suggestions -----------------------------------------------------------
-  type Row = { kind: 'go' | 'search' | 'entry'; url: string; label: string; sub?: string; bookmark?: boolean; history?: boolean };
+  type Row = { kind: 'go' | 'aura' | 'entry'; url: string; label: string; sub?: string; bookmark?: boolean; history?: boolean; ref?: AuraRef };
   let rows: Row[] = [];
   let sel = 0;
   let typed = '';   // what the user actually typed (without the inline completion)
@@ -130,10 +131,7 @@ function init(host: Host) {
     const ranked = rankEntries(q, entries(), 8);
     rows = [];
     if (c?.kind === 'url') rows.push({ kind: 'go', url: c.url, label: q.trim(), sub: 'Go to address' });
-    if (c) {
-      const sq = c.kind === 'search' ? c.query : q.trim();
-      rows.push({ kind: 'search', url: searchUrl(sq), label: sq, sub: `${SEARCH_ENGINE.name} search` });
-    }
+    if (c?.kind === 'aura') rows.push({ kind: 'aura', url: '', label: c.ref.ref, sub: 'Open Aura app', ref: c.ref });
     const bm = new Set(bookmarks.map((b) => b.url));
     for (const e of ranked) {
       if (rows.some((r) => r.url === e.url)) continue;
@@ -156,7 +154,7 @@ function init(host: Host) {
       row.setAttribute('role', 'option');
       row.dataset.i = String(i);
       row.setAttribute('aria-selected', String(i === sel));
-      const glyph = r.kind === 'search' ? '⌕' : r.kind === 'go' ? '↗' : hostInitial(r.url);
+      const glyph = r.kind === 'aura' ? '▣' : r.kind === 'go' ? '↗' : hostInitial(r.url);
       const text = el('span', 'omni-text');
       text.append(el('span', 'omni-title', r.label));
       if (r.sub) text.append(el('span', 'omni-sub', r.sub));
@@ -201,6 +199,23 @@ function init(host: Host) {
     host.navigate(url);
   }
 
+  function pick(r: Row) {
+    if (r.kind !== 'aura' || !r.ref) { go(r.url); return; }
+    closeList();
+    urlInput.blur();
+    viewer.openRef(r.ref);
+  }
+
+  // What's in the box: a web address loads, an Aura ref opens its app, and
+  // anything else is not searched, only explained.
+  function submit() {
+    const c = classifyInput(urlInput.value);
+    if (c?.kind === 'url') { go(c.url); return; }
+    if (c?.kind === 'aura') { pick({ kind: 'aura', url: '', label: c.ref.ref, ref: c.ref }); return; }
+    if (!urlInput.value.trim()) return;
+    viewer.hint('Not an address. Type a web address (https://…) or an Aura app id such as com.aura.terminal-6#a17. Webviewer does not search.');
+  }
+
   async function removeRow(i: number) {
     const r = rows[i];
     if (!r?.history) return;
@@ -209,7 +224,7 @@ function init(host: Host) {
     if (sel >= rows.length) sel = rows.length - 1;
     renderList();
     try { await api(`api/history?url=${encodeURIComponent(r.url)}`, { method: 'DELETE' }); }
-    catch (err) { console.warn('[browser] remove history', err); loadHistory(); }
+    catch (err) { console.warn('[webviewer] remove history', err); loadHistory(); }
   }
 
   // First click into the bar selects everything; later clicks place the caret.
@@ -249,9 +264,8 @@ function init(host: Host) {
       e.preventDefault();
       // A highlighted row wins only when the user moved to it; the default
       // first row means "resolve what's in the box" (incl. inline completion).
-      if (open && sel > 0) { go(rows[sel].url); return; }
-      const url = resolveInput(urlInput.value);
-      if (url) go(url);
+      if (open && sel > 0) { pick(rows[sel]); return; }
+      submit();
     }
   });
   // Tapping GO must not take focus from the input: the blur handler would
@@ -259,8 +273,7 @@ function init(host: Host) {
   goBtn.addEventListener('pointerdown', (e) => e.preventDefault());
   urlForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const url = resolveInput(urlInput.value);
-    if (url) go(url);
+    submit();
   });
   // mousedown (not click) so the input keeps focus until we act.
   list.addEventListener('mousedown', (e) => {
@@ -269,7 +282,7 @@ function init(host: Host) {
     const del = t.closest<HTMLElement>('[data-del]');
     if (del) { removeRow(Number(del.dataset.del)); return; }
     const row = t.closest<HTMLElement>('[data-i]');
-    if (row) go(rows[Number(row.dataset.i)].url);
+    if (row) pick(rows[Number(row.dataset.i)]);
   });
 
   // ---- bookmarks -------------------------------------------------------------
@@ -299,7 +312,7 @@ function init(host: Host) {
         renderBar(); updateStar();
         await api('api/bookmarks', { method: 'POST', json: { url, title } });
       }
-    } catch (err) { console.warn('[browser] bookmark', err); }
+    } catch (err) { console.warn('[webviewer] bookmark', err); }
     loadBookmarks();
   }
   star.addEventListener('click', toggleBookmark);
@@ -347,7 +360,7 @@ function init(host: Host) {
         b.title = title;
         renderBar();
         try { await api('api/bookmarks', { method: 'PUT', json: { id: b.id, title } }); }
-        catch (err) { console.warn('[browser] rename', err); loadBookmarks(); }
+        catch (err) { console.warn('[webviewer] rename', err); loadBookmarks(); }
       } else renderBar();
     };
     input.addEventListener('keydown', (e) => {
@@ -397,7 +410,7 @@ function init(host: Host) {
     bookmarks = bookmarks.filter((x) => x !== b);
     renderBar(); updateStar();
     try { await api(`api/bookmarks?id=${encodeURIComponent(b.id)}`, { method: 'DELETE' }); }
-    catch (err) { console.warn('[browser] delete bookmark', err); loadBookmarks(); }
+    catch (err) { console.warn('[webviewer] delete bookmark', err); loadBookmarks(); }
   });
   document.addEventListener('click', (e) => { if (!bmMenu.contains(e.target as Node)) closeBmMenu(); });
   window.addEventListener('blur', closeBmMenu);
@@ -416,8 +429,9 @@ function init(host: Host) {
 // ---- engine policy and notice ----------------------------------------------
 
 const VIEW_ACTION = 'aura.intent.action.VIEW';
+const MAIN_ACTION = 'aura.intent.action.MAIN';
 
-function initEngine(host: Host) {
+function initEngine(host: Host): Viewer {
   const notice = document.getElementById('engine-notice')!;
   const text = document.getElementById('engine-notice-text')!;
   const appBtn = document.getElementById('engine-notice-app') as HTMLButtonElement;
@@ -455,7 +469,7 @@ function initEngine(host: Host) {
   launcherBtn.addEventListener('click', () => { hide(); postToShell({ type: 'aura.system.openLauncher' }); });
 
   // Another Aura app opens as its own Activity: a VIEW intent for its App Host
-  // address, which the OS resolves to that app (never to the Browser).
+  // address, which the OS resolves to that app (never to Webviewer).
   let opening = false;
   async function openApp(url: string) {
     if (opening) return;
@@ -466,7 +480,7 @@ function initEngine(host: Host) {
       const r = await new OsClient().startIntent({
         action: VIEW_ACTION, uri: url, category: ['aura.intent.category.DEFAULT'],
       });
-      if (r.kind === 'started' && r.appId !== 'com.aura.browser') {
+      if (r.kind === 'started' && r.appId !== 'com.aura.webviewer') {
         show('This AuraOS app opened in its own window.');
       } else if (r.kind === 'rejected') {
         show(`The app refused to open: ${r.message}`, { app: url, launcher: true });
@@ -483,6 +497,41 @@ function initEngine(host: Host) {
   }
   appBtn.addEventListener('click', () => { if (appUrl) void openApp(appUrl); });
 
+  // An Aura ref (lib/omnibox.ts) opens its app in its own window: an explicit
+  // MAIN intent, with `instanceId` for an instance or activity ref. An app may
+  // open a window of another app but not focus one, so an activity ref gets a
+  // new window of its instance. The OS refuses system apps as targets (D45).
+  // When D104 apps.embed is live, a normal app shows in here instead (owner,
+  // 2026-12-01); system apps stay excluded there too.
+  async function openRef(ref: AuraRef) {
+    if (opening) return;
+    opening = true;
+    show(`Opening ${ref.ref}…`);
+    try {
+      const r = await new OsClient().startIntent({
+        action: MAIN_ACTION, appId: ref.appId, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}),
+      });
+      if (r.kind === 'started') {
+        show(ref.activityId
+          ? `Opened a new window of ${r.instanceId}. Apps cannot bring ${ref.activityId} itself to the front.`
+          : `${ref.ref} opened in its own window.`);
+      } else if (r.kind === 'rejected') {
+        show(`${ref.appId} refused to open: ${r.message}`, { launcher: true });
+      } else {
+        show(`No app ${ref.appId} is installed.`, { launcher: true });
+      }
+    } catch (err) {
+      if (err instanceof OsError && err.code === 'target-not-allowed') {
+        show(`${ref.appId} is a system app. Webviewer cannot open or show system apps: open it from the launcher.`, { launcher: true });
+      } else {
+        const why = err instanceof Error ? err.message.replace(/^startIntent: /, '') : String(err);
+        show(`AuraOS did not open ${ref.ref} (${why}).`, { launcher: true });
+      }
+    } finally {
+      opening = false;
+    }
+  }
+
   host.onNotice((n) => {
     switch (n.kind) {
       case 'loaded':
@@ -495,16 +544,16 @@ function initEngine(host: Host) {
         else show('This is an AuraOS app. It opens in its own window, not in here.', { app: n.url });
         return;
       case 'self':
-        show('This is Aura Browser\'s own address. It does not open inside itself.');
+        show('This is Webviewer\'s own address. It does not open inside itself.');
         return;
       case 'shell':
-        show('This is the AuraOS desktop\'s own address. It does not open inside Aura Browser.');
+        show('This is the AuraOS desktop\'s own address. It does not open inside Webviewer.');
         return;
       case 'refused':
-        show('Aura Browser opens http and https addresses only.');
+        show('Webviewer opens http and https addresses and Aura apps only.');
         return;
       case 'reset':
-        show('A page tried to load an AuraOS address inside Aura Browser, so it was stopped.');
+        show('A page tried to load an AuraOS address inside Webviewer, so it was stopped.');
         return;
       case 'slow':
       case 'needs-top-level':
@@ -541,8 +590,9 @@ function initEngine(host: Host) {
   }
 
   host.usePolicy({ classify, sandboxFor, readableLoadAllowed, blankSandbox: BLANK_SANDBOX });
+  return { openRef: (ref) => void openRef(ref), hint: (message) => show(message) };
 }
 
 const host = (window as unknown as { __browser?: Host }).__browser;
-if (host) { initEngine(host); init(host); }
-else console.warn('[browser] page hook missing; address bar extras disabled');
+if (host) init(host, initEngine(host));
+else console.warn('[webviewer] page hook missing; address bar extras disabled');

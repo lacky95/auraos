@@ -36,7 +36,7 @@ importers:
         specifier: ^3.25.2
         version: 3.25.2(zod@3.25.76)
 
-  apps/com.aura.browser:
+  apps/com.aura.webviewer:
     dependencies:
       '@astrojs/node':
         specifier: ^11.1.14

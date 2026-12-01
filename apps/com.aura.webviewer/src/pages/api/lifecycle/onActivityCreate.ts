@@ -8,7 +8,7 @@ import { createActivityCreateHandler } from '@aura/app-sdk';
  * `path` as a `?url=` query param so the SSR page (`index.astro`) can seed
  * the engine iframe at the right URL from the first paint.
  *
- * No `data.url` → behave like a regular "open browser" launch (DEFAULT_HOME).
+ * No `data.url` → a regular launch: the empty start view.
  */
 export const POST = createActivityCreateHandler(({ activityId, data }) => {
   const shortId = activityId.split('#').pop() ?? '';
@@ -19,14 +19,14 @@ export const POST = createActivityCreateHandler(({ activityId, data }) => {
       title: titleForUrl(url, shortId),
     };
   }
-  return { path: '/', title: `Browser ${shortId}` };
+  return { path: '/', title: `Webviewer ${shortId}` };
 });
 
 function titleForUrl(url: string, fallback: string): string {
   try {
     const host = new URL(url).host;
-    return host || `Browser ${fallback}`;
+    return host || `Webviewer ${fallback}`;
   } catch {
-    return `Browser ${fallback}`;
+    return `Webviewer ${fallback}`;
   }
 }
