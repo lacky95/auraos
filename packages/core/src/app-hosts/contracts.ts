@@ -51,6 +51,14 @@ export interface AppInstallation {
   runAsMigration?: AppRunAsMigration;
   /** The journal of the run-as migration that set the current `runAs`: the flip back restores it. */
   runAsJournal?: string;
+  /**
+   * D117.8 (owner OD5, RQ13): the type-review setting of this installation, owner-only and set at
+   * `fresh` like runAs (`aura admin app set-type-review`, future permission `app.type-review.set`, D124).
+   * Absent = off (the default). The kernel hands it to the start as `AURA_TERM_TYPE_REVIEW=1`
+   * (`installationEnv`), after every Context and infrastructure value, so nothing the app or its user
+   * sets replaces it. The System Terminal reads it (its type_text review dialog by default).
+   */
+  typeReview?: boolean;
   createdAt: number;
   updatedAt: number;
 }

@@ -60,6 +60,12 @@ export interface SpawnContext {
    */
   contextEnv?: Record<string, string>;
   /**
+   * D117.8: the owner's installation settings a start carries as env (`AURA_TERM_TYPE_REVIEW=1` when the
+   * installation's type-review is on). Runners put these after the Context keys and the infrastructure
+   * env (last wins), so no value the app or its user controls replaces them. Absent = none.
+   */
+  installationEnv?: Record<string, string>;
+  /**
    * D94 IC-5: the non-secret infrastructure defaults for this start (the rendered config, when
    * D64 `infra-inherit` is `defaults`); runtimes/spawn/infraArgs.ts turns it into argv. Absent = none.
    */

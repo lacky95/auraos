@@ -2698,9 +2698,9 @@ export class AppManager {
     appId: string, instanceId: string,
     opts: {
       manifest: AppManifest; runtime: ResolvedRuntime; owner?: string; inPool?: boolean; preview?: boolean;
-      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration } | null;
+      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration; typeReview?: boolean } | null;
     },
-  ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv' | 'infra'>> {
+  ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv' | 'infra' | 'installationEnv'>> {
     // instanceId: a runtime handle only, for the log line below and the vault audit row; never a durable reference (D85 A7).
     if (!opts.installation) {
       throw new HomeDeniedError('installation-unresolved', `${appId}: its installation identity is unavailable, so it has no App Home; not started`);
@@ -2771,7 +2771,10 @@ export class AppManager {
     }, this.context);
     // D94 IC-5: the non-secret infrastructure defaults (none without a config or with infra-inherit=none).
     const infra = (await this.infraView?.()) ?? null;
-    return { home, identity, contextEnv, ...(infra ? { infra } : {}) };
+    // D117.8 (OD5): the owner's type-review setting of this installation, never from the app or its user.
+    // @security-control terminal.type-review
+    const installationEnv = opts.installation.typeReview === true ? { AURA_TERM_TYPE_REVIEW: '1' } : undefined;
+    return { home, identity, contextEnv, ...(infra ? { infra } : {}), ...(installationEnv ? { installationEnv } : {}) };
   }
 
   /**
@@ -3026,6 +3029,7 @@ export class AppManager {
    */
   async installationRunAs(appId: string): Promise<{
     installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration; runAsJournal?: string;
+    typeReview?: boolean;
   } | null> {
     // An app discovered moments ago (scaffold, clone) gets its record from the
     // background sync; `ensureInstallation` records it now rather than fail the first start (D65).
@@ -3037,6 +3041,8 @@ export class AppManager {
     return inst ? {
       installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
       ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
+      // D117.8 (X9): an invalid value means review on; only absent or false is off.
+      ...(inst.typeReview !== undefined && inst.typeReview !== false ? { typeReview: true } : {}),
     } : null;
   }
 

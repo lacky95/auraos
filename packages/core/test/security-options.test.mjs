@@ -120,7 +120,7 @@ const GOLDEN_IDS = [
   'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
   'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
-  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'grants.context', 'grants.home-private',
+  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
 ];
 
@@ -177,7 +177,7 @@ test('D117 baselines: the secure value, the fail-closed value and the open defau
   assert.equal(by('app-root-execution').secure, 'approve');
   // Q1: the intentionally open defaults, each with its decision.
   const open = SECURITY_OPTIONS.filter((o) => o.openByDecision).map((o) => [o.id, o.openByDecision.decision]);
-  assert.deepEqual(open, [['fresh-auth-require-https', 'D63'], ['aura-root', 'D55'], ['infra-public-fallback', 'D94']]);
+  assert.deepEqual(open, [['fresh-auth-require-https', 'D63'], ['aura-root', 'D55'], ['infra-public-fallback', 'D94'], ['terminal.type-review', 'D29']]);
   // access-enforce: the order drives "env only tightens" (Q4).
   assert.deepEqual([...securityOrder(by('access-enforce'))], ['off', 'report', 'enforce']);
   // D26 is superseded: the access profile says so.

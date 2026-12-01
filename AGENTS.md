@@ -119,8 +119,6 @@ make logs        # follow shell logs (apps prefixed [<appId>])
 make ps          # running aura-* containers
 ```
 
-First `os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false` (gitignored `.env`, D117.6/7).
-
 The shell serves `http://localhost:3000`. Each app is its own Astro dev server
 on a port in 4001–4999, reached through `/api/proxy/<appId>/<path>`.
 

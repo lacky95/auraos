@@ -522,6 +522,11 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
   },
+  '/api/admin/apps/type-review': {
+    methods: {
+      POST: { ...ownerManages('D117.8: an installation\'s type-review setting (on|off): the owner decides with the password (fresh); the System Terminal and its agents only ask. Audited app.type-review-changed.'), permission: 'app.type-review.set' },
+    },
+  },
   '/api/admin/homes/plan': { methods: { GET: ownerManages('The Home Resolver in report mode: each instance\'s home today against the Phase 5 target; an owner view.') } },
   '/api/admin/homes/import-report': { methods: { GET: ownerManages('The home import report (Q15): which dot-dirs each app may want; paths and sizes only, an owner view.') } },
   // Phase 5 stream H: the home operations. Every change is the owner's at `fresh` (lib/homesAdmin.ts).
