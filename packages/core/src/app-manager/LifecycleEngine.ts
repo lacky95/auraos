@@ -80,6 +80,7 @@ import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import { RuntimeCapabilityError, RuntimeModuleError, runtimeErrorBody, runtimeRefusal } from '../runtimes/types.js';
 import { isNonRootIdentity, isSessionIdentity } from '../runtimes/index.js';
+import { runRuntimeGc, type GcCause } from '../runtimes/ownership.js';
 import { seedPrivateHome, type ExecutionContexts, type RunAsOwnership } from '../sessions/index.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
@@ -629,6 +630,30 @@ export class LifecycleEngine {
     await this.syncSidecars(1).catch((err) => {
       console.warn(`[AppManager] sidecar reconcile failed: ${(err as Error).message}`);
     });
+    await this.collectGarbage('reconcile');
+  }
+
+  /**
+   * D121 O10 (OQ-2 a): one runtime GC run at a lifecycle boundary (boot reconcile, uninstall). Required = this
+   * kernel's instances and the parents of parked sidecars; nothing runs while adoption is pending (survivors
+   * unknown, nothing is unreferenced yet). Never throws: a runtime's refusal or failure is logged and audited.
+   * The per-tick orphan-sidecar reaper stays the lifecycle reconcile (lead decision (a)); no timer here.
+   */
+  async collectGarbage(cause: GcCause, refs: string[] = []): Promise<void> {
+    if (this.adoptionPending) return;
+    let record = null;
+    try { record = await this.runtimeSettings.get(); } catch { /* the retention defaults */ }
+    const required = new Set(this.instances.keys());
+    for (const p of this.sidecarParking.list()) required.add(p.instanceId);
+    await runRuntimeGc({
+      modules: () => this.runtimes.list(),
+      settingsOf: (id) => this.runtimes.settingsOf(id, record),
+      audit: (action, outcome, detail) => {
+        void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${String(detail['runtime'] ?? '')}`, outcome, detail })
+          .catch(() => undefined);
+      },
+      log: (line) => console.warn(line),
+    }, { instanceIds: [...required], refs, cause }).catch((err) => console.warn(`[AppManager] runtime gc (${cause}) failed: ${(err as Error).message}`));
   }
 
   /** Background, missing images only — never delays boot. */
@@ -2038,6 +2063,8 @@ export class LifecycleEngine {
       try { await m.adoption.removeAllOf(appId); }
       catch (err) { console.warn(`[AppManager] ${m.descriptor.id} sweep for ${appId} failed: ${(err as Error).message}`); }
     }
+    // 4. D121 O10: what the app's workloads left that nothing requires any more (exited workloads, its networks).
+    await this.collectGarbage('uninstall');
   }
 
   /**
