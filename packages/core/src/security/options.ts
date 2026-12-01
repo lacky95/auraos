@@ -161,9 +161,6 @@ export function isProtectedContextKey(key: string): boolean {
   return CONTEXT_PROTECTED_KEYS.some((p) => (p.endsWith('_') ? key.startsWith(p) : key === p));
 }
 
-/** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
-export const ACCESS_ENFORCE_OPTION = 'access-enforce';
-
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
 

@@ -292,7 +292,7 @@ export class CredentialVault {
       const handle = newHandle();
       const label = (opts.label ?? `Generated for ${opts.consumer} (setup field ${opts.field})`).slice(0, MAX_LABEL);
       const entry: StoredCredential = {
-        kind: 'secret', sealed: seal(randomSecret(length), this.sealKey()), inject: [],
+        kind: 'secret', sealed: seal(randomSecret(length), await this.sealKey()), inject: [],
         credential: {
           label, createdAt: at, updatedAt: at, consumers: { [opts.consumer]: { handle, since: at } },
           installation: { installationId: opts.installationId, field: opts.field },
