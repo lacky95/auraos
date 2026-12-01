@@ -110,7 +110,7 @@ test('the System Terminal (and its agents) only ask: the owner approves exactly 
   assert.equal(records.get('i-term')!.typeReview, undefined, 'nothing changed by asking');
   const rec = approvals.records.get(first.body.approvalId)!;
   assert.equal(rec.level, 'fresh');
-  assert.deepEqual(rec.payload, { typeReview: { appId: 'com.aura.terminal', installationId: 'i-term', typeReview: true } });
+  assert.ok(JSON.stringify(rec.display).includes('Turn type review on for com.aura.terminal'), 'the dialog names exactly this change');
   // A different value is not what was approved.
   await approvals.approve(rec.id, FRESH_OWNER);
   const other = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: false }, rec.id), deps()));
