@@ -151,7 +151,7 @@ export interface ReidentifyReport {
   /** Key material replaced (file names, never contents). */
   rotated: string[];
   /** The records identity.key MACs, by kind: re-sealed under the new key, or left untrusted. */
-  remac: Record<'user-records' | 'security-policy' | 'runtime-policy' | 'capability-registry' | 'app-config', ReidentifyCounts>;
+  remac: Record<'user-records' | 'security-policy' | 'runtime-policy' | 'capability-registry' | 'app-config' | 'infra-validated', ReidentifyCounts>;
   /** Sealed Context values (System, app and vault entries) under the new master key. */
   context: { resealed: number; unopened: number };
   /** Credentials of the original that stop working here, by category. */

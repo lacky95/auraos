@@ -56,6 +56,7 @@ import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
 import { sweepInfraRuns } from '../infra/build.js';
+import { infraValidatedRecord } from '../infra/validated.js';
 import {
   commitIdentityKey, defaultIdentityKeyFile, ensureIdentityKey, identityKeyStatus, nextIdentityKeyFile,
 } from '../auth/identityKey.js';
@@ -569,6 +570,8 @@ export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DI
       'runtime-policy': tally(await new RuntimeSettingsStore({ identityKeyFile, redis: r, registry: new RuntimeRegistry() }).rekey(nextIdentity)),
       'capability-registry': tally(await new CapabilityRegistryStore({ identityKeyFile, redis: r }).rekey(nextIdentity)),
       'app-config': await new SetupConfigStore({ identityKeyFile, redis: r }).rekey(nextIdentity),
+      // D117 (R3): the last validated infrastructure render (infra-proxy's fail-closed source) is MAC'd with identity.key too.
+      'infra-validated': tally(await infraValidatedRecord({ identityKeyFile, redis: r }).rekey(nextIdentity)),
     };
     const sealed = await resealContextValues(redis, currentMaster, nextMaster);
     context = { resealed: sealed.resealed, unopened: sealed.unopened };

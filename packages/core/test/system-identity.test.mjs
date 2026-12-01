@@ -81,6 +81,7 @@ const { instanceTokenKeyFile } = await import('../dist/app-manager/InstanceToken
 const { newLifecycleToken } = await import('../dist/app-manager/lifecycleGate.js');
 const { masterKeyFile } = await import('../dist/context/seal.js');
 const { nextIdentityKeyFile } = await import('../dist/auth/identityKey.js');
+const { infraValidatedRecord } = await import('../dist/infra/validated.js');
 const {
   reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
   POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim,
@@ -116,6 +117,7 @@ function storesOf(dir, kv, identityKeyFile = defaultIdentityKeyFile(dir)) {
     policy: new SecurityPolicyStore({ identityKeyFile, redis: kv.r }),
     caps: new CapabilityRegistryStore({ identityKeyFile, redis: kv.r }),
     setup: new SetupConfigStore({ identityKeyFile, redis: kv.r }),
+    infraValidated: infraValidatedRecord({ identityKeyFile, redis: kv.r }),
   };
 }
 
@@ -140,6 +142,9 @@ async function makeOriginal() {
   const desired = { v: 1, setupVersion: 1, profile: null, values: { smtpHost: 'mail.example' }, secrets: {}, overrides: {}, updatedAt: new Date(1000).toISOString(), updatedBy: 'user:default' };
   assert.equal(await s.setup.compareAndSet(SETUP_REF, null, desired), true);
   assert.equal(await s.setup.compareAndSet(SETUP_USER_REF, null, desired), true);
+  // D117 (R3): the last validated infrastructure render, MAC'd with identity.key (infra-proxy's fail-closed source).
+  out.infra = { digest: `sha256:${'a'.repeat(64)}`, proxy: true };
+  assert.equal(await s.infraValidated.compareAndSet(null, out.infra), true);
   // A record that does not verify: reidentify must keep it as it is (never launder it).
   out.tampered = JSON.stringify({ v: 2, id: 'u-bogus', username: 'bogus', passwordHash: null, role: 'member', createdAt: 1, disabled: false, externalIdentities: [], mac: 'AAAA' });
   await kv.redis.set(userRecordKey('u-bogus'), out.tampered);
@@ -180,6 +185,7 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
   assert.deepEqual(report.remac['capability-registry'], { rekeyed: 1, unverified: 0 });
   assert.deepEqual(report.remac['app-config'], { rekeyed: 2, unverified: 0 });
   assert.deepEqual(report.remac['runtime-policy'], { rekeyed: 0, unverified: 0 }, 'none stored');
+  assert.deepEqual(report.remac['infra-validated'], { rekeyed: 1, unverified: 0 });
   assert.deepEqual(report.context, { resealed: 2, unopened: 0 });
   assert.deepEqual(report.invalidated, {
     'login-sessions': 1, 'client-sessions': 1, 'api-keys': 1, 'approvals-in-flight': 1, 'setup-tickets': 1, 'lifecycle-tokens': 1,
@@ -261,6 +267,10 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
       assert.ok((await B.setup.read(ref)).value, `app:config ${ref.userId ?? 'installation'}`);
       assert.equal((await withOrigKey.setup.read(ref)).value, null);
     }
+    // The validated infrastructure record: re-sealed for the copy (else its infra-proxy would fail closed to `off`'s fallback).
+    assert.deepEqual((await B.infraValidated.read()).value, orig.infra);
+    assert.equal((await withOrigKey.infraValidated.read()).value, null);
+    assert.deepEqual((await A.infraValidated.read()).value, orig.infra, 'the original keeps its own');
     assert.equal(await b.redis.get(userRecordKey('u-bogus')), orig.tampered, 'an unverified record keeps its stored bytes');
     // The password stays: the copy's owner signs in as before.
     assert.equal((await B.users.verifyPassword('owner', PASSWORD)).ok, true);

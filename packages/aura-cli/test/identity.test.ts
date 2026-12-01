@@ -380,6 +380,7 @@ test('reidentify prints categories and counts, never a value', () => {
     remac: {
       'user-records': { rekeyed: 2, unverified: 1 }, 'security-policy': { rekeyed: 1, unverified: 0 },
       'runtime-policy': { rekeyed: 0, unverified: 0 }, 'capability-registry': { rekeyed: 1, unverified: 0 }, 'app-config': { rekeyed: 3, unverified: 0 },
+      'infra-validated': { rekeyed: 1, unverified: 0 },
     },
     context: { resealed: 4, unopened: 1 },
     invalidated: { 'login-sessions': 2, 'client-sessions': 1, 'api-keys': 1, 'approvals-in-flight': 0, 'setup-tickets': 0, 'lifecycle-tokens': 1 },
@@ -387,6 +388,7 @@ test('reidentify prints categories and counts, never a value', () => {
   });
   assert.equal(lines[0], 'systemId 11111111-1111-4111-8111-111111111111 -> 22222222-2222-4222-8222-222222222222');
   assert.ok(lines.includes('re-sealed user-records: rekeyed 2, unverified (kept untrusted) 1'));
+  assert.ok(lines.includes('re-sealed infra-validated: rekeyed 1, unverified (kept untrusted) 0'));
   assert.ok(lines.includes('Context values: re-sealed 4, unopened (kept) 1'));
   assert.ok(lines.includes('invalidated: login-sessions 2, client-sessions 1, api-keys 1, approvals-in-flight 0, setup-tickets 0, lifecycle-tokens 1'));
 });
