@@ -58,3 +58,17 @@ test('the owner (also through an app) and the trusted owner agents are not limit
 test('the event view never carries a key an app may not read', () => {
   for (const k of OS_KV_EVENT_KEYS) assert.ok(OS_KV_APP_READ_KEYS.has(k), k);
 });
+
+test('D112: a delegated call reads what its trusted provider may (aurashelld: workspaces), nothing more; a direct consumer read stays refused', () => {
+  const m = mgr(['com.aura.aurashelld']);
+  const delegated = (provider: string) => ({ access: { principal: {
+    kind: 'instance', appId: 'com.acme.chat', instanceId: 'com.acme.chat#1', verification: 'verified',
+    delegation: { provider, providerInstanceId: `${provider}#1`, permission: `interface.use:${provider}/shell`, operation: 'tools/call:list_windows' },
+  } } }) as never;
+  assert.equal(status(osKeyRefusal('os', 'workspaces', delegated('com.aura.aurashelld'), m)), 200, 'the provider\'s exception');
+  assert.equal(status(osKeyRefusal('os', 'session', delegated('com.aura.aurashelld'), m)), 403, 'not one the provider may read');
+  assert.equal(status(osKeyRefusal('os', 'nexus', delegated('com.aura.aurashelld'), m)), 403);
+  assert.equal(status(osKeyRefusal('os', 'workspaces', delegated('com.aura.aurashelld'), mgr([]))), 403, 'only through the trusted system copy');
+  assert.equal(status(osKeyRefusal('os', 'workspaces', delegated('com.acme.other'), m)), 403, 'a provider without the exception');
+  assert.equal(status(osKeyRefusal('os', 'workspaces', instance('com.acme.chat'), m)), 403, 'the consumer by its own token');
+});

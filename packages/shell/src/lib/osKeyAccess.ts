@@ -26,6 +26,12 @@ export function osKeyRefusal(namespace: string, key: string, locals: Pick<App.Lo
   const app = actingInstance(p)!;
   if (isTrustedOwnerAgent(app, mgr)) return null;
   if (osKvReadAllowed(key, app.appId, mgr?.isTrustedSystemCopy(app.appId) === true)) return null;
+  // D112 + OD4: a delegated call (relay-delegation, a live interface grant) is judged as its consumer, but this read is
+  // the provider's granted tool: the provider's own per-key system-copy exception applies (aurashelld: workspaces), never
+  // more than the provider itself may read, and only through a provider that is the trusted system copy. A consumer's
+  // direct read by its own token stays refused (no delegation on it).
+  const d = p.delegation;
+  if (d && mgr?.isTrustedSystemCopy(d.provider) === true && osKvReadAllowed(key, d.provider, true)) return null;
   return Response.json({
     error: 'os-key-not-readable', category: 'permission-denied',
     message: `os:${key} is not readable by apps (only the desktop preferences are; security configuration and state never are).`,
