@@ -121,7 +121,8 @@ test('the System Terminal (and its agents) only ask: the owner approves exactly 
   assert.equal(records.get('i-term')!.typeReview, true);
   assert.equal(audits.length, 1);
   assert.equal(audits[0]!.action, 'app.type-review-changed');
-  assert.deepEqual(audits[0]!.by, { kind: 'user', userId: 'default', sessionId: 'sess-desk-0001' }, 'the owner who approved is the actor');
+  assert.deepEqual(audits[0]!.by, core.userAttribution({ userId: 'default', sessionId: 'sess-desk-0001' }), 'the owner who approved is the actor');
+  assert.equal(audits[0]!.opts.detail.permission ?? audits[0]!.opts.detail?.permission, 'app.type-review.set');
   assert.deepEqual(audits[0]!.opts.detail, { appId: 'com.aura.terminal', from: 'off', to: 'on', permission: 'app.type-review.set' });
   // Used up, and bound to its value: the same approval does not turn it off.
   const again = await read(await postTypeReview(req({ appId: 'com.aura.terminal', typeReview: false }, rec.id), deps()));
