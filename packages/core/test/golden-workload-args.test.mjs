@@ -34,10 +34,14 @@ import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { containerMounts } from '../dist/runtimes/container/mounts.js';
 import { MountManager } from '../dist/app-manager/MountManager.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
 
 const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'golden', 'workload-args.json');
 const APP = 'io.test.app';
 const INST = 'io.test.app-2';
+/** D121 (F2): this installation's systemId: its sidecars carry it, and only they are listed, adopted and removed. */
+const SID = '11111111-2222-4333-8444-555555555555';
+const own = (c) => OWNERSHIP_READ_KEYS.map((k) => c.labels[k] ?? '').join('\t');
 const recorded = {};
 
 function normalise(v, dataDir) {
@@ -80,14 +84,14 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       if (args[2]?.startsWith('{{range .Config.Env}}')) { reply(cb, 0, 'PARENT_ONLY=yes\nK1=from-parent\n'); return { stdin: { end() {} } }; }
       const c = byRef(ref);
       if (!c) reply(cb, 1, '', `No such object: ${ref}`);
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\t${c.id}\n`);
     } else if (verb === 'ps') {
       const filters = args.flatMap((a, i) => (args[i - 1] === '--filter' ? [a.replace(/^label=/, '')] : []));
       const match = [...containers.values()].filter((c) => filters.every((f) => { const [k, v] = f.split('='); return c.labels[k] === v; }));
       const fmt = args[args.indexOf('--format') + 1];
       if (args.includes('-aq')) reply(cb, 0, match.map((c) => c.id).join('\n'));
-      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
-      else reply(cb, 0, match.map((c) => `${c.name}\t${c.labels['aura.parent']}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
+      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}\t${own(c)}`).join('\n'));
+      else reply(cb, 1, '', `unexpected ps format ${fmt}`);
     } else if (verb === 'create') {
       const name = args[args.indexOf('--name') + 1];
       const labels = {};
@@ -158,7 +162,7 @@ function sidecars(t, { toolsMode = 'hardlink', pullCredential, identity = { uid:
   };
   const mgr = new SidecarManager({
     runner,
-    workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => SID }),
     registry: { getById: (id) => (id === APP ? { id: APP, services: SERVICES, tools: ['jq', 'rg'], permissions: ['sidecars.spawn', 'net.raw'] } : undefined) },
     permissions: { hasPermission: (_app, p) => ['sidecars.tools', 'sidecars.privileged'].includes(p) },
     tokens: new InstanceTokens(join(dataDir, 'aura', 'secrets', 'k')),
@@ -203,7 +207,7 @@ const SIDECAR_SCENARIOS = {
     await m.list(INST);
     await m.get(INST, 'kid');
     d.containers.set('aura-gone.app--x', { id: 'zz', name: 'aura-gone.app--x', state: 'running',
-      labels: { 'aura.managed': 'os', 'aura.parent': 'gone.app', 'aura.sidecar.spec': JSON.stringify({ name: 'x', template: 'x', image: 'i', specHash: 'h', mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' }) } });
+      labels: { ...ownershipMetadata({ systemId: SID, kind: 'sidecar', logical: 'gone.app--x', parent: 'gone.app', app: APP }), 'aura.managed': 'os', 'aura.sidecar.spec': JSON.stringify({ name: 'x', template: 'x', image: 'i', specHash: 'h', mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' }) } });
     await m.reconcile(new Set([INST]));
     await m.remove(INST, 'kid');
   },
@@ -279,7 +283,7 @@ function mounts(t, { noCat = new Set(), noMountRoot = new Set(), idmap = false }
     .map(([dest, m]) => `9 1 0:1 / ${inner(consumer, dest)} ${m.mode},relatime${m.idmapped ? ',idmapped' : ''} - ext4 x ${m.mode}`)
     .join('\n') + '\n';
   const shellPath = (p) => p.replace(`${dataDir}/daemon`, dataDir);
-  const consumerOf = (container) => container.replace(/^aura-/, '');
+  const consumerOf = (container) => container.replace(/^aura-[0-9a-f]{8}-/, '');   // D121 O6: aura-<scope>-<consumer>
   t.mock.method(fs, 'readFileSync', (p, ...rest) => (p === '/proc/self/mountinfo'
     ? [...kernel].map(([dest, m]) => `5 1 0:1 / ${dest} ${m.mode},relatime master:1 - ext4 x ${m.mode}`).join('\n') + '\n'
     : realRead(p, ...rest)));
@@ -320,7 +324,7 @@ function mounts(t, { noCat = new Set(), noMountRoot = new Set(), idmap = false }
       idmapHelperHostPath: () => '/helper/aura-session-enter',
       mountRootDir,
       toDaemonHostPath: (p) => p.replace(dataDir, `${dataDir}/daemon`),
-    }, { helperImage: 'aura-base' }),
+    }, { helperImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     instanceDataDir: (k) => join(dataDir, 'scopes', 'global', 'apps', APP, k.split('--')[0]),
     fanoutTargets: (inst) => (inst === CONSUMER ? [{ consumer: SC, exclude: [], forceRo: true }] : []),
     sourceMode: () => 'open',

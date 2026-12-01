@@ -19,12 +19,18 @@
  * (`verify`); a sidecar image without `cat` is read through a helper that
  * joins its PID namespace. Argv is golden (test/golden-workload-args.test.mjs).
  *
+ * D121 (C8): every throwaway helper carries this installation's ownership
+ * labels (kind `helper`, logical `mount/<consumer>`, aura.parent = the
+ * consumer's instance); nothing is created without them.
+ *
  * The runner's facts are handed in (no runtime import of app-manager, D97).
  */
 import { execFileSync, execSync } from 'node:child_process';
 import type { RuntimeMountBind, RuntimeMountCheck, RuntimeMountEntry, RuntimeMounts } from '../ari.js';
 import { IDMAP_HELPER_PATH, type ContainerMountBackend } from './backends.js';
-import { containerName } from './names.js';
+import { containerName, labelArgs } from './names.js';
+import { ownershipMetadata } from '../ownership.js';
+import { deriveScope } from './ownership.js';
 import { MOUNT_ROOT_PATH } from '../spawn/paths.js';
 
 /** Separator of a sidecar consumer key: `<instanceId>--<sidecar>`. */
@@ -36,7 +42,10 @@ const parentOf = (consumer: string): string => {
 };
 
 /** The container module's `mounts` group over the runner's mount facts. */
-export function containerMounts(runner: ContainerMountBackend, opts: { helperImage: string }): RuntimeMounts {
+export function containerMounts(runner: ContainerMountBackend, opts: { helperImage: string; /** D121: this installation's systemId (O6: its containers are named in its physical scope). */ systemId: () => string }): RuntimeMounts {
+  /** `--label` args of a helper for `consumer` (D-11; throws without a valid identity: nothing is created unlabelled). */
+  const helperLabels = (consumer: string): string[] => ['--label', 'aura.mount=1',
+    ...labelArgs(ownershipMetadata({ systemId: opts.systemId(), kind: 'helper', logical: `mount/${consumer}`, parent: parentOf(consumer) }))];
   /**
    * Run a privileged throwaway container to do the (un)mount. Path arguments
    * are passed as positional argv, never interpolated into the shell string.
@@ -44,8 +53,7 @@ export function containerMounts(runner: ContainerMountBackend, opts: { helperIma
   const runHelper = (consumer: string, mounts: string[], script: string, ...args: string[]): void => {
     execFileSync('docker', [
       'run', '--rm', '--privileged',
-      '--label', 'aura.mount=1',
-      '--label', `aura.parent=${parentOf(consumer)}`,
+      ...helperLabels(consumer),
       ...mounts,
       opts.helperImage,
       '/bin/sh', '-euc', script, '_', ...args,
@@ -59,14 +67,14 @@ export function containerMounts(runner: ContainerMountBackend, opts: { helperIma
    * that joins its PID namespace and reads PID 1's view — unprivileged.
    */
   const readMountinfo = (consumer: string): string | null => {
-    const container = containerName(consumer);
+    const container = containerName(deriveScope(opts.systemId()), consumer);
     try {
       return execFileSync('docker', ['exec', container, 'cat', '/proc/self/mountinfo'],
         { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, encoding: 'utf-8' });
     } catch { /* no container, or no `cat` in it */ }
     if (!isSidecar(consumer)) return null;
     try {
-      return execFileSync('docker', ['run', '--rm', '--label', 'aura.mount=1', '--label', `aura.parent=${parentOf(consumer)}`,
+      return execFileSync('docker', ['run', '--rm', ...helperLabels(consumer),
         `--pid=container:${container}`, opts.helperImage, 'cat', '/proc/1/mountinfo'],
         { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, encoding: 'utf-8' });
     } catch { return null; }
@@ -97,7 +105,7 @@ export function containerMounts(runner: ContainerMountBackend, opts: { helperIma
      * inside, so the container is asked what it has.
      */
     rootOf(consumer) {
-      const container = containerName(consumer);
+      const container = containerName(deriveScope(opts.systemId()), consumer);
       try {
         const out = execSync(`docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\\n"}}{{end}}' ${container}`,
           { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8' });

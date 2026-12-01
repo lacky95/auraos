@@ -367,9 +367,13 @@ export function liveSystemPatchDeps(base: { authenticate: SystemPatchDeps['authe
     authenticate: base.authenticate,
     owner: base.owner,
     engine: core.systemPatches,
-    // The data volume by name, as the container runtime resolves it (runtimes/container: AURA_APP_DATA_VOLUME, else
-    // the compose default); verify after 6 L: the release compose sets it.
-    dataVolume: () => process.env['AURA_APP_DATA_VOLUME'] ?? 'aura_aura-app-data',
+    // The data volume as the container runtime resolved it (its diagnostics accessor, via the registry). D121 F7: no
+    // fallback name (`aura_aura-app-data` could be another installation's volume): unresolved, the builder refuses.
+    dataVolume: () => {
+      const volume = core.getAppManager().runtimes.get('container')?.diagnostics?.dataVolume?.();
+      if (!volume) throw new Error('the app-data volume is not resolved by the container runtime; no fallback name is used (D121)');
+      return volume;
+    },
     mounts: {
       list: (i) => core.getAppManager().mounts.list(i),
       add: (i, s) => core.getAppManager().mounts.add(i, s),

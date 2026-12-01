@@ -17,13 +17,19 @@
 //   fingerprint FILE...                                          key ids and fingerprints
 //   requirements --repo R [--config F]                           what to mirror (D94 §6.1.5)
 //   audit-public --repo R --config F                             public build inputs under publicFallback: deny
-//   write-data  --data D [--seed S] [--credentials C] [--system-mode M] [--source-json F] [--release-override F]
+//   write-data  --data D [--seed S] [--credentials C] [--system-mode M] [--source-json F] [--release-override F] [--system-id ID]
+//                 D121 O3: --system-id writes aura/system.json (+ the system key) for that id when the volume has none;
+//                 a volume that holds another id fails closed (exit 3)
 //                 first-boot handoff into the data volume (F: the Normal layout's runtime override, below)
 //   build-inputs --state-dir S [--config F]                      the release builder's D94 inputs (JSON; paths, never values)
 //   runner-plan --root R [--config F] [--node-image I]           RUNNER_TAG/RUNNER_NODE/RUNNER_CLI KEY=value lines
 //   redact      [--config F --credentials-dir D]                 stdin → stdout with secrets redacted
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+//   identity    --data D [--volume-label ID] [--mint]             D121 D-9: SYSTEM_ID=<id> SYSTEM_ID_SOURCE=<src>: the
+//                 systemId this data volume already has (system.json, else compose.env, else the volume's own
+//                 aura.system-id label), or a new one with --mint when it has none; sources that disagree fail (exit 3).
+//                 Also prints SCOPE=<scope> and PROJECT=aura-<scope> (D121 OQ-3) for an id
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -343,8 +349,9 @@ function cmdAuditPublic(a) {
 }
 
 /** First-boot handoff into the data volume (run in a container with the volume at --data). */
-export function writeData({ data, seed, credentials, systemMode, sourceJson, releaseOverride }) {
+export function writeData({ data, seed, credentials, systemMode, sourceJson, releaseOverride, systemId }) {
   const out = {};
+  if (systemId) out.systemId = writeSystemIdentity(data, systemId);
   if (seed) out.infra = importSeedIfAbsent(infraDir(data), seed);
   if (credentials) {
     // D94 IC-5: the kernel's first boot seals these into the System Context and deletes the dir.
@@ -447,6 +454,77 @@ function cmdRedact(a) {
   return 0;
 }
 
+const SYSTEM_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * D121 D-9: the installation's systemId, decided BEFORE any infrastructure exists and never minted twice: an
+ * upgrade, a retry or a reinstall onto an existing data volume keeps the id it already has. Sources, in order:
+ * `aura/system.json` (authoritative once the shell booted), `aura/release/compose.env` AURA_SYSTEM_ID (written at
+ * the first start), the data volume's own `aura.system-id` label (written when the installer created it). Two
+ * sources that disagree fail closed (code `identity-mismatch`); none and `mint` gives a new random id.
+ */
+export function installIdentity({ data, volumeLabel = null, mint = false }) {
+  const found = [];
+  try {
+    const sys = JSON.parse(readFileSync(join(data, 'aura', 'system.json'), 'utf8'));
+    if (typeof sys.systemId === 'string' && SYSTEM_ID_RE.test(sys.systemId)) found.push(['system.json', sys.systemId]);
+    else throw Object.assign(new Error('aura/system.json is not a valid system identity: move it aside or reidentify'), { code: 'identity-invalid' });
+  } catch (e) { if (e.code === 'identity-invalid') throw e; }
+  try {
+    const m = /^AURA_SYSTEM_ID=(.*)$/m.exec(readFileSync(join(data, 'aura', 'release', 'compose.env'), 'utf8'));
+    if (m && m[1]) {
+      if (!SYSTEM_ID_RE.test(m[1])) throw Object.assign(new Error('compose.env declares an invalid AURA_SYSTEM_ID'), { code: 'identity-invalid' });
+      found.push(['compose.env', m[1]]);
+    }
+  } catch (e) { if (e.code === 'identity-invalid') throw e; }
+  if (volumeLabel) {
+    if (!SYSTEM_ID_RE.test(volumeLabel)) throw Object.assign(new Error('the data volume carries an invalid aura.system-id label'), { code: 'identity-invalid' });
+    found.push(['volume-label', volumeLabel]);
+  }
+  const ids = new Set(found.map(([, id]) => id));
+  if (ids.size > 1) throw Object.assign(new Error(`the data volume's identity sources disagree (${found.map(([s, id]) => `${s} ${id}`).join(', ')}): fail closed`), { code: 'identity-mismatch' });
+  if (found.length) return { systemId: found[0][1], source: found[0][0] };
+  if (!mint) return { systemId: null, source: 'none' };
+  return { systemId: randomUUID(), source: 'minted' };
+}
+
+/**
+ * D121 OQ-3: the physical scope of a systemId, the first 8 hex of SHA-256("aura-scope/1:" + id). The same
+ * derivation (and test vectors) as core `runtimes/container/ownership.ts` `deriveScope`: this file runs before any
+ * AuraOS package exists (a plain node image), so it carries its own copy; installer.test.mjs cross-checks both.
+ */
+export function deriveScope(systemId) {
+  if (!SYSTEM_ID_RE.test(systemId)) throw Object.assign(new Error(`not a canonical systemId: ${systemId}`), { code: 'identity-invalid' });
+  return createHash('sha256').update(`aura-scope/1:${systemId}`).digest('hex').slice(0, 8);
+}
+
+/**
+ * D121 O3 (D-9): the installation's identity written into its NEW data volume before the shell exists, in the
+ * format of core `system/systemIdentity.ts` (`{ v: 1, systemId, publicKey, createdAt }` + the Ed25519 system key,
+ * 0600 in a 0700 secrets dir). Idempotent: a volume that already holds the same id is left as it is (an install
+ * retry); another id fails closed (`identity-mismatch`); an unreadable one too (`identity-invalid`).
+ */
+export function writeSystemIdentity(data, systemId) {
+  if (!SYSTEM_ID_RE.test(systemId)) throw Object.assign(new Error(`--system-id is not a canonical systemId`), { code: 'identity-invalid' });
+  const file = join(data, 'aura', 'system.json');
+  if (existsSync(file)) {
+    let held = null;
+    try { held = JSON.parse(readFileSync(file, 'utf8')).systemId ?? null; } catch { /* below */ }
+    if (typeof held !== 'string' || !SYSTEM_ID_RE.test(held)) throw Object.assign(new Error(`${file} is not a valid system identity: nothing was written`), { code: 'identity-invalid' });
+    if (held !== systemId) throw Object.assign(new Error(`the data volume belongs to systemId ${held}, not ${systemId}: fail closed (D121 D-9)`), { code: 'identity-mismatch' });
+    return 'kept';
+  }
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const secrets = join(data, 'aura', 'secrets');
+  mkdirSync(secrets, { recursive: true, mode: 0o700 }); chmodSync(secrets, 0o700);
+  const atomic = (f, body, mode) => { const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, body, { mode }); chmodSync(tmp, mode); renameSync(tmp, f); };
+  atomic(join(secrets, 'system.key'), privateKey, 0o600);
+  atomic(file, `${JSON.stringify({ v: 1, systemId, publicKey, createdAt: Date.now() }, null, 2)}\n`, 0o644);
+  return 'written';
+}
+
 export function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv);
   const [cmd, ...rest] = a._;
@@ -462,13 +540,28 @@ export function main(argv = process.argv.slice(2)) {
       case 'fingerprint': return verifierMain(['fingerprint', ...rest]);
       case 'requirements': need('repo'); return cmdRequirements(a);
       case 'audit-public': need('repo', 'config'); return cmdAuditPublic(a);
-      case 'write-data': need('data'); say(JSON.stringify(writeData({ data: a.data, seed: a.seed, credentials: a.credentials, systemMode: a['system-mode'], sourceJson: a['source-json'], releaseOverride: typeof a['release-override'] === 'string' ? a['release-override'] : undefined }))); return 0;
+      case 'write-data': {
+        need('data');
+        try {
+          say(JSON.stringify(writeData({ data: a.data, seed: a.seed, credentials: a.credentials, systemMode: a['system-mode'], sourceJson: a['source-json'], releaseOverride: typeof a['release-override'] === 'string' ? a['release-override'] : undefined, systemId: typeof a['system-id'] === 'string' ? a['system-id'] : undefined })));
+          return 0;
+        } catch (e) { if (e.code === 'identity-mismatch' || e.code === 'identity-invalid') { fail(e.message); return 3; } throw e; }
+      }
       case 'store-show': need('data'); { const s = readStore(infraDir(a.data)); say(s ? `${s.file} ${s.digest}` : 'no infrastructure config'); return 0; }
       case 'runner-plan': need('root'); return cmdRunnerPlan(a);
       case 'build-inputs': need('state-dir'); say(JSON.stringify(buildInputs({ stateDir: a['state-dir'], config: a.config }))); return 0;
       case 'redact': return cmdRedact(a);
       case 'node-ok': return 0;
-      default: fail('usage: installer.mjs validate|endpoints|net-config|stage|select|tree|fingerprint|requirements|audit-public|write-data|build-inputs|runner-plan|redact (see the file header)'); return 64;
+      case 'identity': {
+        need('data');
+        try {
+          const r = installIdentity({ data: a.data, volumeLabel: typeof a['volume-label'] === 'string' ? a['volume-label'] : null, mint: a.mint === true });
+          say(`SYSTEM_ID=${r.systemId ?? ''}`); say(`SYSTEM_ID_SOURCE=${r.source}`);
+          if (r.systemId) { say(`SCOPE=${deriveScope(r.systemId)}`); say(`PROJECT=aura-${deriveScope(r.systemId)}`); }
+          return 0;
+        } catch (e) { if (e.code === 'identity-mismatch' || e.code === 'identity-invalid') { fail(e.message); return 3; } throw e; }
+      }
+      default: fail('usage: installer.mjs validate|endpoints|net-config|stage|select|tree|fingerprint|requirements|audit-public|write-data|build-inputs|runner-plan|redact|identity (see the file header)'); return 64;
     }
   } catch (e) {
     if (e instanceof InfraConfigError) { fail(`infrastructure config is invalid:\n${e.errors.map((x) => `  ${x.path || '(root)'}: ${x.message}`).join('\n')}`); return 1; }

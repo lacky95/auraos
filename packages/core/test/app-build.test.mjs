@@ -399,6 +399,8 @@ test('a production container mounts its copy read-only over dist/; a dev one doe
   writeBuildStamp(appDir, appFingerprint(appDir));
   mkdirSync(instDir, { recursive: true });
   const runner = new ContainerRunner({ baseRootfs: data, toolchainDir: join(data, 'tc'), appsDir: join(data, 'apps'), dataDir: data, osApiBase: 'http://aura-shell:3000' });
+  // D121 O3: the shared network and the shell's name come from the ownership identity (its scope).
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
   Object.assign(runner, { appDataVolume: 'vol', nodeModulesVolume: 'nm' });
   const home = { kind: 'app-global', hostPath: join(data, 'aura/apphomes/i1/global'), volumeSubpath: 'aura/apphomes/i1/global', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 };
   const args = () => runner.buildDockerArgs('com.test.app-1', 'com.test.app', 4000, manifest(), 'aura-com.test.app-1', { appDir, instanceDataDir: instDir, home }, [], null);

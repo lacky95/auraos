@@ -80,6 +80,7 @@ import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import { RuntimeCapabilityError, RuntimeModuleError, runtimeErrorBody, runtimeRefusal } from '../runtimes/types.js';
 import { isNonRootIdentity, isSessionIdentity } from '../runtimes/index.js';
+import { runRuntimeGc, type GcCause } from '../runtimes/ownership.js';
 import { seedPrivateHome, type ExecutionContexts, type RunAsOwnership } from '../sessions/index.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
@@ -89,7 +90,7 @@ import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceRegistryWriter } from '../interfaces/types.js';
 import { ScopeRegistry } from '../scopes/index.js';
 import type { ScopeId } from '../scopes/types.js';
-import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
+import type { AppHostServices } from '../app-hosts/services.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
 import { appDisabledError } from '../catalog/index.js';
 import type {
@@ -224,9 +225,9 @@ export interface LifecycleEngineOptions {
    */
   auth?: () => KernelAuthServices;
   /**
-   * The App Host registry, lifecycle and guard (`getAppHostServices` from the
-   * composition root, Phase 6 K). Default: the accessor, a contract file
-   * that imports nothing at runtime (D97: no app-manager <-> app-hosts cycle).
+   * The App Host registry, lifecycle and guard (`getAppHostServices`, handed in
+   * by the composition root, Phase 6 K / 8.B H2). Required: without it a call
+   * throws (D97: app-manager imports app-hosts' types only).
    */
   appHosts?: () => AppHostServices;
   /** More runtimes next to the built-in ones (ARI; tests register a fake one). */
@@ -358,7 +359,7 @@ export class LifecycleEngine {
     this.late = modules.late;
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
-    this.appHosts = opts.appHosts ?? getAppHostServices;
+    this.appHosts = opts.appHosts ?? (() => { throw new Error('LifecycleEngine: no App Host services were handed in (opts.appHosts)'); });
     this.baseRootfs = opts.baseRootfs;
     this.scopeRegistry = modules.scopeRegistry;
     this.ports = new PortAllocator(opts.portStart ?? 4001, opts.portEnd ?? 4999);
@@ -396,6 +397,12 @@ export class LifecycleEngine {
       container: this.container, proot: new ProotRunner(runnerOpts), baseRootfs: opts.baseRootfs,
       toolsMode: () => currentToolsMode(opts.dataDir),
       baseImage: BASE_IMAGE,
+      // D121 O4: the identity the ownership guard checks, and its audit (`runtime.duplicate-identity.{detected,cleared}`).
+      dataDir: opts.dataDir,
+      audit: (action: string, outcome: 'ok' | 'failed', detail: Record<string, unknown>) => {
+        void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: 'runtime:container', outcome, detail })
+          .catch(() => undefined);
+      },
       // One read of the store per status: the mirror the allowlists link from and its library map.
       toolStore: () => {
         const mirrorBin = toolchainMirrorBin(opts.dataDir);
@@ -582,6 +589,14 @@ export class LifecycleEngine {
     }
   }
 
+  /** D121 O4: each runtime's ownership guard, re-checked (step 0 of every reconcile tick). Never throws. */
+  private async revalidateOwnership(): Promise<void> {
+    for (const module of this.runtimes.list()) {
+      try { await module.ownership?.revalidate?.(); }
+      catch (err) { console.warn(`[AppManager] runtime ${module.descriptor.id} ownership check failed: ${(err as Error).message}`); }
+    }
+  }
+
   /** `init()`'s data dir (instance data lives under `<dataDir>/apps`). */
   ensureAppsDir(): void {
     mkdirSync(join(this.dataDir, 'apps'), { recursive: true });
@@ -622,6 +637,30 @@ export class LifecycleEngine {
     await this.syncSidecars(1).catch((err) => {
       console.warn(`[AppManager] sidecar reconcile failed: ${(err as Error).message}`);
     });
+    await this.collectGarbage('reconcile');
+  }
+
+  /**
+   * D121 O10 (OQ-2 a): one runtime GC run at a lifecycle boundary (boot reconcile, uninstall). Required = this
+   * kernel's instances and the parents of parked sidecars; nothing runs while adoption is pending (survivors
+   * unknown, nothing is unreferenced yet). Never throws: a runtime's refusal or failure is logged and audited.
+   * The per-tick orphan-sidecar reaper stays the lifecycle reconcile (lead decision (a)); no timer here.
+   */
+  async collectGarbage(cause: GcCause, refs: string[] = []): Promise<void> {
+    if (this.adoptionPending) return;
+    let record = null;
+    try { record = await this.runtimeSettings.get(); } catch { /* the retention defaults */ }
+    const required = new Set(this.instances.keys());
+    for (const p of this.sidecarParking.list()) required.add(p.instanceId);
+    await runRuntimeGc({
+      modules: () => this.runtimes.list(),
+      settingsOf: (id) => { try { return this.runtimes.settingsOf(id, record); } catch { return null; } },
+      audit: (action, outcome, detail) => {
+        void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${String(detail['runtime'] ?? '')}`, outcome, detail })
+          .catch(() => undefined);
+      },
+      log: (line) => console.warn(line),
+    }, { instanceIds: [...required], refs, cause }).catch((err) => console.warn(`[AppManager] runtime gc (${cause}) failed: ${(err as Error).message}`));
   }
 
   /** Background, missing images only — never delays boot. */
@@ -1976,7 +2015,11 @@ export class LifecycleEngine {
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onDestroy', { reason }).catch(() => undefined);
     // Detach cross-app mounts BEFORE the container goes: a live bind under the
     // instance's data dir pins the source filesystem and would outlive it.
-    this.mounts.forget(instanceId);
+    // A restart keeps the DECLARATIONS (like a crash): the restarted instance
+    // gets its mounts back through reapply, read-only stays read-only. Any
+    // other stop forgets them (instance ids recycle).
+    if (reason === 'restart') this.mounts.removeAll(instanceId);
+    else this.mounts.forget(instanceId);
     this.tokens.forgetInstance(instanceId);
     this.osSidecars.forget(instanceId);
     this.portExpose.removeAll(instanceId);
@@ -2031,6 +2074,8 @@ export class LifecycleEngine {
       try { await m.adoption.removeAllOf(appId); }
       catch (err) { console.warn(`[AppManager] ${m.descriptor.id} sweep for ${appId} failed: ${(err as Error).message}`); }
     }
+    // 4. D121 O10: what the app's workloads left that nothing requires any more (exited workloads, its networks).
+    await this.collectGarbage('uninstall');
   }
 
   /**
@@ -2233,6 +2278,10 @@ export class LifecycleEngine {
 
   /** Step 0 of a tick. */
   async reconcileAdoption(): Promise<void> {
+    // 0a) D121 O4: every runtime's ownership guard again (a duplicate identity that appeared since; a blocked
+    //     runtime leaves its state only after a check that finds no conflict). Before the adoption retry, which
+    //     adopts nothing while a guard blocks.
+    await this.revalidateOwnership();
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();

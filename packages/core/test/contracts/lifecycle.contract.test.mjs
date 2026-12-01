@@ -51,6 +51,21 @@ function engineOver(runtimes) {
   return engine;
 }
 
+contractCase('gc-boundaries', 'D121 O10 (OQ-2): collectGarbage runs each runtime gc once with the cause and the required instances; nothing while adoption is pending', async () => {
+  const module = mockProvider();
+  const calls = [];
+  module.ownership = { ...(module.ownership ?? {}), gc: async (req) => { calls.push(req); return { planId: 'p', runtime: module.descriptor.id, systemId: 's', guard: 'ok', cause: req.cause, items: [], refused: null }; } };
+  const engine = engineOver([module]);
+  for (const cause of ['reconcile', 'uninstall', 'build-failed', 'update-accepted']) await engine.collectGarbage(cause, cause === 'update-accepted' ? ['journal:x'] : []);
+  assert.deepEqual(calls.map((c) => c.cause), ['reconcile', 'uninstall', 'build-failed', 'update-accepted']);
+  assert.deepEqual(calls[0].instanceIds, []);
+  assert.deepEqual(calls[3].refs, ['journal:x']);
+  assert.ok(calls.every((c) => c.retention && typeof c.retention === 'object'), 'retention from the settings (defaults)');
+  engine.adoptionPending = true;
+  await engine.collectGarbage('reconcile');
+  assert.equal(calls.length, 4, 'survivors unknown: no GC');
+});
+
 const survivor = (instanceId, extra = {}) => ({ instanceId, appId: instanceId.replace(/-\d+$/, ''), port: 0, ref: `urn:test:${instanceId}`, tokenNonce: `n-${instanceId}`, ...extra });
 
 contractCase('adopt-listed-only', 'adoption: exactly the survivors RuntimeAdoption.list() returns become instances (owned-only contract)', async () => {
@@ -403,6 +418,26 @@ async function dropAfterGrace(engine, id) {
   if (rec) rec.lastTransitionAt = new Date(0);
   await engine.reconcileInstances();
 }
+
+contractCase('restart-keeps-mount-declarations', 'a restart stop detaches the binds but keeps the mount declarations (reapply restores them); any other stop forgets them', async () => {
+  const t = await exitEngine('single');
+  const calls = [];
+  const real = t.engine.mounts;
+  t.engine.mounts = new Proxy(real, { get: (o, k) => {
+    if (k === 'removeAll' || k === 'forget') return (id) => { calls.push([k, id]); return o[k](id); };
+    const v = o[k]; return typeof v === 'function' ? v.bind(o) : v;
+  } });
+  const log = console.log; const warn = console.warn; console.log = console.warn = () => {};
+  try {
+    const a = await t.engine.start(EXIT_APP);
+    await t.engine.stop(a, { reason: 'restart' });
+    assert.deepEqual(calls, [['removeAll', a]], 'restart: binds detached, declarations kept');
+    calls.length = 0;
+    const b = await t.engine.start(EXIT_APP);
+    await t.engine.stop(b);
+    assert.deepEqual(calls, [['forget', b]], 'a user stop forgets');
+  } finally { console.log = log; console.warn = warn; }
+});
 
 for (const mode of ['single', 'multi']) {
   contractCase(`exit-cycles-${mode}`, `exit paths (${mode}): ${EXIT_CYCLES} cycles of each exit kind over a one-port range release the port and every per-instance resource; the next start succeeds`, async () => {

@@ -8,13 +8,16 @@ import assert from 'node:assert/strict';
 import {
   OWNERSHIP_KEYS, RUNTIME_RESOURCE_KINDS, KIND_FIELDS, ownershipMetadata, parseOwnershipMetadata, classifyOwnership, OwnershipMetadataError,
   CATEGORY_OF_CODE, RuntimeOwnershipError, runtimeRefusal, runtimeErrorBody,
+  GC_RETENTION_DEFAULTS, GC_RETENTION_FIELDS, retentionOf, runRuntimeGc, RUNTIME_OWNERSHIP_PERMISSIONS,
 } from '../dist/index.js';
 import {
   deriveScope, SCOPE_ALGORITHM, physicalNameProblem, hostnameOf, physicalName, legacyName, physical, composeProject,
   createContainerResolver, dockerOwnershipEngine, READ_ONLY_DOCKER_VERBS, selfContainerId, isAuraShaped,
   reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord,
+  persistedEvidence, mergeEvidence, offlineInventory, containerOwnership,
 } from '../dist/runtimes/container/ownership.js';
 import { OWN, OTHER, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
+import * as names from '../dist/runtimes/container/names.js';
 
 const resolverOn = (d, opts = {}) => {
   const r = recordingDocker(d);
@@ -125,6 +128,13 @@ test('D121 physical names: aura-<scope>-<logical> per kind; hostnames ≤ 63 and
   assert.equal(legacyName('sidecar', 'io.x.app-1--db'), 'aura-io.x.app-1--db');
   assert.equal(legacyName('network', 'term/default'), 'aura-term-default');
   assert.equal(legacyName('shell', 'shell'), 'aura-shell');
+  // D121 O6: the runtime's own names (names.ts, a leaf) are the resolver's: scoped containers, legacy names = aliases.
+  for (const id of ['io.x.app-1', 'a:b/c']) {
+    assert.equal(names.containerName(s, id), physicalName('instance', id, s));
+    assert.equal(names.instanceAlias(id), legacyName('instance', id));
+  }
+  assert.equal(names.sidecarContainerName(s, 'io.x.app-1', 'db'), physicalName('sidecar', 'io.x.app-1--db', s));
+  assert.equal(names.sidecarAlias('io.x.app-1', 'db'), legacyName('sidecar', 'io.x.app-1--db'));
   const p = physical({ systemId: OWN, kind: 'instance', logical: 'io.x.app-1', user: 'default' }, s);
   assert.equal(p.labels['aura.owner'], 'default');
   assert.equal(classifyOwnership(p.labels, OWN).class, 'owned');
@@ -224,6 +234,104 @@ test('D121 adopt preview (--legacy): evidence from persisted state, refusals wit
   assert.notEqual(resolverOn(d).res.adoptPreview({ legacy: true, evidence: { instanceIds: ['io.x.app-1'] } }).planId, before);
 });
 
+// ── The D-4 claim inventory (O9/O11 stage 1) ────────────────────────────────
+
+const TOOL = '0'.repeat(64);
+/** The legacy daemon plus the new release's ctl container (unnamed, /data from the same volume, read-only). */
+function legacyWithTool({ secondShell = false, otherAura = false } = {}) {
+  const d = daemon({ legacyOnly: true });
+  const c = (id, name, labels, status, mounts) => ({ Id: id, Name: `/${name}`, Config: { Labels: labels }, State: { Status: status }, Mounts: mounts, NetworkSettings: { Networks: {} } });
+  d.containers.push(c(TOOL, 'eloquent_ctl', {}, 'running', [{ Type: 'volume', Name: 'aura_aura-app-data', Destination: '/data' }]));
+  // A legacy instance that mounts the data volume (homes, tools): exact evidence besides its record.
+  d.containers.push(c('2'.repeat(64), 'aura-io.y.app-4', {}, 'running', [{ Type: 'volume', Name: 'aura_aura-app-data', Destination: '/home/aura' }]));
+  // A shell of this systemId already running (e.g. the new release started early) beside the legacy one.
+  if (secondShell) d.containers.push(c('3'.repeat(64), 'aura-1a2b3c4d-shell', { 'aura.system-id': OWN, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell', 'aura.contract': '1' }, 'running', [{ Type: 'volume', Name: 'aura-1a2b3c4d-app-data', Destination: '/data' }]));
+  if (otherAura) d.containers.push(c('4'.repeat(64), 'aura-shell', { 'com.docker.compose.project': 'other' }, 'running', [{ Type: 'volume', Name: 'other_aura-app-data', Destination: '/data' }]));
+  return d;
+}
+const toolResolver = (d) => {
+  const rec = recordingDocker(d);
+  return { rec, res: createContainerResolver({ systemId: OWN, engine: dockerOwnershipEngine(rec.cli), self: TOOL, selfRole: 'tool' }) };
+};
+
+test('D121 inventory (tool): the ctl container finds the own shell by the data volume it mounts, is never a claim target, and the guard holds', () => {
+  const { rec, res } = toolResolver(legacyWithTool());
+  assert.equal(res.guard().state, 'ok', 'the one unlabelled shell on this data volume is this installation\'s');
+  const inv = res.inventory({ evidence: { instanceIds: ['io.x.app-1'], instanceSources: { 'io.x.app-1': ['runtime-dir', 'warm-pool'] } }, required: { instanceIds: ['io.x.app-1'] }, basis: 'offline' });
+  const it = Object.fromEntries(inv.claim.items.map((i) => [i.name, i]));
+  assert.deepEqual(it['aura-shell'].evidence, ['own-shell']);
+  assert.deepEqual(it['aura-io.x.app-1'].evidence, ['runtime-dir:io.x.app-1', 'warm-pool:io.x.app-1']);
+  assert.deepEqual(it['aura-io.y.app-4'].evidence, ['mounts-own-data-volume:aura_aura-app-data']);
+  assert.ok(it['aura_aura-app-data'].evidence.includes('mounted-by-own-shell'));
+  assert.ok(!inv.claim.items.some((i) => i.ref === `container:${TOOL}`), 'the tool itself is never claimed');
+  assert.deepEqual(inv.unreferenced.map((u) => u.name), ['aura-io.gone.app-9']);
+  assert.match(inv.unreferenced[0].why, /never touched/);
+  assert.equal(inv.basis, 'offline');
+  assert.deepEqual(inv.evidence, { instances: 1, users: 0, sources: { 'runtime-dir': 1, 'warm-pool': 1 } });
+  assert.deepEqual(inv.gc.items, [], 'nothing is owned yet: GC deletes nothing on a legacy daemon');
+  assert.equal(inv.gc.skipped.ambiguous, inv.counts.ambiguous);
+  assert.equal(inv.inventoryId, res.inventory({ evidence: { instanceIds: ['io.x.app-1'], instanceSources: { 'io.x.app-1': ['runtime-dir', 'warm-pool'] } }, required: { instanceIds: ['io.x.app-1'] }, basis: 'offline' }).inventoryId, 'stable');
+  assertReadOnly(rec.calls);
+});
+
+test('D121 inventory (tool): a labelled shell of this systemId beside the legacy one → duplicate-identity; an unlabelled shell on another volume → conflicting; nothing adoptable', () => {
+  const dup = toolResolver(legacyWithTool({ secondShell: true })).res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'offline' });
+  assert.equal(dup.guard.state, 'duplicate-identity');
+  assert.equal(dup.claim.adoptable, 0);
+  const other = toolResolver(legacyWithTool({ otherAura: true })).res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'offline' });
+  assert.equal(other.guard.state, 'conflicting-installation');
+  assert.deepEqual(other.guard.conflicts.map((c) => c.ref), [`container:${'4'.repeat(64)}`]);
+  assert.equal(other.claim.adoptable, 0);
+});
+
+test('D121 inventory: owned and foreign are listed, untouched; the GC dry run is the owned set (labelled daemon)', () => {
+  const { res } = resolverOn(daemon());
+  const inv = res.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: { instanceIds: ['io.x.app-1', 'io.x.app-3'] }, basis: 'kernel' });
+  assert.ok(inv.owned.some((o) => o.name === 'aura-io.x.app-1'));
+  assert.ok(inv.foreign.every((f) => f.systemId === OTHER));
+  assert.ok(!inv.claim.items.some((i) => i.current.class !== 'ambiguous'), 'the legacy claim only ever names ambiguous resources');
+  assert.deepEqual(inv.gc.items.map((i) => i.name).sort(), ['aura-1a2b3c4d-inst-io.x.app-2', 'aura-io.x.app-2', 'aura-io.x.app-2--db']);
+});
+
+test('D121 persisted evidence: runtime dirs, warm pool, respawn record, homes; system dirs and junk ignored; read only', () => {
+  const files = {
+    '/d/aura/warm-pool.json': JSON.stringify(['io.x.app-2', '../etc']),
+    '/d/aura/warm-pool-homes.json': JSON.stringify({ 'io.x.app-2': 'default', 'io.x.app-3': '' }),
+    '/d/aura/runtime-respawn.json': JSON.stringify({ v: 1, entries: [{ instanceId: 'io.p.app-1', appId: 'io.p' }, { instanceId: 7 }] }),
+  };
+  const dirs = { '/d/aura/runtime': ['io.x.app-1', 'io.x.app-1--db', 'session-broker', 'migration-d121'], '/d/aura/home': ['default', 'u-2', '.hidden'] };
+  const ev = persistedEvidence('/d/', { readdir: (d) => dirs[d] ?? [], read: (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; } });
+  assert.deepEqual(ev.instanceIds, ['io.p.app-1', 'io.x.app-1', 'io.x.app-1--db', 'io.x.app-2', 'io.x.app-3']);
+  assert.deepEqual(ev.instanceSources['io.x.app-2'], ['warm-pool']);
+  assert.deepEqual(ev.instanceSources['io.p.app-1'], ['respawn-record']);
+  assert.deepEqual(ev.userIds, ['default', 'u-2']);
+  const m = mergeEvidence({ instanceIds: ['io.x.app-1', 'io.k.app-1'] }, ev);
+  assert.deepEqual(m.instanceSources['io.x.app-1'], ['instance-record', 'runtime-dir']);
+  assert.deepEqual(m.instanceSources['io.k.app-1'], ['instance-record']);
+});
+
+test('D121 offline inventory: systemId from system.json (none → refused, D105), evidence from /data, the resolver as a tool', () => {
+  const d = legacyWithTool();
+  const rec = recordingDocker(d);
+  const sys = JSON.stringify({ systemId: OWN });
+  const fs = { readdir: (dir) => (dir === '/data/aura/runtime' ? ['io.x.app-1'] : []), read: () => { throw new Error('ENOENT'); } };
+  const inv = offlineInventory('/data', { engine: dockerOwnershipEngine(rec.cli), self: TOOL, read: (f) => { if (f === '/data/aura/system.json') return sys; throw new Error('ENOENT'); }, fs });
+  assert.equal(inv.systemId, OWN);
+  assert.equal(inv.guard.state, 'ok');
+  assert.deepEqual(Object.fromEntries(inv.claim.items.map((i) => [i.name, i.evidence]))['aura-io.x.app-1'], ['runtime-dir:io.x.app-1']);
+  assertReadOnly(rec.calls);
+  assert.throws(() => offlineInventory('/data', { engine: dockerOwnershipEngine(rec.cli), self: TOOL, read: () => '{}', fs }), (e) => e.code === 'runtime-ownership-ambiguous');
+});
+
+test('D121 the ownership group answers the inventory with the persisted evidence merged in', async () => {
+  const rec = recordingDocker(daemon({ legacyOnly: true }));
+  const g = containerOwnership({ systemId: () => OWN, engine: dockerOwnershipEngine(rec.cli), self: () => SELF, dataDir: () => '/nonexistent-d121' });
+  const inv = await g.inventory({ evidence: { instanceIds: ['io.x.app-1'] }, required: {}, basis: 'kernel' });
+  assert.equal(inv.basis, 'kernel');
+  assert.deepEqual(Object.fromEntries(inv.claim.items.map((i) => [i.name, i.evidence]))['aura-io.x.app-1'], ['instance-record:io.x.app-1']);
+  assertReadOnly(rec.calls);
+});
+
 test('D121 adopt preview: an active foreign owner is refused, an inactive one needs release first', () => {
   const d = daemon();
   const { res } = resolverOn(d);
@@ -232,6 +340,125 @@ test('D121 adopt preview: an active foreign owner is refused, an inactive one ne
   d.containers.find((c) => c.Id === '6'.repeat(64)).State.Status = 'exited';
   assert.equal(resolverOn(d).res.adoptPreview({ refs: [`container:${'7'.repeat(64)}`] }).items[0].refusal.code, 'needs-release');
   assert.equal(res.adoptPreview({ refs: [`container:${'1'.repeat(64)}`] }).items[0].change, 'none');
+});
+
+// ── Runtime GC (O10: D-10, OQ-1/OQ-2, the owner's GC boundary) ─────────────
+
+/** The daemon plus a mutating docker that really removes (by exact id only) and records every call. */
+function gcRig(d = daemon(), opts = {}) {
+  const rec = recordingDocker(d);
+  const mut = [];
+  const gcDocker = (args) => {
+    mut.push(args);
+    const [a, b, c] = args;
+    if (a === 'rm') {
+      const id = args[args.length - 1];
+      const i = d.containers.findIndex((x) => x.Id === id);
+      if (i < 0) throw new Error(`No such container: ${id}`);
+      if (d.containers[i].State.Status === 'running' && b !== '-f') throw new Error('cannot remove a running container');
+      d.containers.splice(i, 1);
+      return;
+    }
+    if (a === 'network' && b === 'rm') {
+      const i = d.networks.findIndex((x) => x.Id === c);
+      if (i < 0) throw new Error(`No such network: ${c}`);
+      d.networks.splice(i, 1);
+      return;
+    }
+    throw new Error(`unexpected mutating call: ${args.join(' ')}`);
+  };
+  const engine = opts.engine ? opts.engine(dockerOwnershipEngine(rec.cli)) : dockerOwnershipEngine(rec.cli);
+  const g = containerOwnership({ systemId: () => OWN, engine, self: () => SELF, gcDocker, ...(opts.now ? { now: opts.now } : {}) });
+  return { d, rec, mut, g };
+}
+
+test('O10 gc: the dry run is the apply set; deletion by exact id (rm without force, network rm); foreign, ambiguous, volumes, images untouched; idempotent', async () => {
+  const { d, rec, mut, g } = gcRig();
+  const required = { instanceIds: ['io.x.app-1', 'io.x.app-3'] };
+  const plan = await g.gcPlan({ ...required, cause: 'manual' });
+  const r = await g.gc({ ...required, cause: 'manual', planId: plan.planId });
+  assert.equal(r.refused, undefined);
+  assert.deepEqual(r.items.map((i) => [i.name, i.result, i.classification, i.cause]).sort(),
+    plan.items.map((i) => [i.name, 'deleted', 'owned', 'manual']).sort(), 'exactly the dry run, each audited-shaped');
+  assert.deepEqual(mut.map((a) => a.slice(0, a[0] === 'rm' ? 1 : 2).join(' ')).sort(), ['network rm', 'rm', 'rm']);
+  assert.ok(mut.every((a) => /^(n\d|[0-9a-f]{64})$/.test(a[a.length - 1])), 'by id, never by name');
+  assert.ok(d.containers.some((c) => c.Id === '7'.repeat(64)), 'the other installation\'s same app id stays');
+  assert.ok(d.containers.some((c) => c.Id === '8'.repeat(64)) && d.containers.some((c) => c.Id === '9'.repeat(64)), 'ambiguous stay');
+  assert.equal(d.volumes.length, 4);
+  assertReadOnly(rec.calls);
+  const again = await g.gc({ ...required, cause: 'manual' });
+  assert.deepEqual(again.items, [], 'a second run finds nothing');
+});
+
+test('O10 gc: a manual run of a stale plan is refused; a duplicate identity collects nothing', async () => {
+  const { mut, g } = gcRig();
+  const stale = await g.gc({ instanceIds: [], cause: 'manual', planId: 'f'.repeat(32) });
+  assert.equal(stale.refused.code, 'runtime-gc-plan-changed');
+  const dup = gcRig(daemon({ duplicate: true }));
+  const r = await dup.g.gc({ instanceIds: [], cause: 'reconcile' });
+  assert.equal(r.refused.code, 'runtime-duplicate-identity');
+  assert.deepEqual([...mut, ...dup.mut], []);
+});
+
+test('O10 gc: revalidation right before delete — a container running again is kept, never force-removed', async () => {
+  const flip = '3'.repeat(64);
+  const { mut, g } = gcRig(daemon(), { engine: (e) => ({ list: (t) => e.list(t), inspect: (t, id) => { const r = e.inspect(t, id); return r && id === flip ? { ...r, state: 'running' } : r; } }) });
+  const r = await g.gc({ instanceIds: ['io.x.app-1', 'io.x.app-3'], cause: 'reconcile' });
+  const it = r.items.find((i) => i.ref === `container:${flip}`);
+  assert.equal(it.result, 'kept');
+  assert.match(it.detail, /running again/);
+  assert.ok(!mut.some((a) => a.includes(flip)));
+});
+
+test('O10 gc: an orphaned sidecar (instance gone) only after the reconcile misses (OQ-1: 2), then rm -f by id; a manual run never counts a miss', async () => {
+  const d = daemon();
+  d.containers = d.containers.filter((c) => c.Id !== '1'.repeat(64)); // io.x.app-1 gone; its db sidecar runs on
+  const { mut, g } = gcRig(d);
+  const req = { instanceIds: ['io.x.app-3'] };
+  const db = `container:${'2'.repeat(64)}`;
+  const m1 = await g.gc({ ...req, cause: 'manual' });
+  assert.equal(m1.items.find((i) => i.ref === db), undefined);
+  assert.equal((await g.gcPlan({ ...req, cause: 'manual' })).protected.find((i) => i.ref === db).reason, 'orphan-grace');
+  await g.gc({ ...req, cause: 'reconcile' });
+  assert.ok(!mut.some((a) => a.includes('2'.repeat(64))), 'one miss: kept');
+  const r = await g.gc({ ...req, cause: 'reconcile' });
+  assert.equal(r.items.find((i) => i.ref === db).result, 'deleted');
+  assert.deepEqual(mut.find((a) => a.includes('2'.repeat(64))), ['rm', '-f', '2'.repeat(64)]);
+});
+
+test('O10 gc retention (OQ-1): exited workloads age from FinishedAt; an unknown exit time waits unless the retention is 0; settings fields and defaults', async () => {
+  const d = daemon();
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  d.containers.find((c) => c.Id === '3'.repeat(64)).State.FinishedAt = '2026-11-30T11:30:00Z';
+  const { g } = gcRig(d, { now: () => now });
+  const plan = await g.gcPlan({ instanceIds: ['io.x.app-1', 'io.x.app-3'], cause: 'manual', retention: { ...GC_RETENTION_DEFAULTS, exitedWorkloadMinutes: 60, unusedNetworks: false } });
+  const kept = Object.fromEntries(plan.protected.map((i) => [i.name, i.reason]));
+  assert.equal(kept['aura-io.x.app-2'], 'retention', '30 min < 60');
+  assert.equal(kept['aura-io.x.app-2--db'], 'retention', 'unknown exit time: kept while the retention is > 0');
+  assert.equal(kept['aura-1a2b3c4d-inst-io.x.app-2'], 'retention');
+  assert.deepEqual(plan.items, []);
+  assert.deepEqual(GC_RETENTION_DEFAULTS, { exitedWorkloadMinutes: 0, orphanSidecarMisses: 2, failedBuildTempHours: 24, unusedNetworks: true });
+  assert.deepEqual(retentionOf({ gcExitedWorkloadMinutes: 5, gcOrphanSidecarMisses: 0, gcUnusedNetworks: 'x' }), { ...GC_RETENTION_DEFAULTS, exitedWorkloadMinutes: 5 });
+  for (const f of Object.values(GC_RETENTION_FIELDS)) assert.ok(f.title && f.type, 'a settings field');
+});
+
+test('O10 the kernel side: runRuntimeGc passes the retention from settings and audits each deleted item (identity, classification, cause, result) plus the run', async () => {
+  const audits = [];
+  let seenRetention = null;
+  const modules = [{ descriptor: { id: 'container' }, ownership: { gc: async (req) => {
+    seenRetention = req.retention;
+    return { planId: 'p', runtime: 'container', systemId: OWN, guard: 'ok', cause: req.cause, items: [
+      { ref: 'container:x', name: 'aura-io.x.app-2', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'deleted' },
+      { ref: 'container:y', name: 'aura-io.x.app-4', kind: 'instance', reason: 'exited-unreferenced', classification: 'owned', cause: req.cause, result: 'gone' },
+    ] };
+  } } }, { descriptor: { id: 'proot' } }];
+  const out = await runRuntimeGc({ modules: () => modules, settingsOf: () => ({ gcOrphanSidecarMisses: 5 }), audit: (action, outcome, detail) => { audits.push({ action, outcome, detail }); } },
+    { instanceIds: [], cause: 'uninstall' });
+  assert.equal(out.length, 1, 'a runtime without gc is not asked');
+  assert.equal(seenRetention.orphanSidecarMisses, 5);
+  assert.deepEqual(audits.map((a) => a.action), ['runtime.gc.deleted', 'runtime.gc.run']);
+  assert.deepEqual([audits[0].detail.ref, audits[0].detail.classification, audits[0].detail.cause, audits[0].detail.result], ['container:x', 'owned', 'uninstall', 'deleted']);
+  assert.equal(RUNTIME_OWNERSHIP_PERMISSIONS.gc, 'runtime.gc.run');
 });
 
 // ── Reidentify preview and refusal (O8, D-8) ────────────────────────────────
@@ -351,4 +578,224 @@ test('D121 semantics: system ownership, user ownership, lifecycle parent and app
   // The parsed record keeps the four apart.
   const p = parseOwnershipMetadata(base);
   assert.deepEqual([p.systemId, p.user, p.parent, p.app], [OWN, 'alice', 'i', 'io.x']);
+});
+
+// ── O4: the duplicate-identity / conflicting-installation guard (D-7) ──────────
+
+import { createContainerGuard, runningShellCandidates, OWNERSHIP_GUARD_AUDIT } from '../dist/runtimes/container/guard.js';
+
+const shellsOf = (d) => async () => {
+  // As `runningShellCandidates` would hand them over: running containers only, parsed by the resolver's own parser.
+  const r = recordingDocker(d);
+  return dockerOwnershipEngine(r.cli).list('container').filter((c) => c.state === 'running');
+};
+
+test('O4 guard: unchecked gates nothing; a clean daemon is ok; a running copy of this systemId → duplicate-identity, audited once; cleared after a clean check', async () => {
+  const audits = [];
+  let d = daemon();
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), audit: (a, outcome, detail) => audits.push({ a, outcome, detail }), log: () => {} });
+  assert.equal(g.state(), 'unchecked');
+  assert.equal(g.blocked(), false);
+  assert.equal(g.healthCheck(), null);
+  g.assertMutable();
+  assert.equal((await g.evaluate()).state, 'ok', 'the foreign shell of another systemId is no conflict');
+  assert.deepEqual(g.healthCheck(), { id: 'ownership-guard', ok: true });
+  assert.deepEqual(audits, []);
+  d = daemon({ duplicate: true });
+  assert.equal((await g.evaluate()).state, 'duplicate-identity');
+  assert.equal(g.blocked(), true);
+  assert.throws(() => g.assertMutable(), (e) => {
+    const r = runtimeRefusal(e);
+    return r.code === 'runtime-duplicate-identity' && r.category === 'runtime-unavailable' && r.resource.ref === `container:${'f'.repeat(64)}` && /reidentify/.test(r.hint);
+  });
+  await g.evaluate();
+  assert.equal(audits.length, 1, 'the same verdict again is not audited again');
+  assert.equal(audits[0].a, OWNERSHIP_GUARD_AUDIT.detected);
+  assert.equal(audits[0].a, 'runtime.duplicate-identity.detected');
+  assert.equal(audits[0].outcome, 'failed');
+  assert.deepEqual(audits[0].detail.conflicts.map((c) => c.name), ['aura-1a2b3c4d-shell-copy']);
+  d = daemon();
+  assert.equal((await g.evaluate()).state, 'ok');
+  assert.equal(g.blocked(), false);
+  assert.equal(audits[1].a, 'runtime.duplicate-identity.cleared');
+  assert.equal(audits[1].outcome, 'ok');
+});
+
+test('O4 guard: a failed first check is unverified (fail closed); a failed later check keeps the last verified state; the state is left only by a clean check', async () => {
+  let mode = 'fail';
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, log: () => {},
+    candidates: async () => { if (mode === 'fail') throw new Error('Cannot connect to the Docker daemon'); return shellsOf(daemon({ duplicate: mode === 'dup' }))(); } });
+  assert.equal(await g.evaluate(), null);
+  assert.equal(g.state(), 'unverified');
+  assert.equal(g.blocked(), true);
+  const h = g.healthCheck();
+  assert.equal(h.ok, false);
+  assert.equal(h.code, 'runtime-ownership-ambiguous');
+  assert.match(h.detail, /Cannot connect/);
+  assert.throws(() => g.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-ownership-ambiguous');
+  mode = 'dup';
+  await g.evaluate();
+  assert.equal(g.state(), 'duplicate-identity');
+  mode = 'fail';
+  assert.equal(await g.evaluate(), null);
+  assert.equal(g.state(), 'duplicate-identity', 'a failed re-check never leaves a blocking state');
+  mode = 'ok';
+  await g.evaluate();
+  assert.equal(g.state(), 'ok');
+  mode = 'fail';
+  await g.evaluate();
+  assert.equal(g.state(), 'ok', 'a transient docker failure does not flap a verified runtime');
+});
+
+test('O4 guard: an unlabelled Aura shell that is not this one → conflicting-installation (D105 ambiguous); this unlabelled legacy shell alone is ok', async () => {
+  const legacy = daemon({ legacyOnly: true });
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: shellsOf(legacy), log: () => {} });
+  assert.equal((await g.evaluate()).state, 'ok', 'the own pre-D121 shell is self');
+  const other = { ...legacy, containers: legacy.containers.map((c) => (c.Id === SELF ? { ...c, Name: '/aura-1a2b3c4d-shell', Config: { Labels: { 'aura.system-id': OWN, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell', 'aura.contract': '1' } } } : c))
+    .concat([{ Id: 'e'.repeat(64), Name: '/aura-shell', Config: { Labels: {} }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } }]) };
+  const g2 = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: shellsOf(other), log: () => {} });
+  assert.equal((await g2.evaluate()).state, 'conflicting-installation');
+  assert.throws(() => g2.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-ownership-ambiguous' && runtimeRefusal(e).resource.name === 'aura-shell');
+});
+
+test('O4 guard: the candidates are two filtered `docker ps` and one inspect (async, read-only), parsed like the resolver', async () => {
+  const calls = [];
+  const d = daemon({ duplicate: true });
+  const docker = async (args) => {
+    calls.push(args);
+    if (args[0] === 'ps') return args.includes('label=aura.kind=shell') ? `${SELF}\n${'f'.repeat(64)}\n${'6'.repeat(64)}\n` : '';
+    if (args[0] === 'inspect') return JSON.stringify(args.slice(3).map((id) => d.containers.find((c) => c.Id === id)));
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  const found = await runningShellCandidates(docker);
+  assert.deepEqual(found.map((r) => r.name).sort(), ['aura-1a2b3c4d-shell', 'aura-1a2b3c4d-shell-copy', 'aura-9f9f9f9f-shell']);
+  assert.deepEqual(calls.map((a) => a.slice(0, 2)), [['ps', '-q'], ['ps', '-q'], ['inspect', '--type']]);
+  assertReadOnly(calls.filter((a) => a[0] !== 'ps'));
+  assert.deepEqual(await runningShellCandidates(async () => ''), []);
+});
+
+// ── F6 follow-up: the networks are joined when the guard clears after a blocked boot (lead 8) ──────────
+
+import { containerRuntime, GUARD_CLEAR_EVERY } from '../dist/runtimes/container/index.js';
+
+test('F6: init joins the owned networks only when the guard passes; a guard that clears on a later tick joins them then (once per clear)', async () => {
+  let d = daemon({ duplicate: true });
+  const engine = { list: (k) => dockerOwnershipEngine(recordingDocker(d).cli).list(k), inspect: (k, id) => dockerOwnershipEngine(recordingDocker(d).cli).inspect(k, id) };
+  let joins = 0;
+  const m = containerRuntime({ capabilities: () => ({}), joinOwnedNetworks: () => { joins++; } },
+    { systemId: () => OWN, ownershipEngine: engine, selfContainerId: () => SELF });
+  await m.init();
+  assert.equal(m.health().status, 'unavailable');
+  assert.equal(joins, 0, 'a blocked guard joins nothing at boot');
+  await m.ownership.revalidate();
+  assert.equal(joins, 0, 'still blocked: still nothing');
+  d = daemon();
+  assert.equal((await m.ownership.revalidate()).state, 'ok');
+  assert.equal(joins, 1, 'the blocked → clear transition joins the networks before the reconciler adopts');
+  await m.ownership.revalidate();
+  assert.equal(joins, 1, 'a clear tick after a clear tick joins nothing again');
+  // Throttle: while verified clear only every GUARD_CLEAR_EVERY-th tick checks the daemon; a duplicate that starts
+  // meanwhile is found within that many ticks, and from then on every tick checks until it clears.
+  d = daemon({ duplicate: true });
+  let seen = 0;
+  for (let i = 0; i < GUARD_CLEAR_EVERY && m.health().status !== 'unavailable'; i++) { await m.ownership.revalidate(); seen = i + 1; }
+  assert.equal(m.health().status, 'unavailable', `found within ${GUARD_CLEAR_EVERY} clear ticks`);
+  assert.ok(seen > 1, 'the clear ticks before it were throttled');
+  d = daemon();
+  assert.equal((await m.ownership.revalidate())?.state, 'ok', 'a blocked guard is checked on the very next tick');
+  assert.equal(joins, 2, 'every later clear transition joins again (idempotent)');
+
+  let joins2 = 0;
+  const clean = containerRuntime({ capabilities: () => ({}), joinOwnedNetworks: () => { joins2++; } },
+    { systemId: () => OWN, ownershipEngine: dockerOwnershipEngine(recordingDocker(daemon()).cli), selfContainerId: () => SELF });
+  await clean.init();
+  await clean.ownership.revalidate();
+  assert.equal(joins2, 1, 'a clean boot joins in init and not again on a tick');
+});
+
+test('F7: diagnostics.dataVolume is the runtime-resolved app-data volume; unresolved it throws (no fallback name; system patches read it through the registry)', () => {
+  const resolved = containerRuntime({ capabilities: () => ({}), sidecarRuntime: () => ({ appDataVolume: 'aura-1a2b3c4d-app-data' }) }, { systemId: () => OWN });
+  assert.equal(resolved.diagnostics.dataVolume(), 'aura-1a2b3c4d-app-data');
+  const fromEnv = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: { AURA_APP_DATA_VOLUME: 'explicit-vol' } });
+  assert.equal(fromEnv.diagnostics.dataVolume(), 'explicit-vol', 'the explicit override');
+  const none = containerRuntime({ capabilities: () => ({}) }, { systemId: () => OWN, env: {} });
+  assert.throws(() => none.diagnostics.dataVolume(), /no fallback name/);
+});
+
+test('D121 adopt preview (O6, H-O6-3): a legacy sidecar\'s dependency is its parent under the scoped physical name too', () => {
+  const d = daemon({ legacyOnly: true });
+  const scope = deriveScope(OWN);
+  const parent = 'io.x.app-9';
+  const c = (id, name, labels) => ({ Id: id, Name: `/${name}`, Config: { Labels: labels }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  d.containers.push(c('9'.repeat(64), physicalName('instance', parent, scope), { ...ownershipMetadata({ systemId: OWN, kind: 'instance', logical: parent }) }));
+  d.containers.push(c('8'.repeat(64), `aura-${parent}--db`, { 'aura.parent': parent }));
+  const { res } = resolverOn(d);
+  const plan = res.adoptPreview({ legacy: true, evidence: { instanceIds: [parent] } });
+  const side = plan.items.find((i) => i.name === `aura-${parent}--db`);
+  assert.ok(side, 'the legacy sidecar is a claim target');
+  assert.ok(side.dependencies.includes(`container:${'9'.repeat(64)}`), 'its owned, scoped parent is its dependency');
+});
+
+// ── The master target (OQ-7, container/master.ts) ───────────────────────────
+import { resolveMasterTarget, LEGACY_MASTER_NAME } from '../dist/runtimes/container/master.js';
+
+const masterDocker = (d) => {
+  const r = recordingDocker(d);
+  // The fixture serves inspect by id; the legacy path inspects by name; `--format {{.State.Pid}}` gets a pid.
+  const cli = (args) => {
+    if (args[0] === 'inspect' && args.includes('--format')) { r.calls.push(args); return '4242\n'; }
+    if (args[0] === 'inspect') {
+      const byName = d.containers.find((c) => c.Name === `/${args[args.length - 1]}`);
+      if (byName) return r.cli([...args.slice(0, -1), byName.Id]);
+    }
+    return r.cli(args);
+  };
+  return { cli, calls: r.calls };
+};
+
+test('master: by full systemId and verified labels; the exact id, re-verified, read-only', () => {
+  const { cli, calls } = masterDocker(daemon());
+  const m = resolveMasterTarget({ systemId: OWN, docker: cli });
+  assert.deepEqual(m, { containerId: SELF, pid: 4242, systemId: OWN, name: 'aura-1a2b3c4d-shell', via: 'label' });
+  assert.equal(resolveMasterTarget({ systemId: OTHER, docker: cli }).containerId, '6'.repeat(64), 'the other installation by its systemId');
+  assert.ok(calls.some((a) => a[0] === 'ps' && a.includes('label=aura.kind=shell')), 'server-side shell pre-filter');
+  assertReadOnly(calls);
+});
+
+test('master: two installations without a systemId, a duplicate identity, none, or an invalid id fail closed (D105)', () => {
+  const code = (fn) => { try { fn(); return 'ok'; } catch (e) { return e.code; } };
+  assert.equal(code(() => resolveMasterTarget({ docker: masterDocker(daemon()).cli })), 'runtime-ownership-ambiguous');
+  assert.equal(code(() => resolveMasterTarget({ systemId: OWN, docker: masterDocker(daemon({ duplicate: true })).cli })), 'runtime-duplicate-identity');
+  assert.equal(code(() => resolveMasterTarget({ systemId: '22222222-2222-4222-8222-222222222222', docker: masterDocker(daemon()).cli })), 'runtime-master-unresolved');
+  assert.equal(code(() => resolveMasterTarget({ systemId: 'not-a-uuid', docker: masterDocker(daemon()).cli })), 'runtime-master-unresolved');
+  assert.equal(CATEGORY_OF_CODE['runtime-master-unresolved'], 'runtime-unavailable');
+});
+
+test('master: the legacy aura-shell only on request and only while no shell on the daemon is labelled; never for a name', () => {
+  const legacy = masterDocker(daemon({ legacyOnly: true })).cli;
+  const code = (fn) => { try { fn(); return 'ok'; } catch (e) { return e.code; } };
+  assert.equal(code(() => resolveMasterTarget({ systemId: OWN, docker: legacy })), 'runtime-master-unresolved', 'the kernel path never falls back');
+  const m = resolveMasterTarget({ legacy: true, docker: legacy });
+  assert.equal(m.via, 'legacy'); assert.equal(m.name, LEGACY_MASTER_NAME); assert.equal(m.containerId, SELF);
+  // A labelled but unverifiable shell disables the legacy path (a name is no proof).
+  const d = daemon({ legacyOnly: true });
+  d.containers.push({ Id: 'f'.repeat(64), Name: '/aura-x-shell', Config: { Labels: { 'aura.kind': 'shell' } }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  assert.equal(code(() => resolveMasterTarget({ legacy: true, docker: masterDocker(d).cli })), 'runtime-master-unresolved');
+});
+
+test('O3: the installation-scoped names of names.ts equal the resolver\'s physicalName (one rule; O11 and install.sh use them)', () => {
+  const sc = deriveScope(OWN);
+  assert.equal(names.sharedNetworkName(sc), physicalName('network', 'net', sc));
+  assert.equal(names.termNetworkName(sc, 'default'), physicalName('network', 'term/default', sc));
+  assert.equal(names.instanceNetworkName(sc, 'io.x.app-1'), physicalName('network', 'inst/io.x.app-1', sc));
+  assert.equal(names.shellContainerName(sc), physicalName('shell', 'shell', sc));
+  assert.equal(names.sessionBrokerName(sc), physicalName('session-broker', 'session-broker', sc));
+  assert.equal(names.volumeName(sc, 'app-data'), physicalName('volume', 'app-data', sc));
+  assert.equal(names.composeProjectName(sc), composeProject(sc));
+  assert.equal(names.imageRepository(sc, 'shell'), physicalName('image', 'shell', sc));
+  assert.equal(names.scopeOfName(`aura-${sc}-shell`), sc);
+  assert.equal(names.scopeOfName('aura-shell'), null);
+  for (const bad of ['', 'ABCDEF12', '1a2b3c4', '*']) {
+    assert.throws(() => names.sharedNetworkName(bad)); assert.throws(() => names.composeProjectName(bad)); assert.throws(() => names.imageRepository(bad, 'shell'));
+  }
 });

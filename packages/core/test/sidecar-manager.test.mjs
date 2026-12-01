@@ -14,11 +14,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SidecarManager, ImageAuthError } from '../dist/app-manager/SidecarManager.js';
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 import { resolvePullCredential, sealedLoginValue } from '../dist/nexus/RegistryAuth.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
+import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
 
 const APP = 'io.test.app';
 const INST = 'io.test.app-2';
+/** D121: this installation's systemId, and another installation's. */
+const SID = '11111111-2222-4333-8444-555555555555';
+/** D121 O6: this installation's sidecar containers are named `aura-<scope>-<inst>--<name>`; `aura-<inst>--<name>` is their alias. */
+const SC = `aura-${deriveScope(SID)}-`;
+const OTHER = '99999999-2222-4333-8444-555555555555';
+const own = (c) => OWNERSHIP_READ_KEYS.map((k) => c.labels[k] ?? '').join('\t');
+/** The ownership labels of an OS sidecar `<parent>--<name>` of installation `systemId`. */
+const sidecarLabels = (systemId, parent, name) => ownershipMetadata({ systemId, kind: 'sidecar', logical: `${parent}--${name}`, parent, app: APP });
 
 /** In-memory docker: just enough of the CLI for SidecarManager. */
 function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [], onCreate, onPull, imageUsers = {} } = {}) {
@@ -52,7 +62,7 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       if (args[2]?.startsWith('{{range .Config.Env}}')) { reply(cb, 0, 'PARENT_ONLY=yes\nK1=from-parent\nUNGRANTED_KEY=leaked-from-a-pre-C-container\n'); return { stdin: { end() {} } }; }
       const c = byRef(ref);
       if (!c) reply(cb, 1, '', `No such object: ${ref}`);
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t${c.restarts ?? 0}\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t${c.restarts ?? 0}\t${c.id}\n`);
     } else if (verb === 'ps') {
       const filters = args.flatMap((a, i) => (args[i - 1] === '--filter' ? [a.replace(/^label=/, '')] : []));
       const match = [...containers.values()].filter((c) => filters.every((f) => {
@@ -61,8 +71,8 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
       }));
       const fmt = args[args.indexOf('--format') + 1];
       if (args.includes('-aq')) reply(cb, 0, match.map((c) => c.id).join('\n'));
-      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
-      else reply(cb, 0, match.map((c) => `${c.name}\t${c.labels['aura.parent']}\t${c.labels['aura.sidecar.spec']}`).join('\n'));
+      else if (fmt?.includes('{{.State}}')) reply(cb, 0, match.map((c) => `${c.name}\t${c.state}\t${c.labels['aura.sidecar.spec']}\t${own(c)}`).join('\n'));
+      else reply(cb, 1, '', `unexpected ps format ${fmt}`);
     } else if (verb === 'create') {
       const name = args[args.indexOf('--name') + 1];
       const labels = {};
@@ -120,7 +130,7 @@ function fixture(t, opts = {}) {
   };
   const mgr = new SidecarManager({
     runner,
-    workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => SID }),
     registry: { getById: (id) => (id === APP ? { id: APP, scopeId: opts.scopeId ?? 'system', services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: (_app, p) => perms.includes(p) },
     tokens,
@@ -159,14 +169,16 @@ test('spawn: labels, network, env order, own token, mount root, no socket', asyn
   const { mgr, tokens, mountCalls } = fixture(t);
   const res = await mgr.spawn(INST, { template: 'box', env: { A: '2' } }, { instanceId: INST });
   assert.equal(res.created, true);
-  assert.equal(res.sidecar.containerName, `aura-${INST}--box`);
-  assert.equal(res.sidecar.host, `aura-${INST}--box`);
-  const c = d.containers.get(`aura-${INST}--box`);
+  assert.equal(res.sidecar.containerName, `${SC}${INST}--box`);
+  assert.equal(res.sidecar.host, `aura-${INST}--box`, 'D121 O6: the app reaches it at its alias');
+  const c = d.containers.get(`${SC}${INST}--box`);
   assert.equal(c.state, 'running');
   assert.equal(c.labels['aura.parent'], INST);
   assert.equal(c.labels['aura.app'], APP);
   assert.equal(c.labels['aura.service'], 'box');
   assert.equal(c.labels['aura.managed'], 'os');
+  // D121 (F2): this installation's ownership labels, the parent as the lifecycle parent.
+  assert.deepEqual(Object.fromEntries(Object.entries(c.labels).filter(([k]) => OWNERSHIP_READ_KEYS.includes(k))), sidecarLabels(SID, INST, 'box'));
   assert.equal(flag(c.args, '--network')[0], 'aura-net');
   assert.deepEqual(flag(c.args, '--cap-drop'), ['NET_RAW'], 'no raw sockets on a shell network (D88 S1)');
   const env = Object.fromEntries(c.env.map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
@@ -227,10 +239,10 @@ function readinessFixture(t, onProbe) {
 test('readiness: a crash-looping sidecar fails the spawn with its logs, not at the timeout', async (t) => {
   const d = fakeDocker(t);
   let crash = (c) => { c.restarts = 3; };
-  const { mgr } = readinessFixture(t, () => crash(d.containers.get(`aura-${INST}--web`)));
+  const { mgr } = readinessFixture(t, () => crash(d.containers.get(`${SC}${INST}--web`)));
   const started = Date.now();
   await assert.rejects(mgr.spawn(INST, { template: 'web', wait: { ready: true } }, { instanceId: INST }),
-    /aura-io\.test\.app-2--web restarted 3 time\(s\) before it became ready:\nboom: config missing/);
+    /io\.test\.app-2--web restarted 3 time\(s\) before it became ready:\nboom: config missing/);
   assert.ok(Date.now() - started < 5_000, 'failed fast');
   crash = (c) => { c.state = 'exited'; };   // restart policy "no": it just stops
   await assert.rejects(mgr.spawn(INST, { template: 'web', wait: { ready: true } }, { instanceId: INST }), /is exited before it became ready/);
@@ -256,7 +268,7 @@ test('remove deletes grandchildren, mounts and the token', async (t) => {
   const { mgr, tokens, mountCalls } = fixture(t);
   await mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
   await mgr.spawn(INST, { template: 'box', suffix: 'kid' }, { instanceId: INST, sidecar: 'box' });
-  assert.equal(d.containers.get(`aura-${INST}--box-kid`).labels['aura.sidecar.owner'], 'box');
+  assert.equal(d.containers.get(`${SC}${INST}--box-kid`).labels['aura.sidecar.owner'], 'box');
   await mgr.remove(INST, 'box');
   assert.equal(d.containers.size, 0);
   assert.equal(tokens.hasNonce(INST, 'box'), false);
@@ -269,10 +281,18 @@ test('reconcile re-learns live sidecars (token, fan-out) and reaps dead parents'
   const d = fakeDocker(t);
   const first = fixture(t);
   await first.mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
-  const env = d.containers.get(`aura-${INST}--box`).env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN='));
+  const env = d.containers.get(`${SC}${INST}--box`).env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN='));
   const token = env.slice('AURA_INSTANCE_TOKEN='.length);
+  const spec = (name, nonce) => JSON.stringify({ name, template: 'x', image: 'i', specHash: 'h', ...(nonce ? { nonce } : {}), mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' });
   d.containers.set('aura-gone.app--x', { id: 'zz', name: 'aura-gone.app--x', state: 'running',
-    labels: { 'aura.managed': 'os', 'aura.parent': 'gone.app', 'aura.sidecar.spec': JSON.stringify({ name: 'x', template: 'x', image: 'i', specHash: 'h', mounts: { own: false, inherit: false, exclude: [], forceRo: false }, createdAt: '' }) } });
+    labels: { ...sidecarLabels(SID, 'gone.app', 'x'), 'aura.managed': 'os', 'aura.sidecar.spec': spec('x') } });
+  // D121 (F2): another installation's, a legacy unlabelled and a half-labelled OS sidecar with dead parents are
+  // never reaped, and their nonces are never registered (F8).
+  const half = { ...sidecarLabels(SID, 'gone.app', 'h') };
+  delete half['aura.contract'];
+  for (const [name, labels] of [['f', sidecarLabels(OTHER, 'gone.app', 'f')], ['l', { 'aura.parent': 'gone.app' }], ['h', half], ['g', sidecarLabels(OTHER, INST, 'g')]]) {
+    d.containers.set(`aura-x--${name}`, { id: `foreign-${name}`, name: `aura-x--${name}`, state: 'running', labels: { ...labels, 'aura.managed': 'os', 'aura.sidecar.spec': spec(name, `n-${name}`) } });
+  }
 
   // "Shell restart": fresh manager + fresh token memory, same key file.
   const tokens2 = new InstanceTokens(join(first.dataDir, 'aura', 'secrets', 'k'));
@@ -281,6 +301,9 @@ test('reconcile re-learns live sidecars (token, fan-out) and reaps dead parents'
   const res = await mgr2.reconcile(new Set([INST]));
   assert.deepEqual(res, { adopted: 1, reaped: 1 });
   assert.ok(!d.containers.has('aura-gone.app--x'));
+  for (const name of ['f', 'l', 'h', 'g']) assert.ok(d.containers.has(`aura-x--${name}`), `${name} is not this installation's: untouched`);
+  assert.ok(!d.calls.some((a) => a[0] === 'rm' && String(a.at(-1)).startsWith('foreign-')));
+  assert.equal(tokens2.hasNonce(INST, 'g'), false, 'a foreign sidecar\'s nonce is never registered');
   assert.deepEqual(tokens2.verify(token), { instanceId: INST, sidecar: 'box' });
   assert.deepEqual(mgr2.liveConsumerKeys(), [`${INST}--box`]);
 });
@@ -300,15 +323,21 @@ test('exec: -i only with stdin, exit codes pass through, cmd validated', async (
   await assert.rejects(mgr.exec(INST, 'box', { cmd: ['x'], stdin: 'y'.repeat(70_000) }), /64 KiB/);
 });
 
-test("an app-managed container of the same name is never touched — unless the app takes over its own", async (t) => {
+test("a container of the same name that is not this installation's is never touched, takeover included (D121 F2)", async (t) => {
   const d = fakeDocker(t);
   const { mgr } = fixture(t);
-  d.containers.set(`aura-${INST}--box`, { id: 'sdk1', name: `aura-${INST}--box`, state: 'running', labels: { 'aura.parent': INST, 'aura.service': 'box' } });
-  await assert.rejects(mgr.spawn(INST, { template: 'box' }, { instanceId: INST }), /not OS-managed/);
-  assert.equal(d.containers.get(`aura-${INST}--box`).id, 'sdk1');
-  const res = await mgr.spawn(INST, { template: 'box', takeover: true }, { instanceId: INST });
-  assert.equal(res.created, true);
-  assert.equal(d.containers.get(`aura-${INST}--box`).labels['aura.managed'], 'os');
+  // An app-managed sibling (SDK docker mode: no ownership labels), a foreign OS sidecar, a legacy unlabelled one.
+  for (const labels of [{ 'aura.parent': INST, 'aura.service': 'box' }, { ...sidecarLabels(OTHER, INST, 'box'), 'aura.managed': 'os' }, { 'aura.parent': INST, 'aura.managed': 'os' }]) {
+    d.containers.set(`${SC}${INST}--box`, { id: 'held1', name: `${SC}${INST}--box`, state: 'running', labels });
+    for (const takeover of [false, true]) {
+      await assert.rejects(mgr.spawn(INST, { template: 'box', takeover }, { instanceId: INST }), (err) => err.code === 'runtime-ownership-collision');
+      assert.equal(d.containers.get(`${SC}${INST}--box`).id, 'held1');
+    }
+    assert.equal(await mgr.get(INST, 'box'), null, 'not reported as an OS sidecar of this installation');
+    await assert.rejects(mgr.remove(INST, 'box'), /no OS sidecar 'box'/);
+    assert.equal(d.containers.get(`${SC}${INST}--box`).id, 'held1');
+  }
+  assert.ok(!d.calls.some((a) => a[0] === 'rm' && a.at(-1) === 'held1'));
 });
 
 test('no sidecar gets the docker socket, whatever the app\'s tools (J.7, stream C)', async (t) => {
@@ -316,7 +345,7 @@ test('no sidecar gets the docker socket, whatever the app\'s tools (J.7, stream 
   const svc = [{ name: 'sock', image: 'x:1', inheritDockerSocket: true, command: [], env: {}, volumes: [] }];
   await assert.rejects(fixture(t, { services: svc }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
   await assert.rejects(fixture(t, { services: svc, tools: ['docker'] }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
-  assert.equal(d.containers.has(`aura-${INST}--sock`), false);
+  assert.equal(d.containers.has(`${SC}${INST}--sock`), false);
 });
 
 test('a user- or global-scope app declaring docker forwards no socket (a declaration grants nothing)', async (t) => {
@@ -362,7 +391,7 @@ test('the limit counts running sidecars only (default 32 without the OS setting)
   await mgr.spawn(INST, { template: 'box', suffix: '1' }, { instanceId: INST });
   await mgr.spawn(INST, { template: 'box', suffix: '2' }, { instanceId: INST });
   await assert.rejects(mgr.spawn(INST, { template: 'box', suffix: '3' }, { instanceId: INST }), (e) => e.status === 429 && /limit 2/.test(e.message));
-  d.containers.get(`aura-${INST}--box-1`).state = 'exited';
+  d.containers.get(`${SC}${INST}--box-1`).state = 'exited';
   await mgr.spawn(INST, { template: 'box', suffix: '3' }, { instanceId: INST });
 });
 
@@ -405,16 +434,16 @@ test('inheritHome mounts the parent\'s App Home (D65) and sets HOME after the te
   const d = fakeDocker(t);
   const svc = [{ name: 'home', image: 'alpine:3', command: ['sleep', 'infinity'], env: { HOME: '/elsewhere' }, volumes: [], inheritHome: true }];
   await fixture(t, { services: svc, identity: APP_IDENTITY }).mgr.spawn(INST, { template: 'home' }, { instanceId: INST });
-  const c = d.containers.get(`aura-${INST}--home`);
+  const c = d.containers.get(`${SC}${INST}--home`);
   const mounts = flag(c.args, '--mount');
   assert.ok(mounts.some((m) => m === 'type=volume,source=appvol,target=/home/aura,volume-subpath=aura/apphomes/inst-1/global'), mounts.join(' | '));
   assert.ok(!mounts.some((m) => m.includes('aura/home/')), 'never a Private Home');
   const homes = c.env.filter((kv) => kv.startsWith('HOME='));
   assert.equal(homes.at(-1), 'HOME=/home/aura', 'the last HOME wins in docker');
-  const plain = d.containers.get(`aura-${INST}--box`);
+  const plain = d.containers.get(`${SC}${INST}--box`);
   assert.equal(plain, undefined);
   await fixture(t).mgr.spawn(INST, { template: 'box' }, { instanceId: INST });
-  assert.ok(!flag(d.containers.get(`aura-${INST}--box`).args, '--mount').some((m) => m.includes('target=/home/aura')), 'no home without the flag');
+  assert.ok(!flag(d.containers.get(`${SC}${INST}--box`).args, '--mount').some((m) => m.includes('target=/home/aura')), 'no home without the flag');
 });
 
 test('inheritHome fails closed: no resolvable App Home, or a Private Home, creates no sidecar', async (t) => {
@@ -424,7 +453,7 @@ test('inheritHome fails closed: no resolvable App Home, or a Private Home, creat
   const priv = { kind: 'private', hostPath: '/data/aura/home/default', volumeSubpath: 'aura/home/default', logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700 };
   // D108 P9: a Private Home only for an authorized owner-environment sidecar of a Private Home instance (B12b: with the app identity).
   await assert.rejects(fixture(t, { services: svc, appHome: priv, identity: APP_IDENTITY }).mgr.spawn(INST, { template: 'home' }, { instanceId: INST }), /only an authorized owner-environment sidecar shares/);
-  assert.equal(d.containers.get(`aura-${INST}--home`), undefined);
+  assert.equal(d.containers.get(`${SC}${INST}--home`), undefined);
 });
 
 // B12b (owner decision 7): a root installation's home sidecar only if granted for its template and
@@ -464,18 +493,18 @@ test('B12b: a root installation\'s home sidecar fails closed (no grant; root use
   // A home sidecar made before B12b (same spec, running) is not adopted: it is removed and refused.
   const made = fixture(t, { services: svc, identity: APP_IDENTITY });
   await made.mgr.spawn(INST, { template: 'homenonroot' }, { instanceId: INST });
-  assert.ok(d.containers.get(`aura-${INST}--homenonroot`), 'made under an app identity');
-  const label = d.containers.get(`aura-${INST}--homenonroot`).labels['aura.sidecar.spec'];
+  assert.ok(d.containers.get(`${SC}${INST}--homenonroot`), 'made under an app identity');
+  const label = d.containers.get(`${SC}${INST}--homenonroot`).labels['aura.sidecar.spec'];
   const rec = JSON.parse(label);
   const asRoot = fixture(t, { services: svc, homeGrants: ['homenonroot'] });
   // The same spec hash as a root installation computes it (the record does not carry the identity).
   assert.deepEqual(await code(asRoot.mgr.spawn(INST, { template: 'homenonroot' }, { instanceId: INST })), [409, 'sidecar-home-escalation']);
-  assert.equal(d.containers.get(`aura-${INST}--homenonroot`), undefined, `the old one (${rec.specHash}) is gone, not adopted`);
+  assert.equal(d.containers.get(`${SC}${INST}--homenonroot`), undefined, `the old one (${rec.specHash}) is gone, not adopted`);
   // A sidecar without the home is not affected.
   await f.mgr.spawn(INST, { template: 'plain' }, { instanceId: INST });
   // Under an app identity the grant is not needed: the sidecar runs as the app.
   await fixture(t, { services: svc, identity: APP_IDENTITY }).mgr.spawn(INST, { template: 'home' }, { instanceId: INST });
-  assert.ok(d.containers.get(`aura-${INST}--home`));
+  assert.ok(d.containers.get(`${SC}${INST}--home`));
 });
 
 // ─── Tools of a sidecar ──────────────────────────────────────────────────
@@ -504,16 +533,16 @@ test('tools: own dir at /aura/my-tools (consumer key), provisioned before create
   const f = toolsFixture(t);
   await f.mgr.spawn(INST, { template: 'worker' }, { instanceId: INST });
   assert.deepEqual(atCreate, ['jq'], 'dir filled before docker create');
-  const c = d.containers.get(`aura-${INST}--worker`);
+  const c = d.containers.get(`${SC}${INST}--worker`);
   const mounts = flag(c.args, '--mount');
   assert.ok(mounts.includes(`type=volume,source=appvol,target=/aura/my-tools,volume-subpath=aura/runtime/${INST}--worker/tools,readonly`), mounts.join(' | '));
   assert.ok(c.env.includes('PATH=/aura/my-tools:/usr/bin:/bin'));
   assert.equal(JSON.parse(c.labels['aura.sidecar.spec']).ownTools, true);
   // inheritTools keeps the app's dir; a plain template gets none.
   await f.mgr.spawn(INST, { template: 'inh' }, { instanceId: INST });
-  assert.ok(flag(d.containers.get(`aura-${INST}--inh`).args, '--mount').some((m) => m.includes(`volume-subpath=aura/runtime/${INST}/tools,`)));
+  assert.ok(flag(d.containers.get(`${SC}${INST}--inh`).args, '--mount').some((m) => m.includes(`volume-subpath=aura/runtime/${INST}/tools,`)));
   await f.mgr.spawn(INST, { template: 'plain' }, { instanceId: INST });
-  assert.ok(!flag(d.containers.get(`aura-${INST}--plain`).args, '--mount').some((m) => m.includes('/aura/my-tools')));
+  assert.ok(!flag(d.containers.get(`${SC}${INST}--plain`).args, '--mount').some((m) => m.includes('/aura/my-tools')));
   assert.equal(toolsOf(f.dataDir, 'plain'), null);
 });
 
@@ -580,7 +609,7 @@ test('tools: cleanup on remove, on instance stop (not on a crash), and when reco
   f.mgr.removeAll(INST);
   assert.ok(existsSync(state('w2')));
   f.mgr.forget(INST);
-  d.containers.delete(`aura-${INST}--w2`);   // the reaper's part (reapSiblingsOf)
+  d.containers.delete(`${SC}${INST}--w2`);   // the reaper's part (reapSiblingsOf)
   assert.equal(toolsOf(f.dataDir, 'w2'), null);
   assert.equal(existsSync(state('w2')), false);
 
@@ -726,7 +755,7 @@ test('private image: pulled with the install source login in a temp docker confi
   assert.equal(existsSync(p.dir), false, 'the temp config is removed after the pull');
   // Nothing of it reaches the sidecar: not its create argv (env, labels, mounts), not any other docker call.
   for (const args of d.calls) noSecret(args.join(' '), 'a docker argv');
-  const c = d.containers.get(`aura-${INST}--priv`);
+  const c = d.containers.get(`${SC}${INST}--priv`);
   assert.ok(c, 'the sidecar was created');
   assert.ok(!c.args.some((a) => a.includes('regauth') || a.includes('.docker')), 'no auth file mounted into the sidecar');
 });
@@ -797,7 +826,7 @@ test('L5: no secret, Context value or token on any docker command line (create, 
   const { mgr } = fixture(t, { services: svc });
   await mgr.spawn(INST, { template: 'db' }, { instanceId: INST });
   await mgr.exec(INST, 'db', { cmd: ['psql'], env: { PGPASSWORD: CANARY } });
-  const c = d.containers.get(`aura-${INST}--db`);
+  const c = d.containers.get(`${SC}${INST}--db`);
   const token = c.env.find((kv) => kv.startsWith('AURA_INSTANCE_TOKEN=')).slice('AURA_INSTANCE_TOKEN='.length);
   assert.ok(c.env.includes(`POSTGRES_PASSWORD=${CANARY}`) && c.env.includes('CTX_KEY=ctx-value'), 'the values reach the sidecar');
   for (const call of d.calls) {

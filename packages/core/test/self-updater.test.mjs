@@ -52,3 +52,13 @@ test('preflight and start refuse a branch that could be a git option, before run
   assert.equal(res.ok, false);
   assert.match(res.reason, /Invalid branch name/);
 });
+
+// D121 (C11): the updater and the release builder carry this installation's ownership labels; no identity, no labels.
+test('C11: updater and release-builder containers are labelled with the D-11 ownership metadata', async () => {
+  const { updaterLabelArgs } = await import('../dist/updater/SelfUpdater.js');
+  const sid = '11111111-2222-4333-8444-555555555555';
+  const args = updaterLabelArgs(sid, { kind: 'updater', logical: 'update/abc' });
+  for (const l of [`aura.system-id=${sid}`, 'aura.managed-by=auraos', 'aura.kind=updater', 'aura.logical=update/abc', 'aura.contract=1']) assert.ok(args.includes(l), l);
+  assert.ok(updaterLabelArgs(sid, { kind: 'builder', logical: 'release-build/j1' }).includes('aura.kind=builder'));
+  assert.throws(() => updaterLabelArgs('not-a-system-id', { kind: 'updater', logical: 'update/abc' }));
+});

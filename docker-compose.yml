@@ -1,3 +1,8 @@
+# D121 O3 (D-3/D-9): every installation-owned resource is named aura-<scope>-<logical> and labelled with the
+# installation's full systemId. AURA_SYSTEM_ID, AURA_SCOPE and COMPOSE_PROJECT_NAME=aura-<scope> come from the
+# checkout's .env (install.sh writes it; `make up` creates it once: os/install/identity-env.sh). The systemId is
+# created before any of these resources exist; system.json stays authoritative (a mismatch fails the boot closed).
+# The logical name `aura-shell` stays as the shell's DNS alias on the installation network.
 services:
   # Build-only: the image every `sandbox: "container"` app and every helper
   # container runs from (AURA_BASE_IMAGE below). Listing it here makes a plain
@@ -26,8 +31,15 @@ services:
     depends_on:
       aura-base:
         condition: service_completed_successfully
-    container_name: aura-shell
-    hostname: aura-shell
+    image: aura-${AURA_SCOPE:?run make up (it writes .env with the installation identity)}-shell:dev
+    container_name: aura-${AURA_SCOPE:?run make up (it writes .env with the installation identity)}-shell
+    hostname: aura-${AURA_SCOPE}-shell
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID:?run make up (it writes .env with the installation identity)}
+      aura.managed-by: auraos
+      aura.kind: shell
+      aura.logical: shell
+      aura.contract: "1"
     # Auto-recover after a host reboot or docker daemon restart. Without
     # this the master container stays down until someone runs `compose up`
     # again, while the sibling sidecars (spawned with --restart
@@ -91,18 +103,19 @@ services:
       # container's namespaced view). Set to the host project root if
       # different from /workspace.
       AURA_HOST_WORKSPACE: ${AURA_HOST_WORKSPACE:-${PWD}}
-      AURA_DOCKER_NETWORK: aura-net
+      AURA_DOCKER_NETWORK: aura-${AURA_SCOPE}-net
       AURA_BASE_IMAGE: aura-base
+      # The shell's DNS alias on the installation network (the logical name; its container is aura-<scope>-shell).
       AURA_SHELL_HOSTNAME: aura-shell
-      # Sibling containers mount the same node_modules + app-data named volumes
-      # the shell's pnpm install populated. Compose prefixes volume names with
-      # the project name (`<project>_<volume>`), which depends on the directory
-      # / COMPOSE_PROJECT_NAME. ContainerRunner AUTO-DISCOVERS the real names
-      # from the shell's own mounts, so nothing needs pinning here — it works
-      # whatever the directory is called. Uncomment and set these ONLY to force
-      # an override (e.g. a remote docker daemon where self-inspect can't run):
-      # AURA_NODE_MODULES_VOLUME: myproject_aura-node-modules
-      # AURA_APP_DATA_VOLUME: myproject_aura-app-data
+      # D121 D-9: the declared identity (a derived reference); the first boot creates system.json under it.
+      AURA_SYSTEM_ID: ${AURA_SYSTEM_ID}
+      # Sibling containers mount the same node_modules + app-data volumes
+      # (aura-<scope>-node-modules, aura-<scope>-app-data, named below).
+      # ContainerRunner AUTO-DISCOVERS them from the shell's own mounts.
+      # Uncomment and set these ONLY to force an override (e.g. a remote
+      # docker daemon where self-inspect can't run):
+      # AURA_NODE_MODULES_VOLUME: aura-<scope>-node-modules
+      # AURA_APP_DATA_VOLUME: aura-<scope>-app-data
     cap_add:
       - SYS_PTRACE
     security_opt:
@@ -115,13 +128,34 @@ services:
     stdin_open: true
     tty: true
     networks:
-      - aura-net
+      aura-net:
+        aliases: [aura-shell]
 
 networks:
   aura-net:
-    name: aura-net
+    name: aura-${AURA_SCOPE}-net
     driver: bridge
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID}
+      aura.managed-by: auraos
+      aura.kind: network
+      aura.logical: net
+      aura.contract: "1"
 
 volumes:
   aura-node-modules:
+    name: aura-${AURA_SCOPE}-node-modules
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID}
+      aura.managed-by: auraos
+      aura.kind: volume
+      aura.logical: node-modules
+      aura.contract: "1"
   aura-app-data:
+    name: aura-${AURA_SCOPE}-app-data
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID}
+      aura.managed-by: auraos
+      aura.kind: volume
+      aura.logical: app-data
+      aura.contract: "1"

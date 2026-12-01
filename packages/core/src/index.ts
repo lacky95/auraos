@@ -96,9 +96,10 @@ export * from './setup/index.js';
 export { RUNTIME_AUDIT_ACTIONS, RuntimeChangeError, checkOverride, RuntimeSettingsStore } from './runtimes/settingsStore.js';
 export { type MigrationApp, migrateLegacyRuntimes, decideMigration, resolutionOf, migrationReport } from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
-export { sidecarContainerName as sidecarWorkloadName } from './runtimes/container/names.js';
+export { sidecarAlias as sidecarWorkloadName } from './runtimes/container/names.js';
 export {
   reidentifyPreview, reidentifyDecision, reidentifyRuntimeCheck, readRuntimeOwnerRecord, dockerOwnershipEngine, selfContainerId as ownershipSelfContainerId,
+  offlineInventory,
   type ReidentifyPreview, type ReidentifyDecision, type ReidentifyVerdict, type RuntimeOwnerRecord,
 } from './runtimes/container/ownership.js';
 export * from './runtimes/proot/index.js';

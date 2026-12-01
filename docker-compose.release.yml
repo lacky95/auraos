@@ -20,15 +20,25 @@
 #     named in compose.env (written at the switch: release-ctl.sh `env`).
 #     No build, no pnpm install at boot.
 #
-# compose.env (aura/release/compose.env): COMPOSE_PROJECT_NAME,
-# AURA_APP_DATA_VOLUME (`<project>_aura-app-data`, created by install.sh),
-# AURA_SHELL_IMAGE, AURA_BASE_IMAGE, AURA_RELEASE; optional AURA_PORT.
+# compose.env (aura/release/compose.env): COMPOSE_PROJECT_NAME (aura-<scope>),
+# AURA_SYSTEM_ID + AURA_SCOPE (D121 O3: the installation identity, written by
+# install.sh / release-ctl.sh from aura/system.json), AURA_APP_DATA_VOLUME
+# (aura-<scope>-app-data, created by install.sh), AURA_SHELL_IMAGE,
+# AURA_BASE_IMAGE, AURA_RELEASE; optional AURA_PORT. Every installation-owned
+# name is aura-<scope>-<logical> and labelled with the full systemId (D-3/D-9);
+# `aura-shell` stays the shell's DNS alias on the installation network.
 services:
   aura-os:
     image: ${AURA_SHELL_IMAGE:?compose.env names the release's shell image}
     pull_policy: never
-    container_name: aura-shell
-    hostname: aura-shell
+    container_name: aura-${AURA_SCOPE:?compose.env names the installation scope}-shell
+    hostname: aura-${AURA_SCOPE}-shell
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID:?compose.env names the installation systemId}
+      aura.managed-by: auraos
+      aura.kind: shell
+      aura.logical: shell
+      aura.contract: "1"
     # Like the Developer layout: back after a host reboot or daemon restart.
     restart: unless-stopped
     command: ["/os/release-entry.sh"]
@@ -55,7 +65,9 @@ services:
       AURA_APP_PORT_START: "4001"
       AURA_APP_PORT_END: "4999"
       AURA_USE_PROOT: "true"
-      AURA_DOCKER_NETWORK: aura-net
+      AURA_DOCKER_NETWORK: aura-${AURA_SCOPE}-net
+      # D121 D-9: the declared identity (a derived reference; system.json is authoritative, a mismatch fails closed).
+      AURA_SYSTEM_ID: ${AURA_SYSTEM_ID}
       AURA_BASE_IMAGE: ${AURA_BASE_IMAGE:?compose.env names the release's base image}
       AURA_SHELL_IMAGE: ${AURA_SHELL_IMAGE}
       AURA_SHELL_HOSTNAME: aura-shell
@@ -69,13 +81,14 @@ services:
     stdin_open: true
     tty: true
     networks:
-      - aura-net
+      aura-net:
+        aliases: [aura-shell]
 
 networks:
-  # Shared with the Developer layout and every sibling container; created
-  # before `up` (release-ctl.sh, install.sh) and by the shell itself.
+  # The installation network, shared with every sibling container; created
+  # with its ownership labels before `up` (release-ctl.sh, install.sh).
   aura-net:
-    name: aura-net
+    name: aura-${AURA_SCOPE}-net
     external: true
 
 volumes:

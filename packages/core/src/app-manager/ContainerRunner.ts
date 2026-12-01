@@ -1,6 +1,6 @@
 import { spawn, spawnSync, execSync, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
@@ -16,7 +16,9 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/index.js';
-import { containerName, sidecarContainerName } from '../runtimes/index.js';
+import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/index.js';
+import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
+import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
 import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeSessionEnded, RuntimeSessionReconcile, RuntimeWorkloadExec, SessionEndRequest } from '../runtimes/ari.js';
@@ -36,7 +38,7 @@ import { ExecBridgeError } from '../sessions/index.js';
 import { DockerApi, engineExec, engineLogs, engineSession, type EngineClient } from './DockerApi.js';
 import { SessionBroker, stageSessionEnter } from '../sessions/index.js';
 import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
-import { SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
+import { SIDECAR_PS_COLUMNS, SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
 import type { InstanceSpawnContext } from './SandboxRunner.js';
 import { OWNER_LABEL, PREVIEW_LABEL } from './instanceOwner.js';
 import { VolumeStore, type VolumeEntry } from '../context/index.js';
@@ -57,7 +59,6 @@ import { relayKey } from '../app-hosts/relayClaim.js';
 
 /** The container's part of the one lifecycle client (lifecycleClient.ts): a 60 s boot budget (spawn adds ~100 ms), 5 s probes. */
 const LIFECYCLE: LifecycleTraits = { name: '[ContainerRunner]', bootBudgetMs: 60_000, probeTimeoutMs: 5_000 };
-const SHARED_NETWORK = process.env['AURA_DOCKER_NETWORK'] ?? 'aura-net';
 
 const execFileAsync = promisify(execFile);
 
@@ -139,8 +140,41 @@ export function pickVolumeByDestination(mounts: DockerMount[], destination: stri
 // ASTRO_START_SHELL, chosen per start via AURA_SERVE (appBuild.ts serveState).
 const SYNTHESISED_ENTRYPOINT = ASTRO_START_SHELL;
 
+/** `docker ps --format` of an owned sweep: id, name, the keep label, the service, then the ownership columns. */
+export const SWEEP_PS_FORMAT = `{{.ID}}\t{{.Names}}\t{{.Label "${KEEP_RESTART_LABEL}"}}\t{{.Label "aura.service"}}\t${OWNERSHIP_PS_COLUMNS}`;
+/** What a stop sweep (`aura.parent`) removes: an instance's children. */
+const STOP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['sidecar', 'forwarder', 'helper']);
+/** What an uninstall sweep (`aura.app`) removes: the app's instances and their children. */
+const APP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['instance', 'sidecar', 'forwarder', 'helper']);
+
+/**
+ * D121 (F3): the rows of an owned sweep (`SWEEP_PS_FORMAT`) that may be removed: classified owned on their own
+ * labels, of one of `kinds`, matching the sweep's label (`match`); with `keep`, the opted-in ones are kept. Every
+ * other row (foreign, ambiguous, another kind) is reported in `skipped` and never removed.
+ */
+export function ownedSweepTargets(stdout: string, systemId: string, opts: { kinds: readonly RuntimeResourceKind[]; match: (labels: Record<string, string>) => boolean; keep?: KeepSiblings }): {
+  remove: Array<{ id: string; name: string }>; kept: string[]; skipped: string[];
+} {
+  const out = { remove: [] as Array<{ id: string; name: string }>, kept: [] as string[], skipped: [] as string[] };
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const [id, name, keepLabel, service, ...own] = line.trim().split('\t');
+    if (!id) continue;
+    const labels = ownershipFromFields(own);
+    const v = classifyOwnership(labels, systemId);
+    const kind = labels[OWNERSHIP_KEYS.kind] as RuntimeResourceKind | undefined;
+    if (v.class !== 'owned' || !kind || !opts.kinds.includes(kind) || !opts.match(labels)) {
+      out.skipped.push(`${name ?? id} (${v.class === 'owned' ? `kind ${kind}` : `${v.class}, ${v.reason}`})`);
+      continue;
+    }
+    if (opts.keep && keptAcrossRestart(keepLabel, service, opts.keep)) { out.kept.push(name ?? id); continue; }
+    out.remove.push({ id, name: name ?? id });
+  }
+  return out;
+}
+
 /** What `docker inspect` says about a container name; null when no such container. */
-export interface ContainerNameState { id: string; status: string }
+export interface ContainerNameState { id: string; status: string; labels?: Record<string, string> }
 
 export interface ClearContainerNameDeps {
   inspect: (name: string) => Promise<ContainerNameState | null>;
@@ -150,6 +184,12 @@ export interface ClearContainerNameDeps {
   isLive: (id: string) => boolean;
   /** True while the survivors of a shell restart are unknown (the adoption scan failed): a running container is kept. */
   survivorsUnknown?: () => boolean;
+  /**
+   * D121 F4: the holder must be this installation's own resource of that logical id (its ownership labels verify
+   * for this systemId, kind and logical); a foreign or ambiguous holder is never removed: the spawn fails with the
+   * D105 `runtime-ownership-collision` naming it. Absent: unverified callers (tests of the wait loop only).
+   */
+  owner?: { systemId: string; kind: OwnershipInput['kind']; logical: string };
   timeoutMs?: number;
   pollMs?: number;
 }
@@ -180,6 +220,17 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
     if (deps.isLive(st.id)) {
       throw new Error(`container name ${name} is in use by live container ${st.id.slice(0, 12)} (${st.status})`);
     }
+    if (deps.owner) {
+      const v = classifyOwnership(st.labels ?? {}, deps.owner.systemId, { expectKind: deps.owner.kind });
+      const sameLogical = (st.labels ?? {})[OWNERSHIP_KEYS.logical] === deps.owner.logical;
+      if (v.class !== 'owned' || !sameLogical) {
+        throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+          `container name ${name} is held by ${v.class} container ${st.id.slice(0, 12)} (${v.class === 'owned' ? 'another logical resource' : v.reason}); it is not removed`,
+          'aura runtime ownership names it; stop or adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
+          { ref: `container:${st.id}`, name, kind: (st.labels ?? {})[OWNERSHIP_KEYS.kind] ?? deps.owner.kind, class: v.class, reason: v.class === 'owned' ? 'kind-mismatch' : v.reason,
+            ...(v.systemId ? { systemId: v.systemId } : {}) });
+      }
+    }
     if (st.status === 'running' && deps.survivorsUnknown?.()) {
       throw new Error(`container name ${name} is held by running container ${st.id.slice(0, 12)}, which may survive from before the shell restart; not removed until adoption succeeds`);
     }
@@ -192,11 +243,74 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
   throw new Error(`container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
 }
 
+/** Mount points in this process's mount namespace (`/proc/self/mountinfo` field 5, octal escapes decoded); null if unreadable. */
+export function readMountPoints(): string[] | null {
+  try {
+    return readFileSync('/proc/self/mountinfo', 'utf-8').split('\n')
+      .map((l) => l.split(' ')[4])
+      .filter((p): p is string => !!p)
+      .map((p) => p.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8))));
+  } catch { return null; }
+}
+
+/**
+ * Remove an instance's cross-app mount root WITHOUT ever deleting across a mount.
+ *
+ * The root holds the binds of other apps' sources and data, patch workspaces, patch
+ * repositories and the AuraOS checkout (MountManager). They are detached before this runs,
+ * but a detach can fail (the privileged helper timing out on a busy daemon, a bind made
+ * outside the shell's bookkeeping), and a recursive delete would then go THROUGH the live
+ * bind and delete the mounted source's files. So:
+ *  - any mount point at or below the root (the shell's own mountinfo, where every bind is
+ *    visible) leaves the whole root in place, and so does an unreadable mountinfo;
+ *  - otherwise only EMPTY directories are removed, bottom-up (`rmdir`): a bind that appears
+ *    in between fails it with EBUSY, so no file can be lost, and a directory on another
+ *    device or a symlink is never entered. Files are never deleted (the root is root-owned
+ *    0755: an app cannot write there); what is left is reported.
+ * Never throws.
+ */
+export function clearMountRootDir(
+  root: string,
+  mountPoints: () => string[] | null = readMountPoints,
+): { removed: boolean; mounted: string[]; left: string[] } {
+  let rootDev: number;
+  try {
+    const st = lstatSync(root);
+    if (!st.isDirectory()) return { removed: false, mounted: [], left: [root] };
+    rootDev = st.dev;
+  } catch { return { removed: false, mounted: [], left: [] }; }   // absent: nothing to do
+  const points = mountPoints();
+  if (points === null) return { removed: false, mounted: ['(mountinfo unreadable)'], left: [root] };
+  const mounted = points.filter((p) => p === root || p.startsWith(`${root}/`));
+  if (mounted.length) return { removed: false, mounted, left: [root] };
+  const left: string[] = [];
+  const prune = (dir: string): boolean => {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { left.push(dir); return false; }
+    let empty = true;
+    for (const name of names) {
+      const path = join(dir, name);
+      let st;
+      try { st = lstatSync(path); } catch { continue; }   // gone meanwhile
+      if (st.isDirectory() && st.dev === rootDev) { if (!prune(path)) empty = false; }
+      else { left.push(path); empty = false; }
+    }
+    if (!empty) return false;
+    try { rmdirSync(dir); return true; } catch { left.push(dir); return false; }   // mounted meanwhile (EBUSY) or not empty
+  };
+  const removed = prune(root);
+  return { removed, mounted: [], left };
+}
+
 async function dockerInspectState(name: string): Promise<ContainerNameState | null> {
   try {
-    const { stdout } = await execFileAsync('docker', ['inspect', '-f', '{{.Id}} {{.State.Status}}', name], { timeout: 5_000 });
-    const [id, status] = stdout.trim().split(/\s+/);
-    return id ? { id, status: status ?? 'unknown' } : null;
+    const { stdout } = await execFileAsync('docker', ['inspect', '-f', '{{.Id}} {{.State.Status}} {{json .Config.Labels}}', name], { timeout: 5_000 });
+    const line = stdout.trim();
+    const [id, status] = line.split(/\s+/, 2);
+    if (!id) return null;
+    let labels: Record<string, string> = {};
+    try { labels = (JSON.parse(line.slice(line.indexOf(' ', id.length + 1) + 1)) ?? {}) as Record<string, string>; } catch { /* none: ambiguous */ }
+    return { id, status: status ?? 'unknown', labels };
   } catch (err) {
     if (/no such (object|container)/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return null;
     throw err;
@@ -211,7 +325,7 @@ async function dockerInspectState(name: string): Promise<ContainerNameState | nu
  * `addresses` are its addresses on every network (network identity, D28).
  */
 export function inspectSpawned(
-  containerId: string, run: (args: string[]) => string = dockerOut, network: string = SHARED_NETWORK,
+  containerId: string, run: (args: string[]) => string, network: string,
 ): { pid: number; address: string | null; addresses: string[] } {
   try {
     const out = run(['inspect', '-f', '{{.State.Pid}} {{json .NetworkSettings.Networks}}', containerId]).trim();
@@ -236,9 +350,12 @@ function dockerOut(args: string[]): string {
 }
 
 
-/** A throwaway builder container's name (`aura-build-<app>`, `aura-provision-<app>`). */
-function builderName(kind: 'build' | 'provision', appId: string): string {
-  return `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+/**
+ * A throwaway builder container's name: `aura-<scope>-build-<app>`, `aura-<scope>-provision-<app>` (D121 O6); without
+ * a scope (no ownership identity: argv only, buildApp/provisionApp refuse to run) `aura-build-<app>`.
+ */
+function builderName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
+  return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
 }
 
 /** A session host's own user, from its label (stream T2): the session launcher's target check. */
@@ -350,6 +467,28 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * the AppManager; spawns then never remove a running container by name (M6).
    */
   public survivorsUnknown: () => boolean = () => false;
+  /**
+   * D121 O4: throws the D105 refusal while the runtime's ownership guard blocks (duplicate identity, a conflicting
+   * installation, or not verified yet); set by the container module (`runtimes/container/guard.ts`). Every mutating
+   * entry point the kernel calls directly runs it first; running workloads are never touched by it.
+   */
+  public ownershipGate: () => void = () => {};
+  /**
+   * D121: this installation's identity (set by the container module): every workload it creates carries the D-11
+   * ownership labels of this systemId, and survivors are adopted only when those labels verify (F1); its physical
+   * scope names them (O6: `aura-<scope>-…`, D-3). Null: unset; nothing is spawned unlabelled and nothing is adopted.
+   */
+  public ownedBy: { systemId: () => string; scope: () => string } | null = null;
+
+  /**
+   * At boot, before adoption (a surviving Terminal is reachable only there): the shell joins this installation's
+   * existing Terminal and instance networks (D58, D107; D121 F6: owned ones only). The container module's `init()`
+   * calls it once the ownership guard has verified the daemon.
+   */
+  joinOwnedNetworks(): void {
+    this.termNetworks.joinExisting();
+    this.instanceNetworks.joinExisting();
+  }
 
   /**
    * The `aura-base` image every container spawn waits for (`whenReady`). The
@@ -373,15 +512,16 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       this.osApiBase = this.osApiBase.replace(/(127\.0\.0\.1|localhost)/, this.shellHostname);
     }
     void opts.baseRootfs; // unused — containers bring their own rootfs via the image
-    this.ensureNetwork();
     this.resolveVolumeNames();
     this.systemTree = resolveSystemTree({ dataVolume: this.appDataVolume, nodeModulesVolume: this.nodeModulesVolume });
     if (this.systemTree.kind === 'release') console.log(`[ContainerRunner] system tree = release ${this.systemTree.releaseId} (read-only, ${this.appDataVolume})`);
-    this.termNetworks = new TermNetworks(() => this.getOwnContainerId());
-    // Before adoption: a surviving Terminal is reachable only there.
-    this.termNetworks.joinExisting();
-    this.instanceNetworks = new InstanceNetworks(() => this.getOwnContainerId());
-    this.instanceNetworks.joinExisting();
+    // D121 (F6): networks are created, used and joined only as this installation's (its identity: `ownedBy`).
+    const owner = { systemId: () => {
+      if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)');
+      return this.ownedBy.systemId();
+    } };
+    this.termNetworks = new TermNetworks(() => this.getOwnContainerId(), undefined, owner);
+    this.instanceNetworks = new InstanceNetworks(() => this.getOwnContainerId(), undefined, owner);
   }
 
   /**
@@ -461,7 +601,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return `aura/mounts/${instanceId}`;
   }
   public clearMountRoot(instanceId: string): void {
-    try { rmSync(this.mountRootDir(instanceId), { recursive: true, force: true }); } catch { /* ignore */ }
+    const root = this.mountRootDir(instanceId);
+    const { mounted, left } = clearMountRootDir(root);
+    if (mounted.length) {
+      console.warn(`[ContainerRunner] mount root ${root} left in place: still mounted at ${mounted.join(', ')} (the detach failed; nothing deleted)`);
+    } else if (left.length) {
+      console.warn(`[ContainerRunner] mount root ${root} not fully removed: ${left.length} entr${left.length === 1 ? 'y' : 'ies'} left (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', …' : ''})`);
+    }
   }
 
   /**
@@ -469,10 +615,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * app containers: the shared volumes, network and OS coordinates.
    */
   public sidecarRuntime(): SidecarRuntimeFacts {
+    this.requireVolumes('sidecar');
     return {
       dataDir: this.dataDir,
       appDataVolume: this.appDataVolume,
-      network: SHARED_NETWORK,
+      network: this.sharedNetwork(),
       osApiBase: this.osApiBase,
       shellHostname: this.shellHostname,
       systemTree: this.systemTree,
@@ -486,26 +633,34 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * when it can't be (the isolated workload is then not created).
    */
   public isolatedNetwork(instanceId: string): string {
-    return this.instanceNetworks.ensure(instanceId, this.containerName(instanceId));
+    return this.instanceNetworks.ensure(instanceId, this.containerName(instanceId), instanceAlias(instanceId));
   }
 
   // ─── Spawn ────────────────────────────────────────────────────────────
   async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number> {
+    this.ownershipGate();
+    // D121: never create a workload this installation could not verify as its own later.
+    if (!this.ownedBy) throw new Error(`${instanceId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
+    this.requireVolumes(instanceId);
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
     await this.baseImage.whenReady();
     this.provisionToolsDir(instanceId, manifest);
 
-    const hostname = this.containerName(instanceId);
+    // D121 O6: the scoped container name is the docker handle; the alias (`aura-<id>`) is where it is dialled.
+    const name = this.containerName(instanceId);
+    const hostname = instanceAlias(instanceId);
     // The name must be free before `docker run`: a leftover from a crashed
     // shell, or — on a restart — the previous container that `--rm` is still
     // removing after kill()'s `docker stop` returned.
-    await clearContainerName(hostname, {
+    await clearContainerName(name, {
       inspect: dockerInspectState,
       remove: async (ref) => { await execFileAsync('docker', ['rm', '-f', ref], { timeout: 10_000 }); },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       isLive: (id) => this.containers.get(instanceId)?.containerId === id,
       survivorsUnknown: () => this.survivorsUnknown(),
+      // F4 (D121): only this installation's own container of this instance is ever removed by name.
+      owner: { systemId: this.ownedBy.systemId(), kind: 'instance', logical: instanceId },
     });
 
     // OS-managed shared volumes — resolved live too, and ensureAll guarantees
@@ -522,7 +677,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     if (isNonRootIdentity(ctx.identity)) writeIdentityFiles(this.dataDir, instanceId, ctx.identity, ctx.installationId ?? null);
     const args = this.buildDockerArgs(instanceId, appId, port, manifest, hostname, ctx, contextVolumes, term);
     const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx);
-    console.log(`[ContainerRunner] Spawning ${hostname} (app=${appId}) on port ${port}`);
+    console.log(`[ContainerRunner] Spawning ${name} (app=${appId}) on port ${port}`);
 
     // Use spawnSync (not execSync with a joined string) so multi-word args
     // like `bash -c '<SYNTHESISED_ENTRYPOINT>'` don't get re-split by the
@@ -565,7 +720,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // accounting) and the address the lifecycle calls are bound to. No
     // address on the shared network = the destination can't be bound to this
     // container, so the token is never sent and the start fails.
-    const dialNetwork = term?.name ?? SHARED_NETWORK;
+    const dialNetwork = term?.name ?? this.sharedNetwork();
     const { pid, address, addresses } = inspectSpawned(containerId, dockerOut, dialNetwork);
 
     const tracked: TrackedContainer = {
@@ -832,17 +987,18 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // backgrounded child that outlives its parent stays a zombie until the
       // container's pid limit is hit and fork() fails for everything.
       '--init',
-      '--name', hostname,
-      // Docker DNS uses --name for cross-container resolution (the proxy at
-      // /api/proxy/<id> resolves to the aura-<instanceId> name), so --name
-      // stays unique. --hostname is purely cosmetic — it surfaces as the
+      // Without an ownership identity (argv only: spawn refuses) the alias is the name.
+      '--name', this.ownedBy ? this.containerName(instanceId) : hostname,
+      // D121 O6: the scoped name (`aura-<scope>-<id>`) is unique per installation; the shell and the
+      // instance's sidecars resolve it by its network alias (`aura-<id>`, the proxy at /api/proxy/<id>),
+      // set on every network it is on. --hostname is purely cosmetic — it surfaces as the
       // kernel hostname inside the container and feeds bash's `\h`. Setting
       // it to the appId gives a friendlier prompt like
       // `root@com.aura.counter:/workspace/apps/com.aura.counter$`. AURA_HOSTNAME
       // env (read by bashrc.aura.sh below) keeps the override discoverable
       // even when something resets `hostname`.
       '--hostname', appId,
-      ...containerNetworkArgs({ network: SHARED_NETWORK, term }),
+      ...containerNetworkArgs({ network: this.sharedNetwork(), term, alias: hostname }),
       // No raw sockets: its address can't be forged on a shell network (D28, D88 S1).
       ...rawSocketArgs(),
       // Lets InstanceTokens re-learn the nonce of a container adopted after a
@@ -852,6 +1008,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...(ctx.owner ? ['--label', `${OWNER_LABEL}=${ctx.owner}`] : []),
       // A preview (Track P) is known again after a shell restart, and reaped.
       ...(ctx.preview ? ['--label', `${PREVIEW_LABEL}=${ctx.preview}`] : []),
+      // D121 (F1): the ownership labels adoption verifies (system ownership + app association).
+      ...this.ownershipLabelArgs({ kind: 'instance', logical: instanceId, app: appId }),
       '--workdir', `/workspace/apps/${appId}`,
       // Per-app slice of /workspace. Sibling apps in apps/<other> are not
       // visible — the individual app folder is bound directly, with no parent
@@ -903,7 +1061,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '-e', `APP_INSTANCE_ID=${instanceId}`,
       '-e', `APP_PORT=${port}`,
       // A Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8).
-      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname })}`,
+      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() })}`,
       '-e', `AURA_LAYER_TAG=[ctnr]`,
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
@@ -961,7 +1119,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // D89 B4: a strict relay mode (app-sdk shell-peer); nothing in the default `warn`.
       ...Object.entries(relayStrictEnv()).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       // A Terminal's private listen subnet and shell peer (spawn/networkArgs.ts, D58).
-      ...containerNetworkEnv({ term, shellHostname: this.shellHostname }),
+      ...containerNetworkEnv({ term, shellName: this.shellName() }),
       // The process identity (spawn/identityArgs.ts): root, or the installation's app uid (P5-3).
       ...containerIdentityArgs(ctx.identity, { appDataVolume, instanceId }),
       // A System Terminal is its user's session host (spawn/sessionArgs.ts, stream T, D69).
@@ -987,7 +1145,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    */
   private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
     return envFileLines([
-      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarContainerName(instanceId, svc.name))])),
+      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name))])),
       ...Object.entries(ctx.contextEnv ?? {}),
       ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
     ]);
@@ -1042,12 +1200,37 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return ['-v', `${ctxAppDir}:${target}${ro ? ':ro' : ''}`];
   }
 
+  /**
+   * D121 O3: this installation's network, `aura-<scope>-net` (created with its ownership labels by the installer /
+   * compose / release-ctl, never by the runner); throws without an ownership identity: nothing joins a guessed network.
+   */
+  private sharedNetwork(): string {
+    if (!this.ownedBy) throw new Error('the container runner has no ownership identity: no shared network (D121)');
+    return sharedNetworkName(this.ownedBy.scope());
+  }
+
+  /** D121 O3: the shell's own container name, `aura-<scope>-shell` (its DNS name on a Terminal network). */
+  private shellName(): string {
+    if (!this.ownedBy) throw new Error('the container runner has no ownership identity: no shell name (D121)');
+    return shellContainerName(this.ownedBy.scope());
+  }
+
+  /** D121 O6: the instance's scoped container name (its docker handle); throws without an ownership identity. */
   private containerName(instanceId: string): string {
-    return containerName(instanceId);
+    if (!this.ownedBy) throw new Error(`${instanceId}: the container runner has no ownership identity (D121)`);
+    return containerName(this.ownedBy.scope(), instanceId);
+  }
+
+  /** `--label k=v` for a resource of this installation (D-11 metadata, generated in one place); none while unset. */
+  private ownershipLabelArgs(input: Omit<OwnershipInput, 'systemId'>): string[] {
+    if (!this.ownedBy) return [];
+    const labels = ownershipMetadata({ ...input, systemId: this.ownedBy.systemId() } as OwnershipInput);
+    return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
   }
 
   /**
-   * Find every running `aura-*` container that survived the shell's last
+   * Find every running instance container of THIS installation (D121 F1: labelled
+   * with its systemId and verified on inspect; never by name) that survived the shell's last
    * lifetime. AppManager.init() calls this so a docker-compose-restart of
    * aura-shell doesn't strand the user's container-mode apps as orphans
    * (no `getInstancesByApp` hit → no /aura/my-tools refresh on cap grant,
@@ -1061,104 +1244,108 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * sanitisation ever changes.
    */
   /**
-   * Belt-and-braces uninstall cleanup: remove every host container belonging to
-   * this app — the single-instance `aura-<id>` and any multi `aura-<id>-<n>`
-   * siblings — including ones AppManager no longer tracks. Anchored name match
-   * so it never touches another app's containers.
+   * Belt-and-braces uninstall cleanup: remove every container of this app that belongs to THIS installation (D121
+   * F3): its instances (single and multi), the OS sidecars, forwarders and helpers labelled with its app, including
+   * ones AppManager no longer tracks. Found by `aura.app` plus this systemId and verified on their own labels; a
+   * name or prefix is never used, and a foreign or ambiguous container (another installation's, a pre-D121
+   * unlabelled one, an app-SDK sibling without ownership labels) is never removed.
    */
   public async killAllForApp(appId: string): Promise<void> {
-    const base = 'aura-' + appId.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    let names: string[] = [];
-    try {
-      const out = execSync(`docker ps -a --filter "name=${base}" --format "{{.Names}}"`, {
-        stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8',
-      });
-      names = out.split('\n').map((s) => s.trim()).filter(Boolean);
-    } catch (err) {
-      console.warn(`[ContainerRunner] killAllForApp: docker ps failed: ${(err as Error).message}`);
-      return;
-    }
-    // `--filter name=` is a substring match — keep only this app's exact
-    // containers (base, or base-<n>), not e.g. `aura-<id>.other`.
-    const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(-\\d+)?$');
-    for (const n of names.filter((n) => re.test(n))) {
-      try {
-        execSync(`docker rm -f ${n}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] killAllForApp: removed ${n} (app=${appId})`);
-      } catch { /* already gone */ }
-    }
-    // Also reap any SIBLING runtime containers this app spawned (via the
-    // @aura/app-sdk sidecar manager or hand-rolled `docker run`). They carry
-    // an `aura.app=<appId>` label so we can find them even though their names
-    // don't follow the `aura-<id>` scheme. Without this, a bring-your-own-
-    // runtime app's siblings (e.g. `nousresearch/hermes-agent`) would leak on
-    // uninstall.
-    this.reapSiblings('aura.app', appId);
+    this.ownershipGate();
+    const n = this.reapSiblings('aura.app', appId);
+    if (n.removed) console.log(`[ContainerRunner] killAllForApp: removed ${n.removed} (app=${appId})`);
   }
 
   /**
-   * Reap app-spawned sibling containers by label. Siblings are `docker run`
-   * by an app (with the host socket) OUTSIDE AppManager's tracking; they are
-   * labelled `aura.parent=<instanceId>` / `aura.app=<appId>` / `aura.service`
-   * by the SDK so the OS can find and remove them. Idempotent.
+   * The owned sweep behind a stop (`aura.parent`) and an uninstall (`aura.app`), D121 F3: the containers labelled
+   * `labelKey=labelVal` AND this installation's systemId, each classified on its own labels (owned, one of the
+   * sweep's kinds, the label still `labelVal`); removed by their container id. With `keep` (a restart stop), the
+   * ones that opted in are left running. No identity: nothing is removed. Returns how many were kept and removed.
    */
-  /** Remove the containers with `labelKey=labelVal`. With `keep` (a restart
-   *  stop), the ones that opted in are left running; returns how many. */
-  private reapSiblings(labelKey: 'aura.parent' | 'aura.app', labelVal: string, keep?: KeepSiblings): number {
-    let ids: string[] = [];
-    let kept = 0;
+  private reapSiblings(labelKey: 'aura.parent' | 'aura.app', labelVal: string, keep?: KeepSiblings): { kept: number; removed: number } {
+    if (!this.ownedBy) {
+      console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: no ownership identity; nothing removed (D121)`);
+      return { kept: 0, removed: 0 };
+    }
+    let targets: ReturnType<typeof ownedSweepTargets>;
     try {
-      const out = execSync(`docker ps -a --filter "label=${labelKey}=${labelVal}" --format '{{.ID}}\t{{.Names}}\t{{.Label "${KEEP_RESTART_LABEL}"}}\t{{.Label "aura.service"}}'`, {
+      const systemId = this.ownedBy.systemId();
+      const out = execFileSync('docker', ['ps', '-a', '--filter', `label=${labelKey}=${labelVal}`,
+        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--format', SWEEP_PS_FORMAT], {
         stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8',
       });
-      for (const line of out.split('\n')) {
-        const [id, name, keepLabel, service] = line.trim().split('\t');
-        if (!id) continue;
-        if (keep && keptAcrossRestart(keepLabel, service, keep)) {
-          kept++;
-          console.log(`[ContainerRunner] parked sibling ${name ?? id} (${labelKey}=${labelVal}, survives the restart)`);
-          continue;
-        }
-        ids.push(id);
-      }
+      targets = ownedSweepTargets(out, systemId, {
+        kinds: labelKey === 'aura.app' ? APP_SWEEP_KINDS : STOP_SWEEP_KINDS,
+        match: (labels) => labels[labelKey === 'aura.app' ? ASSOCIATION_KEYS.app : ASSOCIATION_KEYS.parent] === labelVal,
+        ...(keep ? { keep } : {}),
+      });
     } catch (err) {
       console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: docker ps failed: ${(err as Error).message}`);
-      return 0;
+      return { kept: 0, removed: 0 };
     }
-    for (const id of ids) {
+    for (const name of targets.kept) console.log(`[ContainerRunner] parked sibling ${name} (${labelKey}=${labelVal}, survives the restart)`);
+    for (const s of targets.skipped) console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: ${s}: not this installation's; not removed`);
+    let removed = 0;
+    for (const { id, name } of targets.remove) {
       try {
-        execSync(`docker rm -f ${id}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] reaped sibling ${id} (${labelKey}=${labelVal})`);
+        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
+        removed++;
+        console.log(`[ContainerRunner] reaped sibling ${name} (${id}, ${labelKey}=${labelVal})`);
       } catch { /* already gone */ }
     }
-    return kept;
+    return { kept: targets.kept.length, removed };
   }
 
   /** Remove sibling containers belonging to a specific instance. Public so
    *  AppManager can reap on graceful stop AND unexpected-exit (crash). */
   public reapSiblingsOf(instanceId: string, opts: { keep?: KeepSiblings } = {}): number {
-    return this.reapSiblings('aura.parent', instanceId, opts.keep);
+    this.ownershipGate();
+    return this.reapSiblings('aura.parent', instanceId, opts.keep).kept;
   }
 
   // ─── Sidecars (OS abstraction; container encoding in ./sidecars.ts) ───
+  /**
+   * D121 (F2): this installation's sidecars only (labelled with its systemId and kind `sidecar`, each row
+   * classified on its own labels): the orphan reaper never sees, and so never removes, a foreign or ambiguous
+   * container (app-SDK siblings without ownership labels included). Unset identity: unknown (null), nothing reaped.
+   */
   async listSidecars(): Promise<SidecarInfo[] | null> {
+    if (!this.ownedBy) return null;
     try {
+      const systemId = this.ownedBy.systemId();
       const { stdout } = await execFileAsync(
-        'docker', ['ps', '-a', '--filter', 'label=aura.parent', '--format', SIDECAR_PS_FORMAT],
+        'docker', ['ps', '-a', ...ownedFilterArgs(systemId, 'sidecar'), '--format', `${SIDECAR_PS_FORMAT}\t${OWNERSHIP_PS_COLUMNS}`],
         { timeout: 10_000, encoding: 'utf-8' },
       );
-      return parseSidecarPs(stdout);
+      const owned: string[] = [];
+      const ids = new Map<string, string>();
+      for (const line of stdout.split('\n')) {
+        if (!line.trim()) continue;
+        const fields = line.split('\t');
+        if (classifyOwnership(ownershipFromFields(fields.slice(SIDECAR_PS_COLUMNS)), systemId, { expectKind: 'sidecar' }).class !== 'owned') continue;
+        owned.push(fields.slice(0, SIDECAR_PS_COLUMNS).join('\t'));
+        if (fields[0] && fields[1]) ids.set(fields[1], fields[0]);
+      }
+      this.ownedSidecarIds = ids;
+      return parseSidecarPs(owned.join('\n'));
     } catch (err) {
       console.warn(`[ContainerRunner] listSidecars: docker ps failed: ${(err as Error).message}`);
       return null;
     }
   }
 
+  /** The container ids of the last owned sidecar list, by name: removal is by id from an owned list only (D121 F2). */
+  private ownedSidecarIds = new Map<string, string>();
+
   removeSidecars(ids: string[]): void {
-    for (const id of ids) {
+    this.ownershipGate();
+    for (const name of ids) {
+      const id = this.ownedSidecarIds.get(name);
+      if (!id) { console.warn(`[ContainerRunner] ${name} is not in this installation's sidecar list: not removed`); continue; }
       try {
-        execSync(`docker rm -f ${JSON.stringify(id)}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] reaped orphan sidecar ${id}`);
+        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
+        this.ownedSidecarIds.delete(name);
+        console.log(`[ContainerRunner] reaped orphan sidecar ${name} (${id})`);
       } catch { /* already gone */ }
     }
   }
@@ -1212,12 +1399,22 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       Config: { Env: string[]; Labels?: Record<string, string>; User?: string }; State: { Pid: number };
       NetworkSettings?: { Networks?: DockerNetworks };
     };
+    // F1 (D121): only workloads labelled as this installation's instances are candidates; a name or prefix is
+    // never ownership. Unset ownership: the survivors are unknown (null), nothing is adopted.
+    if (!this.ownedBy) return null;
+    let systemId: string;
+    try { systemId = this.ownedBy.systemId(); } catch (err) {
+      console.warn(`[ContainerRunner] adoption scan: no system identity: ${(err as Error).message}`);
+      return null;
+    }
     let psOut: string;
     try {
       // Names only. `{{json .}}` made the daemon compute every container's
       // disk size (the `Size` column): 2-11 s on a busy host, over the
       // timeout at boot, and a failed scan adopted nothing.
-      ({ stdout: psOut } = await execFileAsync('docker', ['ps', '--filter', 'name=aura-', '--format', '{{.Names}}'], {
+      ({ stdout: psOut } = await execFileAsync('docker', ['ps',
+        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--filter', `label=${OWNERSHIP_KEYS.kind}=instance`,
+        '--format', '{{.Names}}'], {
         encoding: 'utf-8',
         timeout: 15_000,
       }));
@@ -1228,15 +1425,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
     const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
     for (const name of names) {
-      if (!name.startsWith('aura-')) continue;
-      // Skip aura-shell itself — it's not an app instance, just the
-      // controller container that owns this runner.
-      if (name === 'aura-shell') continue;
-      // A survivor whose inspect fails is not "no survivor": skipped, it kept
-      // running untracked and its port went to the next spawn (two instances
-      // on one port after the following restart, live 0.0.51). One retry with
-      // more time (a busy daemon at boot); still unreadable: the scan is
-      // incomplete (null, the reconciler retries). Gone since `ps`: skipped.
       let inspect: DockerInspect | null = null;
       for (const timeout of [3_000, 10_000]) {
         try {
@@ -1251,19 +1439,28 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         }
       }
       if (!inspect) continue;
-      // App-spawned SIBLING runtime containers (labelled `aura.parent`) are not
-      // AppManager instances — they belong to an app and are managed via
-      // reapSiblings, not adopted as instances.
-      if (inspect.Config?.Labels?.['aura.parent']) continue;
+      // Re-verified on the inspect (the name may have been retaken since `ps`): owned instances of this
+      // systemId only (F1, F8: its token nonce, owner and lifecycle secret are read from owned resources only).
+      const labels = inspect.Config?.Labels ?? {};
+      const verdict = classifyOwnership(labels, systemId, { expectKind: 'instance' });
+      if (verdict.class !== 'owned') {
+        console.warn(`[ContainerRunner] adoption scan: ${name} is ${verdict.class} (${verdict.reason}): not adopted, not touched`);
+        continue;
+      }
       const env: Record<string, string> = {};
       for (const kv of inspect.Config?.Env ?? []) {
         const i = kv.indexOf('=');
         if (i > 0) env[kv.slice(0, i)] = kv.slice(i + 1);
       }
-      const appId      = env['APP_ID'];
-      const instanceId = env['APP_INSTANCE_ID'];
+      // The identity is the labels' (D121); the env must agree with them, else the container is not adopted.
+      const instanceId = labels[OWNERSHIP_KEYS.logical];
+      const appId      = labels[ASSOCIATION_KEYS.app];
       const portStr    = env['APP_PORT'];
       if (!appId || !instanceId || !portStr) continue;
+      if (env['APP_INSTANCE_ID'] !== instanceId || env['APP_ID'] !== appId) {
+        console.warn(`[ContainerRunner] adoption scan: ${name}: its env disagrees with its ownership labels: not adopted`);
+        continue;
+      }
       const port = parseInt(portStr, 10);
       if (!Number.isFinite(port) || port <= 0) continue;
       // A Terminal listens on its private network (D58): dial it there.
@@ -1279,7 +1476,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         ownerLabel: inspect.Config?.Labels?.[OWNER_LABEL],
         // The survivor's own address and lifecycle secret, read from the very
         // container inspected here (absent on containers from before tokens).
-        address: networks?.[termNet ?? SHARED_NETWORK]?.IPAddress || undefined,
+        address: networks?.[termNet ?? this.sharedNetwork()]?.IPAddress || undefined,
         addresses: networkAddresses(networks),
         ...(termNet ? { dialByAddress: true } : {}),
         // A session host has none in its env: the kernel's own copy (spawn/sessionArgs.ts).
@@ -1316,6 +1513,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // We don't have the container ID handy — docker inspect would have it,
     // but the bookkeeping methods that need it (kill/forceKill/wait/logs)
     // accept the name as a fallback. Set containerId = name; docker accepts either.
+    // D121 O6: `rec.hostname` is the listed (scoped) container name; the shell dials the instance's alias.
     // An adopted container is normally past provisioning, but it can be
     // re-adopted mid-install after an OS restart — so watch its log too.
     const provision = new ProvisionWatch();
@@ -1334,7 +1532,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     }, stillTracked);
     this.containers.set(rec.instanceId, {
       containerId:   rec.hostname,
-      hostname:      rec.hostname,
+      hostname:      instanceAlias(rec.instanceId),
       address:       rec.address ?? null,
       dialByAddress: rec.dialByAddress === true,
       addresses:     [...(rec.addresses ?? [])],
@@ -1408,6 +1606,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async kill(instanceId: string, opts: { keep?: KeepSiblings } = {}): Promise<void> {
     const tracked = this.containers.get(instanceId);
     if (!tracked) return;
+    this.ownershipGate();
     tracked.expectingKill = true;
     try { execSync(`docker stop -t 5 ${tracked.containerId}`, { stdio: 'ignore', timeout: 8_000 }); } catch { /* may already be dead */ }
     // Stop this instance's sibling runtime containers too (the app's own
@@ -1420,6 +1619,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   forceKill(instanceId: string): boolean {
     const tracked = this.containers.get(instanceId);
     if (!tracked) return false;
+    // D121 O4: refused while the ownership guard blocks; callers treat false as "not killed" (no throw on reconcile paths).
+    try { this.ownershipGate(); } catch (err) { console.warn(`[ContainerRunner] force-kill of ${instanceId} refused: ${(err as Error).message}`); return false; }
     tracked.expectingKill = true;
     try { execSync(`docker kill ${tracked.containerId}`, { stdio: 'ignore', timeout: 5_000 }); } catch { /* already gone */ }
     // A force-kill runs no lifecycle hooks by design, so the app's own
@@ -1528,7 +1729,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** The `docker run` argv of an app build (golden: test/golden-spawn-args.test.mjs, golden/build-args.json). */
   buildAppArgs(appId: string, appDir: string, limits: ResourceLimits = DEFAULT_BUILD_LIMITS): string[] {
     return [
-      'run', '--rm', '--name', builderName('build', appId),
+      'run', '--rm', '--name', builderName('build', appId, this.ownedBy?.scope() ?? null),
+      // D121 (C10): a builder of this installation (labels only while its identity is set: buildApp requires it).
+      ...this.ownershipLabelArgs({ kind: 'builder', logical: `build/${appId}`, app: appId }),
       // D106: the one limits mapping (runtimes/container/limits.ts); the build profile unless the caller names one.
       ...limitArgs(limits),
       '--workdir', `/workspace/apps/${appId}`,
@@ -1545,8 +1748,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   async buildApp(appId: string, appDir: string, opts: { timeoutMs?: number; limits?: ResourceLimits } = {}): Promise<{ ok: boolean; output: string }> {
+    this.requireVolumes(`build ${appId}`);
+    if (!this.ownedBy) throw new Error(`build ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
-    const name = builderName('build', appId);
+    const name = builderName('build', appId, this.ownedBy?.scope() ?? null);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
     const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
     return await new Promise((resolve) => {
@@ -1560,7 +1765,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       child.stderr?.on('data', keep);
       const timer = setTimeout(() => {
         keep(Buffer.from(`\n[build] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
-        try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
+        this.removeOwnedBuilder(name, `build/${appId}`);
       }, timeoutMs);
       child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
       child.on('close', (code) => { clearTimeout(timer); untrack(); resolve({ ok: code === 0, output }); });
@@ -1579,11 +1784,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async provisionApp(
     appId: string, appDir: string, runtime: 'astro' | 'raw', opts: { timeoutMs?: number; onLine?: (line: string) => void; limits?: ResourceLimits } = {},
   ): Promise<{ ok: boolean; output: string }> {
+    this.requireVolumes(`provision ${appId}`);
+    if (!this.ownedBy) throw new Error(`provision ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     chmodSync(cacheDir, 0o700);
-    const name = builderName('provision', appId);
+    const name = builderName('provision', appId, this.ownedBy?.scope() ?? null);
     // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
@@ -1603,18 +1810,40 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       child.stderr?.on('data', keep);
       const timer = setTimeout(() => {
         keep(Buffer.from(`\n[provision] timed out after ${Math.round(timeoutMs / 1000)} s\n`));
-        try { spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 }); } catch { /* gone */ }
+        this.removeOwnedBuilder(name, `provision/${appId}`);
       }, timeoutMs);
       child.on('error', (err) => { clearTimeout(timer); untrack(); resolve({ ok: false, output: `${output}\n${err.message}` }); });
       child.on('close', (code) => { clearTimeout(timer); untrack(); resolve({ ok: code === 0, output }); });
     });
   }
 
+  /**
+   * D121 (C10): a timed-out builder is removed by its container id, and only when the container under its name
+   * verifies as this installation's builder of that logical id (a foreign holder of the name is never removed).
+   */
+  private removeOwnedBuilder(name: string, logical: string): void {
+    try {
+      const out = execFileSync('docker', ['inspect', '--type', 'container', '--format', '{{.Id}}\t{{json .Config.Labels}}', name],
+        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, encoding: 'utf-8' }).trim();
+      const tab = out.indexOf('\t');
+      const id = tab < 0 ? out : out.slice(0, tab);
+      const labels = (JSON.parse(tab < 0 ? 'null' : out.slice(tab + 1)) ?? {}) as Record<string, string>;
+      if (!id || !this.ownedBy || classifyOwnership(labels, this.ownedBy.systemId(), { expectKind: 'builder' }).class !== 'owned'
+        || labels[OWNERSHIP_KEYS.logical] !== logical) {
+        console.warn(`[ContainerRunner] ${name} is not this installation's builder ${logical}; not removed (D121)`);
+        return;
+      }
+      spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 20_000 });
+    } catch { /* gone */ }
+  }
+
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
   provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
     return [
-      'run', '--rm', '--name', builderName('provision', appId), '--hostname', 'aura-builder',
-      '--network', SHARED_NETWORK, ...rawSocketArgs(),
+      'run', '--rm', '--name', builderName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
+      // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
+      ...this.ownershipLabelArgs({ kind: 'builder', logical: `provision/${appId}`, app: appId }),
+      '--network', this.sharedNetwork(), ...rawSocketArgs(),
       // Install scripts run here (option C): they gain nothing from a setuid binary of the image.
       '--security-opt', 'no-new-privileges',
       ...limitArgs(limits),
@@ -1653,7 +1882,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
 
   /** What a port forwarder is created with (the module's `endpoints`, 5b-2 D-P). */
   forwarderFacts(): ForwarderFacts {
-    return { image: BASE_IMAGE, network: SHARED_NETWORK, rawSocketArgs: rawSocketArgs() };
+    return { image: BASE_IMAGE, network: this.sharedNetwork(), rawSocketArgs: rawSocketArgs() };
   }
 
   /** A process in a running associated workload (`workloads.exec`, 5b-2 D-X): an Engine exec in its container. */
@@ -1680,6 +1909,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.broker ??= new SessionBroker({
       engine: this.engineClient, engineSession, image: BASE_IMAGE, dataDir: this.dataDir, appDataVolume: this.appDataVolume,
       dockerCli: () => { const p = join(toolchainMirrorBin(this.dataDir), 'docker'); return existsSync(p) ? p : null; },
+      // D121 O3/C9: the broker's scoped name and ownership labels (kind session-broker); none without an identity.
+      name: () => { if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)'); return sessionBrokerName(this.ownedBy.scope()); },
+      owner: () => {
+        if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)');
+        return { systemId: this.ownedBy.systemId(), labels: this.ownershipLabelArgs({ kind: 'session-broker', logical: 'session-broker' }) };
+      },
     });
     return { engine: this.engineClient, broker: this.broker };
   }
@@ -1721,6 +1956,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const info = await engine.containerInspect(this.containerName(instanceId));
     if (!info.State?.Running || !info.State.Pid || !info.Id) throw new ExecBridgeError(409, 'not-running', `${instanceId} is not running`);
     if (info.State.Paused) throw new ExecBridgeError(409, 'not-running', `${instanceId} is paused`);
+    // D121 (F8): the session's identity (SESSION_IDENTITY_LABEL) and env are read only from this installation's own
+    // container of that instance (re-verified on this inspect): a name retaken by another container is refused.
+    if (!this.ownsInstanceContainer(instanceId, info.Config?.Labels)) {
+      throw new ExecBridgeError(409, 'not-running', `${instanceId}: the container under its name is not this installation's instance; no session is opened`);
+    }
     const env: Record<string, string> = {};
     for (const kv of info.Config?.Env ?? []) {
       const at = kv.indexOf('=');
@@ -1729,6 +1969,15 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return broker.openSession({
       ...spec, env: { ...env, ...spec.env }, cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
     }, { containerId: info.Id, pid: info.State.Pid, ...sessionHostTarget(info.Config?.Labels?.[SESSION_IDENTITY_LABEL]) }, onOutput);
+  }
+
+  /** D121 (F8): `labels` verify as this installation's container of `instanceId` (owned, kind instance, same logical id). */
+  private ownsInstanceContainer(instanceId: string, labels: Record<string, string> | null | undefined): boolean {
+    if (!this.ownedBy) return false;
+    let systemId: string;
+    try { systemId = this.ownedBy.systemId(); } catch { return false; }
+    return classifyOwnership(labels ?? {}, systemId, { expectKind: 'instance' }).class === 'owned'
+      && (labels ?? {})[OWNERSHIP_KEYS.logical] === instanceId;
   }
 
   isRunning(instanceId: string): boolean {
@@ -1751,20 +2000,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     if (tracked) tracked.exitCb = cb;
   }
 
-  // ─── One-time setup: ensure the shared docker network exists ──────────
-  private ensureNetwork(): void {
-    try {
-      execSync(`docker network inspect ${SHARED_NETWORK}`, { stdio: 'ignore', timeout: 5_000 });
-    } catch {
-      try {
-        execSync(`docker network create ${SHARED_NETWORK}`, { stdio: 'ignore', timeout: 10_000 });
-        console.log(`[ContainerRunner] created shared docker network: ${SHARED_NETWORK}`);
-      } catch (err) {
-        console.warn(`[ContainerRunner] could not create ${SHARED_NETWORK}: ${(err as Error).message}. Set AURA_DOCKER_NETWORK or create it manually.`);
-      }
-    }
-  }
-
   // ─── Volume-name resolution ───────────────────────────────────────────
   //
   // Sibling app containers must mount the SAME named volumes the shell uses
@@ -1781,11 +2016,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   //   1. explicit env override (AURA_APP_DATA_VOLUME / AURA_NODE_MODULES_VOLUME)
   //      — for setups where discovery can't work (e.g. a remote daemon).
   //   2. auto-discovered from `docker inspect` of this container's mounts.
-  //   3. legacy `aura_*` default — last resort so a discovery failure still
-  //      spawns on the historical dev layout.
+  //   (D121 F7) nothing else: no `aura_*` default. A guessed name could be another
+  //   installation's volume on the same daemon; an unresolved volume leaves the
+  //   name empty and every spawn, sidecar and build refuses (`requireVolumes`)
+  //   until the override is set. The kernel stays up.
   private resolveVolumeNames(): void {
     const discovered = this.discoverVolumeNames();
-    const pick = (envName: string, dest: string, found: string | undefined, fallback: string): string => {
+    const pick = (envName: string, dest: string, found: string | undefined): string => {
       const env = process.env[envName];
       if (env) {
         console.log(`[ContainerRunner] ${dest} volume = ${env} (override ${envName})`);
@@ -1795,11 +2032,19 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         console.log(`[ContainerRunner] ${dest} volume = ${found} (auto-discovered)`);
         return found;
       }
-      console.warn(`[ContainerRunner] ${dest} volume not discoverable; falling back to ${fallback}. Set ${envName} to override.`);
-      return fallback;
+      console.error(`[ContainerRunner] ${dest} volume not discoverable and ${envName} not set: no workload can start until it is (D121 F7: no fallback name)`);
+      return '';
     };
-    this.appDataVolume     = pick('AURA_APP_DATA_VOLUME',     '/data',                   discovered.appData,     'aura_aura-app-data');
-    this.nodeModulesVolume = pick('AURA_NODE_MODULES_VOLUME', '/workspace/node_modules', discovered.nodeModules, 'aura_aura-node-modules');
+    this.appDataVolume     = pick('AURA_APP_DATA_VOLUME',     '/data',                   discovered.appData);
+    this.nodeModulesVolume = pick('AURA_NODE_MODULES_VOLUME', '/workspace/node_modules', discovered.nodeModules);
+  }
+
+  /** D121 F7: refuses while a volume this runtime mounts into workloads is unresolved (fail closed, never a guessed name). */
+  private requireVolumes(what: string): void {
+    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
+    if (missing.length) {
+      throw new Error(`${what}: the shell's ${missing.join(' and ')} volume is unknown (not discovered from its own mounts); set the override. No fallback name is used (D121)`);
+    }
   }
 
   /**

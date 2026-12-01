@@ -616,6 +616,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
       toolsOf: (id) => lifecycle.moduleOf(id).tools,
       refreshSidecarTools: (id) => mgr().osSidecars.refreshTools(id),
       adoptionPending: () => lifecycle.adoptionPending,
+      collectGarbage: (cause) => lifecycle.collectGarbage(cause),
     },
     paths: { toolchainDir: opts.toolchainDir, baseRootfs: opts.baseRootfs, dataDir: opts.dataDir },
   });
@@ -632,7 +633,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     placement: opts.restartPlacement ?? null,
   });
   // D7: the lifecycle engine (instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports).
-  lifecycle = new LifecycleEngine(opts, {
+  lifecycle = new LifecycleEngine({ ...opts, appHosts }, {
     catalog,
     scopeRegistry,
     builds,

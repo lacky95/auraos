@@ -2,7 +2,7 @@
  * The session broker (Phase 5 stream J, D74, phase5-plan.md J.2): how the
  * container runtime opens a session INSIDE a running app container.
  *
- * One lazily created helper container, `aura-session-broker` (BASE_IMAGE,
+ * One lazily created helper container, `aura-<scope>-session-broker` (D121 O3; legacy `aura-session-broker`) (BASE_IMAGE,
  * `--privileged --pid=host --cgroupns=host --network none`, the data volume
  * at the shell's data dir, the Docker socket for root tabs only), runs
  * `sleep infinity`. It is a LAUNCHER, not an execution environment: each
@@ -43,7 +43,6 @@ import { goneReason, SessionRecordStore, type PersistedSession, type SessionRunF
 
 const execFileAsync = promisify(execFile);
 
-export const SESSION_BROKER_NAME = 'aura-session-broker';
 export const SESSION_BROKER_LABEL = 'aura.helper';
 export const SESSION_BROKER_LABEL_VALUE = 'session-broker';
 /** The helper as the image builds it (Dockerfile `toolchain` and `development` stages). */
@@ -95,11 +94,15 @@ export interface SessionTarget {
   sessionHostUid?: number;
 }
 
-/** `docker run` of the broker (golden-tested; nothing here comes from a request). */
-export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image: string }): string[] {
+/**
+ * `docker run` of the broker (golden-tested; nothing here comes from a request). D121 O3/C9: its name is this
+ * installation's `aura-<scope>-session-broker` and it carries the installation's D-11 ownership labels (`labels`),
+ * both handed in by the container runtime (names.ts `sessionBrokerName`, the runner's ownership metadata).
+ */
+export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image: string; name: string; labels: readonly string[] }): string[] {
   return [
-    'run', '-d', '--name', SESSION_BROKER_NAME,
-    '--label', `${SESSION_BROKER_LABEL}=${SESSION_BROKER_LABEL_VALUE}`,
+    'run', '-d', '--name', o.name,
+    '--label', `${SESSION_BROKER_LABEL}=${SESSION_BROKER_LABEL_VALUE}`, ...o.labels,
     '--privileged', '--pid=host', '--cgroupns=host', '--network', 'none',
     '--restart', 'unless-stopped',
     // The homes it clones (open_tree) and the staged helper, at the shell's own paths.
@@ -184,6 +187,10 @@ export interface SessionBrokerDeps {
   bootId?: () => string;
   /** The clock (tests). */
   now?: () => number;
+  /** D121 O3/C9: the broker's container name in this installation's scope (`aura-<scope>-session-broker`); throws without an identity. */
+  name: () => string;
+  /** D121 O3/C9: this installation's systemId and the broker's `--label` args (D-11); an existing broker of another (or no) systemId is refused. */
+  owner: () => { systemId: string; labels: string[] };
 }
 
 /** The host kernel's boot id: a session never outlives a reboot (D116 L1, reason `host-rebooted`). */
@@ -193,6 +200,8 @@ function hostBootId(): string {
 
 export class SessionBroker {
   private ready: Promise<string> | null = null;
+  /** D121 O3/C9: the broker's container (scoped name, handed in). */
+  private name(): string { return this.deps.name(); }
   private readonly open = new Map<string, SessionRecord>();
   private reaper: NodeJS.Timeout | null = null;
   private readonly records: SessionRecordStore;
@@ -253,7 +262,7 @@ export class SessionBroker {
   private async inspectBroker(): Promise<string> {
     try {
       return (await this.docker(['inspect', '-f',
-        `{{.State.Running}} {{index .Config.Labels "${SESSION_BROKER_LABEL}"}} {{.Id}} {{.State.StartedAt}}`, SESSION_BROKER_NAME])).trim();
+        `{{.State.Running}} {{index .Config.Labels "${SESSION_BROKER_LABEL}"}} {{index .Config.Labels "aura.system-id"}} {{.Id}} {{.State.StartedAt}}`, this.name()])).trim();
     } catch { return ''; /* not there yet */ }
   }
 
@@ -261,17 +270,18 @@ export class SessionBroker {
     const helper = await this.stageHelper();
     const state = await this.inspectBroker();
     const created = !state;
+    const owner = this.deps.owner();
     if (created) {
-      await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image }));
+      await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image, name: this.name(), labels: owner.labels }));
     } else {
-      const [running, label] = state.split(' ');
-      // A container of that name that the shell did not make is never used, never removed.
-      if (label !== SESSION_BROKER_LABEL_VALUE) {
-        throw new ExecBridgeError(409, 'broker-unavailable', `a container named ${SESSION_BROKER_NAME} exists that is not the session broker`);
+      const [running, label, systemId] = state.split(' ');
+      // A container of that name that this installation did not make is never used, never removed (D121: owned only).
+      if (label !== SESSION_BROKER_LABEL_VALUE || systemId !== owner.systemId) {
+        throw new ExecBridgeError(409, 'broker-unavailable', `a container named ${this.name()} exists that is not this installation's session broker`);
       }
-      if (running !== 'true') await this.docker(['start', SESSION_BROKER_NAME]);
+      if (running !== 'true') await this.docker(['start', this.name()]);
     }
-    const [, , id = '', startedAt = ''] = (created || state.split(' ')[0] !== 'true' ? await this.inspectBroker() : state).split(' ');
+    const [, , , id = '', startedAt = ''] = (created || state.split(' ')[0] !== 'true' ? await this.inspectBroker() : state).split(' ');
     this.broker = { id, startedAt };
     // The records of a previous kernel against what still runs (D116 N14); then the launchers a previous
     // shell opened, which have no bridge any more (D77), are ended once.
@@ -295,7 +305,7 @@ export class SessionBroker {
   /** One short command in the broker (end, reap); its stdout. */
   private async brokerCommand(argv: string[]): Promise<string> {
     const { engine } = this.deps;
-    const id = await engine.execCreate(SESSION_BROKER_NAME, { Cmd: argv, Tty: true, AttachStdin: false, User: '0' });
+    const id = await engine.execCreate(this.name(), { Cmd: argv, Tty: true, AttachStdin: false, User: '0' });
     const sock = await engine.execStart(id, true);
     return new Promise((resolve) => {
       const parts: Buffer[] = [];
@@ -448,7 +458,7 @@ export class SessionBroker {
     const st = this.detached.get(sessionId);
     if (!r || !st || !r.detachable) throw new ExecBridgeError(404, 'not-found', `no detachable session ${sessionId} is open`);
     const { engine } = this.deps;
-    const id = await engine.execCreate(SESSION_BROKER_NAME, { Cmd: [helper, 'attach', sessionId], Tty: true, AttachStdin: true, User: '0' });
+    const id = await engine.execCreate(this.name(), { Cmd: [helper, 'attach', sessionId], Tty: true, AttachStdin: true, User: '0' });
     const sock: Duplex = await engine.execStart(id, true, size);
     let header = '';
     let headerDone = false;
@@ -551,7 +561,7 @@ export class SessionBroker {
     const helper = await this.ensure();
     const input = enterSpec(spec, target, { dockerCli: spec.kind === 'root' ? this.deps.dockerCli?.() ?? null : null });
     const { engine } = this.deps;
-    const id = await engine.execCreate(SESSION_BROKER_NAME, {
+    const id = await engine.execCreate(this.name(), {
       Cmd: [helper, 'enter', JSON.stringify(input)], Tty: spec.tty, AttachStdin: true, User: '0',
     });
     const sock: Duplex = await engine.execStart(id, spec.tty, { cols: spec.cols, rows: spec.rows });

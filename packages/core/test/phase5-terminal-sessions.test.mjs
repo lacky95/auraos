@@ -243,6 +243,8 @@ test('T: a session host gets its lifecycle token as a one-time file, never in it
     const appDir = join(dataDir, 'scopes/system/apps/com.aura.terminal');
     mkdirSync(join(appDir, `${TERMINAL}-1`), { recursive: true });
     const runner = new ContainerRunner({ baseRootfs: root, toolchainDir: join(root, 'tc'), appsDir: join(root, 'apps'), dataDir, osApiBase: 'http://aura-shell:3000' });
+    // D121 O3: the shared network and the shell's name come from the ownership identity (its scope).
+    runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
     Object.assign(runner, { appDataVolume: 'v', nodeModulesVolume: 'n' });
     const home = { kind: 'private', hostPath: '/x', volumeSubpath: 'aura/home/default', logicalPath: '/home/lukas', uid: 1000, gid: 1000, mode: 0o700 };
     const args = (id, dir) => runner.buildDockerArgs(`${id}-1`, id, 4000, { id, entrypoint: 'server.mjs', tools: [], sandbox: 'container' }, `aura-${id}-1`,

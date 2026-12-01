@@ -482,12 +482,15 @@ class BuildsModule implements BuildService, StagedTreeValidation, BuildLifecycle
         }
       } catch (err) {
         OsEventBus.emit('app:build', { appId, phase: 'failed' });
+        void this.lifecycle.collectGarbage('build-failed');
         return done({ ok: false, built: false, output: `cannot install the build: ${(err as Error).message}` });
       } finally {
         try { discardBuildStaging(manifest.appDir); } catch { /* next build clears it */ }
       }
       console.log(`[AppManager] build: ${appId} ${res.ok ? 'ok' : 'FAILED'} (${Math.round((Date.now() - t0) / 1000)} s)`);
       OsEventBus.emit('app:build', { appId, phase: res.ok ? 'done' : 'failed' });
+      // D121 O10 (OQ-2): a failed build's leftovers (builder one-offs, temps) are collected at once.
+      if (!res.ok) void this.lifecycle.collectGarbage('build-failed');
       return done({ ok: res.ok, built: res.ok, ...(res.ok ? {} : { output: res.output }) });
     };
     const next = this.buildChain.then(run, run);

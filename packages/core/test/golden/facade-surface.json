@@ -12,6 +12,7 @@
     {"name":"claimHostSlot","kind":"method","static":false,"async":true,"readonly":false,"params":2,"required":2,"rest":false,"length":2},
     {"name":"closeActivity","kind":"method","static":false,"async":true,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"collectActivityStates","kind":"method","static":false,"async":true,"readonly":false,"params":1,"required":0,"rest":false,"length":0},
+    {"name":"collectGarbage","kind":"method","static":false,"async":true,"readonly":false,"params":2,"required":1,"rest":false,"length":1},
     {"name":"countPool","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"dataConsumersOf","kind":"method","static":false,"async":false,"readonly":false,"params":1,"required":1,"rest":false,"length":1},
     {"name":"dispose","kind":"method","static":false,"async":false,"readonly":false,"params":0,"required":0,"rest":false,"length":0},

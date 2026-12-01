@@ -67,7 +67,11 @@ export interface RuntimeHealth {
   status: 'ok' | 'degraded' | 'unavailable';
   checks: RuntimeHealthCheck[];
 }
-export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string }
+/**
+ * One health check. `code`/`hint`: a failed check that is a D105 refusal of its own (D121 O4: the ownership
+ * guard's `runtime-duplicate-identity` / `runtime-ownership-ambiguous`); `resolve` then refuses with it.
+ */
+export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string; code?: string; hint?: string }
 
 /**
  * Where to dial an instance (D88: an object, so a replica list can be added
@@ -613,8 +617,10 @@ export interface RuntimeWorkloads {
   logs: RuntimeLogs;
 
   // OS sidecars (Phase 6 D-S).
-  /** The ref of an instance's sidecar `name` (also its address). */
+  /** The ref of an instance's sidecar `name` (also its address, unless `host` names one). */
   ref(instanceId: string, name: string): string;
+  /** Where the instance reaches its sidecar `name` (a name on its network, D121 O6); absent: its ref. */
+  host?(instanceId: string, name: string): string;
   /** The OS-managed workloads of an instance, with state and record; throws when they can't be read. */
   listOf(instanceId: string): Promise<RuntimeManagedWorkload[]>;
   /** Every OS-managed workload (reconcile after a kernel restart); null when they can't be read. */
@@ -707,6 +713,12 @@ export interface RuntimeDiagnostics {
    * libraries on `LD_LIBRARY_PATH`). `skipped`: the probe could not run here.
    */
   probeTools?(probe: { script: string; binDir: string; libDir: string }): { stdout: string } | { skipped: string; missing?: string };
+  /**
+   * The runtime's handle of this installation's data store as its own workloads mount it (container: the resolved
+   * app-data volume), for kernel tooling that starts such a workload itself (system patches' builder). Throws when it
+   * is not resolved: there is no guessed default (D121 F7: a guessed name can be another installation's store).
+   */
+  dataVolume?(): string;
 }
 
 /**

@@ -542,6 +542,49 @@ export function describeRuntime(name, makeModule, harness = {}) {
         assert.equal(p.adoptable, 0);
         assertReadOnly();
       });
+
+      test(`[ARI ${name}] ownership guard (O4): after init a duplicate makes the runtime unavailable, adoption unknown, every mutating member refused with the D105 code; reads stay (D-7)`, async () => {
+        const m = o.duplicate();
+        if (typeof m.init !== 'function' || typeof m.ownership.revalidate !== 'function') return;
+        const refused = (e) => runtimeRefusal(e)?.code === 'runtime-duplicate-identity' && runtimeRefusal(e)?.category === 'runtime-unavailable';
+        const expectRefused = async (label, fn) => {
+          let err = null;
+          try { await fn(); } catch (e) { err = e; }
+          assert.ok(err && refused(err), `${label}: refused with runtime-duplicate-identity (${err?.message ?? 'no error'})`);
+        };
+        // Before init nothing is gated (no check ran).
+        assert.equal(m.health(settingsDefaults(m.descriptor.settingsSchema)).checks.some((c) => c.id === 'ownership-guard'), false);
+        await m.init();
+        const h = m.health(settingsDefaults(m.descriptor.settingsSchema));
+        assert.equal(h.status, 'unavailable');
+        const check = h.checks.find((c) => c.id === 'ownership-guard');
+        assert.ok(check && !check.ok && check.code === 'runtime-duplicate-identity' && /reidentify/.test(check.hint));
+        assert.deepEqual(plain(h), h);
+        if (m.adoption) {
+          assert.equal(await m.adoption.list(), null, 'survivors unknown: nothing adopted, reconciled or reaped');
+          await expectRefused('adoption.adopt', () => m.adoption.adopt('io.x.app-1'));
+          await expectRefused('adoption.removeAllOf', () => m.adoption.removeAllOf('io.x'));
+        }
+        if (m.workloads) {
+          for (const k of ['remove', 'removeOf', 'create', 'start', 'seed', 'destroy', 'attachInstance']) {
+            if (typeof m.workloads[k] === 'function') await expectRefused(`workloads.${k}`, () => m.workloads[k]('io.x.app-1', {}));
+          }
+        }
+        if (m.endpoints) for (const k of ['expose', 'remove']) await expectRefused(`endpoints.${k}`, () => m.endpoints[k]({}));
+        if (m.mounts) for (const k of ['attach', 'detach']) await expectRefused(`mounts.${k}`, () => m.mounts[k]('io.x.app-1', {}));
+        if (m.build) for (const k of ['build', 'provision']) await expectRefused(`build.${k}`, () => m.build[k]({ appId: 'io.x', appDir: '/x', runtime: 'raw' }));
+        if (typeof m.runner.ownershipGate === 'function') await expectRefused('runner gate', () => m.runner.ownershipGate());
+        // A start resolves to the D105 code, not a generic "not installed".
+        const reg = new RuntimeRegistry();
+        reg.register(m);
+        const rec = { ...builtInRuntimeRecord(reg), enabled: [m.descriptor.id] };
+        await expectRefused('resolve', () => reg.resolve({ manifest: { id: 'org.k.app', sandbox: m.descriptor.id }, installationId: 'i', sourceMode: 'open', record: rec }));
+        // Reads stay available; the guard is re-checked (still duplicate).
+        assert.equal((await m.ownership.report()).guard.state, 'duplicate-identity');
+        assert.equal((await m.ownership.revalidate())?.state, 'duplicate-identity');
+        if (m.workloads?.list) await m.workloads.list();
+        assertReadOnly();
+      });
     }
   }
 }

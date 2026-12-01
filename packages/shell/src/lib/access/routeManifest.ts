@@ -359,6 +359,26 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/runtimes/migrate': {
     methods: { POST: ownerManages('A D75 runtime migration decision: the owner decides with the password (fresh).') },
   },
+  // D121 O9/O10: runtime resource ownership. The report and the adopt preview are reads; adopt apply is refused
+  // until its milestone; GC runs are the owner's at `fresh`, bound to the plan id.
+  '/api/admin/runtimes/ownership': {
+    methods: { GET: rule(OWNER, 'system', why('Owned / foreign / ambiguous runtime resources (`aura runtime ownership`): read-only, an owner view.')) },
+  },
+  '/api/admin/runtimes/ownership/adopt': {
+    methods: { POST: rule(OWNER, 'system', why('The adopt preview (`aura runtime adopt --preview`): read-only; apply is refused until 8.O.')) },
+  },
+  // The run itself: ownerAction (D124 `runtime.gc.run`, fresh), the owner's or the System Terminal's with the owner's approval.
+  // O11: the switch journals + acceptance report (GET, read) and the owner's explicit acceptance (POST: ownerAction,
+  // D124 `runtime.migration.accept`, fresh; bound to journal, report digest and the per-item decisions).
+  '/api/admin/runtimes/ownership/migration': {
+    methods: {
+      GET: rule(OWNER, 'system', why('The D-4 switch journals with their acceptance report (`aura runtime migration`): read-only, an owner view.')),
+      POST: ownerManages('The owner accepts exactly one D-4 migration report (fresh; permission runtime.migration.accept); never inferred.'),
+    },
+  },
+  '/api/admin/runtimes/ownership/gc': {
+    methods: { POST: ownerManages('The runtime GC dry run (`aura runtime gc --dry-run`, read-only) and the owner\'s run of exactly a previewed plan (fresh; permission runtime.gc.run).') },
+  },
   // D29: the owner's trusted terminal acts for the owner, so `aura enable|disable app` works from it.
   '/api/admin/apps/enabled': {
     methods: on(['GET', 'POST'], rule(OWNER, 'system', why('The owner: the desktop, Settings (D45) and `aura enable|disable app` from the trusted Terminal (D29).'))),

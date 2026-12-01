@@ -3,7 +3,7 @@
 # shell, from any kept shell image, with only the data volume and the Docker
 # socket:
 #
-#   docker run --rm -v <project>_aura-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
+#   docker run --rm -v aura-<scope>-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
 #     aura-shell:<any kept tag> /os/release-ctl.sh <command>
 #
 #   status                     the pointer, the releases on disk, the activation lock
@@ -13,6 +13,15 @@
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
 #                              aura/release/compose.infra.yml when install.sh --config wrote one)
+#   inventory [<id>] [-o json] D121 D-4 stage 1, read-only: the runtime ownership inventory
+#                              (what `aura runtime adopt --legacy` would claim, with its evidence;
+#                              the ambiguous resources nothing references; the GC dry run) from
+#                              release <id>'s own CLI (default: the current one). /data may be
+#                              mounted read-only (`-v <volume>:/data:ro`); Docker is only read.
+#   migrate-d121 <id> <cmd> …  D121 O11, the D-4 switch job from release <id>'s own tooling
+#                              (os/release/migrate-d121.mjs): plan --inventory F --release <id> |
+#                              run --id J --plan-digest P | status | report --id J | rollback --id J |
+#                              finalize --id J. Run it detached (docker run -d), /data = the LEGACY volume.
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -27,9 +36,41 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+# /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
+link_release() {
+  REL="$DATA/releases/$1"
+  if [ "$(readlink /workspace 2>/dev/null || true)" != "$REL" ]; then
+    if [ -L /workspace ]; then rm -f /workspace; elif [ -d /workspace ]; then rmdir /workspace; fi
+    ln -s "$REL" /workspace
+  fi
+}
+DATA=${AURA_DATA_DIR:-/data}
+if [ "$1" = migrate-d121 ]; then
+  shift
+  ID=${1:-}; [ $# -ge 1 ] && shift
+  case "$ID" in ''|-*|*/*|.*) echo "release-ctl: migrate-d121: name the target release id first" >&2; exit 64 ;; esac
+  [ -f "$DATA/releases/$ID/os/release/migrate-d121.mjs" ] || { echo "release-ctl: migrate-d121: release $ID has no D121 switch tooling" >&2; exit 1; }
+  link_release "$ID"
+  CMD=${1:-status}; [ $# -ge 1 ] && shift
+  exec node /workspace/os/release/migrate-d121.mjs "$CMD" --data "$DATA" "$@"
+fi
+if [ "$1" = inventory ]; then
+  # Read-only: no lock, no pointer write. /workspace becomes the release (as release-entry.sh does)
+  # so the release's absolute paths resolve; the throwaway container's own filesystem only.
+  shift
+  ID=
+  case "${1:-}" in ''|-*) ;; *) ID=$1; shift ;; esac
+  [ -n "$ID" ] || ID=$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).current||""))}catch{}' "$DATA/aura/release/pointer.json")
+  case "$ID" in ''|*/*|.*) echo "release-ctl: inventory: no release id (none current; name one)" >&2; exit 64 ;; esac
+  REL="$DATA/releases/$ID"
+  [ -f "$REL/packages/aura-cli/dist/aura.cjs" ] || { echo "release-ctl: inventory: release $ID has no CLI build ($REL)" >&2; exit 1; }
+  link_release "$ID"
+  exec node /workspace/packages/aura-cli/dist/aura.cjs runtime adopt --legacy --preview --offline --data "$DATA" "$@"
+fi
 exec node --input-type=module - "$@" <<'NODE'
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +84,6 @@ const L = layout(DATA);
 const COMPOSE_ENV = join(DATA, 'aura', 'release', 'compose.env');
 /** The install's runtime override (install.sh --config: network.dns), on the data volume so every up/recreate keeps it. */
 const COMPOSE_INFRA = join(DATA, 'aura', 'release', 'compose.infra.yml');
-const SHELL = process.env.AURA_SHELL_CONTAINER ?? 'aura-shell';
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = new Set(rest.filter((a) => a.startsWith('--')));
 const args = rest.filter((a) => !a.startsWith('--'));
@@ -77,15 +117,52 @@ function ownDataVolume() {
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
 
+// ── D121 O3: the installation's identity and its scoped names ───────────────────
+// The systemId is system.json's (authoritative; install.sh writes it before anything exists); a declared
+// AURA_SYSTEM_ID (env or compose.env) that differs fails closed. The scope is OQ-3's derivation (the same rule and
+// vectors as core runtimes/container/ownership.ts deriveScope; this script runs before any package, so it has its
+// own copy). Names: project aura-<scope>, network aura-<scope>-net, shell aura-<scope>-shell.
+const SYSTEM_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const scopeOf = (id) => createHash('sha256').update(`aura-scope/1:${id}`).digest('hex').slice(0, 8);
+function identity(prev = readEnvFile()) {
+  const persisted = readJson(join(DATA, 'aura', 'system.json'))?.systemId ?? null;
+  const declared = process.env.AURA_SYSTEM_ID || prev.AURA_SYSTEM_ID || null;
+  if (persisted !== null && !SYSTEM_ID_RE.test(persisted)) die(3, 'aura/system.json is not a valid system identity (fail closed)');
+  if (declared !== null && !SYSTEM_ID_RE.test(declared)) die(3, 'the declared AURA_SYSTEM_ID is not a canonical systemId (fail closed)');
+  if (persisted && declared && persisted !== declared) die(3, `the deployment declares systemId ${declared} but aura/system.json holds ${persisted} (D121 D-9, fail closed)`);
+  const systemId = persisted ?? declared;
+  if (!systemId) return null; // a pre-D121 installation (no identity declared yet): legacy names until the D121 migration
+  return { systemId, scope: scopeOf(systemId) };
+}
+/** Labels of an installation-owned resource (D-11). */
+const ownLabels = (id, kind, logical) => ['--label', `aura.system-id=${id.systemId}`, '--label', 'aura.managed-by=auraos',
+  '--label', `aura.kind=${kind}`, '--label', `aura.logical=${logical}`, '--label', 'aura.contract=1'];
+/**
+ * The master of this installation, by its ownership labels (exactly one; the same rule as core
+ * runtimes/container/master.ts resolveMasterTarget, which this dependency-free script cannot import): its container
+ * id, or null when none exists (an up creates it). Two fail closed (D-7). Pre-D121 (no identity): the legacy name.
+ */
+function shellRef(id) {
+  if (!id) return 'aura-shell';
+  const r = docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${id.systemId}`, '--filter', 'label=aura.managed-by=auraos', '--filter', 'label=aura.kind=shell']);
+  if (r.status !== 0) die(1, 'cannot list this installation\'s shell (docker ps)');
+  const ids = r.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+  if (ids.length > 1) die(3, `runtime-duplicate-identity: ${ids.length} shells carry systemId ${id.systemId}: reidentify the copy (aura system reidentify)`);
+  return ids[0] ?? null;
+}
+
 function writeEnv(id) {
   const rec = record(id);
   if (!rec?.images?.shell || !rec?.images?.base) die(1, `release ${id} names no images (release.json images)`);
   const prev = readEnvFile();
+  const ident = identity(prev);
   const volume = process.env.AURA_APP_DATA_VOLUME ?? prev.AURA_APP_DATA_VOLUME ?? ownDataVolume();
-  if (!volume) die(1, 'cannot tell the data volume: set AURA_APP_DATA_VOLUME=<project>_aura-app-data');
-  const project = process.env.COMPOSE_PROJECT_NAME ?? prev.COMPOSE_PROJECT_NAME ?? volume.replace(/_aura-app-data$/, '');
+  if (!volume) die(1, 'cannot tell the data volume: set AURA_APP_DATA_VOLUME=aura-<scope>-app-data');
+  const project = ident ? `aura-${ident.scope}` : (process.env.COMPOSE_PROJECT_NAME ?? prev.COMPOSE_PROJECT_NAME ?? volume.replace(/_aura-app-data$/, ''));
+  if (ident && (process.env.COMPOSE_PROJECT_NAME ?? project) !== project) die(3, `COMPOSE_PROJECT_NAME must be ${project} for systemId ${ident.systemId} (D121 O3)`);
   const env = {
     ...prev,
+    ...(ident ? { AURA_SYSTEM_ID: ident.systemId, AURA_SCOPE: ident.scope } : {}),
     COMPOSE_PROJECT_NAME: project,
     AURA_APP_DATA_VOLUME: volume,
     AURA_SHELL_IMAGE: rec.images.shell,
@@ -100,8 +177,15 @@ function writeEnv(id) {
 function composeUp(id, env) {
   const file = join(L.release(id), 'docker-compose.release.yml');
   if (!existsSync(file)) die(1, `release ${id} has no docker-compose.release.yml: it predates the Normal layout`);
-  // The shared network outlives every layout (the Developer compose and ContainerRunner create it too).
-  if (docker(['network', 'inspect', 'aura-net']).status !== 0) docker(['network', 'create', '--driver', 'bridge', 'aura-net']);
+  // The installation network outlives every recreate: created with its ownership labels when missing; one that exists
+  // under this name but is not this installation's fails closed (D121 F6/O3: never joined).
+  const ident = identity();
+  if (!ident) die(1, 'no system identity (aura/system.json): a pre-D121 installation starts only after the D121 migration');
+  const net = `aura-${ident.scope}-net`;
+  const held = docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', net]);
+  if (held.status !== 0) {
+    if (docker(['network', 'create', '--driver', 'bridge', ...ownLabels(ident, 'network', 'net'), net]).status !== 0) die(1, `cannot create ${net}`);
+  } else if (held.stdout.trim() !== ident.systemId) die(3, `${net} exists but is not this installation's network (runtime-ownership-collision)`);
   const files = ['-f', file, ...(existsSync(COMPOSE_INFRA) ? ['-f', COMPOSE_INFRA] : [])];
   const r = docker(['compose', '-p', env.COMPOSE_PROJECT_NAME, '--env-file', COMPOSE_ENV, ...files, 'up', '-d', '--no-build', '--force-recreate', 'aura-os'], { stdio: 'inherit' });
   if (r.status !== 0) die(1, `docker compose up of release ${id} failed`);
@@ -109,13 +193,14 @@ function composeUp(id, env) {
 
 /** Restart onto the pointer: a plain restart when the image is the same, else a recreate. */
 function restart(id, env) {
-  const running = docker(['inspect', '-f', '{{.Config.Image}}', SHELL]);
+  const SHELL = shellRef(identity());
+  const running = SHELL ? docker(['inspect', '-f', '{{.Config.Image}}', SHELL]) : { status: 1, stdout: '' };
   if (running.status === 0 && running.stdout.trim() === env.AURA_SHELL_IMAGE) {
-    console.log(`release-ctl: restarting ${SHELL} (image unchanged)`);
+    console.log(`release-ctl: restarting the shell ${SHELL.slice(0, 12)} (image unchanged)`);
     if (docker(['restart', SHELL], { stdio: 'inherit' }).status !== 0) die(1, `docker restart ${SHELL} failed`);
     return;
   }
-  console.log(`release-ctl: recreating ${SHELL} from release ${id} (image ${env.AURA_SHELL_IMAGE})`);
+  console.log(`release-ctl: recreating the shell from release ${id} (image ${env.AURA_SHELL_IMAGE})`);
   composeUp(id, env);
 }
 
