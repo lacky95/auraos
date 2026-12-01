@@ -17,5 +17,11 @@ ARI `sessions.terminate|detach|reconcile` (D116 N13): a `conditional` one names 
 ## Tests
 `phase5-sessions`, `phase5-terminal-sessions`, `exec-bridge`, `home-seed` (move along); `core/test/contracts/sessions/`; L5 re-run.
 
+## Privileged jump model (D116 J1–J7, owner spec §2–§8)
+- Target `master` (`MASTER_TARGET`): the shell container via the ONE resolver (`resolveMasterTarget`, D121 OQ-7) in `ContainerRunner.openMasterSession`; owner only (J1-A); always `isolation` (masks: data dir, `/run/context`, `/run/secrets`, the Docker socket; `/workspace` read-only; own network namespace; hidden procfs); its seccomp filter comes from a running System Terminal (the master runs unconfined). Never detachable, no sidecars.
+- Root jumps (`--root`, `--root --root-home`, `-m`): `kind: 'root'`, HOME `private` (idmapped, `homeOwner`; fail closed without idmap, never chown) or `root` (the target's /root, /home covered). Never the Docker socket: that stays `aura master` (home `master`, D55). Never detachable (S3).
+- Approval: `rootSessionPlan(target, home)` judges ARI `sessions.identity.root` (`requireRootSession`, §4.1 texts) before anything is asked; `RootGrants` bind target, HOME, runtime, a config digest and a pre-made session id (single use, 2 min); `checkRootBinding` re-judges at open.
+- §8: the broker's `claimShared` refuses a root session beside another user's session in one instance (and vice versa), checked and reserved synchronously after reconcile.
+
 ## Decisions
 D74, D89, D46 (verified user), D97.

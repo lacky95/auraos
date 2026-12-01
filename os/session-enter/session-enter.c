@@ -129,6 +129,9 @@
 #define CLONE_NEWCGROUP 0x02000000
 #endif
 
+#ifndef MOUNT_ATTR_IDMAP
+#define MOUNT_ATTR_IDMAP 0x00100000
+#endif
 struct mount_attr_s { uint64_t attr_set, attr_clr, propagation, userns_fd; };
 
 static int sys_pidfd_open(pid_t pid) { return (int)syscall(SYS_pidfd_open, pid, 0); }
@@ -298,10 +301,12 @@ static char **jstrv(const jv *o, const char *key, int required) {
   return out;
 }
 
+static int idmap_userns(unsigned from_uid, unsigned from_gid, unsigned to_uid, unsigned to_gid);
+
 /* ─── the spec ────────────────────────────────────────────────────────────── */
 
 enum { KIND_USER, KIND_APP, KIND_ROOT };
-enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL, HOME_MASTER };
+enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL, HOME_MASTER, HOME_ROOT };
 
 struct spec {
   const char *sid, *container, *cwd, *passwd, *group, *home_path, *home_target, *socket, *docker_cli;
@@ -314,6 +319,14 @@ struct spec {
   int ngroups;
   char **env, **argv;
   int detach;               /* D116 WP-S: a terminal session that outlives its client (never root) */
+  int idmap_home;           /* D116 J6: a root session with the Private Home, bound idmapped (owner below shown as 0) */
+  uid_t home_uid;
+  gid_t home_gid;
+  int master;               /* D116 §2.2/§6: the target is the master (shell container): isolated, filter from a reference */
+  const char *seccomp_container;
+  pid_t seccomp_pid;
+  char **masks, **read_only;
+  int own_net;
   size_t ring;              /* the output kept while detached, in bytes */
 };
 
@@ -366,15 +379,17 @@ static void read_spec(const char *json, struct spec *sp) {
   if (sp->kind < 0) { errno = 0; die("spec: unknown kind %s", kind); }
   const char *home = jstr(o, "home", 1);
   sp->home = !strcmp(home, "private") ? HOME_PRIVATE : !strcmp(home, "app") ? HOME_APP : !strcmp(home, "ephemeral") ? HOME_EPHEMERAL
-           : !strcmp(home, "master") ? HOME_MASTER : -1;
+           : !strcmp(home, "master") ? HOME_MASTER : !strcmp(home, "root") ? HOME_ROOT : -1;
   if (sp->home < 0) { errno = 0; die("spec: unknown home %s", home); }
   sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE || sp->home == HOME_MASTER);
   if ((sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
   /* D116: where a personal session sees its home, the user's own /home/<account> (no /home/aura fallback). */
   sp->home_target = jstr(o, "homeTarget", sp->home != HOME_APP);
-  if (sp->home == HOME_MASTER ? (!sp->home_target || strcmp(sp->home_target, "/root")) : sp->home != HOME_APP && !valid_home_target(sp->home_target)) {
-    errno = 0; die(sp->home == HOME_MASTER ? "spec: a master home is at /root" : "spec: homeTarget must be /home/<account>");
+  int at_root = sp->home == HOME_MASTER || sp->home == HOME_ROOT;
+  if (at_root ? (!sp->home_target || strcmp(sp->home_target, "/root")) : sp->home != HOME_APP && !valid_home_target(sp->home_target)) {
+    errno = 0; die(at_root ? "spec: a master or root home is at /root" : "spec: homeTarget must be /home/<account>");
   }
+  if (sp->home == HOME_ROOT && jget(o, "homePath")) { errno = 0; die("spec: the root home is the target's own /root (no homePath)"); }
   sp->uid = (uid_t)jnum(o, "uid", 0, 0x7ffffffe);
   sp->gid = (gid_t)jnum(o, "gid", 0, 0x7ffffffe);
   jv *g = jget(o, "groups");
@@ -389,7 +404,18 @@ static void read_spec(const char *json, struct spec *sp) {
   if (sp->kind == KIND_USER && (sp->uid == 0 || sp->gid == 0)) { errno = 0; die("spec: a user session never runs as root"); }
   if (sp->kind == KIND_USER) for (int i = 0; i < sp->ngroups; i++) if (sp->groups[i] == 0) { errno = 0; die("spec: a user session never has group 0"); }
   if (sp->kind == KIND_ROOT && (sp->uid != 0 || sp->gid != 0)) { errno = 0; die("spec: a root session runs as 0:0"); }
-  if ((sp->home == HOME_MASTER) != (sp->kind == KIND_ROOT)) { errno = 0; die("spec: a root session has the master home, and only a root session"); }
+  /* D116: a root session's home is master (`aura master`), root (the target's /root) or private (idmapped). */
+  if ((sp->home == HOME_MASTER || sp->home == HOME_ROOT) && sp->kind != KIND_ROOT) { errno = 0; die("spec: the master and root homes are a root session's only"); }
+  if (sp->kind == KIND_ROOT && sp->home != HOME_MASTER && sp->home != HOME_ROOT && sp->home != HOME_PRIVATE) { errno = 0; die("spec: a root session has the master, root or private home"); }
+  jv *ho = jget(o, "homeOwner");
+  sp->idmap_home = sp->kind == KIND_ROOT && sp->home == HOME_PRIVATE;
+  if (!!ho != sp->idmap_home) { errno = 0; die("spec: homeOwner is a root session's with a Private Home, and it needs one"); }
+  if (ho) {
+    if (ho->t != J_ARR || ho->count != 2 || ho->items[0]->t != J_NUM || ho->items[1]->t != J_NUM
+        || ho->items[0]->n < 1 || ho->items[0]->n > 0x7ffffffe || ho->items[1]->n < 1 || ho->items[1]->n > 0x7ffffffe) jbad();
+    sp->home_uid = (uid_t)ho->items[0]->n;
+    sp->home_gid = (gid_t)ho->items[1]->n;
+  }
   if (sp->kind == KIND_APP && sp->home != HOME_APP) { errno = 0; die("spec: an app session has the App Home"); }
   if (sp->kind != KIND_APP && sp->home == HOME_APP) { errno = 0; die("spec: the App Home is the app identity's"); }
   /* A System Terminal (stream T2) runs its launcher as root: its own user, and only they, may enter it. */
@@ -401,7 +427,24 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->group = jstr(o, "group", 0);
   sp->socket = jstr(o, "socket", 0);
   sp->docker_cli = jstr(o, "dockerCli", 0);
-  if ((sp->socket || sp->docker_cli) && sp->kind != KIND_ROOT) { errno = 0; die("spec: the Docker socket is a root session's only"); }
+  if ((sp->socket || sp->docker_cli) && sp->home != HOME_MASTER) { errno = 0; die("spec: the Docker socket is the `aura master` session's only"); }
+  /* D116 §6: a master-target session: isolated (masks, read-only paths, own network), its filter from a reference. */
+  sp->master = jbool(o, "master");
+  sp->seccomp_container = jstr(o, "seccompContainer", sp->master);
+  sp->masks = jstrv(o, "masks", sp->master);
+  sp->read_only = jstrv(o, "readOnly", sp->master);
+  sp->own_net = jbool(o, "ownNetwork");
+  if (!sp->master && (sp->seccomp_container || jget(o, "masks") || jget(o, "readOnly") || sp->own_net || jget(o, "seccompPid"))) { errno = 0; die("spec: isolation is a master session's only"); }
+  if (sp->master) {
+    if (!valid_hex_id(sp->seccomp_container)) { errno = 0; die("spec: seccompContainer must be a full container id"); }
+    sp->seccomp_pid = (pid_t)jnum(o, "seccompPid", 2, 4194304);
+    if (!sp->own_net) { errno = 0; die("spec: a master session has its own network"); }
+    if (sp->home == HOME_MASTER || sp->kind == KIND_APP) { errno = 0; die("spec: a master session is a user's or a root jump's"); }
+    int n = 0;
+    for (char **m = sp->masks; *m; m++, n++) if (!valid_abs_path(*m)) { errno = 0; die("spec: masks are absolute paths"); }
+    for (char **m = sp->read_only; *m; m++, n++) if (!valid_abs_path(*m)) { errno = 0; die("spec: readOnly are absolute paths"); }
+    if (n > 32) { errno = 0; die("spec: too many isolation paths"); }
+  }
   if (sp->socket && !valid_abs_path(sp->socket)) jbad();
   if (sp->docker_cli && !valid_abs_path(sp->docker_cli)) jbad();
   sp->tty = jbool(o, "tty");
@@ -556,9 +599,11 @@ static void pin(const struct spec *sp, struct pinned *pn) {
   if (!uidline) { errno = 0; die("no Uid in the app's init status"); }
   unsigned ruid = 0, euid = 0;
   if (sscanf(uidline + 5, "%u %u", &ruid, &euid) != 2) { errno = 0; die("bad Uid line"); }
-  /* T2: a session host's init is root (its session launcher, SETUID/SETGID only); its own user's session may enter it. */
+  /* T2: a session host's init is root (its session launcher, SETUID/SETGID only); its own user's session may enter it.
+   * D116 §2.2: the master's init is the kernel's own (root); its session is isolated from it (own mount and network
+   * namespace, hidden procfs), so the owner's user session may enter it. */
   int own_terminal = sp->session_host_uid != 0 && sp->kind == KIND_USER && sp->uid == sp->session_host_uid;
-  if (sp->kind == KIND_USER && (ruid == 0 || euid == 0) && !own_terminal) { errno = 0; die("the app runs as root: a user session is refused (capability-missing: identity)"); }
+  if (sp->kind == KIND_USER && (ruid == 0 || euid == 0) && !own_terminal && !sp->master) { errno = 0; die("the app runs as root: a user session is refused (capability-missing: identity)"); }
   free(status);
 
   char procs[4200];
@@ -572,6 +617,14 @@ static void pin(const struct spec *sp, struct pinned *pn) {
     const char *what = sp->home == HOME_MASTER ? "the master home" : "the Private Home";
     pn->home_tree = sys_open_tree(AT_FDCWD, sp->home_path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
     if (pn->home_tree < 0) die("%s", what);
+    if (sp->idmap_home) {
+      /* D116 J6 (§5.2): root sees the home's owner as 0 and writes as that owner on disk. Fail closed: no
+       * idmapped mount, no session (never a chown, never a plain bind). */
+      int ns = idmap_userns(sp->home_uid, sp->home_gid, 0, 0);
+      struct mount_attr_s ia = { .attr_set = MOUNT_ATTR_IDMAP | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, .userns_fd = (uint64_t)ns };
+      if (sys_mount_setattr(pn->home_tree, "", AT_EMPTY_PATH | AT_RECURSIVE, &ia) < 0) die("idmapped mounts are not supported for the Private Home (a root session with it is refused; use --root-home)");
+      close(ns);
+    }
     struct stat st;
     if (fstat(pn->home_tree, &st) < 0 || !S_ISDIR(st.st_mode)) { errno = 0; die("%s is not a directory", what); }
   }
@@ -586,6 +639,18 @@ static void pin(const struct spec *sp, struct pinned *pn) {
     if (sys_mount_setattr(pn->cli_tree, "", AT_EMPTY_PATH, &a) < 0) die("read-only docker CLI");
   }
 
+  pid_t filter_from = sp->pid;
+  if (sp->master) {
+    /* The master runs unconfined: the session takes a System Terminal's filter (checked to be that container's init). */
+    int dfd = sys_pidfd_open(sp->seccomp_pid);
+    if (dfd < 0) die("the seccomp reference (pid %d)", (int)sp->seccomp_pid);
+    char *dcg = cgroup_of(sp->seccomp_pid);
+    if (!dcg || !strstr(dcg, sp->seccomp_container)) { errno = 0; die("pid %d is not the seccomp reference container's process", (int)sp->seccomp_pid); }
+    free(dcg);
+    filter_from = sp->seccomp_pid;
+    pn->nfilters = copy_seccomp(filter_from, pn->filters, 8);
+    close(dfd);
+  } else
   pn->nfilters = copy_seccomp(sp->pid, pn->filters, 8);
   if (pn->nfilters == 0) { errno = 0; die("the app container has no seccomp filter; refusing a session without one"); }
 
@@ -652,24 +717,50 @@ static void hide_app_proc(void) {
   if (mount(NULL, "/proc", NULL, flags, "hidepid=invisible") < 0) die("hidepid on the app's /proc");
 }
 
+/* A recursive read-only bind of a path over itself (D116 §6: /workspace in a master session). */
+static void ro_tree(const char *path) {
+  int target = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (target < 0) { if (errno == ENOENT) return; die("%s", path); }
+  int mfd = sys_open_tree(AT_FDCWD, path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
+  if (mfd < 0) die("clone %s", path);
+  struct mount_attr_s a = { .attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV };
+  if (sys_mount_setattr(mfd, "", AT_EMPTY_PATH | AT_RECURSIVE, &a) < 0) die("read-only %s", path);
+  attach(mfd, target, path);
+  close(target);
+}
+
+/* Hide one path in the session (D116 §6): an empty read-only tmpfs over a directory, /dev/null over anything else. */
+static void hide_path(const char *path) {
+  struct stat st;
+  if (lstat(path, &st) < 0) { if (errno == ENOENT) return; die("%s", path); }
+  if (S_ISLNK(st.st_mode)) { errno = 0; die("a masked path is a symlink: %s", path); }
+  if (S_ISDIR(st.st_mode)) tmpfs_on(path, "0555", 0, 0, "4k", 1);
+  else bind_ro("/dev/null", path, 0);
+}
+
 static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
-  if (setns(pn->pidfd, CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET | CLONE_NEWPID | CLONE_NEWNS) < 0) {
-    die("enter the app's namespaces");
-  }
+  /* D116 §6: a master session gets a network namespace of its own (the master's loopback services stay out of reach). */
+  int nsflags = CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | (sp->own_net ? 0 : CLONE_NEWNET);
+  if (setns(pn->pidfd, nsflags) < 0) die("enter the app's namespaces");
+  if (sp->own_net && unshare(CLONE_NEWNET) < 0) die("a network namespace of its own");
   if (chdir("/") < 0) die("chdir /");
-  hide_app_proc();
+  /* The master's own /proc stays as it is (its kernel reads it); the session gets a hidden procfs of its own. */
+  if (!sp->master) hide_app_proc();
   if (unshare(CLONE_NEWNS) < 0) die("a mount namespace of its own");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) < 0) die("make / rslave");
 
-  if (sp->home == HOME_MASTER) {
-    /* D116 D-2 A: no Private Home in a master session: /home is an empty read-only tmpfs (the Terminal's
-     * own /home/<account> mount is covered, not just left out of HOME), the master home is cloned at /root. */
+  if (sp->home == HOME_MASTER || sp->home == HOME_ROOT) {
+    /* D116 D-2 A / §5.3: no Private Home in a master-operator or root-home session: /home is an empty read-only
+     * tmpfs (a Terminal's own /home/<account> mount is covered, not just left out of HOME). `aura master`: the
+     * master home is cloned at /root; --root-home: the target's own /root (created 0700 if missing). */
     if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
     tmpfs_on("/home", "0755", 0, 0, "16k", 1);
-    int target = open_target("/root", 1);
-    attach(pn->home_tree, target, "the master home");
-    close(target);
-    pn->home_tree = -1;
+    if (sp->home == HOME_MASTER) {
+      int target = open_target("/root", 1);
+      attach(pn->home_tree, target, "the master home");
+      close(target);
+      pn->home_tree = -1;
+    } else if (mkdir("/root", 0700) < 0 && errno != EEXIST) die("mkdir /root");
   } else if (sp->home != HOME_APP) {
     /* D116: the session's own /home: a root-owned tmpfs holding only this user's home at
      * /home/<account> (the app's App Home at /home/aura is not visible here, as before). */
@@ -686,6 +777,12 @@ static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
     tmpfs_on(sp->home_target, "0700", sp->uid, sp->gid, "512m", 0);
   }
 
+  if (sp->master) {
+    /* D116 §5.1/§6: the data dir, the secrets and the Docker socket hidden; /workspace read-only; a /tmp of its own. */
+    for (char **m = sp->masks; *m; m++) hide_path(*m);
+    for (char **m = sp->read_only; *m; m++) ro_tree(*m);
+    tmpfs_on("/tmp", "1777", 0, 0, "512m", 0);
+  }
   /* /run/aura-session: an empty root-owned mount point in the app (created once), a tmpfs in the session. */
   if (mkdir("/run/aura-session", 0755) < 0 && errno != EEXIST) die("mkdir /run/aura-session");
   tmpfs_on("/run/aura-session", "0700", sp->uid, sp->gid, "64m", 0);
@@ -1145,7 +1242,7 @@ static int cmd_enter(const char *json) {
   close(alive[1]);
   close(nsid[0]);
   close(pn.pidfd);
-  own_procfs(procfs_hidden(sp.kind));
+  own_procfs(procfs_hidden(sp.kind) || sp.master);
   {
     struct stat st;
     if (stat("/proc/self/ns/mnt", &st) < 0) die("the session's mount namespace");
@@ -1381,9 +1478,6 @@ static int cmd_end(int argc, char **argv, int reap) {
  * attaches one. Both fail (exit 125, the reason on stderr) rather than make a
  * weaker mount; nothing falls back to a plain bind.
  */
-#ifndef MOUNT_ATTR_IDMAP
-#define MOUNT_ATTR_IDMAP 0x00100000
-#endif
 
 static int parse_id_pair(const char *s, unsigned *uid, unsigned *gid) {
   char *end;
@@ -1483,10 +1577,14 @@ int main(int argc, char **argv) {
     read_spec(argv[2], &sp);
     printf("kind=%s home=%s uid=%u gid=%u groups=%d tty=%d argv0=%s socket=%d procfs=%s\n",
       sp.kind == KIND_USER ? "user" : sp.kind == KIND_APP ? "app" : "root",
-      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : sp.home == HOME_MASTER ? "master" : "ephemeral",
+      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : sp.home == HOME_MASTER ? "master" : sp.home == HOME_ROOT ? "root" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
-      procfs_hidden(sp.kind) ? "invisible" : "full");
+      procfs_hidden(sp.kind) || sp.master ? "invisible" : "full");
     printf("detach=%d ring=%zu\n", sp.detach, sp.ring);
+    int nm = 0, nr = 0;
+    if (sp.masks) for (char **m = sp.masks; *m; m++) nm++;
+    if (sp.read_only) for (char **m = sp.read_only; *m; m++) nr++;
+    printf("idmap=%d owner=%u:%u master=%d masks=%d readOnly=%d ownNetwork=%d\n", sp.idmap_home, (unsigned)sp.home_uid, (unsigned)sp.home_gid, sp.master, nm, nr, sp.own_net);
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);

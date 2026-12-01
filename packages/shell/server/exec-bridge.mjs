@@ -48,6 +48,8 @@ import { SESSION_HOST_APPS } from './session-hosts.mjs';
 export const EXEC_BRIDGE_PATH = /^\/api\/instances\/([^/?]+)\/session(?:\?.*)?$/;
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 const SUBJECT = 'exec-bridge';
+/** D116 §2.2: the master as a session target (core `MASTER_TARGET`; never an instance id). */
+const MASTER_TARGET = 'master';
 const OPEN_TIMEOUT_MS = 10_000;
 const PING_MS = 25_000;
 /** After a detachable session's client stream ended: how long until the broker has seen a real exit. */
@@ -63,7 +65,7 @@ export const liveExecDeps = {
   appOf: async (instanceId) => (await core()).getAppManager().getInstance(instanceId)?.appId ?? null,
   parseOpen: async (frame) => (await core()).parseSessionOpen(frame),
   callerOf: async (principal, level) => { const c = await core(); return c.sessionCallerOf(principal, level, c.ownerUserId()); },
-  consumeRoot: async (grant, userId, instanceId) => (await core()).getAppManager().rootGrants.consume(grant, userId, instanceId),
+  consumeRoot: async (grant, userId, target, home) => (await core()).getAppManager().rootGrants.consume(grant, userId, target, home),
   audit: async (principal, action, target, detail, outcome) => {
     const c = await core();
     await c.getAuthServices().audit.record(c.execAudit(principal, action, target, detail, outcome));
@@ -106,16 +108,19 @@ async function upgrade(req, socket, head, rawId, wss, deps) {
 
   // An unknown instance is refused like a forbidden one: no existence oracle.
   const decision = await deps.decide({ subject: SUBJECT, method: 'UPGRADE', instanceId, identity });
-  const appId = await deps.appOf(instanceId).catch(() => null);
+  // D116 §2.2/§6.1 (J1-A): the master target (`aura jump master`) is the owner's only in the alpha; the kernel
+  // checks the role again. It is no instance: no app, no own-instance or member path.
+  const master = instanceId === MASTER_TARGET;
+  const appId = master ? null : await deps.appOf(instanceId).catch(() => null);
   const verified = await Promise.resolve(identity?.verified ?? null).catch(() => null);
   const principal = verified?.principal ?? null;
   // The instance itself, but never through one of its sidecars' tokens.
-  const ruled = appId !== null && decision?.outcome === 'allow'
-    && (decision.reason === 'owner' || (decision.reason === 'own-instance' && principal?.kind === 'instance' && !principal.sidecar));
+  const ruled = (appId !== null || master) && decision?.outcome === 'allow'
+    && (decision.reason === 'owner' || (!master && decision.reason === 'own-instance' && principal?.kind === 'instance' && !principal.sidecar));
   // D82: a member's own login reaches the kernel, which requires its app.jump grant (core sessionContext).
   // So does a session host acting for its user (D69, a member's own System Terminal: its token's `u`)
   // that the rule did not let in as the owner: the user's member level, never the owner's.
-  const member = !ruled && appId !== null && principal?.verification === 'verified'
+  const member = !ruled && !master && appId !== null && principal?.verification === 'verified'
     && ((principal.kind === 'user' && principal.role === 'member')
       || (principal.kind === 'instance' && !principal.sidecar && SESSION_HOST_APPS.has(principal.appId)
         && typeof principal.userId === 'string' && principal.userId !== ''));
@@ -207,11 +212,10 @@ function serve(ws, ctx, deps) {
       const bridge = await deps.bridge();
       const caller = await deps.callerOf(ctx.principal, ctx.level);
       if (req.root) {
-        // J.6: the owner's own grant for exactly this instance, used once.
-        if (!ctx.owner || !caller.user || !(await deps.consumeRoot(req.root, caller.user.userId, ctx.instanceId))) {
-          throw Object.assign(new Error('no valid root grant for this Terminal: run `aura root` again'), { code: 'forbidden' });
-        }
-        caller.root = true;
+        // J.6 / D116 §3: the owner's own grant for exactly this target and HOME, used once; its binding goes to the kernel.
+        const binding = ctx.owner && caller.user ? await deps.consumeRoot(req.root, caller.user.userId, ctx.instanceId, req.home ?? 'master') : null;
+        if (!binding) throw Object.assign(new Error('no valid root approval for this target and HOME (single use, two minutes): ask again'), { code: 'forbidden' });
+        caller.root = binding;
       }
       session = await bridge.openSession(ctx.instanceId, req, (channel, chunk) => {
         if (ws.readyState === ws.OPEN) ws.send(Buffer.concat([Buffer.from([channel]), chunk]), { binary: true });

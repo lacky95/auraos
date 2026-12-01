@@ -9,27 +9,29 @@
  * drop, D82 session ends): verbatim; only `this.<AppManager member>` became
  * the port that serves it.
  */
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ownerUserId, type UserSessionsEnded } from '../auth/index.js';
 import { appJumpPermission } from '../auth/index.js';
 import { ContextStore } from '../context/index.js';
 import { grantedContextEnv } from '../context/index.js';
-import { APP_HOME_PATH, HomeDeniedError, type JumpHomeMode, type ResolvedHome } from '../homes/types.js';
+import { APP_HOME_PATH, HomeDeniedError, isMountableHomePath, type JumpHomeMode, type ResolvedHome } from '../homes/types.js';
 import { installationAppHomes } from '../homes/index.js';
-import { masterHomeDir } from '../scopes/index.js';
+import { homeDirFor, masterHomeDir } from '../scopes/index.js';
 import { ownershipJournalPath } from '../identity/index.js';
 import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/index.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
-import { requireSessionFeatures, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
-import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPolicyValueFor, type SecurityPolicy } from '../security/options.js';
+import { moduleFeatures, requireRootSession, requireSessionFeatures, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
+import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPolicyValue, securityPolicyValueFor, type SecurityPolicy } from '../security/options.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/index.js';
 import { infraEnvFor } from '../runtimes/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
-import { ExecBridgeError, type SessionCaller, type SessionContext } from './ExecBridge.js';
+import { ExecBridgeError, MASTER_TARGET, type SessionCaller, type SessionContext } from './ExecBridge.js';
+import { AURA_ROOT_OPTION, type RootBinding } from './rootTabs.js';
 import { seedHomeAs } from './homeSeed.js';
 import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts } from './types.js';
 
@@ -164,6 +166,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
   }
 
   private async baseSessionContext(instanceId: string, req: SessionContextRequest): Promise<SessionContext> {
+    if (instanceId === MASTER_TARGET) return this.masterSessionContext(req);
     const inst = this.lifecycle.getInstance(instanceId);
     const manifest = inst ? this.catalog.getManifest(inst.appId) : undefined;
     if (!inst || !manifest) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${instanceId}`);
@@ -202,6 +205,13 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     // whatever app.jump they hold (another user's sessions and Private Home live there).
     if (isUserEnvironment(inst) && inst.owner !== user.userId) {
       throw new HomeDeniedError('not-authorized', 'a Terminal instance is entered only by its own user');
+    }
+    if (req.caller.root && req.caller.root.home !== 'master') {
+      // D116 §2.3/§2.4: a root jump into this instance (its approval is bound to it; never the Docker socket).
+      if (user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'a root session is the owner\'s only (alpha)');
+      if (inst.inPool) throw new HomeDeniedError('not-authorized', 'a pool member belongs to no user yet: no root session');
+      await this.checkRootBinding(instanceId, req.caller.root);
+      return this.rootContext(user.userId, req.caller.root.home as 'private' | 'root', { ...base, AURA_SESSION_HOME: req.caller.root.home });
     }
     if (req.caller.root) {
       // J.6: only into the user's own Terminal instance, its session context (P5-4).
@@ -242,6 +252,101 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
       // --home app is the way to act as the app, and authorized access to app files is a mount (D80, 5b).
       uid: id.uid, gid: id.gid, groups: [id.gid],
       env: { ...base, HOME: home.logicalPath, USER: name, LOGNAME: name }, ...files(accounts), userId: user.userId,
+    };
+  }
+
+  /**
+   * D116 J7 (§3, §4): whether a root session on `target` with `home` can be created, judged before anything is
+   * asked or opened, and the digest of what the approval is bound to (the runtime, its root feature, the facts
+   * of its prerequisites, target and HOME). Refuses (RuntimeFeatureError, D105) as §4.1 says; never configures.
+   */
+  async rootSessionPlan(target: string, home: 'private' | 'root'): Promise<RootSessionPlan> {
+    const modules = this.lifecycle.sessionRuntimes();
+    let module;
+    if (target === MASTER_TARGET) {
+      // The master (the shell container) is the container module's target (its session broker), never PRoot's.
+      module = modules.find((m) => m.descriptor.id === 'container');
+      if (!module) throw new HomeDeniedError('not-authorized', 'Cannot create root session.\n\nTarget: master\nReason: this installation has no container runtime with sessions.');
+    } else {
+      const inst = this.lifecycle.getInstance(target);
+      if (!inst) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${target}`);
+      const runner = this.lifecycle.runnerOf(target);
+      module = modules.find((m) => m.runner === runner);
+      if (!module) {
+        throw new ExecBridgeError(409, 'feature-unsupported', `Cannot create root session.\n\nTarget: ${target}\nRuntime: ${(inst as { sandbox?: string }).sandbox ?? 'unknown'}\nReason: Root sessions are not supported by this runtime.\n\nThe application remains available in normal user mode.`);
+      }
+    }
+    let rootEnabled = false;
+    try { rootEnabled = securityPolicyValue((await this.auth().securityPolicy.get()) ?? {}, AURA_ROOT_OPTION) === 'enabled'; } catch { /* unreadable: disabled (fail closed) */ }
+    const probe = (module.runner as { canIdmapMounts?: () => { ok: boolean } } | undefined)?.canIdmapMounts?.();
+    const idmap = probe?.ok === true;
+    requireRootSession(module, {}, { target, home, rootEnabled, idmap });
+    const feature = moduleFeatures(module, {}).find((f) => f.id === 'sessions.identity.root');
+    const runtime = module.descriptor.id;
+    const config = createHash('sha256').update(JSON.stringify({ runtime, feature, rootEnabled, idmap, target, home })).digest('hex').slice(0, 32);
+    return { target, home, runtime, config, privateHome: home === 'private', master: target === MASTER_TARGET };
+  }
+
+  /** The grant's binding against what holds now: the same runtime and root configuration (else a new approval). */
+  private async checkRootBinding(target: string, b: RootBinding): Promise<void> {
+    if (b.home === 'master' || b.target !== target) throw new HomeDeniedError('not-authorized', 'the root approval names another target or HOME');
+    const plan = await this.rootSessionPlan(target, b.home);
+    if (plan.runtime !== b.runtime || plan.config !== b.config) {
+      throw new HomeDeniedError('not-authorized', 'the runtime or its root configuration changed since the approval: ask again');
+    }
+  }
+
+  /** A root session's identity and HOME (§2.3/§2.4): uid 0, never the Docker socket; `private` = idmapped Private Home. */
+  private async rootContext(userId: string, home: 'private' | 'root', base: Record<string, string>): Promise<SessionContext> {
+    const env = { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' };
+    if (home === 'root') {
+      return { kind: 'root', home: { mode: 'root', hostPath: null, path: '/root' }, uid: 0, gid: 0, groups: [], env: { ...env, HOME: '/root' }, userId };
+    }
+    const p = await this.personalHome(userId);
+    return {
+      kind: 'root', home: { mode: 'private', hostPath: p.hostPath, path: p.path }, uid: 0, gid: 0, groups: [],
+      env: { ...env, HOME: p.path }, userId, homeOwner: { uid: p.uid, gid: p.gid },
+    };
+  }
+
+  /** The user's Private Home as it exists (never created here): host path, /home/<account>, its owner. */
+  private async personalHome(userId: string): Promise<{ hostPath: string; path: string; uid: number; gid: number; account: string }> {
+    const id = await this.userLinuxIdentity(userId);
+    if (!id || id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', `user ${userId} has no active Linux identity`);
+    const path = await this.auth().users.homePathOf(userId);
+    if (!isMountableHomePath(path)) throw new HomeDeniedError('identity-unresolved', `user ${userId} has no personal home path`);
+    const hostPath = homeDirFor(this.dataDir, userId);
+    if (!existsSync(hostPath)) throw new HomeDeniedError('home-denied', `user ${userId} has no Private Home yet (open your Terminal once)`);
+    return { hostPath, path, uid: id.uid, gid: id.gid, account: path.slice('/home/'.length) };
+  }
+
+  /**
+   * D116 §2.2, §6 (J1-A, J2-A): a session on the master target. Owner only in the alpha. Its own mount
+   * namespace (the runtime's), where the data dir (KV, keys, every other home), the Context secrets and the
+   * Docker socket are masked and /workspace is read-only; only the user's own Private Home is bound (idmapped
+   * for root). Its own network namespace: the master's loopback services (Valkey) are not reachable from it.
+   */
+  private async masterSessionContext(req: SessionContextRequest): Promise<SessionContext> {
+    const user = req.caller.user;
+    if (!user) throw new HomeDeniedError('not-authorized', 'a master session is a user\'s (the owner\'s) only');
+    if (user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'only the owner may open a master session (alpha, D116 §6.1)');
+    if (req.detach || req.attach) throw new ExecBridgeError(409, 'not-detachable', 'a master session is never detachable');
+    const isolation = { masks: masterMasks(this.dataDir), readOnly: ['/workspace'], ownNetwork: true };
+    const base = { HOME: '/', SHELL: '/bin/bash', TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/run/aura-session', PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', AURA_SESSION_TARGET: MASTER_TARGET };
+    if (req.caller.root) {
+      if (req.caller.root.home === 'master') throw new HomeDeniedError('not-authorized', 'the master home is the `aura master` session\'s (in your Terminal)');
+      await this.checkRootBinding(MASTER_TARGET, req.caller.root);
+      return { ...(await this.rootContext(user.userId, req.caller.root.home, { ...base, AURA_SESSION_HOME: req.caller.root.home })), isolation };
+    }
+    if (req.mode !== 'private') throw new HomeDeniedError('not-authorized', 'a master session has your Private Home (--home private)');
+    const p = await this.personalHome(user.userId);
+    const name = identityAccountName({ uid: p.uid, gid: p.gid, account: p.account, range: 'owner', userId: user.userId }, null);
+    const accounts: PasswdEntry[] = [{ name, uid: p.uid, gid: p.gid, gecos: 'AuraOS user', home: p.path }];
+    return {
+      kind: 'user', home: { mode: 'private', hostPath: p.hostPath, path: p.path }, uid: p.uid, gid: p.gid, groups: [p.gid],
+      env: { ...base, HOME: p.path, USER: name, LOGNAME: name, AURA_SESSION_HOME: 'private' },
+      passwd: renderPasswd(BASE_PASSWD, accounts), group: renderGroup(BASE_GROUP, [{ name, gid: p.gid }]),
+      userId: user.userId, isolation,
     };
   }
 
@@ -441,6 +546,26 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
 /** The sessions module (COMPOSITION.md step 6). */
 export function createExecutionContexts(ports: SessionPorts): ExecutionContexts & RunAsOwnership {
   return new SessionsModule(ports);
+}
+
+/** D116 J7: a root session the runtime can create, and what its approval is bound to. */
+export interface RootSessionPlan {
+  target: string;
+  home: 'private' | 'root';
+  runtime: string;
+  /** Digest of the runtime's root feature and its prerequisites' facts (RootBinding.config). */
+  config: string;
+  privateHome: boolean;
+  master: boolean;
+}
+
+/**
+ * D116 §5.1/§6 (J2-A): what a master session never sees: the whole data dir (KV, identity and sealing keys,
+ * every user's home, the master operator home), the Context secrets the master holds as files, and the Docker
+ * socket. Masked in the session's own mount namespace (the master's own view is untouched).
+ */
+export function masterMasks(dataDir: string): string[] {
+  return [dataDir, '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock'];
 }
 
 /** What a session context is asked for: a new session (optionally detachable) or the re-authorization of a reattach. */

@@ -703,6 +703,12 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     workloads: (id) => lifecycle.moduleOf(id).workloads,
     sidecars: (id) => mgr().getSidecars(id),
     sessionContext: (id, req) => mgr().sessionContext(id, req),
+    // D116 §2.2: the master target is the container module's (its session broker); none without it.
+    master: () => {
+      const runner = lifecycle.modulesWith('sessions').find((m) => m.descriptor.id === 'container')?.runner;
+      if (!runner?.openMasterSession) return undefined;
+      return { capabilities: (s) => runner.capabilities(s), openSession: (spec, onOutput) => runner.openMasterSession!(spec, onOutput) };
+    },
   });
   setup = opts.setup ? opts.setup(mgr) : null;
   // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).

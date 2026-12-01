@@ -123,6 +123,11 @@ export interface SandboxRunner {
    * can't enforce.
    */
   openSession?(instanceId: string, spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession>;
+  /**
+   * D116 §2.2 (D121 OQ-7): a session on the master target (this installation's shell container, found by the
+   * one master resolver), with the kernel's spec (`isolation` always set). Container runtime only.
+   */
+  openMasterSession?(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession>;
   /** The open in-environment sessions (D116 WP-S: detachable ones say so); runners with `sessionExec` only. */
   openSessions?(): RuntimeSessionInfo[];
   /** D116 WP-S (`sessions.detach`): one client for an open detachable session; the kernel re-authorized it. */

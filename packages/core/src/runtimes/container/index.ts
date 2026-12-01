@@ -23,7 +23,7 @@
 import type { ContainerRunner } from '../../app-manager/ContainerRunner.js';
 import type { SandboxRunner } from '../../app-manager/SandboxRunner.js';
 import {
-  RUNTIME_PREREQUISITES, requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
+  SESSION_RUNTIME_PREREQUISITES, requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
 } from '../ari.js';
 import { containerDiagnostics } from './diagnostics.js';
 import { containerEndpoints } from './endpoints.js';
@@ -120,8 +120,14 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     // stops holding ends the sessions it carries, with that reason. A detachable session (the helper's relay
     // keeps it with no client; `attach <sid>` reattaches) holds under the same prerequisites (L1/L4).
     ...(caps.sessionExec ? {
-      'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] },
-      'sessions.detach': { support: 'conditional' as const, prerequisites: [...RUNTIME_PREREQUISITES] },
+      'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...SESSION_RUNTIME_PREREQUISITES] },
+      'sessions.detach': { support: 'conditional' as const, prerequisites: [...SESSION_RUNTIME_PREREQUISITES] },
+      // D116 J7 (§4.2 Docker): uid 0 in the container with Docker's default capabilities (no NET_RAW), the
+      // container's seccomp and LSM profile, never the Docker socket and never host root. Conditional: the
+      // owner's `aura-root` option; a Private Home needs an idmapped mount (else only `--root-home`). The
+      // master target (the shell container) is this module's too (its sessions use the same broker).
+      'sessions.identity.root': { support: 'conditional' as const, prerequisites: ['root-option-enabled', 'idmap-mounts'],
+        constraints: { master: true, homes: 'private (idmapped), root', dockerSocket: false, detachable: false } },
     } : {}),
   });
   // Requested limits are mandatory: validated, then each must be enforced here, before anything runs.

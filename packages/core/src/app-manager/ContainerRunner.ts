@@ -25,7 +25,8 @@ import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, Runtim
 import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/index.js';
 // Value import, but MountManager imports ContainerRunner type-only, so there
 // is no runtime cycle.
-import { DEFAULT_BUILD_LIMITS, limitArgs } from '../runtimes/index.js';
+import { DEFAULT_BUILD_LIMITS, limitArgs, resolveMasterTarget } from '../runtimes/index.js';
+import { isUserEnvironment } from '../system/systemApps.js';
 import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
 import {
@@ -1969,6 +1970,34 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return broker.openSession({
       ...spec, env: { ...env, ...spec.env }, cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
     }, { containerId: info.Id, pid: info.State.Pid, ...sessionHostTarget(info.Config?.Labels?.[SESSION_IDENTITY_LABEL]) }, onOutput);
+  }
+
+  /**
+   * D116 §2.2 (D121 OQ-7): a session on the master target. The master is found by the ONE resolver (full
+   * systemId + verified ownership labels, exactly one running shell; never the name `aura-shell`); its
+   * failures pass through (D105, fail closed). The master runs without a seccomp filter of its own
+   * (compose: seccomp unconfined), so the session takes the filter of a running System Terminal of this
+   * installation (Docker's default profile for that container) instead: no session runs unfiltered, and none
+   * opens when no Terminal runs. The kernel's spec carries the masks and the own network namespace.
+   */
+  async openMasterSession(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    if (!spec.isolation?.ownNetwork) throw new ExecBridgeError(409, 'home-denied', 'a master session needs its isolation (masks, own network)');
+    if (!this.ownedBy) throw new ExecBridgeError(409, 'broker-unavailable', 'the container runner has no ownership identity (D121): no master session');
+    const master = resolveMasterTarget({ systemId: this.ownedBy.systemId() });
+    if (!/^[0-9a-f]{64}$/.test(master.containerId) || master.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the master has no running init');
+    const { engine, broker } = this.sessionBroker();
+    let donor: { containerId: string; pid: number } | null = null;
+    for (const [instanceId, c] of this.containers) {
+      if (!isUserEnvironment({ appId: c.appId })) continue;
+      const info = await engine.containerInspect(this.containerName(instanceId)).catch(() => null);
+      if (!info?.State?.Running || info.State.Paused || !info.State.Pid || !info.Id || !this.ownsInstanceContainer(instanceId, info.Config?.Labels)) continue;
+      donor = { containerId: info.Id, pid: info.State.Pid };
+      break;
+    }
+    if (!donor) {
+      throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: seccomp (a master session takes the seccomp filter of a running System Terminal; none runs: open your Terminal and retry)');
+    }
+    return broker.openSession({ ...spec, cwd: spec.cwd ?? '/' }, { containerId: master.containerId, pid: master.pid, master: { seccompFrom: donor } }, onOutput);
   }
 
   /** D121 (F8): `labels` verify as this installation's container of `instanceId` (owned, kind instance, same logical id). */

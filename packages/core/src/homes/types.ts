@@ -15,10 +15,12 @@ export type EnvironmentScope = 'global' | 'user';
 /** `aura jump --home` (D67, D74, D79). */
 export type JumpHomeMode = 'private' | 'app' | 'ephemeral';
 /**
- * The home of an open session: a jump's, or `master` (D116 D-2 A): a root session's, the master operator home
- * at /root with no Private Home visible. Never requested as a jump mode; only a root grant gets it.
+ * The home of an open session: a jump's, `master` (D116 D-2 A): the `aura master` session's, the master operator
+ * home at /root with no Private Home visible, or `root` (D116 §2.4 `--root --root-home`): the target's own
+ * independent root HOME (/root), no Private Home visible. Never requested as a jump mode; only a root grant
+ * gets `master` or `root` (a root grant with `private` gets the Private Home, idmapped: §5.2).
  */
-export type SessionHomeMode = JumpHomeMode | 'master';
+export type SessionHomeMode = JumpHomeMode | 'master' | 'root';
 /**
  * `user-environment` (D107 S2): an instance that is its owner's environment
  * (`isUserEnvironment`, system/systemApps.ts): the owner's Private Home, as

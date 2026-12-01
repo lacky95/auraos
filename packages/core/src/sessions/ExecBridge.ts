@@ -40,8 +40,8 @@ import { randomUUID } from 'node:crypto';
 import type { AccessPrincipal } from '../auth/types.js';
 import { homeRequirements } from '../homes/index.js';
 import { HomeDeniedError, type JumpHomeMode, type SessionHomeMode } from '../homes/types.js';
-import { RuntimeCapabilityError, RuntimeExecError, missingCapabilities } from '../runtimes/types.js';
-import { isRootGrantToken } from './rootTabs.js';
+import { RuntimeCapabilityError, RuntimeExecError, RuntimeFeatureError, missingCapabilities } from '../runtimes/types.js';
+import { isRootGrantToken, type RootBinding } from './rootTabs.js';
 import type { AuditInput } from '../auth/index.js';
 import { userAttribution } from '../auth/index.js';
 import type { SidecarInfo } from '../types/instance.js';
@@ -59,6 +59,7 @@ const EXEC_CATEGORY: Readonly<Record<string, ErrorCategory>> = Object.freeze({
   'bad-request': 'invalid-request', 'too-large': 'invalid-request', forbidden: 'permission-denied', 'home-denied': 'permission-denied',
   'not-found': 'not-found', 'not-running': 'instance-not-found', 'capability-missing': 'unsupported-feature',
   'runtime-unsupported': 'unsupported-operation', 'broker-unavailable': 'unavailable', engine: 'runtime-unavailable', internal: 'unavailable',
+  'feature-unsupported': 'unsupported-feature', 'not-detachable': 'unsupported-operation', 'session-conflict': 'conflict', 'session-limit': 'resource-exhausted',
 });
 
 export class ExecBridgeError extends Error {
@@ -84,15 +85,34 @@ export type SessionContext = Omit<SessionSpec, 'sessionId' | 'instanceId' | 'arg
 export interface SessionCaller {
   /** The human user (D84: Private Homes are human-only). Absent: the instance itself, which gets `app` only. */
   user?: { userId: string; role: 'owner' | 'member' };
-  /** A root tab: the shell checked an approved, live root grant for this user and instance (J.6). */
-  root?: boolean;
+  /**
+   * A root session: the shell consumed an approved, live root grant for this user, target and HOME (J.6,
+   * D116 §3); its binding (runtime configuration digest, the pre-generated session id) is checked again here.
+   */
+  root?: RootBinding;
+}
+
+/**
+ * D116 §2.2 (D121 OQ-7): the master as a session target: this installation's shell container, resolved by the
+ * one master resolver. Not an instance id (instance ids are `<appId>-…`, with the dotted app id).
+ */
+export const MASTER_TARGET = 'master';
+
+/** What the master target needs from its runtime (the container module's runner). */
+export interface MasterSessionPort {
+  capabilities: SandboxRunner['capabilities'];
+  openSession(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession>;
 }
 
 /** The validated first frame of a session. */
 export interface SessionOpen {
   /** `attach`: reattach the detachable session `session` (D116 WP-S; only its own user, re-authorized). */
   kind: 'jump' | 'exec' | 'attach';
-  /** `aura jump --home` (D67); default `private` for a user, `app` for the instance itself; `master` = a root session's (D116 D-2 A). */
+  /**
+   * `aura jump --home` (D67); default `private` for a user, `app` for the instance itself. With a root grant:
+   * `master` (`aura master`, D116 D-2 A), `private` (`--root`: the Private Home idmapped) or `root` (`--root
+   * --root-home`); the grant is bound to it.
+   */
   home?: SessionHomeMode;
   argv?: string[];
   tty: boolean;
@@ -159,6 +179,8 @@ export interface ExecBridgeDeps {
   sidecars(instanceId: string): SidecarInfo[];
   /** The kernel's decision for a session (identity, home, env): throws HomeDeniedError / RuntimeCapabilityError. */
   sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string }): Promise<SessionContext>;
+  /** D116 §2.2: the master target's runtime (absent: no master sessions on this installation). */
+  master?(): MasterSessionPort | undefined;
 }
 
 const MAX_ARGV = 1024;
@@ -172,6 +194,7 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Keys a caller never sets in a session: the kernel's. */
 const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'AURA_SESSION', 'PATH', 'SHELL']);
 const HOME_MODES: readonly JumpHomeMode[] = ['private', 'app', 'ephemeral'];
+const ROOT_HOMES: readonly RootBinding['home'][] = ['master', 'private', 'root'];
 /** An interactive jump without argv: bash if the image has it, else sh. */
 export const DEFAULT_JUMP_ARGV = ['sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash -i || exec sh -i'];
 
@@ -205,8 +228,8 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   if (f['detach'] !== undefined && (f['detach'] !== true || f['kind'] !== 'jump' || f['tty'] !== true || f['sidecar'] !== undefined || f['root'] !== undefined)) {
     throw bad('detach: a terminal jump into the instance itself, never a root tab');
   }
-  if (f['home'] !== undefined && !(HOME_MODES.includes(f['home'] as JumpHomeMode) || (f['home'] === 'master' && f['root'] !== undefined))) {
-    throw bad('home must be private, app or ephemeral (master: a root session only)');
+  if (f['home'] !== undefined && !(f['root'] !== undefined ? ROOT_HOMES.includes(f['home'] as RootBinding['home']) : HOME_MODES.includes(f['home'] as JumpHomeMode))) {
+    throw bad('home must be private, app or ephemeral (a root session: master, private or root)');
   }
   const argv = f['argv'] === undefined ? undefined : checkArgv(f['argv'], 'argv');
   if (f['kind'] === 'exec' && !argv) throw bad('exec needs argv');
@@ -215,9 +238,9 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   }
   if (f['sidecar'] !== undefined && (typeof f['sidecar'] !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(f['sidecar']))) throw bad('bad sidecar name');
   if (f['sidecar'] !== undefined && f['home'] !== undefined) throw bad('a sidecar session has the image\'s own user and home');
-  // D116 D-2 A: a root session (`aura master`, alias `aura root`) has the master operator home, never a Private Home.
-  if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined || (f['home'] !== undefined && f['home'] !== 'master'))) {
-    throw bad('root: a root grant, into the instance itself, with the master home (no Private Home)');
+  // D116: a root session carries its grant, never into a sidecar; its HOME is the one the grant names.
+  if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined)) {
+    throw bad('root: a root grant, into the instance itself (or the master), never a sidecar');
   }
   const env: Record<string, string> = {};
   const rawEnv = (f['env'] && typeof f['env'] === 'object' ? f['env'] : {}) as Record<string, unknown>;
@@ -264,6 +287,7 @@ export function parseTail(raw: string | null | undefined): number | undefined {
 export function engineError(err: unknown): ExecBridgeError {
   if (err instanceof ExecBridgeError) return err;
   if (err instanceof RuntimeCapabilityError) return new ExecBridgeError(409, 'capability-missing', err.message);
+  if (err instanceof RuntimeFeatureError) return new ExecBridgeError(409, 'feature-unsupported', err.hint ? `${err.message}\n(${err.hint})` : err.message);
   if (err instanceof HomeDeniedError) {
     if (err.reason === 'not-authorized') return new ExecBridgeError(403, 'forbidden', err.message);
     if (err.reason === 'root-instance') {
@@ -311,16 +335,20 @@ export class ExecBridge {
    * the runtime's capabilities first (J.5), then the kernel's decision.
    */
   async sessionSpec(instanceId: string, open: SessionOpen, caller: SessionCaller): Promise<SessionSpec> {
-    this.instanceOf(instanceId);
-    const runner = this.deps.runner(instanceId);
-    if (!runner.isRunning(instanceId)) throw new ExecBridgeError(409, 'not-running', `${instanceId} is not running`);
-    const requested: SessionHomeMode = open.home ?? (caller.root ? 'master' : caller.user ? 'private' : 'app');
+    const runner = this.targetRunner(instanceId);
+    const requested: SessionHomeMode = open.home ?? (caller.root ? caller.root.home : caller.user ? 'private' : 'app');
     if (!caller.user && (requested !== 'app' || caller.root)) {
       throw new ExecBridgeError(403, 'forbidden', 'a session without a human user runs as the app only (--home app)');
     }
-    if (!!caller.root !== (requested === 'master')) throw new ExecBridgeError(400, 'bad-request', 'a root session has the master home, and only a root session has it');
-    // A master session needs what a Private Home session needs: a session of its own with a cloned home tree.
-    const mode: JumpHomeMode = requested === 'master' ? 'private' : requested;
+    // D116 §3: a root session has exactly the HOME its grant is bound to; `master` and `root` are a root grant's only.
+    if (caller.root ? requested !== caller.root.home || caller.root.target !== instanceId : requested === 'master' || requested === 'root') {
+      throw new ExecBridgeError(400, 'bad-request', 'a root session has the HOME and target its approval names, and only a root session has the master or root HOME');
+    }
+    if (open.detach && (caller.root || instanceId === MASTER_TARGET)) {
+      throw new ExecBridgeError(409, 'not-detachable', 'a root session and a master session are never detachable: they end with their client');
+    }
+    // A root or master session needs what a Private Home session needs: a session of its own with a cloned home tree.
+    const mode: JumpHomeMode = requested === 'master' || requested === 'root' ? 'private' : requested;
     const missing = missingCapabilities(runner.capabilities(), homeRequirements({ executionContext: 'jump', jumpHomeMode: mode }).capabilities);
     if (missing.length || !runner.openSession) {
       throw new ExecBridgeError(409, 'capability-missing',
@@ -335,7 +363,8 @@ export class ExecBridge {
     const env = { ...ctx.env };
     for (const [k, v] of Object.entries(open.env)) if (!RESERVED_ENV.has(k)) env[k] = v;
     const cwd = open.cwd ?? ctx.cwd;
-    const sessionId = randomUUID();
+    // D116 §3: a root session is the one its approval created (the id was bound before the approval).
+    const sessionId = caller.root?.sessionId ?? randomUUID();
     env['AURA_SESSION'] = sessionId;
     return {
       ...ctx, env, sessionId, instanceId,
@@ -344,10 +373,24 @@ export class ExecBridge {
     };
   }
 
+  /** The runtime a session target runs on: an instance's runner (it must be running), or the master's. */
+  private targetRunner(instanceId: string): Pick<SandboxRunner, 'capabilities'> & { openSession?: (instanceId: string, spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void) => Promise<ExecSession> } {
+    if (instanceId === MASTER_TARGET) {
+      const m = this.deps.master?.();
+      if (!m) throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: sessionExec (this installation has no master session runtime)');
+      return { capabilities: m.capabilities, openSession: (_id, spec, onOutput) => m.openSession(spec, onOutput) };
+    }
+    this.instanceOf(instanceId);
+    const runner = this.deps.runner(instanceId);
+    if (!runner.isRunning(instanceId)) throw new ExecBridgeError(409, 'not-running', `${instanceId} is not running`);
+    return runner as never;
+  }
+
   async openSession(
     instanceId: string, open: SessionOpen, onOutput: (channel: 1 | 2, data: Buffer) => void, caller: SessionCaller = {},
   ): Promise<ExecSession> {
-    this.instanceOf(instanceId);
+    if (instanceId !== MASTER_TARGET) this.instanceOf(instanceId);
+    else if (open.kind === 'attach' || open.sidecar) throw new ExecBridgeError(409, 'not-detachable', 'the master has no detachable sessions and no sidecars');
     if (open.kind === 'attach') return this.attachSession(instanceId, open, onOutput, caller);
     if (open.sidecar) {
       const t = this.sidecarTarget(instanceId, open.sidecar);
@@ -364,7 +407,7 @@ export class ExecBridge {
     const spec = await this.sessionSpec(instanceId, open, caller);
     let session: ExecSession;
     try {
-      session = await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
+      session = await this.targetRunner(instanceId).openSession!(instanceId, spec, onOutput);
     } catch (err) {
       throw engineError(err);
     }

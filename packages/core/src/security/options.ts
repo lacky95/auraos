@@ -279,11 +279,13 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'aura-root',
-    title: 'Master root session (`aura master`, alias `aura root`)',
+    title: 'Root sessions (`aura master`, alias `aura root`; `aura jump --root`)',
     description: 'enabled (default): the owner can open a master root session (`aura master`, its deprecated alias `aura root`, '
       + 'in their own Terminal): root, HOME /root on the master operator home, no Private Home, the Docker socket in that '
-      + 'session only, after a password approval, audited. disabled: both names are refused (a Zero Trust installation '
-      + 'turns it off; recovery is `docker exec` on the host); a session already open stays until it ends (`aura master end`).',
+      + 'session only; and root jumps (`aura jump <target> --root [--root-home]`, `aura jump -m`; D116): root inside the target, '
+      + 'never the socket; each after a password approval, audited. It is the `root-option-enabled` prerequisite of the ARI '
+      + 'feature sessions.identity.root. disabled: all of them are refused (a Zero Trust installation turns it off; recovery '
+      + 'is `docker exec` on the host); a session already open stays until it ends (`aura master end`).',
     type: 'enum', values: ['enabled', 'disabled'], default: 'enabled', source: 'policy',
     restartRequired: false, change: 'fresh', since: '2026-11-26', phase: '5 (D55, P5-4)',
   },

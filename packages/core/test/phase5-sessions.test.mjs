@@ -187,6 +187,8 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
 }
 const OWNER = { user: { userId: 'default', role: 'owner' } };
 const BOB = { user: { userId: 'u-bob', role: 'member' } };
+/** The `aura master` session's grant binding (D116 D-2 A: home `master`). */
+const TAB = { target: 'com.aura.terminal-1', home: 'master', runtime: 'container', config: 'aura-master', sessionId: 's-tab' };
 
 test('private: the user\'s uid/gid and Private Home, passwd with the user and the app (D67, D70)', async () => {
   const m = manager();
@@ -298,10 +300,10 @@ test('the instance itself: the app identity only; never a Private Home', async (
 });
 
 test('J.6 + D116 D-2 A: a master root session only in the user\'s own Terminal instance, with the socket and the master home at /root, never a Private Home', async () => {
-  await assert.rejects(manager().ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'not a Terminal');
-  await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
+  await assert.rejects(manager().ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'not a Terminal');
+  await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
   const m = manager({ appId: 'com.aura.terminal', runAs: 'root' });
-  const c = await m.ctx('private', { ...OWNER, root: true });
+  const c = await m.ctx('private', { ...OWNER, root: TAB });
   assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.mode, c.home.hostPath, c.home.path, c.env.HOME],
     ['root', 0, 0, true, 'master', join(m.dataDir, 'aura/home/master'), '/root', '/root']);
 });
@@ -317,7 +319,7 @@ test('D116 D-2 A: the helper input of a master session: the master home at /root
 
 // ─── J.7 ──────────────────────────────────────────────────────────────────
 
-test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump -m` in a root tab', () => {
+test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `aura exec master` (host operator)', () => {
   assert.equal(toolsGrant(['*'], 'docker'), false);
   assert.equal(toolsGrant(['#'], 'docker'), false);
   assert.equal(toolsGrant(['*'], 'git'), true);
@@ -336,31 +338,37 @@ test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump 
     }
   };
   walk(cli);
-  // jump -m (enterMasterContainer) and `aura exec master` (D121 OQ-7, the one master resolver): both host-operator
-  // paths into the master, both refuse without the Docker socket. Nothing else in the CLI spawns docker.
-  hits.sort();
-  assert.equal(hits.length, 2, hits.join(', '));
-  assert.match(hits[0], /^commands\/jump\.ts:/, 'enterMasterContainer, which refuses without the socket');
-  assert.match(hits[1], /^lib\/master-exec\.ts:/, 'execInMaster, which refuses without the socket');
+  // `aura exec master` (D121 OQ-7, the one master resolver) is the only host-operator path into the master and
+  // refuses without the Docker socket. D116 §2.5: `aura jump -m` is a kernel root session now (no docker).
+  assert.equal(hits.length, 1, hits.join(', '));
+  assert.match(hits[0], /^lib\/master-exec\.ts:/, 'execInMaster, which refuses without the socket');
   assert.ok(!readFileSync(join(cli, 'lib', 'exec-client.ts'), 'utf-8').includes('AURA_EXEC_VIA'));
 });
 
 // ─── J.6 root grants ──────────────────────────────────────────────────────
 
-test('J.6: a root grant is single use, bound to its user and instance, and expires', async () => {
+test('J.6 / D116 §3: a root grant is single use, bound to its user, target, HOME and session, and expires', async () => {
   const { RootGrants, isRootGrantToken } = await import('../dist/sessions/rootTabs.js');
   let now = 1_000;
   const g = new RootGrants(() => now);
-  const a = g.issue('default', 'com.aura.terminal-1');
+  const bind = (target = 'com.aura.terminal-1', home = 'master') => ({ target, home, runtime: 'container', config: 'c1' });
+  const a = g.issue('default', bind());
   assert.ok(isRootGrantToken(a.grant));
-  assert.equal(g.consume(a.grant, 'u-bob', 'com.aura.terminal-1'), false, 'another user');
-  const b = g.issue('default', 'com.aura.terminal-1');
-  assert.equal(g.consume(b.grant, 'default', 'com.aura.terminal-2'), false, 'another instance');
-  const c = g.issue('default', 'com.aura.terminal-1');
-  assert.equal(g.consume(c.grant, 'default', 'com.aura.terminal-1'), true);
-  assert.equal(g.consume(c.grant, 'default', 'com.aura.terminal-1'), false, 'used once');
-  const d = g.issue('default', 'com.aura.terminal-1');
+  assert.match(a.sessionId, /^[0-9a-f-]{36}$/, 'the session id is generated before approval');
+  assert.equal(g.consume(a.grant, 'u-bob', 'com.aura.terminal-1', 'master'), null, 'another user');
+  assert.equal(g.consume(a.grant, 'default', 'com.aura.terminal-1', 'master'), null, 'a refused presentation spends it (replay)');
+  const b = g.issue('default', bind());
+  assert.equal(g.consume(b.grant, 'default', 'com.aura.terminal-2', 'master'), null, 'another target');
+  const h = g.issue('default', bind('master', 'root'));
+  assert.equal(g.consume(h.grant, 'default', 'master', 'private'), null, 'another HOME');
+  const c = g.issue('default', bind('master', 'private'));
+  const got = g.consume(c.grant, 'default', 'master', 'private');
+  assert.deepEqual(got, { target: 'master', home: 'private', runtime: 'container', config: 'c1', sessionId: c.sessionId });
+  assert.equal(g.consume(c.grant, 'default', 'master', 'private'), null, 'used once');
+  const e = g.issue('default', bind('master', 'private'));
+  assert.notEqual(e.sessionId, c.sessionId, 'each grant is a new session');
+  const d = g.issue('default', bind());
   now += 2 * 60_000 + 1;
-  assert.equal(g.consume(d.grant, 'default', 'com.aura.terminal-1'), false, 'expired');
-  assert.equal(g.consume('short', 'default', 'com.aura.terminal-1'), false);
+  assert.equal(g.consume(d.grant, 'default', 'com.aura.terminal-1', 'master'), null, 'expired');
+  assert.equal(g.consume('short', 'default', 'com.aura.terminal-1', 'master'), null);
 });

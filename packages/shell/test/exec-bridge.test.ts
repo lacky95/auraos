@@ -16,6 +16,7 @@ import { execCaller } from '../src/lib/instanceAuth.ts';
 import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 
 type Principal = Record<string, unknown> & { kind: string };
+const BINDING = { runtime: 'container', config: 'c', sessionId: 's-1' };
 const GRANT = 'g'.repeat(32);
 const owner: Principal = { kind: 'user', userId: 'u1', role: 'owner', sessionId: 's1', verification: 'verified' };
 const self: Principal = { kind: 'instance', appId: 'com.acme.notes', instanceId: 'com.acme.notes-1', userId: 'u1', verification: 'verified' };
@@ -38,7 +39,9 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
     appOf: async (id: string) => (id === 'no-such-1' ? null : 'com.acme.notes'),
     parseOpen: async (frame: unknown) => parseSessionOpen(frame),
     callerOf: async (p: Parameters<typeof sessionCallerOf>[0], level: 'owner' | 'member' | 'self') => sessionCallerOf(p, level, 'default'),
-    consumeRoot: async (grant: string, userId: string, instanceId: string) => grant === GRANT && userId === 'u1' && instanceId === 'com.acme.notes-1',
+    // D116 §3: the grant's binding for exactly this user, target and HOME, else null.
+    consumeRoot: async (grant: string, userId: string, target: string, home: string) => (grant === GRANT && userId === 'u1'
+      && ((target === 'com.acme.notes-1' && home === 'master') || (target === 'master' && home === 'root')) ? { ...BINDING, target, home } : null),
     bridge: async () => ({
       openSession: async (instanceId: string, req: Record<string, unknown>, onOutput: (ch: number, d: Buffer) => void, caller: Record<string, unknown>) => {
         // Core's rule (ExecBridge.sessionSpec): no human user, the app identity only.
@@ -228,12 +231,27 @@ test('a root tab needs a valid grant at the owner level; audited root.ended (J.6
   assert.equal(bad.control[0]!['code'], 'forbidden');
   const res = await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ root: GRANT })], { then: [stdin('exit\r')] });
   assert.equal(res.status, 'closed');
-  assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' }, root: true });
+  assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' }, root: { ...BINDING, target: 'com.acme.notes-1', home: 'master' } });
   assert.ok(r.audits.some((a) => a.action === 'root.ended'));
   const selfRig = await rig(t, { principal: self, reason: 'own-instance' });
   const notOwner = await connect(selfRig.url, '/api/instances/com.acme.notes-1/session', [open({ root: GRANT })]);
   assert.equal(notOwner.control[0]!['code'], 'forbidden', 'the instance itself never gets root');
   assert.equal(selfRig.opened.length, 0);
+});
+
+test('D116 §2.2/§3: the master target is the owner\'s only; a root jump\'s grant is consumed for its target and HOME', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner' });
+  const res = await connect(r.url, '/api/instances/master/session', [open({ root: GRANT, home: 'root' })], { then: [stdin('exit\r')] });
+  assert.equal(res.status, 'closed');
+  assert.deepEqual([r.opened[0]!.instanceId, (r.opened[0]!.caller['root'] as { home: string }).home], ['master', 'root']);
+  const wrongHome = await connect(r.url, '/api/instances/master/session', [open({ root: GRANT, home: 'private' })]);
+  assert.equal(wrongHome.control[0]!['code'], 'forbidden', 'a grant for another HOME is refused');
+  const plain = await connect(r.url, '/api/instances/master/session', [open({})], { then: [stdin('exit\r')] });
+  assert.equal(plain.status, 'closed', 'the owner\'s normal master session');
+  const selfRig = await rig(t, { principal: self, reason: 'own-instance' });
+  const notOwner = await connect(selfRig.url, '/api/instances/master/session', [open({})]);
+  assert.notEqual(notOwner.status, 'closed');
+  assert.equal(selfRig.opened.length, 0, 'an instance never reaches the master');
 });
 
 test('a client that goes away ends the session', async (t) => {

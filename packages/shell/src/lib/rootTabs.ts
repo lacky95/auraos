@@ -74,7 +74,7 @@ export async function postRootTab(ctx: Ctx, deps: RootTabDeps = liveRootTabDeps(
     ],
   });
   if (actor instanceof Response) return actor;
-  const g = deps.mgr.rootGrants.issue(core.ownerUserId(), instanceId);
+  const g = deps.mgr.rootGrants.issue(core.ownerUserId(), { target: instanceId, home: 'master', runtime: 'container', config: 'aura-master' });
   await deps.audit(actor, core.ROOT_AUDIT_ACTIONS.granted, { target: `instance:${instanceId}`, detail: { expiresAt: g.expiresAt } });
   return json({ ok: true, instanceId, grant: g.grant, expiresAt: g.expiresAt });
 }

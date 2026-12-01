@@ -15,8 +15,8 @@ import { shellUrl } from './shell-url.js';
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 
 /** `aura jump --home` (D67). */
-/** `master`: a master root session's home (/root, no Private Home; D116 D-2 A), only with a root grant. */
-export type HomeMode = 'private' | 'app' | 'ephemeral' | 'master';
+/** `master`: the `aura master` session's home (D116 D-2 A); `root`: a root jump's /root (`--root --root-home`); both only with a root grant. */
+export type HomeMode = 'private' | 'app' | 'ephemeral' | 'master' | 'root';
 
 export interface SessionRequest {
   instanceId: string;

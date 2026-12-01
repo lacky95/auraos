@@ -35,7 +35,7 @@ test('a grant only for the owner\'s own System Terminal, after a fresh approval;
   const body = await res.json() as { grant: string };
   assert.equal(t.asked[0]!['level'], 'fresh');
   assert.deepEqual(t.audits, ['root.granted']);
-  assert.equal(t.grants.consume(body.grant, 'default', TERM.instanceId), true);
+  assert.equal(t.grants.consume(body.grant, 'default', TERM.instanceId, 'master')?.home, 'master');
 });
 
 test('refused: switch off, not a Terminal, another user\'s Terminal, a pool member, bad body, not approved', async () => {

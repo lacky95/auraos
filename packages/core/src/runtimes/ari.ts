@@ -112,7 +112,11 @@ export interface SpawnSpec extends SpawnContext {
 export interface SessionSpec {
   sessionId: string;
   instanceId: string;
-  /** `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: a root tab (J.6). */
+  /**
+   * `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: uid 0 (D116): the
+   * `aura master` session (home `master`, the only one with the Docker socket) or a root jump (home `private`,
+   * idmapped, or `root`).
+   */
   kind: 'user' | 'app' | 'root';
   /** `path`: where the session sees its home (D116: the user's /home/<account>; absent for `app`, which keeps the App Home). */
   home: { mode: SessionHomeMode; hostPath: string | null; path?: string };
@@ -128,8 +132,19 @@ export interface SessionSpec {
   /** The session's /etc/passwd and /etc/group, bound in its mount namespace only. */
   passwd?: string;
   group?: string;
-  /** A root tab only: the Docker socket and CLI in the session's namespace (J.6). */
+  /** The `aura master` session only (home `master`): the Docker socket and CLI in the session's namespace (J.6, D55). */
   dockerSocket?: boolean;
+  /**
+   * D116 J6 (§5.2): a root session with the user's Private Home: the files' owner on disk. The runtime binds
+   * the home idmapped (uid 0 in the session reads and writes as this uid/gid on disk) or refuses; never a chown.
+   */
+  homeOwner?: { uid: number; gid: number };
+  /**
+   * D116 J2 (§5.1, §6): what the session's own mount namespace hides (an empty read-only directory, or
+   * /dev/null over a file or socket) and binds read-only, and whether it gets a network namespace of its own
+   * instead of the target's. Kernel-decided absolute paths; the runtime applies each or refuses.
+   */
+  isolation?: { masks: string[]; readOnly: string[]; ownNetwork: boolean };
   /** The human user the session acts for (audit, the session table). */
   userId?: string;
   /**
@@ -206,6 +221,7 @@ const FEATURE_ORDER = {
   'observability.logs': 25, 'observability.metrics': 26, 'observability.events': 27,
   'execution.userNamespaces': 28,
   'sessions.terminate': 29, 'sessions.detach': 30, 'sessions.reconcile': 31,
+  'sessions.identity.root': 32,
 } as const;
 export type RuntimeFeatureId = keyof typeof FEATURE_ORDER;
 export const RUNTIME_FEATURE_IDS: readonly RuntimeFeatureId[] = Object.freeze(
@@ -244,8 +260,14 @@ export const RUNTIME_PREREQUISITES = Object.freeze([
   'app-container-running',
   /** The engine keeps its workloads across its own restart (container: Docker without a restart, or live-restore). */
   'engine-live',
+  /** D116 J7: root sessions are enabled by the owner (the D64 security option `aura-root`). */
+  'root-option-enabled',
+  /** D116 J6: an idmapped mount of the Private Home works on the data filesystem (root with a Private Home only). */
+  'idmap-mounts',
 ] as const);
 export type RuntimePrerequisite = typeof RUNTIME_PREREQUISITES[number];
+/** The prerequisites of a session that lives on in the runtime (detach, reconcile; D116 N15 L1/L4). */
+export const SESSION_RUNTIME_PREREQUISITES: readonly RuntimePrerequisite[] = Object.freeze(['broker-running', 'app-container-running', 'engine-live']);
 
 /** A module's refinements of the derived view: `conditional`, an apply mode, constraints. */
 export type RuntimeFeatureOverrides = Partial<Record<RuntimeFeatureId, Partial<Omit<RuntimeFeature, 'id'>>>>;
@@ -309,6 +331,10 @@ const FEATURE_OF_CAPS: Record<RuntimeFeatureId, (c: RuntimeCapabilities) => Omit
   'sessions.terminate': (c) => ({ support: yes(c.sessionExec) }),
   'sessions.detach': () => ({ support: 'unsupported' }),
   'sessions.reconcile': () => ({ support: 'unsupported' }),
+  // D116 J7 (§4): a session as Linux root (uid 0) inside the target runtime. Never derived from a capability:
+  // only a module that implements it declares it (container: `conditional`, its prerequisites named);
+  // every other runtime refuses it (fail closed, never a silent user session instead).
+  'sessions.identity.root': () => ({ support: 'unsupported' }),
 };
 
 /** The features of a runtime under its capabilities: the derived view plus the module's overrides. Plain data. */
@@ -914,6 +940,51 @@ export function requireSessionFeatures(
     suggest.length
       ? `run the app on a runtime that provides it (${suggest.join(', ')}): the owner moves it with aura runtime set <app> <runtime>`
       : 'no installed runtime provides it; aura runtime show <id> lists each runtime\'s sessions.* features');
+}
+
+/** What the kernel knows about one requested root session (D116 J7): the facts its prerequisites are judged on. */
+export interface RootSessionFacts {
+  /** The target as the user named it (an instance id or `master`). */
+  target: string;
+  /** `private`: the user's Private Home, idmapped; `root`: the independent root HOME (/root). */
+  home: 'private' | 'root';
+  /** The owner's D64 option `aura-root` is `enabled`. */
+  rootEnabled: boolean;
+  /** An idmapped mount works on the data filesystem (D80 probe). */
+  idmap: boolean;
+}
+
+/**
+ * D116 J7 (§4, §4.1): refuses (throws `RuntimeFeatureError`, D105 shape) unless `module` can run this root
+ * session. `unsupported` (or absent): refused before any session exists, the target stays available in normal
+ * user mode. `conditional`: each named prerequisite is judged on `facts`; an unmet one (or one this kernel does
+ * not know) refuses with the configuration it needs and how to enable it. Never a silent fallback to a user
+ * session, and nothing is reconfigured here.
+ */
+export function requireRootSession(
+  module: Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides'>, settings: RuntimeSettings, facts: RootSessionFacts,
+): void {
+  const id = module.descriptor.id;
+  const f = moduleFeatures(module, settings).find((x) => x.id === 'sessions.identity.root');
+  if (!f || f.support === 'unsupported') {
+    throw new RuntimeFeatureError(id, ['sessions.identity.root'],
+      `Cannot create root session.\n\nTarget: ${facts.target}\nRuntime: ${id}\nReason: Root sessions are not supported by this runtime.\n\nThe application remains available in normal user mode.`,
+      [], 'aura runtime show <id> lists each runtime\'s sessions.identity.root');
+  }
+  if (f.support === 'supported') return;
+  const unmet = (f.prerequisites ?? []).filter((p) => (p === 'root-option-enabled' ? !facts.rootEnabled
+    : p === 'idmap-mounts' ? facts.home === 'private' && !facts.idmap
+      : !(SESSION_RUNTIME_PREREQUISITES as readonly string[]).includes(p)));
+  if (!f.prerequisites?.length) unmet.push('root-option-enabled');
+  if (!unmet.length) return;
+  const need = unmet.map((p) => (p === 'root-option-enabled'
+    ? 'the security option aura-root = enabled (the owner: aura admin security set aura-root enabled; password approval)'
+    : p === 'idmap-mounts'
+      ? 'idmapped mounts on the data filesystem, for root with your Private Home (never a chown instead); without them use --root --root-home'
+      : p));
+  throw new RuntimeFeatureError(id, ['sessions.identity.root'],
+    `Root sessions are supported by this runtime,\nbut root execution is not enabled in its current configuration.\n\nRuntime: ${id}\nTarget: ${facts.target}\nRequired configuration: ${need.join('; ')}\n\nEnable the required runtime configuration and retry.`,
+    [], unmet.includes('idmap-mounts') && !unmet.includes('root-option-enabled') ? 'aura jump <target> --root --root-home (the independent root HOME) needs no idmapped mount' : undefined);
 }
 
 /**

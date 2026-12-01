@@ -156,7 +156,7 @@ test('features (N13/N14): container terminate supported, reconcile and detach co
   assert.deepEqual(c['sessions.reconcile'], { id: 'sessions.reconcile', support: 'conditional', prerequisites: ['broker-running', 'app-container-running', 'engine-live'] });
   assert.deepEqual(c['sessions.detach'], { id: 'sessions.detach', support: 'conditional', prerequisites: ['broker-running', 'app-container-running', 'engine-live'] });
   const p = moduleFeatures(prootModule(), { placement: 'master' }).filter((f) => f.id.startsWith('sessions.'));
-  assert.deepEqual(p.map((f) => f.support), ['unsupported', 'unsupported', 'unsupported']);
+  assert.deepEqual(p.map((f) => f.support), ['unsupported', 'unsupported', 'unsupported', 'unsupported'], 'incl. sessions.identity.root (D116 J7)');
 });
 
 test('gate (N14): a detachable session is refused up front where detach is missing (D105 shape, no downgrade); PRoot refuses every session guarantee', () => {

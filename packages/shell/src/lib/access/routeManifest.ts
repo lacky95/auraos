@@ -440,6 +440,11 @@ const routes: RouteAccessManifest['routes'] = {
     methods: { DELETE: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
       'D116 WP-S: end one of your detachable sessions (aura session end); the owner ends anyone\'s (S1). Another user\'s session answers 404 like a missing one. Any other instance is refused in the handler.') }) },
   },
+  // D116 §2.3/§2.4/§3 (J1–J7): the approval of one root jump. D124 future permission id `session.root.open`
+  // (Alpha: the owner, fresh; decided in ownerAction, lib/rootSessions.ts).
+  '/api/sessions/root': {
+    methods: { POST: ownerManages('A single-use grant for one root jump (`aura jump <target> --root [--root-home]`, `aura jump -m`; D124 future permission session.root.open): refused before anything is asked unless the target\'s runtime can run it (ARI sessions.identity.root and its prerequisites); approved with the password (fresh), bound to target, HOME, runtime configuration and a pre-made session id; never the Docker socket. Audited root.granted.') },
+  },
   '/api/auth/whoami': {
     methods: { GET: rule(['own-instance', 'app-permission', 'owner'], 'session', { memberPermissions: [], ...why(
       'Reflects only the caller: any verified one, API keys and members too. An anonymous caller gets 401 in enforce, which `aura whoami` reports as rejected.') }) },

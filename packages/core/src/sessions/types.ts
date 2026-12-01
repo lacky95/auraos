@@ -21,6 +21,7 @@ import type { InstanceLifecycle, InstanceLookupPort } from '../app-manager/lifec
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import type { UserSessionsEnded } from '../auth/identityContracts.js';
 import type { AuthServices } from '../auth/services.js';
+import type { RootSessionPlan } from './ExecutionContexts.js';
 import type { GrantedContextDeps } from '../context/grantedContext.js';
 import type { HomeResolver, JumpHomeMode, ResolvedHome } from '../homes/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
@@ -72,6 +73,8 @@ export interface ExecutionContexts {
   /** D116 N15: recently ended sessions with their reasons. */
   endedSessions(): RuntimeSessionEnded[];
   endRootSessions(instanceId?: string): Promise<string[]>;
+  /** D116 J7: refuses a root session the runtime can't create (§4.1); else what its approval is bound to. */
+  rootSessionPlan(target: string, home: 'private' | 'root'): Promise<RootSessionPlan>;
   endUserSessions(userId: string): Promise<UserSessionsEnded>;
   installationRunAs(appId: string): Promise<InstallationRunAs | null>;
   execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<ExecResultView>;

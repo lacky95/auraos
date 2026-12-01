@@ -75,7 +75,7 @@ The grammar is kubectl-style: `aura <verb> <resource> [name]`. Short resource na
 - `aura jump` opens a picker.
 - `aura jump <app|inst>` gives you a shell inside that sandbox.
 - `aura jump <app> --sidecar <name>` goes into a sidecar.
-- `aura jump -m` goes into the master container.
+- `aura jump master` opens your own isolated session on the master (owner only); `aura jump <target> --root [--root-home]` and `aura jump -m` (= `aura jump master --root --root-home`) run as root after a password approval.
 - Your home and logins come with you, so `claude` works over there too.
 
 **More:**

@@ -87,7 +87,7 @@ it without a restart. Instead, **File**-injected values are exposed there:
 
 ```sh
 cat /run/context/GITHUB_TOKEN       # live
-aura jump -m                        # new master shell...
+aura exec master -- bash -i         # new master shell (host operator)...
 echo "$GITHUB_TOKEN"                # ...exports File entries automatically
 ```
 

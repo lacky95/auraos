@@ -44,8 +44,10 @@ and asks you to pick one.
 
 | Command | What it does | Key flags |
 |---|---|---|
-| `aura jump` (alias `j`) | **Picker:** choose a running app or service and open a session inside its real, running environment in this terminal. | `--no-services`, `--no-apps` (picker filters), `--home`, `-m, --master` (the `aura-shell` master container; only in an `aura root` tab or on the host) |
+| `aura jump` (alias `j`) | **Picker:** choose a running app or service and open a session inside its real, running environment in this terminal. | `--no-services`, `--no-apps` (picker filters), `--home`, `--root`, `--root-home`, `-m, --master` (= `aura jump master --root --root-home`) |
 | `aura jump <app\|inst>` | Straight in: an app id (one running instance) or an instance id. Your home there: `--home private` (default: your own home, as your user), `app` (the app's own home, as the app's identity: e.g. a login for the app), `ephemeral` (an empty home, gone when you leave; for apps you don't trust). | `--home private\|app\|ephemeral` |
+| `aura jump master` | Your own session on the master (owner only in the alpha): your identity and Private Home, in a namespace of its own: `/data`, the Context secrets and the Docker socket are hidden, `/workspace` is read-only, no network. Never detachable. | |
+| `aura jump <app\|master> --root [--root-home]` | Linux root (uid 0) inside the target after a fresh password approval bound to the target, HOME, runtime and this one session. HOME: your Private Home, mounted idmapped (files stay yours on disk; refused where idmapped mounts are unavailable), or `/root` with `--root-home` (your Private Home not mounted). Never the Docker socket (that is `aura master`), never detachable; refused while another user has a session in that instance (and vice versa). Needs the security option `aura-root` and a runtime with `sessions.identity.root` (container: yes; PRoot: no). | `--root`, `--root-home` |
 | `aura jump <app> --sidecar <name>` | Shell into a sidecar of the target (bash if the image has it, else sh), as the image's own user, never with your home (owner only). Without a target, `--sidecar` means a sidecar of the app you are in (`$APP_INSTANCE_ID`). | `-s, --sidecar <id>` (IDs from `aura get inst <id> sidecars`) |
 | `aura master` | In your System Terminal: the master root session: root, `HOME=/root` on the master operator home (`/data/aura/home/master`), no Private Home, and the Docker socket in that session only, after your password approval (or `aura approve` on the host). Normal tabs never have the socket. `aura master -- <cmd…>` runs one command that way; `aura master ls`, `aura master end [inst]`. The security option `aura-root` can turn it off; then recovery is `docker exec` on the host. | — |
 | `aura root` | Deprecated exact alias of `aura master` (prints a notice). | — |
@@ -73,7 +75,9 @@ aura jump                                     # picker over running apps + servi
 aura jump io.lakner.hermes --sidecar runtime  # a sidecar of hermes
 aura jump --sidecar db                        # a sidecar of the app you are in
 aura jump com.aura.counter --home ephemeral   # an empty, throwaway home
-aura jump -m                                  # the aura-shell master container (root tab or host)
+aura jump master                              # your isolated session on the master (owner)
+aura jump com.aura.counter --root             # root in the app, your Private Home (approval)
+aura jump -m                                  # = aura jump master --root --root-home (approval)
 ```
 
 ## Inspect

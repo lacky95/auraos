@@ -92,6 +92,11 @@ export interface SessionTarget {
   pid: number;
   /** A System Terminal's own user uid (stream T2): its init is its root session launcher; only that user's session may enter it. */
   sessionHostUid?: number;
+  /**
+   * D116 §2.2: the target is the master (the shell container, resolved by the one master resolver). It runs
+   * unconfined, so the session's seccomp filter comes from `seccompFrom` (a running System Terminal's init).
+   */
+  master?: { seccompFrom: { containerId: string; pid: number } };
 }
 
 /**
@@ -123,13 +128,31 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   if (!/^[0-9a-f]{64}$/.test(target.containerId)) throw new ExecBridgeError(502, 'engine', 'the engine gave no full container id');
   if (!Number.isInteger(target.pid) || target.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the app container has no running init');
   if (spec.home.mode === 'private' && !spec.home.hostPath) throw new ExecBridgeError(409, 'home-denied', 'a private session has no Private Home');
-  // D116 D-2 A: the master home is a root session's only, at /root (session-enter checks it again).
-  if ((spec.kind === 'root') !== (spec.home.mode === 'master') || (spec.home.mode === 'master' && (!spec.home.hostPath || spec.home.path !== '/root'))) {
-    throw new ExecBridgeError(409, 'home-denied', 'the master home is a root session\'s, at /root');
+  const homeDenied = (m: string) => new ExecBridgeError(409, 'home-denied', m);
+  // D116: a root session's HOME is `master` (`aura master`: the master operator home at /root, with the socket),
+  // `root` (the target's own /root) or `private` (the user's Private Home, idmapped: its owner is named, never chowned).
+  if (spec.kind === 'root' && !['master', 'root', 'private'].includes(spec.home.mode)) throw homeDenied('a root session has the master, root or (idmapped) private HOME');
+  if (spec.kind !== 'root' && (spec.home.mode === 'master' || spec.home.mode === 'root')) throw homeDenied('the master and root HOMEs are a root session\'s only');
+  if (spec.home.mode === 'master' && (!spec.home.hostPath || spec.home.path !== '/root')) throw homeDenied('the master home is at /root');
+  if (spec.home.mode === 'root' && (spec.home.hostPath || spec.home.path !== '/root')) throw homeDenied('the root HOME is the target\'s own /root');
+  const idmapped = spec.kind === 'root' && spec.home.mode === 'private';
+  if (idmapped !== !!spec.homeOwner || (spec.homeOwner && !(spec.homeOwner.uid > 0 && spec.homeOwner.gid > 0))) {
+    throw homeDenied('a root session with a Private Home names the home\'s (non-root) owner for its idmapped mount, and only it');
   }
+  if (spec.dockerSocket && spec.home.mode !== 'master') throw homeDenied('the Docker socket is the `aura master` session\'s only');
   // D116 (Q5): a personal session sees its home at the user's own /home/<account>; never assumed.
-  if (spec.home.mode !== 'app' && spec.home.mode !== 'master' && !(typeof spec.home.path === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(spec.home.path))) {
-    throw new ExecBridgeError(409, 'home-denied', 'a personal session has no personal home path');
+  if (spec.home.mode !== 'app' && spec.home.mode !== 'master' && spec.home.mode !== 'root' && !(typeof spec.home.path === 'string' && /^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(spec.home.path))) {
+    throw homeDenied('a personal session has no personal home path');
+  }
+  // D116 §6: the master target always runs isolated (masks, /workspace read-only, own network); only it.
+  if (!!target.master !== !!spec.isolation) throw homeDenied('a master session runs isolated, and only a master session');
+  if (target.master && (spec.home.mode === 'master' || spec.dockerSocket)) throw homeDenied('a master target session never has the master operator home or the socket (that is `aura master`)');
+  const absolute = (p: string) => typeof p === 'string' && p.startsWith('/') && !p.includes('\0') && !/(^|\/)\.\.?(\/|$)/.test(p) && p.length < 4096;
+  if (spec.isolation && (![...spec.isolation.masks, ...spec.isolation.readOnly].every(absolute) || spec.isolation.masks.length + spec.isolation.readOnly.length > 32)) {
+    throw homeDenied('bad isolation paths');
+  }
+  if (target.master && (!/^[0-9a-f]{64}$/.test(target.master.seccompFrom.containerId) || !(target.master.seccompFrom.pid > 1))) {
+    throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: seccomp (no reference container for the master session)');
   }
   const root = spec.kind === 'root';
   const env = { ...spec.env };
@@ -143,6 +166,7 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     kind: spec.kind,
     home: spec.home.mode,
     ...(spec.home.mode === 'private' || spec.home.mode === 'master' ? { homePath: spec.home.hostPath } : {}),
+    ...(spec.homeOwner ? { homeOwner: [spec.homeOwner.uid, spec.homeOwner.gid] } : {}),
     ...(spec.home.mode !== 'app' ? { homeTarget: spec.home.path } : {}),
     uid: spec.uid, gid: spec.gid, groups: spec.groups,
     env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
@@ -152,6 +176,10 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     ...(spec.passwd !== undefined ? { passwd: spec.passwd } : {}),
     ...(spec.group !== undefined ? { group: spec.group } : {}),
     ...(root && spec.dockerSocket ? { socket: DOCKER_SOCKET_PATH, ...(paths.dockerCli ? { dockerCli: paths.dockerCli } : {}) } : {}),
+    ...(target.master && spec.isolation ? {
+      master: true, seccompContainer: target.master.seccompFrom.containerId, seccompPid: target.master.seccompFrom.pid,
+      masks: spec.isolation.masks, readOnly: spec.isolation.readOnly, ownNetwork: spec.isolation.ownNetwork,
+    } : {}),
     ...(spec.detach ? { detach: true, ring: spec.detach.ringBytes } : {}),
   };
 }
@@ -216,6 +244,8 @@ export class SessionBroker {
   /** D116 WP-S: the detachable sessions' live state, and the opens in flight per user (the atomic limit). */
   private readonly detached = new Map<string, DetachState>();
   private readonly pendingDetach = new Map<string, number>();
+  /** D116 §8: the sessions being opened (between the shared-instance check and their record). */
+  private readonly opening = new Map<string, { instanceId: string; kind: SessionSpec['kind']; userId?: string }>();
   private watcher: NodeJS.Timeout | null = null;
   private clientSeq = 0;
   private readonly now: () => number;
@@ -539,9 +569,39 @@ export class SessionBroker {
     return true;
   }
 
+  /**
+   * D116 §8 (J5-A): a root session and another user's session never share one instance (or the master):
+   * neither starts while the other is open or opening. Checked and reserved in one synchronous step after the
+   * records were reconciled (atomic under concurrent opens); a session without a known user counts as
+   * another user's (fail closed). Other instances of the same app are not affected.
+   */
+  private claimShared(spec: SessionSpec): () => void {
+    const me = spec.userId ?? null;
+    const root = spec.kind === 'root';
+    const others = [...this.open.values(), ...this.opening.values()].filter((r) => r.instanceId === spec.instanceId);
+    const clash = others.find((r) => (root || r.kind === 'root') && (me === null || (r.userId ?? null) !== me));
+    if (clash) {
+      throw new ExecBridgeError(409, 'session-conflict', root
+        ? `another user's session is open in ${spec.instanceId}: a root session can't start there now (it could disrupt them)`
+        : `a root session of another user is open in ${spec.instanceId}: no other user's session starts there until it ends`);
+    }
+    this.opening.set(spec.sessionId, { instanceId: spec.instanceId, kind: spec.kind, ...(me ? { userId: me } : {}) });
+    return () => { this.opening.delete(spec.sessionId); };
+  }
+
   /** Opens one session in the target container. */
   async openSession(spec: SessionSpec, target: SessionTarget, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
     const detach = assertDetachable(spec);
+    await this.ensure(); // the records of a previous kernel are reconciled before anyone is let in (§8: no unknown session)
+    const release = this.claimShared(spec);
+    try {
+      return await this.openDetachable(spec, target, onOutput, detach);
+    } finally {
+      release();
+    }
+  }
+
+  private async openDetachable(spec: SessionSpec, target: SessionTarget, onOutput: (channel: 1 | 2, data: Buffer) => void, detach: SessionDetach | null): Promise<ExecSession> {
     if (!detach) return this.openCounted(spec, target, onOutput, null);
     // S5: the per-user limit, checked and reserved in one synchronous step (atomic under concurrent opens).
     const user = spec.userId ?? `uid:${spec.uid}`;
@@ -559,7 +619,7 @@ export class SessionBroker {
 
   private async openCounted(spec: SessionSpec, target: SessionTarget, onOutput: (channel: 1 | 2, data: Buffer) => void, detach: SessionDetach | null): Promise<ExecSession> {
     const helper = await this.ensure();
-    const input = enterSpec(spec, target, { dockerCli: spec.kind === 'root' ? this.deps.dockerCli?.() ?? null : null });
+    const input = enterSpec(spec, target, { dockerCli: spec.kind === 'root' && spec.dockerSocket ? this.deps.dockerCli?.() ?? null : null });
     const { engine } = this.deps;
     const id = await engine.execCreate(this.name(), {
       Cmd: [helper, 'enter', JSON.stringify(input)], Tty: spec.tty, AttachStdin: true, User: '0',
