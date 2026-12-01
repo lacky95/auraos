@@ -50,6 +50,8 @@ export interface InstallationRunAs {
   execution?: ExecutionApproval;
   runAsMigration?: AppRunAsMigration;
   runAsJournal?: string;
+  /** D117.8 (OD5): the owner's type review of this installation (on only when set). */
+  typeReview?: boolean;
 }
 
 /** `resolveAppHome()`. */

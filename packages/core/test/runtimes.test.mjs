@@ -4,15 +4,16 @@
 // validation, the D75 migration (idempotent, fail closed for the insecure
 // cases) and a test-only runtime registered with no AppManager edit.
 // Run via: node tools/run-tests.mjs --only=core
+// @security-test proot-host
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-import { RuntimeRegistry, requirementsOf, settingsDefaults, RuntimeSettingsStore, RuntimeChangeError, migrateLegacyRuntimes, decideMigration, RuntimeUnavailableError, RuntimeCapabilityError, RuntimeResolutionError, SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey } from '../dist/index.js';
+import { RuntimeRegistry, requirementsOf, settingsDefaults, RuntimeSettingsStore, RuntimeChangeError, migrateLegacyRuntimes, decideMigration, RuntimeUnavailableError, RuntimeCapabilityError, RuntimeResolutionError, SecurityPolicyStore, SECURITY_POLICY_KEY, FRESH_AUTH_REQUIRE_HTTPS, deriveIdentitySubkey, manifestHostPortProblem } from '../dist/index.js';
 import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
 import { validateSettings, RuntimeSettingsError } from '../dist/runtimes/settingsSchema.js';
 import { RUNTIME_POLICY_KEY, parseRuntimeRecord } from '../dist/runtimes/settingsStore.js';
@@ -166,22 +167,72 @@ test('settings schema: defaults, types and enums; unknown keys refused', () => {
 
 // ── the sealed record ───────────────────────────────────────────────────────
 
-test('Runtime Settings: sealed; missing or tampered means the built-in defaults, reported once', async () => {
+test('Runtime Settings: sealed; tampered means container only (D117.5), reported once', async () => {
   const { s, kv, tampered } = store();
   assert.deepEqual((await s.read()).trusted, false);
+  assert.equal((await s.read()).state, 'uninitialized');
   assert.equal((await s.get()).default, 'container');
-  assert.ok((await s.setEnabled('proot', false)).ok);
-  assert.deepEqual((await s.get()).enabled, ['container']);
+  assert.ok((await s.setDefault('proot')).changed);
+  assert.deepEqual((await s.get()).enabled, ['container', 'proot']);
   assert.equal((await s.read()).trusted, true);
   const raw = JSON.parse(kv.data.get(RUNTIME_POLICY_KEY));
   raw.values.enabled = ['container', 'proot', 'evil'];
   kv.data.set(RUNTIME_POLICY_KEY, JSON.stringify(raw));
-  assert.deepEqual((await s.get()).enabled, ['container', 'proot'], 'tampered: the built-in defaults');
+  assert.deepEqual((await s.get()).enabled, ['container'], 'tampered: container only, never the built-in defaults');
   await s.get();
   assert.equal(tampered(), 1, 'reported once');
   kv.data.set(RUNTIME_POLICY_KEY, '{not json');
   await s.get();
   assert.equal(tampered(), 2, 'a new bad record is reported again');
+});
+
+// @security-test runtimes
+test('D117.5 Runtime Settings: initialized once; deleted or tampered = container only, no overrides; changes refused; reconfirm recovers', async () => {
+  const { s, kv, keyFile } = store();
+  // Before initialization: the built-in defaults (a fresh install); kernel init writes the record and the marker.
+  assert.deepEqual((await s.get()).enabled, ['container', 'proot']);
+  assert.deepEqual(await s.initialize(), { initialized: true, state: 'ok', values: 'defaults' });
+  assert.ok(existsSync(join(dirname(keyFile), 'runtime-policy.initialized')));
+  assert.deepEqual(await s.initialize(), { initialized: false, state: 'ok' }, 'idempotent');
+  await s.setOverride({ installationId: 'inst-1', appId: 'org.r.app', manifest: app(), sourceMode: 'open' }, 'proot');
+  const authorized = kv.data.get(RUNTIME_POLICY_KEY);
+  // Deleted after initialization: never the fresh defaults again.
+  kv.data.delete(RUNTIME_POLICY_KEY);
+  let r = await s.read();
+  assert.deepEqual([r.state, r.record.default, r.record.enabled, r.record.overrides], ['missing', 'container', ['container'], {}]);
+  assert.throws(() => resolve(registry(), app({ sandbox: 'proot' }), r.record), (e) => e.code === 'runtime-disabled', 'another runtime is refused, never moved');
+  await assert.rejects(s.setEnabled('proot', true), (e) => e instanceof RuntimeChangeError && e.code === 'policy-failed-closed');
+  assert.equal(kv.data.has(RUNTIME_POLICY_KEY), false, 'never silently rewritten');
+  // Restoration of the authorized record (e.g. from a Valkey backup): valid again, the owner's choices back.
+  kv.data.set(RUNTIME_POLICY_KEY, authorized);
+  r = await s.read();
+  assert.deepEqual([r.state, r.record.overrides['inst-1'].runtime], ['ok', 'proot']);
+  // Tampered: recovery keeps the bad bytes and writes container only.
+  kv.data.set(RUNTIME_POLICY_KEY, '{not json');
+  assert.equal((await s.read()).state, 'tampered');
+  await assert.rejects(s.reconfirm().then(() => s.reconfirm()), (e) => e.code === 'policy-usable');
+  r = await s.read();
+  assert.deepEqual([r.state, r.record.enabled, r.record.overrides], ['ok', ['container'], {}]);
+  const kept = readdirSync(join(dirname(keyFile), 'runtime-policy.quarantine'));
+  assert.equal(kept.length, 1);
+  assert.equal(readFileSync(join(dirname(keyFile), 'runtime-policy.quarantine', kept[0]), 'utf8'), '{not json');
+  assert.ok((await s.setEnabled('proot', true)).changed, 'the owner enables PRoot again on purpose');
+  assert.equal((await s.get()).default, 'container');
+});
+
+test('D117.5 Runtime Settings: initialization keeps a valid record and never overwrites a tampered one', async () => {
+  const { s, kv } = store();
+  await s.setDefault('proot');
+  const before = kv.data.get(RUNTIME_POLICY_KEY);
+  await s.initialize();
+  assert.equal(kv.data.get(RUNTIME_POLICY_KEY), before, 'the authorized record, byte for byte');
+  const t = store();
+  t.kv.data.set(RUNTIME_POLICY_KEY, 'forged');
+  assert.deepEqual(await t.s.initialize(), { initialized: false, state: 'tampered' }, 'never sealed over');
+  assert.equal(t.kv.data.get(RUNTIME_POLICY_KEY), 'forged');
+  assert.equal(t.s.initialized(), false, 'no marker until the owner reconfirms');
+  await t.s.reconfirm();
+  assert.equal(t.s.initialized(), true);
 });
 
 test('Runtime Settings: compare-and-set never overwrites a concurrent change', async () => {
@@ -356,4 +407,34 @@ test('a fake runtime registers through the registry and resolves in AppManager w
   const r = await mgr.resolveRuntime('org.r.app', app({ sandbox: 'fake' }), { sourceMode: 'closed' });
   assert.deepEqual([r.runtime, r.source, r.installationId, r.capabilities.isolation], ['fake', 'manifest', 'inst-f', 'vm']);
   assert.equal((await mgr.resolveRuntime('org.r.app', app(), { sourceMode: 'closed' })).runtime, 'container');
+});
+
+// ── D11: the manifest-host port rule on the runtime's capabilities (ARI install check) ──
+
+test('featuresForManifest: the install check asks the runtime the app starts on, by capability, never by id (D11)', () => {
+  const caps = (network) => ({ ...CONTAINER_CAPS, isolation: 'vm', network, survivesShellRestart: false, sidecars: false, usage: false, sessionExec: false, hostFilesystem: false, portExpose: false, mounts: false });
+  const fake = (id, c) => ({ descriptor: { id, version: '0.1.0', ari: 1, title: id, description: 'test', builtIn: false, settingsSchema: { type: 'object', properties: {} }, settingsVersion: 1 },
+    runner: { capabilities: () => c }, capabilities: () => c, health: () => ({ status: 'ok', checks: [] }), endpoint: () => null });
+  const reg = registry();
+  reg.register(fake('sharednet', caps('shell-netns')));
+  reg.register(fake('ownnet', caps('bridge')));
+  const rec = { ...builtInRuntimeRecord(reg), enabled: ['container', 'proot', 'sharednet', 'ownnet'] };
+  const host = { name: 'peek', port: 4004 };
+  const problem = (sandbox, installationId = null, record = rec) =>
+    manifestHostPortProblem(host, reg.featuresForManifest({ manifest: app(sandbox ? { sandbox } : {}), installationId, record }));
+  // A runtime without network.isolation refuses the port, whatever it is called; one with it allows it.
+  assert.match(problem('sharednet'), /isolates its network/);
+  assert.equal(problem('ownnet'), null);
+  assert.match(problem('proot'), /isolates its network/);
+  assert.equal(problem('container'), null);
+  // A fresh install that names no runtime: the default's capabilities.
+  assert.equal(problem(undefined), null);
+  assert.match(problem(undefined, null, { ...rec, default: 'sharednet' }), /isolates its network/);
+  // A recorded installation: its override wins over the manifest (choose).
+  const overridden = { ...rec, overrides: { 'inst-1': { runtime: 'sharednet', source: 'override', recordedAt: '2026-11-29T00:00:00Z' } } };
+  assert.match(problem('ownnet', 'inst-1', overridden), /isolates its network/);
+  // Can't be told (an unknown runtime, unreadable settings with no runtime the manifest certainly gets): fail closed.
+  assert.equal(reg.featuresForManifest({ manifest: app({ sandbox: 'nosuch' }), installationId: null, record: rec }), null);
+  assert.equal(reg.featuresForManifest({ manifest: app({ sandbox: 'sharednet' }), installationId: 'inst-1', record: null }), null);
+  assert.match(problem('sharednet', 'inst-1', null), /can't be told/);
 });

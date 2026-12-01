@@ -8,6 +8,7 @@ import { requestUserId } from '../../../lib/userContext.js';
 import { sharedKv } from '../../../lib/sharedKv.js';
 import { withEtag } from '../../../lib/etag.js';
 import { failureResponse } from '../../../lib/appResponse.js';
+import { osKeyRefusal } from '../../../lib/osKeyAccess.js';
 
 /**
  * OS-wide key-value store proxy.
@@ -103,6 +104,9 @@ export const ALL: APIRoute = async ({ params, request, locals }) => {
     const read = async () => (await kv.get(store, key)) ?? (fallback ? await kv.get(fallback, key) : null);
 
     if (method === 'GET' || method === 'HEAD') {
+      // D117.4 (OD4): an app reads only the os keys named for it (kvAccess.ts); the owner reads every key.
+      const refused = osKeyRefusal(namespace, key, locals);
+      if (refused) return refused;
       const entry = await read();
       if (entry === null) return jsonError(`No value at ${namespace}:${key}`, 404);
       // ETag: unchanged values (polled config, keymap, workspaces) answer 304.

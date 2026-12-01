@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { getAppManager, operationalBlock } from '@aura/core';
 import { jsonResponse, publicInstance } from '../../../lib/appResponse.js';
 import { setupStates } from '../../../lib/setup/service.ts';
+import { delegatedAppsListing, isDelegated } from '../../../lib/access/interfaceGrants.ts';
 
 /**
  * Returns every installed app with its manifest, running instances and
@@ -11,8 +12,14 @@ import { setupStates } from '../../../lib/setup/service.ts';
  * D108: an app that declares setup or profiles carries `setupState`, its
  * operational state (`unknown` when the setup engine can't say); every other
  * app is `ready` by derivation and its entry is unchanged (no field).
+ *
+ * D112: for a provider acting for an app under an interface grant, the
+ * shell's own wiring (upstream and sidecar hosts) is left out and protected
+ * apps' instances and windows are marked `protected: true`; their names and
+ * titles stay visible (owner amendment P3/P4: discovery is not authorization;
+ * control stays refused). interfaceGrants.ts `delegatedAppsListing`.
  */
-export const GET: APIRoute = async () => {
+export const GET: APIRoute = async ({ locals }) => {
   const mgr = getAppManager();
   const manifests = mgr.getManifests();
   const setup = await setupStates(manifests);
@@ -43,5 +50,5 @@ export const GET: APIRoute = async () => {
     })),
     activities: mgr.getActivitiesByApp(manifest.id),
   }));
-  return jsonResponse(apps);
+  return jsonResponse(isDelegated(locals?.access?.principal) ? delegatedAppsListing(apps) : apps);
 };

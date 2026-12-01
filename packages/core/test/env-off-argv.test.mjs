@@ -103,6 +103,25 @@ test('app start, build and install: no canary in any argv; the start env file ca
   })) assertNoCanary(argv, what);
 });
 
+test('D117.8: the owner\'s installation settings come after every Context and infra value (last wins), before the token', () => {
+  // @security-test terminal.type-review
+  const runner = new ContainerRunner(opts);
+  const fx = START_FIXTURES[0];
+  const m = AppManifestSchema.parse({ name: 'Canary', version: '1.0.0', ...fx.manifest });
+  const appDir = typeof fx.appDir === 'function' ? fx.appDir() : fx.appDir;
+  const ctx = {
+    appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, `${m.id}-1`),
+    contextEnv: { AURA_TERM_TYPE_REVIEW: '0' }, installationEnv: { AURA_TERM_TYPE_REVIEW: '1' },
+    instanceToken: { token: TOKEN, nonce: 'n' }, ...fx.ctx,
+  };
+  const lines = runner.buildDockerEnvFile(`${m.id}-1`, m, `aura-${m.id}-1`, ctx);
+  const review = lines.filter((l) => l.startsWith('AURA_TERM_TYPE_REVIEW='));
+  assert.equal(review.at(-1), 'AURA_TERM_TYPE_REVIEW=1', 'docker\'s last-wins: the owner\'s setting');
+  assert.equal(lines.at(-1), `AURA_INSTANCE_TOKEN=${TOKEN}`);
+  // Off = not set at all (absent means off in the Terminal).
+  assert.ok(!runner.buildDockerEnvFile(`${m.id}-1`, m, `aura-${m.id}-1`, { ...ctx, contextEnv: {}, installationEnv: undefined }).some((l) => l.startsWith('AURA_TERM_TYPE_REVIEW=')));
+});
+
 test('app start: a Context value an env file cannot carry is refused by name, never put on the command line', () => {
   const runner = new ContainerRunner(opts);
   const m = AppManifestSchema.parse({ id: 'org.canary.user', name: 'Canary', version: '1.0.0' });

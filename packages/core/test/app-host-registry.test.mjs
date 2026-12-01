@@ -15,7 +15,6 @@ import { KvServer, createRedis, isValidNamespace } from '@aura/kv-store';
 import { AppHostRestoreError, createAppHostRegistry, sameAppSource } from '../dist/app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
 import { ManifestHostGuard, manifestHostClaim } from '../dist/app-hosts/manifestHostGuard.js';
-import { manifestHostPortProblem } from '../dist/types/manifest.js';
 import { Installer, isTrashEntryOf, removeContained } from '../dist/nexus/Installer.js';
 import { NexusManager, SystemAppRemovalError } from '../dist/nexus/NexusManager.js';
 import { AppCatalogService } from '../dist/catalog/AppCatalog.js';
@@ -287,7 +286,7 @@ test('migration: every app gets a host, idempotent, no manifest written', async 
     putApp(user, 'com.example.notes', { originId: randomUUID() }),
   ];
   const before = files.map((f) => [readFileSync(f, 'utf8'), statSync(f).mtimeMs]);
-  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
+  const guard = new ManifestHostGuard();
   const life = new AppHostLifecycle(registry, guard);
 
   const first = await life.migrate([sys, glob, user]);
@@ -575,7 +574,7 @@ test('lifecycle: purge retires every installation in that scope only', async () 
 // ── host guard ───────────────────────────────────────────────────────────────
 
 test('guard: drops taken and protected names, keeps accepted ones', () => {
-  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
+  const guard = new ManifestHostGuard();
   const m = (id, names, scopeId = 'user') => ({ id, scopeId, hosts: names.map((name) => ({ name })) });
   const holder = m('com.a.holder', ['shared']);
   const names = (x) => x.map((h) => h.name);
@@ -1089,9 +1088,146 @@ test('S1: an app grant needs the installation it is given to; only app grants ha
   assert.equal(appGrantCounts({ appScope: 'global', installationId: 'i-1' }, { scope: 'user', installationId: 'i-1' }), false, 'another scope');
 });
 
-test('ManifestHostGuard drops a PRoot app\'s host that names a port without a service (D11)', () => {
-  const guard = new ManifestHostGuard({ portProblem: manifestHostPortProblem });
+test('ManifestHostGuard leaves a host\'s port to the runtime (D11, ARI): the load judges names only', () => {
+  const guard = new ManifestHostGuard();
   const hosts = [{ name: 'peek', port: 4004 }, { name: 'own' }, { name: 'ui', service: 'worker', port: 8787 }];
-  assert.deepEqual(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []).map((h) => h.name), ['own', 'ui']);
-  assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'container', hosts }, []), hosts);
+  assert.equal(guard.filter({ id: 'io.acme.a', scopeId: 'user', sandbox: 'proot', hosts }, []), hosts);
+});
+
+test('Nexus install check: a host that names a port without a service is judged on the runtime\'s capabilities (D11, ARI)', async () => {
+  const dir = mkdtempSync(join(ROOT, 'nx-port-'));
+  const scopes = [{ id: 'user', appsDir: join(dir, 'apps'), dataDir: dir, immutable: false, priority: 1 }];
+  const m = { id: 'io.acme.port', hosts: [{ name: 'peekport', port: 4004 }, { name: 'ownport' }] };
+  const feature = (support) => [{ id: 'network.isolation', support }];
+  const asked = [];
+  const nexus = (features) => new NexusManager({ scopes, rootDataDir: dir,
+    runtimeFeatures: async (manifest, scope) => { asked.push([manifest.id, scope]); return features; } });
+  // A runtime with network.isolation (whatever its id): the port is its own namespace's.
+  assert.deepEqual([...(await nexus(feature('supported')).hostProblems(m, 'user')).keys()], []);
+  assert.deepEqual(asked, [['io.acme.port', 'user']], 'the runtime of this installation is asked');
+  // A runtime without the capability refuses it, with how to fix it; the host without a port stays.
+  const refused = await nexus(feature('unsupported')).hostProblems(m, 'user');
+  assert.deepEqual([...refused.keys()], ['peekport']);
+  assert.match(refused.get('peekport')[0], /isolates its network.*leave out "port"/);
+  // Unknown (no lookup, or it fails): fail closed.
+  assert.deepEqual([...(await nexus(null).hostProblems(m, 'user')).keys()], ['peekport']);
+  assert.deepEqual([...(await new NexusManager({ scopes, rootDataDir: dir }).hostProblems(m, 'user')).keys()], ['peekport']);
+  const failing = new NexusManager({ scopes, rootDataDir: dir, runtimeFeatures: async () => { throw new Error('unreadable'); } });
+  assert.deepEqual([...(await failing.hostProblems(m, 'user')).keys()], ['peekport']);
+  // No host that needs the app's own network: the runtime is not asked.
+  asked.length = 0;
+  await nexus(null).hostProblems({ id: 'io.acme.port', hosts: [{ name: 'ownport' }, { name: 'svcport', service: 'w', port: 1 }] }, 'user');
+  assert.deepEqual(asked, []);
+});
+
+// ── embed labels (D104 apps.embed, owner decision 12) ───────────────────────
+
+import { proposeEmbedHostName } from '../dist/app-hosts/AppHostRegistry.js';
+import { buildAppHost, appHostNameForSlot, isValidHostName, MAX_DNS_LABEL_LENGTH } from '../dist/types/hostRules.js';
+
+async function embedPair() {
+  const target = await newInstall({ appId: 'com.example.board' });
+  await allocate(target);
+  const a = await newInstall({ appId: 'com.example.dash' });
+  await allocate(a);
+  const b = await newInstall({ appId: 'com.example.wall' });
+  await allocate(b);
+  const bind = (c) => ({ targetAppId: target.appId, targetInstallationId: target.installationId, consumerAppId: c.appId, consumerInstallationId: c.installationId });
+  return { target, a, b, bind };
+}
+
+test('embed labels: one per consumer × target installation, idempotent, resolving to the target\'s slot 1 (no new instance)', async () => {
+  const { target, a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.equal(await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER }), la, 'idempotent');
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  assert.notEqual(la, lb, 'another consumer, another origin');
+  assert.ok(isValidHostName(la) && la.length <= 21 && /^e[0-9a-f]{20}$/.test(la));
+  const r = await registry.resolveLabel(la);
+  assert.equal(r.status, 'active');
+  assert.equal(r.record.installationId, target.installationId);
+  assert.equal(r.slot.slot, 1);
+  assert.deepEqual(r.embed, bind(a));
+  const own = await registry.resolveLabel(r.slot.label);
+  assert.equal(own.embed, undefined, 'the target\'s own label is no embed label');
+  assert.deepEqual((await registry.listEmbedLabels(a.installationId)).map((e) => e.label), [la]);
+  assert.deepEqual((await registry.listEmbedLabels(target.installationId)).map((e) => e.label).sort(), [la, lb].sort());
+  // No new host record: the target still has its one record and slot.
+  assert.equal((await registry.listForApp('com.example.board')).length, 1);
+});
+
+test('embed labels: retire on revoke (one label) leaves the other consumer\'s; a retired label never serves or comes back', async () => {
+  const { a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  assert.equal(await registry.retireEmbedLabel(la), true);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired');
+  assert.equal((await registry.resolveLabel(lb)).status, 'active');
+  assert.equal(await registry.retireEmbedLabel(la), false, 'idempotent');
+  // A new grant later mints a new origin; the old one stays a tombstone.
+  const la2 = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.notEqual(la2, la);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired');
+});
+
+test('embed labels: retiring either installation (uninstall) tombstones its embed labels', async () => {
+  const { target, a, b, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  const lb = await registry.mintEmbedLabel({ binding: bind(b), instanceScope: USER });
+  await registry.retire(a.installationId);
+  assert.equal((await registry.resolveLabel(la)).status, 'retired', 'consumer uninstalled');
+  assert.equal((await registry.resolveLabel(lb)).status, 'active');
+  await registry.retire(target.installationId);
+  assert.equal((await registry.resolveLabel(lb)).status, 'retired', 'target uninstalled');
+});
+
+test('embed labels: a reserved (keep-data) installation stops serving; minting needs both active', async () => {
+  const { target, a, bind } = await embedPair();
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  await registry.reserve(a.installationId);
+  assert.equal((await registry.resolveLabel(la)).status, 'unknown');
+  await assert.rejects(() => registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER }), /consumer installation/);
+  await assert.rejects(() => registry.mintEmbedLabel({ binding: { ...bind(a), consumerInstallationId: target.installationId, consumerAppId: target.appId }, instanceScope: USER }), /itself/);
+});
+
+test('embed labels: never a manifest host or a taken label, never a slot-label shape', async () => {
+  const { a, bind } = await embedPair();
+  const salts = ['s0', 's1', 's2'];
+  const first = proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 's0');
+  registry = createAppHostRegistry(() => redis, { reservedNames: () => [first], embedSalt: () => salts.shift() ?? randomUUID() });
+  const la = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+  assert.notEqual(la, first);
+  assert.equal(la, proposeEmbedHostName(bind(a).targetInstallationId, a.installationId, 's1'));
+  assert.doesNotMatch(la, /x\d+$/);
+});
+
+test('embed labels: a pair never runs out: 40 revoke and re-grant cycles each mint a fresh, never reused origin', async () => {
+  const { a, bind } = await embedPair();
+  const seenLabels = new Set();
+  for (let i = 0; i < 40; i++) {
+    const l = await registry.mintEmbedLabel({ binding: bind(a), instanceScope: USER });
+    assert.ok(!seenLabels.has(l), `cycle ${i}: a retired label came back`);
+    seenLabels.add(l);
+    assert.equal(await registry.retireEmbedLabel(l), true);
+  }
+  assert.equal(seenLabels.size, 40);
+});
+
+test('embed labels: the hostname matrix: every supported desktop host carries them within 63, and xN slots of the longest names too', () => {
+  const label = proposeEmbedHostName(randomUUID(), randomUUID(), randomUUID());
+  // Bare aura.localhost carries no App Hosts at all (D44: the desktop moves to os.aura.localhost): the same answer as a generated name.
+  assert.equal(buildAppHost(label, 'aura.localhost'), null);
+  assert.equal(buildAppHost('notes1a2b3c4d', 'aura.localhost'), null);
+  for (const desk of ['os.aura.localhost', 'os.aura.localhost:3000', '10-201-1-2.nip.io:3000', '127-0-0-1.nip.io:3000', '10-100-0-2.nip.io',
+    'lukas-01.aura.int.lakner.io', 'aura.example.com:8443']) {
+    const host = buildAppHost(label, desk);
+    assert.ok(host, desk);
+    assert.ok(host.split('.')[0].replace(/:\d+$/, '').length <= MAX_DNS_LABEL_LENGTH, desk);
+  }
+  // The longest generated slot label (31) needs a first desktop label of at most 30; an embed label (21) of at most 40.
+  const longestFirst = 'a'.repeat(MAX_DNS_LABEL_LENGTH - 2 - label.length);
+  assert.ok(buildAppHost(label, `${longestFirst}.example.com`));
+  assert.equal(buildAppHost(label, `${longestFirst}a.example.com`), null, 'over 63: no App Host, refused (target-no-app-host)');
+  assert.equal(appHostNameForSlot('a'.repeat(27), 999).length, 31);
+  assert.ok(label.length < 31);
 });

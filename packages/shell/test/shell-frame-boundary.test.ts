@@ -36,6 +36,22 @@ test('a view keeps the logical address saved desktops already hold', () => {
   );
 });
 
+test('apps.embed 400 regression: the activity joins a path\'s own query, never a second ?', () => {
+  // A window opened at a path with a query (/embed?app=…): the app reads its own parameters unchanged.
+  const url = logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'com.e2e.embedder#a1', path: '/embed?app=com.e2e.embedtarget' });
+  assert.equal(url, '/api/proxy/i/embed?app=com.e2e.embedtarget&_aura_activity=com.e2e.embedder%23a1');
+  assert.equal(new URL(url, 'http://x').searchParams.get('app'), 'com.e2e.embedtarget');
+  assert.equal(new URL(url, 'http://x').searchParams.get('_aura_activity'), 'com.e2e.embedder#a1');
+  // A fragment stays last.
+  assert.equal(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'x', path: '/p?q=1#top' }), '/api/proxy/i/p?q=1&_aura_activity=x#top');
+  assert.equal(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'x', path: '/p#top' }), '/api/proxy/i/p?_aura_activity=x#top');
+  // And it round-trips: the app's query and fragment stay in the path, the activity is read back.
+  for (const path of ['/embed?app=com.e2e.embedtarget', '/p?q=1&r=a%20b#top', '/p#top', '/']) {
+    assert.deepEqual(parseLogicalFrameUrl(logicalFrameUrl({ appId: 'a', instanceId: 'i', activityId: 'act 1', path }), 'a'),
+      { appId: 'a', instanceId: 'i', path, activityId: 'act 1' }, path);
+  }
+});
+
 test('every app resolves through the handoff with the shared attributes', async () => {
   let body: Record<string, unknown> = {};
   let url = '';
@@ -175,6 +191,21 @@ test('only an App Host window itself may ask the owner to share a Terminal sessi
   assert.equal(allowed(type, w.from(w.nestedApp, APP)), false, 'its subframe');
   assert.equal(allowed(type, w.from(w.nestedForeign, OTHER_APP)), false, 'an embedded app');
   assert.equal(allowed(type, w.from(w.shell, SHELL)), false);
+});
+
+test('D104 apps.embed: any app framed in another (not only the Terminal) never asks the owner from inside the frame', () => {
+  // Clickjacking: AuraOS's own dialogs (approvals, confirmations, a Terminal share)
+  // are raised only by an App Host window itself, never by an embedded App Host
+  // or the embedding app's subframe, so a framed target can't stage one under
+  // the consuming app's UI. Keys reach the framed app from the Shell only
+  // (app-gateway.test.ts: an embedding parent app cannot inject keys).
+  const w = worlds();
+  for (const type of ['aura.approval.request', 'aura.user.confirm.request', 'aura.terminal.share.request']) {
+    assert.equal(allowed(type, w.from(w.nestedForeign, OTHER_APP)), false, `${type}: an embedded app`);
+    assert.equal(allowed(type, w.from(w.nestedApp, APP)), false, `${type}: a subframe`);
+  }
+  assert.equal(allowed('aura.key.synthetic', w.from(w.nestedForeign, OTHER_APP)), false, 'an embedded app types into nothing');
+  assert.equal(isHostNestedSender(w.from(w.nestedForeign, OTHER_APP)!), true, 'but it may take keyboard focus for its own field');
 });
 
 test('a native-host message from a host frame needs the native runtime', () => {

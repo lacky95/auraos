@@ -279,7 +279,7 @@ export class SetupConfigStore {
     const record = this.record(ref);
     record.assertKey();
     const r = await record.read();
-    return { value: r.value, stored: r.stored, tampered: r.tampered === true };
+    return { value: r.value, stored: r.stored, tampered: r.problem === 'tampered' };
   }
 
   async get(ref: ConfigRecordRef): Promise<DesiredConfig | null> {

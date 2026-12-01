@@ -29,7 +29,8 @@ import { operationalBlock, OperationalBlockError } from '../contract/types.js';
 import { AuraError } from '../errors/auraError.js';
 import { hostConflicts, type HostClaim } from '../app-hosts/index.js';
 import { isProtectedHostName } from '../types/hostRules.js';
-import { manifestHostPortProblem } from '../types/manifest.js';
+import { manifestHostNeedsOwnNetwork, manifestHostPortProblem } from '../runtimes/requirements.js';
+import type { RuntimeFeature } from '../runtimes/ari.js';
 import type { AppHostLifecycle, AppIdentityFacts, AppRestoreCheck } from '../app-hosts/lifecycle.js';
 import { fetchLocal } from './Fetchers/LocalFetcher.js';
 import { fetchGit } from './Fetchers/GitFetcher.js';
@@ -130,6 +131,13 @@ export interface NexusManagerOpts {
   /** App Host records follow the install lifecycle. Injected by the singleton. */
   hostLifecycle?: AppHostLifecycle;
   /**
+   * D11 (ARI): the features of the runtime an installation of `manifest` in
+   * `scope` starts on (core `RuntimeRegistry.featuresForManifest`), or null
+   * when that can't be told. Injected by the singleton; absent (tools,
+   * tests): unknown, so a host that needs the app's own network is refused.
+   */
+  runtimeFeatures?: (manifest: AppManifest, scope: ScopeId) => Promise<RuntimeFeature[] | null>;
+  /**
    * Validate before the swap (Q23, owner decision 2): provision and build the
    * staged tree in the throwaway builder, after the approval is consumed and
    * before anything moves. A failure ends the install with the running app
@@ -184,6 +192,7 @@ export class NexusManager {
   private readonly provision?: NexusManagerOpts['provision'];
   private readonly updater?: InstanceUpdater;
   private readonly hostLifecycle?: AppHostLifecycle;
+  private readonly runtimeFeatures?: NexusManagerOpts['runtimeFeatures'];
   /** App ids (and raw refs) currently mid-install. Exposed so the store UI can
    *  render/persist an "installing…" state that survives a page reload. */
   private readonly installing = new Set<string>();
@@ -225,6 +234,7 @@ export class NexusManager {
     this.updater       = opts.updater;
     this.hostLifecycle = opts.hostLifecycle;
     this.prepare       = opts.prepare;
+    this.runtimeFeatures = opts.runtimeFeatures;
     this.sourcesConfig = opts.sourcesConfig ?? cloneDefaultSources();
     this.catalog       = new CatalogAggregator({
       rootDataDir: opts.rootDataDir,
@@ -661,8 +671,8 @@ export class NexusManager {
       // After the identity step, which may have given the app another local id.
       // Under another id it is a copy of the artifact: the source's host names
       // aren't its to claim, so it installs without the ones it can't have.
-      if (manifest.id !== remoteId) manifest = await this.withoutRefusedHosts(stagingDir, manifest);
-      else await this.assertHostsAllowed(manifest);
+      if (manifest.id !== remoteId) manifest = await this.withoutRefusedHosts(stagingDir, manifest, targetScope);
+      else await this.assertHostsAllowed(manifest, targetScope);
       const installer = this.installerFor(targetScope);
       // A dev checkout holds work that is not in any release.
       const replacesCheckout = isDevCheckout(join(installer.appsDir, manifest.id));
@@ -1014,13 +1024,17 @@ export class NexusManager {
    * a name another app holds, an allocated or retired App Host label, and an OS
    * or system-app name unless this same app id already declares it.
    */
-  private async assertHostsAllowed(manifest: AppManifest): Promise<void> {
-    const problems = [...(await this.hostProblems(manifest)).values()].flat();
+  private async assertHostsAllowed(manifest: AppManifest, scope: ScopeId): Promise<void> {
+    const problems = [...(await this.hostProblems(manifest, scope)).values()].flat();
     if (problems.length) throw new NexusValidationError(problems);
   }
 
-  /** Why each refused host name of `manifest` is refused. */
-  private async hostProblems(manifest: AppManifest): Promise<Map<string, string[]>> {
+  /**
+   * Why each refused host name of `manifest` (installed into `scope`) is
+   * refused. A port without a service is judged on the capabilities of the
+   * runtime the app starts on (D11, ARI), never on its `sandbox` id.
+   */
+  private async hostProblems(manifest: AppManifest, scope: ScopeId): Promise<Map<string, string[]>> {
     const problems = new Map<string, string[]>();
     if (manifest.hosts.length === 0) return problems;
     const add = (name: string, problem: string) => problems.set(name, [...(problems.get(name) ?? []), problem]);
@@ -1029,9 +1043,12 @@ export class NexusManager {
       add(c.name, `hosts: '${c.name}' is already the app host of ${c.heldBy}`);
     }
     const own = new Set(claims.filter((c) => c.appId === manifest.id).flatMap((c) => c.hosts.map((h) => h.name)));
-    for (const host of manifest.hosts) {
-      const port = manifestHostPortProblem(manifest, host);
-      if (port) add(host.name, port);
+    if (manifest.hosts.some(manifestHostNeedsOwnNetwork)) {
+      const features = await this.runtimeFeatures?.(manifest, scope).catch(() => null) ?? null;
+      for (const host of manifest.hosts) {
+        const port = manifestHostPortProblem(host, features);
+        if (port) add(host.name, port);
+      }
     }
     for (const { name } of manifest.hosts) {
       if (this.hostLifecycle) {
@@ -1048,8 +1065,8 @@ export class NexusManager {
    * leave the manifest rather than being filtered at load, so a copy can't
    * pick a name up later when its holder is uninstalled.
    */
-  private async withoutRefusedHosts(stagingDir: string, manifest: AppManifest): Promise<AppManifest> {
-    const refused = await this.hostProblems(manifest);
+  private async withoutRefusedHosts(stagingDir: string, manifest: AppManifest, scope: ScopeId): Promise<AppManifest> {
+    const refused = await this.hostProblems(manifest, scope);
     if (refused.size === 0) return manifest;
     for (const [name, why] of refused) console.warn(`[Nexus] ${manifest.id}: leaving out host '${name}': ${why.join('; ')}`);
     const path = join(stagingDir, 'app.manifest.json');

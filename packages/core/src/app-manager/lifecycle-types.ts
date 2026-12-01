@@ -11,6 +11,7 @@
  *
  * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot
  */
+import type { RelayGrant } from '../app-hosts/relayClaim.js';
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { RuntimeDiagnostics, RuntimeFeature, RuntimeOrphanProcess, RuntimeToolsStatus } from '../runtimes/ari.js';
 import type { MigrationApp, MigrationReport } from '../runtimes/migrateLegacy.js';
@@ -55,7 +56,7 @@ export interface OrphanScan { trackedPids: number[]; all: RuntimeOrphanProcess[]
 /** `getInstanceUsage()`. */
 export interface InstanceUsage { instance: ResourceUsage | null; sidecars: Array<SidecarInfo & { usage: ResourceUsage | null }> }
 /** A relay call `relayClaim()` signs. */
-export interface RelayCall { method: string; path: string; userId?: string; sid?: string; caller?: string }
+export interface RelayCall { method: string; path: string; userId?: string; sid?: string; caller?: string; grant?: RelayGrant }
 
 /** D7 restart orchestration (moves from shell `lib/appRestart.ts`, removes the `event-owner: app:restart*` baseline). */
 export interface InstanceRestartResult {
@@ -102,6 +103,10 @@ export interface InstanceLifecycle {
   getUpstreamUrl(instanceId: string): UpstreamAddress | null;
   getInstanceAddresses(instanceId: string): string[];
   relayClaim(instanceId: string, call: RelayCall): string | null;
+  /** D112: the relay key of an instance's current start (null: not running, no lifecycle token). */
+  relayKey(instanceId: string): Buffer | null;
+  /** D117.5: the one-time sealing of the Runtime Settings (boot or the owner's setup); never throws. */
+  initializeRuntimeSettingsOnce(source: 'boot' | 'setup'): Promise<void>;
 
   resolveRuntime(appId: string, manifest: AppManifest, opts?: { sourceMode?: 'open' | 'closed' }): Promise<ResolvedRuntime & { installationId: string | null }>;
   runtimeApps(): Promise<MigrationApp[]>;

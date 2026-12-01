@@ -233,7 +233,8 @@ export default function AuraKeyboard(): React.JSX.Element {
     if (st.$mode.get() !== 'floating') return;
     if (!edge && (e.target as HTMLElement).closest('button')) return;
     const box = rootRef.current?.closest<HTMLElement>('#virtual-keyboard');
-    if (!box) return;
+    // In a shell dialog it neither moves nor resizes (lib/keyboard/dialogHost.ts).
+    if (!box || box.dataset['host']) return;
     // Start from what is on screen (the stored rect may have been clamped).
     const start = rectToLocal(box.getBoundingClientRect());
     const bounds = localViewport();

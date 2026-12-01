@@ -1,6 +1,9 @@
-import type { AccessPrincipal } from '@aura/core';
+import type { AccessPrincipal, AppManager, InstancePrincipal, RelayGrant } from '@aura/core';
 import { DEFAULT_OWNER_ID } from '@aura/core';
-import { OWNER_UPSTREAM_APPS } from './identify.ts';
+import { randomUUID } from 'node:crypto';
+import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, isTrustedOwnerAgent } from './identify.ts';
+import { declaresDelegation, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
+import type { InterfaceGrantRef } from './types.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
 
 /**
@@ -12,11 +15,50 @@ import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
  *
  * One answer for every relay: /api/proxy, the WS proxy and App Hosts (through
  * the access bridge `relayClaim`), and the shell's own calls (terminal-embed.mjs).
+ *
+ * D112 (P2): to a deputy (an app whose `provides[]` offers `delegation`) the
+ * claim is also the NOTE the deputy sends back on its onward OS calls
+ * (identify.ts `resolveNoted`). Each one is registered in the in-flight table
+ * (interfaceGrants.ts) while its call runs:
+ *   - an owner-level caller's claim (`relayClaimFor`): the deputy then acts
+ *     with the owner-agent level on that call's onward calls;
+ *   - an interface-granted call's note (`relayGrantNoteFor`, carrying `g`):
+ *     its onward calls are judged as the consumer.
+ * Any other caller's claim is not registered, so a deputy can't act on it.
  */
 
 export interface RelaySigner {
-  relayClaim?(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string }): string | null;
+  relayClaim?(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string; grant?: RelayGrant }): string | null;
+  /** To tell a deputy (P2) and an owner-agent caller instance; absent: no note is registered (its onward calls fail closed). */
+  getManifest?: AppManager['getManifest'];
+  getInstance?: AppManager['getInstance'];
+  isTrustedSystemCopy?: AppManager['isTrustedSystemCopy'];
 }
+
+/**
+ * Whether the claim's caller acts at the owner level (P2: the only callers a
+ * deputy may act for with its owner-agent level): the shell itself, the host
+ * operator, the owner's account (always `default`, D47 rule 2) signed in or
+ * through a trusted UI, or a trusted owner agent's instance (the System
+ * Terminal; never a deputy itself, never a sidecar).
+ */
+function ownerLevelCaller(who: { userId?: string; caller: string }, mgr: RelaySigner): boolean {
+  if (who.caller === 'system' || who.caller === 'operator') return true;
+  if (who.caller === 'user' || who.caller.startsWith('owner-through:')) return who.userId === DEFAULT_OWNER_ID;
+  const m = /^instance:(.+)$/.exec(who.caller);
+  if (!m || !mgr.getInstance || !mgr.isTrustedSystemCopy) return false;
+  const inst = mgr.getInstance(m[1]!);
+  if (!inst) return false;
+  const p: InstancePrincipal = {
+    kind: 'instance', appId: inst.appId, instanceId: inst.instanceId, verification: 'verified',
+    ...(who.userId ? { userId: who.userId } : {}),
+  };
+  return isTrustedOwnerAgent(p, mgr as Parameters<typeof isTrustedOwnerAgent>[1]);
+}
+
+const isDeputy = (mgr: RelaySigner, appId: string): boolean => {
+  try { return declaresDelegation(mgr.getManifest?.(appId) as Parameters<typeof declaresDelegation>[0]); } catch { return false; }
+};
 
 /** Who the shell authorized, in the claim's words. */
 export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | null | undefined): { userId?: string; sid?: string; caller: string } {
@@ -54,14 +96,64 @@ export function relayClaimFor(
 ): string | null {
   if (!call.appId || !OWNER_UPSTREAM_APPS.has(call.appId)) return null;
   try {
-    return mgr?.relayClaim?.(call.instanceId, {
+    const claim = mgr?.relayClaim?.(call.instanceId, {
       method: call.method, path: call.path,
       ...(who.userId ? { userId: who.userId } : {}), ...(who.sid ? { sid: who.sid } : {}), caller: who.caller,
     }) ?? null;
+    // P2: an owner-level call to a deputy: its note, while the call runs (else the table is full: no claim, fail closed).
+    if (claim && mgr && isDeputy(mgr, call.appId) && ownerLevelCaller(who, mgr)
+      && !registerRelayNote(claim, { instanceId: call.instanceId, method: call.method, path: call.path })) return null;
+    return claim;
   } catch {
     return null;
   }
 }
+
+/** A relayed call's note, and how to end it once the call is over (its response or stream ended, or it was aborted). */
+export interface RelayNote {
+  header: string;
+  /** The one-time call id (`g.n`), for the audit and the stream follower. */
+  n: string;
+  release(): void;
+}
+
+/**
+ * D112: the relay claim of a call an interface grant let through
+ * (`locals.access.grant`), carrying `g` (core `RelayGrant`): permission,
+ * consumer app and instance, both installations, the operation and a
+ * one-time id. `op` is the MCP operation of THIS call: `tools/call:<tool>`
+ * (several in a batch: `tools/call:<a>#<b>`), or the method (`initialize`,
+ * `tools/list`, `ping`, …); only a `tools/call` op lets the provider act on
+ * onward calls, for exactly those tools while they stay granted. Null when
+ * the provider can't be given one (not running, no key, the table full,
+ * a malformed op): the caller then refuses the call.
+ */
+export function relayGrantNoteFor(
+  mgr: RelaySigner | null | undefined,
+  call: { appId: string | null | undefined; instanceId: string; method: string; path: string },
+  grant: InterfaceGrantRef,
+  op: string,
+): RelayNote | null {
+  if (!call.appId || call.appId !== grant.provider || !OWNER_AGENT_APPS.has(call.appId)) return null;
+  if (!/^[A-Za-z0-9._:/#-]{1,256}$/.test(op)) return null;
+  try {
+    const g: RelayGrant = {
+      p: grant.permission, a: grant.consumer, ci: grant.consumerInstanceId,
+      ins: grant.consumerInstallationId, pins: grant.providerInstallationId, op, n: randomUUID(),
+    };
+    const header = mgr?.relayClaim?.(call.instanceId, {
+      method: call.method, path: call.path, userId: grant.userId, caller: `instance:${grant.consumerInstanceId}`, grant: g,
+    }) ?? null;
+    if (!header) return null;
+    if (!registerRelayNote(header, { instanceId: call.instanceId, method: call.method, path: call.path }, { grant: g, userId: grant.userId })) return null;
+    return { header, n: g.n, release: () => releaseRelayNote(header) };
+  } catch {
+    return null;
+  }
+}
+
+/** The relayed call of an owner-level claim ended (the proxy route, the App Host and WS relays: when the response, stream or socket ends). Idempotent. */
+export { releaseRelayNote };
 
 /** How the shell's plain `.mjs` servers (WS proxy, App Hosts, terminal-embed) reach `relayClaimFor`: the one key, owned by server/access-bridge.mjs (`relayClaimOf`). */
 export { RELAY_SIGNER_KEY };
@@ -85,7 +177,7 @@ export interface RelayRequest {
  * claim is not part of the report. Idempotent; a rebuilt shell replaces it.
  */
 export function installRelaySigner(mgr: () => RelaySigner | null): void {
-  (globalThis as Record<symbol, unknown>)[RELAY_SIGNER_KEY] = (req: RelayRequest): string | null => {
+  const sign = (req: RelayRequest): string | null => {
     let who: { userId?: string; sid?: string; caller: string };
     if (req.system) who = { caller: 'system' };
     else if (req.session?.userId) who = { userId: req.session.userId, ...(req.session.sid ? { sid: req.session.sid } : {}), caller: 'user' };
@@ -94,4 +186,6 @@ export function installRelaySigner(mgr: () => RelaySigner | null): void {
     try { m = mgr(); } catch { m = null; }
     return relayClaimFor(m, req, who);
   };
+  // P2: the App Host and WS relays end the note with their response or socket (access-bridge.mjs `releaseRelayOf`).
+  (globalThis as Record<symbol, unknown>)[RELAY_SIGNER_KEY] = Object.assign(sign, { release: (note: string) => releaseRelayNote(note) });
 }

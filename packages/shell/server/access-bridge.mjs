@@ -225,6 +225,20 @@ export function relayClaimOf(call) {
 }
 
 /**
+ * D112 P2: the call a relay claim was signed for has ended (its response, its
+ * socket): an owner-level note to a deputy is dead from now on, not only once
+ * its window passes (lib/access/relay.ts `releaseRelayNote`, carried by the
+ * signer under the same key). Idempotent; never throws.
+ */
+export function releaseRelayOf(note) {
+  if (!note) return;
+  try {
+    const release = globalThis[RELAY_SIGNER_KEY]?.release;
+    if (typeof release === 'function') release(note);
+  } catch { /* the note's window is the backstop */ }
+}
+
+/**
  * I.2 (D82): the user an instance belongs to, from the kernel through the
  * bridge (a member reaches only its own); null for an unknown instance, an
  * unclaimed pool member, or before the middleware loaded. Never throws.

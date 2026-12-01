@@ -19,6 +19,22 @@ import type { ServiceSupervisor, SupervisorPorts } from './types.js';
 
 const RECONCILE_INTERVAL_MS = 5_000;
 
+/**
+ * Warm-pool refill backoff: after `failures` consecutive failed refill spawns
+ * of an app, the delay before the next one: 5 s doubling to at most 10 min;
+ * from REFILL_MAX_FAILURES on, null: refills pause until a spawn of that app
+ * succeeds (a user's start, or the next shell start). A spawn that fails every
+ * time no longer runs every reconcile tick.
+ */
+export const REFILL_BACKOFF_BASE_MS = 5_000;
+export const REFILL_BACKOFF_MAX_MS = 10 * 60_000;
+export const REFILL_MAX_FAILURES = 10;
+export function refillBackoffDelay(failures: number): number | null {
+  if (failures <= 0) return 0;
+  if (failures >= REFILL_MAX_FAILURES) return null;
+  return Math.min(REFILL_BACKOFF_BASE_MS * 2 ** (failures - 1), REFILL_BACKOFF_MAX_MS);
+}
+
 class Supervisor implements ServiceSupervisor {
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileRunning = false;
@@ -27,6 +43,8 @@ class Supervisor implements ServiceSupervisor {
   // queue (avoids stale instanceId references when a pool member dies). The
   // refill counter prevents over-spawning when many slots open simultaneously.
   private refillInFlight = new Map<string, number>();
+  // Consecutive failed refill spawns per appId and when the next may run (refillBackoffDelay).
+  private readonly refillBackoff = new Map<string, { failures: number; notBefore: number }>();
 
   constructor(private readonly ports: SupervisorPorts) {}
 
@@ -130,6 +148,9 @@ class Supervisor implements ServiceSupervisor {
     return blocked !== null;
   }
 
+  /** A start of this app succeeded outside the pool: refills need not wait out an earlier failure. */
+  resetRefillBackoff(appId: string): void { this.refillBackoff.delete(appId); }
+
   scheduleRefill(appId: string): void {
     // Never top up the warm pool for an app that is being uninstalled — else
     // the reconciler respawns instances after we've killed them all.
@@ -142,15 +163,23 @@ class Supervisor implements ServiceSupervisor {
     const inPool   = this.countPool(appId);
     const inFlight = this.refillInFlight.get(appId) ?? 0;
     if (inPool + inFlight >= target) return;
+    // Bounded backoff after failed refills (refillBackoffDelay): no spawn per reconcile tick.
+    const backoff = this.refillBackoff.get(appId);
+    if (backoff && Date.now() < backoff.notBefore) return;
 
     this.refillInFlight.set(appId, inFlight + 1);
     void this.ports.lifecycle.spawnPoolMember(appId)
       .then((instanceId) => {
         if (instanceId === null) return;   // not a failure: such an app has no pool
+        this.refillBackoff.delete(appId);
         console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
       })
       .catch((err) => {
-        console.warn(`[AppManager] pool: refill spawn for ${appId} failed: ${(err as Error).message}`);
+        const failures = (this.refillBackoff.get(appId)?.failures ?? 0) + 1;
+        const delay = refillBackoffDelay(failures);
+        this.refillBackoff.set(appId, { failures, notBefore: delay === null ? Infinity : Date.now() + delay });
+        console.warn(`[AppManager] pool: refill spawn for ${appId} failed (${failures} in a row; `
+          + `${delay === null ? 'refills paused until a start of it succeeds' : `next try in ${Math.round(delay / 1000)} s`}): ${(err as Error).message}`);
       })
       .finally(() => {
         const n = (this.refillInFlight.get(appId) ?? 1) - 1;

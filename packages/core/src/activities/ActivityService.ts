@@ -729,6 +729,11 @@ class ActivityTable implements ActivityModule {
     }
   }
 
+  /** Whether any activity shows this instance (a pool member with a window is never recycled, Finding A). */
+  hasActivities(instanceId: string): boolean {
+    return this.getActivitiesByInstance(instanceId).length > 0;
+  }
+
   forgetInstance(instanceId: string): void {
     this.nextActivityNum.delete(instanceId);
   }

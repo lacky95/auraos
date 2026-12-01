@@ -17,10 +17,28 @@
  *             (system mode, shell mode); an `env` variable wins over it.
  *             Listed here, changed where it always was.
  *   reserved  declared for the future; not yet available.
+ *   fixed     an invariant (D117 class `invariant`): documented and tested,
+ *             never toggled; no value is stored anywhere and nothing writes it.
  *
  * An `envOverride` wins over the policy record, except for an option with
  * `envStricterOnly` (access-enforce): there the host variable may only make
- * the value stricter (later in `values`), never weaker.
+ * the value stricter (later in `order`), never weaker.
+ *
+ * D117, the Central Security Registry: this list is it (the evolution of the
+ * D64 registry, no second store). Every entry has a `class`:
+ *   control        a security boundary the owner may deliberately relax or tighten
+ *   deployment     decided by the host operator at install or deploy time; read-only here
+ *   invariant      always enforced, never a switch (`source: 'fixed'`)
+ *   domain-policy  authoritative configuration owned by a domain service; indexed
+ *                  here (`index`), never copied
+ * (`operational` settings are not registry entries; the class exists for the
+ * few legacy rows that are.) `secure` is the Zero Trust baseline, `order` runs
+ * weakest to strictest, `failClosed` is what a missing-after-setup, tampered or
+ * unreadable configuration means (Q3; applied from D117.5/D117.9), and
+ * `openByDecision` names the owner decision behind an intentionally open
+ * default (Q1). Ids are stable: never renamed or reused; a rename only adds
+ * `aliases`. Enforcement points carry `// @security-control <id>`, unit tests
+ * `// @security-test <id>`; `tools/security-check.mjs` (check `controls`) links them.
  */
 
 import { readFileSync } from 'node:fs';
@@ -28,12 +46,20 @@ import { join } from 'node:path';
 import { PASSWORD_POLICY_KEY } from '../auth/keys.js';
 import { APP_INSTALLATION_KEY_DOC } from '../app-hosts/keys.js';
 
-export type SecurityOptionSource = 'policy' | 'env' | 'record' | 'file' | 'reserved';
+export type SecurityOptionSource = 'policy' | 'env' | 'record' | 'file' | 'reserved' | 'fixed'
+  /** D117: host-decided, read-only here; the value comes from `probe` (R4, D117.9). */
+  | 'deployment';
+/** D117 (Central Security Registry): the class of an entry; absent = `control`. */
+export type SecurityEntryClass = 'control' | 'deployment' | 'invariant' | 'domain-policy' | 'operational';
+/** D117 (Q9/Q11): where a value may be set. Reserved: the alpha accepts only `['system']`. */
+export type SecurityScope = 'system' | 'user' | 'group' | 'installation' | 'session' | 'interface';
 export type SecurityOptionType = 'boolean' | 'enum' | 'list' | 'record';
 export type SecurityOptionValue = boolean | string | readonly string[] | null;
 
 export interface SecurityOption {
   id: string;
+  /** D117: absent = `control` (a switch); `invariant` entries are `fixed`, never writable. */
+  class?: SecurityEntryClass;
   title: string;
   /** Plain words: what it protects, what on and off (or each value) do. */
   description: string;
@@ -55,6 +81,40 @@ export interface SecurityOption {
    * authority, so nothing on the host can quietly weaken it.
    */
   envStricterOnly?: true;
+  /** D117: former ids of this entry; an id is never reused or renamed in place. */
+  aliases?: readonly string[];
+  /** D117: the owner decisions behind it, e.g. `['D63', 'D117']`. */
+  decisions?: readonly string[];
+  /** D117: the Zero Trust baseline; an effective value other than this is weakened. */
+  secure?: SecurityOptionValue;
+  /** D117: enums, weakest to strictest (an env value may only move right: `envStricterOnly`). */
+  order?: readonly string[];
+  /**
+   * D117 (Q3): the value a missing-after-setup, tampered or unreadable
+   * configuration means. Absent: the last of `order`, else `secure`
+   * (`failClosedValue`). Applied for every entry from D117.5/D117.9.
+   */
+  failClosed?: SecurityOptionValue;
+  /**
+   * D117: the fail-closed value is not the registry's: the owning domain derives it from its own
+   * authoritative configuration (infra-proxy: D94, owner OD3). `failClosedValue` is then null and
+   * `failClosedPolicy` leaves the entry to the domain.
+   */
+  failClosedFrom?: { decision: string; service: string; rule: string };
+  /** D117 (Q1): an intentionally open default, with the owner decision behind it. */
+  openByDecision?: { decision: string; reason: string };
+  /** D117: plain words: what a weaker value opens. */
+  weakens?: string;
+  /** D117: entries this one needs, and why. */
+  dependsOn?: readonly { id: string; requires?: SecurityOptionValue; why: string }[];
+  /** D117: `deployment` entries: the diagnose check that reads the value really in effect. */
+  probe?: string;
+  /** D117: `domain-policy` entries: the domain service that owns the records (its read-only index route from beta.1). */
+  index?: { service: string; route?: string };
+  /** D117, RESERVED: the alpha accepts only `['system']` (beta.1 adds user and installation scopes). */
+  scopes?: readonly SecurityScope[];
+  /** D117 (Q11), RESERVED: typed `never` in the alpha; a reader that meets an unknown lock treats the entry as locked. */
+  lockedBy?: never;
   /** A change takes effect only after `aura restart os`. */
   restartRequired: boolean;
   /**
@@ -69,6 +129,37 @@ export interface SecurityOption {
 
 /** The writable option behind D63: fresh confirmations over plain HTTP. */
 export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
+/**
+ * D112 P5: the switch of the per-app interface grant mechanism. On (default)
+ * turns on the mechanism, never a permission. Off suspends every
+ * `interface.use` grant at once (new requests refused, delegated operations
+ * and open sessions end) without deleting any; on again restores only grants
+ * that are still valid (approved, unexpired, not revoked, bindings current).
+ */
+export const INTERFACE_GRANTS_OPTION = 'interface-grants';
+
+/** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
+export const ACCESS_ENFORCE_OPTION = 'access-enforce';
+
+/**
+ * D120 invariant: the Context key names a per-installation Context key grant
+ * (`context.key:<KEY|PREFIX_*>`) never reaches. A wildcard never matches one,
+ * and neither an exact grant nor a wildcard selector may name one: the
+ * kernel's own env (`AURA_*`, `APP_*`, `OS_API_BASE`, the identity and the
+ * process env a spawn sets) and loader/runtime hooks (`LD_*`, `NODE_OPTIONS`,
+ * …). An entry ending in `_` is a prefix, every other entry one exact name.
+ */
+export const CONTEXT_PROTECTED_KEYS_INVARIANT = 'inv.context-protected-keys';
+export const CONTEXT_PROTECTED_KEYS: readonly string[] = Object.freeze([
+  'AURA_', 'APP_', 'LD_', 'DOCKER_',
+  'OS_API_BASE', 'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'HOSTNAME', 'PWD', 'TERM', 'COLORTERM', 'LANG', 'LC_ALL',
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_ENV', 'PORT', 'TMPDIR',
+]);
+
+/** Whether a Context key name is protected (D120, `inv.context-protected-keys`). */
+export function isProtectedContextKey(key: string): boolean {
+  return CONTEXT_PROTECTED_KEYS.some((p) => (p.endsWith('_') ? key.startsWith(p) : key === p));
+}
 
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
@@ -90,7 +181,26 @@ export const INFRA_CREDENTIAL_GRANTS = 'infra-credential-grants';
 
 export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
+    id: INTERFACE_GRANTS_OPTION,
+    // D117 (merge of R3 + R1.1): the switch of the D112 mechanism. Off is the Zero Trust baseline (no delegated
+    // access at all) and what an unreadable policy means; on is the owner's D112 P5 default, which grants nothing by
+    // itself (every grant needs the owner's fresh approval).
+    class: 'control', decisions: ['D112', 'D117'], secure: false, failClosed: false,
+    openByDecision: { decision: 'D112', reason: 'P5: on is the mechanism, not a permission: an app may only ask, and every grant needs the owner\'s password approval.' },
+    weakens: 'Apps may ask the owner for a protected interface of another app (each grant is approved with the password, with tools and expiry).',
+    title: 'Interface grants for protected app interfaces',
+    description: 'On (default): an app can ask for one protected interface of another app (e.g. the Aura Shell MCP), and you '
+      + 'approve it with your password, choosing the tools and the expiry. Turning it on grants nothing by itself. Off: every '
+      + 'such grant is suspended at once (new requests are refused, delegated calls and open connections end); the grants are '
+      + 'kept, and turning it on again restores only those that are still valid. Settings → Users & Identities → Interface grants.',
+    type: 'boolean', default: true, source: 'policy', restartRequired: false, change: 'fresh',
+    since: '2026-11-29', phase: '5 (D112)',
+  },
+  {
     id: FRESH_AUTH_REQUIRE_HTTPS,
+    class: 'control', decisions: ['D63', 'D117'], secure: true, failClosed: true,
+    openByDecision: { decision: 'D63', reason: 'HTTP private-network installs are the normal alpha setup; the owner wants this door open by default.' },
+    weakens: 'A password confirmation crosses plain HTTP unencrypted.',
     title: 'Require HTTPS for password confirmations',
     description: 'Off (default): a password confirmation ("fresh" approval) works in the AuraOS desktop dialog over plain HTTP too, '
       + 'and the password then crosses the network unencrypted. On: it needs HTTPS, or the host command `aura approve <id>`. '
@@ -100,6 +210,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'password-policy',
+    class: 'domain-policy', decisions: ['D64'],
+    weakens: 'Weaker rules allow weaker new passwords; the built-in rules are the floor.',
     title: 'Password policy',
     description: 'The rules for new and changed passwords: minimum length, character types, different from the username. '
       + 'Existing passwords stay valid. Changed in Settings → Users & Identities → Global.',
@@ -108,6 +220,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: ACCESS_ENFORCE_OPTION,
+    class: 'control', decisions: ['D36', 'D117'], order: ['off', 'report', 'enforce'], secure: 'enforce', failClosed: 'enforce',
+    weakens: 'report and off turn the access policy\'s authorization off for every signed-in caller and app token.',
     title: 'Access enforcement',
     description: 'What the route access manifest does. enforce (default): what the manifest denies is refused. '
       + 'report: every decision is counted in `aura admin access-report`, nothing is refused because of it. off: no access '
@@ -122,6 +236,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'lifecycle-strict',
+    class: 'control', decisions: ['D117'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
+    weakens: 'An app whose lifecycle checks fail still starts.',
     title: 'Lifecycle checks',
     description: 'How an app start treats a failed lifecycle check (health endpoint guard, declared hooks). '
       + 'warn (default): the app starts and the finding is reported. strict: the start is refused.',
@@ -130,6 +246,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'relay-strict',
+    class: 'control', decisions: ['D89'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
+    weakens: 'A call from the shell\'s address without a valid relay claim is served.',
     title: 'Shell relay claim',
     description: 'How the Terminal and aurashelld treat a call from the shell\'s address without a valid relay claim '
       + '(x-aura-relay, signed per app start; D28/D89 B4). strict (default since 5-main): it is refused; the address '
@@ -140,6 +258,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'terminal-root-transition',
+    class: 'control', order: ['deploy', 'off'], secure: 'off', failClosed: 'off',
+    weakens: 'The owner\'s System Terminal may start as root during the 5-main migration window.',
     title: 'Terminal root transition (5-main deploy only)',
     description: 'The one migration exception of stream T. deploy: while the 5-main deploy migrates the owner\'s Private '
       + 'Home to uid 1000, the owner\'s System Terminal may still start as root if that home is still root\'s. Honoured '
@@ -151,6 +271,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'host-policy',
+    class: 'control', order: ['report', 'enforce'], secure: 'enforce', failClosed: 'enforce',
+    weakens: 'A malformed or unlisted Host is served (DNS rebinding).',
     title: 'Host check',
     description: 'Which addresses the shell answers on (DNS rebinding protection). enforce (default): a malformed address, '
       + 'or a custom domain not in AURA_DESKTOP_HOSTS, is refused. report: it is served and logged.',
@@ -159,6 +281,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'desktop-hosts',
+    class: 'deployment', secure: [], failClosed: [],
+    weakens: 'The listed custom domains and their App Hosts are served.',
     title: 'Custom desktop domains',
     description: 'Custom domains this AuraOS is opened at (comma-separated); their App Hosts follow. '
       + 'IP addresses, localhost and nip.io names need no entry. Empty (default): no custom domain is served.',
@@ -167,6 +291,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'trusted-proxies',
+    class: 'deployment', secure: [], failClosed: [],
+    weakens: 'X-Forwarded-* headers from the listed peers count.',
     title: 'Trusted proxies',
     description: 'Peer addresses whose X-Forwarded-Proto, -Host and -For headers count (a TLS proxy in front of AuraOS). '
       + 'Empty (default): nobody is trusted, so a request counts as HTTPS only when it really is.',
@@ -175,6 +301,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'system-mode',
+    class: 'control', decisions: ['D60', 'D117'], order: ['developer', 'normal'], secure: 'normal', failClosed: 'normal',
+    weakens: 'Developer Mode: source from the /workspace checkout, `aura mount workspace`, `aura dev rebuild|restart` (Q13: only its documented relaxations).',
     title: 'System mode',
     description: 'developer: AuraOS runs from its /workspace checkout, `aura mount workspace` and '
       + '`aura dev rebuild|restart` work, and the desktop shows the "Developer mode" badge. normal: those are refused '
@@ -186,6 +314,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'shell-mode',
+    class: 'control', decisions: ['D57'], order: ['dev', 'prod'], secure: 'prod', failClosed: 'prod',
+    weakens: 'The shell runs a dev server from source.',
     title: 'Shell mode',
     description: 'dev (default): the shell runs `astro dev` from source (Vite, HMR). prod: the shell\'s production build '
       + '(packages/shell/server.mjs), no dev server. Takes effect on the next `aura restart os`. `aura shell mode`; '
@@ -195,6 +325,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'composition',
+    class: 'deployment', decisions: ['D76'], secure: 'desktop',
     title: 'Build composition',
     description: 'desktop (default): the server layer plus the Web Shell (desktop pages, client bundle). server: the same '
       + 'kernel, API, App Hosts and WS proxy with no Web Shell (Headless, D76); Web Shell boot hooks (desktop session '
@@ -204,6 +335,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'runtimes',
+    class: 'domain-policy', decisions: ['Q1 ARI'],
+    weakens: 'More enabled runtimes or overrides widen where apps may run.',
     title: 'App runtimes',
     description: 'Which runtimes apps may run in (container, PRoot), the default for apps that name none, each runtime\'s '
       + 'settings, and the per-installation overrides (ARI). A change applies to the next start of an app; an unknown or '
@@ -214,6 +347,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'app-run-as',
+    class: 'domain-policy', decisions: ['P5-3', 'Q7'],
+    weakens: 'root: the installation\'s processes run as root (legacy installations, a visible per-installation exception).',
     title: 'App identity (runAs, per installation)',
     description: 'How an installed app\'s processes run. app: as the installation\'s own app identity (uid 200000+), with no '
       + 'capabilities and no-new-privileges; its data is owned by that identity and its source stays root-owned. root: as before. '
@@ -225,6 +360,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'app-root-execution',
+    class: 'control', order: ['approve', 'refuse'], secure: 'approve', failClosed: 'refuse',
+    weakens: 'approve lets the owner approve an app\'s root request (approval-gated, so not counted as weakened; RQ11).',
     title: 'Root execution requests of apps',
     description: 'An app may REQUEST root in its manifest (`execution: { runAs: "root", reason }`). approve (default): you can '
       + 'approve a request at install or update with your password (the high-risk section of the dialog), or later with '
@@ -238,6 +375,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'app-private-home',
+    // D117 registry class (R3→phase8 merge): fail closed = no app with a Private Home (`off`), the stricter value.
+    class: 'control', order: ['grant', 'off'], secure: 'grant', failClosed: 'off',
     title: 'Apps with your Private Home',
     description: 'Whether an app may run with a user\'s Private Home (D107, through an app\'s setup: home environment "private"). '
       + 'grant (default): only with that user\'s own explicit, revocable grant for that app installation (`home.private`, and '
@@ -250,8 +389,13 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: PROOT_HOST,
+    class: 'deployment', decisions: ['D75', 'D92'], secure: false, failClosed: false,
+    weakens: 'The proot runtime runs apps; the shell needs seccomp unconfined and SYS_PTRACE (deploy.shell-hardening).',
     title: 'PRoot on this host',
-    description: 'Whether the proot runtime can run apps at all. true (set in docker-compose): PRoot apps run wrapped in PRoot '
+    description: 'Whether the proot runtime can run apps at all, a deployment decision (D117.7, RQ3): the Normal layout takes it '
+      + 'from the install (install.sh --proot; compose.env AURA_PROOT_HOST, off for a new install, an older install keeps the '
+      + 'PRoot it had, recorded), the Developer layout from its checkout\'s gitignored .env (same AURA_PROOT_HOST, required by '
+      + 'docker-compose.yml; os/developer-env.sh, install.sh --developer --proot). true: PRoot apps run wrapped in PRoot '
       + 'under their own app identity, with a narrowed view (no /workspace beyond the shared packages, no /run/context, no '
       + 'socket, their App Home, their own /tmp). Unset or false (default): the proot runtime is unavailable and a PRoot app '
       + 'start fails closed; PRoot never runs an app unwrapped in the AuraOS container (D75, D92).',
@@ -260,6 +404,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'runtime-install',
+    class: 'control', secure: 'built-in-only',
     title: 'Installable runtimes',
     description: 'Runtime modules beyond the built-in container and PRoot: a Nexus package of kind runtime, run out of '
       + 'process as a driver that speaks ARI, signed, installed and enabled by the owner at fresh. Not yet available: only '
@@ -269,6 +414,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'aura-root',
+    class: 'control', decisions: ['D55', 'D117'], order: ['enabled', 'disabled'], secure: 'disabled', failClosed: 'disabled',
+    openByDecision: { decision: 'D55', reason: 'In-OS break glass with a password approval, a banner and audit; recovery otherwise needs the host operator.' },
+    weakens: 'The owner can open a root tab with the Docker socket after a password approval.',
     title: 'Root tab (`aura root`)',
     description: 'enabled (default): the owner can open a dedicated root tab (`aura root` in their own Terminal) with the '
       + 'Docker socket in that tab\'s session only, after a password approval, audited. disabled: `aura root` is refused '
@@ -278,6 +426,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: UPDATE_CHANNEL,
+    class: 'control', decisions: ['D71'], order: ['main', 'signed'], secure: 'signed', failClosed: 'signed',
+    weakens: 'Unsigned development revisions are installed.',
     title: 'Update channel',
     description: 'Where release updates come from. signed (default): signed release tags only; a missing, invalid or '
       + 'untrusted signature is refused, and an update never falls back to an unsigned revision. main: the unsigned '
@@ -289,6 +439,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: SECURITY_UPDATE_POLICY,
+    class: 'control', decisions: ['D71'], order: ['hold', 'follow-signed'], secure: 'follow-signed', failClosed: 'follow-signed',
+    weakens: 'A signed security update is treated like any other update.',
     title: 'Signed security updates',
     description: 'What a signed release flagged as a security update does. follow-signed (default): it is flagged in the '
       + 'update dialog and, with system patches (Phase 7), installed without a patch that no longer applies. hold: it is '
@@ -298,6 +450,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: RELEASE_AUTO_UPDATE,
+    class: 'control', decisions: ['D71'], secure: 'off',
     title: 'Unattended release updates',
     description: 'Installing release updates without the owner. Not yet available: in the alpha every release update is '
       + 'started and approved by the owner.',
@@ -306,6 +459,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: RELEASE_TRUSTED_KEYS,
+    class: 'domain-policy', decisions: ['D71'],
+    weakens: 'An added key can sign releases this AuraOS installs.',
     title: 'Trusted release keys',
     description: 'Release signing keys the host operator added beyond the keys the running release ships '
       + '(os/release-keys/): a replacement for a lost or compromised key, or an internal signer. Public keys only '
@@ -316,6 +471,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_PUBLIC_FALLBACK,
+    class: 'control', decisions: ['D94'], order: ['allow', 'deny'], secure: 'deny', failClosed: 'deny',
+    openByDecision: { decision: 'D94', reason: 'No infrastructure config means today\'s behaviour: what the config does not cover goes public.' },
+    weakens: 'Operations the infrastructure config does not cover reach public endpoints.',
     title: 'Public fallback of the infrastructure config',
     description: 'Whether AuraOS may still reach public endpoints when an infrastructure configuration names internal '
       + 'mirrors (D94). allow (default): what the config does not cover goes to the public default. deny: AuraOS-run '
@@ -327,6 +485,11 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_PROXY,
+    class: 'control', decisions: ['D94', 'D117'], order: ['off', 'configured'],
+    failClosedFrom: {
+      decision: 'D117 OD3', service: 'infra (D94, infra/validated.ts)',
+      rule: 'the intact current infrastructure config, else the last known valid one (sealed), never weaker; off if there never was one',
+    },
     title: 'Corporate proxy',
     description: 'off (default): no proxy policy. configured: a proxy is set in the infrastructure config and AuraOS, the '
       + 'builders and apps (without credentials) use it; the doctor reports a mismatch between this option and the config. '
@@ -336,6 +499,10 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_INHERIT,
+    // D117 owner decision 2026-12-01 (A): a control (an owner switch in the sealed policy record), not domain-policy.
+    class: 'control', decisions: ['D94', 'D117'], order: ['none', 'defaults'], secure: 'defaults', failClosed: 'defaults',
+    weakens: 'none: apps and sidecars start without the configured proxy, NO_PROXY, corporate CA bundle and registry pointers, '
+      + 'so they reach the network outside the infrastructure config.',
     title: 'Apps inherit the infrastructure defaults',
     description: 'defaults (default): every app and sidecar gets the non-secret infrastructure settings with no manifest '
       + 'change: the CA bundle, the proxy without credentials, NO_PROXY and the registry pointers (read-only under '
@@ -346,6 +513,11 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_PUBLIC_ROOTS,
+    // D117 owner decision 2026-12-01 (A): a control, the owner's key of the D94 two-key rule (the config's
+    // trust.publicRoots is the other). Failed closed it is keep: a damaged record is never the owner's replace.
+    class: 'control', decisions: ['D94', 'D117'], order: ['replace', 'keep'], secure: 'keep', failClosed: 'keep',
+    weakens: 'replace: only the corporate CAs are trusted (public roots dropped); valid only when the infrastructure config '
+      + 'says replace as well.',
     title: 'Public certificate roots',
     description: 'keep (default): the corporate CAs are added to the public roots. replace: only the corporate CAs are '
       + 'trusted; the infrastructure config must say trust.publicRoots: replace as well (both are needed: an explicit '
@@ -355,6 +527,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: INFRA_CREDENTIAL_GRANTS,
+    class: 'domain-policy', decisions: ['D94'], secure: 'none',
     title: 'Infrastructure credentials for apps',
     description: 'Granting an app or a user an infrastructure credential (proxy, registry, client certificate). Not yet '
       + 'available: in the alpha only the installer, the system builders and the updater use them; apps never do.',
@@ -362,7 +535,52 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-27', phase: 'beta (BT-I)',
   },
   {
+    id: CONTEXT_PROTECTED_KEYS_INVARIANT,
+    decisions: ['D120'],
+    class: 'invariant',
+    title: 'Protected Context keys (never granted per installation)',
+    description: 'A Context key grant for one app installation (`aura grant ctx <app> <KEY|PREFIX_*>`, D120) never reaches '
+      + 'these names: a wildcard never matches them and no grant may name them. Prefixes (ending in _) and names: '
+      + `${CONTEXT_PROTECTED_KEYS.join(', ')}. They are the kernel's own env, the identity and the process env of a start, `
+      + 'and loader hooks; the spawn sets them itself. An invariant: listed here, never toggled.',
+    type: 'list', default: CONTEXT_PROTECTED_KEYS, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
+  },
+  {
+    id: 'inv.context-key-never-regenerated', class: 'invariant', decisions: ['D117 Q8'],
+    title: 'Context master key: never regenerated over existing data',
+    description: 'A new Context master key is made only on a fresh install with no sealed Context. A missing, corrupt or '
+      + 'different key while a key fingerprint or sealed values exist refuses Context (context-key-unavailable) with a '
+      + 'warning in diagnose; nothing is overwritten. Recovery: the host operator restores the key (the key file or '
+      + 'AURA_CONTEXT_KEY), or the owner re-initializes Context with the password (`aura admin context-key reinit`), '
+      + 'which archives the unreadable values and never deletes them. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.2)',
+  },
+  {
+    id: 'inv.tool-grants-enforced', class: 'invariant', decisions: ['D117 Q7'],
+    title: 'Tool grants are enforced, or no tools are given',
+    description: 'An app gets exactly the tools it was granted, hardlinked into its own allowlist (/aura/my-tools). '
+      + 'The whole toolchain is never mounted instead: when the data volume cannot hardlink, or the toolchain mirror is '
+      + 'not ready, a start with tool grants is refused (tool-allowlist-unenforceable) with a warning, and nothing it '
+      + 'could still run is left behind. No silent fallback, on new and existing installs. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.3)',
+  },
+  {
+    id: 'inv.security-state-not-app-readable', class: 'invariant', decisions: ['D117 OD4'],
+    title: 'Security state is not app-readable',
+    description: 'An app reads only the os keys named for it: the desktop preferences (theme, keymap, clock format, '
+      + 'locale, time zone). Security configuration and state (lock screen, notification settings, app enablement, '
+      + 'Nexus sources, sidecar limits) and every unknown os key are refused (403, os-key-not-readable). The few '
+      + 'system-app exceptions are per key and only for the active system copy (Settings, the shell-control MCP), '
+      + 'until those apps get dedicated routes. The owner reads every key. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.4)',
+  },
+  {
     id: 'test-fault-points',
+    class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],
     title: 'Test crash points',
     description: 'For the end-to-end crash tests on a test VM only: the activation steps (installer:after-stage, '
       + 'installer:after-carry, installer:after-exchange, installer:after-record) at which the shell kills itself, as a power '
@@ -373,15 +591,117 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'access-profile',
+    class: 'control', decisions: ['D92', 'D117'], secure: 'zero-trust',
     title: 'Access profile',
-    description: 'Open (the alpha) or Zero Trust (every app call needs an explicit grant). Not yet available: '
-      + 'a future installer option (5.11).',
+    description: 'Zero Trust is the rule (D117 supersedes D26\'s "default open"): every boundary is closed unless an '
+      + 'owner decision keeps a default open, and each such default is listed and visible (open by decision). open '
+      + 'names that set of listed open defaults; zero-trust closes them too. Not yet available as a switch: a later '
+      + 'profile preset over this registry (D92).',
     type: 'enum', values: ['open', 'zero-trust'], default: 'open', source: 'reserved',
     restartRequired: false, change: 'fresh', since: '2026-11-26', phase: 'later',
+  },
+  {
+    id: 'nexus.sources', class: 'domain-policy', decisions: ['D117'], index: { service: 'NexusManager (nexus)' },
+    title: 'Nexus sources and registries',
+    description: 'The sources and registries Nexus installs apps from, and their credentials. The shipped sources are the default; a source change is the owner\'s, and an invalid record is refused, not ignored. Changed with `aura nexus source` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'os:nexus/sources', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'grants.app', class: 'domain-policy', decisions: ['D117'], index: { service: 'GrantStore (auth)' },
+    title: 'App permission grants',
+    description: 'The permissions each app installation holds. A missing grant denies. Changed with `aura grant|revoke perms` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'grant:<subjectKind>:<subjectId>', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'grants.tools', class: 'domain-policy', decisions: ['D117'], index: { service: 'capability service (capabilities)' },
+    title: 'Tool grants',
+    description: 'The shared CLI tools each app may use, provisioned as its allowlist (/aura/my-tools). Changed with `aura grant|revoke caps`. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'capability tool grants', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'mounts', class: 'domain-policy', decisions: ['D117'], index: { service: 'MountManager (app-manager)' },
+    title: 'App mounts',
+    description: 'Live mounts of one app\'s files into another: read-only unless granted writable, container sandboxes and the apps.mount permission only. Changed with `aura mount`. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'mount records', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'terminal.type-review', class: 'domain-policy', decisions: ['D117', 'D29'], index: { service: 'app installations (app-hosts)', route: '/api/admin/apps/type-review' },
+    secure: true,
+    openByDecision: { decision: 'D29', reason: 'RQ13 (owner): off by default and listed; the owner can turn it on per installation.' },
+    weakens: 'Agents type into the Terminal (type_text) without the human review dialog by default.',
+    title: 'Terminal type review',
+    description: 'Per installation of the System Terminal: whether type_text asks a human to review the text first (the review '
+      + 'dialog by default, its tools listed). Owner-only at fresh, never by the Terminal or its agents: `aura admin app '
+      + 'set-type-review <app> on|off` (future permission app.type-review.set, D124). The kernel hands it to the start '
+      + '(AURA_TERM_TYPE_REVIEW=1) after every value the app or its user controls; an invalid stored value means on. Off by '
+      + 'default. Listed here; the installation record owns it (D117: indexed, never copied). Applies at the next start.',
+    type: 'record', default: null, source: 'record', record: 'apphost:install:<installationId> typeReview', restartRequired: true, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.8)',
+  },
+  {
+    id: 'grants.context', class: 'domain-policy', decisions: ['D117'], index: { service: 'ContextStore and CredentialVault (context)' },
+    title: 'Context grants',
+    description: 'Which Context keys, secrets and credentials each installation may read (context.read, context.key). Changed with `aura grant ctx` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'grant: context.read, context.key', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'grants.home-private', class: 'domain-policy', decisions: ['D117'], index: { service: 'HomeResolver (homes)' },
+    title: 'Private Home access',
+    description: 'Which apps may mount a user\'s Private Home (home.private). Changed per app with the owner\'s approval. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'grant: home.private', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'runtimes.overrides', class: 'domain-policy', decisions: ['D117'], index: { service: 'ARI runtimes (runtimes)' },
+    title: 'Per-installation runtime overrides',
+    description: 'The runtime one installation runs in when it differs from the default (part of the runtimes record). Changed with `aura runtime` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'user:policy:runtimes overrides', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'apphost.manifest-hosts', class: 'domain-policy', decisions: ['D117'], index: { service: 'AppHostRegistry (app-hosts)' },
+    title: 'Manifest App Host names',
+    description: 'The App Host names apps declare in their manifest and the owner accepted. Changed by the app\'s install or update approval. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'apphost:manifest-hosts', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
+  },
+  {
+    id: 'apps.enabled', class: 'domain-policy', decisions: ['D117'], index: { service: 'AppManager (app-manager)' },
+    title: 'Enabled apps',
+    description: 'Which installed apps are enabled. Changed with `aura enable|disable app` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
+    type: 'record', default: null, source: 'record', record: 'os:app-enabled', restartRequired: false, change: 'fresh',
+    since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
   },
 ].map((o) => Object.freeze(o as SecurityOption)));
 
 export const securityOption = (id: string): SecurityOption | undefined => SECURITY_OPTIONS.find((o) => o.id === id);
+
+/** D117: stable control ids (`deploy.*`, `inv.*`, `<domain>.*`; the existing unprefixed ids stay). */
+export const SECURITY_CONTROL_ID = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/;
+
+/** D117: an entry's class; absent means `control` (back-compat). */
+export const securityEntryClass = (o: SecurityOption): SecurityEntryClass => o.class ?? 'control';
+
+/** D117: an enum's values, weakest to strictest (`order`, else `values`). */
+export const securityOrder = (o: SecurityOption): readonly string[] => o.order ?? o.values ?? [];
+
+/** D117 (Q3): the value a missing-after-setup, tampered or unreadable configuration means. */
+export function failClosedValue(o: SecurityOption): SecurityOptionValue {
+  if (o.failClosedFrom) return null;
+  if (o.failClosed !== undefined) return o.failClosed;
+  if (o.order?.length) return o.order[o.order.length - 1]!;
+  return o.secure !== undefined ? o.secure : o.default;
+}
+
+/** D117: an id or alias the registry knows (for `@security-control` annotations). */
+export function knownSecurityControlId(id: string): boolean {
+  return SECURITY_OPTIONS.some((o) => o.id === id || (o.aliases ?? []).includes(id));
+}
 
 /** The ids a policy record may hold. */
 export const POLICY_OPTION_IDS: readonly string[] = SECURITY_OPTIONS.filter((o) => o.source === 'policy').map((o) => o.id);
@@ -463,6 +783,12 @@ export interface EffectiveSecurityOption extends SecurityOption {
   invalidEnv?: true;
   /** `envStricterOnly`: a host value that was not applied (weaker than the stored value, or unknown). */
   envIgnored?: true;
+  /** D117: what the record, file or env holds when it is not what runs (env ignored, tamper). Filled from D117.9. */
+  configured?: SecurityOptionValue;
+  /** D117: the effective value is not `secure` (and not an open-by-decision default). Filled from D117.9. */
+  weakened?: true;
+  /** D117 (Q3): the configuration was missing after setup, tampered or unreadable, so `failClosed` runs. */
+  failedClosed?: 'missing' | 'tampered' | 'unreadable';
 }
 
 /** A `file` option's switch file, or null when it is missing or unreadable. */
@@ -480,6 +806,18 @@ export function resolveSecurityOptions(
   policy: SecurityPolicy,
   env: Record<string, string | undefined> = process.env,
   readFile: SecurityOptionFileReader = readDataFile,
+  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable' } = {},
+): EffectiveSecurityOption[] {
+  const resolved = resolveEach(policy, env, readFile);
+  if (!opts.failedClosed) return resolved;
+  // D117.5: the policy record is missing after setup, tampered or unreadable; `policy` holds the fail-closed values.
+  const why = opts.failedClosed;
+  return resolved.map((o) => (o.source === 'policy' && o.effectiveSource === 'policy'
+    ? { ...o, effectiveSource: `failed-closed (${why})`, failedClosed: why } : o));
+}
+
+function resolveEach(
+  policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {
     const writable = o.source === 'policy';
@@ -497,6 +835,7 @@ export function resolveSecurityOptions(
       if (o.values?.includes(v)) return { ...o, value: v, effectiveSource: `file /data/${o.file}`, writable };
     }
     if (o.source === 'reserved') return { ...o, value: o.default, effectiveSource: 'reserved', writable };
+    if (o.source === 'fixed') return { ...o, value: o.default, effectiveSource: 'fixed', writable };
     return { ...o, value: o.default, effectiveSource: 'default', writable };
   });
 }
@@ -505,7 +844,7 @@ export function resolveSecurityOptions(
 function stricterOnly(
   o: SecurityOption, policy: SecurityPolicy, env: Record<string, string | undefined>, writable: boolean,
 ): EffectiveSecurityOption {
-  const values = o.values ?? [];
+  const values = securityOrder(o);
   const stored = policy[o.id];
   const base = stored !== undefined && values.includes(stored as string)
     ? { ...o, value: stored as string, effectiveSource: 'policy', writable }

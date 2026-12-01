@@ -59,6 +59,14 @@ export interface AppInstallation {
    * Written only through `AppHostStore.setSetup` (compare-and-set).
    */
   setup?: InstallationSetupSummary;
+  /**
+   * D117.8 (owner OD5, RQ13): the type-review setting of this installation, owner-only and set at
+   * `fresh` like runAs (`aura admin app set-type-review`, future permission `app.type-review.set`, D124).
+   * Absent = off (the default). The kernel hands it to the start as `AURA_TERM_TYPE_REVIEW=1`
+   * (`installationEnv`), after every Context and infrastructure value, so nothing the app or its user
+   * sets replaces it. The System Terminal reads it (its type_text review dialog by default).
+   */
+  typeReview?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -109,11 +117,25 @@ export interface AppHostLabelTombstone {
 
 /** What the router learns from an exact label. */
 export type AppHostResolution =
-  | { status: 'active'; record: AppHostRecord; slot: AppHostSlotAssignment }
+  /** `embed`: an embed label (D104 apps.embed): the target's slot, framed for exactly this consumer. */
+  | { status: 'active'; record: AppHostRecord; slot: AppHostSlotAssignment; embed?: AppHostEmbedBinding }
   /** Keep-data uninstall: the route is inactive and the label stays held. */
   | { status: 'reserved'; record: AppHostRecord; slot: AppHostSlotAssignment }
   | { status: 'retired'; tombstone: AppHostLabelTombstone }
   | { status: 'unknown' };
+
+/**
+ * What an embed label (D104 `apps.embed`, owner decision 12) stands for: one
+ * consumer installation framing one target installation. The label is its own
+ * origin, so the consumer's frame has its own cookie jar and authorization
+ * context; it resolves to the target's existing slot-1 instance.
+ */
+export interface AppHostEmbedBinding {
+  targetAppId: string;
+  targetInstallationId: string;
+  consumerAppId: string;
+  consumerInstallationId: string;
+}
 
 export interface AllocateAppHostInput {
   installation: AppInstallation;
@@ -207,6 +229,8 @@ export interface AppHostHandoffClaim {
   embed?: AppHostEmbedClaim;
   /** A restricted, server-side read by another app (D104, `apps.view`). */
   view?: AppHostViewClaim;
+  /** A restricted sign-in for this app framed in another app's page (D104, `apps.embed`). */
+  appEmbed?: AppHostViewClaim;
   /** A sign-in to one manifest host of one instance (D11), never to the app. */
   host?: AppHostManifestClaim;
   iat: number;
@@ -214,7 +238,8 @@ export interface AppHostHandoffClaim {
 }
 
 /**
- * What a view cookie stands for (D104, `apps.view`): the consuming app, the
+ * What a delegated app-access cookie stands for (D104: the view cookie of
+ * `apps.view`, the app-embed cookie of `apps.embed`): the consuming app, the
  * installation it was granted as, and the grant's time. The router re-checks
  * that exact grant on every request, so a revoke or a new grant ends it.
  */
@@ -257,6 +282,8 @@ export interface AppHostCookiePayload {
   embed?: AppHostEmbedClaim;
   /** Present only on the restricted view cookie (D104), which has its own name. */
   view?: AppHostViewClaim;
+  /** Present only on the restricted app-embed cookie (D104 `apps.embed`), which has its own name. */
+  appEmbed?: AppHostViewClaim;
   /** Present only on a manifest host cookie, which has its own name and signature. */
   host?: AppHostManifestClaim;
   iat: number;

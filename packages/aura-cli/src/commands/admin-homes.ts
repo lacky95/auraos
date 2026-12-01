@@ -144,9 +144,9 @@ export function registerAdminHomes(admin: Command): void {
 
   homes
     .command('import <appId> <paths...>')
-    .description('Copy paths (relative to your home, e.g. .claude.json) from your Private Home into the app\'s App Home (Q15). A dry run unless --apply. Copies, never moves; never overwrites.')
+    .description('Copy selected paths (relative to your home, one resource each; never a whole home or .config) from your Private Home into the app\'s App Home (Q15). A dry run unless --apply. Copies, never moves; never overwrites.')
     .option('--apply', 'copy (asks for your password; the app must be stopped)')
-    .option('--personal', 'include personal logins (ssh keys, Claude/gh/glab credentials): the app can then act with them; a fresh login in the app is preferred (D66)')
+    .option('--personal', 'confirm: everything in your Private Home is personal; copy these selected items (required with --apply; a fresh login in the app is preferred, D66)')
     .option('--user <userId>', 'the user whose App Home (a user-scope app); default: you')
     .option('-o, --output <format>', 'json')
     .action(async (appId: string, paths: string[], opts: { apply?: boolean; personal?: boolean; user?: string; output?: string }) => {
@@ -155,7 +155,7 @@ export function registerAdminHomes(admin: Command): void {
       if (opts.output === 'json') { json(r); return; }
       console.log(table(r.items.map((i) => ({ PATH: i.path, ACTION: i.action, FILES: i.files, SIZE: size(i.bytes), 'LEFT OUT': i.skipped.length || '' }))));
       for (const i of r.items) for (const x of i.skipped.slice(0, 10)) warn(x);
-      if (r.items.some((i) => i.action === 'personal')) info('personal logins are left out; --personal copies them (prefer a fresh login in the app)');
+      if (r.items.some((i) => i.action === 'personal')) info('everything in your Private Home is personal: --apply --personal copies exactly these selected items');
       if (r.apply) ok(`copied ${r.copiedFiles} file(s), ${size(r.copiedBytes)} into the ${r.kind} App Home`);
       else info(`dry run: ${r.copiedFiles} file(s), ${size(r.copiedBytes)} would be copied; add --apply to copy`);
     });

@@ -4,6 +4,7 @@
 // `relay-strict` is a D64 registry option, handed to an app only when strict.
 //
 //   pnpm --filter @aura/core build && node --test test/relay-claim.test.mjs
+// @security-test relay-strict
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

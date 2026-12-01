@@ -9,7 +9,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { createAppHostRouter } from '../server/app-hosts.mjs';
 import { createAppHostAuth } from '../server/app-host-auth.mjs';
-import { manifestHostLabel, manifestHostReadings, resolveManifestHost } from '../server/manifest-hosts.mjs';
+import { MANIFEST_HOST_SIGN_IN_ROLES, manifestHostLabel, manifestHostReadings, manifestHostSignInAllowed, resolveManifestHost } from '../server/manifest-hosts.mjs';
 import { setAccessPolicy } from './helpers/accessPolicy.ts';
 
 // App Host routing and its own checks, not the access policy (that is access-enforce.test.ts): these ran in
@@ -69,6 +69,8 @@ const manifest = (hosts: any[]) => ({
 
 let apps: any[];
 let liveSessions: Set<string>;
+/** The session record's role per sid (default the owner): what the real sessionLive answers. */
+let roles: Record<string, string>;
 const registry = {
   resolveLabel: async (label: string) => {
     const slot = slots.find((s) => s.label === label);
@@ -76,7 +78,7 @@ const registry = {
   },
   listForApp: async (appId: string) => (appId === APP_ID ? [record()] : []),
 };
-const svc = { registry, sessionLive: async (sid: string) => liveSessions.has(sid) };
+const svc = { registry, sessionLive: async (sid: string) => (liveSessions.has(sid) ? { role: roles[sid] ?? 'owner' } : false) };
 
 const auth = createAppHostAuth({ secret: Buffer.alloc(32, 9) });
 const env = { AURA_DESKTOP_HOSTS: BASE };
@@ -99,6 +101,7 @@ beforeEach(() => {
     instances: [live('io.acme.board'), live('io.acme.board-2')],
   }];
   liveSessions = new Set(['sess-1']);
+  roles = {};
   seen.length = 0;
   sidecarCalls.length = 0;
 });
@@ -359,4 +362,73 @@ test('a container app\'s host may name a port in its own container', async () =>
   // Dialled at aura-<instance>:4004 (not resolvable here): never refused as another app's port.
   assert.doesNotMatch(r.body, /port its app may not serve/);
   assert.notEqual(r.status, 404);
+});
+
+test('an instance whose network is unknown is refused a host port, like a PRoot one (item 5: fail closed)', async () => {
+  apps[0].instances = apps[0].instances.map((i: any) => ({ ...i, upstreamNetwork: null }));
+  apps[0].manifest.hosts.push({ name: 'boardpeek', port: 4004 });
+  const peek = `boardpeek--${BASE}`;
+  const cookie = await signIn(peek, { aud: `http://${peek}`, label: 'boardpeek', host: { name: 'boardpeek', instanceId: 'io.acme.board' } });
+  const r = await get(peek, '/', { cookie });
+  assert.equal(r.status, 404);
+  assert.match(r.body, /port its app may not serve/);
+  assert.match(await upgrade(peek, '/ws', { cookie, origin: `http://${peek}` }), /^HTTP\/1\.1 404/);
+  assert.equal(seen.length, 0);
+});
+
+test('an open manifest-host socket ends when its sign-in is revoked, with no restart (item 5, M4)', async () => {
+  // An upstream that keeps the socket open after the 101.
+  const held = http.createServer();
+  held.on('upgrade', (_req, s) => { s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'); });
+  const heldPort = await listen(held);
+  apps[0].instances = apps[0].instances.map((i: any) => ({ ...i, upstreamNetwork: 'bridge', upstreamHost: '127.0.0.1' }));
+  apps[0].manifest.hosts.push({ name: 'boardlive', port: heldPort });
+  const host = `boardlive--${BASE}`;
+  const cookie = await signIn(host, { aud: `http://${host}`, label: 'boardlive', host: { name: 'boardlive', instanceId: 'io.acme.board' } });
+  // The access observer, as the shell installs it: who the socket was let in as, and the session follow (streamSession).
+  const BRIDGE = Symbol.for('aura.access');
+  const prev = (globalThis as any)[BRIDGE];
+  let revoke: (() => void) | null = null;
+  (globalThis as any)[BRIDGE] = {
+    identify: () => ({ principal: { kind: 'user', userId: 'default', sid: 'sess-1' }, via: 'app-host' }),
+    decideSurface: async () => ({ outcome: 'allow', reason: 'owner' }),
+    followSession: (_p: unknown, end: () => void) => { revoke = end; return { stop() { revoke = null; } }; },
+  };
+  try {
+    const sock = net.connect(port, '127.0.0.1');
+    let buf = '';
+    let closed = false;
+    sock.on('data', (d) => { buf += d; });
+    sock.on('close', () => { closed = true; });
+    sock.on('error', () => {});
+    sock.write(`GET /ws HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: ${cookie}\r\nOrigin: http://${host}\r\n\r\n`);
+    for (let i = 0; i < 50 && !(buf.includes('101') && revoke); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.match(buf, /^HTTP\/1\.1 101/);
+    assert.equal(typeof revoke, 'function', 'the socket follows its sign-in');
+    assert.equal(closed, false);
+    liveSessions.clear();
+    revoke!();
+    for (let i = 0; i < 50 && !closed; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(closed, true, 'revoking the session closes the open socket');
+    sock.destroy();
+  } finally {
+    (globalThis as any)[BRIDGE] = prev;
+    held.closeAllConnections?.();
+    held.close();
+  }
+});
+
+test('owner only for the alpha: a member\'s sign-in never opens a manifest host, by request or socket', async () => {
+  assert.deepEqual([...MANIFEST_HOST_SIGN_IN_ROLES], ['owner'], 'one policy: member support adds a role here');
+  assert.equal(manifestHostSignInAllowed('owner'), true);
+  for (const role of ['member', undefined, '', 'Owner']) assert.equal(manifestHostSignInAllowed(role), false, String(role));
+  // A member's cookie for its own host and instance (the issuer refuses one; this is the router's own check).
+  roles['sess-m'] = 'member';
+  liveSessions.add('sess-m');
+  const cookie = await signIn(SIDE_HOST, { userId: 'member-1', sid: 'sess-m' });
+  assert.equal((await get(SIDE_HOST, '/', { cookie })).status, 403);
+  assert.match(await upgrade(SIDE_HOST, '/ws', { cookie, origin: SIDE_ORIGIN }), /^HTTP\/1\.1 403/);
+  assert.equal(seen.length, 0, 'nothing reached the sidecar');
+  // The owner's sign-in on the same host is served.
+  assert.equal((await get(SIDE_HOST, '/', { cookie: await signIn() })).status, 200);
 });

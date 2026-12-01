@@ -390,8 +390,9 @@ COPY os/toolchain-path.sh /etc/profile.d/aura-toolchain.sh
 # must still land in the USER's home.
 #
 # Symlinks rather than compose `volume-subpath` mounts: a subpath mount fails
-# on a first boot when the dir doesn't exist yet. The CMD creates both dirs
-# before anything reads HOME.
+# on a first boot when the dir doesn't exist yet. The CMD creates the master's
+# dir before anything reads HOME; the user's Private Home is created by the
+# kernel Home Resolver as its user (D65, D70), never here as root.
 ENV HOME=/home/master
 
 # Corepack caches the pnpm binary under $HOME. The image already baked one

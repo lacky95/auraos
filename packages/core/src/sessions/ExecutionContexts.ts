@@ -33,9 +33,9 @@ import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts
 
 /**
  * Seed a Private Home from os/home-seed (homeSeed.ts): the onboarding
- * AGENTS.md and whatever convention files and optional client adapters the
- * seed ships (D96: the core copies files, it never reads or depends on a
- * product's format). Only missing files are copied, as the home's owner
+ * AGENTS.md and whatever convention files the seed ships (D96: the core
+ * copies files, it never reads or depends on a product's format; the
+ * distribution ships no product adapter). Only missing files are copied, as the home's owner
  * (`seedHomeAs`); an existing ~/AGENTS.md gets new marked sections appended
  * once. Only Private Homes are seeded (D65): App Homes start empty (Q15),
  * and the master home is the OS's own.
@@ -84,6 +84,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     const user = inst.owner ?? (inst.inPool ? this.lifecycle.poolHome(instanceId) || undefined : undefined);
     const { env } = await grantedContextEnv({
       appId: inst.appId, declared: manifest.context, ...(user ? { userId: user } : {}), instanceId,
+      keyGrants: false,  // D120: Context key grants never reach a sidecar
     }, this.context, 'sidecar-env');
     return { env, known };
   }
@@ -298,6 +299,8 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     return inst ? {
       installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
       ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
+      // D117.8 (X9): an invalid value means review on; only absent or false is off.
+      ...(inst.typeReview !== undefined && inst.typeReview !== false ? { typeReview: true } : {}),
     } : null;
   }
 

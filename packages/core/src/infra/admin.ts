@@ -18,6 +18,8 @@ import { loadOsInfra } from './osInfra.js';
 import { dataRootOf, renderDigest } from './propagate.js';
 import { credentialResolver, systemKeyFor, type InfraCredential } from './credentials.js';
 import { reloadInfrastructure } from './kernel.js';
+import { noteValidatedInfra } from './validated.js';
+import { getAuthServices } from '../auth/services.js';
 
 export class InfraAdminError extends Error {
   constructor(readonly code: 'invalid-config' | 'invalid-request' | 'no-such-ref' | 'policy-in-config', message: string, readonly errors: Array<{ path: string; message: string }> = []) {
@@ -143,6 +145,8 @@ export async function applyInfra(sub: InfraSubmission, o: { dataDir?: string } =
   if (changed) osi.store.writeStore(dir, staged);
   const r = osi.render.applyGenerated(dir) as { digest: string | null; changed: boolean };
   const st = reloadInfrastructure();
+  // D117 OD3: the applied render, if intact, is the new last known valid config.
+  try { await noteValidatedInfra(getAuthServices().infraValidated, dataDir); } catch (err) { st.issues.push(`last valid config not recorded: ${(err as Error).message}`); }
   return { changed: changed || r.changed, configDigest: staged.digest, renderDigest: r.digest, restartRequired: st.restartRequired, issues: st.issues, diff };
 }
 

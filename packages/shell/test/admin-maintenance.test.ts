@@ -263,3 +263,26 @@ test('no customer app id in shell code (at.oebb.*)', () => {
   walk(join(root, 'server'));
   assert.deepEqual(hits, []);
 });
+
+// D112 (owner decision 9 A): the interface execution trail is an owner view. The request
+// GET /api/admin/audit?stream=interface makes (pages/api/admin/audit.ts): an app gets an
+// approval to ask for and no entries, anonymous 401, a delegated principal and a member 403.
+test('the interface audit stream is owner-only: anonymous, an app\'s token and a delegated principal get no entries', async () => {
+  const req: AdminRequest = { action: 'admin.read', payload: { view: 'audit', stream: 'interface', limit: 100 }, level: 'session', title: 'Show the audit trail' };
+  const rule = ROUTE_ACCESS_MANIFEST.routes['/api/admin/audit']!.methods!['GET']!;
+  assert.equal((rule as { delegable?: boolean }).delegable, undefined, 'never delegable');
+  assert.equal(rule.target, 'app', 'an owner-managed rule (ownerManages)');
+  assert.ok(!rule.allow.includes('public' as never), 'never public');
+  const body = async (r: unknown) => (r instanceof Response ? { status: r.status, json: await r.json() as Record<string, unknown> } : null);
+  caller = { kind: 'anonymous', verification: 'none' } as never;
+  assert.equal((await body(await ownerAction(ctx(), req, deps())))?.status, 401);
+  caller = { kind: 'instance', appId: 'com.example.chat', instanceId: 'com.example.chat-1', userId: 'default', verification: 'verified' };
+  const app = await body(await ownerAction(ctx(), req, deps()));
+  assert.equal(app?.status, 202, 'an app asks the owner');
+  assert.equal(app?.json['entries'], undefined, 'and reads nothing');
+  caller = { ...caller, delegation: { provider: 'com.aura.aurashelld', providerInstanceId: 'com.aura.aurashelld-1', permission: 'interface.use:com.aura.aurashelld/shell', operation: 'tools/call:list_windows' } } as CallerPrincipal;
+  assert.deepEqual(await body(await ownerAction(ctx(), req, deps())), { status: 403, json: { error: 'not-delegable' } });
+  assert.equal([...store.records.values()].filter((r) => r.requester && JSON.stringify(r.requester).includes('aurashelld')).length, 0, 'no approval asked on a delegated call');
+  caller = { kind: 'instance', appId: 'com.example.chat', instanceId: 'com.example.chat-2', userId: 'member1', verification: 'verified' };
+  assert.equal((await body(await ownerAction(ctx(), req, deps())))?.status, 403);
+});

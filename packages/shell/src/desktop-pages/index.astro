@@ -3558,23 +3558,38 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   // close, reload, rename, launching into a workspace — and the workspace
   // operations, routed through workspaceClient so this page stays the single
   // writer of that state and the MCP never races the browser on the KV blob.
-  const needView = (raw: unknown): AppView => {
+  // D112 (P3/P4): a command the server dispatched for an app acting through an
+  // interface grant carries its `constraint` (lib/uiCommandBroker.ts, server-set):
+  // a protected app's window is refused by this page's own view table, whatever
+  // id the caller named, and so is starting a protected app.
+  type UiConstraint = { protectedApps?: unknown };
+  const protectedBy = (constraint: unknown, appId: string): boolean => {
+    const list = (constraint as UiConstraint | undefined)?.protectedApps;
+    return Array.isArray(list) && list.includes(appId);
+  };
+  const needView = (raw: unknown, constraint?: unknown): AppView => {
     const id = String(raw ?? '');
     const v = views.find((x) => x.viewId === id);
     if (!v) throw new Error(`no window "${id}" is open`);
+    if (constraint !== undefined && (typeof constraint !== 'object' || constraint === null || protectedBy(constraint, v.appId))) {
+      throw new Error('this window is not available through an interface grant');
+    }
     return v;
   };
   const ownerOf = (viewId: string) =>
     workspaceClient.getCached()?.workspaces.find((w) => w.members.includes(viewId)) ?? null;
 
-  registerUiCommand('launchApp', async ({ appId, workspaceId }) => {
+  registerUiCommand('launchApp', async ({ appId, workspaceId, constraint }) => {
     if (typeof appId !== 'string' || !appId) throw new Error('appId required');
+    if (constraint !== undefined && (typeof constraint !== 'object' || constraint === null || protectedBy(constraint, appId))) {
+      throw new Error('this app cannot be started through an interface grant');
+    }
     const wsId = typeof workspaceId === 'string' && workspaceId ? workspaceId : undefined;
     await (window as any).auraLaunchApp(appId, wsId ? { workspaceId: wsId } : undefined);
     return { launched: appId, workspaceId: wsId ?? workspaceClient.getCached()?.activeWorkspaceId ?? null };
   });
-  registerUiCommand('focusWindow', async ({ viewId }) => {
-    const v = needView(viewId);
+  registerUiCommand('focusWindow', async ({ viewId, constraint }) => {
+    const v = needView(viewId, constraint);
     const ws = workspaceClient.getCached();
     const owner = ownerOf(v.viewId);
     // Bring the owning workspace forward first, exactly like focusInstance.
@@ -3582,10 +3597,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     focusView_(v.viewId);
     return { viewId: v.viewId, workspaceId: owner?.id ?? ws?.activeWorkspaceId ?? null };
   });
-  registerUiCommand('closeWindow',  ({ viewId }) => { const v = needView(viewId); closeView_(v.viewId);   return { closed: v.viewId }; });
-  registerUiCommand('reloadWindow', ({ viewId }) => { const v = needView(viewId); refreshView_(v.viewId); return { reloaded: v.viewId }; });
-  registerUiCommand('renameWindow', ({ viewId, name }) => {
-    const v = needView(viewId);
+  registerUiCommand('closeWindow',  ({ viewId, constraint }) => { const v = needView(viewId, constraint); closeView_(v.viewId);   return { closed: v.viewId }; });
+  registerUiCommand('reloadWindow', ({ viewId, constraint }) => { const v = needView(viewId, constraint); refreshView_(v.viewId); return { reloaded: v.viewId }; });
+  registerUiCommand('renameWindow', ({ viewId, name, constraint }) => {
+    const v = needView(viewId, constraint);
     return { viewId: v.viewId, name: setWindowName(v.viewId, typeof name === 'string' ? name : '') };
   });
   registerUiCommand('switchWorkspace', async ({ workspaceId }) => {
@@ -3604,7 +3619,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const w = await workspaceClient.createWorkspace(typeof name === 'string' && name.trim() ? name.trim() : undefined);
     return { workspace: { id: w.id, name: w.name, layoutId: w.layoutId } };
   });
-  registerUiCommand('lockScreen', ({ mode }) => {
+  registerUiCommand('lockScreen', ({ mode, constraint }) => {
+    if (constraint !== undefined && mode !== 'on') throw new Error('only locking the screen is available through an interface grant');
     const w = window as { auraLockScreen?: () => void; auraUnlockScreen?: () => void; auraLockScreenActive?: () => boolean };
     if (mode === 'on') w.auraLockScreen?.(); else w.auraUnlockScreen?.();
     return { locked: w.auraLockScreenActive?.() ?? null };

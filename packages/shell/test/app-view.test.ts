@@ -78,6 +78,7 @@ const view = createAppView({
   installation: async (id) => installations[id] ?? null,
   grant: async () => grantRec,
   ownerLive: async (u) => ownerOk && u === 'default',
+  labels: async () => [],
 });
 
 let nowMs = 1_000_000;

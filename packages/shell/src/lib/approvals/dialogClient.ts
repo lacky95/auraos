@@ -8,6 +8,12 @@
  * wrong password and a cancel look the same. The one exception is the
  * owner's own words typed with a Deny (D102 denial feedback): they are the
  * owner's deliberate message to the requester and grant nothing.
+ *
+ * D112: an approval whose display has `choices` (an `interface.grant`) shows
+ * one checkbox per requested item, all ticked (untick only, never add), and
+ * an expiry dropdown; Approve needs one item left, and the approve request
+ * carries `choice` (`choiceOf`). The server validates it against the record
+ * again: this is a convenience, never the check.
  */
 
 /** The owner's view of a pending approval (lib/approvals/service.ts `ownerView`). */
@@ -29,6 +35,8 @@ export interface ApprovalDialogView {
     explanation?: { format: 'markdown'; text: string };
     /** The exact change (a patch activation), shown collapsed. */
     diff?: string;
+    /** D112: the owner's choices (server-built; core `ApprovalChoices`). */
+    choices?: DialogChoices;
   };
   appId: string | null;
   /** The app "Deny and block" would block (L4), or null: no block offered. */
@@ -37,11 +45,37 @@ export interface ApprovalDialogView {
   freshVia: 'password' | 'operator';
 }
 
+/** The expiry options the dialog knows (core `EXPIRY_OPTIONS`), with their labels in the owner's wording. */
+export const EXPIRY_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  '15m': '15 minutes', '1h': '1 hour', '24h': '24 hours', '7d': '7 days', '30d': '30 days', '90d': '90 days',
+  never: 'Never', custom: 'Custom (date and time)',
+});
+
+export interface DialogChoices {
+  items?: Array<{ id: string; label: string; hint?: string }>;
+  expiry?: { options: string[]; default: string };
+}
+
 export type ApprovalWaiterKind = 'approval' | 'confirm';
 export type ApprovalOutcome = 'approved' | 'denied' | 'expired' | 'cancelled' | 'unavailable';
 
-/** Approve stays disabled this long after the dialog appears (5.10 "No accidental approval"). */
-export const APPROVE_DELAY_MS = 1500;
+/**
+ * The dialog guards (5.10 "No accidental approval"; owner, 2026-11-29), from
+ * the moment a request is shown and again for every new request: for
+ * KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into its
+ * fields, Esc), and for POINTER_GUARD_MS clicks and taps on its buttons.
+ * Approve takes a click or tap once the pointer guard is over (owner,
+ * 2026-11-29), a key only once the keyboard guard is over; its label counts
+ * the keyboard guard down. Someone still typing elsewhere can't answer a
+ * dialog that pops up under their keystrokes.
+ */
+export const KEYBOARD_GUARD_MS = 3000;
+export const POINTER_GUARD_MS = 1000;
+
+/** Approve's label: `APPROVE (3)` … `APPROVE (1)` while the keyboard guard runs (no key reaches it), then `APPROVE`. */
+export function approveLabel(leftMs: number): string {
+  return leftMs > 0 ? `APPROVE (${Math.ceil(leftMs / 1000)})` : 'APPROVE';
+}
 
 export const APPROVAL_ID_RE = /^apr_[A-Za-z0-9_-]{22}$/;
 
@@ -54,6 +88,7 @@ export function parseApprovalView(x: unknown, protocol = 'https:'): ApprovalDial
   if (v['level'] !== 'session' && v['level'] !== 'fresh') return null;
   if (typeof v['state'] !== 'string' || typeof v['expiresAt'] !== 'number' || typeof v['action'] !== 'string') return null;
   if (!d || typeof d['title'] !== 'string' || typeof d['requestedBy'] !== 'string' || !Array.isArray(d['details'])) return null;
+  const choices = parseChoices(d['choices']);
   return {
     id: v['id'], action: v['action'], level: v['level'], state: v['state'] as ApprovalDialogView['state'], expiresAt: v['expiresAt'],
     class: v['class'] === 'deferrable' ? 'deferrable' : 'forced',
@@ -65,6 +100,7 @@ export function parseApprovalView(x: unknown, protocol = 'https:'): ApprovalDial
       ...(Array.isArray(d['highRisk']) ? { highRisk: parseRisks(d['highRisk']) } : {}),
       ...(explanationOf(d['explanation']) ? { explanation: explanationOf(d['explanation'])! } : {}),
       ...(typeof d['diff'] === 'string' && d['diff'] ? { diff: d['diff'] } : {}),
+      ...(choices ? { choices } : {}),
     },
     appId: typeof v['appId'] === 'string' ? v['appId'] : null,
     blockable: typeof v['blockable'] === 'string' ? v['blockable'] : null,
@@ -84,6 +120,64 @@ function parseRisks(x: unknown[]): Array<{ item: string; why: string; added: boo
     const o = r as Record<string, unknown> | null;
     return o && typeof o['item'] === 'string' && typeof o['why'] === 'string' ? [{ item: o['item'], why: o['why'], added: o['added'] === true }] : [];
   });
+}
+
+/**
+ * The well-formed choices of a view, or undefined. Items need an id and a
+ * label; the expiry only options the dialog knows, with a default among them.
+ */
+export function parseChoices(x: unknown): DialogChoices | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const c = x as Record<string, unknown>;
+  const out: DialogChoices = {};
+  if (Array.isArray(c['items'])) {
+    const items = c['items'].flatMap((i) => {
+      const o = i as Record<string, unknown> | null;
+      if (!o || typeof o['id'] !== 'string' || !o['id'] || typeof o['label'] !== 'string') return [];
+      return [{ id: o['id'], label: o['label'], ...(typeof o['hint'] === 'string' ? { hint: o['hint'] } : {}) }];
+    });
+    out.items = [...new Map(items.map((i) => [i.id, i])).values()];
+  }
+  const e = c['expiry'] as Record<string, unknown> | undefined;
+  if (e && Array.isArray(e['options'])) {
+    const options = e['options'].filter((o): o is string => typeof o === 'string' && o in EXPIRY_LABELS);
+    const def = typeof e['default'] === 'string' && options.includes(e['default']) ? e['default'] : options[0];
+    if (options.length && def) out.expiry = { options, default: def };
+  }
+  return out.items || out.expiry ? out : undefined;
+}
+
+/** A `datetime-local` value (the owner's local time) as ms since the epoch, or null. */
+export function customExpiryAt(value: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return null;
+  const at = new Date(value).getTime();
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * The approve request's `choice` from what the owner ticked and picked, or
+ * an error text for the dialog. Only ids the view offered are sent.
+ */
+export function choiceOf(
+  choices: DialogChoices, ticked: readonly string[], option: string, custom: string,
+): { choice: { items?: string[]; expiry?: { option: string; at?: number } } } | { error: string } {
+  const choice: { items?: string[]; expiry?: { option: string; at?: number } } = {};
+  if (choices.items) {
+    const offered = new Set(choices.items.map((i) => i.id));
+    const items = ticked.filter((t) => offered.has(t));
+    if (items.length === 0) return { error: 'Tick at least one tool to approve this.' };
+    choice.items = items;
+  }
+  if (choices.expiry) {
+    if (!choices.expiry.options.includes(option)) return { error: 'Choose when this ends.' };
+    if (option === 'custom') {
+      const at = customExpiryAt(custom);
+      if (at === null) return { error: 'Enter the date and time it ends.' };
+      if (at <= Date.now()) return { error: 'That date and time is in the past.' };
+      choice.expiry = { option, at };
+    } else choice.expiry = { option };
+  }
+  return { choice };
 }
 
 /**
@@ -159,6 +253,18 @@ export function decisionErrorText(error: string | undefined, approvalId: string)
     case 'store-failed': return 'AuraOS could not keep the secret. Try again.';
     case 'not-deferrable': return 'This request must be decided now.';
     case 'stale': return 'This request is no longer valid and was cancelled.';
+    // D112: the server's check of the tools and the expiry.
+    case 'items-required': return 'Tick at least one tool to approve this.';
+    case 'item-not-requested': case 'invalid-items': return 'Only the requested tools can be approved; adding one needs a new request.';
+    case 'invalid-expiry': return 'Choose when this ends.';
+    case 'expiry-in-past': return 'The end must be at least a minute from now.';
+    case 'binding-changed': return 'An app was reinstalled since it asked. It has to ask again.';
+    case 'tool-not-offered': return 'A ticked tool is no longer offered. The app has to ask again.';
+    case 'interface-undeclared': return 'The app no longer declares this interface.';
+    case 'not-delegable': return 'This interface can no longer be granted.';
+    case 'interface-grants-disabled': return 'Interface grants are switched off in the security options.';
+    case 'provider-tools-unavailable': return 'AuraOS could not read the provider\'s tools. Try again.';
+    case 'grant-failed': case 'grants-unavailable': return 'AuraOS could not store the grant. Try again.';
     default: return 'That did not work. Try again.';
   }
 }

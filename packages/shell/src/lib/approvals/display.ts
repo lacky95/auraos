@@ -8,9 +8,12 @@
  * approval is created and where it is consumed, so the hashes can only match
  * for the same request.
  */
-import { isCredentialName, normaliseInject, SENSITIVE_APPS } from '@aura/core';
+import { EXPIRY_OPTIONS, isCredentialName, normaliseInject, SENSITIVE_APPS } from '@aura/core';
 import { visibleText } from './visibleText.ts';
-import type { ApprovalDisplay, ApprovalExplanation, ApprovalLevel, ApprovalRequester, ApprovalRisk, InstallBinding, PermissionDiff } from '@aura/core';
+import type {
+  ApprovalChoiceItem, ApprovalDisplay, ApprovalExplanation, ApprovalLevel, ApprovalRequester, ApprovalRisk, ExpiryOption, InstallBinding,
+  InterfaceGrantAsk, PermissionDiff,
+} from '@aura/core';
 
 /** Tools and permissions that hand over the host or its container runtime: `fresh` (5.10). */
 const RISKY_TOOLS: ReadonlySet<string> = new Set(['docker', '*']);
@@ -371,5 +374,113 @@ export function appViewDisplay(ask: AppViewAsk, consumerName: string, targetName
       `aura revoke perms ${ask.consumer} apps.view --target ${ask.target}`,
     ],
     requestedBy,
+  };
+}
+
+/**
+ * What the dialog says for `apps.embed` (D104): the consequence of framing in
+ * plain words. Same ask shape as `apps.view` (one consumer installation, one
+ * target installation).
+ */
+export function appEmbedDisplay(ask: AppViewAsk, consumerName: string, targetName: string, requestedBy: string): ApprovalDisplay {
+  const named = (name: string, id: string) => (name === id ? id : `${name} (${id})`);
+  return {
+    title: `Let ${consumerName} show ${targetName} inside it`,
+    details: [
+      `Shows: ${named(targetName, ask.target)}, framed inside ${named(consumerName, ask.consumer)}'s window. You use it there as in its own window, signed in as you.`,
+      `${consumerName} can't read or change what the frame shows, its data or your sign-in: the two stay separate sites. It decides where the frame sits and how big it is.`,
+      `${targetName} allowed this itself (composition.embed in its manifest). AuraOS never shows its own dialogs inside the frame.`,
+      'It lasts until you revoke it (Settings → Apps → Access, or):',
+      `aura revoke perms ${ask.consumer} apps.embed --target ${ask.target}`,
+    ],
+    requestedBy,
+  };
+}
+
+// ── interface.grant (D112) ──────────────────────────────────────────────────
+
+/** A tool the provider offers, as its live `tools/list` names it (only what the dialog shows). */
+export interface ProviderTool {
+  name: string;
+  title?: string;
+  /** MCP tool annotations as the provider sent them; only `=== true` hints are read. */
+  annotations?: Readonly<Record<string, unknown>>;
+}
+
+/** The expiry the dialog preselects, and the one `aura approve` uses without `--expires`. */
+export const DEFAULT_GRANT_EXPIRY: ExpiryOption = '24h';
+
+/**
+ * The fixed warning for an owner-agent interface (D112 §4, owner wording):
+ * server text, shown first as a high-risk item, never the provider's words.
+ */
+export const OWNER_AGENT_GRANT_RISK: ApprovalRisk = {
+  item: 'This app can control your desktop as you',
+  why: 'Limited to the tools you tick, until it expires or you revoke it in Settings → Users & Identities → Interface grants. '
+    + 'Terminal sessions and shell commands are never included.',
+  added: true,
+};
+
+/** A server-built word about a tool, from its MCP annotations only (never its description). */
+export function toolHint(t: ProviderTool | undefined): string | undefined {
+  if (t?.annotations?.readOnlyHint === true) return 'read-only';
+  if (t?.annotations?.destructiveHint === true) return 'destructive';
+  return t ? 'changes things' : undefined;
+}
+
+/** The checkbox items: one per requested tool, all ticked; the label is the tool's title, else its name. */
+export function interfaceGrantItems(tools: readonly string[], offered: readonly ProviderTool[]): ApprovalChoiceItem[] {
+  const byName = new Map(offered.map((t) => [t.name, t]));
+  return tools.map((name) => {
+    const t = byName.get(name);
+    const title = typeof t?.title === 'string' ? requesterReason(t.title) : undefined;
+    const hint = toolHint(t);
+    return { id: name, label: clip(title && title !== name ? `${title} (${name})` : name, 160), ...(hint ? { hint } : {}) };
+  });
+}
+
+/** When a grant ends, as the dialog and the audit say it. */
+export const expiryText = (expiresAt: number | null | undefined): string =>
+  expiresAt === null || expiresAt === undefined ? 'never' : new Date(expiresAt).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+export interface InterfaceGrantNames {
+  consumer: string;
+  provider: string;
+  /** The interface's registry description, if any (the provider's words: shown as the labelled reason). */
+  description?: string;
+}
+
+/**
+ * What the dialog says for an `interface.grant`: the verified consumer, the
+ * provider and its installation, the interface, the fixed warning for an
+ * owner-agent interface, a grant it replaces, and the choices (the requested
+ * tools as checkboxes, the expiry dropdown). Built only from the ask and the
+ * provider's live tool list.
+ */
+export function interfaceGrantDisplay(
+  ask: InterfaceGrantAsk, names: InterfaceGrantNames, offered: readonly ProviderTool[], requestedBy: string,
+  opts: { ownerAgent: boolean; replaces?: { tools: readonly string[]; expiresAt: number | null | undefined } | null; reason?: string },
+): ApprovalDisplay {
+  const label = (name: string, id: string) => (name === id ? id : `${name} (${id})`);
+  const details = [
+    `App: ${label(names.consumer, ask.consumer)}, installation ${ask.consumerInstallationId}`,
+    `Interface: ${ask.interface} of ${label(names.provider, ask.provider)}, installation ${ask.providerInstallationId}`,
+    `Tools requested: ${ask.tools.length}. Untick what it should not get; it can never get more without a new approval.`,
+    'It acts as itself, never as you: no password, login or token of yours reaches it.',
+  ];
+  if (opts.replaces) {
+    details.push(clip(`Replaces its current grant: tools ${list(opts.replaces.tools)}; expires ${expiryText(opts.replaces.expiresAt)}`));
+  }
+  const reason = [opts.reason, names.description ? `Interface: ${names.description}` : undefined].filter(Boolean).join(' · ');
+  return {
+    title: clip(`Allow ${names.consumer} to use ${names.provider} (${ask.interface})`),
+    details: details.map((d) => clip(d)),
+    requestedBy,
+    ...(opts.ownerAgent ? { highRisk: [OWNER_AGENT_GRANT_RISK] } : {}),
+    ...(reason ? { reason: requesterReason(reason)! } : {}),
+    choices: {
+      items: interfaceGrantItems(ask.tools, offered),
+      expiry: { options: EXPIRY_OPTIONS, default: DEFAULT_GRANT_EXPIRY },
+    },
   };
 }

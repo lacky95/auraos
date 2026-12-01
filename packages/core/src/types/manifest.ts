@@ -121,6 +121,15 @@ export const BUILTIN_PERMISSIONS = [
    */
   'apps.view',
   /**
+   * Show ANOTHER app's UI framed in this app's page, where the user works in
+   * it as in its own window (D104, app composition): `osClient.apps.embed(...)`
+   * from the page. Declaring it only REQUESTS it: the owner grants it per
+   * target app (one click). The target must opt in (`composition.embed:
+   * "allow"`); never a system app, an owner agent or an app that shows
+   * Terminal sessions. This app never reaches the frame's DOM or credentials.
+   */
+  'apps.embed',
+  /**
    * Have the OS start sidecar containers for this app from its `services[]`
    * templates (`POST /api/instances/:id/sidecars`, `osSidecars()` in the
    * SDK), plus list / delete / exec / logs on them. No docker tool needed.
@@ -284,6 +293,8 @@ export function kindProtocol(kind: string): string {
 
 /** Interface names are app-local; the globally unique ref is `<appId>/<name>`. */
 const INTERFACE_NAME_RE = /^[a-z][a-z0-9-]*$/;
+/** An MCP tool name (MCP spec): as auth GrantStore `INTERFACE_TOOL_RE`. */
+const INTERFACE_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
 /** Kinds whose `address` is a path on the providing app's own server: every http and ws kind but `http/host`. */
 export const INTERFACE_PATH_KINDS = new Set<string>(INTERFACE_KINDS.filter((k) => kindTransport(k) !== 'os' && k !== 'http/host'));
@@ -311,11 +322,29 @@ export const ProvidedInterfaceSchema = z.object({
   /** Pointer to a schema doc (app-relative path or URL). Descriptive only. */
   schema: z.string().optional(),
   /**
-   * Permission a consumer will be REQUIRED to hold once grants land. Advisory
-   * today: surfaced in discovery and the Settings panel, never enforced.
+   * Advisory only: surfaced in discovery and the Settings panel, never
+   * enforced, and it grants nothing. A protected interface is reached through
+   * an `interface.use` grant (D112, `delegation` below), not through this.
    */
   permission: z.string().optional(),
+  /**
+   * D112: this interface may be granted to other apps (`interface.use`), on
+   * the owner's password approval with an explicit tool list. Only on
+   * `http/mcp`. Present means the provider attests that it answers only calls
+   * the shell relays and carries the shell's relay note on every onward OS
+   * call it makes for such a caller (app-sdk `relay-context`). Absent (the
+   * default): never grantable, whatever else the manifest says.
+   *   never  tools no grant may include (enforced at request, approval and
+   *          runtime); a provider can only restrict, never widen, the
+   *          kernel's rules
+   */
+  delegation: z.object({
+    never: z.array(z.string().regex(INTERFACE_TOOL_NAME_RE, { message: 'a tool name is 1–128 letters, digits, _ - or .' })).default([]),
+  }).strict().optional(),
 }).refine(
+  (i) => i.delegation === undefined || i.kind === 'http/mcp',
+  { message: 'delegation is only for http/mcp interfaces (tool allowlists are MCP only)', path: ['delegation'] },
+).refine(
   (i) => i.kind !== 'http/host',
   { message: "http/host is not declared in provides — declare the app host in the manifest's hosts[]", path: ['kind'] },
 ).refine(
@@ -400,9 +429,15 @@ const appRelativePath = z.string().min(1).refine(
  * API for the user (`allow`, the default) or not (`deny`). Requests that do
  * come carry `x-aura-access: view` (and `x-aura-access-by: <app id>`), so the
  * app's own server can refuse single routes.
+ *
+ * `embed`: whether an app granted `apps.embed` may show this app's UI framed
+ * in its page (`allow`) or not (`deny`, the default: an app is never framed
+ * by another app unless it opts in, because a frame exposes its UI to
+ * clickjacking). Framed requests carry `x-aura-access: embed`.
  */
 export const CompositionSchema = z.object({
   view: z.enum(['allow', 'deny']).optional(),
+  embed: z.enum(['allow', 'deny']).optional(),
 });
 
 export const AppManifestSchema = z.object({
@@ -1118,23 +1153,4 @@ export function resolveProxyConfig(manifest: AppManifest): ProxyConfig {
 /** The upstream path of a lifecycle hook. The machine proxy strips its prefix, so every app serves these at the root. */
 export function lifecyclePath(hook: string): string {
   return `/api/lifecycle/${hook}`;
-}
-
-/**
- * Why a manifest host may not name its `port`, or null (D11). A manifest
- * schema rule on its declared `sandbox` (a manifest parse has no registry):
- * the App Host router decides on the runtime's own network model. A host without
- * `service` reaches the app's own server: in a container app that is its own
- * container, any port in it; a PRoot app shares the master's network, so its
- * host serves the instance's own port only and `port` must be left out (a
- * port there could be another app's server).
- */
-export function manifestHostPortProblem(
-  manifest: { sandbox?: string },
-  host: { name: string; service?: string; port?: number },
-): string | null {
-  if (host.service || host.port === undefined || manifest.sandbox === 'container') return null;
-  return `hosts: '${host.name}' names port ${host.port} without a service, which only a container app may `
-    + '(a port in its own container). A PRoot app\'s host serves its own server: leave out "port", '
-    + 'or set "sandbox": "container"';
 }

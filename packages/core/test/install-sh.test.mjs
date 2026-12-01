@@ -43,10 +43,12 @@ function install(args, { fake = fakeBin(), env = {} } = {}) {
 }
 
 /** A source repo with a signed release; returns { url, key, keyFile }. */
-function signedSource({ tamper = false, version = '0.1.0' } = {}) {
+function signedSource({ tamper = false, version = '0.1.0', preD1176 = false } = {}) {
   const key = throwawayKey();
   const dir = makeRepo();
-  write(dir, 'docker-compose.yml', 'services: {}\n');
+  // D117.6/D117.7: a checkout's compose names the deployment settings (preD1176: one from before, which ignores them).
+  write(dir, 'docker-compose.yml', preD1176 ? 'services: {}\n' : '# ports: ${AURA_BIND:?}:3000:3000, AURA_USE_PROOT: ${AURA_PROOT_HOST:?}\nservices: {}\n');
+  if (!preD1176) write(dir, 'docker-compose.no-proot.yml', 'services: {}\n');
   commitAll(dir);
   const r = release(dir, version, key);
   if (tamper) {
@@ -295,11 +297,15 @@ test('Normal Mode (default): the release builder builds the verified release, th
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
-  const up = lines.findIndex((l) => new RegExp(`^docker run --rm --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
+  // D117.6/D117.7: unattended = this host only and no PRoot, handed to release-ctl.sh (compose.env's one writer).
+  const up = lines.findIndex((l) => new RegExp(`^docker run --rm --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -e AURA_BIND=127\\.0\\.0\\.1 -e AURA_PROOT_HOST=false -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
   assert.ok(up > firstBuild, r.calls);
   assert.doesNotMatch(r.calls, /docker compose .* up/, 'no compose from the host: release-ctl.sh starts it');
   assert.match(r.out, /AuraOS is ready\./);
   assert.match(r.out, new RegExp(`running \\(Normal Mode, release 0\\.1\\.0-[0-9a-f]{12}-[0-9a-f]{8}, channel signed, stable, signed by key ${key.keyId} \\(pinned with --trusted-key\\)\\)`));
+  assert.match(r.out, /Port binding: this host only \(127\.0\.0\.1; unattended default\)/);
+  assert.match(r.out, /at http:\/\/127\.0\.0\.1:3000/);
+  assert.match(r.out, /PRoot on this host: off/);
   assert.match(r.out, new RegExp(`Host recovery \\(no shell needed\\): docker run --rm -v aura-${sc}-app-data:/data .*/os/release-ctl\\.sh status`));
   assert.match(r.out, new RegExp(`Owner setup code: docker exec aura-${sc}-shell aura setup-code`));
   // A retry reuses the journaled identity: never a second systemId (D-9).
@@ -311,6 +317,16 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.ok(existsSync(join(fake.data, 'releases', ptr.current, '.complete')));
   assert.equal(JSON.parse(readFileSync(join(fake.data, 'releases', ptr.current, 'release.json'), 'utf8')).provenance, 'upstream-signed');
   assert.deepEqual(readdirSync(r.state).filter((n) => n.startsWith('staging-')), []);
+});
+
+test('D117.6/D117.7: --bind and --proot are validated before anything runs (both layouts)', () => {
+  for (const [args, re] of [[['--bind', '1.2.3'], /--bind must be loopback, all or an IPv4 address/], [['--bind', '256.0.0.1'], /--bind must be/],
+    [['--developer', '--bind', 'everywhere'], /--bind must be/]]) {
+    const r = install(args);
+    assert.equal(r.status, 64, r.out);
+    assert.match(r.out, re);
+    assert.doesNotMatch(r.calls, /docker (run|buildx|compose)/, 'nothing ran');
+  }
 });
 
 test('an existing aura-shell: the preflight warns, an install refuses before it writes anything', () => {
@@ -378,12 +394,22 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.equal(git(dir, 'remote', 'get-url', 'origin'), src.url);
   const lines = r.calls.split('\n');
   const handoff = lines.findIndex((l) => / write-data --data \/data --seed .* --system-mode developer --source-json /.test(l));
+  // D117.7: PRoot off (the default) adds the overlay that drops its privileges.
   const id = readFileSync(join(r.state, 'identity.env'), 'utf8');
   const sid = /^AURA_SYSTEM_ID=([0-9a-f-]{36})$/m.exec(id)?.[1];
   const sc = /^AURA_SCOPE=([0-9a-f]{8})$/m.exec(id)?.[1];
-  assert.equal(readFileSync(join(dir, '.env'), 'utf8'), id, 'the checkout\'s compose reads the identity from its .env');
-  const up = lines.findIndex((l) => new RegExp(`^docker compose -p aura-${sc} --project-directory .* -f .*compose\\.infra\\.yml -f .*compose\\.secrets\\.yml up -d --build$`).test(l));
+  assert.ok(readFileSync(join(dir, '.env'), 'utf8').startsWith(id), 'the checkout\'s compose reads the identity from its .env');
+  const up = lines.findIndex((l) => new RegExp(`^docker compose -p aura-${sc} --project-directory \\S+ -f \\S+/docker-compose\\.yml -f \\S+/docker-compose\\.no-proot\\.yml -f .*compose\\.infra\\.yml -f .*compose\\.secrets\\.yml up -d --build$`).test(l));
   assert.ok(handoff >= 0 && up > handoff, r.calls);
+  // D117.6/D117.7 (owner option 1): the unattended choice is in the checkout's gitignored .env, before the compose up.
+  const env = readFileSync(join(dir, '.env'), 'utf8');
+  assert.match(env, /^AURA_BIND=127\.0\.0\.1$/m);
+  assert.match(env, /^AURA_PROOT_HOST=false$/m);
+  assert.match(env, /^COMPOSE_FILE=docker-compose\.yml:docker-compose\.no-proot\.yml$/m);
+  assert.match(env, /^# \S+ install: port 127\.0\.0\.1, PRoot off/m);
+  assert.match(r.out, /Port binding: this host only \(127\.0\.0\.1; unattended default\)/);
+  assert.match(r.out, /at http:\/\/127\.0\.0\.1:3000/);
+  assert.match(r.out, /PRoot on this host: off/);
   assert.match(lines[handoff], /--network none/);
   assert.match(r.calls, new RegExp(`docker volume create --label aura\\.system-id=${sid} .* --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data`));
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
@@ -391,6 +417,22 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.match(r.out, /kept in .*credentials: this release does not import them/);
   for (const v of Object.values(CANARY)) assert.ok(!r.calls.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]));
   assert.equal(existsSync(join(r.state, 'rendered/secrets')), false, 'build secrets removed after the build');
+});
+
+test('D117.6/D117.7 Developer layout: --bind all --proot are recorded; a checkout from before them is refused', () => {
+  const src = signedSource();
+  const dir = join(tmp(), 'aura-dev-open');
+  const r = install(['--source', src.url, '--trusted-key', src.keyFile, '--developer', '--dir', dir, '--bind', 'all', '--proot']);
+  assert.equal(r.status, 0, r.out);
+  assert.match(readFileSync(join(dir, '.env'), 'utf8'), /^AURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\n$/m);
+  assert.doesNotMatch(readFileSync(join(dir, '.env'), 'utf8'), /COMPOSE_FILE/);
+  assert.doesNotMatch(r.calls, /no-proot/);
+  assert.match(r.out, /PRoot on this host: on \(--proot\)/);
+  const old = signedSource({ preD1176: true });
+  const r2 = install(['--source', old.url, '--trusted-key', old.keyFile, '--developer', '--dir', join(tmp(), 'aura-old')]);
+  assert.equal(r2.status, 3, r2.out);
+  assert.match(r2.out, /predates the port binding and PRoot settings/);
+  assert.doesNotMatch(r2.calls, /docker compose .* up/);
 });
 
 test('main channel: unsigned revisions only on explicit opt-in, shown as such', () => {

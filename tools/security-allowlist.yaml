@@ -33,6 +33,11 @@
   match: referer
   reason: surfaceIdentity keeps the Referer next to the verified principal as a report hint only; access decisions use verified.
 
+- check: patterns/referer-trust
+  file: packages/shell/server/app-hosts.mjs
+  match: const from = refererOrigin(req.headers.referer);
+  reason: embedNavigationRefusal (D104 embed labels, owner decision 12) reads the Referer only to REFUSE a plain-HTTP top-level visit to an embed origin (no Fetch Metadata); a matching Referer never grants anything, the request still needs the app-embed cookie bound to that consumer and its live grant, re-checked per request.
+
 - check: headers/weakened
   file: packages/shell/server/app-hosts.mjs
   id: cors-any-origin

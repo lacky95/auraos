@@ -50,6 +50,8 @@ export interface ServiceSupervisor {
   dispose(): void;
   /** Top up an app's warm pool by one member, within its target and the refills in flight (idempotent against the cap). */
   scheduleRefill(appId: string): void;
+  /** Clears the refill backoff of an app (refillBackoffDelay) after a successful non-pool start of it. */
+  resetRefillBackoff(appId: string): void;
   /** A2: whether a supervisor loop (`loop` names it in the log) skips this app because the start gate refuses it. */
   skipBlocked(manifest: AppManifest, loop: string): boolean;
 }

@@ -9,4 +9,4 @@ import type { ServiceSupervisor, SupervisorPorts } from './types.js';
 
 export type CreateServiceSupervisor = (ports: SupervisorPorts) => ServiceSupervisor;
 
-export { createServiceSupervisor } from './ServiceSupervisor.js';
+export { createServiceSupervisor, refillBackoffDelay, REFILL_BACKOFF_BASE_MS, REFILL_BACKOFF_MAX_MS, REFILL_MAX_FAILURES } from './ServiceSupervisor.js';

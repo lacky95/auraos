@@ -2,9 +2,8 @@
 
 > Identity: `{{APP_ID}}` · scaffolded by `aura dev new`.
 
-This file primes any coding agent working on this app (`CLAUDE.md` is only a
-pointer to it, for agents that read that name). Read it once before changing
-code. It is a primer, not the reference: the **Aura Docs** have the full
+This file primes any coding agent working on this app. Read it once before
+changing code. It is a primer, not the reference: the **Aura Docs** have the full
 guides (see "Finding out more").
 
 ## Build and test

@@ -16,8 +16,9 @@
  *     them when it stops, so forgetting `unregister()` cannot leak.
  */
 import type { OsClient } from './OsClient.js';
-import { bodylessMutationHeaders, osAuthHeaders, osBase } from './os-auth.js';
-import { OsError, statusCode } from './errors.js';
+import { bodylessMutationHeaders, isBrowser, osAuthHeaders, osBase } from './os-auth.js';
+import { OsError, osErrorFrom, statusCode } from './errors.js';
+import { ApprovalsApi, type ApprovalOutcome, type ApprovalWaitOptions } from './approvals.js';
 
 /**
  * `transport/protocol` — mirrors INTERFACE_KINDS in @aura/core. `http/mcp` is
@@ -82,8 +83,144 @@ export interface InterfaceSpec {
   permission?: string;
 }
 
+/**
+ * D112: what to ask the owner for, `interfaces.request()`. The interface is
+ * another app's protected MCP (one whose `provides[]` entry has
+ * `delegation`, e.g. `com.aura.aurashelld/shell`), declared in this app's
+ * `consumes[]` (`{ name, kind: 'http/mcp', appId }`).
+ */
+export interface InterfaceGrantRequest {
+  /** The provider app. */
+  appId: string;
+  /** The interface name in its `provides[]`. */
+  name: string;
+  /** The tools to ask for; default every tool the provider lets apps use. The owner may untick some. */
+  tools?: string[];
+  /** Why, shown to the owner labelled as your words. */
+  purpose?: string;
+}
+
+export type InterfaceGrantResult =
+  /** `tools`: what the owner approved (maybe fewer than asked); `expiresAt`: ms since the epoch, null for Never. */
+  | { ok: true; tools: string[]; expiresAt: number | null }
+  /** Every kind of "no", as `credentials.request` (D102: `feedback`, `on_hold` with `returnOnHold`). */
+  | { ok: false; outcome: ApprovalOutcome; approvalId?: string; feedback?: string; heldUntil?: number };
+
+/**
+ * D112: this app's grant for one interface, `interfaces.grantStatus()`.
+ * `state` is the kernel's verdict (core `InterfaceGrantState`): `active`
+ * counts; `none` (never granted or revoked), `expired`, `suspended` (the
+ * owner turned interface grants off), `undeclared` (no `consumes[]` entry),
+ * `consumer-changed` / `provider-changed` (another installation now),
+ * `not-delegable`, `no-tools` don't. A state this SDK doesn't know yet comes
+ * through as is: treat anything but `active` as "no access".
+ */
+export interface InterfaceGrantStatus {
+  state: string;
+  /** `active`: the tools a call may use now. */
+  tools: string[];
+  /** ms since the epoch; null for Never; absent without a grant. */
+  expiresAt?: number | null;
+  /** The OS's words, when it gave any. */
+  reason?: string;
+}
+
+const APP_ID = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/;
+const IFACE_NAME = /^[a-z][a-z0-9-]{0,127}$/;
+
+function checkRef(what: string, appId: string, name: string): void {
+  if (!APP_ID.test(appId) || !IFACE_NAME.test(name)) {
+    throw new OsError(0, 'invalid-interface', `interfaces.${what}: '${appId}/${name}' is not an interface (<app id>/<name>)`);
+  }
+}
+
+const expiryOf = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const toolsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
+
 export class InterfacesApi {
+  private readonly approvals = new ApprovalsApi();
+
   constructor(_client: OsClient) {}
+
+  /**
+   * D112: ask the owner to let this app use another app's protected
+   * interface. AuraOS shows its own dialog (the verified app, the provider,
+   * the requested tools as checkboxes and an expiry); the owner approves with
+   * their password. Resolves `{ ok: true, tools, expiresAt }`, never a token:
+   * your server then calls the interface's `url` with its own instance token
+   * (`osAuthHeaders` is not sent to `/api/proxy/…`; set the header yourself,
+   * from your server only). Resolves `{ ok: false }` for every kind of "no";
+   * rejects (OsError) on a bad request: an interface not in your
+   * `consumes[]` (`interface-undeclared`), a provider that doesn't delegate
+   * it, an unknown or never-delegable tool, interface grants turned off.
+   * Asking again replaces the grant only after a new approval (more tools, a
+   * later expiry); nothing is renewed silently.
+   */
+  async request(req: InterfaceGrantRequest, opts: ApprovalWaitOptions = {}): Promise<InterfaceGrantResult> {
+    checkRef('request', req.appId, req.name);
+    const base = osBase({ mode: isBrowser() ? 'relative' : 'server' });
+    const auth = (url: string) => osAuthHeaders(url, opts.token !== undefined ? { token: opts.token } : {});
+    const ref = { appId: req.appId, name: req.name };
+    const askUrl = `${base}/api/interfaces/grants/requests`;
+    const res = await fetch(askUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...auth(askUrl) },
+      body: JSON.stringify({
+        ...ref,
+        ...(req.tools?.length ? { tools: req.tools } : {}),
+        ...(req.purpose ? { purpose: req.purpose } : {}),
+      }),
+    });
+    if (!res.ok) {
+      const err = await osErrorFrom(res, 'interfaces.request');
+      if (res.status === 403 && err.code === 'blocked') return { ok: false, outcome: 'blocked' };
+      if (res.status === 429) return { ok: false, outcome: 'busy' };
+      throw err;
+    }
+    // The approval (as credentials.request), or a route's needs-approval answer.
+    const created = await res.json().catch(() => ({})) as { id?: unknown; approvalId?: unknown };
+    const id = typeof created.id === 'string' ? created.id : typeof created.approvalId === 'string' ? created.approvalId : null;
+    if (!id) throw new OsError(res.status, 'invalid-response', 'interfaces.request: no request id');
+    const answer = await this.approvals.wait(id, opts);
+    if (!answer.approved) {
+      return {
+        ok: false, outcome: answer.outcome, approvalId: id,
+        ...(answer.feedback ? { feedback: answer.feedback } : {}),
+        ...(answer.heldUntil !== undefined ? { heldUntil: answer.heldUntil } : {}),
+      };
+    }
+    const collectUrl = `${base}/api/interfaces/grants/requests/${encodeURIComponent(id)}`;
+    const got = await fetch(collectUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...auth(collectUrl) },
+      body: JSON.stringify(ref),
+    });
+    if (!got.ok) throw await osErrorFrom(got, 'interfaces.request');
+    const body = await got.json().catch(() => ({})) as { ok?: unknown; tools?: unknown; expiresAt?: unknown };
+    if (body.ok !== true || !Array.isArray(body.tools)) throw new OsError(got.status, 'invalid-response', 'interfaces.request: no grant');
+    return { ok: true, tools: toolsOf(body.tools), expiresAt: expiryOf(body.expiresAt) };
+  }
+
+  /**
+   * D112: this app's grant for `appId`/`name`, as the kernel judges it now.
+   * For a "needs your approval" / "access revoked" / "expired" line in your
+   * UI; it grants nothing, and the proxy checks every call on its own.
+   */
+  async grantStatus(ref: { appId: string; name: string }, opts: { token?: string } = {}): Promise<InterfaceGrantStatus> {
+    checkRef('grantStatus', ref.appId, ref.name);
+    const base = osBase({ mode: isBrowser() ? 'relative' : 'server' });
+    const url = `${base}/api/interfaces/grants?${new URLSearchParams({ appId: ref.appId, name: ref.name })}`;
+    const res = await fetch(url, { headers: { accept: 'application/json', ...osAuthHeaders(url, opts.token !== undefined ? { token: opts.token } : {}) } });
+    if (!res.ok) throw await osErrorFrom(res, 'interfaces.grantStatus');
+    const body = await res.json().catch(() => ({})) as { state?: unknown; tools?: unknown; expiresAt?: unknown; reason?: unknown };
+    if (typeof body.state !== 'string') throw new OsError(res.status, 'invalid-response', 'interfaces.grantStatus: no state');
+    return {
+      state: body.state,
+      tools: body.state === 'active' ? toolsOf(body.tools) : [],
+      ...('expiresAt' in body ? { expiresAt: expiryOf(body.expiresAt) } : {}),
+      ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+    };
+  }
 
   /** Everything the OS knows about, optionally filtered. */
   async list(filter: InterfaceFilter = {}): Promise<InterfaceView[]> {

@@ -115,6 +115,48 @@ export interface SidecarOptions {
 export type SidecarPhase =
   | 'init' | 'pulling' | 'seeding' | 'starting' | 'ready' | 'image-missing' | 'error';
 
+// ── Deprecated exports of the removed docker mode (6B.SDK; owner 2026-11-29) ──
+// Part of the published `./sidecars` surface, so they stay, deprecated, with
+// no Docker behind them: the OS places sidecars now.
+
+/**
+ * Where the removed docker mode put a sidecar volume by default, as a path
+ * inside the app-data volume. A pure function, unchanged.
+ * @deprecated The OS places sidecar volumes (manifest `services[].volumes`); nothing in the SDK uses this.
+ */
+export function defaultSidecarSubpath(appDataSubpath: string, service: string, volume: string): string {
+  return `${appDataSubpath}/.sidecars/${service}/${volume}`;
+}
+
+/**
+ * The volume and subpath behind this app's own `/home/aura`, or undefined
+ * when it can't be told. It can't be told any more: the SDK has no Docker
+ * socket to ask (6B.SDK), so this always answers undefined, which its
+ * callers already had to handle.
+ * @deprecated Use a template's `inheritHome` (manifest `services[]`); the OS mounts the home.
+ */
+export function discoverHomeMount(_instanceId: string): { volume: string; subpath?: string } | undefined {
+  return undefined;
+}
+
+/**
+ * The app's data dir as a path inside the app-data volume, or undefined when
+ * it can't be told. It can't be told any more: the SDK has no Docker socket
+ * to ask (6B.SDK), so this always answers undefined, which its callers
+ * already had to handle.
+ * @deprecated Read `AURA_APP_DATA_SUBPATH` where the OS exports it; the OS places sidecar data.
+ */
+export function discoverAppDataSubpath(_instanceId: string): string | undefined {
+  return undefined;
+}
+
+/**
+ * The `run` of the removed docker mode's `onSeed` callback (a throwaway
+ * helper container). A type only: `onSeed` is refused.
+ * @deprecated Use the template's `services[].seed`.
+ */
+export type HelperRun = (args: string[], stdin?: Buffer | string) => Promise<void>;
+
 /** Options of the removed direct-Docker mode: refused by name, never ignored. */
 const REMOVED_OPTIONS = ['onSeed', 'volumePrefix', 'helperImage', 'appDataVolume', 'appDataSubpath', 'workspaceRoot', 'nodeModulesVolume', 'network', 'permissions'] as const;
 

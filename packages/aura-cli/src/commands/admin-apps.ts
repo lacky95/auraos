@@ -13,6 +13,12 @@
  *   aura admin apps run-as <app> --recover    restore an unfinished migration from its journal
  *
  * A failed `app` start is never retried as root: it fails, visibly.
+ *
+ *   aura admin app set-type-review <app> on|off
+ *                                             D117.8: an installation's type-review setting (the System
+ *                                             Terminal's type_text review dialog); owner-only, your
+ *                                             password; the operation app.type-review.set (D124). Applies
+ *                                             at the app's next start. Default off.
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
@@ -124,6 +130,23 @@ export function registerAdminApps(admin: Command): void {
         return;
       }
       ok(`${appId} now runs as ${r.runAs} from its next start`);
+      if (r.running) info(`restart it to apply: aura restart app ${appId}`);
+    });
+  // D117.8 (owner-approved syntax): one installation-level owner setting; the Terminal and its agents can only ask.
+  admin.command('app').description('One installed app\'s owner settings (D117.8).')
+    .command('set-type-review')
+    .description('Turn type review on or off for an installation (the System Terminal\'s type_text asks a human first). Owner-only: your password. Applies at its next start; default off.')
+    .argument('<app>', 'the app id')
+    .argument('<mode>', 'on | off')
+    .option('-o, --output <format>', 'json')
+    .action(async (appId: string, mode: string, opts: { output?: string }) => {
+      if (mode !== 'on' && mode !== 'off') fail('mode must be on or off');
+      let r: { changed: boolean; typeReview: boolean; running?: number };
+      try { r = await api.post('/api/admin/apps/type-review', { appId, typeReview: mode === 'on' }); }
+      catch (err) { fail(`set-type-review: ${refusal(err)}`); }
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      if (!r.changed) { ok(`${appId}: type review is already ${mode}`); return; }
+      ok(`${appId}: type review ${mode} from its next start`);
       if (r.running) info(`restart it to apply: aura restart app ${appId}`);
     });
 }

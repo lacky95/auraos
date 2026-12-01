@@ -98,7 +98,8 @@ export interface RevalidateFacts {
  *   - the requesting app is still installed and not blocked;
  *   - before the approve, the requesting instance still runs (an approval
  *     only its own instance token can use would be dead);
- *   - `credential.store`: the app that will consume the secret is installed.
+ *   - `credential.store`: the app that will consume the secret is installed;
+ *   - `interface.grant` (D112): the consumer and the provider are installed.
  * The exact request itself is revalidated at execution by construction: the
  * route rebuilds the payload from the current state (install binding,
  * PermissionDiff, grant, scope, …) and runs its own access check, and the
@@ -117,6 +118,12 @@ export async function liveRevalidate(record: ApprovalRecord, when: 'decide' | 'e
   if (record.action === 'credential.store') {
     const consumer = (record.payload as { for?: unknown } | undefined)?.for;
     if (typeof consumer === 'string' && !facts.appInstalled(consumer)) return 'the app that would use the secret was removed';
+  }
+  if (record.action === 'interface.grant') {
+    // D112: the consumer may be named by the CLI (not the requester), and the provider must still be there.
+    const p = (record.payload ?? {}) as { consumer?: unknown; provider?: unknown };
+    if (typeof p.consumer === 'string' && !facts.appInstalled(p.consumer)) return 'the app that would use the interface was removed';
+    if (typeof p.provider === 'string' && !facts.appInstalled(p.provider)) return 'the app that provides the interface was removed';
   }
   return null;
 }

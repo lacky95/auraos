@@ -8,18 +8,27 @@
  * browser tab claims it (first claim wins, so two open tabs never both
  * create a workspace), runs it, and posts the result back here.
  *
+ * D112 (P3/P4): a command dispatched for a provider acting under an
+ * interface grant carries the server-set `constraint` param (the protected
+ * apps, lib/access/interfaceGrants.ts `uiConstraint`); the desktop refuses
+ * such a command on a protected app's window (index.astro `needView`). A
+ * `constraint` any caller sends is dropped, so only the server sets one.
+ *
  * Pinned on globalThis like keymapRegistry: the routes that dispatch, claim
  * and resolve are separate modules under Vite, and a pending command must be
  * found by all three.
  */
 import { randomUUID } from 'node:crypto';
-import { OsEventBus } from '@aura/core';
+import { OsEventBus, type AuraErrorBody } from '@aura/core';
+import { SHELL_DIALOG_OPEN, shellDialogRefusal } from './shellDialog';
 
 export type UiCommandOutcome =
   | { ok: true; result: unknown }
-  | { ok: false; error: 'no-ui' | 'timeout' | 'ui-error'; message: string };
+  | { ok: false; error: 'no-ui' | 'timeout' | 'ui-error'; message: string }
+  /** Refused by the tab while a shell dialog is open (lib/shellDialog.ts): the D105 body. */
+  | { ok: false; error: 'refused'; message: string; body: AuraErrorBody };
 
-export interface UiCommandResult { ok: boolean; result?: unknown; error?: string }
+export interface UiCommandResult { ok: boolean; result?: unknown; error?: string; refused?: typeof SHELL_DIALOG_OPEN }
 
 interface Pending {
   action: string;
@@ -40,8 +49,10 @@ class UiCommandBroker {
   dispatch(
     action: string,
     params?: Record<string, unknown>,
-    opts: { timeoutMs?: number; claimWindowMs?: number } = {},
+    opts: { timeoutMs?: number; claimWindowMs?: number; constraint?: { protectedApps: string[] } } = {},
   ): Promise<UiCommandOutcome> {
+    const { constraint: _callerSent, ...rest } = params ?? {};
+    params = opts.constraint ? { ...rest, constraint: { protectedApps: [...opts.constraint.protectedApps] } } : (params ? rest : undefined);
     const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, 100), MAX_TIMEOUT_MS);
     const claimWindowMs = opts.claimWindowMs ?? CLAIM_WINDOW_MS;
     const id = randomUUID();
@@ -82,6 +93,10 @@ class UiCommandBroker {
     const entry = this.pending.get(id);
     if (!entry) return false;
     if (r.ok) entry.settle({ ok: true, result: r.result ?? null });
+    else if (r.refused === SHELL_DIALOG_OPEN) {
+      const body = shellDialogRefusal(entry.action);
+      entry.settle({ ok: false, error: 'refused', message: body.message, body });
+    }
     else entry.settle({ ok: false, error: 'ui-error', message: r.error || `"${entry.action}" failed in the shell UI` });
     return true;
   }

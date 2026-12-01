@@ -1,13 +1,22 @@
 // D64: the security options registry (src/security/options.ts) and its
 // sealed store (SecurityPolicyStore): declared once, env wins, a tampered
 // record means the defaults (D63's switch then reads off, as decided).
+// D117: the Central Security Registry contract (classes, baselines, stable ids).
+// @security-test access-enforce
+// @security-test lifecycle-strict
+// @security-test fresh-auth-require-https
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue, parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue } from '../dist/index.js';
+import {
+  FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue,
+  parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue, SECURITY_CONTROL_ID,
+  securityEntryClass, securityOrder, failClosedValue, knownSecurityControlId,
+} from '../dist/index.js';
 import { lifecycleStrictMode, resetLifecycleStrictModeForTests } from '../dist/app-manager/lifecycleGate.js';
+import { failClosedPolicy } from '../dist/security/SecurityPolicyStore.js';
 
 function memoryRedis() {
   const data = new Map();
@@ -76,7 +85,7 @@ test('lifecycle strict mode is read through the registry', () => {
   }
 });
 
-test('store: sealed; tampering or a swapped key means the defaults, reported once', async () => {
+test('store: sealed; tampering or a swapped key means the fail-closed values (D117.5), reported once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'secpol-'));
   const kv = memoryRedis();
   let tampered = 0;
@@ -84,10 +93,10 @@ test('store: sealed; tampering or a swapped key means the defaults, reported onc
   await store.set(FRESH_AUTH_REQUIRE_HTTPS, true);
   assert.deepEqual(await store.get(), { [FRESH_AUTH_REQUIRE_HTTPS]: true });
   const other = new SecurityPolicyStore({ identityKeyFile: join(mkdtempSync(join(tmpdir(), 'secpol-')), 'identity.key'), redis: () => kv.redis });
-  assert.deepEqual(await other.get(), {}, 'another identity key cannot read it as valid');
+  assert.deepEqual(await other.get(), failClosedPolicy(), 'another identity key cannot read it as valid: fail closed, never the defaults');
   kv.data.set(SECURITY_POLICY_KEY, 'not json');
-  assert.deepEqual(await store.get(), {});
-  assert.deepEqual(await store.get(), {});
+  assert.deepEqual(await store.get(), failClosedPolicy());
+  assert.deepEqual(await store.get(), failClosedPolicy());
   assert.equal(tampered, 1);
 });
 
@@ -97,4 +106,84 @@ test('Phase 5 entries (D64): the runtimes record and the aura-root switch (J.6: 
   const root = securityOption('aura-root');
   assert.deepEqual([root.source, root.type, root.default, [...root.values]], ['policy', 'enum', 'enabled', ['enabled', 'disabled']]);
   assert.equal(securityOption('session-file-caps'), undefined, 'P5-2: no session capabilities, so no switch');
+});
+
+// ── D117: the Central Security Registry contract ────────────────────────────
+
+/**
+ * The golden id list: ids are stable control ids, keys in the sealed record
+ * and the audit. Removing or renaming one fails here; a rename keeps the old
+ * id in the new entry's `aliases`. Adding an id adds it here.
+ */
+const GOLDEN_IDS = [
+  'interface-grants', // D112 (R1.1 merged into R3)
+  'fresh-auth-require-https', 'password-policy', 'access-enforce', 'lifecycle-strict', 'relay-strict',
+  'terminal-root-transition', 'host-policy', 'desktop-hosts', 'trusted-proxies', 'system-mode', 'shell-mode',
+  'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
+  'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
+  'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
+  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
+  'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
+];
+
+test('D117 golden ids: no id is removed or renamed without an alias', () => {
+  for (const id of GOLDEN_IDS) assert.ok(knownSecurityControlId(id), `${id} is gone: keep it, or name it in the new entry's aliases`);
+  const all = SECURITY_OPTIONS.flatMap((o) => [o.id, ...(o.aliases ?? [])]);
+  assert.equal(new Set(all).size, all.length, 'an id or alias is used once');
+  for (const o of SECURITY_OPTIONS) assert.ok(GOLDEN_IDS.includes(o.id) || (o.aliases ?? []).some((a) => GOLDEN_IDS.includes(a)), `new id ${o.id}: add it to GOLDEN_IDS`);
+});
+
+test('D117 contract: every entry is classified, ids follow the grammar, baselines are valid values', () => {
+  const CLASSES = ['control', 'deployment', 'invariant', 'domain-policy', 'operational'];
+  for (const o of SECURITY_OPTIONS) {
+    assert.ok(o.class, `${o.id}: an explicit class`);
+    assert.ok(CLASSES.includes(securityEntryClass(o)), o.id);
+    assert.match(o.id, SECURITY_CONTROL_ID, `${o.id}: the id grammar`);
+    for (const a of o.aliases ?? []) assert.match(a, SECURITY_CONTROL_ID, `${o.id}: alias ${a}`);
+    // The scopes and the lock are reserved: the alpha accepts only the system scope and no lock.
+    if (o.scopes) assert.deepEqual([...o.scopes], ['system'], `${o.id}: scopes are reserved`);
+    assert.equal(o.lockedBy, undefined, `${o.id}: lockedBy is reserved`);
+    if (o.type === 'enum') {
+      const order = securityOrder(o);
+      assert.deepEqual([...order].sort(), [...o.values].sort(), `${o.id}: order is a permutation of values`);
+      if (o.secure !== undefined) assert.ok(o.values.includes(o.secure), `${o.id}: secure is a value`);
+      if (o.failClosed !== undefined) assert.ok(o.values.includes(o.failClosed), `${o.id}: failClosed is a value`);
+    }
+    if (o.type === 'boolean') for (const k of ['secure', 'failClosed']) if (o[k] !== undefined) assert.equal(typeof o[k], 'boolean', `${o.id}.${k}`);
+    if (o.openByDecision) {
+      assert.match(o.openByDecision.decision, /^D\d+$/, `${o.id}: open by an owner decision`);
+      assert.ok(o.openByDecision.reason.length > 20, `${o.id}: the reason`);
+      assert.notDeepEqual(o.default, o.secure, `${o.id}: an open-by-decision default differs from secure`);
+    }
+    // Invariants are fixed (never writable); deployment entries are never written by AuraOS.
+    assert.equal(o.class === 'invariant', o.source === 'fixed', `${o.id}: invariant <=> fixed`);
+    if (o.class === 'deployment') assert.ok(['env', 'file', 'deployment'].includes(o.source), `${o.id}: deployment entries are read-only here`);
+    if (o.class === 'domain-policy' && o.index) assert.equal(o.source, 'record', `${o.id}: indexed, never copied`);
+    for (const d of o.dependsOn ?? []) assert.ok(knownSecurityControlId(d.id), `${o.id} depends on ${d.id}`);
+  }
+});
+
+test('D117 baselines: the secure value, the fail-closed value and the open defaults (classification §3, §5)', () => {
+  const by = (id) => securityOption(id);
+  // Q3/RQ2: fail closed is the strictest value, also for the recovery-relevant controls.
+  for (const [id, want] of [['access-enforce', 'enforce'], ['lifecycle-strict', 'strict'], ['relay-strict', 'strict'],
+    ['host-policy', 'enforce'], ['system-mode', 'normal'], ['aura-root', 'disabled'], ['fresh-auth-require-https', true],
+    ['update-channel', 'signed'], ['infra-public-fallback', 'deny'], ['app-root-execution', 'refuse'], ['proot-host', false],
+    ['interface-grants', false]]) {
+    assert.deepEqual(failClosedValue(by(id)), want, `${id}: failClosed`);
+  }
+  // OD3: infra-proxy has no registry fail-closed value; D94 derives it (infra/validated.ts).
+  assert.equal(failClosedValue(by('infra-proxy')), null);
+  assert.match(by('infra-proxy').failClosedFrom.rule, /last known valid/);
+  assert.equal(failClosedPolicy()['infra-proxy'], undefined, 'left to the domain');
+  // RQ11: an approval-gated value is the secure one.
+  assert.equal(by('app-root-execution').secure, 'approve');
+  // Q1: the intentionally open defaults, each with its decision.
+  const open = SECURITY_OPTIONS.filter((o) => o.openByDecision).map((o) => [o.id, o.openByDecision.decision]);
+  assert.deepEqual(open, [['interface-grants', 'D112'], ['fresh-auth-require-https', 'D63'], ['aura-root', 'D55'], ['infra-public-fallback', 'D94'], ['terminal.type-review', 'D29']]);
+  // access-enforce: the order drives "env only tightens" (Q4).
+  assert.deepEqual([...securityOrder(by('access-enforce'))], ['off', 'report', 'enforce']);
+  // D26 is superseded: the access profile says so.
+  assert.match(by('access-profile').description, /D117 supersedes D26/);
+  assert.equal(by('access-profile').secure, 'zero-trust');
 });

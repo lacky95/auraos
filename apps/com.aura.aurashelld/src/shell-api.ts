@@ -195,12 +195,16 @@ export interface NotificationWarningWire { code: string; field: string; message:
 /** Long-poll ceiling of GET /api/notifications/<id>?waitFor=resolved. */
 export const WAIT_MAX_S = 25;
 
+/**
+ * A notification call must be verified: refused here without a token. The headers themselves (the bearer and,
+ * inside a relayed call, its note) are `withIdentity`'s, once: a second `authorization` here merged into
+ * `Bearer x, Bearer x`, which the shell can't read (so the note, D112, was never judged).
+ */
 function authed(init: RequestInit = {}): RequestInit {
-  const bearer = osAuthHeaders(`${OS_BASE}/api/notifications`)['Authorization'];
-  if (!bearer) {
+  if (!osAuthHeaders(`${OS_BASE}/api/notifications`)['Authorization']) {
     throw new ShellApiError(401, 'this service has no AURA_INSTANCE_TOKEN in its env, so it cannot send verified notifications — restart com.aura.aurashelld');
   }
-  return { ...init, headers: { ...(init.headers as Record<string, string> | undefined), authorization: bearer } };
+  return init;
 }
 
 const nid = (id: string) => encodeURIComponent(id);

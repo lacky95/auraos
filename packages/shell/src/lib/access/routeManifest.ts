@@ -28,6 +28,13 @@ const rule = (
 const decide = (phase: number, note: string) => ({ ambiguous: true, decision: { phase, note } }) as const;
 const why = (note: string) => ({ note }) as const;
 /**
+ * D112 (P2): the rules a provider acting for a consumer under an interface
+ * grant may take the `owner` level on (decide.ts (b)), on a target that is
+ * not protected. Data only; every rule without it is closed to delegated
+ * calls. test/route-access-manifest.test.ts pins the list.
+ */
+const DELEGABLE = { delegable: true } as const;
+/**
  * The routes that manage the security switches themselves (access-enforcement
  * incident, owner 2026-11-30): approvals and the owner's password and account.
  * Their rule applies in every access mode (`guard`, D36), so turning the
@@ -84,7 +91,7 @@ const CONTEXT_Q31 = decide(5,
   'Holds secrets and is never public. The Settings app manages it from an app context today; Q31 gives other apps only keys approved per instance.');
 
 const PROXY_ACCESS = why(
-  'D89 B6: the owner, and any app instance by its own token (the agent clients\' MCP entries the home seed writes send `Bearer ${AURA_INSTANCE_TOKEN}` by reference, B5; the Terminal\'s session calls and session hooks send it too). An address is no caller any more (D28 removed), and a gateway call or an API key stays refused. An owner agent\'s upstream (Terminal, aurashelld) takes the owner only (decide.ts), and a Terminal instance only its own user (D69). Caller-scoped grants are later.');
+  'D89 B6: the owner, and any app instance by its own token (the agent clients\' MCP entries the home seed writes send `Bearer ${AURA_INSTANCE_TOKEN}` by reference, B5; the Terminal\'s session calls and session hooks send it too). An address is no caller any more (D28 removed), and a gateway call or an API key stays refused. An owner agent\'s upstream (Terminal, aurashelld) takes the owner only (decide.ts), and a Terminal instance only its own user (D69). D112: an app instance by its own token holding an interface grant (interface.use:<provider>/<name>, approved by the owner) reaches exactly that interface\'s declared address of a protected provider that offers it for delegation (never a session host: the Terminal\'s PTY, MCP and sessions stay owner-only), over GET, POST or DELETE; the proxy then checks each MCP message against the granted tools.');
 
 /** D89 B6: the credentials a machine call through /api/proxy may present (no gateway claim, no API key). */
 const PROXY_CREDENTIALS = ['login-session', 'operator-ticket', 'instance-token'] as const;
@@ -220,6 +227,15 @@ const routes: RouteAccessManifest['routes'] = {
       GET: ownerManages('The security options registry (D64): every switch, its value and source. An owner view.'),
       PUT: ownerManages('Sets a writable security option (D64): the owner decides with the password (fresh); the operator directly.'),
     },
+  },
+  '/api/admin/context-key': {
+    methods: { GET: ownerManages('The Context master key custody (D117.2): origin, fingerprint, problem; never the key. An owner view.') },
+  },
+  '/api/admin/context-key/reinit': {
+    methods: { POST: ownerManages('Re-initializes Context with a new master key for an unusable key (D117.2, Q8): the owner decides with the password; the unreadable values are archived, never deleted.') },
+  },
+  '/api/admin/security-options/reconfirm': {
+    methods: { POST: ownerManages('Reconfirms a missing, tampered or unreadable security configuration (D117.5): the owner decides with the password (fresh); the operator directly. Writes the fail-closed values; nothing becomes permissive by itself.') },
   },
   '/api/admin/manifest-edit': {
     methods: { POST: ownerManages('Edits an app\'s permissions and tools: the owner decides.') },
@@ -405,6 +421,16 @@ const routes: RouteAccessManifest['routes'] = {
         'An app\'s own server asks to read another app for its user (D104, lib/appView.ts): the handler admits only an instance token (never a page, the gateway or the owner\'s login) and checks the declared apps.view, a normal target app and the owner\'s per-target grant, refusing with a hint for each.') }),
     },
   },
+  // D104 `apps.embed`: an app's PAGE (its App Host gateway) asks for an embed
+  // handoff to another app; the handler checks the gateway claim and the live
+  // login session, the manifest, the target's opt-in and the owner's grant
+  // (202 needs-approval until then), and says what is missing.
+  '/api/app-hosts/embed': {
+    methods: {
+      POST: rule(APP_PERMISSION, 'app', { guard: 'rule', ...why(
+        'An app\'s page asks to show another app framed for its user (D104, lib/appView.ts): the handler admits only the App Host gateway (never a server token or the owner\'s login) and checks the declared apps.embed, a normal target app that opts in (composition.embed) and the owner\'s per-target grant, refusing with a hint for each.') }),
+    },
+  },
   '/api/auth/status': { methods: { GET: rule(['public'], 'system') } },
   '/api/auth/setup': { methods: { POST: rule(['public'], 'system') } },
   '/api/auth/login': { methods: { POST: rule(['public'], 'session') } },
@@ -480,12 +506,12 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/os/volumes/[name]': { methods: { DELETE: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
   // The non-secret theme catalogue, read by the SDK's listThemes().
   '/api/os/themes': { methods: { GET: rule(INSTANCE, 'system') } },
-  '/api/os/layouts': { methods: { GET: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
+  '/api/os/layouts': { methods: { GET: rule(OWNER, 'system', { ...SYSTEM_APP_CALLER, ...DELEGABLE }) } },
   '/api/os/keymap': { methods: { GET: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
   '/api/os/ui/command': {
-    methods: { POST: rule(OWNER, 'system', why('Drives the browser UI: the owner, and agents through a trusted owner agent (the Terminal, the shell MCP, D29). Other apps none.')) },
+    methods: { POST: rule(OWNER, 'system', { ...DELEGABLE, ...why('Drives the browser UI: the owner, and agents through a trusted owner agent (the Terminal, the shell MCP, D29). Other apps none. D112: a provider acting for an app under an interface grant runs only the delegable actions, never on a protected app\'s window (the route, the broker\'s constraint and the desktop\'s needView); it sees protected windows\' names and titles, marked protected (discovery is not authorization).') }) },
   },
-  '/api/os/lock': { methods: { POST: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
+  '/api/os/lock': { methods: { POST: rule(OWNER, 'system', { ...SYSTEM_APP_CALLER, ...DELEGABLE }) } },
   '/api/os/unlock': {
     methods: { POST: rule(OWNER, 'system', why('The signed-in owner unlocks a screen; unlocking is not authentication, so the login is what counts.')) },
   },
@@ -538,6 +564,11 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
+  },
+  '/api/admin/apps/type-review': {
+    methods: {
+      POST: { ...ownerManages('D117.8: an installation\'s type-review setting (on|off): the owner decides with the password (fresh); the System Terminal and its agents only ask. Audited app.type-review-changed.'), permission: 'app.type-review.set' },
+    },
   },
   '/api/admin/homes/plan': { methods: { GET: ownerManages('The Home Resolver in report mode: each instance\'s home today against the Phase 5 target; an owner view.') } },
   '/api/admin/homes/import-report': { methods: { GET: ownerManages('The home import report (Q15): which dot-dirs each app may want; paths and sizes only, an owner view.') } },
@@ -689,11 +720,17 @@ const routes: RouteAccessManifest['routes'] = {
     },
   },
 
+  // D112: closing a window may be done for an app under an interface grant (never a protected app's: decide.ts).
+  '/api/activities/[activityId]/close': {
+    methods: { POST: rule(INSTANCE, 'activity', { ...DELEGABLE, ...why(
+      'The window\'s own instance, or the owner (the group baseline). D112: a provider acting for an app under an interface grant closes a window that is not a protected app\'s, by the kernel\'s own activity record.') }) },
+  },
+
   // Apps.
   '/api/apps': {
     methods: {
-      GET: rule(OWNER, 'app', why(
-        'The owner (the CLI through the trusted Terminal). The WS proxy\'s and App Host router\'s loopback lookups carry the internal label (observer.ts INTERNAL_CALLS), which the gate lets through as the shell.')),
+      GET: rule(OWNER, 'app', { ...DELEGABLE, ...why(
+        'The owner (the CLI through the trusted Terminal). The WS proxy\'s and App Host router\'s loopback lookups carry the internal label (observer.ts INTERNAL_CALLS), which the gate lets through as the shell. D112: a provider acting for an app under an interface grant gets the list without the shell\'s wiring, protected apps\' instances and windows marked protected (names and titles visible).') }),
     },
   },
   '/api/apps/[id]/instances': {
@@ -788,7 +825,7 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/apps/[id]/activate': { methods: { POST: TERMINAL_ASKS } },
   // I.2 (D82): a member starts (or gets) its own instance of an app it holds app.use for.
   '/api/apps/[id]/start': {
-    methods: { POST: rule(OWNER, 'app', { memberPermissions: MEMBER_USES_APP, ...why(
+    methods: { POST: rule(OWNER, 'app', { memberPermissions: MEMBER_USES_APP, ...DELEGABLE, ...why(
       'The owner (the desktop, the CLI through the trusted Terminal, D29); a member only with app.use:<installationId> of that app, for an instance of its own (the route starts it for the verified user; D82).') }) },
   },
   // Track P: a preview runs the caller's own workspace as a separate instance
@@ -865,6 +902,18 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/interfaces/custom': { methods: { POST: customInterfaceWrite } },
   '/api/interfaces/custom/[name]': { methods: { PUT: customInterfaceWrite, DELETE: customInterfaceWrite } },
+  // D112 interface grants (lib/interfaceGrants.ts; added by WP4). The consumer app asks, collects and reads its own
+  // grant from its own instance (server token, or its page through the gateway), never a sidecar; the System Terminal's
+  // CLI names the consumer with `for`. The handler checks all of it; the owner approves in the shell's dialog.
+  '/api/interfaces/grants': {
+    methods: { GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }) },
+  },
+  '/api/interfaces/grants/requests': {
+    methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('An app asks the owner for one interface of another app (D112): a fresh `interface.grant` approval; it must declare it in consumes[]. Never a sidecar; never a token in the answer.') }) },
+  },
+  '/api/interfaces/grants/requests/[id]': {
+    methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The requester collects its own approved interface grant (D112): tools and expiry, never a token.') }) },
+  },
 
   // Catch-alls: `ALL` handlers, so every method is listed.
   '/api/kv/[...path]': {
@@ -876,8 +925,8 @@ const routes: RouteAccessManifest['routes'] = {
         id: 'os-read',
         methods: ['GET', 'HEAD'],
         match: { on: 'namespace', namespace: 'os' },
-        rule: rule(INSTANCE, 'kv-entry', why(
-          'The owner and any app instance (theme, keymap, workspaces). Secrets live under /api/os/context, never here; the os event view is a key allowlist (gatewayEvents.ts).')),
+        rule: rule(INSTANCE, 'kv-entry', { ...DELEGABLE, ...why(
+          'The owner and any app instance (theme, keymap, workspaces). Secrets live under /api/os/context, never here; the os event view is a key allowlist (gatewayEvents.ts).') }),
       },
       {
         id: 'os-write',

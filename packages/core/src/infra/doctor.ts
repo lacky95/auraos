@@ -9,7 +9,9 @@ import { loadOsInfra } from './osInfra.js';
 import { dataRootOf, renderDigest } from './propagate.js';
 import { credentialResolver } from './credentials.js';
 import { infraBootStatus } from './kernel.js';
-import { readInfraPolicy, type InfraPolicy } from './policy.js';
+import { readInfraPolicy, validatedRecordOrNull, type InfraPolicy } from './policy.js';
+import { derivedInfraProxy, type InfraValidated } from './validated.js';
+import type { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
 
 export type InfraCheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface InfraCheck { id: string; status: InfraCheckStatus; message: string }
@@ -24,6 +26,8 @@ export interface InfraDoctorOptions {
   now?: Date;
   /** Tests: the TCP probe. */
   tcp?: (host: string, port: number, ms: number) => Promise<boolean>;
+  /** D117 OD3: the sealed last-valid record (default: the kernel's; null: none). */
+  validatedRecord?: Pick<SealedPolicyRecord<InfraValidated>, 'read'> | null;
 }
 
 const tcpProbe = (host: string, port: number, ms: number): Promise<boolean> => new Promise((res) => {
@@ -53,6 +57,16 @@ export async function runInfraDoctor(opts: InfraDoctorOptions = {}): Promise<Inf
   const add = (id: string, status: InfraCheckStatus, message: string) => checks.push({ id, status, message });
   const digest = renderDigest(dataDir);
   const osi = await loadOsInfra();
+  // D117 OD3: the rendered config is intact, and the sealed last valid config is readable.
+  try {
+    const d = await derivedInfraProxy({ dataDir, record: opts.validatedRecord === undefined ? validatedRecordOrNull() : opts.validatedRecord });
+    const fallback = `while the security policy is failed closed, infra-proxy is ${d.proxy} (from ${d.source === 'none' ? 'no valid config' : `the ${d.source} config`})`;
+    if (d.integrity === 'ok') add('integrity', 'ok', 'the rendered config is intact');
+    else if (d.integrity !== 'none') add('integrity', 'fail', `the rendered config is ${d.integrity}: re-apply the config (\`aura admin infra apply\`, or \`node os/infra/render.mjs apply\` on the host); ${fallback}`);
+    if (d.record === 'tampered' || d.record === 'unreadable') add('integrity', 'fail', `the sealed last valid infrastructure config is ${d.record}; ${fallback}`);
+  } catch (err) {
+    add('integrity', 'warn', `integrity not checked: ${(err as Error).message}`);
+  }
   const dir = osi.store.infraDir(dataDir);
   let store: { config: Record<string, any>; files: Record<string, string>; warnings: Array<{ path: string; message: string }> } | null = null; // eslint-disable-line @typescript-eslint/no-explicit-any
   try {
@@ -65,7 +79,7 @@ export async function runInfraDoctor(opts: InfraDoctorOptions = {}): Promise<Inf
   if (!store) {
     add('config', 'ok', 'no infrastructure configuration: AuraOS uses the public defaults (today\'s behaviour)');
     if (digest) add('render', 'fail', 'a rendered config exists without config.yaml: run `node os/infra/render.mjs apply` or restore the config');
-    return { configured: false, ok: !digest, digest, checks };
+    return { configured: false, ok: !digest && !checks.some((c) => c.status === 'fail'), digest, checks };
   }
   const cfg = store.config;
   add('config', 'ok', `valid (version ${cfg['version']})`);
@@ -105,6 +119,7 @@ export async function runInfraDoctor(opts: InfraDoctorOptions = {}): Promise<Inf
   const hasProxy = !!cfg['network']?.proxy;
   if (hasProxy && policy.proxy !== 'configured') add('policy', 'warn', 'a proxy is configured but infra-proxy is off: `aura admin security set infra-proxy configured`');
   else if (!hasProxy && policy.proxy === 'configured') add('policy', 'warn', 'infra-proxy is configured but the config has no network.proxy');
+  // @security-control infra-public-roots (the D94 two-key rule: the config and the owner's switch must both say replace)
   const roots = cfg['trust']?.publicRoots === 'replace' ? 'replace' : 'keep';
   if (roots !== policy.publicRoots) add('policy', 'fail', `trust.publicRoots is ${roots} but infra-public-roots is ${policy.publicRoots}: both must say replace`);
   if (policy.publicFallback === 'deny') {

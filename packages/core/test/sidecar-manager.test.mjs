@@ -348,14 +348,6 @@ test('no sidecar gets the docker socket, whatever the app\'s tools (J.7, stream 
   assert.equal(d.containers.has(`${SC}${INST}--sock`), false);
 });
 
-test('a user- or global-scope app declaring docker forwards no socket (a declaration grants nothing)', async (t) => {
-  fakeDocker(t);
-  const svc = [{ name: 'sock', image: 'x:1', inheritDockerSocket: true, command: [], env: {}, volumes: [] }];
-  for (const scopeId of ['user', 'global']) {
-    await assert.rejects(fixture(t, { services: svc, tools: ['docker'], scopeId }).mgr.spawn(INST, { template: 'sock' }, { instanceId: INST }), /no sidecar gets the Docker socket/);
-  }
-});
-
 test('a sidecar caller manages only its own subtree; sidecars.manageAll lifts that', async (t) => {
   fakeDocker(t);
   const { mgr, perms } = fixture(t);

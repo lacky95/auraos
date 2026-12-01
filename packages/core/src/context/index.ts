@@ -1,8 +1,12 @@
-export { ContextStore, normaliseInject } from './ContextStore.js';
+export { ContextStore, normaliseInject, reinitializeContext, contextKeyStatus } from './ContextStore.js';
 export type { ContextEntry, ContextKind, InjectTarget } from './ContextStore.js';
 export { VolumeStore } from './VolumeStore.js';
 export type { VolumeEntry, VolumeMode } from './VolumeStore.js';
-export { seal, open, resolveMasterKey } from './seal.js';
+export {
+  seal, open, resolveMasterKey, ensureMasterKey, hasSealedContext, contextKeyCustody, reinitializeContextKey, keyFingerprint,
+  ContextKeyError, CONTEXT_KEY_UNAVAILABLE, masterKeyFile, masterKeyFingerprintFile, resetMasterKeyCacheForTests,
+} from './seal.js';
+export type { ContextKeyCustody, ContextKeyProblem } from './seal.js';
 export { resealContextValues } from './reseal.js';
 export type { ResealCounts } from './reseal.js';
 export {

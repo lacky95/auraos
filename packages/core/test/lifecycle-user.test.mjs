@@ -8,6 +8,7 @@ import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { DEFAULT_OWNER_ID } from '../dist/auth/identityContracts.js';
 
 const VIEW = 'aura.intent.action.VIEW';
+const ROOT = { uid: 0, gid: 0, range: 'root' };
 const filter = { action: VIEW, category: [], dataMime: [], dataScheme: [], priority: 0 };
 const manifest = (id, over = {}) => ({
   id, componentType: 'app', activityMode: 'none', instanceMode: 'single', maxActivitiesPerInstance: 0,
@@ -26,7 +27,11 @@ function fake(manifests, instances = []) {
     // D65: each member's home was recorded at its spawn ('' = a global App Home).
     poolHomes: new Map(instances.filter((i) => i.inPool).map((i) => [i.instanceId, ''])),
     recycling: new Set(),
+    instanceHomes: new Map(),
     scheduleRefill() {},
+    activities: { hasActivities: () => false },
+    // Finding A: the claiming user's identity; these fixtures' members run as root, like the start would.
+    async poolClaimIdentity() { return ROOT; },
     providers: { registerInstance() {} },
     interfaceWriter: { registerInstance() {} },
     getInstancesByApp: (appId) => [...f.instances.values()].filter((i) => i.appId === appId),
@@ -39,7 +44,7 @@ function fake(manifests, instances = []) {
       async callOptionalLifecycle(instanceId, hook, body) { calls.push({ instanceId, hook, body }); return { ok: true }; },
     }),
   };
-  for (const name of ['claimFromPool', 'claimPoolMember', 'notifyAssigned', 'launch', 'instanceAlive']) {
+  for (const name of ['claimFromPool', 'claimPoolMember', 'notifyAssigned', 'launch', 'instanceAlive', 'poolMemberFits', 'recycleStalePoolMember']) {
     f[name] = LifecycleEngine.prototype[name].bind(f);
   }
   return f;
@@ -52,7 +57,7 @@ function fake(manifests, instances = []) {
 test('a warm-pool claim makes the instance the user\'s and calls onAssign', async () => {
   const m = fake([manifest('a.pool', { instanceMode: 'multi', warmPool: 1 })],
     [{ instanceId: 'a.pool-1', appId: 'a.pool', inPool: true }]);
-  const inst = m.claimFromPool('a.pool', 'u-caller');
+  const inst = m.claimFromPool('a.pool', 'u-caller', ROOT);
   assert.equal(inst.instanceId, 'a.pool-1');
   assert.equal(inst.inPool, false);
   assert.equal(inst.owner, 'u-caller');
@@ -71,7 +76,7 @@ test('launch() claims from the pool for the user and assigns before returning', 
 test('the OS itself (no user) claims a pool member for the local owner', () => {
   const m = fake([manifest('a.pool', { instanceMode: 'multi', warmPool: 1 })],
     [{ instanceId: 'a.pool-1', appId: 'a.pool', inPool: true, owner: undefined }]);
-  assert.equal(m.claimFromPool('a.pool').owner, DEFAULT_OWNER_ID);
+  assert.equal(m.claimFromPool('a.pool', undefined, ROOT).owner, DEFAULT_OWNER_ID);
 });
 
 test('an activity opened on a pool member claims it for the user, with onAssign (the activities claimPoolMember port)', async () => {
@@ -89,4 +94,16 @@ test('an activity opened on a pool member claims it for the user, with onAssign 
   assert.equal(m.instances.get('a.multi-1').owner, 'u-caller');
   assert.deepEqual(refills, ['a.multi']);
   assert.deepEqual(m.calls.map((c) => [c.hook, c.body.userId]), [['onAssign', 'u-caller']]);
+});
+
+test('Finding A: an activity opened on a pool member of another identity is refused and the member replaced', async () => {
+  const m = fake([manifest('a.multi', { activityMode: 'multi', instanceMode: 'multi', warmPool: 1 })],
+    [{ instanceId: 'a.multi-1', appId: 'a.multi', inPool: true, runAs: 'app', uid: 200001, gid: 200001 }]);
+  const stopped = [];
+  m.stop = async (id) => { stopped.push(id); };
+  await assert.rejects(m.openActivity('a.multi-1', undefined, { userId: 'u-caller' }), /another identity/);
+  assert.equal(m.instances.get('a.multi-1').inPool, true, 'never handed out');
+  assert.equal(m.instances.get('a.multi-1').owner, undefined);
+  assert.deepEqual(stopped, ['a.multi-1']);
+  assert.deepEqual(m.calls, [], 'no onAssign');
 });

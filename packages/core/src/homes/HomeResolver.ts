@@ -34,16 +34,17 @@
  * the shared home or to another kind of home.
  *
  * Lazy creation (D65 §6): a missing home is created on resolve, empty, owned
- * by its identity (the app identity for App Homes, the user's for Private
- * Homes), mode 0700. Its parents are root-owned 0711, so nobody lists the
- * homes of others. An existing home is never chowned here: an App Home gets
+ * by its identity (the app identity for App Homes, the user's mapped uid:gid
+ * from the one Linux identity registry for Private Homes, D70), mode 0700.
+ * This is the one place a home is born, on a fresh install too (the boot
+ * creates no Private Home: os/boot.sh). Its parents are root-owned 0711, so
+ * nobody lists the homes of others. An existing home is never chowned here: an App Home gets
  * its app uid through the ownership rows at a `runAs: app` start (P5-3,
  * `appOwnershipSpecs`), a Private Home only through the owner-approved
  * ownership apply (P5-2, D70: never a blanket chown). A home path that is a
  * symbolic link or not a directory is refused, never followed.
  */
-import { chmodSync, chownSync, lstatSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync } from 'node:fs';
 import type { LinuxIdentity } from '../identity/types.js';
 import { RuntimeCapabilityError, missingCapabilities, type RuntimeCapabilities, type RuntimeCapability } from '../runtimes/types.js';
 import { requestNeeds } from '../runtimes/requirements.js';
@@ -65,8 +66,6 @@ export interface KernelHomeResolverDeps {
    * The owner always may; a member needs `app.jump:<installationId>`.
    */
   mayJumpApp(principal: { userId: string; role: 'owner' | 'member' }, installationId: string): Promise<boolean>;
-  /** Tests: the chown used for a newly created home (default `fs.chownSync`). */
-  chown?: (path: string, uid: number, gid: number) => void;
   /** Report mode: decide everything, create nothing (`aura admin homes plan`). */
   create?: boolean;
 }
@@ -114,7 +113,6 @@ function neededCapabilities(req: HomeRequest): RuntimeCapability[] {
 }
 
 export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
-  const chown = deps.chown ?? chownSync;
   const create = deps.create ?? true;
   return {
     async resolve(req: HomeRequest): Promise<ResolvedHome> {
@@ -172,7 +170,7 @@ export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
         kind: target.kind, hostPath: target.hostPath, volumeSubpath: target.volumeSubpath,
         logicalPath: LOGICAL_HOME_PATH, uid: owner.uid, gid: owner.gid, mode: HOME_DIR_MODE,
       };
-      if (create && resolved.hostPath) ensureHomeDir(deps.dataDir, resolved.hostPath, owner, chown);
+      if (create && resolved.hostPath) ensureHomeDir(deps.dataDir, resolved.hostPath, owner);
       return resolved;
     },
   };
@@ -180,50 +178,84 @@ export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
 
 /** The roots under which this resolver creates homes, relative to the data dir. */
 const HOME_ROOTS = [APP_HOMES_SUBPATH, HOMES_ROOT_SUBPATH];
+/** A directory, never through a link (each component is opened relative to its parent's descriptor). */
+const DIR_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
 /**
- * Creates a missing home (and its root-owned parents up to the homes root),
- * empty, owned by `owner`, 0700. An existing home is checked, never changed.
+ * Creates a missing home (and its root-owned 0711 parents up to the homes
+ * root), new and empty, owned by `owner`, 0700. An existing home is checked,
+ * never changed: a root-owned one (an install from before) is left to the
+ * owner-approved ownership apply (D5, D70), never chowned here.
+ *
+ * Descriptor-based (D5 TOCTOU): every component from the homes root down is opened
+ * relative to its parent's descriptor with O_NOFOLLOW, so a link anywhere is
+ * refused, never followed; the new home is chowned and chmodded through its
+ * own descriptor (fchown, fchmod), after checking it is the empty directory
+ * this call just made, so no path lookup can redirect the chown.
  */
-export function ensureHomeDir(
-  dataDir: string, home: string, owner: LinuxIdentity,
-  chown: (path: string, uid: number, gid: number) => void = chownSync,
-): void {
-  const root = HOME_ROOTS.map((r) => `${dataDir.replace(/\/+$/, '')}/${r}`).find((r) => home.startsWith(`${r}/`));
-  if (!root) throw new HomeDeniedError('home-unsafe', 'a home lies outside the homes roots');
-  // Parents, top down: created root-owned 0711; an existing one must be a real directory.
-  const parents: string[] = [];
-  for (let p = dirname(home); p.length >= root.length; p = dirname(p)) {
-    parents.unshift(p);
-    if (p === root) break;
-  }
-  mkdirSync(dirname(root), { recursive: true }); // `<data>/aura`, the OS's own state dir
-  for (const p of parents) {
-    const st = lstatOrNull(p);
-    if (st) {
-      if (st.isSymbolicLink() || !st.isDirectory()) throw new HomeDeniedError('home-unsafe', 'a parent of the home is not a directory');
-      continue;
+export function ensureHomeDir(dataDir: string, home: string, owner: LinuxIdentity): void {
+  const base = dataDir.replace(/\/+$/, '');
+  const root = HOME_ROOTS.map((r) => `${base}/${r}`).find((r) => home.startsWith(`${r}/`));
+  const segs = home.slice(base.length + 1).split('/');
+  if (!root || segs.some((s) => !s || s === '.' || s === '..')) throw new HomeDeniedError('home-unsafe', 'a home lies outside the homes roots');
+  const name = segs.pop()!;
+  // `<data>/aura`, the OS's own state dir: trusted like the data dir, as before. Below it nothing is followed.
+  const state = `${base}/${segs.shift()!}`;
+  mkdirSync(state, { recursive: true });
+  let dir = openSync(state, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    // The root-owned parents, top down from the homes root.
+    for (const seg of segs) {
+      const next = openDirAt(dir, seg, 'a parent of the home is not a directory');
+      closeSync(dir);
+      dir = next;
     }
-    mkdirQuiet(p, HOME_PARENT_MODE);
-    chmodSync(p, HOME_PARENT_MODE); // the umask may have narrowed it
-  }
-  const st = lstatOrNull(home);
-  if (st) {
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new HomeDeniedError('home-unsafe', 'the home path is a symbolic link or not a directory');
-    return;
-  }
-  if (!mkdirQuiet(home, HOME_DIR_MODE)) {
-    // Created concurrently: check what is there now, never touch it.
-    const again = lstatOrNull(home);
-    if (!again || again.isSymbolicLink() || !again.isDirectory()) throw new HomeDeniedError('home-unsafe', 'the home path changed while it was created');
-    return;
-  }
-  chown(home, owner.uid, owner.gid);
-  chmodSync(home, HOME_DIR_MODE);
+    const at = `/proc/self/fd/${dir}/${name}`;
+    const existing = openDirOrNull(at, 'the home path is a symbolic link or not a directory');
+    if (existing !== null) { closeSync(existing); return; }
+    if (!mkdirQuiet(at, HOME_DIR_MODE)) {
+      // Created concurrently: check what is there now, never touch it.
+      const again = openDirOrNull(at, 'the home path changed while it was created');
+      if (again === null) throw new HomeDeniedError('home-unsafe', 'the home path changed while it was created');
+      closeSync(again);
+      return;
+    }
+    const fd = openDirOrNull(at, 'the home path changed while it was created');
+    if (fd === null) throw new HomeDeniedError('home-unsafe', 'the home path changed while it was created');
+    try {
+      const st = fstatSync(fd);
+      const self = process.geteuid?.();
+      if (!st.isDirectory() || (self !== undefined && st.uid !== self) || readdirSync(`/proc/self/fd/${fd}`).length) {
+        throw new HomeDeniedError('home-unsafe', 'the home path changed while it was created');
+      }
+      fchownSync(fd, owner.uid, owner.gid);
+      fchmodSync(fd, HOME_DIR_MODE); // the umask may have narrowed it
+    } finally { closeSync(fd); }
+  } finally { closeSync(dir); }
 }
 
-function lstatOrNull(p: string) {
-  try { return lstatSync(p); } catch { return null; }
+/** Opens the directory `seg` under `dirFd`, creating it root-owned 0711 if missing; refuses a link or a non-directory. */
+function openDirAt(dirFd: number, seg: string, unsafe: string): number {
+  const at = `/proc/self/fd/${dirFd}/${seg}`;
+  const fd = openDirOrNull(at, unsafe);
+  if (fd !== null) return fd;
+  const made = mkdirQuiet(at, HOME_PARENT_MODE);
+  const again = openDirOrNull(at, unsafe);
+  if (again === null) throw new HomeDeniedError('home-unsafe', unsafe);
+  if (made) {
+    try { fchmodSync(again, HOME_PARENT_MODE); } catch (err) { closeSync(again); throw err; } // the umask may have narrowed it
+  }
+  return again;
+}
+
+/** A directory's descriptor, null when it is missing; a link or a non-directory is refused (`HomeDeniedError`). */
+function openDirOrNull(at: string, unsafe: string): number | null {
+  try { return openSync(at, DIR_FLAGS); } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP' || code === 'ENOTDIR') throw new HomeDeniedError('home-unsafe', unsafe);
+    throw err;
+  }
 }
 
 /** mkdir without `recursive`: false when it already exists. */

@@ -11,6 +11,8 @@
  *   requestNeeds(kind, opts?)                 a request's needs: a jump home
  *                                             mode, a cross-uid writable mount,
  *                                             the check API's names
+ *   manifestHostPortProblem(host, features)   D11: a manifest host's port,
+ *                                             on the runtime's features
  *
  * A miss is `RuntimeCapabilityError` (`capability-missing`) at the caller;
  * nothing is downgraded and no runtime is picked for the app (Q17).
@@ -21,6 +23,7 @@
 import type { AppManifest } from '../types/manifest.js';
 import type { ExecutionContext, JumpHomeMode } from '../homes/types.js';
 import type { RuntimeCapabilities, RuntimeCapability } from './types.js';
+import type { RuntimeFeature } from './ari.js';
 
 /** The manifest fields the requirements are derived from (a raw, unparsed manifest is fine too). */
 export type RequirementsManifest = Pick<AppManifest, 'id'> & Partial<Pick<AppManifest,
@@ -181,4 +184,43 @@ export interface InstanceFacts {
 export function instanceCapabilities(runtime: RuntimeCapabilities, facts: InstanceFacts): RuntimeCapabilities {
   if (facts.runAs === 'app' || facts.runAs === 'user') return { ...runtime };
   return { ...runtime, identity: 'none', privateHomeSession: false };
+}
+
+/**
+ * D11 (manifest hosts): whether a runtime runs each workload in a network
+ * namespace of its own, so a manifest host may name any port in it: its
+ * `network.isolation` feature (`featuresOf` / `moduleFeatures`, ARI §9.5),
+ * never its id. PRoot shares the shell's network (master) or the pool's, so
+ * it has not. Unknown features (null: the runtime can't be told): no, fail
+ * closed. The install check asks the runtime the app resolves to
+ * (`RuntimeRegistry.featuresForManifest`); the App Host router decides per
+ * instance from the instance's own `network` capability.
+ */
+export function manifestRuntimeIsolatesNetwork(features: readonly RuntimeFeature[] | null): boolean {
+  return features?.find((f) => f.id === 'network.isolation')?.support === 'supported';
+}
+
+/** Whether `host` names a port without a service, so its runtime must isolate the app's network (D11). */
+export const manifestHostNeedsOwnNetwork = (host: { service?: string; port?: number }): boolean =>
+  !host.service && host.port !== undefined;
+
+/**
+ * Why a manifest host may not name its `port`, or null (D11). A host without
+ * `service` reaches the app's own server: on a runtime that isolates the
+ * app's network that is its own namespace, any port in it; on one that
+ * shares a network (PRoot on the master) the host serves the instance's own
+ * port only and `port` must be left out (a port there could be another app's
+ * server). `features`: those of the runtime the app resolves to, null when
+ * that can't be told (refused, fail closed).
+ */
+export function manifestHostPortProblem(
+  host: { name: string; service?: string; port?: number },
+  features: readonly RuntimeFeature[] | null,
+): string | null {
+  if (!manifestHostNeedsOwnNetwork(host) || manifestRuntimeIsolatesNetwork(features)) return null;
+  return `hosts: '${host.name}' names port ${host.port} without a service, which only an app whose runtime `
+    + 'isolates its network may (network.isolation: a port in its own namespace). '
+    + (features ? 'This app\'s runtime shares its network, so its host serves its own server: leave out "port", '
+      + 'or run the app on a runtime with network.isolation (aura runtime show <id>)'
+      : 'The runtime this app runs on can\'t be told: leave out "port", or install it again when it can');
 }

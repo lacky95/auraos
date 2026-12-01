@@ -12,8 +12,10 @@ aura-base:
 identity:
 	@sh os/install/identity-env.sh .env
 
-## up — bring AuraOS up; compose builds aura-base first (depends_on).
+## up — bring AuraOS up; compose builds aura-base first (depends_on). The checkout's .env must record the
+## port binding and PRoot setting (D117.6/D117.7): os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 up: identity
+	sh os/developer-env.sh check --dir .
 	docker compose up -d --build aura-os
 
 down:

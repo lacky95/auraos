@@ -3,11 +3,19 @@ import type { APIContext, APIRoute } from 'astro';
 import { browserDocumentRequest, plainProxyPath } from '../../../../../server/host-policy.mjs';
 import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../server/shell-credentials.mjs';
 import { getAppManager, operationalBlockOf, resolveProxyConfig, INTERFACE_PATH_KINDS, RELAY_CLAIM_HEADER } from '@aura/core';
-import { relayCaller, relayClaimFor, type RelaySigner } from '../../../../lib/access/relay.ts';
+import type { AccessPrincipal } from '@aura/core';
+import { relayCaller, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../../../../lib/access/relay.ts';
 import { actingUser } from '../../../../lib/access/decide.ts';
-import { SESSION_HOST_APPS } from '../../../../lib/access/identify.ts';
+import { OWNER_AGENT_APPS, SESSION_HOST_APPS, bearerToken } from '../../../../lib/access/identify.ts';
+import { dropGrantNotes, interfaceGrantFor, recheckInterfaceGrant } from '../../../../lib/access/interfaceGrants.ts';
+import type { AccessVia, VerifiedIdentity } from '../../../../lib/access/types.ts';
 import { requestUserId } from '../../../../lib/userContext.ts';
 import { errorResponse } from '../../../../lib/appResponse.js';
+import { resolveCaller } from '../../../../lib/auth.ts';
+import {
+  auditRefusal, checkMcpRequest, delegatedSessions, forwardDelegated, liveDelegationDeps,
+  type GrantRef, type McpPlan,
+} from '../../../../lib/access/mcpDelegation.ts';
 
 /**
  * The machine proxy: a call to a running app's server, for machine callers
@@ -24,6 +32,11 @@ import { errorResponse } from '../../../../lib/appResponse.js';
  * (D40, D43): a navigation or frame load is refused, responses carry no
  * cookies and a `sandbox` policy. An app's pages are served on its own App
  * Host (server/app-hosts.mjs).
+ *
+ * D112: a caller the gate let through by an interface grant
+ * (`locals.access.grant`) is a granted MCP client: its JSON-RPC is checked
+ * and its answers filtered (lib/access/mcpDelegation.ts), never forwarded
+ * raw. Any other app instance never reaches an owner-agent app's server.
  */
 export const ALL: APIRoute = async (ctx) => machineOnly(dropServiceWorkerScope(await forward(ctx)));
 
@@ -84,6 +97,44 @@ function machineOnly(res: Response): Response {
   }
 }
 
+/** The grant the gate let this caller through on (decide `allow('interface-grant')`, `enforce` only), if any. */
+const grantOf = (access: VerifiedIdentity | undefined): GrantRef | null => access?.grant ?? null;
+
+/** The proxy's delegated-call dependencies over the live AppManager. */
+const delegationDeps = () =>
+  liveDelegationDeps((call, ref, op) => relayGrantNoteFor(getAppManager() as unknown as RelaySigner, call, ref, op), dropGrantNotes);
+
+/**
+ * D112: the interface grant an app instance's call to an owner-agent app's
+ * server rides on, or null. In `enforce` the gate decided it
+ * (`locals.access.grant`); otherwise (`report`, or no verdict) the one
+ * resolver is asked here, so the call is judged the same in every mode and
+ * fails closed: an app instance reaches an owner-agent server ONLY by a
+ * grant. Owner-level callers (the owner, the operator, an owner agent) are
+ * not this path (`applies: false`).
+ */
+async function delegatedCall(
+  request: Request, access: VerifiedIdentity | undefined, target: string | null, path: string,
+): Promise<{ applies: false } | { applies: true; grant: GrantRef | null }> {
+  if (!target) return { applies: false };
+  const given = grantOf(access);
+  if (given) return { applies: true, grant: given };
+  let who: { principal: AccessPrincipal; via: AccessVia } | null = access ?? null;
+  if (!who) {
+    try {
+      const r = await resolveCaller(request);
+      who = r.rejected ? null : { principal: r.principal, via: r.via as AccessVia };
+    } catch {
+      who = null;
+    }
+    // No verdict and none to be had: an unverifiable credential is no grant (fails closed below only for an app).
+    if (!who) return bearerToken(request) !== null ? { applies: true, grant: null } : { applies: false };
+  }
+  const p = who.principal;
+  if (p.kind !== 'instance' || OWNER_AGENT_APPS.has(p.appId)) return { applies: false };
+  return { applies: true, grant: await interfaceGrantFor(p, who.via, target, path) };
+}
+
 const forward = async ({ params, request, locals }: APIContext): Promise<Response> => {
   const id   = params['id'];
   const path = params['path'] ?? '';
@@ -111,6 +162,23 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       error: 'lifecycle-path-refused',
       message: 'An app\'s /api/lifecycle routes are called by AuraOS only.',
     });
+  }
+
+  // D112: an app instance reaches an owner-agent app's server only by an interface grant, and its MCP
+  // request is checked before anything starts or is forwarded (decide H2 refuses it first in `enforce`).
+  const delegated = await delegatedCall(request, locals?.access, ownerAgentAppOf(id), `/${forwardPath}${reqUrl.search}`);
+  const grant = delegated.applies ? delegated.grant : null;
+  if (delegated.applies && !grant) {
+    return jsonError(403, { error: 'owner-agent-upstream', message: `${id} is reachable for an app only through an interface grant.` });
+  }
+  let plan: McpPlan | null = null;
+  if (grant) {
+    const checked = await checkMcpRequest(request, grant, delegatedSessions);
+    if (!checked.ok) {
+      await auditRefusal(delegationDeps(), grant, checked.reason, checked.tool);
+      return checked.response;
+    }
+    plan = checked.plan;
   }
 
   const mgr = getAppManager();
@@ -182,6 +250,8 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
   // (lifecycle, content providers, custom /api endpoints) here, but nothing
   // else, unless the manifest opens a protocol path (`proxy.exposeAllPaths`,
   // e.g. the registry's /v2/ for OCI clients).
+  if (grant && instance.appId !== grant.provider) return jsonError(403, { error: 'wrong-provider' });
+
   const manifest = mgr.getManifest(instance.appId) ?? null;
   if (manifest?.componentType === 'service' && !resolveProxyConfig(manifest).exposeAllPaths
     && !path.startsWith('api/') && !path.startsWith('_aura_')) {
@@ -205,16 +275,19 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
   // path comes from `reqUrl.pathname` (above), which keeps it.
   const targetUrl = `http://${upHost}:${upPort}/${forwardPath}${reqUrl.search}`;
 
+  let relayOut: string | null = null;
   try {
     const headers = stripShellCredentials(new Headers(request.headers), 'proxy-http');
     headers.delete(APP_HOST_ROUTE_HEADER);
     headers.set('X-Aura-App-Id', instance.appId);
     headers.set('X-Aura-Instance-Id', instance.instanceId);
     // D89 B4: to an owner-agent app, the shell's relay claim (who it authorized), never the caller's credential.
-    const relay = relayClaimFor(mgr as unknown as RelaySigner, {
+    // D112: a granted call's claim carries the note `g` and is signed in forwardDelegated.
+    const relay = grant ? null : relayClaimFor(mgr as unknown as RelaySigner, {
       appId: instance.appId, instanceId: instance.instanceId, method: request.method, path: `/${forwardPath}${reqUrl.search}`,
     }, relayCaller(locals?.access?.principal));
     if (relay) headers.set(RELAY_CLAIM_HEADER, relay);
+    relayOut = relay;
 
     // Tell the app which origin the caller used, before we drop the Host
     // header, so absolute URLs it builds don't name `aura-<instance>:<port>`,
@@ -228,6 +301,15 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
     const fwdPort = fwdHost?.includes(':') ? fwdHost.split(':').pop() : (fwdProto === 'https' ? '443' : '80');
     if (fwdPort) headers.set('X-Forwarded-Port', fwdPort);
     headers.delete('host');
+
+    const gate = (upstream: Response): Response | null => identityGate(upstream, instance, id);
+    if (grant && plan) {
+      return await forwardDelegated({
+        request, plan, grant, targetUrl, path: `/${forwardPath}${reqUrl.search}`, headers,
+        instance: { appId: instance.appId, instanceId: instance.instanceId }, gate,
+        stillLive: async () => (await recheckInterfaceGrant(grant)) !== null,
+      }, delegationDeps());
+    }
 
     // The caller's abort signal keeps streams (SSE, long-poll) alive exactly
     // as long as the caller does. 3xx goes back to the caller unchanged except
@@ -243,21 +325,10 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       duplex: 'half',
     });
 
-    // Identity gate: the upstream must echo X-Aura-App-Id (and, when set, the
-    // instance id) matching the instance we resolved against. A mismatch means
-    // another process is squatting our port — refuse to forward.
-    const declaredApp  = upstream.headers.get('x-aura-app-id');
-    const declaredInst = upstream.headers.get('x-aura-instance-id');
-    if (declaredApp && declaredApp !== instance.appId) {
-      console.error(`[proxy] identity mismatch routing ${id}: expected appId=${instance.appId} but upstream on port ${instance.port} declared ${declaredApp}. Refusing to forward.`);
-      try { upstream.body?.cancel(); } catch { /* ignore */ }
-      return jsonError(502, { error: 'identity-mismatch', id });
-    }
-    if (declaredInst && declaredInst !== instance.instanceId) {
-      console.error(`[proxy] instance-id mismatch routing ${id}: expected ${instance.instanceId} but upstream declared ${declaredInst}.`);
-      try { upstream.body?.cancel(); } catch { /* ignore */ }
-      return jsonError(502, { error: 'identity-mismatch', id });
-    }
+    // P2: an owner-level note to a deputy lives exactly as long as this call (its response or stream, or an abort).
+    const ended = () => releaseRelayNote(relayOut);
+    const gated = gate(upstream);
+    if (gated) { ended(); await upstream.body?.cancel().catch(() => {}); return gated; }
 
     // Node's fetch() decodes the body but keeps Content-Encoding; the length
     // no longer matches either.
@@ -284,16 +355,50 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
       if (next !== null) outHeaders.set('location', next);
     }
 
-    return new Response(upstream.body ? wrapSafeStream(upstream.body) : null, {
+    if (!upstream.body) ended();
+    return new Response(upstream.body ? wrapSafeStream(upstream.body, ended) : null, {
       status:  upstream.status,
       headers: outHeaders,
     });
   } catch (err) {
+    releaseRelayNote(relayOut);
     if (isExpectedAbort(err)) return new Response(null, { status: 499 });
     console.error(`[proxy] fetch failed routing ${id} → ${targetUrl}: ${(err as Error).message}`);
     return jsonError(502, { error: 'upstream-failed', id });
   }
 };
+
+/** The owner-agent app the proxy target `id` (an app id or one of its instance ids) belongs to, or null. */
+function ownerAgentAppOf(id: string): string | null {
+  if (OWNER_AGENT_APPS.has(id)) return id;
+  try {
+    const appId = getAppManager().getInstance(id)?.appId;
+    return appId && OWNER_AGENT_APPS.has(appId) ? appId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Identity gate: the upstream must echo X-Aura-App-Id (and, when set, the
+ * instance id) matching the instance we resolved against. A mismatch means
+ * another process is squatting our port — refuse to forward.
+ */
+function identityGate(upstream: Response, instance: { appId: string; instanceId: string; port?: number | null }, id: string): Response | null {
+  const declaredApp  = upstream.headers.get('x-aura-app-id');
+  const declaredInst = upstream.headers.get('x-aura-instance-id');
+  if (declaredApp && declaredApp !== instance.appId) {
+    console.error(`[proxy] identity mismatch routing ${id}: expected appId=${instance.appId} but upstream on port ${instance.port} declared ${declaredApp}. Refusing to forward.`);
+    try { upstream.body?.cancel(); } catch { /* ignore */ }
+    return jsonError(502, { error: 'identity-mismatch', id });
+  }
+  if (declaredInst && declaredInst !== instance.instanceId) {
+    console.error(`[proxy] instance-id mismatch routing ${id}: expected ${instance.instanceId} but upstream declared ${declaredInst}.`);
+    try { upstream.body?.cancel(); } catch { /* ignore */ }
+    return jsonError(502, { error: 'identity-mismatch', id });
+  }
+  return null;
+}
 
 /**
  * Wrap an upstream `ReadableStream` so that aborts / socket terminations
@@ -303,20 +408,21 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
  * and the read throws `TypeError: terminated` or a `UND_ERR_SOCKET`. We close
  * the stream cleanly instead so the response pipeline doesn't log noise.
  */
-function wrapSafeStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+function wrapSafeStream(body: ReadableStream<Uint8Array>, onEnd: () => void = () => {}): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
-        if (done) { controller.close(); return; }
+        if (done) { onEnd(); controller.close(); return; }
         controller.enqueue(value);
       } catch (err) {
+        onEnd();
         if (isExpectedAbort(err)) { controller.close(); return; }
         controller.error(err);
       }
     },
-    cancel(reason) { reader.cancel(reason).catch(() => { /* ignore */ }); },
+    cancel(reason) { onEnd(); reader.cancel(reason).catch(() => { /* ignore */ }); },
   });
 }
 

@@ -5,7 +5,7 @@ import { registerAdminHomes } from './admin-homes.js';
 import { registerAdminUsers } from './admin-users.js';
 import { registerAdminApps } from './admin-apps.js';
 import { registerAdminOverlay } from './admin-overlay.js';
-import { api } from '../lib/client.js';
+import { api, type ShellError } from '../lib/client.js';
 import { shellFetch } from '../lib/identity.js';
 import { buildSystemDecisionPayload, describeDecision, releaseBody } from '../lib/system-decision.js';
 import { color, fail, info, ok, table, warn } from '../lib/format.js';
@@ -53,8 +53,8 @@ export function notifPermission(name: string): string {
     return old;
   }
   // App access (D104) goes by its full name, with --target.
-  if (name === 'apps.view') return name;
-  if (name === 'apps.embed' || name === 'apps.interact') fail(`'${name}' is not available yet: only apps.view can be granted (D104)`);
+  if (name === 'apps.view' || name === 'apps.embed') return name;
+  if (name === 'apps.interact') fail(`'${name}' is not available yet: only apps.view and apps.embed can be granted (D104)`);
   // The owner's Terminal grants (D25) go by their full name.
   if (TERMINAL_GRANTS.includes(name)) return name;
   // Writing an OS-wide KV topic (system.kv.os.<topic>.write) also goes by its full name.
@@ -72,13 +72,13 @@ export function notifPermission(name: string): string {
 export interface ReadGrantOpts {
   scope?: string;
   includeSecret?: boolean;
-  /** apps.view (D104): the target app. */
+  /** apps.view / apps.embed (D104): the target app. */
   target?: string;
 }
 
 interface GrantsDto {
   privileged: string[];
-  appAccess?: Array<{ consumer: string; permission: string; target: string; grantedAt: number; state: 'active' | 'stale' }>;
+  appAccess?: Array<{ consumer: string; permission: string; target: string; grantedAt: number; state: 'active' | 'stale' | 'refused'; hint?: string }>;
   apps: Array<{ appId: string; name?: string; scope: string | null; sends: boolean; requested: string[]; granted: string[]; effective: string[]; read?: { label: string } }>;
   grants: Array<{ subject: { kind: string; id: string }; permission: string; appScope?: string; grantedAt: number }>;
 }
@@ -91,7 +91,7 @@ export async function grantNotif(verb: 'grant' | 'revoke', appId: string, featur
   if (features.length === 0) fail(`aura ${verb} notif-perms <app> <locked|popup|read...>`);
   for (const f of features) {
     const permission = notifPermission(f);
-    if (permission === 'apps.view' || readOpts.target) {
+    if (permission === 'apps.view' || permission === 'apps.embed' || readOpts.target) {
       await grantAppAccess(verb, appId, permission, readOpts.target);
       continue;
     }
@@ -119,20 +119,85 @@ export async function grantNotif(verb: 'grant' | 'revoke', appId: string, featur
   }
 }
 
-/** apps.view (D104): one app may read one target app; revoking without a target drops every target. */
+/**
+ * App access (D104): apps.view (one app may read one target app) and
+ * apps.embed (one app may show one target app framed in its page); revoking
+ * without a target drops every target.
+ */
 async function grantAppAccess(verb: 'grant' | 'revoke', appId: string, permission: string, target: string | undefined): Promise<void> {
-  if (permission !== 'apps.view') fail(`--target applies to apps.view only, not '${permission}'`);
+  if (permission !== 'apps.view' && permission !== 'apps.embed') fail(`--target applies to apps.view and apps.embed only, not '${permission}'`);
   if (verb === 'grant') {
-    if (!target) fail(`apps.view is granted for one target app: aura grant perms ${appId} apps.view --target <app id>`);
+    if (!target) fail(`${permission} is granted for one target app: aura grant perms ${appId} ${permission} --target <app id>`);
     const r = await api.post<{ warnings?: string[] }>('/api/admin/grants', { subjectKind: 'app', subjectId: appId, permission, target });
-    ok(`granted ${color.bold(permission)} to ${color.bold(appId)} for ${color.bold(target!)} (reads only)`);
+    ok(`granted ${color.bold(permission)} to ${color.bold(appId)} for ${color.bold(target!)} (${permission === 'apps.view' ? 'reads only' : 'framed in its page'})`);
     for (const w of r.warnings ?? []) warn(w);
     return;
   }
   const q = `subjectKind=app&subjectId=${encodeURIComponent(appId)}&permission=${encodeURIComponent(permission)}${target ? `&target=${encodeURIComponent(target)}` : ''}`;
   const r = await api.del<{ changed: boolean }>(`/api/admin/grants?${q}`);
-  if (r.changed) ok(`revoked ${color.bold(permission)} from ${color.bold(appId)}${target ? ` for ${target}` : ' for every app'}; its open reads end now`);
+  if (r.changed) ok(`revoked ${color.bold(permission)} from ${color.bold(appId)}${target ? ` for ${target}` : ' for every app'}; its open ${permission === 'apps.view' ? 'reads end' : 'frames and their sockets close'} now`);
   else info(`${appId} had no ${permission} grant${target ? ` for ${target}` : ''}`);
+}
+
+/**
+ * D120: Context key grants for one app installation and one user
+ * (`context.key:<KEY|PREFIX_*>`). A wildcard is `existing` (the keys that
+ * match now, listed in the approval) unless `--future` (also keys created
+ * later). The owner approves each grant with the password; nothing here
+ * prints or reads a value.
+ */
+export const CONTEXT_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+
+export interface ContextGrantOpts { user?: string; future?: boolean; restart?: boolean }
+
+interface ContextGrantsView {
+  grants: Array<{ appId: string; installationId: string | null; userId: string; selector: string; mode: string; keys?: string[]; grantedAt: number; counts: boolean }>;
+  instances: Array<{ instanceId: string; appId: string; userId: string; keys: string[]; revoked: string[] }>;
+  suggestions: Array<{ appId: string; userId: string; key: string; from: string; command: string }>;
+}
+
+export async function fetchContextGrants(): Promise<ContextGrantsView> {
+  return api.get<ContextGrantsView>('/api/admin/grants?view=context');
+}
+
+export async function grantContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}): Promise<void> {
+  if (!appId || selectors.length === 0) fail('aura grant ctx <app> <KEY|PREFIX_*>... [--future] [--user <id>]');
+  for (const sel of selectors) {
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard (uppercase, digits, _; no bare *)`);
+    const wildcard = sel.endsWith('_*');
+    if (!wildcard && opts.future) warn(`--future only applies to a wildcard (ignored for ${sel})`);
+    const r = await api.post<{ changed: boolean; record: { installationId?: string; context?: { mode: string; keys?: string[] } }; matching: Array<{ key: string; source: string; injected: boolean }> }>(
+      '/api/admin/grants', {
+        subjectKind: 'app', subjectId: appId, permission: `context.key:${sel}`,
+        ...(opts.user ? { userId: opts.user } : {}),
+        ...(wildcard ? { mode: opts.future ? 'future' : 'existing' } : {}),
+      });
+    const mode = r.record.context?.mode ?? 'exact';
+    const what = `${color.bold(sel)} → ${color.bold(appId)}${color.dim(` (installation ${r.record.installationId ?? '?'}, user ${opts.user ?? 'owner'}, ${mode})`)}`;
+    if (r.changed) ok(`granted ${what}`); else info(`already granted: ${what}`);
+    for (const k of r.matching ?? []) console.log(`  ${k.key}  ${color.dim(k.source === 'vault' ? 'vault' : k.injected ? 'system' : 'system, not injected (no env target)')}`);
+    info('takes effect at the next start of the app\'s instances');
+  }
+}
+
+export async function revokeContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}, restart?: (instanceId: string) => Promise<void>): Promise<void> {
+  if (!appId || selectors.length === 0) fail('aura revoke ctx <app> <KEY|PREFIX_*>... [--user <id>] [--restart]');
+  const stale = new Map<string, string[]>();
+  for (const sel of selectors) {
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard`);
+    const q = `subjectKind=app&subjectId=${encodeURIComponent(appId)}&permission=${encodeURIComponent(`context.key:${sel}`)}${opts.user ? `&userId=${encodeURIComponent(opts.user)}` : ''}`;
+    const r = await api.del<{ changed: boolean; restartRequired?: Array<{ instanceId: string; revoked: string[] }> }>(`/api/admin/grants?${q}`);
+    if (r.changed) ok(`revoked ${color.bold(sel)} from ${color.bold(appId)}`); else info(`${appId} had no Context key grant ${sel}`);
+    for (const i of r.restartRequired ?? []) stale.set(i.instanceId, i.revoked);
+  }
+  if (stale.size === 0) return;
+  warn('credentials revoked — restart required: these running instances still hold the value(s):');
+  for (const [id, keys] of stale) console.log(`  ${id}  ${color.dim(keys.join(', '))}`);
+  if (!opts.restart || !restart) {
+    info(`restart them when it suits you (a Terminal restart ends its sessions): ${[...stale.keys()].map((id) => `aura restart inst ${id}`).join('; ')}  (or rerun with --restart)`);
+    return;
+  }
+  for (const id of stale.keys()) await restart(id);
 }
 
 export function fmtTime(ms: number): string {
@@ -152,7 +217,9 @@ export function registerAdmin(program: Command): void {
       if (d.appAccess?.length) {
         console.log(table(d.appAccess.map((g) => ({
           APP: g.consumer, ACCESS: g.permission, TARGET: g.target, SINCE: fmtTime(g.grantedAt),
-          STATE: g.state === 'active' ? g.state : color.yellow('stale (reinstalled: grant again)'),
+          STATE: g.state === 'active' ? g.state
+            : g.state === 'refused' ? color.yellow(`refused by the target${g.hint ? `: ${g.hint}` : ''}`)
+              : color.yellow('stale (reinstalled: grant again)'),
         }))));
         console.log('');
       }
@@ -229,26 +296,87 @@ export function registerAdmin(program: Command): void {
     .command('audit')
     .description('The audit trail, newest first: who (the owner or the host operator) changed what.')
     .option('-n, --limit <n>', 'entries', '30')
-    .action(async (opts: { limit: string }) => {
-      const { entries } = await api.get<{ entries: Array<{ at: number; actor: string; action: string; target?: string; outcome: string; detail?: unknown }> }>(
-        `/api/admin/audit?limit=${encodeURIComponent(opts.limit)}`);
-      if (entries.length === 0) { info('no audit entries'); return; }
-      console.log(table(entries.map((e) => ({
-        TIME: fmtTime(e.at),
-        ACTOR: e.actor,
-        ACTION: e.action,
-        TARGET: e.target ?? '-',
-        OUTCOME: e.outcome === 'ok' ? e.outcome : color.yellow(e.outcome),
-        DETAIL: e.detail ? JSON.stringify(e.detail) : '',
-      }))));
-    });
+    .option('--stream <name>', 'admin (default: changes) or interface (calls through interface grants)')
+    .option('--consumer <app>', 'interface: only calls of this app')
+    .option('--provider <app>', 'interface: only calls to this provider (<app> or <app>/<interface>)')
+    .option('--tool <name>', 'interface: only calls of this tool')
+    .option('--before <id>', 'older entries: start before this entry id')
+    .action(auditCmd);
 
   registerAdminSecurity(admin);
+  registerAdminContextKey(admin);
   registerAdminInfra(admin);
   registerAdminHomes(admin);
   registerAdminUsers(admin);
   registerAdminApps(admin);
   registerAdminOverlay(admin);
+}
+
+interface AuditEntryDto { id?: string; at: number; actor: string; action: string; target?: string; outcome: string; detail?: Record<string, unknown> }
+interface AuditRetentionDto { key: string; cap: number; written: number; retained: number; trimmed: number; oldest: string | null }
+
+export interface AuditOpts { limit: string; stream?: string; consumer?: string; provider?: string; tool?: string; before?: string }
+
+/** Whether an interface-call entry matches the filters (consumer, provider or provider/interface, tool). */
+export function auditMatches(e: AuditEntryDto, o: Pick<AuditOpts, 'consumer' | 'provider' | 'tool'>): boolean {
+  const x = e.detail ?? {};
+  return (!o.consumer || x['consumer'] === o.consumer)
+    && (!o.provider || x['provider'] === o.provider || `${String(x['provider'])}/${String(x['interface'])}` === o.provider)
+    && (!o.tool || x['tool'] === o.tool);
+}
+
+/**
+ * `aura admin audit` (D112 9 A: two streams). `admin`: the owner's changes.
+ * `interface`: every call and refusal through an interface grant, never its
+ * arguments or results; the filters apply to the entries read (`-n`, up to
+ * 1000; `--before` pages back), and the retention line says how many the cap
+ * trimmed. Same API and view as Settings → Notifications & access → Audit.
+ */
+async function auditCmd(opts: AuditOpts): Promise<void> {
+  const stream = opts.stream ?? 'admin';
+  if (stream !== 'admin' && stream !== 'interface' && stream !== 'interface-refusals') fail('--stream is admin, interface or interface-refusals');
+  if (stream === 'admin' && (opts.consumer || opts.provider || opts.tool)) fail('--consumer / --provider / --tool apply to --stream interface');
+  const q = new URLSearchParams({ limit: opts.limit });
+  if (stream !== 'admin') q.set('stream', stream);
+  if (opts.before) q.set('before', opts.before);
+  const r = await api.get<{ entries: AuditEntryDto[]; retention?: AuditRetentionDto; unwritten?: number }>(`/api/admin/audit?${q}`);
+  const entries = stream === 'admin' ? r.entries : r.entries.filter((e) => auditMatches(e, opts));
+  if (entries.length === 0) info(r.entries.length ? `none of the ${r.entries.length} entries read matches` : 'no audit entries');
+  else if (stream === 'admin') {
+    console.log(table(entries.map((e) => ({
+      TIME: fmtTime(e.at),
+      ACTOR: e.actor,
+      ACTION: e.action,
+      TARGET: e.target ?? '-',
+      OUTCOME: e.outcome === 'ok' ? e.outcome : color.yellow(e.outcome),
+      DETAIL: e.detail ? JSON.stringify(e.detail) : '',
+    }))));
+  } else {
+    const s = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '-');
+    console.log(table(entries.map((e) => {
+      const x = e.detail ?? {};
+      // F6: a refusal entry aggregates identical refusals of one window (`count`, `firstAt`..`lastAt`).
+      const times = typeof x['count'] === 'number' && x['count'] > 1 ? ` ×${s(x['count'])}` : '';
+      const result = e.action === 'interface.refused' ? `refused${x['reason'] ? `: ${s(x['reason'])}` : ''}${times}` : `${s(x['result'] ?? e.outcome)}${x['status'] ? ` (${s(x['status'])})` : ''}`;
+      return {
+        TIME: fmtTime(e.at),
+        ACTION: e.action,
+        CONSUMER: s(x['consumer']),
+        INTERFACE: `${s(x['provider'])}/${s(x['interface'])}`,
+        TOOL: s(x['tool']),
+        USER: s(x['user']),
+        RESULT: x['result'] === 'allowed' ? result : color.yellow(result),
+      };
+    })));
+  }
+  const ret = r.retention;
+  if (ret) {
+    info(color.dim(`kept ${ret.retained} of at most ${ret.cap} · written ${ret.written} · trimmed ${ret.trimmed}${r.unwritten ? ` · ${r.unwritten} not written since the last start` : ''}`));
+  } else if (stream === 'admin') {
+    info(color.dim('keeps about the newest 10000 changes'));
+  }
+  const last = r.entries.at(-1)?.id;
+  if (last && r.entries.length >= Number(opts.limit)) info(color.dim(`older: aura admin audit${stream === 'admin' ? '' : ` --stream ${stream}`} -n ${opts.limit} --before ${last}`));
 }
 
 interface SecurityOptionDto {
@@ -277,8 +405,11 @@ function registerAdminSecurity(admin: Command): void {
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
     .action(async (opts: { output?: string }) => {
-      const { options } = await api.get<{ options: SecurityOptionDto[] }>('/api/admin/security-options');
+      const { options, policy, runtimes } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string } }>('/api/admin/security-options');
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
+      // D117.5: a failed-closed configuration says so first, with its recovery.
+      if (policy?.recovery) warn(policy.recovery);
+      if (runtimes?.recovery) warn(runtimes.recovery);
       console.log(table(options.map((o) => ({
         ID: o.id,
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
@@ -299,6 +430,57 @@ function registerAdminSecurity(admin: Command): void {
       const r = await api.put<{ changed: boolean; option: SecurityOptionDto }>('/api/admin/security-options', { id, value: v });
       if (r.changed) ok(`${color.bold(r.option.id)} = ${showValue(r.option.value)}`);
       else info(`${r.option.id} is already ${showValue(r.option.value)}`);
+    });
+
+  security
+    .command('reconfirm')
+    .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
+    .requiredOption('--reason <text>', 'why (audited with the recovery)')
+    .action(async (opts: { reason: string }) => {
+      let r: { ok: boolean; previous: string; runtimes?: { previous: string } };
+      try {
+        r = await api.post('/api/admin/security-options/reconfirm', { reason: opts.reason });
+      } catch (err) {
+        // Idempotent: a valid configuration has nothing to recover (it is never touched).
+        if ((err as ShellError).status === 409 && (err as ShellError).data?.error === 'policy-usable') {
+          info('the security configuration is valid: nothing to reconfirm');
+          return;
+        }
+        throw err;
+      }
+      ok(`security configuration reconfirmed (was ${r.previous}${r.runtimes ? `; Runtime Settings were ${r.runtimes.previous}` : ''}); the damaged record is kept for review`);
+      warn('Set any permissive option again on purpose: aura admin security set <id> <value> (aura runtime for runtimes).');
+    });
+}
+
+/**
+ * `aura admin context-key [status] | reinit` (D117.2, owner Q8): the Context
+ * master key's custody (never the key), and the owner's re-initialization
+ * for an unusable key: the sealed values are archived, never deleted.
+ */
+function registerAdminContextKey(admin: Command): void {
+  const ck = admin
+    .command('context-key')
+    .description('The Context master key (D117.2): where it comes from and whether it is usable; `reinit` replaces an unusable one.');
+
+  ck.command('status', { isDefault: true })
+    .description('Origin (env, file), fingerprint and problem of the Context master key. Never the key.')
+    .option('-o, --output <fmt>', 'json for the record')
+    .action(async (opts: { output?: string }) => {
+      const r = await api.get<{ custody: { origin: string; fingerprinted: boolean; problem: string | null; fileMode?: string } }>('/api/admin/context-key');
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      const { custody } = r;
+      console.log(`  Origin:       ${custody.origin}${custody.fileMode ? color.dim(` (mode ${custody.fileMode})`) : ''}`);
+      console.log(`  Fingerprint:  ${custody.fingerprinted ? 'recorded' : color.dim('none yet')}`);
+      console.log(`  State:        ${custody.problem ? color.red(`UNAVAILABLE (${custody.problem}): Context is refused`) : color.green('usable')}`);
+    });
+
+  ck.command('reinit')
+    .description('Re-initialize Context with a new key when the old one is lost. Needs the owner\'s password; the unreadable values are archived under the data volume, never deleted, and have to be set again.')
+    .action(async () => {
+      const r = await api.post<{ ok: boolean; archived: number }>('/api/admin/context-key/reinit', {});
+      ok(`Context re-initialized with a new master key; ${r.archived} sealed value(s) archived.`);
+      warn('Set the archived secrets, variables and credentials again.');
     });
 }
 

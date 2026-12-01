@@ -1,6 +1,6 @@
 ---
 title: App composition
-description: "Let one app read another app for the user, with the owner's grant: apps.view (and what apps.embed and apps.interact will be)."
+description: "Let one app read another app (apps.view) or show it framed in its page (apps.embed) for the user, with the owner's grant; apps.interact is planned."
 ---
 
 Apps can work with each other without giving up their boundaries. The app that
@@ -13,7 +13,7 @@ asking for a level you do not hold always asks the owner again.
 | Level | What it allows | Status |
 |---|---|---|
 | `apps.view` | Your app's **server** reads another app's pages and read-only API, as the user | available |
-| `apps.embed` | Show another app's UI framed inside yours (origins stay separate) | planned |
+| `apps.embed` | Your app's **page** shows another app framed inside it; the user works in it there (origins stay separate) | available; the target must opt in |
 | `apps.interact` | Act in another app for the user: forms, writes, sockets | planned |
 
 ## apps.view
@@ -139,3 +139,97 @@ Every refusal says what is missing and how to fix it, in AuraOS's error body
 
 **For target developers:** keep `GET` routes free of side effects (HTTP's own
 rule), and check `delegatedAccess(request)` on any that are not.
+
+## apps.embed
+
+Show another app inside yours: a dashboard that frames a board, a project app
+that frames a chart. The user works in the frame as in the app's own window,
+signed in as themselves. Your app never gets the frame's DOM, its content, its
+data or the user's sign-in: the two apps keep separate origins.
+
+### 1. The target opts in
+
+An app is **never** framed by another app unless it says so (owner decision:
+a frame exposes its UI to clickjacking and to its own CSRF assumptions):
+
+```json title="app.manifest.json (of the target)"
+{ "composition": { "embed": "allow" } }
+```
+
+Without it every embed of that app is refused (`target-not-opted-in`), before
+the owner is even asked. `composition.view` and `composition.embed` are
+independent.
+
+### 2. Declare it in your app
+
+```json title="app.manifest.json"
+{ "permissions": ["apps.embed"] }
+```
+
+### 3. Frame the target from your page
+
+```ts
+import { OsClient } from '@aura/app-sdk';
+const osClient = new OsClient();
+
+// In a page script (it signs this browser in to the frame).
+const board = await osClient.apps.embed({ appId: 'com.example.board', path: '/boards/7' });
+document.querySelector('iframe#board').src = board.url;   // use it once, for one frame
+```
+
+The first call opens AuraOS's dialog ("Let Dash show Board inside it"): one
+click (the owner may choose **Later**; your call keeps waiting). The grant
+lasts until the owner revokes it in **Settings → Apps → Access** or:
+
+```bash
+aura grant perms com.example.dash apps.embed --target com.example.board
+aura revoke perms com.example.dash apps.embed --target com.example.board
+```
+
+Ask `apps.embed()` again for every new frame: the `url` is a one-time sign-in.
+
+### What AuraOS enforces
+
+- **Its own origin per consumer:** the frame runs on an embed origin of its own
+  (one App Host address per consumer and target installation), served by the
+  target's existing instance. The frame's sign-in is a host-only cookie of that
+  origin: another consumer's frame and the target's own window never share it,
+  and the owner's normal sign-in never counts there.
+- **Only that consumer may frame it:** the embed origin's `frame-ancestors` list
+  the desktop, the frame itself and that one consumer's App Host origins, while
+  its grant stands and the target opts in. The target's own address lists no
+  consumer. Any other site or app that frames it gets a blank frame; a top-level
+  visit gets a notice instead of the app (where the browser sends Fetch Metadata,
+  i.e. HTTPS and localhost).
+- **The frame's sign-in follows the grant and the user's login:** every
+  request re-checks both. A revoke (or a reinstall, or the target withdrawing
+  its opt-in) **closes that consumer's frame WebSockets and event streams at
+  once** and retires its embed origin for good; other consumers' frames and the
+  target's own window are not affected.
+- **Separate sites:** your page can't script the frame, read its content or
+  send its sign-in; a write from your page into the target is refused (the
+  browser boundary), and the target's sockets accept only its own origin.
+- **No AuraOS dialog inside a frame:** approvals and confirmations are raised
+  only by an app's own window, never by a framed app; and keys typed into the
+  frame come from the desktop, never from your page.
+- **Normal apps only**, as for `apps.view`, and **the owner only** in the alpha.
+
+The target sees that it is framed, and by whom (AuraOS strips any such header a
+client sends):
+
+```
+x-aura-access: embed
+x-aura-access-by: com.example.dash
+```
+
+`delegatedAccess(request)` returns `{ level: 'embed', by }` for them, so the
+target can refuse single routes inside a frame (for example a "delete
+everything" page).
+
+| `details.refusal` | Meaning | Fix |
+|---|---|---|
+| `target-not-opted-in` | The target does not declare `composition.embed: "allow"` | Only the target's developer can allow it |
+| `not-declared` | Your manifest lacks `apps.embed` | Add it to `permissions[]` |
+| `not-granted`, `denied`, `grant-stale` | The owner has not granted it (202 while asking) | Approve the request, or `aura grant perms … apps.embed --target …` |
+| `page-only` | Called from a server, a sidecar or the view route | Call `osClient.apps.embed()` in your page |
+| `target-not-allowed`, `target-self`, `target-no-app-host` | As for `apps.view` | Open it as its own window |

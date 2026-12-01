@@ -20,7 +20,7 @@ export {
 export { prootUnavailable } from './proot/host.js';
 export { RuntimeRegistry, type ResolvedRuntime, type RuntimeModule } from './registry.js';
 export { RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, type RespawnEntry, writeRespawnRecord } from './respawn.js';
-export { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from './settingsStore.js';
+export { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, isRuntimePolicyFailedClosed, runtimeSettingsRevision } from './settingsStore.js';
 export { containerContextMounts, prootContextBinds } from './spawn/contextArgs.js';
 export { containerHomeEnv, containerHomeMount, prootHomeBind } from './spawn/homeArgs.js';
 export {

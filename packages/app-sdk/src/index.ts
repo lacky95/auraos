@@ -24,7 +24,7 @@ export { ContextApi } from './aura-context.js';
 export { ApprovalsApi, APPROVAL_HEADER, approvalHeader } from './approvals.js';
 export { CredentialsApi } from './credentials.js';
 export { AppsApi, delegatedAccess } from './apps.js';
-export type { AppView, AppViewFetchInit, AppViewTarget } from './apps.js';
+export type { AppEmbed, AppEmbedTarget, AppView, AppViewFetchInit, AppViewTarget } from './apps.js';
 export type { CredentialRequest, CredentialResult } from './credentials.js';
 // D108 app setup: the app-facing types (osClient.setup, the setup hooks).
 export {
@@ -83,6 +83,9 @@ export type {
   InterfaceFilter,
   InterfaceSpec,
   InterfaceKind,
+  InterfaceGrantRequest,
+  InterfaceGrantResult,
+  InterfaceGrantStatus,
 } from './interfaces.js';
 export type {
   KeymapHandler,

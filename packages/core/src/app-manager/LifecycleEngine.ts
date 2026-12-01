@@ -49,7 +49,7 @@ import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
-import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/index.js';
+import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, isRuntimePolicyFailedClosed, runtimeSettingsRevision } from '../runtimes/index.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/index.js';
 import { defaultRedis } from '@aura/kv-store';
 import { AdminAudit } from '../auth/index.js';
@@ -86,7 +86,7 @@ import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
 import { PermissionManager } from '../permissions/index.js';
 import { ContentProviderRegistry } from '../content/index.js';
-import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
+import { RELAY_CLAIM_HEADER, signRelayClaim, type RelayGrant } from '../app-hosts/relayClaim.js';
 import type { InterfaceRegistryWriter } from '../interfaces/types.js';
 import { ScopeRegistry } from '../scopes/index.js';
 import type { ScopeId } from '../scopes/types.js';
@@ -165,6 +165,39 @@ export function terminalRootTransitionOpen(
   if (!st || st.isSymbolicLink() || !st.isFile() || st.uid !== 0) return false;
   if (st.mtimeMs > now + 60_000 || now - st.mtimeMs > TERMINAL_ROOT_TRANSITION_MS) return false;
   return (io.read(file) ?? '').trim() === 'deploy';
+}
+
+/** Stream T: why the owner's Terminal does not start while its existing Private Home is root's, and what to run. */
+export function ownershipPendingMessage(appId: string): string {
+  return `${appId}: the owner's Private Home still belongs to root, so the owner's `
+    + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
+    + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).';
+}
+
+/**
+ * Stream T: the identity a System Terminal actually runs as for a user, given
+ * the user's session identity and the Private Home it gets. The session
+ * identity, except while the owner's Private Home is still root's: root inside
+ * the deploy migration window (`windowOpen`), else null (not started). One
+ * rule for a fresh start (spawnContext) and a warm-pool claim (Finding A).
+ */
+export function sessionHostEffectiveIdentity(
+  identity: SpawnIdentity, home: { kind: string; hostPath: string | null } | null | undefined, windowOpen: () => boolean,
+): SpawnIdentity | null {
+  if (!isNonRootIdentity(identity) || !ownerHomeAwaitsOwnership(home, identity.userId)) return identity;
+  return windowOpen() ? { ...ROOT_SPAWN_IDENTITY, userId: identity.userId! } : null;
+}
+
+/**
+ * Finding A: whether a warm-pool member's latched identity (its spawn's, or
+ * read back from its container on adoption) is exactly `want`. A member
+ * warmed under another identity (e.g. root, inside the deploy window) is never
+ * handed out.
+ */
+export function poolMemberIdentityMatches(inst: Pick<AppInstance, 'runAs' | 'uid' | 'gid'>, want: SpawnIdentity | null): boolean {
+  if (!want) return false;
+  const runAs = isSessionIdentity(want) ? 'user' : isNonRootIdentity(want) ? 'app' : 'root';
+  return (inst.runAs ?? 'root') === runAs && (inst.uid ?? 0) === want.uid && (inst.gid ?? 0) === want.gid;
 }
 
 export function adoptedIdentity(user: string | undefined): Pick<AppInstance, 'runAs' | 'uid' | 'gid' | 'approvedRoot'> {
@@ -256,7 +289,7 @@ export interface LifecycleModules {
   late: () => {
     setup: SetupEngine | null;
     activities: ActivityInstanceHooks;
-    supervisor: Pick<ServiceSupervisor, 'skipBlocked' | 'scheduleRefill'>;
+    supervisor: Pick<ServiceSupervisor, 'skipBlocked' | 'scheduleRefill' | 'resetRefillBackoff'>;
     sessions: Pick<ExecutionContexts & RunAsOwnership, 'installationRunAs' | 'appHomeOf' | 'instanceContext'>;
   };
 }
@@ -275,7 +308,7 @@ export class LifecycleEngine {
   /** D1: the activity table's teardown hooks, called where they run today. */
   private get activities(): ActivityInstanceHooks { return this.late().activities; }
   /** D3: the supervisor's A2 skip and refill requests. */
-  private get supervisor(): Pick<ServiceSupervisor, 'skipBlocked' | 'scheduleRefill'> { return this.late().supervisor; }
+  private get supervisor(): Pick<ServiceSupervisor, 'skipBlocked' | 'scheduleRefill' | 'resetRefillBackoff'> { return this.late().supervisor; }
   readonly permissions: PermissionManager;
   readonly providers:   ContentProviderRegistry;
   private ports: PortAllocator;
@@ -426,7 +459,7 @@ export class LifecycleEngine {
       redis: () => defaultRedis(),
       registry: this.runtimes,
       onTampered: () => {
-        console.warn('[AppManager] the Runtime Settings failed their integrity check; the built-in defaults apply');
+        console.warn('[AppManager] the Runtime Settings failed their integrity check: only the container runtime runs until `aura admin security reconfirm`');
         void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action: RUNTIME_AUDIT_ACTIONS.policyTampered, outcome: 'failed' })
           .catch(() => undefined);
       },
@@ -461,7 +494,12 @@ export class LifecycleEngine {
     this.context = opts.context ?? (() => {
       const auth = async () => this.auth();
       return liveGrantedContextDeps({
-        grants: { get: async (...a) => (await auth()).grants.get(...a) },
+        grants: {
+          get: async (...a) => (await auth()).grants.get(...a),
+          // D120: Context key grants per installation and user, and the record of each start's keys.
+          listFor: async (...a) => (await auth()).grants.listFor(...a),
+          recordContextKeyUse: async (...a) => (await auth()).grants.recordContextKeyUse(...a),
+        },
         appBinding: (appId) => this.appGrantBinding(appId),
         store: new ContextStore(opts.dataDir),
         vault: new CredentialVault({ dataDir: opts.dataDir }),
@@ -990,6 +1028,33 @@ export class LifecycleEngine {
    * fatal: until it is recorded, an app that names no runtime does not start
    * (`runtime-unresolved`), and the next boot tries again.
    */
+  /**
+   * D117.5 (owner migration decision 2026-11-30): the one-time sealing of the
+   * Runtime Settings, only once an owner exists and the marker is absent
+   * (kernel init of an existing install, or owner setup), audited
+   * `runtime.policy-initialized`. A bad record is not sealed: it stays failed
+   * closed (container only), audited as failed, until `aura admin security
+   * reconfirm`. Never throws: a failure is retried at the next start.
+   */
+  async initializeRuntimeSettingsOnce(source: 'boot' | 'setup'): Promise<void> {
+    try {
+      if (this.runtimeSettings.initialized() || !(await this.auth().users.hasOwner())) return;
+      const r = await this.runtimeSettings.initialize(source);
+      if (r.initialized) {
+        console.log(`[AppManager] Runtime Settings initialized (${source}: ${r.values === 'kept' ? 'the existing record kept' : 'the built-in defaults that ran'})`);
+      } else if (isRuntimePolicyFailedClosed(r.state)) {
+        console.warn(`[AppManager] Runtime Settings not initialized: the record is ${r.state}; only the container runtime runs until \`aura admin security reconfirm\``);
+      } else return;
+      await this.auth().audit.record({
+        by: { kind: 'system' }, action: RUNTIME_AUDIT_ACTIONS.policyInitialized, target: 'runtime:policy',
+        outcome: r.initialized ? 'ok' : 'failed',
+        detail: { source, state: r.state, ...(r.values ? { values: r.values } : { requires: 'aura admin security reconfirm' }) },
+      });
+    } catch (err) {
+      console.warn(`[AppManager] Runtime Settings not initialized, retried at the next start: ${(err as Error).message}`);
+    }
+  }
+
   async migrateRuntimes(): Promise<void> {
     try {
       const result = await migrateLegacyRuntimes(await this.runtimeApps(), {
@@ -1401,7 +1466,7 @@ export class LifecycleEngine {
     // user's claim. Guarded explicitly.
     // D107-a: never a pool member for an app that runs with its user's Private Home.
     if (manifest.warmPool > 0 && manifest.instanceMode === 'multi' && this.setup?.effectiveHome?.(appId) !== 'private') {
-      const claimed = this.claimFromPool(appId, userId);
+      const claimed = this.claimFromPool(appId, userId, await this.poolClaimIdentity(appId, userId));
       if (claimed) {
         this.scheduleRefill(appId);
         await this.notifyAssigned(claimed);
@@ -1411,6 +1476,8 @@ export class LifecycleEngine {
 
     const instanceId = await this.spawnInstance(appId, { inPool: false, userId });
     if (manifest.warmPool > 0 && manifest.instanceMode === 'multi') {
+      // This app spawns again: refills need not wait out an earlier failure.
+      this.supervisor.resetRefillBackoff(appId);
       // User stole a slot the pool could have filled; top up.
       this.scheduleRefill(appId);
     }
@@ -1439,13 +1506,13 @@ export class LifecycleEngine {
     appId: string, instanceId: string,
     opts: {
       manifest: AppManifest; runtime: ResolvedRuntime; owner?: string; inPool?: boolean; preview?: boolean;
-      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration } | null;
+      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration; typeReview?: boolean } | null;
       /** D108: the configDigest the spawn's manifest view was built from (null: the base); the gate must validate the same. */
       setupDigest?: string | null;
       /** D108 A3: a maintenance start (the setup engine's own, reason `setup`, passes its gate while initializing). */
       maintenance?: MaintenanceReason;
     },
-  ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv' | 'infra'>> {
+  ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv' | 'infra' | 'installationEnv'>> {
     // instanceId: a runtime handle only, for the log line below and the vault audit row; never a durable reference (D85 A7).
     if (!opts.installation) {
       throw new HomeDeniedError('installation-unresolved', `${appId}: its installation identity is unavailable, so it has no App Home; not started`);
@@ -1504,34 +1571,39 @@ export class LifecycleEngine {
       throw new HomeDeniedError('ownership-pending', `${appId}: your Private Home still belongs to root, so the app can't run with it: `
         + 'run `aura admin homes ownership --dry-run`, then `--apply <digest>`. No root fallback.');
     }
-    if (isUserEnvironment({ appId }) && isNonRootIdentity(identity)
-      && ownerHomeAwaitsOwnership(home, identity.userId)) {
+    if (isUserEnvironment({ appId })) {
       // The owner's Private Home is still root's (D70: only the owner-approved
       // ownership apply hands it to uid 1000). As uid 1000 the Terminal could
       // read none of it (0600 logins). Not a mode: the start fails visibly,
       // except inside the 5-main deploy's migration window (the
       // `terminal-root-transition` switch file, root-owned, < 6 h old), where
       // the owner's Terminal still starts as root. Never a member's.
-      if (!terminalRootTransitionOpen(this.dataDir)) {
-        throw new HomeDeniedError('ownership-pending', `${appId}: the owner's Private Home still belongs to root, so the owner's `
-          + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
-          + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).');
+      // @security-control terminal-root-transition
+      const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
+      if (!effective) {
+        throw new HomeDeniedError('ownership-pending', ownershipPendingMessage(appId));
       }
-      console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
-        + 'so this Terminal starts as root until the ownership apply (terminal-root-transition, stream T)');
-      identity = { ...ROOT_SPAWN_IDENTITY, userId: identity.userId! };
+      if (effective !== identity) {
+        console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `
+          + 'so this Terminal starts as root until the ownership apply (terminal-root-transition, stream T)');
+        identity = effective;
+      }
     }
     // D107 / D9: a Private Home only where network isolation is guaranteed: no sidecar on the shared
     // network, and a runtime that isolates workloads per instance (privateHomeNetwork.ts). Fail closed.
     if (home?.kind === 'private') requirePrivateHomeIsolation(appId, opts.manifest, opts.runtime.module, this.runtimes.list());
-    // Stream C (Q7): the declared AND granted Context keys, the user's vault first.
+    // Stream C (Q7): the declared AND granted Context keys, the user's vault first;
+    // plus the keys the owner granted this installation for this user (D120).
     // A pool member is warmed for the user it is claimed by (poolHomeUser), like its home.
     const { env: contextEnv } = await grantedContextEnv({
       appId, declared: opts.manifest.context, ...(user ? { userId: user } : {}), instanceId,
     }, this.context);
     // D94 IC-5: the non-secret infrastructure defaults (none without a config or with infra-inherit=none).
     const infra = (await this.infraView?.()) ?? null;
-    return { home, identity, contextEnv, ...(infra ? { infra } : {}) };
+    // D117.8 (OD5): the owner's type-review setting of this installation, never from the app or its user.
+    // @security-control terminal.type-review
+    const installationEnv = opts.installation.typeReview === true ? { AURA_TERM_TYPE_REVIEW: '1' } : undefined;
+    return { home, identity, contextEnv, ...(infra ? { infra } : {}), ...(installationEnv ? { installationEnv } : {}) };
   }
   /** The Home Resolver request of an app process (spawn, sidecars, the report). */
   homeRequest(
@@ -1838,6 +1910,12 @@ export class LifecycleEngine {
     const inst = this.instances.get(instanceId);
     const manifest = inst ? this.registry.getById(inst.appId) : undefined;
     if (!inst?.inPool || !manifest) return false;
+    // Finding A: the same identity rule as claimFromPool; a misfit is replaced, never handed out.
+    if (!this.poolMemberFits(inst, await this.poolClaimIdentity(inst.appId, userId))) {
+      this.recycleStalePoolMember(inst.instanceId, 'does not run as this user\'s identity');
+      throw new Error(`${inst.instanceId} is a warm-pool member of another identity: not handed out (start ${inst.appId} again)`);
+    }
+    if (!inst.inPool) throw new Error(`${inst.instanceId} was just claimed by someone else`);
     inst.inPool = false;
     inst.owner = userId ?? DEFAULT_OWNER_ID;
     this.savePoolIds();
@@ -1851,7 +1929,35 @@ export class LifecycleEngine {
     return true;
   }
 
-  private claimFromPool(appId: string, userId?: string): AppInstance | null {
+  /**
+   * Finding A: the identity a pool member must have latched to be handed to
+   * `userId` now, the same as a fresh start for them would get (spawnContext),
+   * before the Private Home rule (sessionHostEffectiveIdentity, per member).
+   * Null when it can't be told (no installation record, a user without an
+   * active identity): then no member is handed out, and the fresh start
+   * reports why.
+   */
+  private async poolClaimIdentity(appId: string, userId: string | undefined): Promise<SpawnIdentity | null> {
+    try {
+      const installation = await this.installationRunAs(appId);
+      if (!installation) return null;
+      const manifest = this.registry.getById(appId);
+      const user = userId ?? (manifest ? this.poolHomeUser(appId, manifest) : undefined);
+      return await this.identities.identityFor({
+        appId, installationId: installation.installationId, runAs: installation.runAs ?? 'root', ...(user ? { userId: user } : {}),
+      });
+    } catch { return null; }
+  }
+
+  /** Finding A: `inst`'s latched identity is what `want` (poolClaimIdentity) becomes for its home now. */
+  private poolMemberFits(inst: AppInstance, want: SpawnIdentity | null): boolean {
+    const effective = want && isUserEnvironment({ appId: inst.appId })
+      ? sessionHostEffectiveIdentity(want, this.instanceHomes.get(inst.instanceId), () => terminalRootTransitionOpen(this.dataDir))
+      : want;
+    return poolMemberIdentityMatches(inst, effective);
+  }
+
+  private claimFromPool(appId: string, userId: string | undefined, want: SpawnIdentity | null): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
       if (inst.state !== 'resumed' || inst.pid == null) continue;
@@ -1867,8 +1973,14 @@ export class LifecycleEngine {
       // (no record) has the shared home: never handed out, replaced instead.
       // One warmed for a user is that user's only ('' = a global App Home).
       const homeUser = this.poolHomes.get(inst.instanceId);
-      if (homeUser === undefined) { this.recycleStalePoolMember(inst.instanceId); continue; }
+      if (homeUser === undefined) { this.recycleStalePoolMember(inst.instanceId, 'predates App Homes'); continue; }
       if (homeUser !== '' && homeUser !== (userId ?? DEFAULT_OWNER_ID)) continue;
+      // Finding A: never a member warmed under another identity (e.g. root inside the deploy
+      // window): rejected and replaced. Unknown `want`: none is handed out, none is replaced.
+      if (!this.poolMemberFits(inst, want)) {
+        if (want) this.recycleStalePoolMember(inst.instanceId, `runs as ${inst.runAs ?? 'root'} ${inst.uid ?? 0}:${inst.gid ?? 0}, not this user's identity`);
+        continue;
+      }
       // Hand-off — keep the existing instanceId (its env was baked at spawn
       // time with this id, so renaming would break identity invariants).
       inst.inPool = false;
@@ -1955,11 +2067,17 @@ export class LifecycleEngine {
       }
     } catch { /* none yet */ }
   }
-  /** A pool member started before App Homes: stopped, so the refill warms one with its App Home. */
-  private recycleStalePoolMember(instanceId: string): void {
+  /**
+   * A pool member that may not be handed out (before App Homes, or another
+   * identity, Finding A): stopped, so the refill warms a fitting one. Only an
+   * unclaimed member without a window: anything a user holds is never stopped here.
+   */
+  private recycleStalePoolMember(instanceId: string, why: string): void {
     if (this.recycling.has(instanceId)) return;
+    const inst = this.instances.get(instanceId);
+    if (!inst?.inPool || this.activities.hasActivities(instanceId)) return;
     this.recycling.add(instanceId);
-    console.log(`[AppManager] pool: ${instanceId} predates App Homes; replacing it`);
+    console.log(`[AppManager] pool: ${instanceId} ${why}; replacing it`);
     void this.stop(instanceId).catch(() => undefined).finally(() => this.recycling.delete(instanceId));
   }
   /** Pool membership is instance state (app-manager): the idle members of an app (InstancePoolPort). */
@@ -2183,15 +2301,28 @@ export class LifecycleEngine {
     return claim ? { [RELAY_CLAIM_HEADER]: claim } : {};
   }
 
-  relayClaim(instanceId: string, call: { method: string; path: string; userId?: string; sid?: string; caller?: string }): string | null {
+  relayClaim(
+    instanceId: string,
+    call: { method: string; path: string; userId?: string; sid?: string; caller?: string; grant?: RelayGrant },
+  ): string | null {
     if (!this.instances.get(instanceId)?.sandbox) return null;
-    let key: Buffer | null = null;
-    try { key = this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { key = null; }
+    const key = this.relayKey(instanceId);
     if (!key) return null;
     return signRelayClaim(key, {
       i: instanceId, m: call.method, p: call.path,
       ...(call.userId ? { u: call.userId } : {}), ...(call.sid ? { sid: call.sid } : {}), ...(call.caller ? { c: call.caller } : {}),
+      ...(call.grant ? { g: call.grant } : {}),
     });
+  }
+
+  /**
+   * D112: the relay key of an instance's current start, for the shell to
+   * verify a note the instance sends back (app-hosts/relayClaim.ts
+   * `verifyRelayNote`). Null when it is not running or has no lifecycle token.
+   */
+  relayKey(instanceId: string): Buffer | null {
+    if (!this.instances.get(instanceId)?.sandbox) return null;
+    try { return this.runnerOf(instanceId).relayKey?.(instanceId) ?? null; } catch { return null; }
   }
   getInstancesByApp(appId: string): AppInstance[] {
     return Array.from(this.instances.values()).filter((i) => i.appId === appId);

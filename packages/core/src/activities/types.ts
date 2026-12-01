@@ -106,6 +106,8 @@ export interface ActivityLifecyclePort
 export interface ActivityInstanceHooks {
   /** Remove all activities of an instance without calling the app (`activity:closed` each). */
   purgeActivitiesOfInstance(instanceId: string): void;
+  /** Whether any activity shows this instance. */
+  hasActivities(instanceId: string): boolean;
   /** Forget the instance's activity-id counter (its record is gone). */
   forgetInstance(instanceId: string): void;
   /** Drop activities whose parent instance is gone (the reconciler's orphan prune). */

@@ -60,27 +60,76 @@ function principalSession(principal: AccessPrincipal | null, deps: StreamSession
 }
 
 /**
- * Calls `end` once, as soon as `session` is no longer live: checked on every
- * session revocation (core `auth:sessionsRevoked`) and whenever `recheck()`
- * is called (the stream's heartbeat, which also catches expiry). Returns the
- * stream's handle; `stop()` unsubscribes.
+ * D112 (§2.8): an interface grant as the thing a stream rides on. `still`
+ * re-runs the kernel's grant resolver for the same caller and address (the
+ * record is still there, unexpired, bindings current, the `interface-grants`
+ * option on) and must answer false for a changed grant. Fails closed.
  */
-export function followSession(session: StreamSession, end: () => void): { recheck(): void; stop(): void } {
+export function grantSession(still: () => Promise<boolean>): StreamSession {
+  return check(still);
+}
+
+/** The OsEventBus events a grant follower rechecks on: a grant change or expiry, the P5 switch, an instance or app going away. */
+export const GRANT_FOLLOW_EVENTS = ['permissions:changed', 'security:optionChanged', 'app:stateChanged', 'app:removed'] as const;
+
+type FollowEvent = keyof core.OsEvents;
+
+export interface FollowOptions {
+  /** What rechecks the session; default the login-session revocation (`auth:sessionsRevoked`). */
+  events?: readonly FollowEvent[];
+  /** Ms since the epoch at which the session ends by itself (a grant's `expiresAt`); null or absent: none. */
+  deadline?: number | null;
+  /** A recheck this often (the heartbeat); absent: only on events and `recheck()`. */
+  heartbeatMs?: number;
+}
+
+/** setTimeout's ceiling (~24.8 days); a later deadline re-arms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Calls `end` once, as soon as `session` is no longer live: checked on every
+ * one of `events` (default: a session revocation, core `auth:sessionsRevoked`)
+ * and whenever `recheck()` is called (the stream's heartbeat, which also
+ * catches expiry). With a `deadline`, it ends at that time without asking.
+ * Returns the stream's handle; `stop()` unsubscribes.
+ */
+export function followSession(
+  session: StreamSession, end: () => void, opts: FollowOptions = {},
+): { recheck(): void; stop(): void } {
+  const events = opts.events ?? ['auth:sessionsRevoked'];
   let done = false;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const finish = () => {
+    if (done) return;
+    stop();
+    end();
+  };
   const recheck = () => {
     if (done) return;
-    void session.live().then((ok) => {
-      if (ok || done) return;
-      stop();
-      end();
-    });
+    void session.live().then((ok) => { if (!ok) finish(); });
   };
-  const onRevoked = () => recheck();
+  const onEvent = () => recheck();
   const stop = () => {
     done = true;
-    core.OsEventBus.off('auth:sessionsRevoked', onRevoked);
+    clearTimeout(deadlineTimer);
+    clearInterval(heartbeat);
+    for (const e of events) core.OsEventBus.off(e, onEvent);
   };
-  core.OsEventBus.on('auth:sessionsRevoked', onRevoked);
+  for (const e of events) core.OsEventBus.on(e, onEvent);
+  const deadline = opts.deadline;
+  if (typeof deadline === 'number') {
+    // Always through a timer, so `end` never runs before the caller holds the handle.
+    const arm = () => {
+      deadlineTimer = setTimeout(() => (deadline <= Date.now() ? finish() : arm()), Math.max(0, Math.min(deadline - Date.now(), MAX_TIMER_MS)));
+      deadlineTimer.unref?.();
+    };
+    arm();
+  }
+  if (opts.heartbeatMs && opts.heartbeatMs > 0) {
+    heartbeat = setInterval(recheck, opts.heartbeatMs);
+    heartbeat.unref?.();
+  }
   return { recheck, stop };
 }
 

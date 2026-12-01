@@ -44,6 +44,23 @@ export function resolveManifestHost(apps, label) {
   return found.length === 1 ? found[0] : null;
 }
 
+/**
+ * The roles of a live login session that may sign in to a manifest host:
+ * the owner only, for the alpha (owner 2026-11-29). The role is the session
+ * record's (the App Host `sessionLive` answer, C2; I.2 members are a role of
+ * the same mechanism), never a cookie field, and every check asks this one
+ * policy: the issuing route (`/api/app-hosts/host-handoff`, refusal
+ * `manifest-host-owner-only`) and the router on every request and upgrade.
+ * Member support later adds `member` here; the member's own-instance rule
+ * (hostGate) already applies to manifest hosts.
+ */
+export const MANIFEST_HOST_SIGN_IN_ROLES = Object.freeze(['owner']);
+
+/** Whether a live session of `role` may sign in to, and use, a manifest host. */
+export function manifestHostSignInAllowed(role) {
+  return typeof role === 'string' && MANIFEST_HOST_SIGN_IN_ROLES.includes(role);
+}
+
 /** The label of manifest host `name` for `slot`, or null when it can't be one. */
 export function manifestHostLabel(name, slot) {
   try { return appHostNameForSlot(name, slot); } catch { return null; }

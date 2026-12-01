@@ -15,7 +15,7 @@
 //   manifest.json     { v, digest, env, systemPaths, files }
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './config.mjs';
 import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra } from './adapters/index.mjs';
@@ -40,7 +40,41 @@ export function writeTree(dir, tree) {
   }
 }
 
-const currentOf = (gen) => { try { return readlinkSync(join(gen, 'current')); } catch { return null; } };
+/**
+ * D117 OD3: whether a rendered dir is intact. Its name is the digest of what it holds, so the
+ * digest is recomputed from the manifest and the files it lists, and the derived files must match.
+ * `{ ok: true, digest, env }`, or `{ ok: false, problem }`: `missing` (no dir), `invalid` (no
+ * readable manifest of this version), `tampered` (a file differs from what the digest covers).
+ */
+export function verifyRendered(dir) {
+  if (!existsSync(dir)) return { ok: false, problem: 'missing' };
+  let m;
+  try { m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')); } catch { return { ok: false, problem: 'invalid' }; }
+  if (m?.v !== RENDER_VERSION || !m.env || typeof m.env !== 'object' || !m.systemPaths || typeof m.systemPaths !== 'object' || !Array.isArray(m.files)) {
+    return { ok: false, problem: 'invalid' };
+  }
+  const files = {};
+  try {
+    for (const f of m.files) {
+      if (typeof f !== 'string' || isAbsolute(f) || normalize(f).startsWith('..')) return { ok: false, problem: 'tampered' };
+      files[f] = readFileSync(join(dir, f), 'utf8');
+    }
+    const { digest, tree } = renderTree({ files, env: m.env, systemPaths: m.systemPaths });
+    if (digest !== `sha256:${basename(dir)}`) return { ok: false, problem: 'tampered' };
+    for (const k of ['env', 'env.sh', 'manifest.json']) if (readFileSync(join(dir, k), 'utf8') !== tree[k]) return { ok: false, problem: 'tampered' };
+    return { ok: true, digest, env: m.env };
+  } catch {
+    return { ok: false, problem: 'tampered' };
+  }
+}
+
+/** D117 OD3: the rendered dirs kept in `generated/` (the current one and the previous, for rollback). */
+export function renderedDirs(dir) {
+  const gen = join(dir, 'generated');
+  try { return readdirSync(gen).filter((e) => /^[0-9a-f]{64}$/.test(e)).map((e) => join(gen, e)); } catch { return []; }
+}
+
+export const currentOf = (gen) => { try { return readlinkSync(join(gen, 'current')); } catch { return null; } };
 
 /**
  * Renders the stored config of an infra dir into `generated/`. Returns

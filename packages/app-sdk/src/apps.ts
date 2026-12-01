@@ -28,10 +28,26 @@
  * an App Host address (`{ host: 'sentinel--10-1-2-3.nip.io:3000' }`).
  *
  * For a target: `delegatedAccess(request)` tells you a request is such a read.
+ *
+ * `osClient.apps.embed(...)` (D104 `apps.embed`), in your app's PAGE: show
+ * another app framed in yours, where the user works in it as in its own
+ * window.
+ *
+ *   // app.manifest.json: "permissions": ["apps.embed"]
+ *   // the target's app.manifest.json: "composition": { "embed": "allow" }
+ *   const board = await osClient.apps.embed({ appId: 'com.example.board' });
+ *   iframe.src = board.url;   // a one-time sign-in for this browser, in that frame
+ *
+ * The first call asks the owner (one click). The target must opt in
+ * (`composition.embed: "allow"`): an app is never framed by another unless
+ * it says so. Your page gets no access to the frame's DOM, content or
+ * credentials (separate origins); a revoke closes the frame's sockets and
+ * its next page load is refused. Ask again for every new frame (the url is
+ * used once).
  */
 import { ApprovalsApi, approvalHeader, type ApprovalWaitOptions } from './approvals.js';
 import { OsError, osErrorFrom } from './errors.js';
-import { isBrowser, osAuthHeaders, osBase } from './os-auth.js';
+import { isBrowser, osAuthHeaders, osBase, osUrl } from './os-auth.js';
 
 /** Which app to read: its id and the desktop host, or one of its App Host addresses. */
 export type AppViewTarget = { appId: string; desktop: string } | { host: string };
@@ -61,11 +77,32 @@ interface Handoff { url: string; origin: string; host: string; appId: string; ex
 const RENEW_BEFORE_MS = 30_000;
 const DROPPED_HEADERS = new Set(['cookie', 'host', 'authorization', 'connection', 'transfer-encoding', 'content-length']);
 
-/** A request's delegated access, for a target app's server: `{level:'view', by}` or null. */
-export function delegatedAccess(request: Request): { level: 'view'; by: string } | null {
-  if (request.headers.get('x-aura-access') !== 'view') return null;
+/**
+ * A request's delegated access, for a target app's server: `{level:'view',
+ * by}` (another app's server reads, apps.view), `{level:'embed', by}` (the
+ * user works in this app framed in another app's page, apps.embed), or null.
+ */
+export function delegatedAccess(request: Request): { level: 'view' | 'embed'; by: string } | null {
+  const level = request.headers.get('x-aura-access');
+  if (level !== 'view' && level !== 'embed') return null;
   const by = request.headers.get('x-aura-access-by');
-  return by ? { level: 'view', by } : null;
+  return by ? { level, by } : null;
+}
+
+/** Which app to embed, and the path to open in it (default `/`). */
+export interface AppEmbedTarget { appId: string; path?: string }
+
+/** A one-time embed of one target, for one frame. */
+export interface AppEmbed {
+  readonly appId: string;
+  /** The target's App Host name. */
+  readonly host: string;
+  /** The target's origin (for `postMessage` checks, if the target talks to you). */
+  readonly origin: string;
+  /** Set it as the iframe's `src`, once: a one-time sign-in for this browser, in that frame. */
+  readonly url: string;
+  /** When the frame's sign-in ends at the latest (it also ends with your login session or a revoke). */
+  readonly expiresAt: number;
 }
 
 /** node:http, loaded only on the server (a page never reads another app). */
@@ -112,6 +149,44 @@ async function hostRequest(
 
 export class AppsApi {
   private readonly approvals = new ApprovalsApi();
+
+  /**
+   * Show `target` framed in this page (D104 `apps.embed`). Asks the owner the
+   * first time (waits like `approvals.wait`); rejects with an `OsError` whose
+   * `hint` says what is missing when the answer is no (the manifest
+   * permission, the owner's grant, a target that does not opt in).
+   */
+  async embed(target: AppEmbedTarget, opts: ApprovalWaitOptions = {}): Promise<AppEmbed> {
+    if (!isBrowser()) throw new OsError(0, 'page-only', 'apps.embed runs in your app\'s page: it signs the user\'s browser in to the frame', {
+      facts: { hint: 'Call osClient.apps.embed(...) in a page script and set the answer\'s url as an iframe src.', permission: 'apps.embed' },
+    });
+    const ask = (approvalId?: string) => fetch(osUrl('/api/app-hosts/embed'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(approvalId ? approvalHeader(approvalId) : {}) },
+      body: JSON.stringify(target),
+    });
+    let res = await ask();
+    if (res.status === 202) {
+      const asked = await res.json().catch(() => ({})) as { approvalId?: unknown; hint?: unknown; target?: unknown };
+      if (typeof asked.approvalId !== 'string') throw new OsError(202, 'invalid-response', 'apps.embed: no approval id');
+      const answer = await this.approvals.wait(asked.approvalId, opts);
+      if (!answer.approved) {
+        const named = typeof asked.target === 'string' ? asked.target : 'the target';
+        throw new OsError(403, 'access-denied', `apps.embed for ${named} was not granted (${answer.outcome})`, {
+          facts: { reason: 'approval-required', permission: 'apps.embed', ...(typeof asked.hint === 'string' ? { hint: asked.hint } : {}),
+            ...(typeof asked.target === 'string' ? { target: asked.target } : {}) },
+        });
+      }
+      res = await ask(asked.approvalId);
+    }
+    if (!res.ok) throw await osErrorFrom(res, 'apps.embed');
+    const body = await res.json() as Partial<AppEmbed>;
+    if (typeof body.url !== 'string' || typeof body.host !== 'string' || typeof body.origin !== 'string'
+      || typeof body.appId !== 'string' || typeof body.expiresAt !== 'number') {
+      throw new OsError(res.status, 'invalid-response', 'apps.embed: no handoff');
+    }
+    return { appId: body.appId, host: body.host, origin: body.origin, url: body.url, expiresAt: body.expiresAt };
+  }
 
   /**
    * Read `target` as the user, from your server. Asks the owner the first time

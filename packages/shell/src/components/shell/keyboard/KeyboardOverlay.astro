@@ -13,6 +13,12 @@
  *               is hidden, falls back to docked when it closes. Input is
  *               pinned to that window.
  *
+ *   • dialog    inside an open shell dialog (the owner dialog: approvals and
+ *               passwords), which sits in the browser's top layer and makes
+ *               everything else inert. Its ⌨ button opens it there; input is
+ *               confined to that dialog's fields, never an app, and follows
+ *               the dialog's guards (lib/keyboard/dialogHost.ts).
+ *
  * Closing only hides it (simple-keyboard stays mounted). It force-closes
  * when the lock screen comes up and when the device's own keyboard opens.
  *
@@ -27,6 +33,7 @@
  *   • an app may post {type:'aura.keyboard.open', attach?, layout?} or
  *     {type:'aura.keyboard.close'} to its parent — `attach` can only ever
  *     attach to the sender's own window.
+ *   Neither works while an approval or password dialog is open (lib/shellDialog.ts, D17).
  */
 import AuraKeyboard from './AuraKeyboard.tsx';
 import { SYNTHETIC_RECEIVER_JS } from '../../../lib/keyboard/receiverScript.ts';
@@ -82,6 +89,19 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   }
   .aura-vkb[data-mode="floating"],
   .aura-vkb[data-mode="activity"] { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), var(--aura-glow-subtle, none); }
+  /* In a shell dialog (dialogHost.ts): full width at the bottom of the viewport,
+     whatever mode it has elsewhere; it can't float, attach or push there. */
+  .aura-vkb[data-host="dialog"] {
+    left: 0; right: 0; top: auto; width: auto; height: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) / 2);
+    max-height: 48vh; max-height: 48dvh;
+    border-left: none; border-right: none; border-bottom: none;
+    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.4);
+    font-size: 1rem; letter-spacing: normal; text-align: left;
+  }
+  .aura-vkb[data-host="dialog"] .aura-kb-group[aria-label="Position"],
+  .aura-vkb[data-host="dialog"] .aura-kb-handle { display: none; }
+  .aura-vkb[data-host="dialog"] .aura-kb-head { cursor: default; }
 
   .aura-kb { display: flex; flex-direction: column; height: 100%; container-type: inline-size; position: relative; }
   .aura-kb-head {
@@ -177,6 +197,11 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   @media (pointer: coarse) {
     .hg-theme-default.aura-kb-theme .hg-button { height: 48px; }
   }
+  /* A password field: a pressed key looks like any other, so nothing shows what was typed. */
+  .aura-vkb[data-secret] .hg-theme-default.aura-kb-theme .hg-button.hg-activeButton,
+  .aura-vkb[data-secret] .hg-theme-default.aura-kb-theme .hg-button:active {
+    background: var(--aura-color-surface, transparent); color: var(--aura-color-text); box-shadow: none;
+  }
 </style>
 
 <script>
@@ -189,6 +214,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   import { clampRect, localViewport, rectToLocal, type Rect } from '../../../lib/keyboard/floatGesture.ts';
     import { postToFrame } from '../../../lib/appFrame.ts';
     import { isHostNestedSender, onAuraChannel, replyTo } from '../../../lib/auraChannelShell.ts';
+    import { initDialogHost } from '../../../lib/keyboard/dialogHost.ts';
+    import { openShellDialog, refuseDuringShellDialog } from '../../../lib/shellDialog.ts';
 
   const el = document.getElementById('virtual-keyboard') as HTMLElement | null;
   if (el) {
@@ -289,7 +316,7 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
     }
     function followTick(): void {
       follow = 0;
-      if (!st.$open.get() || st.$mode.get() !== 'activity') return;
+      if (!st.$open.get() || st.$mode.get() !== 'activity' || dialogs.host()) return;
       const slot = slotFor(st.$attachedViewId.get());
       if (!slot) { st.$attachedViewId.set(null); st.$mode.set('docked'); return; } // window closed
       const r = rectToLocal(slot.getBoundingClientRect());
@@ -302,10 +329,20 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       follow = requestAnimationFrame(followTick);
     }
 
+    // ── Shell dialogs: the keyboard moves into an open one (dialogHost.ts) ──
+    const dialogs = initDialogHost({
+      el, im,
+      isOpen: () => st.$open.get(),
+      setOpen: (v) => st.$open.set(v),
+      onOpenChange: (fn) => { st.$open.listen(fn); },
+      onHostChange: () => apply(),
+    });
+
     // ── Apply state → DOM ────────────────────────────────────────────
     function apply(): void {
       const open = st.$open.get();
       const mode = st.$mode.get();
+      const hosted = !!dialogs.sync();
       el!.setAttribute('aria-hidden', String(!open));
       el!.dataset['mode'] = mode;
       el!.dataset['detached'] = 'false';
@@ -317,7 +354,11 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       im.setTargetActivity(open && mode === 'activity' ? st.$attachedViewId.get() : null);
 
       if (!open) { setPush(false); return; }
-      if (mode === 'docked') {
+      if (hosted) {
+        // In the dialog: its own place (CSS), no push, nothing to follow.
+        place(null);
+        setPush(false);
+      } else if (mode === 'docked') {
         place(null);
         setPush(st.$dockBehavior.get() === 'push');
       } else if (mode === 'floating') {
@@ -334,12 +375,12 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
     for (const s of [st.$open, st.$mode, st.$dockBehavior, st.$attachedViewId]) s.listen(apply);
     // During a gesture the island already produced a clamped rect; place it as is.
     st.$floatRect.listen((r) => {
-      if (!st.$open.get() || st.$mode.get() !== 'floating' || !r) return;
+      if (!st.$open.get() || st.$mode.get() !== 'floating' || !r || dialogs.host()) return;
       place(st.$dragging.get() ? r : clamp(r));
     });
     st.$dragging.listen((d) => { el!.dataset['gesture'] = String(d); });
     st.$open.listen((open) => { if (!open) document.dispatchEvent(new CustomEvent('aura:keyboard.state', { detail: { open, mode: st.$mode.get(), layout: st.$layout.get() } })); });
-    window.addEventListener('resize', () => { if (st.$open.get() && st.$mode.get() === 'floating') { const r = st.$floatRect.get(); if (r) place(clamp(r)); } });
+    window.addEventListener('resize', () => { if (st.$open.get() && st.$mode.get() === 'floating' && !dialogs.host()) { const r = st.$floatRect.get(); if (r) place(clamp(r)); } });
     apply();
 
     // ── Force-close: lock screen, device keyboard ────────────────────
@@ -365,6 +406,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
         }
       }
       if (!frame) return;
+      // An app neither opens nor closes the keyboard over a shell dialog (approvals, passwords).
+      if (openShellDialog()) return;
       if (d.type === 'aura.keyboard.close') { st.$open.set(false); return; }
       if (typeof d.layout === 'string' && LAYOUTS.some((l) => l.id === d.layout)) st.$layout.set(d.layout);
       const viewId = frame.closest<HTMLElement>('.app-slot')?.dataset['viewId'];
@@ -460,13 +503,14 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
     }
     registerSnapshotPart('keyboard', snapshot);
     registerUiCommand('openKeyboard', ({ layout, mode, dockBehavior }) => {
+      refuseDuringShellDialog('openKeyboard');
       if (typeof layout === 'string' && LAYOUTS.some((l) => l.id === layout)) st.$layout.set(layout);
       if (mode === 'docked' || mode === 'floating') st.$mode.set(mode);
       if (dockBehavior === 'push' || dockBehavior === 'overlay') st.$dockBehavior.set(dockBehavior);
       st.$open.set(true);
       return snapshot();
     });
-    registerUiCommand('closeKeyboard', () => { st.$open.set(false); return snapshot(); });
+    registerUiCommand('closeKeyboard', () => { refuseDuringShellDialog('closeKeyboard'); st.$open.set(false); return snapshot(); });
     registerUiCommand('setKeyboardPolicy', ({ suppressNative, autoOpen }) => {
       if (typeof suppressNative !== 'boolean' && typeof autoOpen !== 'boolean') throw new Error('setKeyboardPolicy needs `suppressNative: boolean` and/or `autoOpen: boolean`');
       if (typeof suppressNative === 'boolean') st.$suppressNative.set(suppressNative);
@@ -474,6 +518,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       return snapshot();
     });
     registerUiCommand('sendKey', async ({ key, text, ctrl, alt, shift, meta }) => {
+      // Keys in a shell dialog (an approval, a password) are the owner's own only (D17).
+      refuseDuringShellDialog('sendKey');
       if (typeof text === 'string' && text) {
         return { ok: await im.send({ action: 'text', text }), target: snapshot().target };
       }

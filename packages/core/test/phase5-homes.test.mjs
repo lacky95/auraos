@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chmodSync, chownSync, existsSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, chownSync, cpSync, existsSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +29,12 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
   applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
-import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
+import {
+  LifecycleEngine, ownerHomeAwaitsOwnership, ownershipPendingMessage, sessionHostEffectiveIdentity, poolMemberIdentityMatches,
+} from '../dist/app-manager/LifecycleEngine.js';
+import {
+  createServiceSupervisor, refillBackoffDelay, REFILL_BACKOFF_BASE_MS, REFILL_BACKOFF_MAX_MS, REFILL_MAX_FAILURES,
+} from '../dist/supervisor/index.js';
 
 const CONTAINER = ContainerRunner.prototype.capabilities.call({});
 const PROOT = ProotRunner.prototype.capabilities.call({});
@@ -234,40 +239,51 @@ function importFixture() {
   return d;
 }
 
-test('import: a dry run measures, the apply copies (app-owned, modes kept), never links, never personal logins unless asked', async () => {
+test('import (owner D96 §7): all Private Home content is personal; only explicitly selected, confirmed items are copied; markers are hints', async () => {
   const d = importFixture();
   const home = await resolver(d).resolve(req({}));
   const src = join(d, 'aura/home/default');
+  // An unknown product's login, which no marker names: never assumed safe.
+  mkdirSync(join(src, '.unknown-agent'));
+  writeFileSync(join(src, '.unknown-agent/token'), 'unknown-secret');
+  mkdirSync(join(src, '.config/tool'), { recursive: true });
+  writeFileSync(join(src, '.config/tool/state'), 's');
   const paths = ['.claude.json', '.claude', '.ssh', '.missing', '../etc'];
   assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths, owner: APP, markers: MARKERS, apply: false }), AppHomeAdminError);
-  const dry = importIntoAppHome({ source: src, target: home.hostPath, paths: paths.slice(0, 4), owner: APP, markers: MARKERS, apply: false });
-  assert.deepEqual(dry.items.map((i) => [i.path, i.action]), [['.claude', 'copy'], ['.claude.json', 'copy'], ['.missing', 'missing'], ['.ssh', 'personal']]);
-  assert.equal(dry.copiedFiles, 3, '.claude.json, settings.json, projects/a.jsonl');
-  assert.deepEqual(readdirSync(home.hostPath), [], 'a dry run copies nothing');
+  for (const whole of ['.', '', '.config', '.local/share', '.cache']) {
+    assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths: [whole], owner: APP, markers: MARKERS, apply: false }), AppHomeAdminError, `${JSON.stringify(whole)} is not a resource`);
+  }
+  // Unconfirmed: a dry run measures and reports every item personal; an apply refuses and copies nothing.
+  const dry = importIntoAppHome({ source: src, target: home.hostPath, paths: [...paths.slice(0, 4), '.unknown-agent'], owner: APP, markers: MARKERS, apply: false });
+  assert.deepEqual(dry.items.map((i) => [i.path, i.action]), [['.claude', 'personal'], ['.claude.json', 'personal'], ['.missing', 'missing'], ['.ssh', 'personal'], ['.unknown-agent', 'personal']]);
+  assert.throws(() => importIntoAppHome({ source: src, target: home.hostPath, paths: ['.unknown-agent'], owner: APP, markers: MARKERS, apply: true }), (e) => e.code === 'confirm-required');
+  assert.deepEqual(readdirSync(home.hostPath), [], 'nothing copied without the confirmation');
   const claude = dry.items.find((i) => i.path === '.claude');
-  assert.ok(claude.skipped.some((s) => s.includes('.credentials.json') && s.includes('personal')));
+  assert.ok(claude.skipped.some((s) => s.includes('.credentials.json') && s.includes('marker hint')), 'inside a selected dir, a hinted login is left out');
   assert.ok(claude.skipped.some((s) => s.includes('link') && s.includes('symbolic link')));
 
-  const done = importIntoAppHome({ source: src, target: home.hostPath, paths: paths.slice(0, 4), owner: APP, markers: MARKERS, apply: true });
-  assert.equal(done.copiedFiles, 3);
+  // Confirmed: exactly the selected items (a resource inside .config is fine; the hinted login inside .claude stays out).
+  const done = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude', '.config/tool'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
+  assert.equal(done.copiedFiles, 4, '.claude.json, settings.json, projects/a.jsonl, .config/tool/state');
   assert.equal(readFileSync(join(home.hostPath, '.claude.json'), 'utf-8'), '{"projects":{}}');
   assert.equal(owner(join(home.hostPath, '.claude.json')), '200001:200001');
   assert.equal(mode(join(home.hostPath, '.claude.json')), 0o600);
   assert.equal(owner(join(home.hostPath, '.claude/projects')), '200001:200001');
   assert.equal(existsSync(join(home.hostPath, '.claude/.credentials.json')), false);
   assert.equal(existsSync(join(home.hostPath, '.claude/link')), false);
-  assert.equal(existsSync(join(home.hostPath, '.ssh')), false);
+  assert.equal(existsSync(join(home.hostPath, '.ssh')), false, 'not selected, not copied');
+  assert.equal(existsSync(join(home.hostPath, '.unknown-agent')), false, 'not selected, not copied');
   assert.ok(existsSync(join(src, '.claude.json')), 'copied, never moved');
 
   // Never overwritten; a second run copies only what is new.
   writeFileSync(join(home.hostPath, '.claude.json'), 'mine');
-  const again = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude'], owner: APP, markers: MARKERS, apply: true });
+  const again = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude.json', '.claude'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
   assert.equal(readFileSync(join(home.hostPath, '.claude.json'), 'utf-8'), 'mine');
   assert.deepEqual(again.items.map((i) => [i.path, i.action]), [['.claude', 'exists'], ['.claude.json', 'exists']]);
   assert.equal(again.copiedFiles, 0);
-  // Asked for, a personal login is copied.
-  const personal = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude/.credentials.json'], owner: APP, markers: MARKERS, apply: true, includePersonal: true });
-  assert.equal(personal.copiedFiles, 1);
+  // A hinted login is copied only when selected by its own path (and confirmed).
+  const own = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude/.credentials.json'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
+  assert.equal(own.copiedFiles, 1);
 });
 
 test('import: a link planted in the App Home (by the app) or the source is never followed', async () => {
@@ -277,7 +293,7 @@ test('import: a link planted in the App Home (by the app) or the source is never
   const victim = join(d, 'victim');
   mkdirSync(victim);
   symlinkSync(victim, join(home.hostPath, '.claude'));
-  const r = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude'], owner: APP, markers: MARKERS, apply: true });
+  const r = importIntoAppHome({ source: src, target: home.hostPath, paths: ['.claude'], owner: APP, markers: MARKERS, apply: true, confirmPersonal: true });
   assert.equal(r.items[0].action, 'unsafe');
   assert.deepEqual(readdirSync(victim), []);
   mkdirSync(join(src, 'sub'));
@@ -488,32 +504,125 @@ test('D5 (owner 2026-11-29): the apply changes only the descriptors it checked; 
 
 // ─── the warm pool ────────────────────────────────────────────────────────
 
-test('pool: a member warmed for a user is that user\'s only; one from before App Homes is replaced, never handed out', () => {
-  const stopped = [];
+const OWNER_SESSION = { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'owner' };
+function poolSelf(members, dataDir = mkdtempSync(join(tmpdir(), 'pool-'))) {
   const self = {
-    instances: new Map([
-      ['t-1', { instanceId: 't-1', appId: 'com.aura.terminal', inPool: true, state: 'resumed', pid: 1 }],
-      ['t-2', { instanceId: 't-2', appId: 'com.aura.terminal', inPool: true, state: 'resumed', pid: 2 }],
-    ]),
-    poolHomes: new Map([['t-2', 'default']]),
-    recycling: new Set(),
+    instances: new Map(members.map((m) => [m.instanceId, { inPool: true, state: 'resumed', ...m }])),
+    poolHomes: new Map(), instanceHomes: new Map(), recycling: new Set(), stopped: [], dataDir,
     instanceAlive: () => true,
     savePoolIds() {},
     noteRespawn() {},
+    getActivitiesByInstance: () => [],
+    activities: { hasActivities: (id) => self.getActivitiesByInstance(id).length > 0 },
     registry: { getById: () => null },
-    stop: async (id) => { stopped.push(id); },
+    async stop(id) { self.stopped.push(id); },
   };
-  self.recycleStalePoolMember = LifecycleEngine.prototype.recycleStalePoolMember.bind(self);
-  const claim = LifecycleEngine.prototype.claimFromPool.bind(self);
-  assert.equal(claim('com.aura.terminal', 'u-bob'), null, 'warmed for the owner: never bob\'s');
-  assert.deepEqual(stopped, ['t-1'], 'the pre-App-Home member is replaced');
-  const got = claim('com.aura.terminal', 'default');
+  for (const n of ['recycleStalePoolMember', 'poolMemberFits', 'claimFromPool']) self[n] = LifecycleEngine.prototype[n].bind(self);
+  return self;
+}
+
+test('pool: a member warmed for a user is that user\'s only; one from before App Homes is replaced, never handed out', () => {
+  const self = poolSelf([
+    { instanceId: 't-1', appId: 'com.aura.terminal', pid: 1 },
+    { instanceId: 't-2', appId: 'com.aura.terminal', pid: 2, runAs: 'user', uid: 1000, gid: 1000 },
+  ]);
+  self.poolHomes.set('t-2', 'default');
+  assert.equal(self.claimFromPool('com.aura.terminal', 'u-bob', { ...OWNER_SESSION, range: 'user', uid: 1001, gid: 1001, userId: 'u-bob' }), null, 'warmed for the owner: never bob\'s');
+  assert.deepEqual(self.stopped, ['t-1'], 'the pre-App-Home member is replaced');
+  const got = self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION);
   assert.equal(got.instanceId, 't-2');
   assert.equal(got.owner, 'default');
   // A global App Home ('') is anyone's.
   self.instances.set('g-1', { instanceId: 'g-1', appId: 'org.g', inPool: true, state: 'resumed', pid: 3 });
   self.poolHomes.set('g-1', '');
-  assert.equal(claim('org.g', 'u-bob').owner, 'u-bob');
+  assert.equal(self.claimFromPool('org.g', 'u-bob', { uid: 0, gid: 0, range: 'root' }).owner, 'u-bob');
+});
+
+test('pool (Finding A): a member latched to another identity is rejected and replaced, never handed out', () => {
+  // Live 2026-11-30: com.aura.terminal-8, warmed as root inside the deploy window, was handed to the owner after the apply.
+  const self = poolSelf([
+    { instanceId: 't-8', appId: 'com.aura.terminal', pid: 8, runAs: 'root', uid: 0, gid: 0 },
+    { instanceId: 't-9', appId: 'com.aura.terminal', pid: 9, runAs: 'user', uid: 1001, gid: 1001 },
+  ]);
+  self.poolHomes.set('t-8', 'default').set('t-9', 'default');
+  assert.equal(self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null, 'neither root nor another uid');
+  assert.deepEqual(self.stopped.sort(), ['t-8', 't-9'], 'both misfits are reconciled');
+  // Unknown identity (no installation, user without an active identity): none handed out, none stopped.
+  const u = poolSelf([{ instanceId: 't-3', appId: 'com.aura.terminal', pid: 3, runAs: 'user', uid: 1000, gid: 1000 }]);
+  u.poolHomes.set('t-3', 'default');
+  assert.equal(u.claimFromPool('com.aura.terminal', 'default', null), null);
+  assert.deepEqual(u.stopped, []);
+  // A member someone holds a window on is never stopped by the reconcile.
+  const held = poolSelf([{ instanceId: 't-4', appId: 'com.aura.terminal', pid: 4, runAs: 'root', uid: 0, gid: 0 }]);
+  held.poolHomes.set('t-4', 'default');
+  held.getActivitiesByInstance = () => [{ activityId: 't-4#1' }];
+  assert.equal(held.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(held.stopped, []);
+  // A claimed (non-pool) root Terminal is never touched (terminal-6/-8 on live).
+  const claimed = poolSelf([{ instanceId: 't-6', appId: 'com.aura.terminal', pid: 6, runAs: 'root', uid: 0, gid: 0, inPool: false, owner: 'default' }]);
+  assert.equal(claimed.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(claimed.stopped, []);
+  // The matching member is handed out.
+  const ok = poolSelf([{ instanceId: 't-10', appId: 'com.aura.terminal', pid: 10, runAs: 'user', uid: 1000, gid: 1000 }]);
+  ok.poolHomes.set('t-10', 'default');
+  assert.equal(ok.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION).instanceId, 't-10');
+});
+
+test('pool (Finding A): inside the deploy window a root member fits only while the owner\'s Private Home is root\'s', () => {
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: '/nonexistent-home' }, () => true), OWNER_SESSION, 'home not root\'s: the session identity');
+  const home = mkdtempSync(join(tmpdir(), 'pool-home-'));   // the tests run as root: a root-owned home
+  if (statSync(home).uid !== 0) return;
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => false), null, 'window closed: not started');
+  assert.equal(sessionHostEffectiveIdentity(OWNER_SESSION, { kind: 'private', hostPath: home }, () => true).uid, 0, 'window open: root');
+  assert.equal(sessionHostEffectiveIdentity({ ...OWNER_SESSION, userId: 'u-bob', range: 'user' }, { kind: 'private', hostPath: home }, () => true).uid, 1000, 'never a member\'s');
+  // A root member warmed in the window, claimed after the apply (window closed): rejected.
+  const self = poolSelf([{ instanceId: 't-8', appId: 'com.aura.terminal', pid: 8, runAs: 'root', uid: 0, gid: 0 }]);
+  self.poolHomes.set('t-8', 'default');
+  self.instanceHomes.set('t-8', { kind: 'private', hostPath: home });
+  assert.equal(self.claimFromPool('com.aura.terminal', 'default', OWNER_SESSION), null);
+  assert.deepEqual(self.stopped, ['t-8']);
+  assert.equal(poolMemberIdentityMatches({ runAs: 'root', uid: 0, gid: 0 }, { uid: 0, gid: 0, range: 'root' }), true);
+  assert.equal(poolMemberIdentityMatches({ runAs: 'app', uid: 1000, gid: 1000 }, OWNER_SESSION), false, 'runAs kind counts too');
+});
+
+test('pool refill backoff: bounded exponential, then paused (no docker run per reconcile tick)', async () => {
+  assert.equal(refillBackoffDelay(1), REFILL_BACKOFF_BASE_MS);
+  assert.equal(refillBackoffDelay(2), 2 * REFILL_BACKOFF_BASE_MS);
+  for (let f = 1; f < REFILL_MAX_FAILURES; f++) assert.ok(refillBackoffDelay(f) <= REFILL_BACKOFF_MAX_MS);
+  assert.equal(refillBackoffDelay(REFILL_MAX_FAILURES), null, 'paused');
+  // scheduleRefill (the supervisor's): one failed spawn, then nothing until the delay passed, however often the reconciler asks.
+  const spawns = [];
+  let spawn = async (appId) => { spawns.push(appId); throw new Error('docker run failed (status=125)'); };
+  const sup = createServiceSupervisor({
+    catalog: { getManifest: () => ({ id: 'com.aura.terminal', warmPool: 1, instanceMode: 'multi' }), getManifests: () => [], isEnabled: () => true },
+    lifecycle: { refillPaused: () => false, poolSize: () => 0, spawnPoolMember: (appId) => spawn(appId) },
+    setup: null,
+  });
+  sup.skipBlocked = () => false;
+  const self = { get refillBackoff() { return sup.refillBackoff; }, set spawnInstance(fn) { spawn = fn; } };
+  const schedule = (appId) => sup.scheduleRefill(appId);
+  const warn = console.warn; console.warn = () => {};
+  try {
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 20; i++) schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(spawns.length, 1, 'one spawn, then the backoff holds');
+    assert.equal(self.refillBackoff.get('com.aura.terminal').failures, 1);
+    self.refillBackoff.get('com.aura.terminal').notBefore = 0;   // the delay passed
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(spawns.length, 2);
+    self.refillBackoff.set('com.aura.terminal', { failures: REFILL_MAX_FAILURES - 1, notBefore: 0 });
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(self.refillBackoff.get('com.aura.terminal').notBefore, Infinity, 'capped: paused');
+    self.spawnInstance = async () => 'com.aura.terminal-9';
+    self.refillBackoff.get('com.aura.terminal').notBefore = 0;
+    schedule('com.aura.terminal');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(self.refillBackoff.has('com.aura.terminal'), false, 'a successful spawn resets it');
+  } finally { console.warn = warn; }
 });
 
 test('homeRequirements: plain, serializable data per context and mode (5b requirementsOf, D85 A5)', async () => {
@@ -571,4 +680,115 @@ test("5-main (VM finding): <data>/aura/secrets is 0700, also when a first writer
   chmodSync(join(c, "aura", "secrets"), 0o755);
   new InstanceTokens(join(c, "aura", "secrets", "instance-token.key")).mint("a-2");
   assert.equal(mode(join(c, "aura", "secrets")), 0o700, "repaired with the key already there");
+});
+
+// ─── fresh install (R1.1, owner 2026-11-29): generic home provisioning ───
+// A fresh install's first boot must leave the owner a Terminal with no host
+// command: the Private Home is born as its user's mapped uid:gid (D70), never
+// pre-created as root; an existing home is never changed (D5 flow); links are
+// refused, never followed. The VM half is e2e hardening/phase5/fresh-install-home.
+
+const REPO = new URL('../../../', import.meta.url).pathname;
+const SEED = join(REPO, 'os/home-seed');
+const TERM_OWNER = { executionContext: 'terminal-session', userId: 'default', principal: OWNER, appIdentity: { uid: 1000, gid: 1000 } };
+
+/** A data dir as a fresh install's first boot leaves it (os/boot.sh: the master's home only). */
+function freshDataDir() {
+  const d = tmp();
+  chmodSync(d, 0o755);
+  mkdirSync(join(d, 'aura/home/master'), { recursive: true });
+  return d;
+}
+
+test('fresh install: no boot step pre-creates a Private Home (as root): only the master\'s home', () => {
+  for (const file of ['os/boot.sh', 'Dockerfile']) {
+    const text = readFileSync(join(REPO, file), 'utf-8');
+    const mkdirs = text.split('\n').flatMap((l) => l.split(/&&|;/)).filter((c) => /\bmkdir\b/.test(c) && /\/data\/aura\/home\b/.test(c));
+    // os/boot.sh creates the master's home; the Dockerfile may create none at all (R3 removed its runtime stage).
+    if (file === 'os/boot.sh') assert.ok(mkdirs.length > 0, `${file}: still creates the master's home`);
+    for (const c of mkdirs) {
+      const homes = c.match(/\/data\/aura\/home\/[^\s"']*/g) ?? [];
+      assert.deepEqual(homes, ['/data/aura/home/master'], `${file}: ${c.trim()}`);
+    }
+  }
+});
+
+test('fresh install: the owner\'s Private Home is born 1000:1000 0700, empty, seeded as uid 1000; the Terminal gate lets it start', async () => {
+  const d = freshDataDir();
+  const h = await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(h.hostPath, join(d, 'aura/home/default'));
+  assert.equal(owner(h.hostPath), '1000:1000', 'the owner\'s mapped uid:gid (D70), not root');
+  assert.equal(mode(h.hostPath), 0o700);
+  assert.deepEqual(readdirSync(h.hostPath), [], 'born empty');
+  assert.equal(owner(join(d, 'aura/home')), '0:0', 'the homes root stays root\'s');
+  assert.equal(ownerHomeAwaitsOwnership(h, 'default'), false, 'no ownership apply needed: no host command');
+  // Its files come from the seed, written as that identity (never as root into a user's home).
+  const seed = join(d, 'seed');
+  cpSync(SEED, seed, { recursive: true });
+  const r = seedHomeAs(seed, h.hostPath);
+  assert.ok(r.copied.includes('AGENTS.md'), JSON.stringify(r));
+  for (const f of r.copied) assert.equal(owner(join(h.hostPath, f)), '1000:1000', f);
+  // A second resolve (the next start) changes nothing.
+  chmodSync(h.hostPath, 0o750);
+  await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(mode(h.hostPath), 0o750, 'an existing home is never changed');
+});
+
+test('fresh install: a member\'s Private Home is born the same way, as the member\'s uid:gid (user range), 0700', async () => {
+  const d = freshDataDir();
+  const h = await resolver(d).resolve(req({ executionContext: 'terminal-session', userId: 'u-bob', principal: MEMBER, appIdentity: { uid: 100000, gid: 100000 } }));
+  assert.equal(h.hostPath, join(d, 'aura/home/u-bob'));
+  assert.equal(owner(h.hostPath), '100000:100000');
+  assert.equal(mode(h.hostPath), 0o700);
+  assert.equal(ownerHomeAwaitsOwnership(h, 'u-bob'), false);
+  // An App Home of the same fresh install: the same step, its app identity.
+  const a = await resolver(d).resolve(req({ environmentScope: 'user', userId: 'u-bob' }));
+  assert.equal(owner(a.hostPath), '200001:200001');
+  assert.equal(mode(a.hostPath), 0o700);
+});
+
+test('fresh install: an existing root-owned Private Home is left alone (no recursive chown); the gate still refuses with the hint', async () => {
+  const d = freshDataDir();
+  const home = join(d, 'aura/home/default');
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  chmodSync(home, 0o755);
+  writeFileSync(join(home, '.claude', 'settings.json'), '{}');
+  const h = await resolver(d).resolve(req(TERM_OWNER));
+  assert.equal(owner(home), '0:0', 'left to the reviewed ownership apply (D5, D70)');
+  assert.equal(mode(home), 0o755);
+  assert.equal(owner(join(home, '.claude', 'settings.json')), '0:0', 'nothing inside changed');
+  assert.equal(ownerHomeAwaitsOwnership(h, 'default'), true, 'the stream T gate refuses the uid-1000 Terminal');
+  const msg = ownershipPendingMessage('com.aura.terminal');
+  assert.match(msg, /aura admin homes ownership --dry-run/);
+  assert.match(msg, /--apply <digest>/);
+  assert.match(msg, /No root fallback/);
+});
+
+test('fresh install: a link where a home or a parent belongs is refused, never followed (nothing chowned through it)', async () => {
+  const d = freshDataDir();
+  const outside = join(d, 'outside');
+  mkdirSync(outside, { mode: 0o755 });
+  // The home itself a link.
+  symlinkSync(outside, join(d, 'aura/home/default'));
+  await assert.rejects(resolver(d).resolve(req(TERM_OWNER)), (e) => e instanceof HomeDeniedError && e.reason === 'home-unsafe');
+  assert.equal(owner(outside), '0:0', 'the link\'s target was not chowned');
+  assert.equal(mode(outside), 0o755);
+  // A file where the home belongs.
+  writeFileSync(join(d, 'aura/home/u-bob'), '');
+  await assert.rejects(resolver(d).resolve(req({ executionContext: 'terminal-session', userId: 'u-bob', principal: MEMBER, appIdentity: { uid: 100000, gid: 100000 } })),
+    (e) => e.reason === 'home-unsafe');
+  // The homes root a link: nothing is created through it.
+  const d2 = tmp();
+  mkdirSync(join(d2, 'aura'), { recursive: true });
+  const elsewhere = join(d2, 'elsewhere');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(d2, 'aura/home'));
+  await assert.rejects(resolver(d2).resolve(req(TERM_OWNER)), (e) => e.reason === 'home-unsafe');
+  assert.deepEqual(readdirSync(elsewhere), []);
+  // A parent of an App Home a link.
+  mkdirSync(join(d2, 'aura/apphomes'), { mode: 0o711 });
+  symlinkSync(elsewhere, join(d2, 'aura/apphomes/inst-1'));
+  await assert.rejects(resolver(d2).resolve(req({})), (e) => e.reason === 'home-unsafe');
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.throws(() => ensureHomeDir(d2, `${d2}/aura/home/../apphomes/x`, APP), (e) => e.reason === 'home-unsafe', 'an unnormalized path is refused');
 });

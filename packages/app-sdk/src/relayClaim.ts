@@ -41,9 +41,40 @@ export interface RelayClaim {
   sid?: string;
   /** Who called: `user`, `instance:<instanceId>`, `owner-through:<appId>`, `system`. */
   c?: string;
+  /**
+   * D112: the caller holds an interface grant, and the provider acts for it.
+   * Present only on a call the shell let through by an `interface.use` grant;
+   * the provider sends the claim back on its onward OS calls, and the shell
+   * judges those as the consumer (never as the provider's own token).
+   */
+  g?: RelayGrant;
   iat: number;
   exp: number;
 }
+
+/**
+ * D112 P2: what a delegated call is bound to. The shell accepts the note back
+ * from the provider only while the call `n` it relayed is in flight, only
+ * from the instance `i` it was relayed to, and only for this caller,
+ * installations and operation: no replay, no reuse by another provider.
+ */
+export interface RelayGrant {
+  /** The permission, `interface.use:<provider>/<interface>`. */
+  p: string;
+  /** The consumer app and the instance whose token called. */
+  a: string;
+  ci: string;
+  /** The consumer's and the provider's installation the grant is bound to. */
+  ins: string;
+  pins: string;
+  /** The operation: `tools/call:<tool>`, or the MCP method (`initialize`, `tools/list`, …). */
+  op: string;
+  /** The relayed call's one-time id (the shell's in-flight table). */
+  n: string;
+}
+
+/** D112: how long a note carrying `g` stays valid for the provider's onward calls (start_app 30 s, a 25 s long-poll). */
+export const RELAY_GRANT_TTL_S = 120;
 
 /** The claim key of one start: derived from its lifecycle token, never the token itself. */
 export function relayKey(lifecycleToken: string): Buffer {
@@ -60,14 +91,15 @@ const mac = (key: Buffer, payload: string): Buffer => createHmac('sha256', key).
 
 export function signRelayClaim(
   key: Buffer,
-  claim: { i: string; m: string; p: string; u?: string; sid?: string; c?: string },
+  claim: { i: string; m: string; p: string; u?: string; sid?: string; c?: string; g?: RelayGrant },
   now = Date.now(),
 ): string {
   const iat = Math.floor(now / 1000);
   const body: RelayClaim = {
     v: 1, i: claim.i, m: claim.m.toUpperCase(), p: relayPath(claim.p),
     ...(claim.u ? { u: claim.u } : {}), ...(claim.sid ? { sid: claim.sid } : {}), ...(claim.c ? { c: claim.c } : {}),
-    iat, exp: iat + RELAY_CLAIM_TTL_S,
+    ...(claim.g ? { g: { ...claim.g } } : {}),
+    iat, exp: iat + (claim.g ? RELAY_GRANT_TTL_S : RELAY_CLAIM_TTL_S),
   };
   const payload = Buffer.from(JSON.stringify(body)).toString('base64url');
   return `${PREFIX}.${payload}.${mac(key, payload).toString('base64url')}`;
@@ -94,6 +126,42 @@ export function verifyRelayClaim(
     if (claim.i !== o.instanceId) return null;
     if (claim.m !== String(o.method).toUpperCase() || claim.p !== relayPath(o.path)) return null;
     return claim;
+  } catch {
+    return null;
+  }
+}
+
+const NOTE_FIELD = /^[A-Za-z0-9._:/#-]{1,256}$/;
+
+/**
+ * D112: a claim a provider sends BACK to the shell on an onward OS call: the
+ * note of the delegated call it serves. Genuine (this key), current, for this
+ * instance, and carrying a well-formed `g`; its `m`/`p` name the relayed
+ * call (the provider's interface address), not the onward call, so the
+ * caller checks those against the declared interface and `g.n` against its
+ * in-flight table. Null otherwise. Never throws.
+ */
+export function verifyRelayNote(
+  token: string | null | undefined,
+  o: { key: Buffer; instanceId: string; now?: number },
+): (RelayClaim & { g: RelayGrant }) | null {
+  try {
+    const parts = String(token ?? '').split('.');
+    if (parts.length !== 3 || parts[0] !== PREFIX) return null;
+    const given = Buffer.from(parts[2]!, 'base64url');
+    const want = mac(o.key, parts[1]!);
+    if (given.length !== want.length || !timingSafeEqual(given, want)) return null;
+    const claim = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf-8')) as RelayClaim;
+    if (claim?.v !== 1 || typeof claim.exp !== 'number' || typeof claim.iat !== 'number') return null;
+    const seconds = (o.now ?? Date.now()) / 1000;
+    if (claim.exp < seconds || claim.iat > seconds + 5) return null;
+    if (claim.i !== o.instanceId) return null;
+    const g = claim.g;
+    if (!g || typeof g !== 'object') return null;
+    for (const k of ['p', 'a', 'ci', 'ins', 'pins', 'op', 'n'] as const) {
+      if (typeof g[k] !== 'string' || !NOTE_FIELD.test(g[k])) return null;
+    }
+    return claim as RelayClaim & { g: RelayGrant };
   } catch {
     return null;
   }

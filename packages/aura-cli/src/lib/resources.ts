@@ -526,7 +526,8 @@ const interfaces: ResourceDef<InterfaceDto> = {
   name: 'interfaces',
   aliases: ['interface', 'iface'],
   description: 'Interface Registry: MCP servers, REST/HTTP and WebSocket endpoints apps provide (URL relative to $OS_API_BASE)',
-  verbs: ['get'],
+  // grant / revoke: an app's use of another app's protected interface (D112, commands/interface-grant.ts).
+  verbs: ['get', 'grant', 'revoke'],
   scopes: ['app'],
   nameOf: (i) => i.id,
   list: async (ctx) => {
@@ -642,9 +643,117 @@ const notifPerms: ResourceDef<NotifPermRow> = {
   ],
 };
 
+/** One grant the owner gave (GET /api/admin/grants): a privileged permission, or an interface grant (D112). */
+export interface GrantRow {
+  subject: string;
+  permission: string;
+  /** `os`, or `user:<id>` (an interface grant is one user's). */
+  scope: string;
+  /** Interface grants: the kernel's verdict (active, suspended, expired, undeclared, …); others: active. */
+  status: string;
+  tools?: string[];
+  expiresAt?: number | null;
+  grantedAt: number;
+  lastUsedAt?: number;
+}
+
+interface GrantRecordDto { subject: { kind: string; id: string }; permission: string; scope?: { kind: string; id?: string }; grantedAt: number }
+interface InterfaceGrantDto { appId: string; permission: string; userId: string; status: string; tools: string[]; effectiveTools: string[]; expiresAt: number | null; grantedAt: number; lastUsedAt?: number }
+
+const scopeText = (s: GrantRecordDto['scope']): string => (!s || s.kind === 'os' ? 'os' : `${s.kind}:${s.id ?? ''}`);
+const when = (ms: number | null | undefined): string => (typeof ms === 'number' ? new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z') : '');
+
+/**
+ * Every grant the owner gave: privileged permissions (notification, Context,
+ * credential, …) and interface grants with their tools, expiry and status,
+ * expired and suspended ones included. Read-only: change them with
+ * `aura grant|revoke`, Settings → Users & Identities, or `aura secret rm`.
+ */
+const grants: ResourceDef<GrantRow> = {
+  name: 'grants',
+  aliases: ['grant'],
+  description: 'Grants the owner gave: privileged permissions and interface grants (tools, expiry, status)',
+  verbs: ['get'],
+  scopes: ['app'],
+  nameOf: (g) => g.subject.replace(/^app:/, ''),
+  list: async (ctx) => {
+    const d = await api.get<{ grants?: GrantRecordDto[]; interfaceGrants?: InterfaceGrantDto[] }>('/api/admin/grants');
+    const rows: GrantRow[] = [
+      ...(d.grants ?? []).filter((g) => !g.permission.startsWith('interface.use:')).map((g) => ({
+        subject: `${g.subject.kind}:${g.subject.id}`, permission: g.permission, scope: scopeText(g.scope), status: 'active', grantedAt: g.grantedAt,
+      })),
+      ...(d.interfaceGrants ?? []).map((g) => ({
+        subject: `app:${g.appId}`, permission: g.permission, scope: `user:${g.userId}`, status: g.status,
+        tools: g.status === 'active' ? g.effectiveTools : g.tools, expiresAt: g.expiresAt, grantedAt: g.grantedAt,
+        ...(g.lastUsedAt !== undefined ? { lastUsedAt: g.lastUsedAt } : {}),
+      })),
+    ];
+    return rows
+      .filter((g) => !ctx.app || g.subject === `app:${ctx.app}`)
+      .sort((a, b) => a.subject.localeCompare(b.subject) || a.permission.localeCompare(b.permission));
+  },
+  columns: [
+    { header: 'SUBJECT', value: (g) => g.subject },
+    { header: 'PERMISSION', value: (g) => g.permission },
+    { header: 'STATUS', value: (g) => (g.status === 'active' ? color.green('active') : color.yellow(g.status)) },
+    { header: 'EXPIRES', value: (g) => (g.expiresAt === undefined ? color.dim('-') : g.expiresAt === null ? 'never' : when(g.expiresAt)) },
+    { header: 'TOOLS', value: (g) => (g.tools ? g.tools.join(',') : color.dim('-')) },
+    { header: 'SCOPE', value: (g) => g.scope, wide: true },
+    { header: 'GRANTED', value: (g) => when(g.grantedAt), wide: true },
+    { header: 'LAST-USED', value: (g) => when(g.lastUsedAt) || color.dim('-'), wide: true },
+  ],
+};
+
+interface CtxGrantRow { app: string; user: string; selector: string; mode: string; keys: string; installation: string; counts: boolean; status: string }
+
+/**
+ * D120: Context key grants per installation and user (metadata only, never a
+ * value), the running instances that still hold a revoked key, and the
+ * migration suggestions (a declared-key grant the manifest no longer declares).
+ */
+const ctxGrants: ResourceDef<CtxGrantRow> = {
+  name: 'ctx-grants',
+  aliases: ['ctx-grant', 'ctx', 'context-grants'],
+  description: 'Context key grants per app installation and user (exact or PREFIX_*); restart-required instances; migration suggestions',
+  verbs: ['get', 'grant', 'revoke'],
+  scopes: ['app'],
+  nameOf: (r) => `${r.app}:${r.selector}`,
+  list: async (ctx) => {
+    const d = await api.get<{
+      grants: Array<{ appId: string; installationId: string | null; userId: string; selector: string; mode: string; keys?: string[]; counts: boolean }>;
+      instances: Array<{ instanceId: string; appId: string; userId: string; keys: string[]; revoked: string[] }>;
+      suggestions: Array<{ appId: string; userId: string; key: string; command: string }>;
+    }>('/api/admin/grants?view=context');
+    const mine = <T extends { appId: string }>(xs: T[]) => xs.filter((x) => !ctx.app || x.appId === ctx.app);
+    return [
+      ...mine(d.grants).map((g) => ({
+        app: g.appId, user: g.userId, selector: g.selector, mode: g.mode, keys: g.keys?.join(',') ?? (g.mode === 'future' ? '(all matching)' : g.selector),
+        installation: g.installationId ?? '-', counts: g.counts, status: g.counts ? 'granted' : 'inactive (other installation)',
+      })),
+      ...mine(d.instances).filter((i) => i.revoked.length).map((i) => ({
+        app: i.appId, user: i.userId, selector: i.instanceId, mode: '-', keys: i.revoked.join(','), installation: '-', counts: false,
+        status: `credentials revoked — restart required (aura restart inst ${i.instanceId})`,
+      })),
+      ...mine(d.suggestions).map((x) => ({
+        app: x.appId, user: x.userId, selector: x.key, mode: '-', keys: x.key, installation: '-', counts: false,
+        status: `suggested (manifest no longer declares it): ${x.command}`,
+      })),
+    ];
+  },
+  columns: [
+    { header: 'APP', value: (r) => r.app },
+    { header: 'USER', value: (r) => r.user },
+    { header: 'KEY', value: (r) => r.selector },
+    { header: 'MODE', value: (r) => r.mode },
+    { header: 'KEYS', value: (r) => r.keys },
+    { header: 'STATUS', value: (r) => (r.counts ? color.green(r.status) : color.dim(r.status)) },
+    { header: 'INSTALLATION', value: (r) => r.installation, wide: true },
+  ],
+};
+
 /** Display order for help, api-resources and completion. */
 export const RESOURCES: ResourceDef[] = [
-  apps, instances, sidecars, activities, capabilities, services, mounts, ports, hosts, interfaces, scopes, themes, permissions, notifPerms,
+  apps, instances, sidecars, activities, capabilities, services, mounts, ports, hosts, interfaces, scopes, themes, permissions, notifPerms, grants, ctxGrants,
 ];
 
 /** Look a resource up by any of its names (`inst`, `instance`, `instances`). */

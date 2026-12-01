@@ -152,7 +152,11 @@ class BuildsModule implements BuildService, StagedTreeValidation, BuildLifecycle
 
     // Pre-create the master's home (the OS's own, see scopes/home.ts). Private
     // Homes and App Homes are created lazily by the Home Resolver, owned by
-    // their identity (D65): never pre-created here as root.
+    // their identity (D65, D70): never pre-created here or by os/boot.sh as
+    // root. On a fresh install the owner's Private Home is therefore born at
+    // the owner's first Terminal start, 1000:1000 0700, and seeded as uid 1000
+    // there (startInstance → seedPrivateHome); the seed below only reaches a
+    // home that already exists.
     try {
       mkdirSync(masterHomeDir(this.dataDir), { recursive: true });
     } catch (err) {

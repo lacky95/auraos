@@ -38,6 +38,7 @@ export function liveRootTabDeps(): RootTabDeps {
       try {
         const store = core.getAuthServices().securityPolicy;
         if (!store) return false;
+        // @security-control aura-root
         return core.securityPolicyValue(await store.get(), core.AURA_ROOT_OPTION) === 'enabled';
       } catch { return false; }
     },

@@ -55,7 +55,7 @@ export const SURFACE_MANIFEST: readonly AccessSurface[] = [
       target: 'proxy-upstream',
       credentials: ['login-session', 'operator-ticket', 'instance-token'],
       memberPermissions: MEMBER_USES_APP,
-      note: 'As /api/proxy (D89 B6): the owner, a member to its own instance with app.use (I.2), and an app instance by its own token; never an address. An owner agent\'s upstream takes the owner only, a Terminal instance only its own user (D69). Upgrades skip the middleware, so surfaceGate checks them (with the chosen instance); the target lookup carries the internal label.',
+      note: 'As /api/proxy (D89 B6): the owner, a member to its own instance with app.use (I.2), and an app instance by its own token; never an address. An owner agent\'s upstream takes the owner only, a Terminal instance only its own user (D69). Upgrades skip the middleware, so surfaceGate checks them (with the chosen instance); the target lookup carries the internal label. D112: an interface grant never reaches an upstream through an upgrade (decide.ts allows it on an Astro route only, never surface ws-proxy).',
     },
   },
   {
@@ -130,7 +130,7 @@ export const SURFACE_MANIFEST: readonly AccessSurface[] = [
       target: 'proxy-upstream',
       credentials: ['login-session', 'operator-ticket', 'instance-token'],
       memberPermissions: MEMBER_USES_APP,
-      note: 'The /api/proxy route rule decides (C6: the same rule): the owner, a member to its own instance with app.use (I.2), and an app instance by its own token (D89 B5/B6: MCP entries send it by reference), except to an owner agent\'s MCP (the Terminal, aurashelld), which only the owner and the owner\'s System Terminal reach (H2), and a Terminal instance only its own user (D69).',
+      note: 'The /api/proxy route rule decides (C6: the same rule): the owner, a member to its own instance with app.use (I.2), and an app instance by its own token (D89 B5/B6: MCP entries send it by reference), except to an owner agent\'s MCP (the Terminal, aurashelld), which only the owner and the owner\'s System Terminal reach (H2), and a Terminal instance only its own user (D69). D112: or an app instance by its own token holding an interface grant for exactly that MCP\'s address, when the provider offers it for delegation (never the Terminal\'s: a session host); the proxy then filters tools/list and checks every tools/call against the granted tools, and the provider\'s onward calls are judged as that app (relay note, identify.ts).',
     },
   },
   {

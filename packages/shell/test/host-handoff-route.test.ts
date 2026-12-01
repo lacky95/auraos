@@ -19,6 +19,8 @@ let slots: any[];
 const record = () => ({ installationId: INSTALL, appId: APP, instanceScope: { kind: 'user', userId: 'default' }, baseName: 'board1234', state: 'active', slots, createdAt: 1 });
 let extraLabels: Record<string, unknown>;
 let liveSessions: Set<string>;
+/** The session record's role per sid (default the owner): what the real sessionLive answers. */
+let roles: Record<string, string>;
 const manifests: Record<string, any> = {
   [APP]: { id: APP, hosts: [{ name: 'board', service: 'worker' }] },
   [OTHER]: { id: OTHER, hosts: [{ name: 'otherhost', service: 'worker' }] },
@@ -44,13 +46,14 @@ g[Symbol.for('aura.appHosts.services')] = {
       return slot ? { status: 'active', record: record(), slot } : { status: 'unknown' };
     },
   },
-  sessionLive: async (sid: string) => liveSessions.has(sid),
+  sessionLive: async (sid: string) => (liveSessions.has(sid) ? { role: roles[sid] ?? 'owner' } : false),
 };
 
 beforeEach(() => {
   slots = [slotOf(1, 'board1234', APP), slotOf(2, 'board1234x2', `${APP}-2`)];
   extraLabels = {};
   liveSessions = new Set(['sess-1']);
+  roles = {};
 });
 
 function claim(over: Record<string, unknown> = {}) {
@@ -127,4 +130,17 @@ test('an off-site or reserved return path is refused', async () => {
 test('a host label a registry label holds is refused', async () => {
   extraLabels.board = { status: 'active', record: { ...record(), appId: OTHER }, slot: slotOf(1, 'board', 'io.acme.other') };
   assert.equal((await call({ name: 'board', path: '/' })).status, 409);
+});
+
+test('owner only for the alpha: a member\'s live session is refused with manifest-host-owner-only', async () => {
+  roles['sess-m'] = 'member';
+  liveSessions.add('sess-m');
+  const r = await call({ name: 'board', path: '/' }, claim({ userId: 'member-1', sid: 'sess-m' }));
+  assert.equal(r.status, 403);
+  assert.equal(r.json.error, 'manifest-host-owner-only');
+  // The role is the session record's, never a claim field.
+  const forged = await call({ name: 'board', path: '/' }, claim({ userId: 'member-1', sid: 'sess-m', role: 'owner' }));
+  assert.deepEqual([forged.status, forged.json.error], [403, 'manifest-host-owner-only']);
+  // The owner's session on the same host is served.
+  assert.equal((await call({ name: 'board', path: '/' })).status, 200);
 });

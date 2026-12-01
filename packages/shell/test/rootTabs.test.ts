@@ -1,6 +1,7 @@
 // Phase 5 stream J.6: `aura root`'s route logic (lib/rootTabs.ts) with its
 // dependencies faked: only the owner's own System Terminal, a fresh approval,
 // refused while the aura-root switch is off, a single-use grant, End.
+// @security-test aura-root
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RootGrants } from '@aura/core';

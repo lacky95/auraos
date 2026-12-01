@@ -21,6 +21,15 @@
  * which goes straight to the owner's vault (`storeCredential`). The host
  * operator may deny one, never approve it: it cannot type the secret.
  *
+ * An `interface.grant` (D112) is created by `/api/interfaces/grants/requests`;
+ * its approve request carries the owner's `choice` (the ticked tools and the
+ * expiry), which is validated here against the record, never against what
+ * the page says it offered (lib/interfaceGrants.ts `prepareInterfaceGrant`):
+ * a tool the request did not name, no tool, or a Custom expiry in the past is
+ * refused and the request stays pending. Only then is it approved and the
+ * grant written. The host operator approves with its own `choice`, or every
+ * requested tool for the default expiry.
+ *
  * Install and update approvals are created by `/api/nexus/install|update`
  * itself, from the binding and PermissionDiff it computed: no request body
  * can describe an install.
@@ -43,6 +52,9 @@ import {
   confirmDisplay, confirmPayload, contextDisplay, contextWrite, credentialAsk, requesterReason, type CredentialAsk,
 } from './display.ts';
 import {
+  InterfaceGrantApplyError, operatorChoice, recordAsk, type PreparedInterfaceGrant,
+} from '../interfaceGrants.ts';
+import {
   approvalsChanged, approvalsVersion, blockableApp, cancelStale, endHoldNotice, json, ownerView, postHoldNotice,
   reconcileHoldNotices, refusal, requestApproval, requesterSummary, requesterView, waitForApprovals, consumeApproval,
   type ApprovalServiceDeps,
@@ -55,6 +67,8 @@ export const LONG_POLL_MS = 25_000;
 const PASSWORD_FIELD = 'password';
 /** The approve request of a `credential.store` carries the secret the owner typed in this field (D56). */
 const SECRET_FIELD = 'secret';
+/** The approve request of an `interface.grant` carries the owner's tools and expiry in this field (D112). */
+const CHOICE_FIELD = 'choice';
 /** The deny request's optional words for the requester (D102). */
 const FEEDBACK_FIELD = 'feedback';
 /** How often the desktop's poll also removes stale hold notices (D102). */
@@ -96,7 +110,48 @@ export interface ApprovalRouteDeps extends ApprovalServiceDeps {
    * vault here, and such an approval is refused.
    */
   storeCredential?(userId: string, ask: CredentialAsk, value: string, record: ApprovalRecord): Promise<void>;
+  /**
+   * D112: check the owner's choice for an `interface.grant` before it is
+   * approved (throws InterfaceGrantApplyError), and write the grant once it
+   * is (lib/interfaceGrants.ts). Absent: such an approval is refused.
+   */
+  interfaceGrants?: {
+    prepare(record: ApprovalRecord, choice: unknown): Promise<PreparedInterfaceGrant>;
+    write(prepared: PreparedInterfaceGrant, record: ApprovalRecord, by: core.ChangeAttribution): Promise<void>;
+  };
 }
+
+/** Check an `interface.grant` choice: the prepared grant, or the refusal (the request stays pending). */
+async function prepareGrant(
+  deps: ApprovalRouteDeps, record: ApprovalRecord, choice: unknown, userId: string,
+): Promise<PreparedInterfaceGrant | Response> {
+  const ask = recordAsk(record);
+  if (!ask) return refusal('mismatch');
+  if (ask.userId !== userId) return json({ error: 'other-user', message: 'This request acts for another user.' }, 403);
+  if (!deps.interfaceGrants) return json({ error: 'grants-unavailable' }, 503);
+  try {
+    return await deps.interfaceGrants.prepare(record, choice);
+  } catch (err) {
+    if (err instanceof InterfaceGrantApplyError) return json({ error: err.code, message: err.text }, err.status);
+    return json({ error: 'grant-failed' }, 500);
+  }
+}
+
+/** Write a prepared grant after the approve went through; null on success, else the 500. */
+async function writeGrant(
+  deps: ApprovalRouteDeps, prepared: PreparedInterfaceGrant, record: ApprovalRecord, by: core.ChangeAttribution,
+): Promise<Response | null> {
+  try {
+    await deps.interfaceGrants!.write(prepared, record, by);
+    return null;
+  } catch {
+    approvalsChanged();
+    return json({ error: 'grant-failed', message: 'AuraOS could not store the grant. Ask again.' }, 500);
+  }
+}
+
+const grantDetail = (g: PreparedInterfaceGrant | null) =>
+  g ? { interface: `${g.ask.provider}/${g.ask.interface}`, tools: g.tools, requestedTools: g.ask.tools.length, expiresAt: g.expiresAt } : {};
 
 const CLIENT_SESSION_HEADER = 'x-aura-client-session';
 
@@ -271,6 +326,14 @@ export async function decideApproval(
     credential = { ask, value };
   }
 
+  // D112: the owner's tools and expiry, checked against the record before anything is approved.
+  let grant: PreparedInterfaceGrant | null = null;
+  if (decision === 'approve' && record.action === 'interface.grant') {
+    const prepared = await prepareGrant(deps, record, body[CHOICE_FIELD], owner.userId);
+    if (prepared instanceof Response) return prepared;
+    grant = prepared;
+  }
+
   let fresh = false;
   if (decision === 'approve' && record.level === 'fresh') {
     // D18, D63: over HTTP the password is taken unless the owner requires HTTPS; then the host operator approves.
@@ -304,6 +367,10 @@ export async function decideApproval(
       credential.value = '';
     }
   }
+  if (grant) {
+    const failed = await writeGrant(deps, grant, result.record, core.userAttribution({ userId: owner.userId, sessionId: owner.sessionId }));
+    if (failed) return failed;
+  }
 
   const appId = blockableApp(record.requester);
   const block = decision === 'deny' && body['block'] === true && appId !== null;
@@ -311,7 +378,7 @@ export async function decideApproval(
   approvalsChanged();
   await recordDecision(deps, core.userAttribution({ userId: owner.userId, sessionId: owner.sessionId }), result.record, decision, {
     decidedBy: `owner ${owner.userId}`, fresh, ...(block ? { blocked: appId } : {}),
-    ...(record.heldAt !== undefined ? { fromHold: true } : {}), ...(feedback ? { feedback: true } : {}),
+    ...(record.heldAt !== undefined ? { fromHold: true } : {}), ...(feedback ? { feedback: true } : {}), ...grantDetail(grant),
   });
   return json({ ok: true, state: result.record.state, ...(block ? { blocked: appId } : {}) });
 }
@@ -406,12 +473,23 @@ async function operatorDecision(
       return json({ error: 'stale', message: `This request is no longer valid (${why}) and was cancelled.` }, 409);
     }
   }
+  // D112: the operator stands in for the owner only, with its own choice or the requested tools for the default expiry.
+  let grant: PreparedInterfaceGrant | null = null;
+  if (decision === 'approve' && record.action === 'interface.grant') {
+    const prepared = await prepareGrant(deps, record, operatorChoice(record, body[CHOICE_FIELD]), core.DEFAULT_OWNER_ID);
+    if (prepared instanceof Response) return prepared;
+    grant = prepared;
+  }
   const feedback = decision === 'deny' ? core.denialFeedback(body[FEEDBACK_FIELD]) : undefined;
   const result = decision === 'approve' ? await deps.store.approve(id, { kind: 'operator' }) : await deps.store.deny(id, { kind: 'operator' }, feedback);
   if (!result.ok) return refusal(result.reason);
   await endHoldNotice(deps, result.record);
+  if (grant) {
+    const failed = await writeGrant(deps, grant, result.record, core.operatorAttribution());
+    if (failed) return failed;
+  }
   approvalsChanged();
-  await recordDecision(deps, core.operatorAttribution(), result.record, decision, { decidedBy: 'host operator' });
+  await recordDecision(deps, core.operatorAttribution(), result.record, decision, { decidedBy: 'host operator', ...grantDetail(grant) });
   return json({ ok: true, state: result.record.state });
 }
 

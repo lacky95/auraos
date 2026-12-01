@@ -1140,13 +1140,15 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * order is the one the `-e` pairs had: the D94 infrastructure env
    * (spawn/infraArgs.ts) first, so an app's own granted key (e.g. its proxy)
    * wins; then the Context keys the kernel granted this start (declared AND
-   * granted, stream C); last the instance token, the bearer for the
+   * granted, stream C); then the owner's installation settings (D117.8); last the instance token, the bearer for the
    * token-gated OS routes, so a Context key of that name can't replace it.
    */
   private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
     return envFileLines([
       ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name))])),
       ...Object.entries(ctx.contextEnv ?? {}),
+      // D117.8: the owner's installation settings (type-review), after every value the app or its user controls.
+      ...Object.entries(ctx.installationEnv ?? {}),
       ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
     ]);
   }

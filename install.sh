@@ -36,6 +36,12 @@
 #   --print-requirements     list what a restricted network must mirror, then stop
 #   --keep-bootstrap-credentials   keep <state-dir>/credentials after the install (D94 O3)
 #   --node-image IMAGE       the Node image the helpers run in when the host has no node >= 20
+#   --bind ADDR              where the shell's port 3000 is published (D117.6): loopback (127.0.0.1, this host
+#                            only), all (0.0.0.0, the network: other devices, an iPad) or an IPv4 address. Asked
+#                            when interactive; unattended without it: loopback. Both layouts (Developer: the
+#                            checkout's .env, os/developer-env.sh; Normal: compose.env)
+#   --proot                  allow the proot runtime on this host (D117.7; the shell then runs with SYS_PTRACE and
+#                            seccomp unconfined). Default: off, apps run in containers
 #   --yes, --unattended      never ask; refuse instead of prompting
 #   --patches DIR|GIT-URL    install-time system patches (D68, Phase 7b): the series (aura-patches.json in
 #                            the saved form + patches/) is validated, shown and authorized BEFORE anything
@@ -66,6 +72,8 @@ UNATTENDED=0
 PATCHES=
 PATCHES_REF=
 ACCEPT_PATCHES=
+BIND=
+PROOT_HOST=false
 KEEP_CREDS=0
 ACCEPT_SHIPPED=0
 TRUSTED_KEYS=
@@ -95,6 +103,8 @@ while [ $# -gt 0 ]; do
     --print-requirements) PRINT_REQ=1 ;;
     --keep-bootstrap-credentials) KEEP_CREDS=1 ;;
     --node-image) NODE_IMAGE=${2:?}; shift ;;
+    --bind) BIND=${2:?}; shift ;;
+    --proot) PROOT_HOST=true ;;
     --yes|--unattended) UNATTENDED=1 ;;
     --patches) PATCHES=${2:?}; shift ;;
     --patches-ref) PATCHES_REF=${2:?}; shift ;;
@@ -120,6 +130,18 @@ if [ -n "$PATCHES" ]; then
   esac
 elif [ -n "$PATCHES_REF$ACCEPT_PATCHES" ]; then
   echo "install.sh: --patches-ref and --accept-patches go with --patches" >&2; exit 64
+fi
+# D117.6: the bind address, validated before anything happens (never a silent fallback to all interfaces).
+bind_addr() {
+  case $1 in loopback) echo 127.0.0.1 ;; all) echo 0.0.0.0 ;; *) echo "$1" ;; esac
+}
+valid_bind() {
+  printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+  for o in $(printf '%s' "$1" | tr . ' '); do [ "$o" -le 255 ] || return 1; done
+}
+if [ -n "$BIND" ]; then
+  BIND=$(bind_addr "$BIND")
+  valid_bind "$BIND" || { echo "install.sh: --bind must be loopback, all or an IPv4 address" >&2; exit 64; }
 fi
 
 # ── output: everything also goes to a log, redacted ─────────────────────────
@@ -357,6 +379,18 @@ if [ "$FAILS" -gt 0 ]; then
 fi
 say "Preflight passed."
 [ "$CHECK_ONLY" = 1 ] && exit 0
+# D117.6 (owner Q12, RQ4): the port binding is an explicit deployment decision (both layouts).
+if [ -z "$BIND" ]; then
+  if [ "$UNATTENDED" = 1 ]; then
+    BIND=127.0.0.1
+    say "Port binding: this host only (127.0.0.1; unattended default). Other devices need --bind all or --bind <address>."
+  else
+    printf 'Who may reach AuraOS on port 3000? [1] this host only (127.0.0.1, default)  [2] the network (all interfaces)  or an IPv4 address: ' >/dev/tty
+    read -r answer </dev/tty || answer=
+    case $answer in ''|1) BIND=127.0.0.1 ;; 2) BIND=0.0.0.0 ;; *) BIND=$answer ;; esac
+    valid_bind "$BIND" || die 64 "not a port binding: $BIND (1, 2 or an IPv4 address)"
+  fi
+fi
 # A fresh install only: replacing a running install is an update (or a deliberate removal), not this.
 # The pre-D121 shell is named aura-shell; a D121 one is found by its ownership label (never by a name).
 docker container inspect aura-shell >/dev/null 2>&1 \
@@ -473,6 +507,8 @@ EOF
 
 compose_files() {
   printf -- '-f %s/docker-compose.yml' "$1"
+  # D117.7: PRoot off drops its privileges (the checkout's .env names the same file in COMPOSE_FILE).
+  [ "$PROOT_HOST" = false ] && printf -- ' -f %s/docker-compose.no-proot.yml' "$1"
   [ -f "$STATE_DIR/compose.infra.yml" ] && printf -- ' -f %s/compose.infra.yml' "$STATE_DIR"
   [ -f "$STATE_DIR/compose.secrets.yml" ] && printf -- ' -f %s/compose.secrets.yml' "$STATE_DIR"
   return 0
@@ -695,16 +731,20 @@ if [ "$MODE" = normal ]; then
   REL_IMAGE=$(sed -n 's/^ *"shell": "\([^"]*\)".*/\1/p' "$TMP/build.json" | head -1)
   case $REL_IMAGE in aura-shell:*) ;; *) die 1 "the release builder named no shell image for $REL_ID (see the log)" ;; esac
   say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
+  # The deployment decisions (D117.6, D117.7) go into compose.env through release-ctl.sh, its one writer.
   # shellcheck disable=SC2046
   if ! logged docker run --rm --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
-      -e AURA_SYSTEM_ID="$SYSTEM_ID" -e AURA_SCOPE="$SCOPE" -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
+      -e AURA_SYSTEM_ID="$SYSTEM_ID" -e AURA_SCOPE="$SCOPE" -e AURA_BIND="$BIND" -e AURA_PROOT_HOST="$PROOT_HOST" \
+      -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
     tail -20 "$LOG"
     die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
   fi
   wait_ready
   finish_credentials
   say ""
-  say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at http://<this host>:3000"
+  case $BIND in 0.0.0.0) WHERE='http://<this host>:3000 (all interfaces)' ;; *) WHERE="http://$BIND:3000" ;; esac
+  say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at $WHERE"
+  say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
   say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
   say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
   exit 0
@@ -723,6 +763,12 @@ install_identity
 # The checkout's compose reads the identity from its .env (untracked): later `make up` / compose runs keep it.
 { grep -v '^\(AURA_SYSTEM_ID\|AURA_SCOPE\|COMPOSE_PROJECT_NAME\)=' "$DIR/.env" 2>/dev/null; cat "$ID_FILE"; } > "$TMP/dotenv" && cp "$TMP/dotenv" "$DIR/.env" \
   || die 1 "cannot write $DIR/.env"
+# D117.6/D117.7 (owner option 1): the two deployment decisions go into the checkout's gitignored .env, which its
+# docker-compose.yml requires. A checkout from before ignores them (all interfaces, PRoot on): refused.
+grep -q 'AURA_BIND' "$DIR/docker-compose.yml" && { [ "$PROOT_HOST" = true ] || [ -f "$DIR/docker-compose.no-proot.yml" ]; } \
+  || die 3 "this release predates the port binding and PRoot settings (D117.6/D117.7): its compose would publish on all interfaces with PRoot on. Install a newer release"
+logged sh "$INSTALLER_ROOT/os/developer-env.sh" write --dir "$DIR" --bind "$BIND" --proot "$PROOT_HOST" || die 1 "cannot record the port binding and PRoot setting in $DIR/.env"
+ok "deployment settings in $DIR/.env (gitignored): port $BIND, PRoot $([ "$PROOT_HOST" = true ] && echo on || echo off)"
 write_data
 ok "first-boot handoff written (system-mode developer, source.json${CONFIG:+, infrastructure seed})"
 say "Building and starting AuraOS (docker compose; BuildKit)"
@@ -735,7 +781,9 @@ rm -rf "$STATE_DIR/rendered/secrets" "$STATE_DIR/compose.secrets.yml"
 wait_ready
 finish_credentials
 say ""
-say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at http://<this host>:3000"
+case $BIND in 0.0.0.0) WHERE='http://<this host>:3000 (all interfaces)' ;; *) WHERE="http://$BIND:3000" ;; esac
+say "AuraOS ${REL_VERSION:-$REL_COMMIT} is running (Developer Mode, $PROV) at $WHERE"
+say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
 say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
-[ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR -f $DIR/docker-compose.yml -f $STATE_DIR/compose.infra.yml up -d --build"
+[ -f "$STATE_DIR/compose.infra.yml" ] && say "Manual rebuilds with this config: docker compose -p $P --project-directory $DIR $(compose_files "$DIR") up -d --build"
 exit 0

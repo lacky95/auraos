@@ -1363,6 +1363,17 @@ fi
 for f in "\${COMPOSE_FILES[@]}"; do
   [ -f "$f" ] || fail "compose file $f (recorded on $SHELL_CT) is not readable here — refusing to recreate without it"
 done
+# D117.6/D117.7 (Developer layout, owner option 1): the port binding and the PRoot setting live in the
+# checkout's .env, which its docker-compose.yml requires. A checkout from before records what the running
+# shell has (never a default) before the first compose up that needs them; a revision without the helper
+# predates both and needs nothing.
+if [ -f "$WS/os/developer-env.sh" ]; then
+  if ! sh "$WS/os/developer-env.sh" record --dir "$WS" --container "$SHELL_CT" 2>&1 | tee -a "$LOGFILE" | tail -2; then
+    step compose failed "no deployment settings in $WS/.env"
+    fail "the port binding and PRoot setting of this install are not recorded in $WS/.env and could not be read from $SHELL_CT (os/developer-env.sh write) — nothing was changed"
+  fi
+  chown "$(stat -c '%u:%g' "$WS")" "$WS/.env" 2>/dev/null || true
+fi
 step compose done "$(docker compose version --short 2>/dev/null || echo available); files: $COMPOSE_LABEL"
 
 # Container identity BEFORE the rebuild. Comparing it afterwards is what

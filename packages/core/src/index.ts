@@ -19,7 +19,7 @@ export { prodCapability, buildFailureReason, serveState, serveLabel } from './bu
 export * from './capabilities/tool-allowlist.js';
 export {
   readSidecarMap, setSidecars, readAliasMap, setAliases, detectSidecars, SHARED_HOME_PATH, toolchainMirrorBin,
-  listToolchainBinaries, currentToolsMode,
+  listToolchainBinaries, currentToolsMode, toolAllowlistProblem,
 } from './builds/tool-provision.js';
 export {
   INSTANCE_LIB_DIR, toolchainMirrorLib, toolchainLibFor, type LibDep, type Linkage, readLinkage, readLibMap, setLibs, stageLibs,
@@ -72,6 +72,8 @@ export * from './approvals/index.js';
 export * from './security/options.js';
 export {
   SECURITY_POLICY_KEY, SECURITY_AUDIT_ACTIONS, SecurityOptionError, type SecurityOptionChangeResult, SecurityPolicyStore,
+  // D117.5 (R3): the fail-closed policy state the shell shows and recovers.
+  type SecurityPolicyState, type SecurityPolicyRead, isPolicyFailedClosed, failClosedPolicy,
 } from './security/SecurityPolicyStore.js';
 export * from './capabilities/index.js';
 export * from './system/systemIdentity.js';
@@ -93,7 +95,7 @@ export { settingsDefaults } from './runtimes/settingsSchema.js';
 // D108: the one field model and the setup module's surface (contracts first; packages add named exports in setup/index.ts).
 export * from './config/schema.js';
 export * from './setup/index.js';
-export { RUNTIME_AUDIT_ACTIONS, RuntimeChangeError, checkOverride, RuntimeSettingsStore } from './runtimes/settingsStore.js';
+export { RUNTIME_AUDIT_ACTIONS, RuntimeChangeError, checkOverride, RuntimeSettingsStore, type RuntimePolicyState, isRuntimePolicyFailedClosed } from './runtimes/settingsStore.js';
 export { type MigrationApp, migrateLegacyRuntimes, decideMigration, resolutionOf, migrationReport } from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
 export { sidecarAlias as sidecarWorkloadName } from './runtimes/container/names.js';

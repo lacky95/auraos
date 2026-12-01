@@ -317,6 +317,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
                 style="flex:1;min-height:140px;height:40vh;box-sizing:border-box;resize:vertical;padding:8px;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));border-radius:0;background:var(--aura-color-bg,#0a0a0a);color:var(--aura-color-text,#ccffcc);font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.8rem;line-height:1.4;outline:none;"></textarea>
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:0.58rem;color:var(--aura-color-text-dim,#557755);">Ctrl+Enter insert · Esc close</span>
+        <button id="input-dialog-clear" type="button" style="display:none;appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));background:transparent;color:var(--aura-color-text-dim,#557755);">Clear</button>
         <button id="input-dialog-close" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;margin-left:auto;border:1px solid var(--aura-color-border,rgba(0,255,65,0.2));background:transparent;color:var(--aura-color-text-dim,#557755);">Close</button>
         <button id="input-dialog-copy" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-primary,#00ff41);background:transparent;color:var(--aura-color-primary,#00ff41);">Copy</button>
         <button id="input-dialog-insert" type="button" style="appearance:none;-webkit-appearance:none;box-sizing:border-box;padding:6px 14px;border-radius:0;font-family:var(--aura-font-mono,'Courier New',monospace);font-size:0.65rem;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;outline:none;border:1px solid var(--aura-color-primary,#00ff41);background:var(--aura-color-primary,#00ff41);color:var(--aura-color-bg,#0a0a0a);">Insert</button>
@@ -1425,6 +1426,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     const dlgInsert = document.getElementById('input-dialog-insert');
     const dlgCopy   = document.getElementById('input-dialog-copy');
     const dlgClose  = document.getElementById('input-dialog-close');
+    const dlgClear  = document.getElementById('input-dialog-clear');
     let dlgId = null;
     let dlgEditTimer = null;
     let dlgNoteTimer = null;
@@ -1447,6 +1449,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
       dlgPaste = on;
       dlgTitle.textContent = on ? 'Paste text — insert into terminal' : DLG_AGENT_TITLE;
       dlgCopy.style.display = on ? 'none' : '';
+      dlgClear.style.display = on ? '' : 'none';
     }
     function openPasteDialog() {
       if (dlgId) return;   // an agent dialog is open; it keeps the window
@@ -1502,13 +1505,23 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
         setPasteLook(false);
         dlgText.value = '';
         closeDialogEl();
-        if (action === 'insert' && text) term.paste(text);
+        if (action === 'insert') {
+          if (text) term.paste(text);
+          focusTermAfterInsert();
+        }
         return;
       }
       if (!dlgId) return;
       flushDialogEdit();
       dlgSend({ type: 'dialog-action', id: dlgId, action });
       hideInputDialog();
+      if (action === 'insert') focusTermAfterInsert();
+    }
+    // After Insert the human keeps typing in the terminal. closeDialogEl only
+    // returns focus when the dialog held it, and a tapped button doesn't take
+    // focus on iOS, so focus explicitly (a user action: the keyboard may open).
+    function focusTermAfterInsert() {
+      try { term.focus(); } catch { /* not ready */ }
     }
     async function copyDialogText() {
       const text = clipboardSafeText(dlgText.value, IS_IOS);   // same iOS URL-promotion guard as the selection copy
@@ -1537,6 +1550,7 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     });
     dlgInsert.addEventListener('click', () => dialogAct('insert'));
     dlgClose.addEventListener('click', () => dialogAct('close'));
+    dlgClear.addEventListener('click', () => { dlgText.value = ''; dlgText.focus(); });
     dlgCopy.addEventListener('click', async () => {
       if (await copyDialogText()) dialogAct('copy');
       else flashDialogNote('copy failed — select and copy manually');

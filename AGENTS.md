@@ -50,7 +50,7 @@ Simple by default. Modular by design. Replaceable by contract. Language-independ
 11. **Explicit composition:** wiring happens in one composition root (`bootSystem()`, Phase 6), not inside domain modules.
 12. **Security, authorization and lifecycle invariants are preserved** by every change; a refactor never weakens one.
 13. **Shared foundations stay minimal:** types, logger, the bus primitive, error codes. No grab-bag.
-14. **Agent-aware but agent-agnostic (owner):** product knowledge (Claude, Codex, their paths, env vars and config formats) belongs in apps, integrations and adapters (the home seed, `.aura/adapters/`, the Terminal's hook writer), never in generic kernel contracts or shell infrastructure. Adding a new agent, app or service must not need a kernel or shell change. Reuse the existing mechanisms (Interface Registry, capability registry, approvals, home seed); no speculative adapter framework. `pnpm arch` rule `agent-agnostic`.
+14. **Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96):** "AuraOS must remain fully functional regardless of whether Claude Code, Codex or any other AI agent product exists. The core system defines generic contracts. Integrations consume those contracts and must not dictate the core architecture. Agent-aware. Agent-agnostic. Vendor-independent. No hardcoded coding agents in the kernel or core distribution." Moving product logic into another core package, adapter or layer is no fix. A new agent, app or service needs no kernel or shell change. `pnpm arch` rule `agent-agnostic`.
 
 ## Replaceability and language independence
 
@@ -108,12 +108,12 @@ spawns each app as a sibling container or a PRoot process, so "the OS" and
 "the thing you are editing" are the same working tree.
 
 App-authoring docs: `packages/aura-cli/src/templates/app/AGENTS.md` (what `aura dev new`
-copies into every app); the `CLAUDE.md` files in the browser, docs and example apps are older copies.
+copies into every app); app `CLAUDE.md` files elsewhere are older copies.
 
 ## Running it
 
 ```sh
-make up          # compose up: builds aura-base, then the shell (service aura-os → container aura-shell)
+make up          # builds aura-base, then the shell (container aura-shell)
 make restart     # restart the shell container
 make logs        # follow shell logs (app logs are prefixed [<appId>])
 make ps          # Aura workloads, by label
@@ -122,11 +122,11 @@ make ps          # Aura workloads, by label
 The shell serves `http://localhost:3000`. Each app is its own Astro dev server
 on a port in 4001–4999, reached through `/api/proxy/<appId>/<path>`.
 
-Volumes are named after the compose project (the checkout's folder name). Act on the shell with
+Volumes are named after the compose project (the checkout folder). Act on the shell with
 `docker restart|exec aura-shell`, not `docker compose`.
 
 **You may be running inside `aura-shell` yourself** (`hostname`): restarting it, or killing its
-`astro dev` (the entrypoint's foreground process), ends your session. Ask before doing either.
+`astro dev` (its foreground process), ends your session. Ask before doing either.
 
 ## The build model — read this before debugging "my change did nothing"
 
@@ -165,7 +165,7 @@ The styling rules (classes vs `data-*`, `is:global` for injected rows, Tailwind 
   `/data/scopes/users/default/apps`. `aura dev new` targets user/global.
 - Aura Context: env/secrets via `ContextStore` (sealed in KV; an app gets a
   key only when it declares it in `context[]` and holds the grant
-  `context.read:<KEY>`, `context/grantedContext.ts`; `file` keys go to the
+  `context.read:<KEY>`, or `context.key:` (D120), `context/grantedContext.ts`; `file` keys go to the
   master's `/run/context` only), shared volumes via `VolumeStore` under
   `/data/context/volumes/<name>`. Both are server-internal — the public
   `/api/kv/...` proxy rejects the `context:*` namespaces; use `/api/os/context`
