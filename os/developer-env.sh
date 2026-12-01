@@ -19,6 +19,9 @@
 #                                                     docker-compose.yml that needs them. Nothing to do when both
 #                                                     are recorded. Refuses when it cannot tell (no container, an
 #                                                     ambiguous binding): the operator then runs `write`.
+#                                                     The shell: --container, else (D121, .env records
+#                                                     AURA_SYSTEM_ID) the one container labelled as this
+#                                                     installation's shell, else aura-shell.
 #   check  --dir DIR                                  exit 0 when both are recorded, valid and consistent
 #
 # Every write is logged on stdout and as a comment line in .env (when, what, from where).
@@ -26,11 +29,11 @@
 set -eu
 
 die() { echo "developer-env: $2" >&2; exit "$1"; }
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 [ $# -ge 1 ] || usage
 CMD=$1; shift
-DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-aura-shell}
+DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-}
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) DIR=${2:?}; shift ;;
@@ -93,6 +96,25 @@ record_values() { # bind proot source
   echo "developer-env: recorded $(describe "$1" "$2") in $ENV ($3)"
 }
 
+# The running shell to read from. A D121 scoped install names it aura-<scope>-shell (`aura-shell` is only its
+# DNS alias on the installation network, which the docker CLI does not resolve): it is found by the labels
+# compose gives it, for this installation's system id only. None labelled = an install from before D121
+# (its identity was just written, its shell still runs under the fixed name).
+shell_container() {
+  [ -z "$CONTAINER" ] || { echo "$CONTAINER"; return 0; }
+  sid=$(get AURA_SYSTEM_ID)
+  if [ -n "$sid" ]; then
+    names=$(docker container ls -a --filter label=aura.managed-by=auraos --filter label=aura.kind=shell \
+      --filter "label=aura.system-id=$sid" --format '{{.Names}}' 2>/dev/null | grep . || true)
+    case $(printf '%s' "$names" | grep -c .) in
+      0) ;;
+      1) echo "$names"; return 0 ;;
+      *) die 1 "more than one container is labelled as the shell of system $sid ($(printf '%s' "$names" | tr '\n' ' ')): name it with --container" ;;
+    esac
+  fi
+  echo aura-shell
+}
+
 case $CMD in
   check)
     check || exit 1
@@ -103,6 +125,7 @@ case $CMD in
     record_values "$BIND" "$PROOT" "install" ;;
   record)
     if [ -n "$(get AURA_BIND)" ] && [ -n "$(get AURA_PROOT_HOST)" ]; then record_values "$(get AURA_BIND)" "$(get AURA_PROOT_HOST)" "-"; exit 0; fi
+    CONTAINER=$(shell_container) || exit 1
     docker container inspect "$CONTAINER" >/dev/null 2>&1 \
       || die 1 "no container $CONTAINER to read the current settings from: record them explicitly (os/developer-env.sh write --dir $DIR --bind <address> --proot true|false)"
     # The configured bindings of 3000/tcp (HostIp empty = all interfaces). Exactly one IPv4 address on host port 3000.
