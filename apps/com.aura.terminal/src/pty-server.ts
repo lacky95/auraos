@@ -4,7 +4,7 @@ import { parse as parseUrl } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { HOST_LABEL, TMUX_CONF, TMUX_SOCKET_ARGS, asSessionUser, liveTmuxSessions, respawnIfDead, sessionEnv, sessionEnvArgs, shellArgv, shellCwd, tmuxBin, tmuxKill, tmuxName } from './tmux-control.ts';
+import { HOST_LABEL, TMUX_CONF, TMUX_SOCKET_ARGS, asSessionUser, liveTmuxSessions, ptyCwd, respawnIfDead, sessionEnv, sessionEnvArgs, shellArgv, shellCwd, tmuxBin, tmuxKill, tmuxName } from './tmux-control.ts';
 import { dialogAction, getDialog, installDialogHooks, setDialogText } from './input-dialog.ts';
 import { openPaneTap, paneRepaint, tmuxHasSession, type PaneTap } from './pane-tap.ts';
 import { forgetSessionPicks } from './window-session.ts';
@@ -289,20 +289,29 @@ function shellSpec(): { shell: string; cwd: string; env: Record<string, string> 
 
 function spawnPty(sessionId: string | null, cols: number, rows: number): IPty {
   const { shell, cwd, env } = shellSpec();
-  const opts = { name: 'xterm-256color', cols, rows, cwd, env };
+  // Under the session launcher this server can't enter `cwd` (the user's
+  // home): the PTY starts in `/` and the session user changes into `cwd`.
+  const startCwd = ptyCwd(cwd);
+  const opts = { name: 'xterm-256color', cols, rows, cwd: startCwd, env };
 
   // Anonymous connections (sessionId === null) are explicitly ephemeral —
   // they die with their socket by design, so persistence would only leak
   // tmux servers for curl/test clients.
   // As the session user: through the session launcher when this server is the Terminal service uid (stream T2).
-  if (!tmuxBin || sessionId === null) { const c = asSessionUser(shell, []); return pty.spawn(c.file, c.args, opts); }
+  if (!tmuxBin || sessionId === null) {
+    const c = startCwd === cwd
+      ? asSessionUser(shell, [])
+      : asSessionUser('/bin/sh', ['-c', 'cd -- "$1" 2>/dev/null; exec "$0"', shell, cwd]);
+    return pty.spawn(c.file, c.args, opts);
+  }
 
   // attach-or-create. `-u` forces UTF-8 regardless of the container's locale
   // (node:22 images ship POSIX, which would otherwise mangle box-drawing).
   // A session recreated after its container ended starts in its old
   // directory (session-cwd.ts). `-c` only applies when the session is
-  // created; attaching to a live one ignores it.
-  const dir = savedCwd(sessionId);
+  // created; attaching to a live one ignores it. Under the launcher a new
+  // session would otherwise start in the PTY's `/`, so it always gets one.
+  const dir = savedCwd(sessionId) ?? (startCwd === cwd ? null : cwd);
   return pty.spawn(tmuxBin, [
     ...TMUX_SOCKET_ARGS,
     '-f', TMUX_CONF,

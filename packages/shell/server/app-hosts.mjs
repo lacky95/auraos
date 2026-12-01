@@ -89,12 +89,12 @@ const OWN_ORIGIN_ONLY_APPS = new Set([TERMINAL_APP_ID]);
 
 
 /**
- * Apps whose pages their own origin may not frame. Aura Browser frames any
+ * Apps whose pages their own origin may not frame. Webviewer frames any
  * website with `allow-same-origin` (sign-ins need it); a site that redirects
  * its frame to the Browser's own App Host would otherwise run as the
  * Browser's origin inside it and could lift that sandbox.
  */
-const NO_SELF_FRAME_APPS = new Set(['com.aura.browser']);
+const NO_SELF_FRAME_APPS = new Set(['com.aura.webviewer']);
 
 /**
  * What a restricted embed cookie may load besides its document (5.16): built

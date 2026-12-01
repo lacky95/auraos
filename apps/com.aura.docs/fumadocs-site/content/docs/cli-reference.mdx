@@ -138,8 +138,8 @@ aura events -f 'app:*'
 
 ```bash
 aura restart inst com.aura.terminal-13    # stop it, start a fresh instance of its app
-aura pause inst com.aura.browser-2
-aura start inst com.aura.browser-2        # resumes it (same as aura resume inst)
+aura pause inst com.aura.webviewer-2
+aura start inst com.aura.webviewer-2        # resumes it (same as aura resume inst)
 aura restart svc sshd
 aura build app com.aura.notepad --restart # build, switch the running app to it
 aura build app --all                      # build every app that changed
@@ -223,7 +223,7 @@ aura mount ls --instance io.lakner.hermes
 | `aura port rm <ownerApp> <portId>` | Remove an expose (portId from `aura port ls`, e.g. `into-5173`). | — |
 
 ```bash
-aura port expose com.example.api:5173 --into com.aura.browser
+aura port expose com.example.api:5173 --into com.aura.webviewer
 aura port expose at.oebb.opsconsole:5173 --host --sticky
 ```
 
