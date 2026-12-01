@@ -21,6 +21,7 @@ import { SidecarManager } from '../dist/app-manager/SidecarManager.js';
 import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
 import { resolveSidecarSpec, specHash, SpecError } from '../dist/app-manager/sidecar-spec.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
 
 const {
   setupConfigView, setupEnvLiteral, sidecarSetupValues, secretReadableWithoutGrant, vaultSecretReader, generateSetupSecrets,
@@ -159,7 +160,7 @@ function fakeDocker(t, { failCreate = false } = {}) {
     else if (verb === 'inspect') {
       const c = containers.get(args.at(-1));
       if (!c) reply(cb, 1, '', 'No such object');
-      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\n`);
+      else reply(cb, 0, `/${c.name}\t${c.state}\t${JSON.stringify(c.labels)}\t0\t${c.name}\n`);
     } else if (verb === 'ps') reply(cb, 0, '');
     else if (verb === 'create') {
       if (failCreate) { reply(cb, 125, '', 'Error response from daemon: Conflict'); return { stdin: { end() {} } }; }
@@ -193,7 +194,7 @@ function manager(t, env, setupValues, tpl = {}) {
     toolsDir: (k) => join(dataDir, 't', k), clearToolsDir: () => undefined,
   };
   return new SidecarManager({
-    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base' }),
+    runner, workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     registry: { getById: (id) => (id === APP ? { id: APP, services: [{ ...services(env)[0], ...tpl }], tools: [], permissions: [] } : undefined) },
     permissions: { hasPermission: () => false },
     tokens: new InstanceTokens(join(dataDir, 'k')),
@@ -216,7 +217,7 @@ test('spawn (owner decision 3): the secret value reaches the container only thro
   assert.equal(res.created, true);
   assert.deepEqual(reads, [{ field: 'sessionKey', handle: H1 }], 'read for its field, by the app\'s handle');
   for (const argv of d.calls) assert.ok(!argv.some((a) => a.includes(VALUE)), `no value on argv: docker ${argv[0]}`);
-  const c = d.containers.get(`aura-${INST}--web`);
+  const c = d.containers.get(`aura-${deriveScope('11111111-2222-4333-8444-555555555555')}-${INST}--web`);
   const env = c.args.flatMap((a, i) => (c.args[i - 1] === '-e' ? [a] : []));
   assert.ok(!env.some((e) => e.startsWith('KEY=')), 'the secret variable is not a -e');
   // The env file (R2 envFile.ts: every variable of the create): given to create, 0600 in a 0700 dir, holding the

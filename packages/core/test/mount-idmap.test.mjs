@@ -75,7 +75,7 @@ function world(t, { probe = { ok: true }, devMode = false, owners = {}, dropIdma
       idmapHelperHostPath: () => (probe.ok ? '/helper/aura-session-enter' : null),
       mountRootDir,
       toDaemonHostPath: (p) => p,
-    }, { helperImage: 'aura-base' }),
+    }, { helperImage: 'aura-base', systemId: () => '11111111-2222-4333-8444-555555555555' }),
     instanceDataDir: (k) => join(dataDir, 'scopes', 'global', 'apps', 'com.aura.terminal', k),
     sourceMode: () => 'open',
     consumerIdentity: () => consumer,

@@ -93,9 +93,9 @@ export interface OsSidecar {
   name: string;
   template: string;
   image: string;
-  /** Docker container name — also its DNS name on aura-net. */
+  /** Docker container name (D121 O6: `aura-<scope>-<inst>--<name>`, this installation's). */
   containerName: string;
-  /** Where the app reaches it (== containerName). */
+  /** Where the app reaches it: its DNS name on its network (D121 O6: the alias `aura-<inst>--<name>`). */
   host: string;
   port?: number;
   state: string;
@@ -253,6 +253,12 @@ export class SidecarManager {
     return this.opts.workloads;
   }
 
+  /** Where the instance reaches its sidecar `name` (D121 O6: the runtime's network alias; else its ref). */
+  private hostOf(instanceId: string, name: string): string {
+    const wl = this.wl();
+    return wl.host ? wl.host(instanceId, name) : wl.ref(instanceId, name);
+  }
+
   /** Serialise work on one container name (concurrent spawn/delete of the same sidecar). */
   private async locked<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(key) ?? Promise.resolve();
@@ -315,7 +321,7 @@ export class SidecarManager {
   private async listAll(instanceId: string): Promise<OsSidecar[]> {
     return (await this.wl().listOf(instanceId)).flatMap((w) => {
       const rec = parseRecord(w.record);
-      return rec ? [toView(w.ref, w.state ?? 'unknown', rec)] : [];
+      return rec ? [toView(w.ref, this.hostOf(instanceId, rec.name), w.state ?? 'unknown', rec)] : [];
     });
   }
 
@@ -323,7 +329,7 @@ export class SidecarManager {
     const found = await this.inspect(this.wl().ref(instanceId, name));
     if (!found || found.labels['aura.managed'] !== 'os' || found.labels['aura.parent'] !== instanceId) return null;
     const rec = parseRecord(found.labels['aura.sidecar.spec']);
-    return rec ? toView(found.name, found.state, rec) : null;
+    return rec ? toView(found.name, this.hostOf(instanceId, name), found.state, rec) : null;
   }
 
   /** Inheriting OS sidecars of an instance — MountManager's fan-out targets. */
@@ -396,7 +402,7 @@ export class SidecarManager {
     // so a config change recreates the sidecar at its next spawn.
     const infra = await this.opts.infraView?.().catch(() => null) ?? null;
     if (infra) {
-      spec.env = { ...sidecarInfraEnv(infra, (manifest.services ?? []).map((s) => this.wl().ref(instanceId, s.name))), ...spec.env };
+      spec.env = { ...sidecarInfraEnv(infra, (manifest.services ?? []).map((s) => this.hostOf(instanceId, s.name))), ...spec.env };
       spec.image = infraImageRef(spec.image);
     }
     const hash = specHash(spec);
@@ -452,7 +458,7 @@ export class SidecarManager {
             if (rec.mounts.own || rec.mounts.inherit) {
               await this.opts.mounts.reapplyConsumer(`${instanceId}--${spec.name}`, rec.mounts);
             }
-            return { created: false, sidecar: toView(container, existing.state, rec), ...(tools ? toolsOut(tools) : {}) };
+            return { created: false, sidecar: toView(container, this.hostOf(instanceId, spec.name), existing.state, rec), ...(tools ? toolsOut(tools) : {}) };
           }
           if (rec && rec.specHash !== hash && req.replace === false) {
             throw new SpecError(409, `${container} runs a different spec — pass replace: true (the default) to recreate it`);
@@ -534,7 +540,7 @@ export class SidecarManager {
       this.track(instanceId, spec.name, spec.mounts, record);
       this.opts.changed?.();
       if (wantsMountRoot) await this.opts.mounts.reapplyConsumer(consumer, spec.mounts);
-      return { created: true, sidecar: toView(container, 'running', record), ...(tools ? toolsOut(tools) : {}) };
+      return { created: true, sidecar: toView(container, this.hostOf(instanceId, spec.name), 'running', record), ...(tools ? toolsOut(tools) : {}) };
     });
     // An adopted sidecar may still be starting (a concurrent spawn created it),
     // so a caller that asked to wait waits in both cases.
@@ -755,7 +761,7 @@ export class SidecarManager {
     const rec = found && found.labels['aura.managed'] === 'os' && found.labels['aura.parent'] === instanceId
       ? parseRecord(found.labels['aura.sidecar.spec']) : null;
     if (!found || !rec) throw new SpecError(404, `no OS sidecar '${name}' in ${instanceId}`);
-    return { appId, sc: toView(found.name, found.state, rec), own: rec.ownTools === true };
+    return { appId, sc: toView(found.name, this.hostOf(instanceId, name), found.state, rec), own: rec.ownTools === true };
   }
 
   /** What `name` holds at /aura/my-tools, and why. */
@@ -1011,13 +1017,13 @@ function parseRecord(json: string | undefined): SpecRecord | null {
   } catch { return null; }
 }
 
-function toView(containerName: string, state: string, rec: SpecRecord): OsSidecar {
+function toView(containerName: string, host: string, state: string, rec: SpecRecord): OsSidecar {
   return {
     name: rec.name,
     template: rec.template,
     image: rec.image,
     containerName,
-    host: containerName,
+    host,
     ...(rec.port !== undefined ? { port: rec.port } : {}),
     state,
     createdAt: rec.createdAt,

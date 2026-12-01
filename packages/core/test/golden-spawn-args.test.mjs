@@ -59,7 +59,7 @@ const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'golden', 'spawn-ar
 const SOCKET = '/var/run/docker.sock';
 
 // Module-level constants (network name) are read at import: set the env first.
-process.env['AURA_DOCKER_NETWORK'] = 'golden-net';
+// D121 O3: the shared network is aura-<scope>-net from the ownership identity (AURA_DOCKER_NETWORK is not read).
 process.env['AURA_APP_DATA_VOLUME'] = 'golden_app-data';
 process.env['AURA_NODE_MODULES_VOLUME'] = 'golden_node-modules';
 process.env['AURA_SHELL_HOSTNAME'] = 'golden-shell';
@@ -70,6 +70,11 @@ const { ContainerRunner } = await import('../dist/app-manager/ContainerRunner.js
 const { ProotRunner } = await import('../dist/app-manager/ProotRunner.js');
 const { prootRuntime } = await import('../dist/runtimes/proot/index.js');
 const { healthRefusal } = await import('../dist/runtimes/ari.js');
+const { deriveScope } = await import('../dist/runtimes/container/ownership.js');
+
+/** D121 (F1, C10, O6): the golden installation: its workloads carry its ownership labels and its scoped names. */
+const GOLDEN_SYSTEM_ID = '11111111-2222-4333-8444-555555555555';
+const owned = (runner) => Object.assign(runner, { ownedBy: { systemId: () => GOLDEN_SYSTEM_ID, scope: () => deriveScope(GOLDEN_SYSTEM_ID) } });
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-golden-'));
 const dataDir = join(TMP, 'data');
@@ -137,7 +142,7 @@ const FIXTURES = [
     ctx: { owner: 'default', home: privateHome('default') },
     contextEnv: { AURA_LISTEN_SUBNET: '0.0.0.0/0' },
     volumes: [],
-    term: { name: 'aura-term-default', subnet: '172.30.0.0/16' },
+    term: { name: `aura-${deriveScope(GOLDEN_SYSTEM_ID)}-term-default`, subnet: '172.30.0.0/16' },
   },
   {
     // Stream T (D69): the System Terminal as its user's session host: the
@@ -149,7 +154,7 @@ const FIXTURES = [
     ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' }, home: privateHome('default') },
     contextEnv: {},
     volumes: [],
-    term: { name: 'aura-term-default', subnet: '172.30.0.0/16' },
+    term: { name: `aura-${deriveScope(GOLDEN_SYSTEM_ID)}-term-default`, subnet: '172.30.0.0/16' },
   },
   {
     // Stream A (P5-3): an installation with runAs: app. --user, cap-drop ALL,
@@ -197,7 +202,7 @@ function noSocket(argv) {
 }
 
 async function containerArgv(fx) {
-  const runner = new ContainerRunner(opts);
+  const runner = owned(new ContainerRunner(opts));
   const appDir = typeof fx.appDir === 'function' ? fx.appDir() : fx.appDir;
   const m = manifest(fx.manifest);
   const instanceId = `${m.id}-1`;
@@ -344,7 +349,7 @@ test('audit N4: every AURA_* variable the spawn args set is on exactly one kerne
 // caller names. Recorded in golden/build-args.json (written on the first run).
 const BUILD_GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'golden', 'build-args.json');
 test('build and provision container argv match golden/build-args.json (D106 limits)', () => {
-  const runner = new ContainerRunner(opts);
+  const runner = owned(new ContainerRunner(opts));
   const appDir = join(dataDir, 'scopes', 'users', 'default', 'apps', 'io.golden.build');
   mkdirSync(appDir, { recursive: true });
   const out = {
@@ -377,7 +382,7 @@ function normalRunner() {
   const saved = { dir: process.env['AURA_WORKSPACE_DIR'], host: process.env['AURA_HOST_WORKSPACE'] };
   process.env['AURA_WORKSPACE_DIR'] = ws;
   process.env['AURA_HOST_WORKSPACE'] = '/host/checkout-never-used';
-  try { return new ContainerRunner(opts); } finally {
+  try { return owned(new ContainerRunner(opts)); } finally {
     for (const [k, v] of [['AURA_WORKSPACE_DIR', saved.dir], ['AURA_HOST_WORKSPACE', saved.host]]) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }

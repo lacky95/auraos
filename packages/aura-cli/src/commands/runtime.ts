@@ -19,6 +19,15 @@
  *   aura runtime migrate [--adopt-default <app> | --keep <app> <runtime>]   the open D75 decisions
  *   aura runtime migrate --report [-o json] the D75 report, read-only: the dry-run classification,
  *                                           the recorded state and what a start does now
+ *   aura runtime ownership [-o json]        D121: owned / foreign / ambiguous resources per runtime,
+ *                                           collisions and the duplicate-identity guard (read-only)
+ *   aura runtime adopt --preview <ref…> | --legacy [-o json]   the read-only adopt plan (D-6, D-4);
+ *                                           `--apply <plan-id>` is refused until Phase 8 stream 8.O
+ *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; `--apply <plan-id>` runs
+ *                                           exactly that plan (owner, fresh; D124 runtime.gc.run)
+ *   aura runtime migration [-o json]        D121 O11: the D-4 switch journals with their acceptance report;
+ *                                           `--accept <id> --report <digest> --decide <ref>=adopt|manual-removal`
+ *                                           the owner's explicit acceptance (fresh; D124 runtime.migration.accept)
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
@@ -270,6 +279,236 @@ async function report(json: boolean): Promise<void> {
   if (open) console.log(color.yellow(`\n${open} decision(s) open: aura runtime migrate`));
 }
 
+// ── D121 runtime resource ownership (O9/O10 skeleton) ──────────────────────
+
+interface OwnershipResourceView { ref: string; kind: string; kindKnown: boolean; name: string; class: string; reason: string; systemId?: string; state?: string }
+interface OwnershipReportView {
+  runtime: string; systemId: string; scope?: string; basis: string; counts: Record<string, number>;
+  resources: OwnershipResourceView[]; collisions: Array<{ resource: OwnershipResourceView; detail: string }>;
+  guard: { state: string; conflicts: OwnershipResourceView[]; selfUnknown?: boolean };
+}
+interface Unavailable { runtime: string; error: string; message: string }
+interface AdoptPlanView {
+  planId: string; runtime: string; guard: string; adoptable: number; notFound: string[];
+  items: Array<{ ref: string; name: string; kind: string; current: { class: string; reason: string; systemId?: string }; evidence: string[]; dependencies: string[]; change: string; refusal?: { code: string; message: string } }>;
+}
+interface GcPlanView {
+  planId: string; runtime: string; guard: string; skipped: { foreign: number; ambiguous: number };
+  items: Array<{ ref: string; name: string; kind: string; reason: string }>; protected: Array<{ ref: string; name: string; kind: string; reason: string }>;
+}
+interface InventoryView {
+  v: 1; inventoryId: string; runtime: string; systemId: string; scope?: string; basis: 'kernel' | 'offline';
+  guard: OwnershipReportView['guard']; counts: Record<string, number>; claim: AdoptPlanView;
+  unreferenced: Array<{ ref: string; name: string; kind: string; reason: string; state?: string; why: string }>;
+  owned: Array<{ ref: string; name: string; kind: string; logical?: string; state?: string }>;
+  collisions: Array<{ resource: OwnershipResourceView; detail: string }>;
+  foreign: Array<{ ref: string; name: string; kind: string; systemId?: string; state?: string }>;
+  gc: GcPlanView; evidence: { instances: number; users: number; sources: Record<string, number> };
+}
+const isUnavailable = (x: object): x is Unavailable => 'error' in x;
+const shortRef = (ref: string) => ref.replace(/^(\w+):([0-9a-f]{12})[0-9a-f]{52}$/, '$1:$2');
+const classText = (c: string) => (c === 'owned' ? color.green(c) : c === 'foreign' ? c : color.yellow(c));
+const guardText = (g: string) => (g === 'ok' ? 'ok' : color.yellow(g));
+
+async function ownership(json: boolean, o: OfflineOpts = {}): Promise<void> {
+  if (o.offline) {
+    const inv = await offlineInventory(o);
+    if (json) { console.log(JSON.stringify(inv, null, 2)); return; }
+    printInventory(inv);
+    return;
+  }
+  const r = await api.get<{ runtimes: Array<OwnershipReportView | Unavailable> }>(`${ROUTE}/ownership`);
+  if (json) { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const rep of r.runtimes) {
+    if (isUnavailable(rep)) { console.log(color.yellow(`${rep.runtime}: ${rep.message}`)); process.exitCode = 1; continue; }
+    console.log(color.bold(`${rep.runtime}`) + color.dim(` (systemId ${rep.systemId}${rep.scope ? `, scope ${rep.scope}` : ''}, by ${rep.basis})`));
+    console.log(`  owned ${rep.counts['owned'] ?? 0}, foreign ${rep.counts['foreign'] ?? 0}, ambiguous ${rep.counts['ambiguous'] ?? 0}; guard ${guardText(rep.guard.state)}${rep.guard.selfUnknown ? color.dim(' (own shell not identified)') : ''}`);
+    for (const c of rep.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+    for (const c of rep.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
+    if (rep.resources.length) {
+      console.log(table(rep.resources.map((x) => ({
+        CLASS: classText(x.class), KIND: x.kindKnown ? x.kind : `${x.kind}?`, NAME: x.name, STATE: x.state ?? '-', REASON: x.reason, REF: shortRef(x.ref),
+      }))).split('\n').map((l) => `  ${l}`).join('\n'));
+    }
+  }
+  console.log(color.dim('\nForeign resources are informational; foreign and ambiguous ones are never touched. Claim own legacy resources with: aura runtime adopt --legacy --preview'));
+}
+
+// ── The D-4 claim inventory (O9/O11 stage 1) ──
+
+interface OfflineOpts { offline?: boolean; data?: string }
+
+/**
+ * `--offline`: the inventory computed right here, without a shell, from a one-off container on the
+ * installation's data volume (the new release's ctl container: `/data` read-only, the Docker socket
+ * for reads). The CLI loads the container runtime's resolver from this release's core.
+ */
+async function offlineInventory(o: OfflineOpts): Promise<InventoryView> {
+  const dataDir = o.data ?? process.env['AURA_DATA_DIR'] ?? '/data';
+  const core = await import('@aura/core') as unknown as { offlineInventory?: (dir: string) => InventoryView };
+  if (typeof core.offlineInventory !== 'function') fail('this release has no offline ownership inventory (D121 O9)');
+  try { return core.offlineInventory(dataDir); }
+  catch (err) {
+    const e = err as { code?: string; message?: string; hint?: string };
+    fail(`offline inventory of ${dataDir}: ${e.code ? `${e.code}: ` : ''}${e.message ?? String(err)}${e.hint ? ` (${e.hint})` : ''}`);
+  }
+}
+
+const countsText = (c: Record<string, number>) => `owned ${c['owned'] ?? 0}, foreign ${c['foreign'] ?? 0}, ambiguous ${c['ambiguous'] ?? 0}`;
+const indent = (t: string) => t.split('\n').map((l) => `  ${l}`).join('\n');
+
+function printGc(p: GcPlanView): void {
+  console.log(color.bold(`GC dry run`) + color.dim(` (plan ${p.planId}, guard ${p.guard}): ${p.items.length} would be deleted, ${p.protected.length} kept; never collected: foreign ${p.skipped.foreign}, ambiguous ${p.skipped.ambiguous}`));
+  if (p.items.length) console.log(indent(table(p.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, REF: shortRef(i.ref) })))));
+  if (p.items.length && p.guard === 'ok') console.log(color.dim(`  run it: aura runtime gc --apply ${p.planId} --runtime ${p.runtime}`));
+  const kept: Record<string, number> = {};
+  for (const i of p.protected) kept[i.reason] = (kept[i.reason] ?? 0) + 1;
+  if (p.protected.length) console.log(color.dim(`  kept: ${Object.entries(kept).map(([k, n]) => `${k} ${n}`).join(', ')}`));
+}
+
+/** The inventory for people: what would be claimed (with evidence), what stays untouched and why, what GC would delete. */
+export function printInventory(inv: InventoryView): void {
+  const src = Object.entries(inv.evidence.sources).map(([k, n]) => `${k} ${n}`).join(', ');
+  console.log(color.bold(inv.runtime) + color.dim(` systemId ${inv.systemId}${inv.scope ? `, scope ${inv.scope}` : ''}; inventory ${inv.inventoryId} (${inv.basis})`));
+  console.log(`  ${countsText(inv.counts)}; guard ${guardText(inv.guard.state)}`);
+  console.log(color.dim(`  evidence: ${inv.evidence.instances} instance record(s)${src ? ` (${src})` : ''}, ${inv.evidence.users} user(s)`));
+  for (const c of inv.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+  for (const c of inv.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
+  const claim = inv.claim;
+  const adoptable = claim.items.filter((i) => !i.refusal);
+  const refused = claim.items.filter((i) => i.refusal && i.refusal.code !== 'no-evidence');
+  console.log(color.bold(`\nClaim`) + color.dim(` (adopt --legacy, plan ${claim.planId}): ${adoptable.length} of ${claim.items.length} ambiguous resource(s) would become this installation's`));
+  if (adoptable.length) {
+    console.log(indent(table(adoptable.map((i) => ({ NAME: i.name, KIND: i.kind, NOW: i.current.reason, CHANGE: i.change, EVIDENCE: i.evidence.join(', '), REF: shortRef(i.ref) })))));
+  }
+  if (refused.length) {
+    console.log(color.yellow(`  refused (${refused.length}):`));
+    console.log(indent(table(refused.map((i) => ({ NAME: i.name, KIND: i.kind, CODE: i.refusal!.code, WHY: i.refusal!.message, REF: shortRef(i.ref) })))));
+  }
+  console.log(color.bold(`\nAmbiguous, not referenced`) + color.dim(` (${inv.unreferenced.length}): never touched; you decide per item (adopt it, or remove it outside Aura)`));
+  if (inv.unreferenced.length) console.log(indent(table(inv.unreferenced.map((u) => ({ NAME: u.name, KIND: u.kind, STATE: u.state ?? '-', REASON: u.reason, REF: shortRef(u.ref) })))));
+  if (inv.foreign.length) {
+    console.log(color.bold(`\nForeign`) + color.dim(` (${inv.foreign.length}, informational, never touched)`));
+    console.log(indent(table(inv.foreign.map((f) => ({ NAME: f.name, KIND: f.kind, SYSTEM: f.systemId ?? '-', STATE: f.state ?? '-' })))));
+  }
+  console.log('');
+  printGc(inv.gc);
+}
+
+async function adopt(o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts, refs: string[]): Promise<void> {
+  if (o.apply) {
+    await change('adopt', () => api.post(`${ROUTE}/ownership/adopt`, { apply: o.apply }));
+    return;
+  }
+  if (!o.preview) fail('aura runtime adopt --preview <ref…> | --legacy   (apply: --apply <plan-id>)');
+  if (!refs.length && !o.legacy) fail('name the resource refs (aura runtime ownership) or --legacy');
+  if (o.offline) {
+    if (!o.legacy || refs.length) fail('--offline takes --legacy only (the D-4 inventory)');
+    const inv = await offlineInventory(o);
+    if (o.output === 'json') console.log(JSON.stringify(inv, null, 2)); else printInventory(inv);
+    return;
+  }
+  const r = await change('adopt preview', () => api.post<{ plans: Array<AdoptPlanView | Unavailable>; inventories?: InventoryView[] }>(`${ROUTE}/ownership/adopt`, {
+    preview: { ...(refs.length ? { refs } : {}), ...(o.legacy ? { legacy: true } : {}), ...(o.runtime ? { runtime: o.runtime } : {}) },
+  }));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  if (r.inventories?.length) {
+    for (const inv of r.inventories) printInventory(inv);
+    for (const p of r.plans) if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; }
+    console.log(color.dim('\nA preview changes nothing.'));
+    return;
+  }
+  for (const p of r.plans) {
+    if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; continue; }
+    if (!p.items.length && !p.notFound.length) continue;
+    console.log(color.bold(p.runtime) + color.dim(` plan ${p.planId}, guard ${p.guard}: ${p.adoptable} adoptable of ${p.items.length}`));
+    if (p.items.length) {
+      console.log(table(p.items.map((i) => ({
+        NAME: i.name, KIND: i.kind, NOW: `${i.current.class}/${i.current.reason}`, CHANGE: i.change,
+        EVIDENCE: i.evidence.join(', ') || '-', RESULT: i.refusal ? color.yellow(`${i.refusal.code}: ${i.refusal.message}`) : 'adopt',
+      }))));
+    }
+    for (const n of p.notFound) console.log(color.yellow(`  not found: ${n}`));
+  }
+  console.log(color.dim('\nA preview changes nothing. Applying a plan (owner approval bound to the plan id) lands with Phase 8 stream 8.O.'));
+}
+
+interface GcResultView {
+  planId: string; runtime: string; cause: string; refused?: { code: string; message: string };
+  items: Array<{ ref: string; name: string; kind: string; reason: string; result: string; detail?: string }>;
+}
+
+async function gc(o: { dryRun?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts): Promise<void> {
+  if (!o.dryRun) {
+    if (o.offline) fail('--offline is read-only: aura runtime gc --dry-run --offline');
+    if (!o.apply) fail('aura runtime gc --dry-run shows the plan; aura runtime gc --apply <plan-id> runs exactly that plan (owner, fresh)');
+    const r = await change('gc', () => api.post<{ results: GcResultView[] }>(`${ROUTE}/ownership/gc`, { planId: o.apply, ...(o.runtime ? { runtime: o.runtime } : {}) }));
+    if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+    for (const res of r.results) {
+      if (res.refused) { console.log(color.yellow(`${res.runtime}: ${res.refused.code}: ${res.refused.message}`)); process.exitCode = 1; continue; }
+      console.log(color.bold(res.runtime) + color.dim(` plan ${res.planId}: ${res.items.filter((i) => i.result === 'deleted').length} deleted`));
+      if (res.items.length) console.log(indent(table(res.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, RESULT: i.result, DETAIL: i.detail ?? '-' })))));
+      if (res.items.some((i) => i.result === 'failed')) process.exitCode = 1;
+    }
+    return;
+  }
+  if (o.offline) {
+    const inv = await offlineInventory(o);
+    if (o.output === 'json') console.log(JSON.stringify({ plans: [inv.gc] }, null, 2)); else printGc(inv.gc);
+    return;
+  }
+  const r = await change('gc --dry-run', () => api.post<{ plans: Array<GcPlanView | Unavailable> }>(`${ROUTE}/ownership/gc`, { dryRun: true, ...(o.runtime ? { runtime: o.runtime } : {}) }));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const p of r.plans) {
+    if (isUnavailable(p)) { console.log(color.yellow(`${p.runtime}: ${p.message}`)); process.exitCode = 1; continue; }
+    console.log(color.bold(p.runtime) + color.dim(` plan ${p.planId}, guard ${p.guard}: ${p.items.length} to collect, ${p.protected.length} kept; never collected: foreign ${p.skipped.foreign}, ambiguous ${p.skipped.ambiguous}`));
+    if (p.items.length) console.log(table(p.items.map((i) => ({ NAME: i.name, KIND: i.kind, WHY: i.reason, REF: shortRef(i.ref) }))));
+  }
+  console.log(color.dim('\nA dry run changes nothing; persistent volumes, images, foreign and ambiguous resources are never collected.'));
+}
+
+interface MigrationView {
+  journalId: string; state: string; planDigest: string; steps: string[];
+  report: { reportDigest: string; ok: boolean; generatedAt: string; checks: Array<{ id: string; ok: boolean; detail: string }>;
+    ambiguous: Array<{ ref: string; name: string; kind: string; reason: string; why: string }> } | null;
+  acceptance: { acceptedAt: string; actor: string; reportDigest: string; decisions: Record<string, string> } | null;
+}
+
+async function migration(o: { accept?: string; report?: string; decide?: string[]; output: string }): Promise<void> {
+  if (o.accept) {
+    if (!o.report) fail('--accept <journal-id> needs --report <digest>: the exact report you reviewed (aura runtime migration)');
+    const decisions: Record<string, string> = {};
+    for (const d of o.decide ?? []) {
+      const m = /^(.+)=(adopt|manual-removal)$/.exec(d);
+      if (!m) fail(`--decide ${d}: expected <ref>=adopt or <ref>=manual-removal`);
+      decisions[m![1]!] = m![2]!;
+    }
+    const r = await change('migration --accept', () => api.post<{ acceptance: { acceptedAt: string; reportDigest: string } }>(`${ROUTE}/ownership/migration`, { journalId: o.accept, reportDigest: o.report, decisions }));
+    if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+    ok(`migration ${o.accept} accepted (report ${r.acceptance.reportDigest.slice(0, 12)}, ${r.acceptance.acceptedAt}); the switch job's finalize may now end the rollback window`);
+    return;
+  }
+  const r = await change('migration', () => api.get<{ runtimes: Array<{ runtime: string; migrations: MigrationView[] } | Unavailable> }>(`${ROUTE}/ownership/migration`));
+  if (o.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+  for (const rt of r.runtimes) {
+    if (isUnavailable(rt)) { console.log(color.yellow(`${rt.runtime}: ${rt.message}`)); process.exitCode = 1; continue; }
+    if (!rt.migrations.length) { console.log(color.dim(`${rt.runtime}: no runtime migration on this installation`)); continue; }
+    for (const m of rt.migrations) {
+      console.log(color.bold(`${rt.runtime} ${m.journalId}`) + color.dim(` ${m.state}: ${m.steps.join(', ')}`));
+      if (!m.report) { console.log(color.dim('  no acceptance report yet (release-ctl.sh migrate-d121 <release> report --id ' + m.journalId + ')')); continue; }
+      console.log(indent(table(m.report.checks.map((c) => ({ CHECK: c.id, OK: c.ok ? 'yes' : 'NO', DETAIL: c.detail })))));
+      if (m.report.ambiguous.length) {
+        console.log('  Ambiguous resources (never touched; decide each):');
+        console.log(indent(table(m.report.ambiguous.map((a) => ({ REF: shortRef(a.ref), NAME: a.name, KIND: a.kind, REASON: a.reason, WHY: a.why })))));
+      }
+      if (m.acceptance) console.log(color.green(`  accepted ${m.acceptance.acceptedAt} by ${m.acceptance.actor} (report ${m.acceptance.reportDigest.slice(0, 12)})`));
+      else if (m.report.ok && m.state === 'applied') {
+        console.log(color.dim(`  accept it: aura runtime migration --accept ${m.journalId} --report ${m.report.reportDigest}${m.report.ambiguous.map((a) => ` --decide ${a.ref}=<adopt|manual-removal>`).join('')}`));
+      }
+    }
+  }
+}
+
 export function registerRuntime(program: Command): void {
   const rt = program
     .command('runtime')
@@ -287,6 +526,10 @@ export function registerRuntime(program: Command): void {
       '  aura runtime override set io.example.notes container',
       '  aura runtime migrate --report',
       '  aura runtime migrate --adopt-default io.example.old',
+      '  aura runtime ownership',
+      '  aura runtime adopt --legacy --preview',
+      '  aura runtime gc --dry-run',
+      '  aura runtime migration',
     ].join('\n'));
 
   rt.command('ls').description('List the runtimes: enabled, default, health, apps and instances.')
@@ -379,6 +622,36 @@ export function registerRuntime(program: Command): void {
       await change('override rm', () => api.del(`${ROUTE}/overrides/${encodeURIComponent(o.installationId)}`));
       ok(`removed the ${o.source} override of ${o.appId ?? o.installationId} (${o.runtime}); applies at its next start`);
     });
+
+  const offlineOpts = (c: Command): Command => c
+    .option('--offline', 'Without a shell: read the runtime and the persisted state under --data directly (the D-4 inventory from the release ctl container; read-only)')
+    .option('--data <dir>', 'With --offline: the installation\'s data dir (default $AURA_DATA_DIR, else /data)');
+
+  offlineOpts(rt.command('ownership').description('D121: the runtime resources each runtime sees, classified owned / foreign / ambiguous by their ownership metadata (never by name); collisions and the duplicate-identity guard. Read-only.')
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (o: { output: string } & OfflineOpts) => ownership(o.output === 'json', o));
+
+  offlineOpts(rt.command('adopt [refs...]').description('D121: make foreign or ambiguous resources this installation\'s. --preview shows the plan (evidence, dependencies, changes; read-only); applying it needs owner approval bound to the plan id.')
+    .option('--preview', 'Show the plan only (read-only)')
+    .option('--legacy', 'Every unlabelled Aura-shaped resource, with the evidence from this installation\'s state (the D-4 claim)')
+    .option('--apply <plan-id>', 'Apply a previewed plan (lands with Phase 8 stream 8.O; refused until then)')
+    .option('--runtime <id>', 'Only this runtime')
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (refs: string[], o: { preview?: boolean; legacy?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => adopt(o, refs ?? []));
+
+  offlineOpts(rt.command('gc').description('D121: collect this installation\'s runtime resources nothing requires (exited workloads, orphaned sidecars, unused instance networks, failed build temps). Never volumes, images, foreign or ambiguous resources.')
+    .option('--dry-run', 'Show what would be collected (read-only)')
+    .option('--apply <plan-id>', 'Collect exactly the plan the dry run showed (owner approval, fresh; a changed state refuses)')
+    .option('--runtime <id>', 'Only this runtime')
+    .option('-o, --output <fmt>', 'table | json', 'table'))
+    .action(async (o: { dryRun?: boolean; apply?: string; runtime?: string; output: string } & OfflineOpts) => gc(o));
+
+  rt.command('migration').description('D121: the runtime migration of this installation onto its own scoped resources (journal, acceptance report); --accept is your explicit acceptance of exactly one report. Nothing is accepted otherwise.')
+    .option('--accept <journal-id>', 'Accept this migration (owner approval, fresh); afterwards there is no rollback to the legacy installation')
+    .option('--report <digest>', 'With --accept: the report digest you reviewed')
+    .option('--decide <ref=decision...>', 'With --accept: for every ambiguous resource, adopt or manual-removal')
+    .option('-o, --output <fmt>', 'table | json', 'table')
+    .action(async (o: { accept?: string; report?: string; decide?: string[]; output: string }) => migration(o));
 
   rt.command('migrate').description('The open runtime migration decisions (D75): apps that do not start until you decide.')
     .option('--adopt-default <app>', 'Run the app on the default runtime (recommended)')

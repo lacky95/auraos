@@ -12,7 +12,8 @@ host root.
 
 ## What you get
 
-- A container named `aura-<instanceId>--<name>`, reachable at that name on
+- A container named `aura-<scope>-<instanceId>--<name>` (`<scope>`: this
+  installation's), reachable at its alias `aura-<instanceId>--<name>` on
   `aura-net` (from your app: `http://aura-<instanceId>--db:5432`).
 - Persistent volumes inside your app's own data dir.
 - As many sidecars as you like, started and removed at runtime

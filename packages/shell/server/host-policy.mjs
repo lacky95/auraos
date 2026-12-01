@@ -17,6 +17,8 @@
  *   AURA_HOST_POLICY    `enforce` (default) refuses a Host that is malformed
  *                       or not listed; `report` only logs it.
  */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { classifyDesktopHost, parseAppHost, supportsAppHosts } from '@aura/core/host-rules';
 
 const normalizeAddress = (addr) => String(addr ?? '').trim().toLowerCase().replace(/^::ffff:/, '');
@@ -73,13 +75,38 @@ export function hostParses(host) {
 
 const INTERNAL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::\d{1,5})?$/;
 /**
- * A container's name on a private Terminal network (`aura-shell.aura-term-<user>`,
- * Docker's network-scoped DNS name): how a Terminal names the shell (D89 B8).
- * Not public DNS either (no such top-level domain). Exactly two labels: no
- * dot in the user part, so no `….aura-term-x.attacker.com` (core
- * spawn/networkArgs.ts `containerShellBase` names only such networks).
+ * The shell's container name on a private Terminal network
+ * (`aura-<scope>-shell.aura-<scope>-term-<user>`, Docker's network-scoped DNS
+ * name): how a Terminal names the shell (D89 B8). Not public DNS either (no
+ * such top-level domain). D121 O3: EXACTLY this installation's scope in both
+ * labels (no other installation's, no legacy `aura-term-*`, no wildcard
+ * scope) and exactly two labels: no dot in the user part, so no
+ * `….aura-term-x.attacker.com` (core spawn/networkArgs.ts `containerShellBase`
+ * names only such networks). Without a known own scope nothing matches (fail
+ * closed).
  */
-const TERM_NET_NAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.aura-term-[a-z0-9][a-z0-9_-]{0,63}(?::\d{1,5})?$/;
+export function termNetHostRe(scope) {
+  if (!/^[0-9a-f]{8}$/.test(String(scope ?? ''))) return null;
+  return new RegExp(`^aura-${scope}-shell\\.aura-${scope}-term-[a-z0-9][a-z0-9_-]{0,63}(?::\\d{1,5})?$`);
+}
+
+const SYSTEM_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * This installation's physical scope (D121 OQ-3: the first 8 hex of SHA-256("aura-scope/1:" + systemId); the
+ * same vectors as core `deriveScope`, cross-checked in the tests). The systemId is `system.json`'s (authoritative),
+ * else the deployment's AURA_SYSTEM_ID; null when neither is readable. Cached once found.
+ */
+let cachedScope = null;
+export function ownScope(env = process.env, readFile = (f) => readFileSync(f, 'utf8')) {
+  if (cachedScope && env === process.env) return cachedScope;
+  let id = null;
+  try { id = JSON.parse(readFile(`${(env.AURA_DATA_DIR || '/data').replace(/\/+$/, '')}/aura/system.json`)).systemId ?? null; } catch { /* not yet written */ }
+  if (!(typeof id === 'string' && SYSTEM_ID_RE.test(id))) id = SYSTEM_ID_RE.test(env.AURA_SYSTEM_ID ?? '') ? env.AURA_SYSTEM_ID : null;
+  if (!id) return null;
+  const scope = createHash('sha256').update(`aura-scope/1:${id}`).digest('hex').slice(0, 8);
+  if (env === process.env) cachedScope = scope;
+  return scope;
+}
 
 /**
  * The one Host allowlist:
@@ -89,7 +116,7 @@ const TERM_NET_NAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.aura-term-[a-z0-9][a
  *   `unknown`  anything else
  * The syntax only: whether a label exists is the registry's answer.
  */
-export function classifyHost(host) {
+export function classifyHost(host, scope = ownScope()) {
   const value = String(host ?? '').trim().toLowerCase();
   const app = parseAppHost(value);
   if (app) {
@@ -97,7 +124,7 @@ export function classifyHost(host) {
     if (supportsAppHosts(desktop)) return { kind: 'app', label: app.name, base: app.base, desktop };
     return { kind: 'unknown', reason: 'app-host-base', label: app.name };
   }
-  if (TERM_NET_NAME_RE.test(value) && !value.includes('--')) return { kind: 'shell', internal: true, desktop: null };
+  if (termNetHostRe(scope)?.test(value) && !value.includes('--')) return { kind: 'shell', internal: true, desktop: null };
   const desktop = classifyDesktopHost(value);
   if (desktop.kind !== 'invalid') return { kind: 'shell', internal: false, desktop };
   if (INTERNAL_NAME_RE.test(value) && !value.includes('--')) return { kind: 'shell', internal: true, desktop: null };
@@ -253,7 +280,7 @@ export function desktopHosts(env = process.env) {
  *                point it elsewhere (true for the machine's own addresses
  *                and any other: it only ever reaches the address it names)
  *   internal     a single-label container name (`aura-shell`), or one on a
- *                Terminal network (`aura-shell.aura-term-default`): not public DNS
+ *                Terminal network (`aura-<scope>-shell.aura-<scope>-term-default`): not public DNS
  *   custom       only the names in AURA_DESKTOP_HOSTS, and their App Hosts
  */
 export function hostListed(host, env = process.env) {

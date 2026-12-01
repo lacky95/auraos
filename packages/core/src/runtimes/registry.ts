@@ -25,11 +25,15 @@ import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import { requirementsOf, type RequirementsManifest } from './requirements.js';
 import { RuntimeSettingsError, settingsDefaults, validateSettings } from './settingsSchema.js';
 import {
-  missingCapabilities, RuntimeCapabilityError, RuntimeModuleError, RuntimeResolutionError, RuntimeUnavailableError, suggestText,
+  missingCapabilities, RuntimeCapabilityError, RuntimeModuleError, RuntimeOwnershipError, RuntimeResolutionError, RuntimeUnavailableError, suggestText,
+  type RuntimeOwnershipCode,
   type RuntimeCapabilities, type RuntimeSettings, type RuntimeSettingsRecord, type RuntimeSource,
 } from './types.js';
 
 export type { RuntimeDescriptor, RuntimeModule };
+
+/** The health-check codes `resolve` turns into a `RuntimeOwnershipError` (D121 O4). */
+const OWNERSHIP_REFUSALS = Object.freeze(['runtime-duplicate-identity', 'runtime-ownership-ambiguous'] as const);
 
 /** The manifest fields the needs are derived from. */
 export type RuntimeManifest = RequirementsManifest;
@@ -248,8 +252,14 @@ export class RuntimeRegistry {
     const override = input.installationId && record ? this.overrideFor(input.manifest, input.installationId, record) : undefined;
     const base = this.settingsOf(runtime, record);
     const settings = override?.settings && override.runtime === runtime ? { ...base, ...override.settings } : base;
-    const why = healthRefusal(module.health(settings));
-    if (why) throw new RuntimeUnavailableError('runtime-not-installed', runtime, `runtime ${runtime} is not available: ${why}`);
+    const health = module.health(settings);
+    const why = healthRefusal(health);
+    if (why) {
+      // D121 O4: a check that is a D105 ownership refusal of its own (the duplicate-identity guard) refuses with its code.
+      const own = health.checks.find((c) => !c.ok && c.code && (OWNERSHIP_REFUSALS as readonly string[]).includes(c.code));
+      if (own) throw new RuntimeOwnershipError(own.code as RuntimeOwnershipCode, runtime, `runtime ${runtime} is not available: ${why}`, own.hint ?? '');
+      throw new RuntimeUnavailableError('runtime-not-installed', runtime, `runtime ${runtime} is not available: ${why}`);
+    }
     const capabilities = module.capabilities(settings);
     const { needs } = requirementsOf(input.manifest, { sourceMode: input.sourceMode, ...(input.runAs ? { runAs: input.runAs } : {}) });
     const missing = missingCapabilities(capabilities, needs);

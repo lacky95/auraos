@@ -13,13 +13,20 @@
  *
  * Labels (the actual state, re-learned by `docker ps` after a restart):
  *
- *   aura.parent=<instanceId>  aura.app=<appId>  aura.service=<name>
- *   aura.managed=os           aura.sidecar.template=<template>
+ *   D121 ownership (D-11): aura.system-id, aura.managed-by, aura.kind=sidecar,
+ *     aura.logical=<instanceId>--<name>, aura.contract, aura.parent=<instanceId>
+ *     (the lifecycle parent), aura.app=<appId>
+ *   aura.service=<name>       aura.managed=os           aura.sidecar.template=<template>
  *   aura.sidecar.owner=<sidecar that spawned it, or ->
  *   aura.sidecar.spec=<the kernel's JSON record>
  *
- * `aura.parent` makes the runner's reaper treat it like any sidecar (removed
- * on stop and crash, skipped by orphan adoption). Every docker call is async:
+ * D121 (F2): every list is this installation's own sidecars (filtered by its
+ * systemId and kind, each row classified); `inspect` reports only an owned
+ * sidecar; `destroy` re-verifies ownership on an inspect and removes by the
+ * container id; `create` refuses a name held by a resource that is not this
+ * installation's (D105 `runtime-ownership-collision`). A foreign or ambiguous
+ * container is never adopted, reaped or removed. `aura.parent` makes the
+ * runner's reaper treat it like any sidecar (removed on stop and crash). Every docker call is async:
  * dynamic sidecars come in bursts, and the kernel's event loop serves every
  * app at once. Argv is golden (test/golden-workload-args.test.mjs). Env never
  * travels as argv: a create, seed or exec hands docker an env file (envFile.ts).
@@ -32,7 +39,7 @@ import type {
 } from '../ari.js';
 import type { ResolvedSidecarSpec } from '../../app-manager/sidecar-spec.js';
 import type { SidecarRuntimeFacts } from './backends.js';
-import { containerName, sidecarContainerName } from './names.js';
+import { containerName, sidecarAlias, sidecarContainerName } from './names.js';
 import { rawSocketArgs } from '../spawn/networkArgs.js';
 import { SidecarHomeError, isRootInstallation, sidecarIdentityArgs, verifiedNonRootUser } from '../spawn/identityArgs.js';
 import { containerHomeMount } from '../spawn/homeArgs.js';
@@ -40,6 +47,10 @@ import { LOGICAL_HOME_PATH as SHARED_HOME_PATH } from '../../homes/types.js';
 import { MOUNT_ROOT_PATH, MY_TOOLS_PATH } from '../spawn/paths.js';
 import { systemTreeMount, systemTreeNodeModules } from '../spawn/systemTreeArgs.js';
 import { envFileLines, withEnvFile } from './envFile.js';
+import { OWNERSHIP_PS_COLUMNS, labelArgs, ownedFilterArgs } from './names.js';
+import { OWNERSHIP_KEYS, ASSOCIATION_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type RuntimeResourceKind } from '../ownership.js';
+import { RuntimeOwnershipError } from '../types.js';
+import { deriveScope } from './ownership.js';
 
 /** What the sidecar mechanism needs of the container runner. */
 export interface ContainerSidecarFacts {
@@ -212,7 +223,8 @@ export interface SidecarCreate { args: string[]; envFile: string[] }
 
 /** The `docker create` of one OS sidecar (golden: test/golden-workload-args.test.mjs). */
 export async function sidecarCreateArgs(
-  req: RuntimeWorkloadCreate, rt: SidecarRuntimeFacts, facts: { mountRootSubpath(consumer: string): string; baseImage: string; network?: string },
+  req: RuntimeWorkloadCreate, rt: SidecarRuntimeFacts,
+  facts: { mountRootSubpath(consumer: string): string; baseImage: string; network?: string; /** D121: this installation's systemId (its labels). */ systemId: string },
 ): Promise<SidecarCreate> {
   const { instanceId, appId, spec } = req;
   // B12b: a root installation's home sidecar: verified non-root and unable to escalate, else refused here.
@@ -221,17 +233,19 @@ export async function sidecarCreateArgs(
     await rootHomeUser(req);
     throw SidecarHomeError.escalation(appId, spec.template, 'container', HOME_NOSUID_UNAVAILABLE);
   }
-  const container = sidecarContainerName(instanceId, spec.name);
+  // D121 O6: named in this installation's physical scope; its instance reaches it at its alias (`aura-<inst>--<name>`).
+  const container = sidecarContainerName(deriveScope(facts.systemId), instanceId, spec.name);
   const consumer = `${instanceId}--${spec.name}`;
   // inheritHome: the parent's App Home (D65) the kernel resolved; never a Private Home.
   const homeMount = spec.inheritHome && req.home ? containerHomeMount({ appDataVolume: rt.appDataVolume, home: req.home }) : [];
   const a: string[] = [
     // D107: an isolated sidecar is on its instance's own network only (`facts.network`), else the shared one.
-    'create', '--name', container, '--network', facts.network ?? rt.network, '--restart', spec.restart,
+    'create', '--name', container, '--network', facts.network ?? rt.network, '--network-alias', sidecarAlias(instanceId, spec.name),
+    '--restart', spec.restart,
     // No raw sockets unless the template's reviewed privileged/NET_RAW asks (spawn/networkArgs.ts, D88 S1).
     ...rawSocketArgs(spec),
-    '--label', `aura.parent=${instanceId}`,
-    '--label', `aura.app=${appId}`,
+    // D121 (F2): system ownership, the lifecycle parent (aura.parent) and the app (aura.app); throws when invalid.
+    ...labelArgs(ownershipMetadata({ systemId: facts.systemId, kind: 'sidecar', logical: consumer, parent: instanceId, app: appId })),
     '--label', `aura.service=${spec.name}`,
     '--label', 'aura.managed=os',
     '--label', `aura.sidecar.template=${spec.template}`,
@@ -267,49 +281,88 @@ export async function sidecarCreateArgs(
   return { args: a, envFile: envFileLines({ ...env.argv, ...env.file }) };
 }
 
-async function inspect(ref: string): Promise<RuntimeWorkloadState | null> {
-  const r = await docker(['inspect', '--format', '{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}', ref]);
+/** One container as `docker inspect` reports it, with its exact id; null when there is none. */
+async function inspectRaw(ref: string): Promise<(RuntimeWorkloadState & { id: string }) | null> {
+  const r = await docker(['inspect', '--format', '{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}', ref]);
   if (r.code !== 0) return null;
-  const [name, state, labels, restarts] = r.stdout.trim().split('\t');
+  const [name, state, labels, restarts, id] = r.stdout.trim().split('\t');
+  if (!id?.trim()) return null;
   let parsed: Record<string, string> = {};
-  try { parsed = (JSON.parse(labels ?? '{}') ?? {}) as Record<string, string>; } catch { /* no labels */ }
-  return { ref: (name ?? ref).replace(/^\//, ''), state: state ?? 'unknown', tags: parsed, restarts: Number(restarts) || 0 };
+  try { parsed = (JSON.parse(labels ?? '{}') ?? {}) as Record<string, string>; } catch { /* no labels: ambiguous */ }
+  return { ref: (name ?? ref).replace(/^\//, ''), state: state ?? 'unknown', tags: parsed, restarts: Number(restarts) || 0, id: id?.trim() ?? '' };
 }
+
+/** The D105 refusal for a container this installation does not own (D-5: never adopted, replaced or removed). */
+function notOwned(ref: string, found: RuntimeWorkloadState & { id: string }, systemId: string, kind: RuntimeResourceKind, what: string): RuntimeOwnershipError {
+  const v = classifyOwnership(found.tags, systemId, { expectKind: kind });
+  return new RuntimeOwnershipError('runtime-ownership-collision', 'container',
+    `${ref} is held by ${v.class} container ${found.id.slice(0, 12) || found.ref} (${v.reason}); ${what}`,
+    'aura runtime ownership names it; adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
+    { ref: `container:${found.id || found.ref}`, name: found.ref, kind: found.tags[OWNERSHIP_KEYS.kind] ?? kind, class: v.class, reason: v.reason, ...(v.systemId ? { systemId: v.systemId } : {}) });
+}
+
+const isOwned = (tags: Readonly<Record<string, string>>, systemId: string, kind: RuntimeResourceKind): boolean =>
+  classifyOwnership(tags, systemId, { expectKind: kind }).class === 'owned';
 
 async function lastWords(ref: string): Promise<string> {
   const logs = await docker(['logs', '--tail', '20', ref]);
   return (logs.stdout + logs.stderr).trim();
 }
 
-/** The container module's OS-sidecar operations over the runner's facts. */
-export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseImage: string }): ContainerSidecarOps {
+/**
+ * The container module's OS-sidecar operations over the runner's facts. `opts.systemId`: this installation's D47
+ * systemId (D121): what it creates carries it, and it lists, adopts and removes only what verifies as its own.
+ */
+export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseImage: string; systemId: () => string }): ContainerSidecarOps {
   const pulls = new Map<string, Promise<void>>();
+  /**
+   * D121 (F2): this installation's OS sidecars (`extra`: further filters), each row classified on its own labels;
+   * a foreign or ambiguous one is skipped (never adopted, reconciled or reaped). Columns: name, state, parent, record.
+   */
+  const listOwned = async (extra: string[]): Promise<Array<[string, string, string, string]> | null> => {
+    const systemId = opts.systemId();
+    const r = await docker(['ps', '-a', ...ownedFilterArgs(systemId, 'sidecar'), '--filter', 'label=aura.managed=os', ...extra,
+      '--format', `{{.Names}}\t{{.State}}\t{{.Label "aura.sidecar.spec"}}\t${OWNERSHIP_PS_COLUMNS}`]);
+    if (r.code !== 0) return null;
+    const rows: Array<[string, string, string, string]> = [];
+    for (const line of r.stdout.split('\n').filter(Boolean)) {
+      const [ref, state, record, ...own] = line.split('\t');
+      const labels = ownershipFromFields(own);
+      if (!ref || !isOwned(labels, systemId, 'sidecar')) {
+        console.warn(`[sidecars] ${ref}: not verified as this installation's sidecar: not listed, not touched`);
+        continue;
+      }
+      rows.push([ref, state ?? 'unknown', labels[ASSOCIATION_KEYS.parent] ?? '', record ?? '']);
+    }
+    return rows;
+  };
   return {
-    ref: sidecarContainerName,
+    ref: (instanceId, name) => sidecarContainerName(deriveScope(opts.systemId()), instanceId, name),
+    host: sidecarAlias,
     async listOf(instanceId) {
-      const out = await dockerOk(['ps', '-a',
-        '--filter', 'label=aura.managed=os', '--filter', `label=aura.parent=${instanceId}`,
-        '--format', '{{.Names}}\t{{.State}}\t{{.Label "aura.sidecar.spec"}}'], 'docker ps');
-      return out.split('\n').filter(Boolean).map((line): RuntimeManagedWorkload => {
-        const [ref, state, record] = line.split('\t');
-        return { ref: ref!, instanceId, state: state ?? 'unknown', ...(record ? { record } : {}) };
-      });
+      const rows = await listOwned(['--filter', `label=aura.parent=${instanceId}`]);
+      if (!rows) throw new Error('docker ps: the sidecar list failed');
+      return rows.filter(([, , parent]) => parent === instanceId)
+        .map(([ref, state, , record]): RuntimeManagedWorkload => ({ ref, instanceId, state, ...(record ? { record } : {}) }));
     },
     async listManaged() {
-      const r = await docker(['ps', '-a', '--filter', 'label=aura.managed=os',
-        '--format', '{{.Names}}\t{{.Label "aura.parent"}}\t{{.Label "aura.sidecar.spec"}}']);
-      if (r.code !== 0) return null;
-      return r.stdout.split('\n').filter(Boolean).map((line): RuntimeManagedWorkload => {
-        const [ref, instanceId, record] = line.split('\t') as [string, string, string];
-        return { ref, instanceId, ...(record ? { record } : {}) };
-      });
+      const rows = await listOwned([]);
+      return rows && rows.map(([ref, , instanceId, record]): RuntimeManagedWorkload => ({ ref, instanceId, ...(record ? { record } : {}) }));
     },
     async spawnedBy(instanceId, owner) {
-      const out = await dockerOk(['ps', '-aq', '--filter', 'label=aura.managed=os',
+      // Ids only; the caller inspects each (an `inspect` reports owned sidecars only).
+      const out = await dockerOk(['ps', '-aq', ...ownedFilterArgs(opts.systemId(), 'sidecar'), '--filter', 'label=aura.managed=os',
         '--filter', `label=aura.parent=${instanceId}`, '--filter', `label=aura.sidecar.owner=${owner}`], 'docker ps');
       return out.split('\n').filter(Boolean);
     },
-    inspect,
+    // D121 (F2): only this installation's own sidecar is reported (absent otherwise): its record, nonce and
+    // mounts are never read from a foreign or ambiguous container.
+    async inspect(ref) {
+      const found = await inspectRaw(ref);
+      if (!found || !isOwned(found.tags, opts.systemId(), 'sidecar')) return null;
+      const { id: _id, ...state } = found;
+      return state;
+    },
     storageExists: async (name) => (await docker(['volume', 'inspect', name])).code === 0,
     async prepareImage(image, credential) {
       if ((await docker(['image', 'inspect', '--format', '{{.Id}}', image])).code === 0) return;
@@ -325,7 +378,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       await pull;
     },
     async instanceEnv(instanceId) {
-      const r = await docker(['inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', containerName(instanceId)]);
+      const r = await docker(['inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', containerName(deriveScope(opts.systemId()), instanceId)]);
       const env: Record<string, string> = {};
       for (const line of r.stdout.split('\n')) {
         const i = line.indexOf('=');
@@ -337,7 +390,9 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       const rt = { ...runner.sidecarRuntime(), ...(spec.network === 'instance' ? { network: runner.isolatedNetwork(instanceId) } : {}) };
       // aura.mount=1 keeps the throwaway out of sidecar listings; aura.parent
       // lets the reaper remove it if the instance dies mid-seed.
-      const args = ['run', '--rm', '--network', rt.network, ...rawSocketArgs(spec), '--label', 'aura.mount=1', '--label', `aura.parent=${instanceId}`,
+      // D121: a helper of this installation, collected with its parent (aura.parent).
+      const helper = labelArgs(ownershipMetadata({ systemId: opts.systemId(), kind: 'helper', logical: `${instanceId}--${spec.name}--seed`, parent: instanceId }));
+      const args = ['run', '--rm', '--network', rt.network, ...rawSocketArgs(spec), '--label', 'aura.mount=1', ...helper,
         ...volumeArgs(spec),
         ...(spec.user ? ['--user', spec.user] : []),
         ...(spec.workdir ? ['--workdir', spec.workdir] : []),
@@ -349,10 +404,15 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
     async create(req) {
       // D107: mandatory isolation is this runtime's to enforce (its feature says so), or the create is refused.
       const network = req.spec.network === 'instance' ? runner.isolatedNetwork(req.instanceId) : undefined;
+      const systemId = opts.systemId();
+      const name = sidecarContainerName(deriveScope(systemId), req.instanceId, req.spec.name);
+      // D121 (F2): a name held by a container this installation does not own is a collision, never replaced.
+      const holder = await inspectRaw(name);
+      if (holder && !isOwned(holder.tags, systemId, 'sidecar')) throw notOwned(name, holder, systemId, 'sidecar', 'the sidecar is not created');
       const { args, envFile } = await sidecarCreateArgs(req, runner.sidecarRuntime(), {
-        mountRootSubpath: (c) => runner.mountRootSubpath(c), baseImage: opts.baseImage, ...(network ? { network } : {}),
+        mountRootSubpath: (c) => runner.mountRootSubpath(c), baseImage: opts.baseImage, systemId, ...(network ? { network } : {}),
       });
-      return (await dockerOk(args, `docker create ${sidecarContainerName(req.instanceId, req.spec.name)}`, undefined, envFile)).trim();
+      return (await dockerOk(args, `docker create ${name}`, undefined, envFile)).trim();
     },
     async start(id, ref) {
       const started = await docker(['start', id]);
@@ -363,19 +423,31 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       // A runtime that dies on boot (bad command, missing config) should fail
       // the spawn with its own words, not leave a corpse behind.
       await new Promise((r) => setTimeout(r, BOOT_CHECK_MS));
-      const after = await inspect(ref);
+      const after = await inspectRaw(id);
       if (!after || after.state !== 'running') {
         const words = await lastWords(ref);
-        await docker(['rm', '-f', ref]);
+        await docker(['rm', '-f', id]);
         throw new Error(`${ref} exited right after start:\n${words || '(no output)'}`);
       }
     },
     async attachInstance(instanceId) {
       runner.isolatedNetwork(instanceId);
     },
+    // D121 (F2): removal only after an inspect that re-verifies ownership, by the container's exact id.
     async destroy(ref, o = {}) {
-      if (o.quiet) { await docker(['rm', '-f', ref]); return; }
-      await dockerOk(['rm', '-f', ref], `docker rm ${ref}`);
+      const systemId = opts.systemId();
+      const found = await inspectRaw(ref);
+      if (!found || !found.id) {
+        if (o.quiet) return;
+        throw new Error(`docker rm ${ref}: no such container`);
+      }
+      if (!isOwned(found.tags, systemId, 'sidecar')) {
+        const err = notOwned(ref, found, systemId, 'sidecar', 'it is not removed');
+        if (o.quiet) { console.warn(`[sidecars] ${err.message}`); return; }
+        throw err;
+      }
+      if (o.quiet) { await docker(['rm', '-f', found.id]); return; }
+      await dockerOk(['rm', '-f', found.id], `docker rm ${ref}`);
     },
     async run(ref, req: RuntimeWorkloadRun): Promise<RuntimeWorkloadRunResult> {
       const r = await docker(['exec',

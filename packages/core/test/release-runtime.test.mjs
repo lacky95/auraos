@@ -17,8 +17,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const A = '0.1.0-aaaaaaaaaaaa-11111111';
 const B = '0.2.0-bbbbbbbbbbbb-22222222';
+// D121 O3: the installation's identity on the data volume (system.json) and its scope (OQ-3 test vector).
+const SID = '11111111-2222-4333-8444-555555555555';
+const SC = '6cd3d3e7';
 
-function world({ securityUpdate = false, runningImage = 'aura-shell:fp-b' } = {}) {
+function world({ securityUpdate = false, runningImage = 'aura-shell:fp-b', identity = true } = {}) {
   const t = mkdtempSync(join(tmpdir(), 'aura-relrt-'));
   const data = join(t, 'data');
   const rel = (id, extra = {}) => {
@@ -45,6 +48,7 @@ f.rmSync(p.join(g, 'current'), { force: true }); f.symlinkSync('d1', p.join(g, '
   rel(A); rel(B);
   mkdirSync(join(data, 'aura', 'release'), { recursive: true });
   writeFileSync(join(data, 'aura', 'release', 'pointer.json'), JSON.stringify({ v: 1, current: B, previous: A, switchedAt: 'x', jobId: 'y' }));
+  if (identity) writeFileSync(join(data, 'aura', 'system.json'), JSON.stringify({ v: 1, systemId: SID, publicKey: 'x', createdAt: 1 }));
   // fake docker: logs every call; answers the few questions release-ctl asks
   const bin = join(t, 'bin');
   mkdirSync(bin);
@@ -52,6 +56,9 @@ f.rmSync(p.join(g, 'current'), { force: true }); f.symlinkSync('d1', p.join(g, '
 echo "$*" >> ${t}/docker.log
 case "$*" in
   "inspect -f {{.Config.Image}} aura-shell") echo ${runningImage} ;;
+  "inspect -f {{.Config.Image}} shellid${'0'.repeat(57)}") echo ${runningImage} ;;
+  "ps -aq --no-trunc --filter label=aura.system-id=${SID} --filter label=aura.managed-by=auraos --filter label=aura.kind=shell") echo shellid${'0'.repeat(57)} ;;
+  "network inspect"*) exit 1 ;;
   inspect*Destination*) echo p_aura-app-data ;;
 esac
 exit 0
@@ -148,6 +155,25 @@ test('release-ctl up: the install\'s runtime override on the data volume joins t
   r = w.run('release-ctl.sh', ['use', A]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${A}/docker-compose.release.yml -f ${w.data}/aura/release/compose.infra.yml up -d --no-build --force-recreate aura-os`));
+  // D121 O3: the installation network by its scoped name, created with its ownership labels.
+  assert.match(w.dockerLog(), new RegExp(`^network create --driver bridge --label aura.system-id=${SID} --label aura.managed-by=auraos --label aura.kind=network --label aura.logical=net --label aura.contract=1 aura-${SC}-net$`, 'm'));
+});
+
+test('release-ctl (D121 O3): compose.env carries the identity; a declared id that differs fails closed; pre-D121 keeps its names', () => {
+  const w = world({ runningImage: 'aura-shell:fp-b' });
+  assert.equal(w.run('release-ctl.sh', ['env']).status, 0);
+  const env = readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8');
+  assert.match(env, new RegExp(`^AURA_SYSTEM_ID=${SID}$`, 'm'));
+  assert.match(env, new RegExp(`^AURA_SCOPE=${SC}$`, 'm'));
+  assert.match(env, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${SC}$`, 'm'));
+  const bad = spawnSync('sh', [join(w.t, 'release-ctl.sh'), 'env'], { encoding: 'utf8', env: { ...process.env, PATH: `${w.t}/bin:${process.env.PATH}`, AURA_DATA_DIR: w.data, AURA_SYSTEM_ID: '99999999-8888-4777-8666-555555555555' } });
+  assert.equal(bad.status, 3, bad.stderr);
+  assert.match(bad.stderr, /D-9, fail closed/);
+  // A pre-D121 installation (no system.json): legacy project and shell name until the D121 migration; no up.
+  const legacy = world({ runningImage: 'aura-shell:fp-a', identity: false });
+  assert.equal(legacy.run('release-ctl.sh', ['rollback']).status, 0);
+  assert.match(legacy.dockerLog(), /^restart aura-shell$/m);
+  assert.match(legacy.run('release-ctl.sh', ['up']).stderr, /starts only after the D121 migration/);
 });
 
 test('release-ctl rollback: lock, pointer swap, compose.env, a plain restart when the image is unchanged', () => {
@@ -158,11 +184,11 @@ test('release-ctl rollback: lock, pointer swap, compose.env, a plain restart whe
   assert.deepEqual([p.current, p.previous], [A, null], 'a rollback clears previous (activate.mjs revert: one rule)');
   assert.match(p.jobId, /^\d{4}-\d{2}-\d{2}T/);
   const env = readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8');
-  assert.match(env, /^COMPOSE_PROJECT_NAME=p$/m);
+  assert.match(env, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${SC}$`, 'm'));
   assert.match(env, /^AURA_APP_DATA_VOLUME=p_aura-app-data$/m);
   assert.match(env, /^AURA_SHELL_IMAGE=aura-shell:fp-a$/m);
   assert.match(env, new RegExp(`^AURA_RELEASE=${A}$`, 'm'));
-  assert.match(w.dockerLog(), /^restart aura-shell$/m);
+  assert.match(w.dockerLog(), /^restart shellid0+$/m, 'D121 O3: the shell by its ownership labels, never by a name');
   assert.doesNotMatch(w.dockerLog(), /compose/);
   assert.equal(existsSync(join(w.data, 'aura', 'release', 'lock')), false, 'the lock is released');
 });
@@ -171,7 +197,7 @@ test('release-ctl use: another image → a recreate from the release\'s own comp
   const w = world({ runningImage: 'aura-shell:fp-b' });
   const r = w.run('release-ctl.sh', ['use', A]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(w.dockerLog(), new RegExp(`compose -p p --env-file ${w.data}/aura/release/compose.env -f ${w.data}/releases/${A}/docker-compose.release.yml up -d --no-build --force-recreate aura-os`));
+  assert.match(w.dockerLog(), new RegExp(`compose -p aura-${SC} --env-file ${w.data}/aura/release/compose.env -f ${w.data}/releases/${A}/docker-compose.release.yml up -d --no-build --force-recreate aura-os`));
 });
 
 test('release-ctl refuses: a held lock, an incomplete or unknown release, a bad id, leaving a security update', () => {

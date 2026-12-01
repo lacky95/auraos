@@ -28,30 +28,40 @@ export function terminalNetworkUser(appId: string, ctx: { appDir: string; owner?
  * and outgoing traffic (the internal network has no gateway anyway). The
  * label tells adoption which network the Terminal listens on.
  */
-export function containerNetworkArgs(o: { network: string; term?: TermNetwork | null }): string[] {
-  if (!o.term) return ['--network', o.network];
+export function containerNetworkArgs(o: { network: string; term?: TermNetwork | null; /** D121 O6: its network alias, on each network. */ alias?: string }): string[] {
+  const alias = o.alias ? `,alias=${o.alias}` : '';
+  if (!o.term) return ['--network', o.network, ...(o.alias ? ['--network-alias', o.alias] : [])];
   return [
-    '--network', `name=${o.term.name}`,
-    '--network', `name=${o.network},gw-priority=1`,
+    '--network', `name=${o.term.name}${alias}`,
+    '--network', `name=${o.network},gw-priority=1${alias}`,
     '--label', `${TERM_NETWORK_CONTAINER_LABEL}=${o.term.name}`,
   ];
 }
 
 /**
  * The shell's base URL as a container gets it (`OS_API_BASE`). A Terminal
- * names the shell by its name on the Terminal's private network
- * (`<shell>.<aura-term-user>`, Docker's DNS), so its calls to the shell go
- * over that network, never over the shared one (D89 B8, defence in depth:
- * the shell's D28 table knows the Terminal on both). Everyone else keeps it.
+ * names the shell by its container name on the Terminal's private network
+ * (`aura-<scope>-shell.aura-<scope>-term-<user>`, Docker's DNS), so its calls
+ * to the shell go over that network, never over the shared one (D89 B8,
+ * defence in depth: the shell's D28 table knows the Terminal on both).
+ * Everyone else keeps it.
+ *
+ * D121 O3: both names are this installation's scoped ones (`shellName` =
+ * `aura-<scope>-shell`); a network of another scope, a legacy `aura-term-*`
+ * or a malformed one keeps the plain base (the shell's host policy accepts
+ * exactly `<own shell>.aura-<own scope>-term-<user>`, server/host-policy.mjs).
  */
-/** A network name the shell's host policy accepts in `<shell>.<network>` (shell server/host-policy.mjs: no dot). */
-const HOST_SAFE_TERM_NET_RE = /^aura-term-[a-z0-9][a-z0-9_-]{0,63}$/;
+/** A Terminal network of `shellName`'s scope the shell's host policy accepts in `<shell>.<network>` (no dot). */
+export function hostSafeTermNetwork(shellName: string, network: string): boolean {
+  const scope = /^aura-([0-9a-f]{8})-shell$/.exec(shellName)?.[1];
+  return Boolean(scope) && new RegExp(`^aura-${scope}-term-[a-z0-9][a-z0-9_-]{0,63}$`).test(network);
+}
 
-export function containerShellBase(o: { osApiBase: string; term?: TermNetwork | null; shellHostname: string }): string {
-  if (!o.term || !HOST_SAFE_TERM_NET_RE.test(o.term.name)) return o.osApiBase;
+export function containerShellBase(o: { osApiBase: string; term?: TermNetwork | null; shellHostname: string; shellName: string }): string {
+  if (!o.term || !hostSafeTermNetwork(o.shellName, o.term.name)) return o.osApiBase;
   const url = new URL(o.osApiBase);
   if (url.hostname !== o.shellHostname) return o.osApiBase;
-  url.hostname = `${o.shellHostname}.${o.term.name}`;
+  url.hostname = `${o.shellName}.${o.term.name}`;
   return url.toString().replace(/\/$/, o.osApiBase.endsWith('/') ? '/' : '');
 }
 
@@ -60,14 +70,15 @@ export function containerShellBase(o: { osApiBase: string; term?: TermNetwork | 
  * context key replaces it):
  *   AURA_LISTEN_SUBNET  its servers bind to its address in this subnet
  *                       (provisioning.ts LISTEN_HOST_SHELL)
- *   AURA_SHELL_PEERS    the shell's name on that network, which resolves to
- *                       the address the shell connects from (app-sdk shell-peer)
+ *   AURA_SHELL_PEERS    the shell's name on that network (its container name,
+ *                       D121 O3 `aura-<scope>-shell`), which resolves to the
+ *                       address the shell connects from (app-sdk shell-peer)
  */
-export function containerNetworkEnv(o: { term?: TermNetwork | null; shellHostname: string }): string[] {
+export function containerNetworkEnv(o: { term?: TermNetwork | null; shellName: string }): string[] {
   if (!o.term) return [];
   return [
     '-e', `AURA_LISTEN_SUBNET=${o.term.subnet}`,
-    '-e', `AURA_SHELL_PEERS=${o.shellHostname}.${o.term.name}`,
+    '-e', `AURA_SHELL_PEERS=${o.shellName}.${o.term.name}`,
   ];
 }
 

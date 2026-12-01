@@ -1,0 +1,150 @@
+// D116 M2 tooling (plan §11 + N16): the step journal (crash-resumable, exact rollback until finalized)
+// and the dry-run report generator (a generated inventory; unclassified keys block). No Valkey: plain data.
+// Run via: node tools/run-tests.mjs --only=core
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { StepJournal, StepJournalError } from '../dist/system/stepJournal.js';
+import { candidateWhy, legacyStoragePaths, userIdMigrationReport } from '../dist/system/userIdMigrationReport.js';
+
+function tmp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'd116-mig-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A rename step over a real directory: idempotent apply and revert (the storage-dir shape of M2). */
+const renameStep = (root, from, to, log) => ({
+  id: `rename-${from}`,
+  capture: async () => ({ from: existsSync(join(root, from)), to: existsSync(join(root, to)) }),
+  apply: async () => {
+    log.push(`apply ${from}`);
+    if (existsSync(join(root, from))) renameSync(join(root, from), join(root, to));
+    return { to: existsSync(join(root, to)) };
+  },
+  revert: async (pre) => {
+    log.push(`revert ${from}`);
+    if (pre.from && !existsSync(join(root, from)) && existsSync(join(root, to))) renameSync(join(root, to), join(root, from));
+  },
+  verify: async (post) => post.to,
+});
+
+test('journal: runs in order, records pre/post, 0600 in a 0700 dir; a finished journal is not rerun', async (t) => {
+  const root = tmp(t);
+  const jdir = join(root, 'journal');
+  for (const d of ['a', 'b']) mkdirSync(join(root, d));
+  const log = [];
+  const steps = [renameStep(root, 'a', 'A', log), renameStep(root, 'b', 'B', log)];
+  const j = StepJournal.create(jdir, { kind: 'user-id', id: 'm1', planDigest: 'd1', steps: steps.map((s) => s.id) });
+  const out = await j.run('d1', steps);
+  assert.equal(out.state, 'applied');
+  assert.deepEqual(out.steps.map((s) => [s.id, s.state, s.pre, s.post]), [
+    ['rename-a', 'applied', { from: true, to: false }, { to: true }], ['rename-b', 'applied', { from: true, to: false }, { to: true }]]);
+  assert.equal(statSync(jdir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(jdir, 'm1.json')).mode & 0o777, 0o600);
+  await assert.rejects(StepJournal.open(jdir, 'm1').run('d1', steps), (e) => e.code === 'state');
+  assert.throws(() => StepJournal.create(jdir, { kind: 'user-id', id: 'm1', planDigest: 'd1', steps: ['x'] }), /exists/);
+  assert.deepEqual(StepJournal.list(jdir, 'user-id').map((x) => x.id), ['m1']);
+});
+
+test('journal: a crash mid-step resumes deterministically from the recorded pre-state; another plan is refused', async (t) => {
+  const root = tmp(t);
+  const jdir = join(root, 'journal');
+  for (const d of ['a', 'b']) mkdirSync(join(root, d));
+  const log = [];
+  const a = renameStep(root, 'a', 'A', log);
+  // Step b "crashes" after its effect but before the journal recorded it applied.
+  const crashing = { ...renameStep(root, 'b', 'B', log), apply: async () => { renameSync(join(root, 'b'), join(root, 'B')); throw new Error('power loss'); } };
+  const j = StepJournal.create(jdir, { kind: 'user-id', id: 'm2', planDigest: 'd1', steps: [a.id, crashing.id] });
+  await assert.rejects(j.run('d1', [a, crashing]), (e) => e instanceof StepJournalError && e.code === 'step-failed');
+  const mid = StepJournal.open(jdir, 'm2').view();
+  assert.deepEqual(mid.steps.map((s) => s.state), ['applied', 'failed']);
+  assert.deepEqual(mid.steps[1].pre, { from: true, to: false }, 'the pre-state is from before the first attempt');
+  await assert.rejects(StepJournal.open(jdir, 'm2').run('d2', [a, renameStep(root, 'b', 'B', log)]), (e) => e.code === 'plan-changed');
+  await assert.rejects(StepJournal.open(jdir, 'm2').run('d1', [a]), (e) => e.code === 'steps-changed');
+  const done = await StepJournal.open(jdir, 'm2').run('d1', [a, renameStep(root, 'b', 'B', log)]);
+  assert.equal(done.state, 'applied');
+  assert.deepEqual(done.steps[1].pre, { from: true, to: false }, 'resume keeps the original pre-state');
+  assert.ok(existsSync(join(root, 'B')) && !existsSync(join(root, 'b')));
+  assert.equal(log.filter((l) => l === 'apply a').length, 1, 'an applied step never runs twice');
+});
+
+test('journal: rollback restores every started step newest first, resumable; finalize ends the window', async (t) => {
+  const root = tmp(t);
+  const jdir = join(root, 'journal');
+  for (const d of ['a', 'b']) { mkdirSync(join(root, d)); writeFileSync(join(root, d, 'f'), d); }
+  const log = [];
+  const steps = [renameStep(root, 'a', 'A', log), renameStep(root, 'b', 'B', log)];
+  const j = StepJournal.create(jdir, { kind: 'user-id', id: 'm3', planDigest: 'd1', steps: steps.map((s) => s.id) });
+  await j.run('d1', steps);
+  log.length = 0;
+  const back = await StepJournal.open(jdir, 'm3').rollback(steps);
+  assert.equal(back.state, 'rolled-back');
+  assert.deepEqual(log, ['revert b', 'revert a']);
+  assert.equal(readFileSync(join(root, 'a', 'f'), 'utf-8'), 'a');
+  assert.ok(!existsSync(join(root, 'A')));
+  // A second journal, finalized: rollback is refused (restore from backup).
+  const j2 = StepJournal.create(jdir, { kind: 'user-id', id: 'm4', planDigest: 'd1', steps: steps.map((s) => s.id) });
+  await j2.run('d1', steps);
+  assert.equal(StepJournal.open(jdir, 'm4').finalize().state, 'finalized');
+  await assert.rejects(StepJournal.open(jdir, 'm4').rollback(steps), /finalized/);
+  assert.throws(() => StepJournal.open(jdir, 'm3').finalize(), /only an applied journal/);
+});
+
+const k = (key, text = null, type = 'string') => ({ key, type, text });
+
+test('candidates: the legacy id as a name segment or an id value; ordinary words never', () => {
+  assert.equal(candidateWhy(k('user:default'), 'default'), 'name');
+  assert.equal(candidateWhy(k('user/default:prefs'), 'default'), 'name');
+  assert.equal(candidateWhy(k('os:scopes/users/default'), 'default'), 'name');
+  assert.equal(candidateWhy(k('ident:owner', 'default\nMAC'), 'default'), 'value');
+  assert.equal(candidateWhy(k('ident:username:lukas', 'default'), 'default'), 'value');
+  assert.equal(candidateWhy(k('grant:x', '{"subject":{"kind":"user","id":"default"}}'), 'default'), 'value');
+  assert.equal(candidateWhy(k('audit:admin', '{"by":"user:default@sys1"}', 'list'), 'default'), 'value');
+  assert.equal(candidateWhy(k('approval:apr_1', '{"userId":"default"}'), 'default'), 'value');
+  assert.equal(candidateWhy(k('os:theme', '{"name":"default"}'), 'default'), null, 'a theme named default is no user');
+  assert.equal(candidateWhy(k('os:layout', '"default"'), 'default'), null);
+  assert.equal(candidateWhy(k('os:defaults'), 'default'), null);
+  assert.equal(candidateWhy(k('user:default-ish'), 'default'), null);
+});
+
+test('report: families with owner and action, unclassified keys block, members counted for M-a, a stable digest', async () => {
+  const keys = [
+    k('user:default', 'sealed'), k('user:default:profile', '{}'), k('user/default:prefs', '{}'),
+    k('ident:owner', 'default\nMAC'), k('ident:username:lukas', 'default'), k('ident:user:home:default', '/home/lukas'),
+    k('ident:linux:user:default', '{"uid":1000}'), k('ident:linux:uid:1000', 'user:default'),
+    k('grant:abc', '{"subject":{"kind":"user","id":"default"}}'), k('usersess:s1', '{"userId":"default"}'),
+    k('audit:admin', '{"by":"user:default"}', 'list'), k('os:scopes/users/default', '{}'),
+    k('user:policy:security', '{"by":"user:default"}'),
+    k('mystery:default:thing', '1'),
+    k('os:theme', '{"name":"default"}'), k('user:0190a0b0-0000-7000-8000-000000000001', 'sealed'),
+  ];
+  const input = {
+    keys, userIds: ['default', '0190a0b0-0000-7000-8000-000000000001', 'u12ab'],
+    paths: legacyStoragePaths('default', ['inst-1']).map((path) => ({ path, exists: path.startsWith('aura/home') })),
+    open: { approvals: 0, tickets: 0 },
+  };
+  const r = await userIdMigrationReport(input);
+  const fam = Object.fromEntries(r.families.map((f) => [f.family, [f.owner, f.action, f.keys]]));
+  assert.deepEqual(fam, {
+    audit: ['auth', 'keep-alias', 1], grants: ['auth', 'rewrite-subject', 1], 'home-index': ['auth', 'rename-key', 1],
+    'linux-identity': ['identity', 'module-rekey', 2], 'login-sessions': ['auth', 'revoke', 1], 'owner-index': ['auth', 'rewrite-value', 1],
+    'user-policies': ['security, runtimes, auth, capabilities', 'module-rekey', 1], 'user-prefs': ['users', 'module-rekey', 1],
+    'user-record': ['auth', 're-seal', 2], 'user-scope': ['scopes', 'module-rekey', 1], 'username-index': ['auth', 'rewrite-value', 1],
+  });
+  assert.deepEqual(r.unclassified, [{ key: 'mystery:default:thing', why: 'name' }]);
+  assert.ok(r.blockers.some((b) => /no family owns them/.test(b)), 'an unowned key blocks: no state is silently missed');
+  assert.deepEqual(r.members, { total: 3, uuidv7: 1, legacy: 1, legacySample: ['u12ab'] });
+  assert.deepEqual(r.storage.map((p) => p.path), ['aura/apphomes/inst-1/users/default', 'aura/home/default', 'aura/workspaces/default', 'scopes/users/default']);
+  assert.match(r.digest, /^[0-9a-f]{64}$/);
+  // Deterministic: the same state in another order gives the same digest; a change gives another.
+  assert.equal((await userIdMigrationReport({ ...input, keys: [...keys].reverse() })).digest, r.digest);
+  assert.notEqual((await userIdMigrationReport({ ...input, open: { approvals: 1, tickets: 0 } })).digest, r.digest);
+  const blocked = await userIdMigrationReport({ ...input, keys: keys.filter((x) => !x.key.startsWith('mystery')), open: { approvals: 2, tickets: 1 } });
+  assert.equal(blocked.blockers.length, 2);
+  const none = await userIdMigrationReport({ ...input, userIds: ['0190a0b0-0000-7000-8000-000000000001'] });
+  assert.ok(none.blockers.some((b) => /nothing to migrate/.test(b)));
+});

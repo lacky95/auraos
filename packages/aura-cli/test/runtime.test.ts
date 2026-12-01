@@ -8,7 +8,7 @@ import './helpers/dev-env.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
-import { capabilityText, featureText, parseAssignments, refusalKind, registerRuntime, reportRows, runtimeRows, type MigrationReportView, type RuntimesState } from '../src/commands/runtime.js';
+import { capabilityText, featureText, parseAssignments, printInventory, refusalKind, registerRuntime, reportRows, runtimeRows, type MigrationReportView, type RuntimesState } from '../src/commands/runtime.js';
 import { manifestFromConfig, printRuntimeRequirements, registerDev } from '../src/commands/dev.js';
 import { AppManifestSchema, requirementsOf } from '@aura/core';
 
@@ -44,12 +44,23 @@ test('ls rows: enabled, default, health, apps and instances per runtime', () => 
   assert.match(rows[1]!['HEALTH']!, /unavailable/);
 });
 
-test('the command tree: ls, show, set, enable, disable, default, check, override ls|rm, migrate', () => {
+test('the command tree: ls, show, set, enable, disable, default, check, override ls|rm, migrate; D121 ownership, adopt, gc, migration', () => {
   const program = new Command();
   registerRuntime(program);
   const rt = program.commands.find((c) => c.name() === 'runtime')!;
   assert.deepEqual(rt.commands.map((c) => c.name()).sort(),
-    ['check', 'default', 'disable', 'enable', 'ls', 'migrate', 'override', 'set', 'show']);
+    ['adopt', 'check', 'default', 'disable', 'enable', 'gc', 'ls', 'migrate', 'migration', 'override', 'ownership', 'set', 'show']);
+  const mig = rt.commands.find((c) => c.name() === 'migration')!;
+  assert.ok(['--accept', '--report', '--decide'].every((f) => mig.options.some((o) => o.long === f)), 'migration --accept --report --decide');
+  const gc = rt.commands.find((c) => c.name() === 'gc')!;
+  assert.ok(gc.options.some((o) => o.long === '--dry-run') && gc.options.some((o) => o.long === '--apply'), 'gc --dry-run, --apply');
+  const adopt = rt.commands.find((c) => c.name() === 'adopt')!;
+  assert.deepEqual(adopt.options.map((o) => o.long).filter((l) => ['--preview', '--legacy', '--apply'].includes(l!)).sort(), ['--apply', '--legacy', '--preview']);
+  // D121 O9/O11: the D-4 inventory runs read-only without a shell (the release ctl container).
+  for (const name of ['ownership', 'adopt', 'gc']) {
+    const c = rt.commands.find((x) => x.name() === name)!;
+    assert.ok(c.options.some((o) => o.long === '--offline') && c.options.some((o) => o.long === '--data'), `${name} --offline --data`);
+  }
   assert.deepEqual(rt.commands.find((c) => c.name() === 'override')!.commands.map((c) => c.name()).sort(), ['ls', 'rm', 'set']);
   const migrate = rt.commands.find((c) => c.name() === 'migrate')!;
   assert.ok(migrate.options.some((o) => o.long === '--report'), 'migrate --report');
@@ -146,4 +157,33 @@ test('migrate --report rows: before, the D75 row, what is recorded and what a st
   assert.deepEqual([rows[0]!['RECORDED'], rows[0]!['NOW']], ['migration → proot', 'proot (migration)']);
   assert.match(rows[1]!['RECORDED']!, /decision open \(master-direct\)/);
   assert.match(rows[1]!['NOW']!, /runtime-decision-needed/);
+});
+
+test('D121 inventory text: the claim with evidence, the unreferenced ambiguous (never touched), foreign, the GC dry run', () => {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try {
+    printInventory({
+      v: 1, inventoryId: 'inv1', runtime: 'container', systemId: 'S', scope: 'abcd1234', basis: 'offline',
+      guard: { state: 'ok', conflicts: [] }, counts: { owned: 0, foreign: 1, ambiguous: 3 },
+      claim: { planId: 'p1', runtime: 'container', guard: 'ok', adoptable: 1, notFound: [], items: [
+        { ref: 'container:a', name: 'aura-io.x.app-1', kind: 'instance', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: ['runtime-dir:io.x.app-1'], dependencies: [], change: 'recreate' },
+        { ref: 'container:b', name: 'aura-io.gone.app-9', kind: 'instance', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: [], dependencies: [], change: 'recreate', refusal: { code: 'no-evidence', message: 'x' } },
+        { ref: 'container:c', name: 'aura-io.x.app-2', kind: 'instance', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: ['runtime-dir:io.x.app-2'], dependencies: [], change: 'recreate', refusal: { code: 'runtime-ownership-collision', message: 'scope' } },
+      ] },
+      unreferenced: [{ ref: 'container:b', name: 'aura-io.gone.app-9', kind: 'instance', reason: 'unlabelled', state: 'exited', why: 'never touched' }],
+      owned: [], collisions: [], foreign: [{ ref: 'container:f', name: 'aura-9f9f9f9f-shell', kind: 'shell', systemId: 'T', state: 'running' }],
+      gc: { planId: 'g1', runtime: 'container', guard: 'ok', items: [], protected: [], skipped: { foreign: 1, ambiguous: 3 } },
+      evidence: { instances: 2, users: 1, sources: { 'runtime-dir': 2 } },
+    });
+  } finally { console.log = log; }
+  const text = lines.join('\n');
+  assert.match(text, /inventory inv1 \(offline\)/);
+  assert.match(text, /1 of 3 ambiguous resource\(s\) would become this installation's/);
+  assert.match(text, /runtime-dir:io\.x\.app-1/);
+  assert.match(text, /refused \(1\)[\s\S]*runtime-ownership-collision/);
+  assert.match(text, /Ambiguous, not referenced[\s\S]*aura-io\.gone\.app-9/);
+  assert.match(text, /Foreign[\s\S]*aura-9f9f9f9f-shell/);
+  assert.match(text, /GC dry run[\s\S]*0 would be deleted/);
 });

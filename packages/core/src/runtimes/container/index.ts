@@ -30,7 +30,8 @@ import { containerEndpoints } from './endpoints.js';
 import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
-import { containerOwnership, type OwnershipEngine } from './ownership.js';
+import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine } from './ownership.js';
+import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
 import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolStore, type ToolsMode } from '../hostTools.js';
@@ -38,7 +39,7 @@ import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolS
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
 export type ContainerRunnerSurface = SandboxRunner & Partial<Pick<ContainerRunner,
   'openSessions' | 'endSession' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
-  | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath'>>;
+  | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath' | 'ownershipGate' | 'ownedBy' | 'joinOwnedNetworks'>>;
 
 type OrphanRecord = NonNullable<Awaited<ReturnType<NonNullable<SandboxRunner['listOrphanRecords']>>>>[number] & { user?: string };
 
@@ -56,6 +57,28 @@ export interface ContainerRuntimeDeps {
   ownershipEngine?: OwnershipEngine;
   /** D121: this shell's own container id (default: from its mountinfo). */
   selfContainerId?: () => string | null;
+  /** D121: the data dir whose D47 identity is this installation's (default: `AURA_DATA_DIR`). */
+  dataDir?: string;
+  /** D121 O4: records the guard's transitions (`runtime.duplicate-identity.{detected,cleared}`); the composition's audit port. */
+  audit?: GuardAudit;
+}
+
+/**
+ * D121 O4: while the guard is verified clear, the reconcile tick re-checks the daemon only every this-many ticks
+ * (~30 s at the 5 s tick); a blocked or unverified guard is re-checked on every tick. A duplicate that starts while
+ * clear is therefore detected within one throttle period; every mutating operation stays gated by the last verdict.
+ */
+export const GUARD_CLEAR_EVERY = 6;
+
+/** Wraps the named members so each refuses first while `gate` throws (D121 O4: mutating operations fail closed). */
+function gated<T extends object>(group: T, members: ReadonlyArray<keyof T>, gate: () => void): T {
+  const out = { ...group };
+  for (const k of members) {
+    const fn = group[k];
+    if (typeof fn !== 'function') continue;
+    (out as Record<keyof T, unknown>)[k] = (...args: unknown[]) => { gate(); return (fn as (...a: unknown[]) => unknown).apply(group, args); };
+  }
+  return out;
 }
 
 export function containerRuntime(runner: ContainerRunnerSurface, deps: ContainerRuntimeDeps = {}): RuntimeModule {
@@ -64,6 +87,25 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   const caps = runner.capabilities({});
   // The last scan's records by instance: `adopt` hands exactly what was listed back to the runner.
   let listed = new Map<string, OrphanRecord>();
+  // D121 O4: the duplicate-identity / conflicting-installation guard. `init()` runs its first check, every reconcile
+  // tick another (`ownership.revalidate`); while it blocks, the runtime is unavailable, adoption reports its survivors
+  // unknown and every mutating member refuses with the D105 error. Running workloads are left alone.
+  const systemId = deps.systemId ?? (() => localSystemId(deps.dataDir));
+  // D121 O6 (D-3): the physical scope of every container name this runtime gives (derived, never stored).
+  const scope = (): string => deriveScope(systemId());
+  let self: string | null | undefined;
+  const selfId = () => (self === undefined ? (self = deps.selfContainerId ? deps.selfContainerId() : selfContainerId()) : self);
+  const guard = createContainerGuard({
+    systemId, self: selfId,
+    ...(deps.ownershipEngine ? { candidates: async () => deps.ownershipEngine!.list('container').filter((r) => r.state === 'running') } : {}),
+    ...(deps.audit ? { audit: deps.audit } : {}),
+  });
+  const gate = () => guard.assertMutable();
+  let clearTicks = 0;
+  if ('ownershipGate' in runner) runner.ownershipGate = gate;
+  // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned;
+  // O6: it names them in this installation's physical scope (`aura-<scope>-…`).
+  if ('ownedBy' in runner) runner.ownedBy = { systemId, scope };
   // Build/check workloads take enforced resource limits, each of them (D106, `limits.ts`); app instances don't (BT-M2).
   const featureOverrides = (): RuntimeFeatureOverrides => ({
     'build.execute': { support: 'supported' },
@@ -93,6 +135,12 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
       settingsVersion: 1,
     },
     runner,
+    // D121 O4: the guard's first check, before the lifecycle adopts or reconciles anything.
+    // D121 F6: then the shell joins this installation's existing networks (owned ones only), before any adoption.
+    async init() {
+      await guard.evaluate();
+      if (!guard.blocked()) runner.joinOwnedNetworks?.();
+    },
     capabilities: () => runner.capabilities({}),
     // App builds and provisioning run on this runtime (its `build` group, D-B).
     featureOverrides,
@@ -107,12 +155,17 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         checks.push({ id: 'tools-mode', ok: mode === 'hardlink',
           ...(mode === 'hardlink' ? {} : { detail: `tool grants are ${toolsEnforcement(mode)} (legacy symlink mode: every tool is reachable by absolute path)` }) });
       }
-      return { status: checks.every((c) => c.ok) ? 'ok' : 'degraded', checks };
+      // D121 O4: a blocking ownership guard makes the runtime unavailable (every start refused with its D105 code).
+      const own = guard.healthCheck();
+      if (own) checks.push(own);
+      return { status: guard.blocked() ? 'unavailable' : checks.every((c) => c.ok) ? 'ok' : 'degraded', checks };
     },
     endpoint: (instanceId) => runnerEndpoint(runner, instanceId),
 
-    ...(caps.survivesShellRestart ? { adoption: {
+    ...(caps.survivesShellRestart ? { adoption: gated({
       async list() {
+        // D121 O4: while the guard blocks, the survivors are unknown: nothing is adopted, reconciled or reaped.
+        if (guard.blocked()) return null;
         const raw = await runner.listOrphanRecords?.();
         if (!raw) return raw === undefined ? [] : null;
         listed = new Map(raw.map((o) => [o.instanceId, o as OrphanRecord]));
@@ -135,13 +188,13 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
       },
       measure: async (instanceId) => (await runner.measureAdopted?.(instanceId)) ?? null,
       removeAllOf: async (appId) => { await runner.killAllForApp?.(appId); },
-    } satisfies RuntimeAdoption } : {}),
+    } satisfies RuntimeAdoption, ['adopt', 'removeAllOf'], gate) } : {}),
     ...(caps.sessionExec ? { sessions: {
       // The broker's launcher pid stays in here (no PIDs at the contract).
       list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, ...r }) => r),
       end: (sessionId) => runner.endSession?.(sessionId) ?? Promise.resolve(false),
     } satisfies RuntimeSessions } : {}),
-    ...(caps.sidecars ? { workloads: {
+    ...(caps.sidecars ? { workloads: gated({
       list: async () => (runner.listSidecars ? runner.listSidecars() : []),
       remove: (ids) => { runner.removeSidecars?.(ids); },
       removeOf: (instanceId, opts = {}) => runner.reapSiblingsOf?.(instanceId, opts.keepServices ? { keep: { services: opts.keepServices } } : {}) ?? 0,
@@ -167,12 +220,12 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
           if (!runner.isolatedNetwork) throw new Error('the container runner has no instance networks');
           return runner.isolatedNetwork(instanceId);
         },
-      }, { baseImage: deps.baseImage ?? 'aura-base' }),
-    } satisfies RuntimeWorkloads } : {}),
+      }, { baseImage: deps.baseImage ?? 'aura-base', systemId }),
+    } satisfies RuntimeWorkloads, ['remove', 'removeOf', 'seed', 'create', 'start', 'attachInstance', 'destroy'], gate) } : {}),
     // The instance's own output: the engine's log (5b-2 D-X).
     ...(runner.instanceLogs ? { logs: (instanceId: string, req: RuntimeLogsRequest, onChunk: (stream: RuntimeOutputStream, data: Buffer) => void) => runner.instanceLogs!(instanceId, req, onChunk) } : {}),
     // Cross-app mounts into running containers (Phase 6 D-M): the helper bind, the mount-table verify, the root inspect.
-    ...(caps.mounts ? { mounts: containerMounts({
+    ...(caps.mounts ? { mounts: gated(containerMounts({
       canPropagateMounts: () => runner.canPropagateMounts?.() ?? { ok: false, reason: 'the container runner has no mount propagation' },
       canIdmapMounts: () => runner.canIdmapMounts?.() ?? { ok: false, reason: 'the container runner has no idmap probe' },
       idmapHelperHostPath: () => runner.idmapHelperHostPath?.() ?? null,
@@ -184,13 +237,13 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         if (!runner.toDaemonHostPath) throw new Error('the container runner has no daemon path map');
         return runner.toDaemonHostPath(p);
       },
-    }, { helperImage: deps.baseImage ?? 'aura-base' }) } : {}),
-    ...(caps.portExpose ? { endpoints: containerEndpoints(() => {
+    }, { helperImage: deps.baseImage ?? 'aura-base', systemId }), ['attach', 'detach'], gate) } : {}),
+    ...(caps.portExpose ? { endpoints: gated(containerEndpoints(() => {
       if (!runner.forwarderFacts) throw new Error('the container runner has no forwarder facts');
       return runner.forwarderFacts();
-    }) } : {}),
+    }, { systemId }), ['expose', 'remove'], gate) } : {}),
     // App builds and provisioning in a throwaway builder container (D-B; the runner's `buildApp`/`provisionApp`).
-    build: {
+    build: gated({
       // Limits: valid (`invalid-resource-limits`) and enforced, or refused before anything runs; absent: DEFAULT_BUILD_LIMITS.
       build: async ({ appId, appDir, timeoutMs, limits }) => {
         checkLimits(limits);
@@ -202,17 +255,37 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         if (!runner.provisionApp) throw new Error('the container runner has no builder');
         return runner.provisionApp(appId, appDir, runtime, { ...(onLine ? { onLine } : {}), ...(limits ? { limits } : {}) });
       },
-    } satisfies RuntimeBuild,
+    } satisfies RuntimeBuild, ['build', 'provision'], gate),
     ...(caps.hostFilesystem ? { tools: hostToolsGroup(runner, toolsMode, () => deps.toolStore?.() ?? null) } : {}),
-    ownership: containerOwnership({
-      systemId: deps.systemId ?? (() => localSystemId()),
-      ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
-      ...(deps.selfContainerId ? { self: deps.selfContainerId } : {}),
-    }),
+    ownership: {
+      ...containerOwnership({
+        systemId,
+        ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
+        self: selfId,
+      }),
+      // D121 F6: a guard that blocked at boot (or later) and clears on a tick joins this installation's networks then,
+      // before the reconciler adopts Terminals the shell could not reach otherwise (init's join was skipped). Idempotent.
+      // Throttled while verified clear (two `docker ps` per tick otherwise): a full check every
+      // GUARD_CLEAR_EVERY-th tick; a blocked (or never verified) guard is checked on every tick.
+      revalidate: async () => {
+        const wasBlocked = guard.blocked();
+        if (!wasBlocked && guard.state() === 'ok' && ++clearTicks % GUARD_CLEAR_EVERY !== 0) return null;
+        clearTicks = 0;
+        const verdict = await guard.evaluate();
+        if (wasBlocked && !guard.blocked()) runner.joinOwnedNetworks?.();
+        return verdict;
+      },
+    },
     diagnostics: containerDiagnostics({
       baseImage: deps.baseImage ?? 'aura-base',
-      // As the `cap doctor` route always named it (the compose project's app-data volume).
-      appDataVolume: () => (deps.env ?? process.env)['AURA_APP_DATA_VOLUME'] ?? 'aura_aura-app-data',
+      systemId,
+      // The runner's resolved app-data volume (override, else discovered from the shell's mounts); D121 F7: never a
+      // guessed name (it could be another installation's volume): unresolved, the probe refuses.
+      appDataVolume: () => {
+        const volume = runner.sidecarRuntime ? runner.sidecarRuntime().appDataVolume : (deps.env ?? process.env)['AURA_APP_DATA_VOLUME'];
+        if (!volume) throw new Error('the app-data volume is unknown (not discovered, AURA_APP_DATA_VOLUME not set); no fallback name is used (D121)');
+        return volume;
+      },
     }),
     ...(caps.usage ? { usage: async (req: { instanceIds: string[]; sidecarIds: string[] }) => (runner.usage ? Object.fromEntries(await runner.usage(req)) : {}) } : {}),
   };

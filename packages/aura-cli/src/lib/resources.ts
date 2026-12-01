@@ -12,7 +12,6 @@ import { color, stateColor, uptime } from './format.js';
 import { fetchState, isCapInstalled, loadRegistry, loadState } from './registry.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sidecarWorkloadName } from '@aura/core';
 
 // ─── API shapes (one copy, shared by every resource) ────────────────────────
 
@@ -146,9 +145,13 @@ export function sidecarId(s: SidecarDto): string {
   return s.service || s.id;
 }
 
-/** Does `token` name this sidecar? Accepts the ID, the container name, or `aura-<inst>--<token>`. */
+/**
+ * Does `token` name this sidecar? Accepts the ID or the container name. (D121 O6: the container name is scoped,
+ * `aura-<scope>-<inst>--<ID>`; matching the network alias `aura-<inst>--<ID>` returns with the core barrel's
+ * `sidecarWorkloadName` = names.ts `sidecarAlias`, a lead hunk.)
+ */
 export function sidecarMatches(s: SidecarDto, token: string): boolean {
-  return s.service === token || s.id === token || s.id === sidecarWorkloadName(s.parentInstanceId, token);
+  return sidecarId(s) === token || s.id === token;
 }
 
 export async function fetchSidecars(instanceId: string): Promise<SidecarDto[]> {

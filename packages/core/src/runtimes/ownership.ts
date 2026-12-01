@@ -118,6 +118,20 @@ export const ASSOCIATION_KEYS = Object.freeze({
   user: 'aura.owner',
 } as const);
 
+/**
+ * Every key a reader needs to classify a resource (ownership, then associations), in one fixed order: a runtime
+ * that lists resources with their metadata as columns (Docker `ps --format`) reads them back with
+ * `ownershipFromFields` and classifies the result (D-5), instead of trusting its list filter alone.
+ */
+export const OWNERSHIP_READ_KEYS: readonly string[] = Object.freeze([...Object.values(OWNERSHIP_KEYS), ...Object.values(ASSOCIATION_KEYS)]);
+
+/** The metadata of one resource from its values in `OWNERSHIP_READ_KEYS` order; an empty or missing value is an absent key. */
+export function ownershipFromFields(fields: ReadonlyArray<string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  OWNERSHIP_READ_KEYS.forEach((k, i) => { const v = fields[i]?.trim(); if (v) out[k] = v; });
+  return out;
+}
+
 /** Records (never selectors; annotations on Kubernetes). They stay until 8.DS moves them into kernel state. */
 export const RECORD_KEYS = Object.freeze(['aura.sidecar.spec', 'aura.port.spec'] as const);
 
@@ -341,6 +355,11 @@ export interface AdoptEvidence {
   instanceIds?: string[];
   /** User ids with this installation's Terminal networks. */
   userIds?: string[];
+  /**
+   * Where each instance id was found (`instance-record` = the kernel's live records; `runtime-dir`,
+   * `warm-pool`, `respawn-record`: persisted state under /data). Absent: `instance-record`.
+   */
+  instanceSources?: Record<string, string[]>;
 }
 
 export interface AdoptPreviewRequest {
@@ -383,7 +402,178 @@ export interface GcRequired {
   instanceIds?: string[];
   /** Exact refs the kernel protects (journals, pending operations, rollback dependencies). */
   refs?: string[];
+  /** The retention the kernel applies (platform-level configuration, OQ-1); absent: `GC_RETENTION_DEFAULTS`. */
+  retention?: GcRetention;
+  /**
+   * Why the plan is computed. Only a `reconcile` plan counts a miss for an orphaned sidecar (OQ-1: collected
+   * after `orphanSidecarMisses` consecutive reconcile misses); any other cause collects only those already past it.
+   */
+  cause?: GcCause;
 }
+
+// ─── Runtime GC (D-10, OQ-1/OQ-2, owner GC boundary 2026-11-30) ─────────────
+//
+// GC is implemented by each runtime behind this one contract (the ownership group's `gcPlan` + `gc`):
+// the runtime discovers, resolves, decides eligibility and deletes; the kernel decides WHEN (the
+// lifecycle boundaries of OQ-2, never an image timer), declares what is required (desired state,
+// pending operations, journals, rollback references), holds the retention configuration (the
+// runtime settings schema, `GC_RETENTION_FIELDS`) and audits every deletion from the result.
+// Only positively owned resources are ever deleted; foreign, ambiguous, shared and persistent ones never.
+
+/** Why a GC run happens (OQ-2 (a): lifecycle boundaries, or the owner's manual run). Every deletion carries it. */
+export const GC_CAUSES = Object.freeze(['reconcile', 'uninstall', 'build-failed', 'update-accepted', 'manual'] as const);
+export type GcCause = typeof GC_CAUSES[number];
+
+/** Retention (OQ-1 (a)). Migration temps have no value: they are required until the owner's acceptance. */
+export interface GcRetention {
+  /** Exited owned workload containers: minutes after they exited (0 = at the next run). */
+  exitedWorkloadMinutes: number;
+  /** Orphaned (running) sidecars whose instance is gone: consecutive reconcile misses before collection. */
+  orphanSidecarMisses: number;
+  /** Temps of failed builds and provisions (builder containers): hours after they exited. */
+  failedBuildTempHours: number;
+  /** Unused owned instance networks (no running member, not desired): collected at once when true. */
+  unusedNetworks: boolean;
+}
+
+export const GC_RETENTION_DEFAULTS: Readonly<GcRetention> = Object.freeze({
+  exitedWorkloadMinutes: 0, orphanSidecarMisses: 2, failedBuildTempHours: 24, unusedNetworks: true,
+});
+
+/**
+ * The retention fields every runtime with GC adds to its `settingsSchema` (the runtime settings record:
+ * Settings → Runtimes renders them, the kernel validates writes). Keys are `gc.*`-free plain names so the
+ * existing field model takes them; `retentionOf(settings)` reads them back with the defaults.
+ */
+export const GC_RETENTION_FIELDS = Object.freeze({
+  gcExitedWorkloadMinutes: { type: 'integer', title: 'GC: exited workloads kept (minutes)', minimum: 0, maximum: 525600, default: GC_RETENTION_DEFAULTS.exitedWorkloadMinutes },
+  gcOrphanSidecarMisses: { type: 'integer', title: 'GC: reconcile misses before an orphaned sidecar is collected', minimum: 1, maximum: 100, default: GC_RETENTION_DEFAULTS.orphanSidecarMisses },
+  gcFailedBuildTempHours: { type: 'integer', title: 'GC: failed build temps kept (hours)', minimum: 0, maximum: 8760, default: GC_RETENTION_DEFAULTS.failedBuildTempHours },
+  gcUnusedNetworks: { type: 'boolean', title: 'GC: collect unused instance networks', default: GC_RETENTION_DEFAULTS.unusedNetworks },
+} as const);
+
+/** The retention from a runtime's validated settings (missing or invalid fields: the default; never a guess). */
+export function retentionOf(settings: Readonly<Record<string, unknown>> | null | undefined): GcRetention {
+  const s = settings ?? {};
+  const int = (k: string, d: number, min: number) => (Number.isInteger(s[k]) && (s[k] as number) >= min ? s[k] as number : d);
+  return {
+    exitedWorkloadMinutes: int('gcExitedWorkloadMinutes', GC_RETENTION_DEFAULTS.exitedWorkloadMinutes, 0),
+    orphanSidecarMisses: int('gcOrphanSidecarMisses', GC_RETENTION_DEFAULTS.orphanSidecarMisses, 1),
+    failedBuildTempHours: int('gcFailedBuildTempHours', GC_RETENTION_DEFAULTS.failedBuildTempHours, 0),
+    unusedNetworks: typeof s['gcUnusedNetworks'] === 'boolean' ? s['gcUnusedNetworks'] as boolean : GC_RETENTION_DEFAULTS.unusedNetworks,
+  };
+}
+
+/** One GC run: the plan's requirements plus, for an owner-approved manual run, the exact plan it approved. */
+export interface GcRunRequest extends GcRequired {
+  cause: GcCause;
+  /** A manual run applies only the plan the owner saw: a changed state refuses (`runtime-gc-plan-changed`). */
+  planId?: string;
+}
+
+/** The outcome of one item (each deletion is audited with it: identity, classification, cause, result). */
+export type GcItemResult = 'deleted' | 'gone' | 'kept' | 'failed';
+
+export interface GcResultItem extends GcPlanItem {
+  /** Always `owned`: nothing else is ever in a GC plan. */
+  classification: 'owned';
+  cause: GcCause;
+  result: GcItemResult;
+  /** Why it was kept after revalidation (no longer owned, running again, …) or why the delete failed. */
+  detail?: string;
+}
+
+export interface GcResult {
+  planId: string;
+  runtime: string;
+  systemId: string;
+  guard: OwnershipGuardState;
+  cause: GcCause;
+  items: GcResultItem[];
+  /** Nothing was deleted because the run was refused (guard not ok, plan changed, another run in progress). */
+  refused?: { code: string; message: string };
+}
+
+/**
+ * The stable future permission ids of the D121 owner operations (D124): documented independent of the CLI;
+ * in alpha each resolves to the owner's authorization through the one kernel boundary (`ownerAction`), with
+ * fresh authentication as a separate requirement.
+ */
+export const RUNTIME_OWNERSHIP_PERMISSIONS = Object.freeze({
+  adopt: 'runtime.ownership.adopt',
+  gc: 'runtime.gc.run',
+  migrationAccept: 'runtime.migration.accept',
+} as const);
+
+// ─── D-4 migration acceptance (O11, OQ-11 (a), OQ-13 (a)) ─────────────────────
+//
+// The switch job (os/release/migrate-d121.mjs) writes its journal mirror and the acceptance report onto the
+// new data volume; the owner accepts EXACTLY that report through the kernel (permission
+// `runtime.migration.accept`, fresh authentication, one decision per ambiguous resource); the runtime writes
+// the acceptance record the job's `finalize` requires. Never inferred from a green report.
+
+/** The owner's per-item decision on an ambiguous resource nothing references (OQ-13 (a)). */
+export const AMBIGUOUS_DECISIONS = Object.freeze(['adopt', 'manual-removal'] as const);
+export type AmbiguousDecision = typeof AMBIGUOUS_DECISIONS[number];
+
+export interface RuntimeMigrationCheck { id: string; ok: boolean; detail: string }
+
+/** The acceptance report (completion, integrity, ownership, readiness, rollback availability + ambiguous items). */
+export interface RuntimeMigrationReport {
+  v: 1;
+  journalId: string;
+  planDigest: string;
+  inventoryId: string;
+  systemId: string;
+  release: string;
+  generatedAt: string;
+  checks: RuntimeMigrationCheck[];
+  ok: boolean;
+  ambiguous: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: string; why: string; state?: string; decisions: AmbiguousDecision[] }>;
+  /** `runtimeOwnershipDigest` of every other field: what the owner's approval binds. */
+  reportDigest: string;
+}
+
+export interface RuntimeMigrationAcceptance {
+  v: 1;
+  journalId: string;
+  planDigest: string;
+  reportDigest: string;
+  acceptedAt: string;
+  /** The real actor (D124), from the kernel's owner boundary. */
+  actor: string;
+  permission: string;
+  decisions: Record<string, AmbiguousDecision>;
+}
+
+export interface RuntimeMigrationStatus {
+  journalId: string;
+  /** The switch journal's state as mirrored (`applied`, `failed`, `rolled-back`, `finalized`, …). */
+  state: string;
+  planDigest: string;
+  steps: string[];
+  report: RuntimeMigrationReport | null;
+  acceptance: RuntimeMigrationAcceptance | null;
+}
+
+export interface RuntimeMigrationAcceptRequest {
+  journalId: string;
+  reportDigest: string;
+  decisions: Record<string, AmbiguousDecision>;
+  actor: string;
+}
+
+export const RUNTIME_MIGRATION_AUDIT = Object.freeze({
+  accepted: 'runtime.migration.accepted',
+  decision: 'runtime.migration.ambiguous-decision',
+} as const);
+
+/** The audit actions of runtime GC (kernel-written from `GcResult`). */
+export const RUNTIME_GC_AUDIT = Object.freeze({
+  deleted: 'runtime.gc.deleted',
+  failed: 'runtime.gc.failed',
+  run: 'runtime.gc.run',
+} as const);
 
 export interface GcPlanItem {
   ref: string;
@@ -407,6 +597,44 @@ export interface GcPlan {
 }
 
 /**
+ * The D-4 claim inventory (stage 1; PLAN §4.4 L1/A1, OQ-13): one read of the runtime giving the
+ * classification, the legacy claim plan (what would be adopted, with evidence), the ambiguous
+ * resources no state of this installation references (never touched; listed with identity,
+ * evidence and reason for the owner's per-item decision) and the GC dry run (what GC would delete
+ * and why). Read-only. `inventoryId` binds the A1 approval to exactly this inventory.
+ */
+export interface LegacyInventory {
+  v: 1;
+  inventoryId: string;
+  runtime: string;
+  systemId: string;
+  scope?: string;
+  /** Where the evidence came from: the running kernel's records, or persisted state read offline. */
+  basis: 'kernel' | 'offline';
+  guard: OwnershipGuard;
+  counts: Record<OwnershipClass, number>;
+  /** The `adopt --legacy` plan: its adoptable items are the claim. */
+  claim: AdoptPlan;
+  /** Ambiguous resources without evidence (OQ-13): never touched, decided per item by the owner. */
+  unreferenced: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: OwnershipReason; state?: string; why: string }>;
+  /** This installation's resources (labelled with its systemId): untouched by the claim. */
+  owned: Array<{ ref: string; name: string; kind: RuntimeResourceKind; logical?: string; state?: string }>;
+  /** Scope collisions (OQ-3): while any exists nothing is adopted. */
+  collisions: OwnershipCollision[];
+  /** Foreign resources: informational (D-5), never touched. */
+  foreign: Array<{ ref: string; name: string; kind: RuntimeResourceKind; systemId?: string; state?: string }>;
+  gc: GcPlan;
+  /** The evidence the plan was computed from (counts per source, for the report). */
+  evidence: { instances: number; users: number; sources: Record<string, number> };
+}
+
+export interface InventoryRequest {
+  evidence: AdoptEvidence;
+  required: GcRequired;
+  basis: LegacyInventory['basis'];
+}
+
+/**
  * The ownership group (feature-less, like `diagnostics`): read-only in this
  * release. Mutating mechanics (adopt apply, gc apply) join with the 8.O
  * conversion; until then a runtime omits them and callers refuse with
@@ -416,6 +644,28 @@ export interface RuntimeOwnership {
   report(): Promise<RuntimeOwnershipReport>;
   adoptPreview(req: AdoptPreviewRequest): Promise<AdoptPlan>;
   gcPlan(required: GcRequired): Promise<GcPlan>;
+  /**
+   * Collects the plan's items (D-10): revalidates each one's ownership and eligibility immediately before
+   * deleting it by its exact id; idempotent (an already gone item is `gone`); one run at a time per runtime.
+   * Absent: the runtime collects nothing (callers refuse with `feature-unsupported`).
+   */
+  gc?(req: GcRunRequest): Promise<GcResult>;
+  /** The D-4 claim inventory from one read of the runtime (read-only). Absent: the caller composes it. */
+  inventory?(req: InventoryRequest): Promise<LegacyInventory>;
+  /**
+   * D121 O4 (D-7): check the runtime's duplicate-identity / conflicting-installation guard again now and record
+   * the verdict (the lifecycle calls it on every reconcile tick; the runtime's `init()` runs the first check).
+   * Null when the check could not run (the last verified state stands). Absent: the runtime has no guard state.
+   */
+  revalidate?(): Promise<OwnershipGuard | null>;
+  /** D-4 switch journals found on this installation's data (with their report and acceptance), read-only. */
+  migrations?(): Promise<RuntimeMigrationStatus[]>;
+  /**
+   * The owner's explicit acceptance of exactly one report (O11, OQ-11 (a)): refused unless the journal is
+   * applied, the report digest is the one given and recomputes, every check passed, the guard is ok and every
+   * ambiguous item has a decision. Idempotent for the same report. The caller authorizes (D124) and audits.
+   */
+  acceptMigration?(req: RuntimeMigrationAcceptRequest): Promise<RuntimeMigrationAcceptance>;
 }
 
 /** A stable digest of plain data (sorted keys): plan ids. */
@@ -432,5 +682,64 @@ export function runtimeOwnershipDigest(value: unknown): string {
 export function countByClass(resources: readonly Pick<OwnershipResource, 'class'>[]): Record<OwnershipClass, number> {
   const out: Record<OwnershipClass, number> = { owned: 0, foreign: 0, ambiguous: 0 };
   for (const r of resources) out[r.class]++;
+  return out;
+}
+
+// ─── The kernel's side of a GC run ───────────────────────────────────────────
+//
+// WHEN and WITH WHAT, never HOW: the kernel triggers a run at a lifecycle boundary (OQ-2 (a): reconcile,
+// uninstall, a failed build, an accepted update; or the owner's manual run), declares what is required,
+// takes the retention from the runtime's settings (`retentionOf`) and audits every item of each runtime's
+// result (identity, classification, cause, result). Discovery, physical resolution, eligibility and deletion
+// are each runtime's own `gc`. No engine specifics here, no second GC framework.
+
+/** The audit port (the composition's): one entry per collected or failed item, plus one per run. */
+export type GcAudit = (action: string, outcome: 'ok' | 'failed', detail: Record<string, unknown>) => void | Promise<void>;
+
+export interface GcRunDeps {
+  /** The registered runtime modules (structural: their id and ownership group). */
+  modules: () => ReadonlyArray<{ descriptor: { id: string }; ownership?: Pick<RuntimeOwnership, 'gc'> }>;
+  /** A module's validated settings (the runtime settings record): the retention source. */
+  settingsOf: (runtimeId: string) => Readonly<Record<string, unknown>> | null;
+  audit?: GcAudit;
+  log?: (line: string) => void;
+}
+
+/**
+ * One GC run over every runtime that has a `gc` (or only `runtime`). Never throws for a runtime's
+ * failure: it is reported as that runtime's refusal, nothing else is affected.
+ */
+export async function runRuntimeGc(
+  deps: GcRunDeps, req: GcRequired & { cause: GcCause; runtime?: string; planId?: string },
+): Promise<GcResult[]> {
+  const out: GcResult[] = [];
+  for (const m of deps.modules()) {
+    const gc = m.ownership?.gc;
+    if (!gc || (req.runtime !== undefined && m.descriptor.id !== req.runtime)) continue;
+    const { runtime: _r, ...rest } = req;
+    let r: GcResult;
+    try {
+      r = await gc({ ...rest, retention: req.retention ?? retentionOf(deps.settingsOf(m.descriptor.id)) });
+    } catch (err) {
+      deps.log?.(`[runtimes] gc on ${m.descriptor.id} failed: ${(err as Error).message}`);
+      r = { planId: '', runtime: m.descriptor.id, systemId: '', guard: 'ok', cause: req.cause, items: [], refused: { code: 'runtime-unavailable', message: `runtime ${m.descriptor.id} could not run its GC` } };
+    }
+    for (const i of r.items) {
+      if (i.result !== 'deleted' && i.result !== 'failed') continue;
+      await deps.audit?.(i.result === 'deleted' ? RUNTIME_GC_AUDIT.deleted : RUNTIME_GC_AUDIT.failed, i.result === 'deleted' ? 'ok' : 'failed', {
+        runtime: r.runtime, ref: i.ref, name: i.name, kind: i.kind, ...(i.logical ? { logical: i.logical } : {}),
+        classification: i.classification, cause: i.cause, reason: i.reason, result: i.result, ...(i.detail ? { detail: i.detail } : {}), planId: r.planId,
+      });
+    }
+    const deleted = r.items.filter((i) => i.result === 'deleted').length;
+    if (deleted || r.refused || r.items.some((i) => i.result === 'failed') || req.cause === 'manual') {
+      await deps.audit?.(RUNTIME_GC_AUDIT.run, r.refused ? 'failed' : 'ok', {
+        runtime: r.runtime, cause: req.cause, planId: r.planId, guard: r.guard, deleted,
+        kept: r.items.filter((i) => i.result === 'kept').length, gone: r.items.filter((i) => i.result === 'gone').length,
+        failed: r.items.filter((i) => i.result === 'failed').length, ...(r.refused ? { refused: r.refused.code } : {}),
+      });
+    }
+    out.push(r);
+  }
   return out;
 }

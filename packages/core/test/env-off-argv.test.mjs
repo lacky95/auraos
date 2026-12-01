@@ -19,7 +19,6 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-process.env['AURA_DOCKER_NETWORK'] = 'canary-net';
 process.env['AURA_APP_DATA_VOLUME'] = 'canary_app-data';
 process.env['AURA_NODE_MODULES_VOLUME'] = 'canary_node-modules';
 process.env['AURA_SHELL_HOSTNAME'] = 'canary-shell';
@@ -75,6 +74,8 @@ const START_FIXTURES = [
 
 test('app start, build and install: no canary in any argv; the start env file carries them in order', () => {
   const runner = new ContainerRunner(opts);
+  // D121 O3: the shared network and the shell's name come from the ownership identity (its scope).
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
   for (const fx of START_FIXTURES) {
     const m = AppManifestSchema.parse({ name: 'Canary', version: '1.0.0', ...fx.manifest });
     const instanceId = `${m.id}-1`;
@@ -159,6 +160,8 @@ const SPEC = {
   devices: [], privileged: false, publish: [], volumes: [], inheritIdentity: true, inheritPermissions: true, inheritTools: true, inheritHome: true,
   seed: { command: ['init'] }, mounts: { own: true, inherit: false, exclude: [], forceRo: false },
 };
+/** D121: this installation's systemId (sidecars carry it). */
+const SYSTEM_ID = '11111111-2222-4333-8444-555555555555';
 const RT = { dataDir, appDataVolume: 'appvol', network: 'aura-net', osApiBase: 'http://aura-shell:3000', shellHostname: 'aura-shell',
   systemTree: { kind: 'checkout', hostRoot: '/ws', nodeModulesVolume: 'nm' }, toolsMode: 'symlink' };
 const CREATE = {
@@ -168,12 +171,12 @@ const CREATE = {
 
 test('OS sidecar create, seed and exec: no canary in any argv; each env file is 0600 and gone after the call', async (t) => {
   const calls = fakeDocker(t);
-  const built = await sidecarCreateArgs(CREATE, RT, { mountRootSubpath: (c) => `aura/mounts/${c}`, baseImage: 'aura-base' });
+  const built = await sidecarCreateArgs(CREATE, RT, { mountRootSubpath: (c) => `aura/mounts/${c}`, baseImage: 'aura-base', systemId: SYSTEM_ID });
   assertNoCanary(built.args, 'sidecarCreateArgs');
   assert.deepEqual(built.envFile.map((l) => l.slice(0, l.indexOf('='))),
     ['API_KEY', 'PROXY', 'HOME', 'AURA_APP_ID', 'AURA_INSTANCE_ID', 'AURA_SIDECAR_NAME', 'AURA_OS_URL', 'OS_API_BASE', 'AURA_SHELL_HOSTNAME', 'AURA_INSTANCE_TOKEN']);
 
-  const ops = containerSidecars({ sidecarRuntime: () => RT, mountRootSubpath: (c) => `aura/mounts/${c}`, isolatedNetwork: (id) => `aura-inst-${id}` }, { baseImage: 'aura-base' });
+  const ops = containerSidecars({ sidecarRuntime: () => RT, mountRootSubpath: (c) => `aura/mounts/${c}`, isolatedNetwork: (id) => `aura-inst-${id}` }, { baseImage: 'aura-base', systemId: () => SYSTEM_ID });
   await ops.create(CREATE);
   await ops.seed({ instanceId: CREATE.instanceId, spec: SPEC, env: { API_KEY: SECRET, AURA_INSTANCE_TOKEN: TOKEN } });
   await ops.run('aura-io.canary.app-1--box', { argv: ['echo'], env: { API_KEY: SECRET, T: TOKEN } });

@@ -20,6 +20,9 @@ export const SIDECAR_PS_FORMAT =
   // sidecars their template and the sidecar that spawned them.
   '\t{{.Label "aura.managed"}}\t{{.Label "aura.sidecar.template"}}\t{{.Label "aura.sidecar.owner"}}';
 
+/** How many columns SIDECAR_PS_FORMAT has (D121: the ownership columns follow them). */
+export const SIDECAR_PS_COLUMNS = SIDECAR_PS_FORMAT.split('\t').length;
+
 /** `docker stats` Go template. */
 export const USAGE_STATS_FORMAT = '{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}';
 
@@ -37,7 +40,9 @@ function mapDockerState(state: string): SidecarState {
 }
 
 /**
- * Parse `docker ps -a --filter label=aura.parent --format SIDECAR_PS_FORMAT`.
+ * Parse `docker ps -a --format SIDECAR_PS_FORMAT` rows (the container runner
+ * lists this installation's own sidecars only and drops the ownership columns
+ * first, D121 F2).
  * Skips MountManager's throwaway helpers (`aura.mount=1`): they share the
  * `aura.parent` label but are OS plumbing, not app sidecars.
  */
