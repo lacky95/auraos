@@ -455,9 +455,29 @@ function initLocal(host: Host) {
 // a `show` event navigates like the address bar and is acknowledged; the
 // server falls back to reloading the window when no page answers. The page
 // also says when it was used, which picks the window "reuse" means.
+// This window's activity: the runtime bootstrap's, else the window URL's
+// `_aura_activity` (the App Host turns it into the identity header), else the
+// one the server put into the engine frame's name (index.astro FRAME_NAME);
+// the bootstrap can arrive after this module runs.
+function ownActivityId(): string | null {
+  const rt = appHostRuntime()?.activityId;
+  if (rt) return rt;
+  const fromUrl = new URLSearchParams(window.location.search).get('_aura_activity');
+  if (fromUrl && /#a\d+$/.test(fromUrl)) return fromUrl;
+  try {
+    const n = JSON.parse((document.getElementById('engine') as HTMLIFrameElement).name) as { activityId?: unknown };
+    return typeof n.activityId === 'string' && n.activityId ? n.activityId : null;
+  } catch { return null; }
+}
+
 function initChannel(host: Host) {
-  const activity = appHostRuntime()?.activityId;
-  if (!activity || typeof EventSource === 'undefined') return;
+  if (typeof EventSource === 'undefined') return;
+  const activity = ownActivityId();
+  if (!activity) {
+    if (document.readyState !== 'complete') window.addEventListener('load', () => initChannel(host), { once: true });
+    else console.warn('[webviewer] no activity id: MCP "reuse" reloads this window instead');
+    return;
+  }
   const post = (body: Record<string, unknown>) =>
     fetch('api/channel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ activity, ...body }), keepalive: true })
       .catch(() => {});
@@ -471,6 +491,7 @@ function initChannel(host: Host) {
   });
   let last = 0;
   const used = () => { const now = Date.now(); if (now - last > 5000) { last = now; void post({}); } };
+  es.addEventListener('error', () => console.warn('[webviewer] page channel interrupted (EventSource retries)'));
   window.addEventListener('focus', used);
   window.addEventListener('pointerdown', used, { capture: true });
   host.onUrlChange(() => used());
