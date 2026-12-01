@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,24 @@ test('the launcher accepts the new shapes enterSpec builds and refuses what brea
     const r = check(input);
     assert.equal(r.status, 125, `${why}: ${r.stdout}${r.stderr}`);
   }
+});
+
+test('a master mask that is a symlink hides what it resolves to; a link into an earlier mask (or nowhere) covers nothing', () => {
+  // vm5 2a2d473f: the master's /run/context is ContextStore's link to /data/context/system; the helper refused it, so
+  // no master session opened (rc 125). Hiding the resolved target hides exactly what the link reaches.
+  const dir = mkdtempSync(join(tmpdir(), 'd116-mask-'));
+  mkdirSync(join(dir, 'data', 'context', 'system'), { recursive: true });
+  symlinkSync(join(dir, 'data', 'context', 'system'), join(dir, 'context'));
+  symlinkSync(join(dir, 'gone'), join(dir, 'dangling'));
+  writeFileSync(join(dir, 'file'), '');
+  const r = spawnSync(helper, ['mask-targets', join(dir, 'context'), join(dir, 'dangling'), join(dir, 'file'), join(dir, 'missing')], { encoding: 'utf-8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n'), [
+    `${join(dir, 'context')} -> ${join(dir, 'data', 'context', 'system')}`,
+    `${join(dir, 'dangling')} -> (nothing)`,
+    `${join(dir, 'file')} -> ${join(dir, 'file')}`,
+    `${join(dir, 'missing')} -> (nothing)`,
+  ]);
 });
 
 // ─── §8: shared-instance mutual exclusion ────────────────────────────────

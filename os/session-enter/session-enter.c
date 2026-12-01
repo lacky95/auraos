@@ -746,13 +746,29 @@ static void ro_tree(const char *path) {
   close(target);
 }
 
+/*
+ * What hiding `path` must cover, in the session's own mount namespace: the path itself, or, when it (or a directory
+ * on the way) is a symlink, what it resolves to now (a mount always lands on the resolved target, so the target is
+ * what gets hidden; e.g. the master's /run/context -> /data/context/system, /var/run -> /run). Returns a malloc'd
+ * path, or NULL when nothing is reachable there (missing, or a link into what an earlier mask already covered).
+ */
+static char *mask_target(const char *path) {
+  char *real = realpath(path, NULL);
+  if (!real) { if (errno == ENOENT || errno == ENOTDIR) return NULL; die("resolve the masked path %s", path); }
+  return real;
+}
+
 /* Hide one path in the session (D116 §6): an empty read-only tmpfs over a directory, /dev/null over anything else. */
 static void hide_path(const char *path) {
+  char *real = mask_target(path);
+  if (!real) return;
   struct stat st;
-  if (lstat(path, &st) < 0) { if (errno == ENOENT) return; die("%s", path); }
-  if (S_ISLNK(st.st_mode)) { errno = 0; die("a masked path is a symlink: %s", path); }
-  if (S_ISDIR(st.st_mode)) tmpfs_on(path, "0555", 0, 0, "4k", 1);
-  else bind_ro("/dev/null", path, 0);
+  if (lstat(real, &st) < 0) { if (errno == ENOENT) { free(real); return; } die("%s", real); }
+  /* realpath resolved every link; one appearing now is a race: fail closed. */
+  if (S_ISLNK(st.st_mode)) { errno = 0; die("a masked path changed while it was resolved: %s", path); }
+  if (S_ISDIR(st.st_mode)) tmpfs_on(real, "0555", 0, 0, "4k", 1);
+  else bind_ro("/dev/null", real, 0);
+  free(real);
 }
 
 static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
@@ -1607,6 +1623,11 @@ int main(int argc, char **argv) {
       !sp.master ? "target" : sp.own_net ? "none" : "outbound");
     return 0;
   }
+  if (argc >= 3 && !strcmp(argv[1], "mask-targets")) {
+    /* What a master session's masks would cover in this mount namespace, in order (tests, diagnose); touches nothing. */
+    for (int i = 2; i < argc; i++) { char *r = mask_target(argv[i]); printf("%s -> %s\n", argv[i], r ? r : "(nothing)"); free(r); }
+    return 0;
+  }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
   if (argc >= 2 && !strcmp(argv[1], "terminate")) return cmd_end(argc - 2, argv + 2, 2);
   if (argc >= 2 && !strcmp(argv[1], "reap")) return cmd_end(argc - 2, argv + 2, 1);
@@ -1615,6 +1636,6 @@ int main(int argc, char **argv) {
     if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
     return cmd_attach(argv[2]);
   }
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | mask-targets <path>... | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }
