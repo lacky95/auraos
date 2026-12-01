@@ -281,7 +281,10 @@ export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeS
   if (secretsSub) mounts.push(vol('/run/aura-build', secretsSub, true));
   return throwawayArgs({
     name, image, network, limits: limits ?? RELEASE_BUILD_LIMITS, workdir: '/workspace', mounts,
-    env: { HOME: '/tmp', npm_config_store_dir: '/pnpm-store', ...env }, entrypoint: 'sh',
+    // npm_config_nodedir: node-gyp (node-pty has no linux prebuild) compiles against the image's own Node headers.
+    // Without it, it downloads the headers tarball and extracts it as root, which `--cap-drop ALL` refuses
+    // (fchown EPERM): every build on a fresh pnpm store failed at deps (D121 dry-run sample, vm2 2026-12-01).
+    env: { HOME: '/tmp', npm_config_store_dir: '/pnpm-store', npm_config_nodedir: '/usr/local', ...env }, entrypoint: 'sh',
   });
 }
 
