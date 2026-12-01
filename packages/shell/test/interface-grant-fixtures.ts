@@ -20,9 +20,11 @@ export function world() {
     'com.aura.terminal': { id: 'com.aura.terminal', provides: [{ name: 'terminal', kind: 'http/mcp', address: '/mcp/terminal' }], consumes: [] },
     [CONSUMER]: { id: CONSUMER, provides: [], consumes: [{ name: 'shell', kind: 'http/mcp', appId: SHELL }, { name: 'terminal', kind: 'http/mcp', appId: 'com.aura.terminal' }] },
     'com.other.app': { id: 'com.other.app', provides: [], consumes: [{ name: 'shell', kind: 'http/mcp', appId: SHELL }] },
+    // IR-3: the Console (the owner's collected logs) is a protected target like the owner agents.
+    'com.aura.console': { id: 'com.aura.console', provides: [], consumes: [] },
   };
-  const scopes: Record<string, string> = { [SHELL]: 'system', 'com.aura.terminal': 'system', [CONSUMER]: 'user', 'com.other.app': 'user' };
-  const installations: Record<string, string | null> = { [SHELL]: 'inst-p1', 'com.aura.terminal': 'inst-t1', [CONSUMER]: 'inst-c1', 'com.other.app': 'inst-o1' };
+  const scopes: Record<string, string> = { [SHELL]: 'system', 'com.aura.terminal': 'system', [CONSUMER]: 'user', 'com.other.app': 'user', 'com.aura.console': 'system' };
+  const installations: Record<string, string | null> = { [SHELL]: 'inst-p1', 'com.aura.terminal': 'inst-t1', [CONSUMER]: 'inst-c1', 'com.other.app': 'inst-o1', 'com.aura.console': 'inst-k1' };
   const instances: Record<string, { appId: string; instanceId: string; owner?: string; inPool?: boolean; sandbox?: string }> = {
     [`${SHELL}-1`]: { appId: SHELL, instanceId: `${SHELL}-1`, owner: 'default', sandbox: 'container' },
     'com.aura.terminal-1': { appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', owner: 'default', sandbox: 'container' },
@@ -65,7 +67,7 @@ export function world() {
     grants: { get: async (s, permission, scope) => records.get(keyOf(s.id, permission, (scope as { id: string }).id)) ?? null },
     mgr: mgr as unknown as InterfaceGrantDeps['mgr'],
   };
-  const declared: Record<string, string[]> = { [CONSUMER]: ['system.notifications'], 'com.other.app': [], [SHELL]: ['system.notifications'], 'com.aura.terminal': [] };
+  const declared: Record<string, string[]> = { [CONSUMER]: ['system.notifications'], 'com.other.app': [], [SHELL]: ['system.notifications'], 'com.aura.terminal': [], 'com.aura.console': [] };
   const authorizer = new Authorizer({
     grants: { get: async () => null } as never,
     declared: (id: string) => declared[id],
