@@ -361,9 +361,12 @@ export async function interfaceGrantStatus(request: Request, deps: InterfaceGran
 
 /** Why an approve with choices is refused, as the dialog shows it. */
 export class InterfaceGrantApplyError extends Error {
+  /** The server-built sentence the dialog shows (never a caught error's text; D105 errors/raw-error). */
+  readonly text: string;
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
     this.name = 'InterfaceGrantApplyError';
+    this.text = message;
   }
 }
 

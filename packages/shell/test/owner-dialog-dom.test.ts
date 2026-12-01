@@ -652,7 +652,7 @@ test('D109 AF2: the requester\'s summary is safe Markdown in its own box below t
     action: 'app.create', class: 'forced',
     display: { title: 'CREATE THE APP NOTES', details: ['App: com.example.notes'], requestedBy: 'Terminal', explanation: { format: 'markdown', text: corpus } },
   });
-  await serve(view);
+  const at = await serve(view);
   const box = $('aura-owner-password-explanation');
   const body = $('aura-owner-password-explanation-body');
   assert.equal(box.hidden, false);
@@ -673,14 +673,17 @@ test('D109 AF2: the requester\'s summary is safe Markdown in its own box below t
   assert.ok(changes.compareDocumentPosition(box as never) & 4, 'below the facts');
   assert.equal(box.contains(approve as never) || box.contains(cancel as never), false);
   assert.match(styles, /#aura-owner-password-explanation-body \{[^}]*max-height: 12em; overflow: auto;/);
+  // D112: keys answer only after the keyboard guard (3 s).
+  await guardsOver(at);
   key('Escape');
   await closed();
   decisions.splice(0);
   // The next request without one hides the box and clears it.
   const plain = approval();
-  await serve(plain);
+  const at2 = await serve(plain);
   assert.equal(box.hidden, true);
   assert.equal(body.childNodes.length, 0);
+  await guardsOver(at2);
   key('Escape');
   await closed();
   decisions.splice(0);

@@ -115,6 +115,7 @@ test('Phase 5 entries (D64): the runtimes record and the aura-root switch (J.6: 
  * id in the new entry's `aliases`. Adding an id adds it here.
  */
 const GOLDEN_IDS = [
+  'interface-grants', // D112 (R1.1 merged into R3)
   'fresh-auth-require-https', 'password-policy', 'access-enforce', 'lifecycle-strict', 'relay-strict',
   'terminal-root-transition', 'host-policy', 'desktop-hosts', 'trusted-proxies', 'system-mode', 'shell-mode',
   'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
@@ -166,7 +167,8 @@ test('D117 baselines: the secure value, the fail-closed value and the open defau
   // Q3/RQ2: fail closed is the strictest value, also for the recovery-relevant controls.
   for (const [id, want] of [['access-enforce', 'enforce'], ['lifecycle-strict', 'strict'], ['relay-strict', 'strict'],
     ['host-policy', 'enforce'], ['system-mode', 'normal'], ['aura-root', 'disabled'], ['fresh-auth-require-https', true],
-    ['update-channel', 'signed'], ['infra-public-fallback', 'deny'], ['app-root-execution', 'refuse'], ['proot-host', false]]) {
+    ['update-channel', 'signed'], ['infra-public-fallback', 'deny'], ['app-root-execution', 'refuse'], ['proot-host', false],
+    ['interface-grants', false]]) {
     assert.deepEqual(failClosedValue(by(id)), want, `${id}: failClosed`);
   }
   // OD3: infra-proxy has no registry fail-closed value; D94 derives it (infra/validated.ts).
@@ -177,7 +179,7 @@ test('D117 baselines: the secure value, the fail-closed value and the open defau
   assert.equal(by('app-root-execution').secure, 'approve');
   // Q1: the intentionally open defaults, each with its decision.
   const open = SECURITY_OPTIONS.filter((o) => o.openByDecision).map((o) => [o.id, o.openByDecision.decision]);
-  assert.deepEqual(open, [['fresh-auth-require-https', 'D63'], ['aura-root', 'D55'], ['infra-public-fallback', 'D94'], ['terminal.type-review', 'D29']]);
+  assert.deepEqual(open, [['interface-grants', 'D112'], ['fresh-auth-require-https', 'D63'], ['aura-root', 'D55'], ['infra-public-fallback', 'D94'], ['terminal.type-review', 'D29']]);
   // access-enforce: the order drives "env only tightens" (Q4).
   assert.deepEqual([...securityOrder(by('access-enforce'))], ['off', 'report', 'enforce']);
   // D26 is superseded: the access profile says so.

@@ -132,7 +132,7 @@ async function prepareGrant(
   try {
     return await deps.interfaceGrants.prepare(record, choice);
   } catch (err) {
-    if (err instanceof InterfaceGrantApplyError) return json({ error: err.code, message: err.message }, err.status);
+    if (err instanceof InterfaceGrantApplyError) return json({ error: err.code, message: err.text }, err.status);
     return json({ error: 'grant-failed' }, 500);
   }
 }
