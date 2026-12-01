@@ -647,7 +647,7 @@ export class LifecycleEngine {
     for (const p of this.sidecarParking.list()) required.add(p.instanceId);
     await runRuntimeGc({
       modules: () => this.runtimes.list(),
-      settingsOf: (id) => this.runtimes.settingsOf(id, record),
+      settingsOf: (id) => { try { return this.runtimes.settingsOf(id, record); } catch { return null; } },
       audit: (action, outcome, detail) => {
         void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${String(detail['runtime'] ?? '')}`, outcome, detail })
           .catch(() => undefined);

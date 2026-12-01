@@ -21,7 +21,7 @@ function fakes() {
   const root = join(ROOT, `c${++n}`);
   mkdirSync(root);
   const f = {
-    root, apps: new Map(), instances: new Map(), tools: new Map(), sidecarRefreshes: [], builds: [], builderLimits: [],
+    root, apps: new Map(), instances: new Map(), tools: new Map(), sidecarRefreshes: [], gc: [], builds: [], builderLimits: [],
     adoption: { pending: false }, hold: null, refuse: null, result: { ok: true, output: '' },
   };
   const run = (op) => async (req) => {
@@ -64,6 +64,7 @@ function fakes() {
       },
       refreshSidecarTools: (id) => { f.sidecarRefreshes.push(id); },
       adoptionPending: () => f.adoption.pending,
+      collectGarbage: async (cause) => { f.gc.push(cause); },
     },
     paths: { toolchainDir: join(root, 'toolchain'), baseRootfs: join(root, 'rootfs'), dataDir: join(root, 'data') },
   };

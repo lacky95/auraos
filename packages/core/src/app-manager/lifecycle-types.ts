@@ -16,6 +16,7 @@ import type { RuntimeDiagnostics, RuntimeFeature, RuntimeOrphanProcess, RuntimeT
 import type { MigrationApp, MigrationReport } from '../runtimes/migrateLegacy.js';
 import type { ResolvedRuntime } from '../runtimes/registry.js';
 import type { RespawnEntry } from '../runtimes/respawn.js';
+import type { GcCause } from '../runtimes/ownership.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ResolvedHome } from '../homes/types.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
@@ -82,6 +83,8 @@ export interface InstanceLifecycle {
   stopAll(appId: string, opts?: { reason?: StopReason }): Promise<void>;
   markUninstalling(appId: string, on: boolean): void;
   killAllForApp(appId: string): Promise<void>;
+  /** D121 O10 (OQ-2): one runtime GC run at a lifecycle boundary (boot, uninstall, failed build, accepted update). Never throws. */
+  collectGarbage(cause: GcCause, refs?: string[]): Promise<void>;
   forceKill(instanceId: string): void;
   pause(instanceId: string): Promise<void>;
   resume(instanceId: string): Promise<void>;

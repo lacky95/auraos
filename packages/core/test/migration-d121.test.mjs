@@ -215,6 +215,25 @@ test('D121 O11 run: quiesce → copy+verify → retag → project → first boot
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('D121 O11 quiesce shell-first (PLAN O11-Q): the respawn record the recreate uses holds EVERY claimed workload that ran, even one the kernel dropped', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  // The kernel's frozen record lost io.x.b-2 (a reconcile drop before the freeze) and holds another, unclaimed entry.
+  mkdirSync(join(dir, 'aura'), { recursive: true });
+  writeFileSync(join(dir, 'aura/runtime-respawn.json'), JSON.stringify({ v: 1, entries: [
+    { installationId: null, appId: 'io.x.a', formerInstanceId: 'io.x.a-1', state: 'started' },
+    { installationId: null, appId: 'io.y.keep', formerInstanceId: 'io.y.keep-1', state: 'started' },
+  ] }));
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j.state, 'applied');
+  assert.equal(j.steps[0].id, 'quiesce');
+  const ran = j.steps[0].pre.workloads.filter((w) => w.running).map((w) => w.id);
+  const ids = JSON.parse(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.get('aura/runtime-respawn.json')).entries.map((e) => e.formerInstanceId);
+  for (const w of made.plan?.workloads ?? []) if (w.kind === 'instance' && !w.pool && ran.includes(w.id)) assert.ok(ids.includes(w.instanceId), `${w.instanceId} in the respawn record`);
+  assert.deepEqual([...new Set(ids)].sort(), ['io.x.a-1', 'io.x.b-2', 'io.y.keep-1'], 'every claimed instance that ran once, the kernel\'s other entries kept');
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('D121 O11 crash injection: a crash at EVERY docker call (failed or mid-step) → resume reaches the same end state', async () => {
   const ref = legacy();
   const r = setup(ref);

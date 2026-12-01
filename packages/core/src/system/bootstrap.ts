@@ -163,6 +163,9 @@ export function bootSystem(options: BootOptions): SystemHandle {
       state.status.acceptingWrites = true;
       state.status.acceptingWritesAt = now();
       save(state);
+      // D121 O10 (OQ-2): an accepted update (a held release's writes accepted) is a GC boundary.
+      void Promise.resolve().then(() => getAppManager().collectGarbage('update-accepted'))
+        .catch((err: unknown) => console.warn(`[system] runtime gc after the accepted update failed: ${(err as Error).message}`));
     },
     // D4: the one `aura-base` image of this process (was BaseImage's own globalThis pin).
     baseImage: new BaseImage({ dataDir }),

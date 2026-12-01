@@ -105,6 +105,8 @@ export function buildsContractCases(factory, fakes, { runtimeBuilder, events, ga
     assert.deepEqual(f.builds.map((b) => [b.op, b.appId, b.limits]), [['build', APP, LIMITS]]);
     assert.deepEqual(f.builderLimits, [LIMITS]);
     assert.deepEqual(seen.list, [{ appId: APP, phase: 'start' }, { appId: APP, phase: 'failed' }]);
+    // D121 O10 (OQ-2): a failed build is a GC boundary (once).
+    assert.deepEqual(f.gc, ['build-failed']);
     // State stays inside the app dir: the staging dir is discarded after the build, nothing else under dist.
     assert.deepEqual(readdirSync(join(f.apps.get(APP).appDir, 'dist')), []);
   });

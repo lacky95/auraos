@@ -51,6 +51,21 @@ function engineOver(runtimes) {
   return engine;
 }
 
+contractCase('gc-boundaries', 'D121 O10 (OQ-2): collectGarbage runs each runtime gc once with the cause and the required instances; nothing while adoption is pending', async () => {
+  const module = mockProvider();
+  const calls = [];
+  module.ownership = { ...(module.ownership ?? {}), gc: async (req) => { calls.push(req); return { planId: 'p', runtime: module.descriptor.id, systemId: 's', guard: 'ok', cause: req.cause, items: [], refused: null }; } };
+  const engine = engineOver([module]);
+  for (const cause of ['reconcile', 'uninstall', 'build-failed', 'update-accepted']) await engine.collectGarbage(cause, cause === 'update-accepted' ? ['journal:x'] : []);
+  assert.deepEqual(calls.map((c) => c.cause), ['reconcile', 'uninstall', 'build-failed', 'update-accepted']);
+  assert.deepEqual(calls[0].instanceIds, []);
+  assert.deepEqual(calls[3].refs, ['journal:x']);
+  assert.ok(calls.every((c) => c.retention && typeof c.retention === 'object'), 'retention from the settings (defaults)');
+  engine.adoptionPending = true;
+  await engine.collectGarbage('reconcile');
+  assert.equal(calls.length, 4, 'survivors unknown: no GC');
+});
+
 const survivor = (instanceId, extra = {}) => ({ instanceId, appId: instanceId.replace(/-\d+$/, ''), port: 0, ref: `urn:test:${instanceId}`, tokenNonce: `n-${instanceId}`, ...extra });
 
 contractCase('adopt-listed-only', 'adoption: exactly the survivors RuntimeAdoption.list() returns become instances (owned-only contract)', async () => {

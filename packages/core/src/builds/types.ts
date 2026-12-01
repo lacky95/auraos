@@ -21,6 +21,7 @@ import type { ServeState } from './appBuild.js';
 import type { InstanceLookupPort } from '../app-manager/lifecycle-types.js';
 import type { RuntimeBuild, RuntimeOperationResult, RuntimeTools, ResourceLimits } from '../runtimes/ari.js';
 import type { ScopedManifest } from '../scopes/types.js';
+import type { GcCause } from '../runtimes/ownership.js';
 import type { AppManifest } from '../types/manifest.js';
 
 export const BUILD_ERROR_CODES = ['app-not-found', 'capability-missing', 'build-failed', 'provisioning-failed', 'production-build-missing'] as const;
@@ -82,6 +83,8 @@ export interface BuildLifecyclePort extends InstanceLookupPort {
   refreshSidecarTools(instanceId: string): void;
   /** The boot adoption scan is pending: survivors of the last shell are unknown. */
   adoptionPending(): boolean;
+  /** D121 O10 (OQ-2): the runtime GC at a lifecycle boundary (here: after a failed build). Never throws. */
+  collectGarbage(cause: GcCause): Promise<void>;
 }
 
 /** The catalog as the builds region reads it (registry manifests carry `appDir`). */

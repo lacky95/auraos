@@ -1,3 +1,4 @@
+import type { GcCause } from '../runtimes/ownership.js';
 import type { SourceModeInfo } from './contracts.js';
 import type { InstallOrigin } from '../nexus/RegistryAuth.js';
 import type { PullCredential } from '../nexus/types.js';
@@ -153,6 +154,7 @@ export class AppManager {
   async stopAll(appId: string, opts: { reason?: StopReason } = {}): Promise<void> { return this.lifecycle.stopAll(appId, opts); }
   markUninstalling(appId: string, on: boolean): void { return this.lifecycle.markUninstalling(appId, on); }
   async killAllForApp(appId: string): Promise<void> { return this.lifecycle.killAllForApp(appId); }
+  async collectGarbage(cause: GcCause, refs: string[] = []): Promise<void> { return this.lifecycle.collectGarbage(cause, refs); }
   forceKill(instanceId: string): void { return this.lifecycle.forceKill(instanceId); }
   async pause(instanceId: string): Promise<void> { return this.lifecycle.pause(instanceId); }
   async resume(instanceId: string): Promise<void> { return this.lifecycle.resume(instanceId); }

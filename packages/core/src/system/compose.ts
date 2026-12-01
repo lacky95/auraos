@@ -606,6 +606,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
       toolsOf: (id) => lifecycle.moduleOf(id).tools,
       refreshSidecarTools: (id) => mgr().osSidecars.refreshTools(id),
       adoptionPending: () => lifecycle.adoptionPending,
+      collectGarbage: (cause) => lifecycle.collectGarbage(cause),
     },
     paths: { toolchainDir: opts.toolchainDir, baseRootfs: opts.baseRootfs, dataDir: opts.dataDir },
   });
