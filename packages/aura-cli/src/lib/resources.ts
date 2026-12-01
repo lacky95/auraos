@@ -7,6 +7,7 @@
  * it. The verbs themselves stay thin — anything that mutates is delegated to
  * the existing commands (see commands/verbs.ts), so this file only READS.
  */
+import { sidecarWorkloadName } from '@aura/core';
 import { api } from './client.js';
 import { color, stateColor, uptime } from './format.js';
 import { fetchState, isCapInstalled, loadRegistry, loadState } from './registry.js';
@@ -151,7 +152,7 @@ export function sidecarId(s: SidecarDto): string {
  * `sidecarWorkloadName` = names.ts `sidecarAlias`, a lead hunk.)
  */
 export function sidecarMatches(s: SidecarDto, token: string): boolean {
-  return sidecarId(s) === token || s.id === token;
+  return sidecarId(s) === token || s.id === token || token === sidecarWorkloadName(s.parentInstanceId, sidecarId(s));
 }
 
 export async function fetchSidecars(instanceId: string): Promise<SidecarDto[]> {

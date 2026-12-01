@@ -121,6 +121,7 @@ test('sidecar IDs: service label, else container name; matches the scoped contai
   assert.equal(sidecarId(sc({ id: 'hermes-6a6c', service: '' })), 'hermes-6a6c');
   assert.ok(sidecarMatches(sc({}), 'runtime'));
   assert.ok(sidecarMatches(sc({}), 'aura-1a2b3c4d-io.lakner.hermes--runtime'), 'the scoped container name');
+  assert.ok(sidecarMatches(sc({}), 'aura-io.lakner.hermes--runtime'), 'the network alias');
   assert.ok(sidecarMatches(sc({ id: 'hermes-6a6c', service: '' }), 'hermes-6a6c'), 'a raw container by its name');
   assert.ok(!sidecarMatches(sc({}), 'db'));
   assert.ok(!sidecarMatches(sc({}), 'aura-io.lakner.hermes--db'));
