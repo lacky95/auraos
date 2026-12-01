@@ -14,10 +14,23 @@ const SCRIPT = join(ROOT, 'os/developer-env.sh');
 const tmp = () => mkdtempSync(join(tmpdir(), 'aura-devenv-'));
 
 /** A fake docker: `bindings` lines (`3000/tcp|<HostIp>|<HostPort>`) and the container env; none = no container. */
-function fakeDocker({ bindings = ['3000/tcp||3000', '3000/tcp|::|3000'], env = ['PATH=/usr/bin', 'SECRET_TOKEN=do-not-print', 'AURA_USE_PROOT=true'], exists = true } = {}) {
+/** `labelled`: { systemId: [names] } = containers labelled as that installation's shell (D121); `inspected`
+ *  records which container each inspect asked for. */
+function fakeDocker({ bindings = ['3000/tcp||3000', '3000/tcp|::|3000'], env = ['PATH=/usr/bin', 'SECRET_TOKEN=do-not-print', 'AURA_USE_PROOT=true'], exists = true, labelled = {} } = {}) {
   const bin = tmp();
+  const ls = Object.entries(labelled).map(([sid, names]) =>
+    `  *label=aura.managed-by=auraos*label=aura.kind=shell*label=aura.system-id=${sid}*) printf '%s\\n' ${names.map((n) => `'${n}'`).join(' ')} ;;`).join('\n');
   writeFileSync(join(bin, 'docker'), `#!/bin/sh
+case "$*" in
+  'container ls '*)
+    case "$*" in
+${ls}
+    esac
+    exit 0 ;;
+esac
 [ ${exists ? 1 : 0} = 1 ] || exit 1
+for a; do last=$a; done
+echo "$last" >> ${JSON.stringify(join(bin, 'inspected'))}
 case "$*" in
   *PortBindings*) printf '%s\\n' ${bindings.map((b) => `'${b}'`).join(' ')} ;;
   *Config.Env*) printf '%s\\n' ${env.map((e) => `'${e}'`).join(' ')} ;;
@@ -74,6 +87,36 @@ test('record refuses when it cannot tell: no container, an ambiguous or IPv6-onl
     assert.match(r.out, re);
     assert.equal(existsSync(join(dir, '.env')), false, 'nothing written');
   }
+});
+
+test('record on a D121 scoped install reads the shell labelled for this system id (aura-shell is only its DNS alias)', () => {
+  const dir = tmp();
+  writeFileSync(join(dir, '.env'), 'AURA_SCOPE=1a2b3c4d\nAURA_SYSTEM_ID=sys-a\n');
+  const bin = fakeDocker({ labelled: { 'sys-a': ['aura-1a2b3c4d-shell'], 'sys-b': ['aura-99999999-shell'] } });
+  const r = run(['record', '--dir', dir], { bin });
+  assert.equal(r.status, 0, r.out);
+  assert.match(envOf(dir), /recorded from the running container aura-1a2b3c4d-shell:/);
+  assert.deepEqual([...new Set(readFileSync(join(bin, 'inspected'), 'utf8').trim().split('\n'))], ['aura-1a2b3c4d-shell'], 'never another installation\'s shell');
+  // An install from before D121: its identity was just written, the running shell is not labelled yet.
+  const d2 = tmp();
+  writeFileSync(join(d2, '.env'), 'AURA_SYSTEM_ID=sys-new\n');
+  const b2 = fakeDocker({ labelled: { 'sys-a': ['aura-1a2b3c4d-shell'] } });
+  assert.equal(run(['record', '--dir', d2], { bin: b2 }).status, 0);
+  assert.match(envOf(d2), /recorded from the running container aura-shell:/);
+  // --container still wins.
+  const d3 = tmp();
+  writeFileSync(join(d3, '.env'), 'AURA_SYSTEM_ID=sys-a\n');
+  assert.equal(run(['record', '--dir', d3, '--container', 'my-shell'], { bin }).status, 0);
+  assert.match(envOf(d3), /recorded from the running container my-shell:/);
+});
+
+test('record refuses when two containers are labelled as the shell of the same system (never guesses)', () => {
+  const dir = tmp();
+  writeFileSync(join(dir, '.env'), 'AURA_SYSTEM_ID=sys-a\n');
+  const r = run(['record', '--dir', dir], { bin: fakeDocker({ labelled: { 'sys-a': ['aura-1a2b3c4d-shell', 'aura-5e6f7a8b-shell'] } }) });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /more than one container is labelled as the shell of system sys-a .*name it with --container/);
+  assert.doesNotMatch(envOf(dir), /AURA_BIND|AURA_PROOT_HOST/, 'nothing recorded');
 });
 
 test('write: a fresh install records its choice; a recorded value is never changed silently; invalid values refused', () => {
