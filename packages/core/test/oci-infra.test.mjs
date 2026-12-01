@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { BUILDER_TOOLS, provisionBuilderTools } from '../dist/builds/provisioning.js';
 import { IMAGE_TOOLS, MY_TOOLS_PATH, healImageTools, toolchainMirrorBin } from '../dist/builds/tool-provision.js';
 
@@ -28,7 +28,7 @@ const fakeRuntime = {
 function shell(dataDir) {
   const toolchainDir = mkdtempSync(join(TMP, 'tc-'));
   mkdirSync(join(toolchainDir, 'bin'), { recursive: true });
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir, runtimes: [fakeRuntime] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir, runtimes: [fakeRuntime] });
   return { toolchainDir, mgr };
 }
 

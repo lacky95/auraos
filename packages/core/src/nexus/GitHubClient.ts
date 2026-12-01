@@ -21,7 +21,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { infraEndpoints } from '../infra/endpoints.js';
+import { infraEndpoints } from '../infra/index.js';
 
 /** GitHub's REST API base: the infrastructure config's `endpoints.githubApi` (GitHub Enterprise), else api.github.com. */
 const api = (): string => infraEndpoints().githubApi.replace(/\/+$/, '');

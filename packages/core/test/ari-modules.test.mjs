@@ -9,12 +9,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  OsEventBus, RuntimeRegistry, containerName, readRespawnRecord, writeRespawnRecord, respawnEntries, respawnFile,
-  prootOwnerActions, PROOT_POOL_UNAVAILABLE, builtInRuntimeRecord,
-} from '../dist/index.js';
+import { OsEventBus, RuntimeRegistry, prootOwnerActions, PROOT_POOL_UNAVAILABLE } from '../dist/index.js';
+import { containerName } from '../dist/runtimes/container/names.js';
+import { readRespawnRecord, writeRespawnRecord, respawnEntries, respawnFile } from '../dist/runtimes/respawn.js';
+import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 
@@ -23,7 +23,7 @@ const ROOTFS = join(TMP, 'rootfs');
 mkdirSync(ROOTFS);
 const mgrOf = (extra = {}) => {
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
-  return new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), ...extra });
+  return composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), ...extra });
 };
 
 // ── CR: names, the module boundary ─────────────────────────────────────────
@@ -43,7 +43,9 @@ test('CR: one containerName(); the runtime modules import no app-manager code at
 });
 
 test('CR: AppManager reaches adoption, sessions, workloads and usage only through the groups', () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  // D7: the lifecycle engine (LifecycleEngine.ts) holds the runner now; the facade has none.
+  assert.doesNotMatch(readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8'), /this\.container\b/);
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /this\.container\.(listOrphanRecords|registerAdopted|measureAdopted|killAllForApp|reapSiblingsOf|listSidecars|removeSidecars|usage|openSessions|endSession|clearMountRoot|onExit)\b/);
   // What stays on the runner: the managers' wiring and the D80 idmap probe of the mount backend
   // (5b G; both move behind the `mounts` group with D-M), and (D4) the process-wide base image it waits for.
@@ -56,7 +58,7 @@ test('CR (D77): the kernel adopts survivors from any provider with the adoption 
   const mock = mockProvider();
   const mgr = mgrOf({ runtimes: [mock] });
   // The container runtime's own scan is not reachable in a unit test (no engine): its survivors are unknown.
-  const complete = await mgr['adoptOrphans']();
+  const complete = await mgr.lifecycle['adoptOrphans']();
   assert.equal(complete, false, 'a failed scan of one runtime keeps adoption pending (nothing reaped)');
   const inst = mgr.getInstance('org.mock.app-1');
   assert.ok(inst, 'the mock survivor is a kernel instance');
@@ -84,10 +86,10 @@ test('CR: a tokenless survivor (D89) is never kept as an adopted instance: stopp
   mgr.providers.registerInstance = () => {};
   mgr.interfaces.registerInstance = () => {};
   const stopped = [];
-  mgr.stop = async (id) => { stopped.push(id); };
-  await mgr['adoptOrphans']();
+  mgr.stop = mgr.lifecycle.stop = async (id) => { stopped.push(id); };
+  await mgr.lifecycle['adoptOrphans']();
   assert.equal(mgr.getInstance('org.mock.app-1')?.sandbox, 'mock');
-  await mgr['stopTokenlessSurvivors']();
+  await mgr.lifecycle['stopTokenlessSurvivors']();
   assert.deepEqual(stopped, ['org.mock.app-1']);
 });
 
@@ -96,7 +98,7 @@ test('CR: cap status: tools applied per instance by its runtime; unsupported whe
   const mgr = mgrOf({ runtimes: [mock] });
   mgr.registry.getById = (id) => ({ id, tools: ['git'] });
   mgr.getInstancesByApp = () => [{ instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock' }];
-  mgr.instances.set('org.mock.app-1', { instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock', state: 'resumed' });
+  mgr.lifecycle.instances.set('org.mock.app-1', { instanceId: 'org.mock.app-1', appId: 'org.mock.app', sandbox: 'mock', state: 'resumed' });
   const [r] = mgr.applyInstanceTools('org.mock.app');
   assert.equal(r.state, 'unsupported');
   assert.equal(r.error.category, 'unsupported-feature');
@@ -167,15 +169,15 @@ test('RS: init respawns through the normal start, emits app:respawned once, maps
   const mgr = mgrOf();
   const manifests = { 'io.p.a': { id: 'io.p.a' }, 'io.p.svc': { id: 'io.p.svc', componentType: 'service' }, 'io.p.re': { id: 'io.p.re' } };
   mgr.registry.getById = (id) => manifests[id];
-  mgr.isEnabled = () => true;
-  mgr.installationIdOf = async (appId) => (appId === 'io.p.re' ? 'inst-new' : `inst-${appId}`);
+  mgr.isEnabled = mgr.lifecycle.isEnabled = () => true;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async (appId) => (appId === 'io.p.re' ? 'inst-new' : `inst-${appId}`);
   const starts = [];
-  mgr.start = async (appId, as) => { starts.push([appId, as]); return `${appId}-7`; };
+  mgr.start = mgr.lifecycle.start = async (appId, as) => { starts.push([appId, as]); return `${appId}-7`; };
   const events = [];
   const on = (e) => events.push(e);
   OsEventBus.on('app:respawned', on);
   try {
-    mgr['respawnFromRecord']([
+    mgr.lifecycle['respawnFromRecord']([
       { installationId: 'inst-io.p.a', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed', owner: 'u2' },
       { installationId: 'inst-io.p.svc', appId: 'io.p.svc', formerInstanceId: 'io.p.svc', state: 'resumed' },
       { installationId: 'inst-old', appId: 'io.p.re', formerInstanceId: 'io.p.re', state: 'resumed' },
@@ -191,13 +193,13 @@ test('RS: init respawns through the normal start, emits app:respawned once, maps
 
 test('RS (M5): a shutdown announced without restoring empties the record; one with restoring keeps it', async () => {
   const mgr = mgrOf();
-  mgr['respawnFromRecord']([]);
+  mgr.lifecycle['respawnFromRecord']([]);
   const entry = { installationId: 'inst-1', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed' };
-  writeRespawnRecord(mgr.dataDir, { v: 1, entries: [entry] });
+  writeRespawnRecord(mgr.getDataDir(), { v: 1, entries: [entry] });
   OsEventBus.emit('os:shuttingDown', { restore: true, graceMs: 0 });
-  assert.deepEqual(readRespawnRecord(mgr.dataDir).entries, [entry], 'a restart that restores brings PRoot work back');
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries, [entry], 'a restart that restores brings PRoot work back');
   OsEventBus.emit('os:shuttingDown', { restore: false, graceMs: 0 });
-  assert.deepEqual(readRespawnRecord(mgr.dataDir).entries, [], 'aura restart os --no-restore (or restore off): nothing comes back');
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries, [], 'aura restart os --no-restore (or restore off): nothing comes back');
 });
 
 // ── 5b-2 D: the moved groups, driven by the kernel over the reference mock (no Docker) ─────────────
@@ -227,7 +229,7 @@ test('D-B, D-P: builds and port exposure go through the groups; the container mo
   const withBuild = mgr.runtimes.list().filter((m) => m.build).map((m) => m.descriptor.id);
   const withEndpoints = mgr.runtimes.list().filter((m) => m.endpoints).map((m) => m.descriptor.id);
   assert.deepEqual([withBuild, withEndpoints], [['container', 'mock'], ['container']]);
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /this\.container\.(buildApp|provisionApp)\b/, 'builds never call the concrete runner (D-B)');
   const pm = readFileSync(new URL('../src/app-manager/PortManager.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(pm, /execFile|['"]docker['"]/, 'PortManager holds no Docker mechanism (D-P)');

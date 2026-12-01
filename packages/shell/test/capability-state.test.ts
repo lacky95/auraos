@@ -57,7 +57,7 @@ test('reconcile: a stale "installed" record with no binary anywhere is dropped; 
   assert.equal(reconcileCapabilityState(state, REGISTRY, [tc, mirror], now), false, 'idempotent');
 });
 
-test('cap persistence across shell recreation: after init the binary is back and the state agrees with it', () => {
+test('cap persistence across shell recreation: after init the binary is back and the state agrees with it', async () => {
   const dataDir = mkdtempSync(join(TMP, 'data-'));
   const mirror = core.toolchainMirrorBin(dataDir);
   mkdirSync(mirror, { recursive: true });
@@ -78,7 +78,9 @@ test('cap persistence across shell recreation: after init the binary is back and
     descriptor: { id: 'fake', title: 'Fake', description: 'test', builtIn: false, settingsSchema: { type: 'object', properties: {} } },
     runner: { capabilities: () => caps }, capabilities: () => caps, unavailable: () => null,
   };
-  const mgr = new core.AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs, toolchainDir, runtimes: [fake as never] });
+  // D7: the facade's modules are composed by core's composition root (system/compose.ts, the barrel's copy).
+  const { composeAppManager } = await import('../../core/dist/system/compose.js');
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs, toolchainDir, runtimes: [fake as never] });
   mgr.syncToolchainMirror();
   const bin = join(toolchainDir, 'bin');
   assert.ok(existsSync(join(bin, 'jq')), 'restored from the volume mirror');

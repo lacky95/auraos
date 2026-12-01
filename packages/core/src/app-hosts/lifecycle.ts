@@ -16,7 +16,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { scanInstalledIdentities } from '../app-manager/AppIdentity.js';
+import { scanInstalledIdentities } from '../app-manager/index.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
 import type { AppHostRecord, AppInstallation, AppInstanceScope, AppSourceFingerprint } from './contracts.js';
 import { APP_HOST_DEFAULT_USER, sameAppSource, type AppHostStore } from './AppHostRegistry.js';

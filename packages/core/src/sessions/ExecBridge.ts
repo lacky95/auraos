@@ -38,12 +38,12 @@
 import type { ErrorCategory } from '../errors/contracts.js';
 import { randomUUID } from 'node:crypto';
 import type { AccessPrincipal } from '../auth/types.js';
-import { homeRequirements } from '../homes/HomeResolver.js';
+import { homeRequirements } from '../homes/index.js';
 import { HomeDeniedError, type JumpHomeMode, type SessionHomeMode } from '../homes/types.js';
 import { RuntimeCapabilityError, RuntimeExecError, missingCapabilities } from '../runtimes/types.js';
 import { isRootGrantToken } from './rootTabs.js';
-import type { AuditInput } from '../auth/AdminAudit.js';
-import { userAttribution } from '../auth/AdminAudit.js';
+import type { AuditInput } from '../auth/index.js';
+import { userAttribution } from '../auth/index.js';
 import type { SidecarInfo } from '../types/instance.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { OutputStream } from '../app-manager/outputLog.js';

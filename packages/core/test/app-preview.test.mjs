@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { ROOT_IDENTITY_PROVIDER } from '../dist/identity/types.js';
 import { PREVIEW_IDLE_MS, createPreviewService, previewTitle } from '../dist/previews/index.js';
 
@@ -55,8 +56,8 @@ function fakeManager() {
     }),
     // The Phase 5 spawn seams: the resolver is asked (a preview gets its own App Home, never the installed app's).
     homes: { resolve: async (req) => { homeAsks.push(req); return { kind: 'app-global', hostPath: `/h/${req.preview ? 'preview' : 'app'}`, volumeSubpath: 'h', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 }; } },
-    homeRequest: AppManager.prototype.homeRequest,
-    poolHomeUser: AppManager.prototype.poolHomeUser,
+    homeRequest: LifecycleEngine.prototype.homeRequest,
+    poolHomeUser: LifecycleEngine.prototype.poolHomeUser,
     instanceHomes: new Map(),
     poolHomes: new Map(),
     seedPrivateHome() {},
@@ -72,10 +73,11 @@ function fakeManager() {
     async installationRunAs() { return { installationId: 'inst-shop' }; },
     noteRespawn() {},
   };
-  for (const name of ['spawnInstance', 'serveInstance', 'spawnContext', 'allocateInstanceId', 'transition', 'upsertInstance', 'defaultInstance',
-    'startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews']) {
-    fake[name] = AppManager.prototype[name].bind(fake);
+  for (const name of ['spawnInstance', 'serveInstance', 'spawnContext', 'allocateInstanceId', 'transition', 'upsertInstance', 'defaultInstance']) {
+    fake[name] = LifecycleEngine.prototype[name].bind(fake);
   }
+  // The facade's delegations to the previews module (D3).
+  for (const name of ['startPreview', 'previewsOf', 'stopPreview', 'reapIdlePreviews']) fake[name] = AppManager.prototype[name].bind(fake);
   fake.previews = createPreviewService({
     lifecycle: {
       getInstance: (id) => fake.instances.get(id),

@@ -20,7 +20,7 @@ import { callMaintenanceHook } from '../dist/app-manager/lifecycleClient.js';
 import { newLifecycleToken } from '../dist/app-manager/lifecycleGate.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 
 const TRAITS = { name: '[Test]', bootBudgetMs: 1_000, probeTimeoutMs: 500 };
 
@@ -220,7 +220,7 @@ test('fixture, container: the maintenance hook goes to the address bound at spaw
 
 test('startMaintenance: setup runs with the engine (7c INT; an unknown app is not-found), a reserved reason is refused (D105 bodies)', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'mt-mgr-'));
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
   const setup = await mgr.startMaintenance('org.mt.app', { reason: 'setup' });
   assert.deepEqual([setup.ok, setup.error.error], [false, 'not-found'], 'setup passes the reason check; the app does not exist');
   const reserved = await mgr.startMaintenance('org.mt.app', { reason: 'migrate' });

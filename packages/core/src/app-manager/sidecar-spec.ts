@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AppManifest } from '../types/manifest.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
-import { SHARED_HOME_PATH } from '../builds/index.js';
+// The App Home path (homes contract leaf, D116 APP_HOME_PATH; same value as builds' SHARED_HOME_PATH).
+import { APP_HOME_PATH as SHARED_HOME_PATH } from '../homes/types.js';
 import { isEnvValueRef, type EnvValue, type SidecarHome } from '../types/setupManifest.js';
 
 /**

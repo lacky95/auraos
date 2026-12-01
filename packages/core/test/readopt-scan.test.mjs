@@ -11,7 +11,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { PortAllocator } from '../dist/app-manager/PortAllocator.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 
@@ -113,8 +113,8 @@ function fakeManager(records, { pooled = [], running = [] } = {}) {
     handleUnexpectedExit: () => {},
     measureAdopted: async (id) => { calls.measured.push(id); },
     tokenlessSurvivors: new Set(),
-    modulesWith: AppManager.prototype.modulesWith,
-    adoptFrom: AppManager.prototype.adoptFrom,
+    modulesWith: LifecycleEngine.prototype.modulesWith,
+    adoptFrom: LifecycleEngine.prototype.adoptFrom,
   };
   // 5b CR: adoption goes through the container module's `adoption` group, over the runner's surface.
   const module = containerRuntime({
@@ -125,7 +125,7 @@ function fakeManager(records, { pooled = [], running = [] } = {}) {
     onExit: (id) => calls.exits.push(id),
   });
   fake.runtimes = { list: () => [module] };
-  return { fake, calls, adopt: () => AppManager.prototype.adoptOrphans.call(fake) };
+  return { fake, calls, adopt: () => LifecycleEngine.prototype.adoptOrphans.call(fake) };
 }
 const rec = (instanceId, appId, extra = {}) => ({ instanceId, appId, port: 4001, hostname: `aura-${instanceId}`, pid: 1, tokenNonce: `n-${instanceId}`, ...extra });
 
@@ -208,7 +208,7 @@ test('after adoption every running UI instance holds its App Host slot; pool mem
   const lifecycle = {
     releaseDeadSlots: async (appId, isLive) => { for (const id of slots[appId] ?? []) if (!isLive(id)) released.push(id); },
   };
-  const settleSlots = (f) => AppManager.prototype.settleAdoptedSlots.call(f, lifecycle);
+  const settleSlots = (f) => LifecycleEngine.prototype.settleAdoptedSlots.call(f, lifecycle);
   await settleSlots(fake);
   assert.deepEqual(released, ['com.aura.terminal-9'], 'a slot whose instance did not survive is freed');
   assert.deepEqual(claimed, ['com.aura.terminal-1', 'com.aura.terminal-3'], 'held or restored (assignSlot is idempotent)');
@@ -222,12 +222,16 @@ test('while the survivors are unknown, sidecars are never reaped', async () => {
     adoptionPending: true,
     runtimes: { list: () => [{ workloads: { list: async () => { throw new Error('must not list'); } } }] },
   };
-  await AppManager.prototype.syncSidecars.call(fake, 1);
+  await LifecycleEngine.prototype.syncSidecars.call(fake, 1);
 });
 
 test('M6: boot tries the scan once and leaves retries to the reconciler; the runner refuses survivors meanwhile; inspect is async', async () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
-  const init = src.slice(src.indexOf('async init(): Promise<void> {'), src.indexOf('private async adoptOrphans('));
+  // D7: init's adoption step is the lifecycle's bootAdopt (LifecycleEngine.ts), called once from AppManager.init.
+  const facade = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
+  const facadeInit = facade.slice(facade.indexOf('async init(): Promise<void> {'), facade.indexOf('dispose(): void {'));
+  assert.equal((facadeInit.match(/this\.lifecycle\.bootAdopt\(\)/g) ?? []).length, 1, 'one boot adoption in init');
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
+  const init = src.slice(src.indexOf('async bootAdopt(): Promise<void> {'), src.indexOf('prePullAll(): void {'));
   assert.equal((init.match(/this\.adoptOrphans\(\)/g) ?? []).length, 1, 'one try in init');
   assert.doesNotMatch(init, /setTimeout/, 'no sleep in init');
   assert.match(src, /survivorsUnknown = \(\) => this\.adoptionPending/);
@@ -249,7 +253,7 @@ test('a port two survivors share is given back only when the last of them goes',
     ]),
     ports: { release: (p) => released.push(p) },
   };
-  const release = (id) => AppManager.prototype.releasePort.call(fake, 4004, id);
+  const release = (id) => LifecycleEngine.prototype.releasePort.call(fake, 4004, id);
   release('com.aura.console');
   assert.deepEqual(released, [], 'Counter still holds 4004');
   fake.instances.delete('com.aura.console');
@@ -268,7 +272,7 @@ test('a pending adoption is retried once for concurrent callers, then survivors 
     stopTokenlessSurvivors: async () => { tokenless++; },
   };
   let tokenless = 0;
-  const retry = () => AppManager.prototype.retryAdoption.call(fake);
+  const retry = () => LifecycleEngine.prototype.retryAdoption.call(fake);
   await Promise.all([retry(), retry(), retry()]);
   assert.deepEqual([scans, survivors, fake.adoptionPending], [1, 0, true], 'one scan for all; still unknown');
   answer = true;
@@ -279,8 +283,8 @@ test('a pending adoption is retried once for concurrent callers, then survivors 
 });
 
 test('a spawn while the survivors are unknown retries the adoption before it takes an instance name or a port', () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
-  const spawn = src.slice(src.indexOf('private async spawnInstance('));
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
+  const spawn = src.slice(src.indexOf('  async spawnInstance('));
   const retry = spawn.indexOf('await this.retryAdoption()');
   assert.ok(retry > 0, 'spawnInstance retries the adoption');
   assert.ok(retry < spawn.indexOf('this.allocateInstanceId(') && retry < spawn.indexOf('this.ports.allocate('));
@@ -314,7 +318,7 @@ test('after adoption the copies of the build of instances that did not survive a
       mounts: { reconcile: () => {} },
       portExpose: { reconcile: () => {} },
     };
-    await AppManager.prototype.reconcileSurvivors.call(fake);
+    await LifecycleEngine.prototype.reconcileSurvivors.call(fake);
     assert.ok(existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-1', 'dist', 'server', 'entry.mjs')), 'the survivor keeps its copy');
     assert.ok(!existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-2', 'dist')), 'the gone instance\'s copy is dropped');
     assert.ok(existsSync(join(data, 'aura', 'runtime', 'com.aura.terminal-2', 'tools')), 'only the copy');
@@ -322,11 +326,16 @@ test('after adoption the copies of the build of instances that did not survive a
 });
 
 test('build copies: dropped on both destroy paths and with a dead record; no prune while the survivors are unknown', () => {
-  const src = readFileSync(new URL('../src/app-manager/AppManager.ts', import.meta.url), 'utf-8');
-  assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 3);
-  // D4: the build lives in builds/BuildService.ts; AppManager hands it the adoption state and its instances.
-  assert.match(src, /adoptionPending: \(\) => this\.adoptionPending,/);
-  assert.match(src, /getInstancesByApp: \(appId\) => this\.getInstancesByApp\(appId\),/);
+  const src = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
+  // One place (dropRecord), run by stop, forceKill and the reconciler's drop of a dead record.
+  assert.equal(src.match(/clearBuildSnapshot\(this\.dataDir, (inst\.)?instanceId\)/g)?.length, 1);
+  const drop = src.slice(src.indexOf('  private dropRecord('), src.indexOf('  private handleUnexpectedExit('));
+  assert.match(drop, /clearBuildSnapshot\(this\.dataDir, instanceId\)/);
+  assert.equal(src.match(/this\.dropRecord\(/g)?.length, 3, 'stop, forceKill, the dead-record drop');
+  // D4: the build lives in builds/BuildService.ts; the composition (D7: system/compose.ts) hands it the lifecycle's adoption state and the facade's instances.
+  const facade = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf-8');
+  assert.match(facade, /adoptionPending: \(\) => lifecycle\.adoptionPending,/);
+  assert.match(facade, /getInstancesByApp: \(appId\) => mgr\(\)\.getInstancesByApp\(appId\),/);
   const svc = readFileSync(new URL('../src/builds/BuildService.ts', import.meta.url), 'utf-8');
   const build = svc.slice(svc.indexOf('async buildApp('), svc.indexOf('async ensureProductionBuild('));
   assert.match(build, /installBuild\(manifest\.appDir, \{ prune: !this\.lifecycle\.adoptionPending\(\) && this\.lifecycle\.getInstancesByApp\(appId\)\.length === 0 \}\)/);

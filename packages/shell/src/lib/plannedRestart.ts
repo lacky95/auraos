@@ -71,7 +71,7 @@ export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<Pla
 
   const restore = opts.restore !== false;
   // The kernel's PRoot respawn comes back only when the desktop does (5b RS, M5): asked for and not switched off.
-  core.OsEventBus.emit('os:shuttingDown', { restore: restore && await restoreSettingOn(), graceMs: GRACE_MS });
+  core.announceShutdown({ restore: restore && await restoreSettingOn(), graceMs: GRACE_MS });
   await new Promise((r) => setTimeout(r, GRACE_MS));
 
   try {

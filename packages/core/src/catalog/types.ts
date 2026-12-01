@@ -20,6 +20,7 @@ import type { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import type { ScopeDefinition, ScopeId, ScopedManifest } from '../scopes/types.js';
 import type { SetupBoundary } from '../setup/boundary.js';
 import type { AppManifest } from '../types/manifest.js';
+import type { KvPort } from '../types/kvPort.js';
 
 export const CATALOG_ERROR_CODES = ['app-not-found', 'app-critical', 'enable-state-unpersisted'] as const;
 export type CatalogErrorCode = typeof CATALOG_ERROR_CODES[number];
@@ -79,4 +80,6 @@ export interface CatalogPorts {
    * `desktop` composition the keymap hook (D2; removes the kernel-presentation baseline entry).
    */
   projections: ReadonlyArray<{ name: string; reload(all: readonly ScopedManifest[]): void }>;
+  /** The storage port for the keys the catalog owns (`os:app-enabled`, keys.ts; A3 part 2, Phase 8 8.B). */
+  kv: KvPort;
 }

@@ -31,13 +31,13 @@ import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvSer
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
-import { composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
+import { composeAppManager, composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
 import type {
   BootHook, BootHookContext, BootOptions, BootStatus, Composition, ReidentifyCounts, ReidentifyReport, ShutdownReason, SystemHandle,
 } from './types.js';
-import { OsEventBus } from '../ipc/OsEventBus.js';
+import { OsEventBus, type OsEvents } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
 import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
@@ -352,9 +352,11 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
 
   // 5. The app manager. R1: the Interface Registry first (the manager reads it as
   // InterfaceCatalog; the writer reaches its lifecycle calls and the custom store).
+  // ── D7 composition region: the modules are built in compose.ts `composeAppManager` (COMPOSITION.md),
+  // the facade only stores them (`initAppManager` pins it). Collaborators are handed in here (D97). ──
   let built: AppManager | null = null;
   const interfaces = createInterfaces(() => built);
-  const mgr = initAppManager({
+  const mgr = composeAppManager({
     appsDir:      process.env['AURA_APPS_DIR']      ?? '/workspace/apps',
     dataDir,
     baseRootfs:   process.env['AURA_BASE_ROOTFS']   ?? '/os/base-rootfs',
@@ -378,12 +380,15 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     probeIdmappedMounts: true,
     // D2 (D97): presentation only in `desktop`: the window-flight tracker and the manifest keymap hook.
     ...(state.opts.composition === 'desktop' ? { flight: createFlightTracker, projections: [desktopKeymap] } : {}),
+    // D7: the Web Shell's window placement around a restart, likewise `desktop` only.
+    ...(state.opts.composition === 'desktop' && state.opts.restartPlacement ? { restartPlacement: state.opts.restartPlacement } : {}),
     interfaces: interfaces.registry,
     customInterfaces: interfaces.custom,
     // D4: container spawns wait for the process-wide base image.
     baseImage: state.handle.baseImage,
-  });
+  }, initAppManager);
   built = mgr;
+  // ── end of the D7 composition region ──
   st.appManagers = 1;
   // D98 R2: the registry's built-ins come from the manifests; then the custom record.
   try { await interfaces.custom.hydrate(); }
@@ -448,6 +453,14 @@ export async function restartKernel(): Promise<void> {
   save(state);
   await bootKernel(state, { first: false });
   state.ready = true;
+}
+
+/**
+ * Announce that the OS is about to go down (`os:shuttingDown`, owned by core/system): the one emit the
+ * shell's signal shutdown and planned restart use, so the kernel event keeps one owner (D97 A2, 8.B).
+ */
+export function announceShutdown(event: OsEvents['os:shuttingDown']): void {
+  OsEventBus.emit('os:shuttingDown', event);
 }
 
 /**

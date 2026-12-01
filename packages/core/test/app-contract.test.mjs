@@ -195,7 +195,7 @@ test('install and patch activation refuse an app built for a newer contract: err
 // ── D108 A1/A2: the one start gate (newer contract, reserved setup/profiles) ─
 
 const gateWorld = async (apps) => {
-  const { AppManager } = await import('../dist/app-manager/AppManager.js');
+  const { composeAppManager } = await import('../dist/system/compose.js');
   const root = mkdtempSync(join(tmpdir(), 'aura-gate-'));
   for (const [id, extra] of Object.entries(apps)) {
     mkdirSync(join(root, 'apps', id), { recursive: true });
@@ -203,11 +203,11 @@ const gateWorld = async (apps) => {
   }
   const dataDir = join(root, 'mgr');
   const rootfs = join(root, 'rootfs'); mkdirSync(rootfs);
-  const mgr = new AppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc') });
-  const sys = mgr.scopeRegistry.getAll().find((s) => s.id === 'system');
+  const mgr = composeAppManager({ appsDir: join(root, 'apps'), dataDir, baseRootfs: rootfs, toolchainDir: join(dataDir, 'tc') });
+  const sys = mgr.getScopeRegistry().getAll().find((s) => s.id === 'system');
   for (const id of Object.keys(apps)) mgr.registry.loadManifestFile(join(root, 'apps', id, 'app.manifest.json'), sys);
   /** The spawn choke point with a resolved installation: the gate sits right after the run-as migration block. */
-  const spawnContext = (id) => mgr.spawnContext(id, `${id}-1`, {
+  const spawnContext = (id) => mgr.lifecycle.spawnContext(id, `${id}-1`, {
     manifest: mgr.registry.getById(id), runtime: { runtime: 'container', module: { runner: {} }, settings: {} }, installation: { installationId: `inst-${id}` },
   });
   return { root, mgr, spawnContext };

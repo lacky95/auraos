@@ -2,7 +2,7 @@
  * Network arguments of an app container (Phase 5 Stage 1 extraction; stream
  * N owns this file: D58 adds the per-user Terminal network here).
  */
-import { ownerUserId } from '../../auth/owner.js';
+import { ownerUserId } from '../../auth/index.js';
 import { TERM_NETWORK_CONTAINER_LABEL, type TermNetwork } from '../container/networks.js';
 
 import { TERMINAL_APP_ID } from '../../system/systemApps.js';

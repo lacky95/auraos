@@ -35,7 +35,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
-import { inReleaseTree } from '../runtimes/spawn/systemTreeArgs.js';
+import { inReleaseTree } from '../runtimes/index.js';
 
 export const BUILD_STAMP_FILE = '.aura-build';
 /** Inside `dist/`, so everything that already ignores builds ignores it too. */

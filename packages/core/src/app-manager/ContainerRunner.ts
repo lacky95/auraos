@@ -6,29 +6,29 @@ import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
-import { containerHomeEnv, containerHomeMount } from '../runtimes/spawn/homeArgs.js';
-import { containerContextMounts } from '../runtimes/spawn/contextArgs.js';
-import { containerInfraMount, infraEnvFor } from '../runtimes/spawn/infraArgs.js';
-import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/container/envFile.js';
-import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/spawn/networkArgs.js';
-import { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from '../runtimes/container/networks.js';
-import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '../runtimes/spawn/identityArgs.js';
+import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
+import { containerContextMounts } from '../runtimes/index.js';
+import { containerInfraMount, infraEnvFor } from '../runtimes/index.js';
+import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
+import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/index.js';
+import { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from '../runtimes/index.js';
+import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '../runtimes/index.js';
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
-} from '../runtimes/spawn/sessionArgs.js';
-import { containerName, sidecarContainerName } from '../runtimes/container/names.js';
+} from '../runtimes/index.js';
+import { containerName, sidecarContainerName } from '../runtimes/index.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
 import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeSessionEnded, RuntimeSessionReconcile, RuntimeWorkloadExec, SessionEndRequest } from '../runtimes/ari.js';
-import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/container/backends.js';
+import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/index.js';
 // Value import, but MountManager imports ContainerRunner type-only, so there
 // is no runtime cycle.
-import { DEFAULT_BUILD_LIMITS, limitArgs } from '../runtimes/container/limits.js';
+import { DEFAULT_BUILD_LIMITS, limitArgs } from '../runtimes/index.js';
 import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
 import {
   resolveSystemTree, systemTreeHostPath, systemTreeMount, systemTreeNodeModules, systemTreeRel, systemTreeSlice, type SystemTree,
-} from '../runtimes/spawn/systemTreeArgs.js';
+} from '../runtimes/index.js';
 import { KEEP_RESTART_LABEL, keptAcrossRestart, type KeepSiblings } from './sidecarParking.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
 import type { ExecSession, SessionSpec } from '../sessions/index.js';
@@ -39,7 +39,7 @@ import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
 import { SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
 import type { InstanceSpawnContext } from './SandboxRunner.js';
 import { OWNER_LABEL, PREVIEW_LABEL } from './instanceOwner.js';
-import { VolumeStore, type VolumeEntry } from '../context/VolumeStore.js';
+import { VolumeStore, type VolumeEntry } from '../context/index.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch,
   BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,

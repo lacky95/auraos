@@ -28,9 +28,9 @@ import { execFile, execFileSync, type ExecFileSyncOptions } from 'node:child_pro
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ContextStore } from '../context/ContextStore.js';
+import { ContextStore } from '../context/index.js';
 import { LOCAL_REGISTRY_HOST, orasHostFromUrl } from './RegistryConfig.js';
-import { infraExecEnv } from '../infra/propagate.js';
+import { infraExecEnv } from '../infra/index.js';
 import type { OciSource, SourcesConfig } from './SourcesConfig.js';
 import { DEFAULT_APP_REPO_PREFIX } from './SourcesConfig.js';
 import type { PullCredential } from './types.js';

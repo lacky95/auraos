@@ -16,16 +16,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  ARI_VERSION, ariRefusal, healthRefusal, HEALTHY, RuntimeRegistry, RuntimeSettingsStore, RuntimeModuleError, RuntimeCapabilityError,
-  builtInRuntimeRecord, requirementsOf, requestNeeds, REQUEST_KINDS, homeRequirements, runtimeRefusal, suggestText,
-  RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, missingCapabilities, BUILTIN_RUNTIMES, RUNTIME_AUDIT_ACTIONS,
-  securityOption,
-} from '../dist/index.js';
+import { ARI_VERSION, ariRefusal, healthRefusal, HEALTHY, RuntimeRegistry, RuntimeSettingsStore, RuntimeModuleError, RuntimeCapabilityError, requirementsOf, requestNeeds, REQUEST_KINDS, runtimeRefusal, suggestText, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, missingCapabilities, BUILTIN_RUNTIMES, RUNTIME_AUDIT_ACTIONS, securityOption } from '../dist/index.js';
+import { builtInRuntimeRecord } from '../dist/runtimes/registry.js';
+import { homeRequirements } from '../dist/homes/HomeResolver.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 
@@ -89,7 +86,7 @@ test('BUILTIN_RUNTIMES: container and proot, each with version, ari and settings
   assert.deepEqual(BUILTIN_RUNTIMES.map((b) => b.id), ['container', 'proot']);
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
   const future = { ...versioned(), descriptor: { ...versioned().descriptor, id: 'future', ari: ARI_VERSION + 1 } };
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [future] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [future] });
   assert.deepEqual(mgr.runtimes.list().map((m) => m.descriptor.id), ['container', 'proot'], 'a refused module is not loaded, and the kernel still starts');
   for (const m of mgr.runtimes.list()) assert.equal(ariRefusal(m.descriptor), null, m.descriptor.id);
   assert.throws(() => mgr.runtimes.require('future'), (e) => e.code === 'runtime-not-installed');

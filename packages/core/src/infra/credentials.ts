@@ -14,7 +14,7 @@
  */
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { ContextStore } from '../context/ContextStore.js';
+import { ContextStore } from '../context/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { INFRA_DIR } from './types.js';
 

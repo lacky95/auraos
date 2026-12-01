@@ -24,7 +24,7 @@ import { enterSpec } from '../dist/sessions/SessionBroker.js';
 import { ASTRO_START_SHELL } from '../dist/builds/provisioning.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
 import { SECURITY_OPTIONS } from '../dist/security/options.js';
-import { adoptedIdentity, ownerHomeAwaitsOwnership, retireForeignSessionData, terminalRootTransitionOpen, TERMINAL_ROOT_TRANSITION_FILE, TERMINAL_ROOT_TRANSITION_MS } from '../dist/app-manager/AppManager.js';
+import { adoptedIdentity, ownerHomeAwaitsOwnership, retireForeignSessionData, terminalRootTransitionOpen, TERMINAL_ROOT_TRANSITION_FILE, TERMINAL_ROOT_TRANSITION_MS } from '../dist/app-manager/LifecycleEngine.js';
 import { isUserEnvironment } from '../dist/system/systemApps.js';
 
 const TERMINAL = 'com.aura.terminal';

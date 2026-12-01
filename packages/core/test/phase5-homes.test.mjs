@@ -29,7 +29,7 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
   applyOwnershipRequest, applyOwnershipRows, checkApplyRows, openApprovedRow, revertOwnershipJournal, runOwnershipApply, selectApplyRows,
 } from '../dist/identity/ownershipApply.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 
 const CONTAINER = ContainerRunner.prototype.capabilities.call({});
 const PROOT = ProotRunner.prototype.capabilities.call({});
@@ -503,8 +503,8 @@ test('pool: a member warmed for a user is that user\'s only; one from before App
     registry: { getById: () => null },
     stop: async (id) => { stopped.push(id); },
   };
-  self.recycleStalePoolMember = AppManager.prototype.recycleStalePoolMember.bind(self);
-  const claim = AppManager.prototype.claimFromPool.bind(self);
+  self.recycleStalePoolMember = LifecycleEngine.prototype.recycleStalePoolMember.bind(self);
+  const claim = LifecycleEngine.prototype.claimFromPool.bind(self);
   assert.equal(claim('com.aura.terminal', 'u-bob'), null, 'warmed for the owner: never bob\'s');
   assert.deepEqual(stopped, ['t-1'], 'the pre-App-Home member is replaced');
   const got = claim('com.aura.terminal', 'default');

@@ -205,7 +205,8 @@ test('C8: desktop state, workspaces and restarts are keyed by the user, never by
   assert.doesNotMatch(src('desktopSession.ts'), /writeUserPref\(kv, localOwnerId\(\)/);
   assert.doesNotMatch(src('desktopSession.ts'), /readUserPrefValue<[^>]+>\(kv, localOwnerId\(\)/);
   assert.doesNotMatch(src('appRestart.ts'), /UserPref\(defaultKv\(\), localOwnerId\(\)/);
-  assert.match(src('appRestart.ts'), /mgr\.start\(appId, \{ userId \}\)/);
+  // D7: the restart itself is the lifecycle's (core app-manager/restart.ts); it starts the owner's own instance.
+  assert.match(readFileSync(new URL('../../core/src/app-manager/restart.ts', import.meta.url), 'utf8'), /mgr\.start\(appId, \{ userId \}\)/);
 });
 
 // ── C9: user-initiated starts carry the verified user ───────────────────────

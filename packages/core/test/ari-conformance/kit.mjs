@@ -15,16 +15,19 @@
 //     harness.instanceOps  (module, instanceId) => workload env: the runner really runs
 //                       instances in process (the reference mock); enables the
 //                       instance-ops and workload-token rows (5b E)
+//     harness.ownership  D121 (PLAN O2): { calls?: () => argv[][] (the engine's recorded
+//                       calls; none may mutate), foreignRefs?: string[], duplicate?: () => module
+//                       (the same runtime seeing another live workload of its systemId) }; enables
+//                       the ownership rows (classification, adopt preview, GC plan, duplicate identity)
 //
 // Run via: node tools/run-tests.mjs --only=core (ari-conformance.test.mjs)
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  ARI_VERSION, RUNTIME_ID_PATTERN, RUNTIME_VERSION_PATTERN, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES,
-  RuntimeRegistry, RuntimeCapabilityError, builtInRuntimeRecord, settingsDefaults, validateSettings, healthRefusal,
-  requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RUNTIME_PREREQUISITES, SESSION_END_REASONS, requireSessionFeatures, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch,
-} from '../../dist/index.js';
+import { ARI_VERSION, RUNTIME_ID_PATTERN, RUNTIME_VERSION_PATTERN, RUNTIME_CAPABILITY_KEYS, RUNTIME_BOOLEAN_CAPABILITIES, RuntimeRegistry, RuntimeCapabilityError, settingsDefaults, healthRefusal, requirementsOf, runtimeRefusal, RUNTIME_FEATURE_IDS, RESOURCE_LIMIT_KEYS, moduleFeatures, CATEGORY_OF_CODE, GROUP_FEATURE, groupMismatch, OWNERSHIP_CLASSES, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN } from '../../dist/index.js';
+import { builtInRuntimeRecord } from '../../dist/runtimes/registry.js';
+import { validateSettings } from '../../dist/runtimes/settingsSchema.js';
+import { RUNTIME_PREREQUISITES, SESSION_END_REASONS, requireSessionFeatures } from '../../dist/runtimes/ari.js';
 import { buildSpawnSpec } from '../../dist/runtimes/spawnSpec.js';
 
 const EXEC_CODES = ['not-found', 'not-running', 'engine'];
@@ -459,4 +462,86 @@ export function describeRuntime(name, makeModule, harness = {}) {
         `${cap} fails closed`);
     }
   });
+
+  // ── D121 ownership (PLAN §4.1 "Conformance"): the same semantics in every runtime ──
+  if (harness.ownership) {
+    const o = harness.ownership;
+    const MUTATING = /^(rm|rmi|stop|kill|start|restart|create|run|update|rename|pause|unpause|connect|disconnect|prune|tag|label)$/;
+    const assertReadOnly = () => {
+      for (const argv of o.calls?.() ?? []) assert.ok(!argv.some((a) => MUTATING.test(a)), `a read-only resolver ran: ${argv.join(' ')}`);
+    };
+
+    test(`[ARI ${name}] ownership report: plain data, exactly owned|foreign|ambiguous, counts = tally, a canonical systemId (D-5)`, async () => {
+      const m = makeModule();
+      assert.ok(m.ownership, 'every runtime declares the ownership group');
+      const r = await m.ownership.report();
+      assert.deepEqual(plain(r), r);
+      assert.equal(r.runtime, m.descriptor.id);
+      assert.match(r.systemId, SYSTEM_ID_PATTERN);
+      assert.ok(['ok', 'duplicate-identity', 'conflicting-installation'].includes(r.guard.state));
+      const tally = { owned: 0, foreign: 0, ambiguous: 0 };
+      for (const x of r.resources) {
+        assert.ok(OWNERSHIP_CLASSES.includes(x.class), x.ref);
+        assert.ok(RUNTIME_RESOURCE_KINDS.includes(x.kind), x.ref);
+        assert.equal(typeof x.ref, 'string');
+        if (x.class === 'owned') assert.equal(x.systemId, r.systemId, 'owned = verified for this systemId');
+        if (x.class === 'foreign') assert.notEqual(x.systemId, r.systemId);
+        tally[x.class]++;
+      }
+      assert.deepEqual(r.counts, tally);
+      assertReadOnly();
+    });
+
+    test(`[ARI ${name}] ownership GC plan: owned only, never volumes/images/foreign/ambiguous; dry run is deterministic (D-10)`, async () => {
+      const m = makeModule();
+      const r = await m.ownership.report();
+      const owned = new Set(r.resources.filter((x) => x.class === 'owned').map((x) => x.ref));
+      const a = await m.ownership.gcPlan({});
+      const b = await m.ownership.gcPlan({});
+      assert.deepEqual(plain(a), a);
+      assert.equal(a.planId, b.planId, 'the same state gives the same plan');
+      for (const i of a.items) {
+        assert.ok(owned.has(i.ref), `${i.ref}: only verified-owned resources are collected`);
+        assert.ok(!['volume', 'image', 'shell', 'session-broker'].includes(i.kind), `${i.ref}: ${i.kind} is never collected by gc`);
+      }
+      assert.deepEqual(a.skipped, { foreign: r.counts.foreign, ambiguous: r.counts.ambiguous });
+      // Whatever the kernel declares required is protected.
+      const req = await m.ownership.gcPlan({ refs: a.items.map((i) => i.ref) });
+      assert.deepEqual(req.items, []);
+      assertReadOnly();
+    });
+
+    test(`[ARI ${name}] ownership adopt preview: read-only, bound to the plan, foreign refused, unknown refs reported (D-6)`, async () => {
+      const m = makeModule();
+      const before = await m.ownership.report();
+      const req = { refs: [...(o.foreignRefs ?? []), 'container:no-such-resource'], evidence: { instanceIds: [] } };
+      const p1 = await m.ownership.adoptPreview(req);
+      const p2 = await m.ownership.adoptPreview(req);
+      assert.deepEqual(plain(p1), p1);
+      assert.equal(p1.planId, p2.planId);
+      assert.deepEqual(await m.ownership.report(), before, 'a preview changes nothing');
+      assert.ok(p1.notFound.includes('container:no-such-resource'));
+      for (const ref of o.foreignRefs ?? []) {
+        const it = p1.items.find((i) => i.ref === ref);
+        assert.ok(it?.refusal, `${ref}: a foreign resource is never adopted without release`);
+      }
+      assert.equal(p1.adoptable, p1.items.filter((i) => !i.refusal).length);
+      assertReadOnly();
+    });
+
+    if (o.duplicate) {
+      test(`[ARI ${name}] ownership duplicate identity: guard set, nothing adoptable or collectable, workloads untouched (D-7)`, async () => {
+        const m = o.duplicate();
+        const r = await m.ownership.report();
+        assert.equal(r.guard.state, 'duplicate-identity');
+        assert.ok(r.guard.conflicts.length >= 1);
+        const gc = await m.ownership.gcPlan({});
+        assert.equal(gc.guard, 'duplicate-identity');
+        assert.deepEqual(gc.items, [], 'no cleanup in duplicate-identity');
+        const p = await m.ownership.adoptPreview({ legacy: true, evidence: { instanceIds: ['io.x.app-1'] } });
+        assert.equal(p.adoptable, 0);
+        assertReadOnly();
+      });
+    }
+  }
 }

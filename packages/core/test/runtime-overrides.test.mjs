@@ -13,13 +13,12 @@ import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  RuntimeRegistry, RuntimeSettingsStore, checkOverride, parseRuntimeRecord, runtimeSettingsRevision,
-  migrateLegacyRuntimes, decideMigration, migrationReport, resolutionOf, legacyRuntime, OsEventBus,
-} from '../dist/index.js';
+import { RuntimeRegistry, RuntimeSettingsStore, checkOverride, migrateLegacyRuntimes, decideMigration, migrationReport, resolutionOf, OsEventBus } from '../dist/index.js';
+import { parseRuntimeRecord, runtimeSettingsRevision } from '../dist/runtimes/settingsStore.js';
+import { legacyRuntime } from '../dist/runtimes/migrateLegacy.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
-import { AppManager } from '../dist/app-manager/AppManager.js';
+import { composeAppManager } from '../dist/system/compose.js';
 import { mockProvider } from './ari-conformance/mock.mjs';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -206,24 +205,24 @@ test('no existing installation changes runtime without a recorded decision (D75,
 
 test('M + RS: a kernel respawn resolves through the installation\'s owner override (capability-checked), never a recorded runtime', async () => {
   const dataDir = mkdtempSync(join(TMP, 'mgr-'));
-  const mgr = new AppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mockProvider()] });
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: ROOTFS, toolchainDir: join(dataDir, 'tc'), runtimes: [mockProvider()] });
   const s = store(mgr.runtimes);
-  mgr.runtimeSettings = s;
+  mgr.runtimeSettings = mgr.lifecycle.runtimeSettings = s;
   const manifests = {
     'io.r.pinned': manifest('io.r.pinned', { sandbox: 'container' }),
     'io.r.grown': manifest('io.r.grown', { ports: { exposes: [{ sourceApp: 'io.other', sourcePort: 80 }] } }),
   };
   mgr.registry.getById = (id) => manifests[id];
-  mgr.isEnabled = () => true;
-  mgr.installationIdOf = async (appId) => `i-${appId}`;
-  mgr.sourceModeOf = () => ({ mode: 'open' });
+  mgr.isEnabled = mgr.lifecycle.isEnabled = () => true;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async (appId) => `i-${appId}`;
+  mgr.sourceModeOf = mgr.lifecycle.sourceModeOf = () => ({ mode: 'open' });
   await s.setEnabled('mock', true);
   // Owner overrides: both to the mock provider while that was capable (the second app had no port expose then).
   await s.setOverride({ installationId: 'i-io.r.pinned', appId: 'io.r.pinned', manifest: manifests['io.r.pinned'], sourceMode: 'open' }, 'mock');
   await s.setOverride({ installationId: 'i-io.r.grown', appId: 'io.r.grown', manifest: manifest('io.r.grown'), sourceMode: 'open' }, 'mock');
   const resolved = [];
   // The start's first step is resolveRuntime (spawnInstance): run exactly that, then stop.
-  mgr.start = async (appId) => {
+  mgr.start = mgr.lifecycle.start = async (appId) => {
     const r = await mgr.resolveRuntime(appId, manifests[appId]);
     resolved.push([appId, r.runtime, r.source]);
     return `${appId}-9`;
@@ -232,7 +231,7 @@ test('M + RS: a kernel respawn resolves through the installation\'s owner overri
   const on = (e) => events.push(e);
   OsEventBus.on('app:respawned', on);
   try {
-    mgr['respawnFromRecord']([
+    mgr.lifecycle['respawnFromRecord']([
       { installationId: 'i-io.r.pinned', appId: 'io.r.pinned', formerInstanceId: 'io.r.pinned-1', state: 'resumed' },
       { installationId: 'i-io.r.grown', appId: 'io.r.grown', formerInstanceId: 'io.r.grown-1', state: 'resumed' },
     ]);

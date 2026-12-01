@@ -27,7 +27,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SCAFFOLD_INSTALL_ARGS } from '../scopes/scaffoldPayload.js';
+import { SCAFFOLD_INSTALL_ARGS } from '../scopes/index.js';
 
 /** nobody:nogroup. Owns nothing on the system besides what an install hands it. */
 export const INSTALL_UID = 65534;

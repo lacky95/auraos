@@ -4,7 +4,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 
 ## What lives here
 
-- **`AppManager.ts`**: the kernel API the shell calls (`getAppManager()`): lifecycle, services and pools, previews, intents, enable state, activities, window flight (presentation, debt), manifests, interfaces, sidecars. Members and their Phase 8 modules: `node tools/arch/appmanager-regions.mjs`.
+- **`AppManager.ts`**: the facade (it stores the handles `system/compose.ts` builds): the kernel API the shell calls (`getAppManager()`): lifecycle, services and pools, previews, intents, enable state, activities, window flight (presentation, debt), manifests, interfaces, sidecars. Members and their Phase 8 modules: `node tools/arch/appmanager-regions.mjs`. New code uses its module handles (`mgr.lifecycle`, …; §3.3).
 - **Runners:** `ContainerRunner.ts` and `ProotRunner.ts` implement `SandboxRunner.ts`. From 5b CR/PR they sit behind ARI modules in `core/src/runtimes/<id>/`. Both call one lifecycle client and health loop (`lifecycleClient.ts`, Phase 6: required hooks throw, optional ones answer JSON or null); a runner only names its destination and its proof of binding, and its differences are data (`LifecycleTraits`).
 - **Resource managers:** `SidecarManager`, `MountManager`, `PortManager` keep the policy and drive the runtime's groups (`workloads`, `mounts`, `endpoints`), never `ContainerRunner`. A writable cross-uid mount is an idmapped bind or refused (`idmappedMounts`, D80).
   - **5b-2 D:** `ExecBridge` holds no engine (exec/logs through `workloads` and `logs`); builds go through the `build` group (`builder()`); the orphan scan is the runtimes' `orphans`, liveness `isRunning`; one `SpawnSpec` (`runtimes/spawnSpec.ts`). **Phase 6 D-S:** `SidecarManager` keeps the policy (who may act, the limit, tokens, tool grants, mounts, seed markers, readiness) and drives the runtime's `workloads` group (`runtimes/container/sidecars.ts`; golden `test/golden-workload-args.test.mjs`); without one it refuses (`capability-missing: sidecars`). **Phase 6 D-M:** `MountManager` keeps kinds, nesting, the D80 plan, declarations, fan-out and reconcile, and drives the `mounts` group (`runtimes/container/mounts.ts`). Spawn arg helpers: `runtimes/spawn/`.
@@ -44,4 +44,5 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 - **Suites:** `node tools/run-tests.mjs --only=core`. Relevant files:
   - `lifecycle-*`, `instance-tokens`, `sidecar-*`, `mount-manager`, `port-manager`, `container-*`;
   - activities and intents: `test/contracts/activities*.contract.test.mjs` (D1).
+  - lifecycle and facade (D7): `test/contracts/{lifecycle,facade-delegation}.contract.test.mjs`.
 - **Goldens:** spawn argv in `test/golden-spawn-args.test.mjs` (from 5-pre). It must stay byte-identical through refactors.

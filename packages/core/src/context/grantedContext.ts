@@ -18,8 +18,8 @@
  * clone or scaffold that shadows the app under the same id does not inherit
  * them. Values never appear in a log, an error or the audit trail.
  */
-import type { GrantStore } from '../auth/GrantStore.js';
-import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/GrantStore.js';
+import type { GrantStore } from '../auth/index.js';
+import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/index.js';
 import { OS_SCOPE, type AppGrantBinding, type GrantScope } from '../auth/types.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import type { ContextStore } from './ContextStore.js';

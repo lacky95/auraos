@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src/system/bootstrap.ts', import.meta.url));
 const APP_MANAGER = fileURLToPath(new URL('../src/app-manager/AppManager.ts', import.meta.url));
+const LIFECYCLE = fileURLToPath(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url));
+const COMPOSE = fileURLToPath(new URL('../src/system/compose.ts', import.meta.url));
 const SYSTEM_KEY = Symbol.for('aura.system');
 
 /** The calls in source order inside one function body. */
@@ -34,7 +36,7 @@ test('golden boot order: identity first (A2), then KV, seeds, before-apps hooks,
     "hook.phase === 'beforeApps'",
     '.materializeAll()',
     '.ensureAll()',
-    'initAppManager(',
+    'composeAppManager({',
     'await interfaces.custom.hydrate()',
     'await mgr.init()',
     'st.kernelReadyAt = now()',
@@ -50,26 +52,77 @@ test('golden boot order, step 0 (D94 IC-5, acceptance 4): infrastructure is load
 test('golden: AppManager.init, the boot reconciliation order (enable state, adoption, reconcile, sidecars, migrations, respawn, reconciler, starts)', () => {
   // ari-gap-review §5.4 (Phase 6 K): adoption, then each group's actual state against the kernel's
   // desired state, then reapply; the PRoot respawn (5b RS) from the record read before anything changed it.
+  // D7: the same order as module calls; the lifecycle's adoption steps are its bootAdopt (next golden).
   const golden = [
     'await this.catalog.hydrateEnabledState()',
-    'readRespawnRecord(this.dataDir)',
+    'this.lifecycle.readRespawn()',
     'await this.registry.init()',
-    'this.adoptOrphans()',
-    'await this.reconcileSurvivors()',
-    'await this.stopTokenlessSurvivors()',
-    'await this.syncSidecars(1)',
+    'await this.lifecycle.bootAdopt()',
     'await this.catalog.migrateAppHosts()',
-    'await this.migrateRuntimes()',
-    'await this.migrateContext()',
-    'this.respawnFromRecord(respawn)',
+    'await this.catalog.migrateGrantInstallations()',
+    'await this.lifecycle.migrateRuntimes()',
+    'await this.lifecycle.migrateContext()',
+    'this.lifecycle.respawnFromRecord(respawn)',
     // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
     // (pools, then the setup engine's recovery, then services and autoStart apps).
     'this.supervisor.startReconciler()',
+    'this.lifecycle.prePullAll()',
     'this.supervisor.startPools()',
     'this.setup?.start()',
     'await this.supervisor.startServices()',
   ];
   assert.deepEqual(order(APP_MANAGER, '  async init(): Promise<void> {', golden), golden);
+});
+
+test('golden: the lifecycle boot adoption (D7): the runtimes\' init first (D121 O4 seam), then adoption, survivors, tokenless survivors, sidecars', () => {
+  const golden = [
+    'await this.initRuntimes()',
+    'this.adoptOrphans()',
+    'await this.reconcileSurvivors()',
+    'await this.stopTokenlessSurvivors()',
+    'await this.syncSidecars(1)',
+  ];
+  assert.deepEqual(order(LIFECYCLE, '  async bootAdopt(): Promise<void> {', golden), golden);
+});
+
+test('golden: the facade composition (D7, COMPOSITION.md): the modules in construction order, then the facade', () => {
+  // Today's order, unchanged by D7 (D57): builds before the lifecycle (a spawn provisions and builds through them);
+  // setup over the late-bound facade; flight only when the `desktop` composition hands its factory in.
+  const golden = [
+    'new ScopeRegistry(',
+    'new AppCatalogService(',
+    'opts.interfaces ?? new InterfaceRegistry(',
+    'createBuildService(',
+    'createInstanceRestart(',
+    'new LifecycleEngine(',
+    'createActivityService(',
+    'createExecutionContexts(',
+    'new ExecBridge(',
+    'opts.setup ? opts.setup(mgr) : null',
+    'opts.flight ? opts.flight(',
+    'createPreviewService(',
+    'createServiceSupervisor(',
+    "OsEventBus.on('app:installed'",
+    'built = make(',
+  ];
+  assert.deepEqual(order(COMPOSE, 'export function composeAppManager(', golden), golden);
+  // bootSystem() composes in its named region; the flight tracker and the keymap hook only in `desktop`.
+  const boot = readFileSync(SRC, 'utf8');
+  const region = boot.slice(boot.indexOf('// ── D7 composition region'), boot.indexOf('// ── end of the D7 composition region ──'));
+  assert.match(region, /const mgr = composeAppManager\(\{[\s\S]*\}, initAppManager\);/);
+  assert.match(region, /state\.opts\.composition === 'desktop' \? \{ flight: createFlightTracker, projections: \[desktopKeymap\] \} : \{\}/);
+  // D7: the Web Shell's restart placement likewise reaches the lifecycle in `desktop` only.
+  assert.match(region, /state\.opts\.composition === 'desktop' && state\.opts\.restartPlacement \? \{ restartPlacement: state\.opts\.restartPlacement \} : \{\}/);
+});
+
+test('the facade constructor only stores the module handles (D7, facade-thin): no module is built in AppManager.ts', () => {
+  const src = readFileSync(APP_MANAGER, 'utf8');
+  const start = src.indexOf('  constructor(modules: AppManagerModules) {');
+  assert.ok(start > 0, 'constructor(modules: AppManagerModules)');
+  const body = src.slice(src.indexOf('{', start) + 1, src.indexOf('\n  }\n', start));
+  const statements = body.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
+  for (const st of statements) assert.match(st, /^this\.\w+\s*=\s*modules\.[\w.]+;$/, `only stores a handle: ${st}`);
+  assert.doesNotMatch(src, /\bnew (LifecycleEngine|AppCatalogService|ExecBridge|RootGrants|ScopeRegistry|InterfaceRegistry)\(|\bcreate(BuildService|ActivityService|ExecutionContexts|PreviewService|ServiceSupervisor)\(|OsEventBus\.on\(/);
 });
 
 function fresh() {

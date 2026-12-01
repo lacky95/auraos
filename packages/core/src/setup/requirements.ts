@@ -68,8 +68,9 @@ export interface RequirementsOutcome {
   degraded: DegradedRequirement[];
 }
 
+/** An in-memory identity of a requirement's subject (only compared, never stored or shown). */
 const subjectKey = (r: SetupRequirement): string =>
-  'feature' in r ? `feature:${r.feature}` : 'capability' in r ? `capability:${r.capability}` : `grant:${r.grant}`;
+  JSON.stringify('feature' in r ? ['feature', r.feature] : 'capability' in r ? ['capability', r.capability] : ['grant', r.grant]);
 
 function grantRequest(grant: string, userId: string): AuthorizationRequest {
   const sidecarPrefix = `${HOME_PRIVATE_PERMISSION}.sidecar:`;

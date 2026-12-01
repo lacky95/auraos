@@ -4,7 +4,7 @@
  * from before this label is adopted under the bootstrap owner and never
  * recreated.
  */
-import { ownerUserId } from '../auth/owner.js';
+import { ownerUserId } from '../auth/index.js';
 
 export const OWNER_LABEL = 'aura.owner';
 /** A preview instance (Track P): the label holds its workspace, relative to the root dataDir. */

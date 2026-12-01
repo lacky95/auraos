@@ -6,6 +6,7 @@
  */
 import type { BaseImage } from '../builds/index.js';
 import type { InfraBootStatus } from '../infra/types.js';
+import type { InstanceRestartResult } from '../app-manager/lifecycle-types.js';
 
 /** The two build compositions of the one shell project (D76). */
 export type Composition = 'server' | 'desktop';
@@ -56,6 +57,22 @@ export interface BootOptions {
   handleSignals?: boolean;
   /** Tests only: replaces the kernel steps 1–5 (the hooks, status and shutdown stay real). */
   kernel?: (ctx: BootHookContext) => Promise<void>;
+  /**
+   * Phase 8 D7: the Web Shell's window placement around a restart (the lifecycle's `restart`), used in
+   * the `desktop` composition only; absent or `server`: a restart places no window.
+   */
+  restartPlacement?: RestartPlacementPort;
+}
+
+/**
+ * The Web Shell's window placement around a restart (D7; desktop only). The lifecycle snapshots before
+ * the stop, places once the restored windows exist and once more 3 s later; the snapshot is opaque to it.
+ */
+export interface RestartPlacementPort {
+  /** Where `viewIds` sit on `userId`'s desktop, read before the stop. Never throws (an unreadable desktop: nothing to place). */
+  snapshot(userId: string, viewIds: string[]): Promise<unknown>;
+  /** Put each restored window where its old one was (`dropped`: old windows that did not come back); true when it wrote. */
+  place(userId: string, restored: InstanceRestartResult['restored'], dropped: string[], snapshot: unknown): Promise<boolean>;
 }
 
 /** One running app service as `status.json` reports it. */

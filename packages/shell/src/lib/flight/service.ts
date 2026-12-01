@@ -146,7 +146,7 @@ class FlightService {
       this.closing.delete(activityId);
       void mgr().closeActivity(activityId);
     }, CLOSE_VETO_MS));
-    bus().emit('activity:flightClosing', {
+    core.emitFlightSignal('activity:flightClosing', {
       activityId, parentInstanceId: a.parentInstanceId, appId: a.appId, reason, vetoMs: CLOSE_VETO_MS,
     });
     return { result: 'closing' };
@@ -159,7 +159,7 @@ class FlightService {
     const a = mgr().getActivity(activityId);
     if (!a) return false;
     if (a.flight?.folded ?? a.flight?.perch) mgr().updateFlight(activityId, { folded: false });
-    bus().emit('activity:flightKept', { activityId, parentInstanceId: a.parentInstanceId, appId: a.appId });
+    core.emitFlightSignal('activity:flightKept', { activityId, parentInstanceId: a.parentInstanceId, appId: a.appId });
     return true;
   }
 
@@ -201,7 +201,7 @@ class FlightService {
     else if (cid.startsWith(APP_BTN)) {
       const action = a.flight?.actions?.[Number(cid.slice(APP_BTN.length))];
       if (!action) return;
-      bus().emit('activity:flightAction', {
+      core.emitFlightSignal('activity:flightAction', {
         activityId, parentInstanceId: a.parentInstanceId, appId: a.appId, actionId: action.id,
       });
     }

@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { isOwnerUserId } from '../auth/owner.js';
+import { isOwnerUserId } from '../auth/index.js';
 import {
   LINUX_ID_RANGES, OWNER_UID, formatPrincipalRef,
   type AllocatedLinuxIdRange, type AppIdentityRecord, type IdentityHighWaterMark, type LinuxIdentityState,

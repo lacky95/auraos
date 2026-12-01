@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { defaultKv } from '@aura/kv-store';
-import { OsEventBus } from '@aura/core';
+import { emitKvChanged } from '@aura/core';
 
 /**
  * POST /api/os/lock — arm the lock screen. No body.
@@ -19,7 +19,7 @@ export const POST: APIRoute = async () => {
     const value = { ...current, lockAt: Date.now() };
     await kv.set('os', 'lockscreen', value);
     // Live path for open desktops (LockScreenOverlay listens; it also polls).
-    OsEventBus.emit('kv:changed', { namespace: 'os', key: 'lockscreen', value });
+    emitKvChanged({ namespace: 'os', key: 'lockscreen', value });
     return json({ locked: true, at: value.lockAt });
   } catch (err) {
     return json({ error: (err as Error).message }, 500);
