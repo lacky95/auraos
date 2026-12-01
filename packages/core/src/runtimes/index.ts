@@ -9,7 +9,6 @@ export {
 } from './container/backends.js';
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
-export { resolveMasterTarget, type MasterTarget } from './container/master.js';
 export {
   OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName,
   shellContainerName, sidecarAlias, sidecarContainerName,

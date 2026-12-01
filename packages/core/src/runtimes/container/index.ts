@@ -31,6 +31,7 @@ import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
 import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine } from './ownership.js';
+import { resolveMasterTarget } from './master.js';
 import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
@@ -107,6 +108,8 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned;
   // O6: it names them in this installation's physical scope (`aura-<scope>-…`).
   if ('ownedBy' in runner) runner.ownedBy = { systemId, scope };
+  // D116 §2.2 (D121 OQ-7): the master target of the runner's sessions, by the one resolver (fail closed, D105).
+  if ('masterTarget' in runner) runner.masterTarget = () => resolveMasterTarget({ systemId: systemId() });
   // Build/check workloads take enforced resource limits, each of them (D106, `limits.ts`); app instances don't (BT-M2).
   const featureOverrides = (): RuntimeFeatureOverrides => ({
     'build.execute': { support: 'supported' },

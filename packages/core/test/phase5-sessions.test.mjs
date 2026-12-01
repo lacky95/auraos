@@ -61,8 +61,9 @@ test('enterSpec: the kernel\'s spec and the engine\'s facts only; the socket is 
   assert.deepEqual(Object.keys(user).sort(), ['argv', 'container', 'env', 'gid', 'groups', 'home', 'homePath', 'homeTarget', 'kind', 'pid', 'sid', 'tty', 'uid', 'v']);
   assert.equal(user.homePath, '/data/aura/home/default');
   assert.equal(user.homeTarget, '/home/alice', 'D116: the user\'s own home path, never /home/aura');
-  const smuggled = enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
-  assert.equal(smuggled.socket, undefined, 'a user session never gets the socket, whatever the spec says');
+  // D116 §7: a spec asking the socket for anything but the `aura master` session is refused (fail closed).
+  assert.throws(() => enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' }), (x) => x.code === 'home-denied',
+    'a user session never gets the socket, whatever the spec says');
   const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.deepEqual([root.socket, root.dockerCli], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker']);
   assert.ok(root.env.includes('PATH=/run/aura-session/bin:/aura/my-tools:/usr/bin:/bin'));

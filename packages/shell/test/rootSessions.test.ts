@@ -52,7 +52,9 @@ test('refused before anything is asked: bad body, an unsupported or unconfigured
   const unsupported = deps({ refuse: Object.assign(new Error('Cannot create root session.\n\nTarget: io.x-1\nRuntime: proot'), { code: 'feature-unsupported' }) });
   const r = await postRootSession(ctx({ target: 'io.x-1', home: 'root' }), unsupported.d);
   assert.equal(r.status, 409);
-  assert.deepEqual(Object.keys(await r.json() as object).sort(), ['error', 'message']);
+  const body = await r.json() as { error: string; message: string };
+  assert.equal(body.error, 'feature-unsupported');
+  assert.match(body.message, /Cannot create root session/);
   assert.equal(unsupported.asked.length, 0, 'never asked for a session that cannot be created');
   const missing = deps({ refuse: Object.assign(new Error('Instance not found: io.y-1'), { reason: 'installation-unresolved' }) });
   assert.equal((await postRootSession(ctx({ target: 'io.y-1', home: 'root' }), missing.d)).status, 404);

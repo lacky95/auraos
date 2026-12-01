@@ -17,6 +17,7 @@
 import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
+import { failureResponse } from './appResponse.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
 type Mgr = ReturnType<typeof core.getAppManager>;
@@ -74,10 +75,14 @@ export async function postRootSession(ctx: Ctx, deps: RootSessionDeps = liveRoot
   try {
     plan = await deps.plan(target, home);
   } catch (err) {
-    const e = err as { code?: string; reason?: string; message?: string; hint?: string };
+    // §4.1: the kernel's refusal text is the actionable answer (D105 body; redacted for anyone but the owner).
+    const e = err as { code?: string; reason?: string; hint?: string };
     const notFound = e.reason === 'installation-unresolved';
-    return json({ error: notFound ? 'not-found' : e.code === 'feature-unsupported' ? 'feature-unsupported' : 'not-authorized', message: e.message ?? String(err), ...(e.hint ? { hint: e.hint } : {}) },
-      notFound ? 404 : 409);
+    const unsupported = e.code === 'feature-unsupported';
+    return failureResponse(ctx, err, {
+      coded: true, status: notFound ? 404 : 409, error: notFound ? 'not-found' : unsupported ? 'feature-unsupported' : 'not-authorized',
+      category: notFound ? 'not-found' : unsupported ? 'unsupported-feature' : 'permission-denied', ...(e.hint ? { hint: e.hint } : {}),
+    });
   }
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', payload: { rootSession: { target, home, runtime: plan.runtime, config: plan.config } }, level: 'fresh',

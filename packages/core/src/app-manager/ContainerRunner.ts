@@ -25,7 +25,7 @@ import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, Runtim
 import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/index.js';
 // Value import, but MountManager imports ContainerRunner type-only, so there
 // is no runtime cycle.
-import { DEFAULT_BUILD_LIMITS, limitArgs, resolveMasterTarget } from '../runtimes/index.js';
+import { DEFAULT_BUILD_LIMITS, limitArgs } from '../runtimes/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
@@ -1983,7 +1983,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   async openMasterSession(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
     if (!spec.isolation?.ownNetwork) throw new ExecBridgeError(409, 'home-denied', 'a master session needs its isolation (masks, own network)');
     if (!this.ownedBy) throw new ExecBridgeError(409, 'broker-unavailable', 'the container runner has no ownership identity (D121): no master session');
-    const master = resolveMasterTarget({ systemId: this.ownedBy.systemId() });
+    if (!this.masterTarget) throw new ExecBridgeError(409, 'broker-unavailable', 'no master resolver was handed to the container runner: no master session');
+    const master = this.masterTarget();
     if (!/^[0-9a-f]{64}$/.test(master.containerId) || master.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the master has no running init');
     const { engine, broker } = this.sessionBroker();
     let donor: { containerId: string; pid: number } | null = null;
@@ -1999,6 +2000,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     }
     return broker.openSession({ ...spec, cwd: spec.cwd ?? '/' }, { containerId: master.containerId, pid: master.pid, master: { seccompFrom: donor } }, onOutput);
   }
+
+  /**
+   * D116 §2.2 (D121 OQ-7): the ONE master resolver, handed in by the container module (runtimes/container
+   * `resolveMasterTarget` for this installation's systemId); null: no master sessions.
+   */
+  public masterTarget: (() => { containerId: string; pid: number }) | null = null;
 
   /** D121 (F8): `labels` verify as this installation's container of `instanceId` (owned, kind instance, same logical id). */
   private ownsInstanceContainer(instanceId: string, labels: Record<string, string> | null | undefined): boolean {
