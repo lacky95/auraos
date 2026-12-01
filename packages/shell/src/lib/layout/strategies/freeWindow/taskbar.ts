@@ -77,8 +77,18 @@ export function createTaskbar(deps: TaskbarDeps): LayoutRegion {
     menu.className = 'fw-task-menu';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', label);
-    menu.innerHTML = `<div class="fw-task-menu-title">${esc(label)}</div>`
-      + items.map((it) => `<button type="button" role="menuitem" class="fw-task-menu-item" data-fw-act="${it.action}">${it.label}</button>`).join('');
+    const title = document.createElement('div');
+    title.className = 'fw-task-menu-title';
+    title.textContent = label;
+    menu.append(title, ...items.map((it) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.className = 'fw-task-menu-item';
+      b.dataset['fwAct'] = it.action;
+      b.textContent = it.label;
+      return b;
+    }));
     menu.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-fw-act]')?.dataset['fwAct'] as TaskAction | undefined;
       if (!act) return;

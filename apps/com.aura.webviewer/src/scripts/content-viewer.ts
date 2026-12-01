@@ -227,7 +227,7 @@ export class ContentViewer {
       case 'rendered': {
         const html = marked.parse(text, { async: false, gfm: true }) as string;
         const doc = el('article', 'cv-markdown');
-        doc.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+        doc.replaceChildren(DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, RETURN_DOM_FRAGMENT: true }));
         for (const img of doc.querySelectorAll('img')) {
           const target = resolveLink(img.getAttribute('src') || '', path);
           const p = target && pathFromAddress(target);
