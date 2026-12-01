@@ -86,6 +86,7 @@
     "stopAll": { "module": "app-manager", "basis": "plan", "via": "delegate" },
     "markUninstalling": { "module": "app-manager", "basis": "plan", "via": "delegate" },
     "killAllForApp": { "module": "app-manager", "basis": "plan", "via": "delegate" },
+    "collectGarbage": { "module": "app-manager", "basis": "plan", "via": "delegate" },
     "forceKill": { "module": "app-manager", "basis": "plan", "via": "delegate" },
     "pause": { "module": "app-manager", "basis": "plan", "via": "delegate" },
     "resume": { "module": "app-manager", "basis": "plan", "via": "delegate" },
