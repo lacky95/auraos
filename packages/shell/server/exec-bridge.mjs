@@ -65,7 +65,7 @@ export const liveExecDeps = {
   appOf: async (instanceId) => (await core()).getAppManager().getInstance(instanceId)?.appId ?? null,
   parseOpen: async (frame) => (await core()).parseSessionOpen(frame),
   callerOf: async (principal, level) => { const c = await core(); return c.sessionCallerOf(principal, level, c.ownerUserId()); },
-  consumeRoot: async (grant, userId, target, home) => (await core()).getAppManager().rootGrants.consume(grant, userId, target, home),
+  consumeRoot: async (grant, userId, target, home, network) => (await core()).getAppManager().rootGrants.consume(grant, userId, target, home, network),
   audit: async (principal, action, target, detail, outcome) => {
     const c = await core();
     await c.getAuthServices().audit.record(c.execAudit(principal, action, target, detail, outcome));
@@ -208,13 +208,15 @@ function serve(ws, ctx, deps) {
       // D79 (owner, D116 D-3): `--home app` is an explicit switch to the APP's identity, audited as such.
       ...(home === 'app' ? { identity: 'app' } : home ? { identity: req.root ? 'root' : 'user' } : {}),
       ...(req.detach ? { detach: true } : {}), ...(req.session ? { session: req.session } : {}),
+      ...(req.network ? { network: req.network } : {}),
     };
     try {
       const bridge = await deps.bridge();
       const caller = await deps.callerOf(ctx.principal, ctx.level);
       if (req.root) {
         // J.6 / D116 §3: the owner's own grant for exactly this target and HOME, used once; its binding goes to the kernel.
-        const binding = ctx.owner && caller.user ? await deps.consumeRoot(req.root, caller.user.userId, ctx.instanceId, req.home ?? 'master') : null;
+        const binding = ctx.owner && caller.user ? await deps.consumeRoot(req.root, caller.user.userId, ctx.instanceId, req.home ?? 'master',
+          ctx.instanceId === MASTER_TARGET ? (req.network ?? 'outbound') : req.network) : null;
         if (!binding) throw Object.assign(new Error('no valid root approval for this target and HOME (single use, two minutes): ask again'), { code: 'forbidden' });
         caller.root = binding;
       }

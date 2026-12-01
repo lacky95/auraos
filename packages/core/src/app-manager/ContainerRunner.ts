@@ -1978,10 +1978,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * failures pass through (D105, fail closed). The master runs without a seccomp filter of its own
    * (compose: seccomp unconfined), so the session takes the filter of a running System Terminal of this
    * installation (Docker's default profile for that container) instead: no session runs unfiltered, and none
-   * opens when no Terminal runs. The kernel's spec carries the masks and the own network namespace.
+   * opens when no Terminal runs. That Terminal is the session user's own: `outbound` joins its network namespace
+   * (the reach the user already has, never the master's own loopback), `none` gets an empty one.
    */
   async openMasterSession(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
-    if (!spec.isolation?.ownNetwork) throw new ExecBridgeError(409, 'home-denied', 'a master session needs its isolation (masks, own network)');
+    if (!spec.isolation) throw new ExecBridgeError(409, 'home-denied', 'a master session needs its isolation (masks, network)');
     if (!this.ownedBy) throw new ExecBridgeError(409, 'broker-unavailable', 'the container runner has no ownership identity (D121): no master session');
     if (!this.masterTarget) throw new ExecBridgeError(409, 'broker-unavailable', 'no master resolver was handed to the container runner: no master session');
     const master = this.masterTarget();
@@ -1992,11 +1993,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       if (!isUserEnvironment({ appId: c.appId })) continue;
       const info = await engine.containerInspect(this.containerName(instanceId)).catch(() => null);
       if (!info?.State?.Running || info.State.Paused || !info.State.Pid || !info.Id || !this.ownsInstanceContainer(instanceId, info.Config?.Labels)) continue;
+      // The session user's OWN Terminal: its network (D58: the user's private network + outgoing) is the reach `outbound` gives.
+      if (!spec.userId || !(info.Config?.Labels?.[TERM_NETWORK_CONTAINER_LABEL] ?? '').endsWith(`-term-${spec.userId}`)) continue;
       donor = { containerId: info.Id, pid: info.State.Pid };
       break;
     }
     if (!donor) {
-      throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: seccomp (a master session takes the seccomp filter of a running System Terminal; none runs: open your Terminal and retry)');
+      throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: seccomp (a master session takes the seccomp filter and the outbound network of your own running System Terminal; none runs: open your Terminal and retry)');
     }
     return broker.openSession({ ...spec, cwd: spec.cwd ?? '/' }, { containerId: master.containerId, pid: master.pid, master: { seccompFrom: donor } }, onOutput);
   }

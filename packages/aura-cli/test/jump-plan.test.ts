@@ -44,3 +44,19 @@ test('invalid combinations are refused explicitly', () => {
     assert.match((p as { error: string }).error, re, `${t} ${JSON.stringify(o)}`);
   }
 });
+
+test('owner 2026-12-01 §1: --network for the master only; never implied by --root', () => {
+  assert.deepEqual(jumpPlan(undefined, { master: true, network: 'none' }), { kind: 'session', target: 'master', detach: false, root: 'root', network: 'none' });
+  assert.deepEqual(jumpPlan('master', { network: 'outbound' }), { kind: 'session', target: 'master', detach: false, network: 'outbound' });
+  assert.deepEqual(jumpPlan('master', { root: true, network: 'host' }), { kind: 'session', target: 'master', detach: false, root: 'private', network: 'host' });
+  assert.equal(jumpPlan('master', { root: true }).hasOwnProperty('network'), false, 'the kernel defaults it (outbound)');
+  for (const [t, o, re] of [
+    ['io.x', { network: 'none' }, /master only/],
+    ['io.x', { root: true, network: 'outbound' }, /master only/],
+    [undefined, { network: 'none' }, /master only/],
+    ['master', { network: 'bridge' }, /must be one of none, outbound, host/],
+  ] as Array<[string | undefined, Parameters<typeof jumpPlan>[1], RegExp]>) {
+    const p = jumpPlan(t, o);
+    assert.match((p as { error: string }).error ?? '', re, `${t} ${JSON.stringify(o)}`);
+  }
+});

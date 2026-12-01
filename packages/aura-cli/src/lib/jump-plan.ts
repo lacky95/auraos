@@ -6,6 +6,9 @@
  *   aura jump <target> --root             Linux root inside the target, your Private Home (idmapped); fresh approval
  *   aura jump <target> --root --root-home Linux root inside the target, HOME /root (no Private Home); fresh approval
  *   aura jump -m                          = aura jump master --root --root-home (through the kernel, fresh approval)
+ *   --network none|outbound|host          the master's network (owner 2026-12-01 §1): outbound (default; the reach of
+ *                                         your own Terminal), none (isolated), host (explicit; refused until the
+ *                                         master's protected services are secured). Never implied by --root.
  *
  * Invalid combinations are refused here, before anything is asked or opened. `--root` changes the identity only;
  * the HOME selection stays independent (`--root-home`). Root sessions never detach and never enter a sidecar.
@@ -14,16 +17,27 @@ import type { HomeMode } from './exec-client.js';
 
 export const MASTER_TARGET = 'master';
 
-export interface JumpOpts { home?: HomeMode; sidecar?: string; detach?: boolean; master?: boolean; root?: boolean; rootHome?: boolean }
+export type NetworkMode = 'none' | 'outbound' | 'host';
+export const NETWORK_MODES: readonly NetworkMode[] = ['none', 'outbound', 'host'];
+
+export interface JumpOpts { home?: HomeMode; sidecar?: string; detach?: boolean; master?: boolean; root?: boolean; rootHome?: boolean; network?: string }
 
 export type JumpPlan =
   | { kind: 'picker'; detach: boolean }
   | { kind: 'sidecar'; target: string | undefined; sidecar: string }
   /** `root`: the root HOME the approval is asked for (`private` = the Private Home idmapped, `root` = /root). */
-  | { kind: 'session'; target: string; home?: HomeMode; detach: boolean; root?: 'private' | 'root' };
+  | { kind: 'session'; target: string; home?: HomeMode; detach: boolean; root?: 'private' | 'root'; network?: NetworkMode };
 
 /** The plan for `aura jump [target] [opts]`, or the refusal message for an invalid combination. */
 export function jumpPlan(target: string | undefined, o: JumpOpts): JumpPlan | { error: string } {
+  const p = plan(target, o);
+  if ('error' in p || o.network === undefined) return p;
+  if (!(NETWORK_MODES as readonly string[]).includes(o.network)) return { error: `--network must be one of ${NETWORK_MODES.join(', ')}` };
+  if (p.kind !== 'session' || p.target !== MASTER_TARGET) return { error: '--network applies to the master only (aura jump master|-m --network none|outbound|host)' };
+  return { ...p, network: o.network as NetworkMode };
+}
+
+function plan(target: string | undefined, o: JumpOpts): JumpPlan | { error: string } {
   if (o.rootHome && !o.root && !o.master) return { error: '--root-home is only valid together with --root' };
   if (o.master) {
     if (target && target !== MASTER_TARGET) return { error: '-m is `aura jump master --root --root-home`: it takes no other target' };

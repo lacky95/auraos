@@ -30,6 +30,8 @@ const GRANT_RE = /^[A-Za-z0-9_-]{32,64}$/;
 export interface RootBinding {
   target: string;
   home: 'master' | 'private' | 'root';
+  /** The master target's network mode (owner 2026-12-01 §1); absent for an instance target. */
+  network?: 'none' | 'outbound';
   runtime: string;
   /** The kernel's digest of the runtime's root feature and its prerequisites' facts (`rootSessionPlan`). */
   config: string;
@@ -57,12 +59,12 @@ export class RootGrants {
    * The binding, once, for the user, target and HOME it was issued for, before it expires; else null. A
    * presented grant is spent whatever the outcome (no second try with another target: replay-safe).
    */
-  consume(grant: unknown, userId: string, target: string, home: RootBinding['home']): RootBinding | null {
+  consume(grant: unknown, userId: string, target: string, home: RootBinding['home'], network?: RootBinding['network']): RootBinding | null {
     if (typeof grant !== 'string' || !GRANT_RE.test(grant)) return null;
     const g = this.grants.get(grant);
     this.grants.delete(grant);
-    if (!g || g.userId !== userId || g.target !== target || g.home !== home || g.expiresAt <= this.now()) return null;
-    return { target: g.target, home: g.home, runtime: g.runtime, config: g.config, sessionId: g.sessionId };
+    if (!g || g.userId !== userId || g.target !== target || g.home !== home || g.network !== network || g.expiresAt <= this.now()) return null;
+    return { target: g.target, home: g.home, ...(g.network ? { network: g.network } : {}), runtime: g.runtime, config: g.config, sessionId: g.sessionId };
   }
 
   private prune(): void {

@@ -9,7 +9,7 @@ import { resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/re
 import { sidecarId } from '../lib/resources.js';
 import { truncateAnsi } from '../lib/tui.js';
 import { jumpWorkspace } from '../lib/jump-workspace.js';
-import { MASTER_TARGET, jumpPlan } from '../lib/jump-plan.js';
+import { MASTER_TARGET, jumpPlan, type NetworkMode } from '../lib/jump-plan.js';
 import { runSession } from '../lib/exec-client.js';
 
 interface InstanceLite {
@@ -74,6 +74,7 @@ export function registerJump(program: Command): void {
     .option('--root',        'As Linux root inside the target (D116; fresh approval with your password): your Private Home, idmapped')
     .option('--root-home',   'With --root: HOME /root instead (your Private Home is not mounted)')
     .option('-m, --master',  'Legacy: = aura jump master --root --root-home (through the kernel, fresh approval)')
+    .option('--network <mode>', 'Master only: outbound (default) | none (isolated) | host (refused until secured)')
     .addHelpText('after', `
 Examples:
   aura jump                                   # picker
@@ -87,19 +88,20 @@ Examples:
   aura jump com.aura.counter --root           # root inside the app, your Private Home (idmapped); password approval
   aura jump master --root --root-home         # root on the master, HOME /root; password approval
   aura jump -m                                # = aura jump master --root --root-home
+  aura jump -m --network none                 # the same, isolated (no network)
   (the Docker socket: only \`aura master\`; host operator: \`aura exec master -- <cmd>\`)
 `)
-    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; detach?: boolean; root?: boolean; rootHome?: boolean }) => {
+    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; detach?: boolean; root?: boolean; rootHome?: boolean; network?: string }) => {
       const home = parseHomeMode(opts.home);
-      const plan = jumpPlan(target, { ...(home ? { home } : {}), ...(opts.sidecar ? { sidecar: opts.sidecar } : {}), detach: !!opts.detach, master: !!opts.master, root: !!opts.root, rootHome: !!opts.rootHome });
+      const plan = jumpPlan(target, { ...(home ? { home } : {}), ...(opts.sidecar ? { sidecar: opts.sidecar } : {}), detach: !!opts.detach, master: !!opts.master, root: !!opts.root, rootHome: !!opts.rootHome, ...(opts.network ? { network: opts.network } : {}) });
       if ('error' in plan) fail(plan.error);
       if (!stdin.isTTY || !stdout.isTTY) {
         fail('aura jump needs a TTY (you piped/redirected stdio). For a one-off command use `aura exec inst <id> [-c <sidecar>] -- <cmd>`.');
       }
       if (plan.kind === 'sidecar') { await jumpDirect(plan.target, plan.sidecar, undefined, false); return; }
       if (plan.kind === 'session') {
-        if (plan.root) { await jumpRoot(plan.target, plan.root); return; }
-        if (plan.target === MASTER_TARGET) { enterMaster(); return; }
+        if (plan.root) { await jumpRoot(plan.target, plan.root, plan.network); return; }
+        if (plan.target === MASTER_TARGET) { enterMaster(plan.network); return; }
         await jumpDirect(plan.target, undefined, plan.home, plan.detach);
         return;
       }
@@ -116,7 +118,7 @@ Examples:
       }
       const pick = await pickInteractively(targets);
       if (!pick) { info('jump cancelled'); return; }
-      if (pick.kind === 'master') { enterMaster(); return; }
+      if (pick.kind === 'master') { enterMaster(undefined); return; }
       await jumpInto(pick.instanceId, pick.appId, home, plan.detach);
     });
 }
@@ -125,11 +127,11 @@ Examples:
  * D116 §2.2: your session on the master (owner only in the alpha): your identity and Private Home, in a
  * namespace of its own (the data dir, secrets and socket masked, /workspace read-only, no network).
  */
-function enterMaster(): void {
-  info(`entering the ${color.bold('master')} as you (home: private; /data, secrets and the socket hidden, /workspace read-only, no network)`);
+function enterMaster(network: NetworkMode | undefined): void {
+  info(`entering the ${color.bold('master')} as you (home: private; /data, secrets and the socket hidden, /workspace read-only; network: ${network ?? 'outbound'})`);
   const restore = callerHostLabel();
   setTerminalHost('MASTER');
-  void runSession({ instanceId: MASTER_TARGET, kind: 'jump', tty: true, home: 'private' }).then((s) => {
+  void runSession({ instanceId: MASTER_TARGET, kind: 'jump', tty: true, home: 'private', ...(network ? { network } : {}) }).then((s) => {
     setTerminalHost(restore);
     if (!s.opened) fail(`master session refused: ${s.reason}`);
     process.exit(s.code ?? 1);
@@ -141,15 +143,15 @@ function enterMaster(): void {
  * session (POST /api/sessions/root). Never the Docker socket, never detachable. A runtime that can't do it
  * refuses before anything is asked (§4.1), and nothing falls back to a user session.
  */
-async function jumpRoot(target: string, home: 'private' | 'root'): Promise<void> {
+async function jumpRoot(target: string, home: 'private' | 'root', network: NetworkMode | undefined): Promise<void> {
   const instanceId = target === MASTER_TARGET ? MASTER_TARGET : (await resolveSessionTarget(target)).instanceId;
-  const r = await api.post<{ grant?: string; error?: string; message?: string; hint?: string }>('/api/sessions/root', { target: instanceId, home })
+  const r = await api.post<{ grant?: string; error?: string; message?: string; hint?: string }>('/api/sessions/root', { target: instanceId, home, ...(network ? { network } : {}) })
     .catch((err: Error) => ({ error: 'refused', message: err.message }) as { grant?: string; error?: string; message?: string; hint?: string });
   if (!r.grant) fail(`${r.message ?? r.error ?? 'refused'}${r.hint ? `\n${r.hint}` : ''}`);
   warn(`${color.bold('ROOT')} in ${instanceId}, HOME ${home === 'root' ? '/root (your Private Home is not mounted)' : 'your Private Home (idmapped)'}; no Docker socket. \`exit\` ends it.`);
   const restore = callerHostLabel();
   setTerminalHost(`ROOT ${instanceId}`);
-  const s = await runSession({ instanceId, kind: 'jump', tty: true, home, root: r.grant! });
+  const s = await runSession({ instanceId, kind: 'jump', tty: true, home, root: r.grant!, ...(network ? { network } : {}) });
   setTerminalHost(restore);
   if (!s.opened) fail(`root session refused: ${s.reason}`);
   process.exit(s.code ?? 1);

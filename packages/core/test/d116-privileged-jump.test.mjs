@@ -84,7 +84,8 @@ const spec = (o = {}) => ({
 const ROOT = { kind: 'root', uid: 0, gid: 0, groups: [] };
 const T = { containerId: CID, pid: 4321 };
 const MT = { ...T, master: { seccompFrom: { containerId: DONOR, pid: 777 } } };
-const ISO = { masks: masterMasks('/data'), readOnly: ['/workspace'], ownNetwork: true };
+const ISO = { masks: masterMasks('/data'), readOnly: ['/workspace'], network: 'outbound' };
+const ISO_NONE = { ...ISO, network: 'none' };
 
 test('§2.3/§2.4/§5: root homes — /root (no Private Home) or the Private Home idmapped with its owner; never the socket', () => {
   const rh = enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' } }), T);
@@ -104,7 +105,11 @@ test('§2.3/§2.4/§5: root homes — /root (no Private Home) or the Private Hom
 
 test('§6: a master-target session always runs isolated (masks, /workspace ro, own network), and only it; never the master operator home', () => {
   const m = enterSpec(spec({ isolation: ISO }), MT);
-  assert.deepEqual([m.master, m.seccompContainer, m.seccompPid, m.ownNetwork, m.readOnly], [true, DONOR, 777, true, ['/workspace']]);
+  assert.deepEqual([m.master, m.seccompContainer, m.seccompPid, m.network, m.netContainer, m.netPid, m.readOnly], [true, DONOR, 777, 'outbound', DONOR, 777, ['/workspace']],
+    'outbound: the user\'s own Terminal\'s network namespace (never the master\'s)');
+  const n = enterSpec(spec({ isolation: ISO_NONE }), MT);
+  assert.deepEqual([n.network, n.netContainer], ['none', undefined]);
+  assert.throws(() => enterSpec(spec({ isolation: { ...ISO, network: 'host' } }), MT), (e) => e.code === 'home-denied', 'host is never handed to a runtime');
   assert.deepEqual(m.masks, ['/data', '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock']);
   const r = enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' }, isolation: ISO }), MT);
   assert.equal(r.socket, undefined);
@@ -133,7 +138,8 @@ test('the launcher accepts the new shapes enterSpec builds and refuses what brea
   const mu = check(enterSpec(spec({ isolation: ISO }), MT));
   assert.equal(mu.status, 0, mu.stderr);
   assert.match(mu.stdout, /^kind=user home=private .* procfs=invisible$/m);
-  assert.match(mu.stdout, /master=1 masks=5 readOnly=1 ownNetwork=1$/m);
+  assert.match(mu.stdout, /master=1 masks=5 readOnly=1 network=outbound$/m);
+  assert.match(check(enterSpec(spec({ isolation: ISO_NONE }), MT)).stdout, /network=none$/m);
   const mr = check(enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' }, isolation: ISO }), MT));
   assert.match(mr.stdout, /^kind=root home=root .* procfs=invisible$/m, 'root on the master sees only its own processes');
   const base = enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' } }), T);
@@ -150,8 +156,11 @@ test('the launcher accepts the new shapes enterSpec builds and refuses what brea
     ['an owner on a user session', { ...mbase, homeOwner: [1000, 1000] }],
     ['a root session that detaches', { ...base, detach: true }],
     ['masks off the master', { ...base, masks: ['/data'] }],
-    ['own network off the master', { ...base, ownNetwork: true }],
-    ['the master without its own network', { ...mbase, ownNetwork: false }],
+    ['a network mode off the master', { ...base, network: 'none' }],
+    ['the master on the host network', { ...mbase, network: 'host' }],
+    ['the master without a network mode', { ...mbase, network: undefined }],
+    ['outbound without its reference', { ...mbase, netContainer: undefined }],
+    ['none joining another namespace', { ...mbase, network: 'none' }],
     ['the master without a seccomp reference', { ...mbase, seccompContainer: undefined }],
     ['a relative mask', { ...mbase, masks: ['data'] }],
     ['the master operator home on the master', { ...mbase, kind: 'root', uid: 0, gid: 0, groups: [], home: 'master', homePath: '/data/m', homeTarget: '/root' }],
@@ -252,7 +261,7 @@ function kernel({ runAs = 'root', rootOption = 'enabled', idmap = true, sandbox 
     dataDir,
   });
   const ctx = (target, mode, caller, extra = {}) => sessions.sessionContext(target, { mode, caller, ...extra });
-  const grant = async (target, home) => { const p = await sessions.rootSessionPlan(target, home); return { target, home, runtime: p.runtime, config: p.config, sessionId: 'sid-x' }; };
+  const grant = async (target, home) => { const p = await sessions.rootSessionPlan(target, home); return { target, home, ...(p.network ? { network: p.network } : {}), runtime: p.runtime, config: p.config, sessionId: 'sid-x' }; };
   return { sessions, ctx, grant, dataDir };
 }
 
@@ -285,14 +294,19 @@ test('§2.2/§6.1: the master target — owner only, the Private Home as the use
   const k = kernel();
   const u = await k.ctx(MASTER_TARGET, 'private', OWNER);
   assert.deepEqual([u.kind, u.uid, u.gid, u.groups, u.home.mode, u.home.path, u.env.HOME, u.env.USER], ['user', 1000, 1000, [1000], 'private', '/home/alice', '/home/alice', 'alice']);
-  assert.deepEqual(u.isolation, { masks: [k.dataDir, '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock'], readOnly: ['/workspace'], ownNetwork: true });
+  assert.deepEqual(u.isolation, { masks: [k.dataDir, '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock'], readOnly: ['/workspace'], network: 'outbound' }, 'default outbound');
+  assert.equal((await k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'outbound' })).isolation.network, 'outbound');
+  await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'host' }), (e) => e.code === 'network-unavailable' && /--network host[\s\S]*protected services/.test(e.message), 'host: refused until secured');
+  await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'none' }), (e) => e.code === 'network-unavailable' && /kernel IPC/.test(e.message), 'none: refused until the session IPC path (A11)');
+  await assert.rejects(k.ctx('io.test.app-1', 'private', OWNER, { network: 'outbound' }), (e) => e.code === 'bad-request', 'a network mode is the master\'s only');
+  await assert.rejects(k.sessions.rootSessionPlan(MASTER_TARGET, 'root', 'host'), (e) => e.code === 'network-unavailable', 'never implied by root, never approved');
   assert.match(u.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/alice:\/bin\/bash$/m);
   await assert.rejects(k.ctx(MASTER_TARGET, 'private', BOB), (e) => e.reason === 'not-authorized', 'a member never (alpha)');
   await assert.rejects(k.ctx(MASTER_TARGET, 'app', OWNER), (e) => e.reason === 'not-authorized');
   await assert.rejects(k.ctx(MASTER_TARGET, 'private', {}), (e) => e.reason === 'not-authorized', 'no user, no master session');
   await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { detach: true }), (e) => e.code === 'not-detachable');
   const r = await k.ctx(MASTER_TARGET, 'private', { ...OWNER, root: await k.grant(MASTER_TARGET, 'root') });
-  assert.deepEqual([r.kind, r.uid, r.home.mode, r.env.HOME, r.dockerSocket, r.isolation.ownNetwork], ['root', 0, 'root', '/root', undefined, true]);
+  assert.deepEqual([r.kind, r.uid, r.home.mode, r.env.HOME, r.dockerSocket, r.isolation.network], ['root', 0, 'root', '/root', undefined, 'outbound']);
   const rp = await k.ctx(MASTER_TARGET, 'private', { ...OWNER, root: await k.grant(MASTER_TARGET, 'private') });
   assert.deepEqual([rp.home.mode, rp.homeOwner, rp.isolation.readOnly], ['private', { uid: 1000, gid: 1000 }, ['/workspace']]);
   await assert.rejects(k.ctx(MASTER_TARGET, 'private', { ...OWNER, root: { ...(await k.grant(MASTER_TARGET, 'root')), home: 'master' } }), (e) => e.reason === 'not-authorized', 'never the master operator home here');
@@ -301,6 +315,18 @@ test('§2.2/§6.1: the master target — owner only, the Private Home as the use
 // ─── the open frame and the bridge ───────────────────────────────────────
 
 const G = 'g'.repeat(32);
+test('owner 2026-12-01 §1: the open frame carries the master network mode; never for a sidecar; root grants bind it', async () => {
+  for (const network of ['none', 'outbound', 'host']) assert.equal(parseSessionOpen({ op: 'open', kind: 'jump', tty: true, network }).network, network);
+  assert.throws(() => parseSessionOpen({ op: 'open', kind: 'jump', tty: true, network: 'bridge' }), (e) => e.code === 'bad-request');
+  assert.throws(() => parseSessionOpen({ op: 'open', kind: 'jump', tty: true, network: 'none', sidecar: 'db' }), (e) => e.code === 'bad-request');
+  const { RootGrants } = await import('../dist/sessions/rootTabs.js');
+  const g = new RootGrants();
+  const a = g.issue('default', { target: 'master', home: 'root', network: 'outbound', runtime: 'container', config: 'c' });
+  assert.equal(g.consume(a.grant, 'default', 'master', 'root', 'none'), null, 'another network mode than approved');
+  const b = g.issue('default', { target: 'master', home: 'root', network: 'outbound', runtime: 'container', config: 'c' });
+  assert.equal(g.consume(b.grant, 'default', 'master', 'root', 'outbound')?.network, 'outbound');
+});
+
 test('the open frame: root HOMEs only with a root grant; never a sidecar; never detach', () => {
   for (const home of ['master', 'private', 'root']) assert.equal(parseSessionOpen({ op: 'open', kind: 'jump', tty: true, root: G, home }).home, home);
   for (const f of [

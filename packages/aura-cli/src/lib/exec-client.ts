@@ -30,6 +30,8 @@ export interface SessionRequest {
   home?: HomeMode;
   /** A root tab (`aura root`): the single-use grant the approved request returned. */
   root?: string;
+  /** The master target's network (owner 2026-12-01 §1): none | outbound (default) | host (refused until secured). */
+  network?: 'none' | 'outbound' | 'host';
   argv?: string[];
   tty: boolean;
   cwd?: string;
@@ -160,6 +162,7 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         ...(req.cwd ? { cwd: req.cwd } : {}),
         ...(req.home ? { home: req.home } : {}),
         ...(req.root ? { root: req.root } : {}),
+        ...(req.network ? { network: req.network } : {}),
         ...(req.sidecar ? { sidecar: req.sidecar } : {}),
         ...(req.detach ? { detach: true } : {}),
         ...(req.session ? { session: req.session } : {}),

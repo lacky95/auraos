@@ -148,6 +148,7 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   if (!!target.master !== !!spec.isolation) throw homeDenied('a master session runs isolated, and only a master session');
   if (target.master && (spec.home.mode === 'master' || spec.dockerSocket)) throw homeDenied('a master target session never has the master operator home or the socket (that is `aura master`)');
   const absolute = (p: string) => typeof p === 'string' && p.startsWith('/') && !p.includes('\0') && !/(^|\/)\.\.?(\/|$)/.test(p) && p.length < 4096;
+  if (spec.isolation && !['none', 'outbound'].includes(spec.isolation.network)) throw homeDenied('a master session\'s network is none or outbound (host is never handed to a runtime)');
   if (spec.isolation && (![...spec.isolation.masks, ...spec.isolation.readOnly].every(absolute) || spec.isolation.masks.length + spec.isolation.readOnly.length > 32)) {
     throw homeDenied('bad isolation paths');
   }
@@ -178,7 +179,9 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     ...(root && spec.dockerSocket ? { socket: DOCKER_SOCKET_PATH, ...(paths.dockerCli ? { dockerCli: paths.dockerCli } : {}) } : {}),
     ...(target.master && spec.isolation ? {
       master: true, seccompContainer: target.master.seccompFrom.containerId, seccompPid: target.master.seccompFrom.pid,
-      masks: spec.isolation.masks, readOnly: spec.isolation.readOnly, ownNetwork: spec.isolation.ownNetwork,
+      masks: spec.isolation.masks, readOnly: spec.isolation.readOnly, network: spec.isolation.network,
+      // `outbound`: the reach of the user's own System Terminal (the same reference container as the filter).
+      ...(spec.isolation.network === 'outbound' ? { netContainer: target.master.seccompFrom.containerId, netPid: target.master.seccompFrom.pid } : {}),
     } : {}),
     ...(spec.detach ? { detach: true, ring: spec.detach.ringBytes } : {}),
   };

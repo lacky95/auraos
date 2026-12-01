@@ -141,10 +141,12 @@ export interface SessionSpec {
   homeOwner?: { uid: number; gid: number };
   /**
    * D116 J2 (§5.1, §6): what the session's own mount namespace hides (an empty read-only directory, or
-   * /dev/null over a file or socket) and binds read-only, and whether it gets a network namespace of its own
-   * instead of the target's. Kernel-decided absolute paths; the runtime applies each or refuses.
+   * /dev/null over a file or socket) and binds read-only, and its network (owner 2026-12-01 §1, independent
+   * of identity and runtime): `none` = an empty network namespace of its own; `outbound` = the reach the
+   * user already has through their own System Terminal, never the target's own (the master's loopback
+   * services stay out of reach). Kernel-decided; the runtime applies each or refuses.
    */
-  isolation?: { masks: string[]; readOnly: string[]; ownNetwork: boolean };
+  isolation?: { masks: string[]; readOnly: string[]; network: SessionNetwork };
   /** The human user the session acts for (audit, the session table). */
   userId?: string;
   /**
@@ -156,6 +158,15 @@ export interface SessionSpec {
    */
   detach?: SessionDetach;
 }
+
+/**
+ * A master session's network (owner 2026-12-01 §1): `none` isolated, `outbound` (default), `host` (the master's
+ * own network) only explicitly authorized and refused until Valkey and the other protected master services are
+ * secured. Never implied by root or the runtime.
+ */
+export type SessionNetworkMode = 'none' | 'outbound' | 'host';
+/** The network modes a runtime may be handed today (`host` is refused in the kernel). */
+export type SessionNetwork = Exclude<SessionNetworkMode, 'host'>;
 
 /** The limits of a detachable session (D116 WP-S), decided by the kernel. */
 export interface SessionDetach {

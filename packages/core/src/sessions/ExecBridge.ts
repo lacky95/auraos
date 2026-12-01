@@ -47,7 +47,7 @@ import { userAttribution } from '../auth/index.js';
 import type { SidecarInfo } from '../types/instance.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { OutputStream } from '../app-manager/outputLog.js';
-import type { RuntimeExecSession, RuntimeLogs, RuntimeWorkloads, SessionSpec } from '../runtimes/ari.js';
+import type { RuntimeExecSession, RuntimeLogs, RuntimeWorkloads, SessionNetworkMode, SessionSpec } from '../runtimes/ari.js';
 
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 
@@ -59,7 +59,7 @@ const EXEC_CATEGORY: Readonly<Record<string, ErrorCategory>> = Object.freeze({
   'bad-request': 'invalid-request', 'too-large': 'invalid-request', forbidden: 'permission-denied', 'home-denied': 'permission-denied',
   'not-found': 'not-found', 'not-running': 'instance-not-found', 'capability-missing': 'unsupported-feature',
   'runtime-unsupported': 'unsupported-operation', 'broker-unavailable': 'unavailable', engine: 'runtime-unavailable', internal: 'unavailable',
-  'feature-unsupported': 'unsupported-feature', 'not-detachable': 'unsupported-operation', 'session-conflict': 'conflict', 'session-limit': 'resource-exhausted',
+  'feature-unsupported': 'unsupported-feature', 'network-unavailable': 'unsupported-operation', 'not-detachable': 'unsupported-operation', 'session-conflict': 'conflict', 'session-limit': 'resource-exhausted',
 });
 
 export class ExecBridgeError extends Error {
@@ -126,6 +126,8 @@ export interface SessionOpen {
   root?: string;
   /** D116 WP-S: a jump that outlives its client (`aura jump --detach`); never root, needs a TTY. */
   detach?: true;
+  /** Owner 2026-12-01 §1: the master target's network (`aura jump master|-m --network`); default outbound. */
+  network?: SessionNetworkMode;
   /** `attach` only: the session id. */
   session?: string;
 }
@@ -178,7 +180,7 @@ export interface ExecBridgeDeps {
   workloads(instanceId: string): Pick<RuntimeWorkloads, 'exec' | 'logs'> | undefined;
   sidecars(instanceId: string): SidecarInfo[];
   /** The kernel's decision for a session (identity, home, env): throws HomeDeniedError / RuntimeCapabilityError. */
-  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string }): Promise<SessionContext>;
+  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string; network?: SessionNetworkMode }): Promise<SessionContext>;
   /** D116 §2.2: the master target's runtime (absent: no master sessions on this installation). */
   master?(): MasterSessionPort | undefined;
 }
@@ -225,6 +227,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   }
   if (f['kind'] !== 'jump' && f['kind'] !== 'exec') throw bad('kind must be jump, exec or attach');
   if (f['session'] !== undefined) throw bad('session: attach only');
+  if (f['network'] !== undefined && !(['none', 'outbound', 'host'].includes(f['network'] as string) && f['sidecar'] === undefined)) throw bad('network must be none, outbound or host');
   if (f['detach'] !== undefined && (f['detach'] !== true || f['kind'] !== 'jump' || f['tty'] !== true || f['sidecar'] !== undefined || f['root'] !== undefined)) {
     throw bad('detach: a terminal jump into the instance itself, never a root tab');
   }
@@ -258,6 +261,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
     ...(typeof f['sidecar'] === 'string' ? { sidecar: f['sidecar'] } : {}),
     ...(typeof f['root'] === 'string' ? { root: f['root'] } : {}),
     ...(f['detach'] === true ? { detach: true as const } : {}),
+    ...(typeof f['network'] === 'string' ? { network: f['network'] as SessionNetworkMode } : {}),
   };
 }
 
@@ -356,7 +360,7 @@ export class ExecBridge {
     }
     let ctx: SessionContext;
     try {
-      ctx = await this.deps.sessionContext(instanceId, { mode, caller, ...(open.detach ? { detach: true } : {}) });
+      ctx = await this.deps.sessionContext(instanceId, { mode, caller, ...(open.detach ? { detach: true } : {}), ...(open.network ? { network: open.network } : {}) });
     } catch (err) {
       throw engineError(err);
     }

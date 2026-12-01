@@ -326,7 +326,9 @@ struct spec {
   const char *seccomp_container;
   pid_t seccomp_pid;
   char **masks, **read_only;
-  int own_net;
+  int own_net;              /* network none: an empty network namespace of its own */
+  const char *net_container; /* network outbound: the user's own Terminal's network namespace */
+  pid_t net_pid;
   size_t ring;              /* the output kept while detached, in bytes */
 };
 
@@ -433,12 +435,19 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->seccomp_container = jstr(o, "seccompContainer", sp->master);
   sp->masks = jstrv(o, "masks", sp->master);
   sp->read_only = jstrv(o, "readOnly", sp->master);
-  sp->own_net = jbool(o, "ownNetwork");
-  if (!sp->master && (sp->seccomp_container || jget(o, "masks") || jget(o, "readOnly") || sp->own_net || jget(o, "seccompPid"))) { errno = 0; die("spec: isolation is a master session's only"); }
+  const char *net = jstr(o, "network", sp->master);
+  sp->own_net = net && !strcmp(net, "none");
+  sp->net_container = jstr(o, "netContainer", 0);
+  if (!sp->master && (sp->seccomp_container || jget(o, "masks") || jget(o, "readOnly") || net || sp->net_container || jget(o, "seccompPid") || jget(o, "netPid"))) { errno = 0; die("spec: isolation is a master session's only"); }
   if (sp->master) {
     if (!valid_hex_id(sp->seccomp_container)) { errno = 0; die("spec: seccompContainer must be a full container id"); }
     sp->seccomp_pid = (pid_t)jnum(o, "seccompPid", 2, 4194304);
-    if (!sp->own_net) { errno = 0; die("spec: a master session has its own network"); }
+    /* Owner 2026-12-01 §1: none or outbound; never the master's own network (host). */
+    if (strcmp(net, "none") && strcmp(net, "outbound")) { errno = 0; die("spec: a master session's network is none or outbound"); }
+    if (!strcmp(net, "outbound")) {
+      if (!sp->net_container || !valid_hex_id(sp->net_container)) { errno = 0; die("spec: outbound needs the network reference container"); }
+      sp->net_pid = (pid_t)jnum(o, "netPid", 2, 4194304);
+    } else if (sp->net_container || jget(o, "netPid")) { errno = 0; die("spec: network none joins no other namespace"); }
     if (sp->home == HOME_MASTER || sp->kind == KIND_APP) { errno = 0; die("spec: a master session is a user's or a root jump's"); }
     int n = 0;
     for (char **m = sp->masks; *m; m++, n++) if (!valid_abs_path(*m)) { errno = 0; die("spec: masks are absolute paths"); }
@@ -551,7 +560,7 @@ static void tmpfs_on(const char *dst, const char *opts_mode, uid_t uid, gid_t gi
 /* ─── 1: pin the target ───────────────────────────────────────────────────── */
 
 struct pinned {
-  int pidfd, cgroup_procs, home_tree, socket_tree, cli_tree;
+  int pidfd, cgroup_procs, home_tree, socket_tree, cli_tree, net_pidfd;
   struct sock_fprog filters[8];
   int nfilters;
   char apparmor[256];
@@ -583,7 +592,15 @@ static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
 
 static void pin(const struct spec *sp, struct pinned *pn) {
   memset(pn, 0, sizeof *pn);
-  pn->home_tree = pn->socket_tree = pn->cli_tree = -1;
+  pn->home_tree = pn->socket_tree = pn->cli_tree = pn->net_pidfd = -1;
+  if (sp->net_container) {
+    /* Outbound: the user's own Terminal's network namespace, pinned and checked like the target. */
+    pn->net_pidfd = sys_pidfd_open(sp->net_pid);
+    if (pn->net_pidfd < 0) die("the network reference (pid %d)", (int)sp->net_pid);
+    char *ncg = cgroup_of(sp->net_pid);
+    if (!ncg || !strstr(ncg, sp->net_container)) { errno = 0; die("pid %d is not the network reference container's process", (int)sp->net_pid); }
+    free(ncg);
+  }
   pn->pidfd = sys_pidfd_open(sp->pid);
   if (pn->pidfd < 0) die("the app's init process (pid %d)", (int)sp->pid);
   /* After pidfd_open: the pid can no longer be reused under us, so this check is final. */
@@ -740,9 +757,11 @@ static void hide_path(const char *path) {
 
 static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
   /* D116 §6: a master session gets a network namespace of its own (the master's loopback services stay out of reach). */
-  int nsflags = CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | (sp->own_net ? 0 : CLONE_NEWNET);
+  /* Owner 2026-12-01 §1: a master session never joins the master's network: none = empty, outbound = the user's Terminal's. */
+  int nsflags = CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | (sp->master ? 0 : CLONE_NEWNET);
   if (setns(pn->pidfd, nsflags) < 0) die("enter the app's namespaces");
-  if (sp->own_net && unshare(CLONE_NEWNET) < 0) die("a network namespace of its own");
+  if (sp->master && pn->net_pidfd >= 0) { if (setns(pn->net_pidfd, CLONE_NEWNET) < 0) die("the outbound network namespace"); close(pn->net_pidfd); pn->net_pidfd = -1; }
+  else if (sp->master && unshare(CLONE_NEWNET) < 0) die("a network namespace of its own");
   if (chdir("/") < 0) die("chdir /");
   /* The master's own /proc stays as it is (its kernel reads it); the session gets a hidden procfs of its own. */
   if (!sp->master) hide_app_proc();
@@ -1584,7 +1603,8 @@ int main(int argc, char **argv) {
     int nm = 0, nr = 0;
     if (sp.masks) for (char **m = sp.masks; *m; m++) nm++;
     if (sp.read_only) for (char **m = sp.read_only; *m; m++) nr++;
-    printf("idmap=%d owner=%u:%u master=%d masks=%d readOnly=%d ownNetwork=%d\n", sp.idmap_home, (unsigned)sp.home_uid, (unsigned)sp.home_gid, sp.master, nm, nr, sp.own_net);
+    printf("idmap=%d owner=%u:%u master=%d masks=%d readOnly=%d network=%s\n", sp.idmap_home, (unsigned)sp.home_uid, (unsigned)sp.home_gid, sp.master, nm, nr,
+      !sp.master ? "target" : sp.own_net ? "none" : "outbound");
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);

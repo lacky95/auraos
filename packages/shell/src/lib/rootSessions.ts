@@ -26,7 +26,7 @@ type Plan = Awaited<ReturnType<Mgr['sessions']['rootSessionPlan']>>;
 export interface RootSessionDeps {
   ownerAction(ctx: Ctx, req: Parameters<typeof ownerAction>[1]): Promise<OwnerActor | Response>;
   audit(actor: OwnerActor, action: string, opts: Parameters<typeof auditOwner>[2]): Promise<void>;
-  plan(target: string, home: 'private' | 'root'): Promise<Plan>;
+  plan(target: string, home: 'private' | 'root', network?: 'none' | 'outbound' | 'host'): Promise<Plan>;
   grants: Pick<Mgr['rootGrants'], 'issue'>;
   ownerId(): string;
 }
@@ -36,7 +36,7 @@ export function liveRootSessionDeps(): RootSessionDeps {
   return {
     ownerAction: (ctx, req) => ownerAction(ctx, req),
     audit: (actor, action, opts) => auditOwner(actor, action, opts),
-    plan: (target, home) => mgr.sessions.rootSessionPlan(target, home),
+    plan: (target, home, network) => mgr.sessions.rootSessionPlan(target, home, network),
     grants: mgr.rootGrants,
     ownerId: () => core.ownerUserId(),
   };
@@ -54,7 +54,7 @@ export function rootApprovalDetails(plan: Plan): string[] {
       : 'HOME: the independent root home /root. Your Private Home is NOT mounted or visible in this session.',
     `Runtime: ${plan.runtime} (root support: conditional, its prerequisites hold now).`,
     plan.master
-      ? 'Restrictions: no Docker socket, no host privileges; the data directory, keys, KV, secrets and socket are masked and /workspace is read-only; own network. Root can still signal the master\'s processes.'
+      ? `Restrictions: no Docker socket, no host privileges; the data directory, keys, KV, secrets and socket are masked and /workspace is read-only. Network: ${plan.network === 'none' ? 'none (isolated)' : 'outbound (the reach of your own Terminal; never the master\'s loopback services)'}. Root can still signal the master\'s processes.`
       : 'Restrictions: no Docker socket, no host privileges; the container\'s seccomp and security profile stay. Root can affect the app and anything in its container.',
     'This approval is for one session only, for two minutes; it never detaches and ends with its client.',
   ];
@@ -67,32 +67,33 @@ export async function postRootSession(ctx: Ctx, deps: RootSessionDeps = liveRoot
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return json({ error: 'invalid-request', message: 'body must be a JSON object' }, 400);
     b = raw as Record<string, unknown>;
   } catch { return json({ error: 'invalid-request', message: 'body must be JSON' }, 400); }
-  const { target, home } = b;
-  if (typeof target !== 'string' || !TARGET.test(target) || (home !== 'private' && home !== 'root')) {
-    return json({ error: 'invalid-request', message: 'expected { target: <instance id> | "master", home: "private" | "root" }' }, 400);
+  const { target, home, network } = b;
+  if (typeof target !== 'string' || !TARGET.test(target) || (home !== 'private' && home !== 'root')
+    || (network !== undefined && network !== 'none' && network !== 'outbound' && network !== 'host')) {
+    return json({ error: 'invalid-request', message: 'expected { target: <instance id> | "master", home: "private" | "root", network?: "none" | "outbound" | "host" (master only) }' }, 400);
   }
   let plan: Plan;
   try {
-    plan = await deps.plan(target, home);
+    plan = await deps.plan(target, home, network as 'none' | 'outbound' | 'host' | undefined);
   } catch (err) {
     // §4.1: the kernel's refusal text is the actionable answer (D105 body; redacted for anyone but the owner).
     const e = err as { code?: string; reason?: string; hint?: string };
     const notFound = e.reason === 'installation-unresolved';
-    const unsupported = e.code === 'feature-unsupported';
+    const unsupported = e.code === 'feature-unsupported' || e.code === 'network-unavailable' || e.code === 'bad-request';
     return failureResponse(ctx, err, {
-      coded: true, status: notFound ? 404 : 409, error: notFound ? 'not-found' : unsupported ? 'feature-unsupported' : 'not-authorized',
+      coded: true, status: notFound ? 404 : e.code === 'bad-request' ? 400 : 409, error: notFound ? 'not-found' : unsupported ? e.code! : 'not-authorized',
       category: notFound ? 'not-found' : unsupported ? 'unsupported-feature' : 'permission-denied', ...(e.hint ? { hint: e.hint } : {}),
     });
   }
   const actor = await deps.ownerAction(ctx, {
-    action: 'admin.change', payload: { rootSession: { target, home, runtime: plan.runtime, config: plan.config } }, level: 'fresh',
+    action: 'admin.change', payload: { rootSession: { target, home, ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, config: plan.config } }, level: 'fresh',
     title: plan.master ? `Open a root session on the master (HOME ${home === 'root' ? '/root' : 'your Private Home'})` : `Open a root session in ${target}`,
     details: rootApprovalDetails(plan),
   });
   if (actor instanceof Response) return actor;
-  const g = deps.grants.issue(deps.ownerId(), { target, home, runtime: plan.runtime, config: plan.config });
+  const g = deps.grants.issue(deps.ownerId(), { target, home, ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, config: plan.config });
   await deps.audit(actor, core.ROOT_AUDIT_ACTIONS.granted, {
-    target: target === 'master' ? 'master' : `instance:${target}`, detail: { home, identity: 'root', runtime: plan.runtime, session: g.sessionId, expiresAt: g.expiresAt },
+    target: target === 'master' ? 'master' : `instance:${target}`, detail: { home, identity: 'root', ...(plan.network ? { network: plan.network } : {}), runtime: plan.runtime, session: g.sessionId, expiresAt: g.expiresAt },
   });
-  return json({ ok: true, target, home, grant: g.grant, expiresAt: g.expiresAt, sessionId: g.sessionId });
+  return json({ ok: true, target, home, ...(plan.network ? { network: plan.network } : {}), grant: g.grant, expiresAt: g.expiresAt, sessionId: g.sessionId });
 }

@@ -25,7 +25,7 @@ import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
-import { moduleFeatures, requireRootSession, requireSessionFeatures, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
+import { moduleFeatures, requireRootSession, requireSessionFeatures, type SessionNetwork, type SessionNetworkMode, type RuntimeSessionEnded, type RuntimeSessionInfo, type SessionDetach, type SessionEndRequest } from '../runtimes/ari.js';
 import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPolicyValue, securityPolicyValueFor, type SecurityPolicy } from '../security/options.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/index.js';
 import { DOCKER_SOCKET_PATH, infraEnvFor } from '../runtimes/index.js';
@@ -167,6 +167,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
 
   private async baseSessionContext(instanceId: string, req: SessionContextRequest): Promise<SessionContext> {
     if (instanceId === MASTER_TARGET) return this.masterSessionContext(req);
+    sessionNetwork(instanceId, req.network); // an instance target takes no network mode (refused, never ignored)
     const inst = this.lifecycle.getInstance(instanceId);
     const manifest = inst ? this.catalog.getManifest(inst.appId) : undefined;
     if (!inst || !manifest) throw new HomeDeniedError('installation-unresolved', `Instance not found: ${instanceId}`);
@@ -210,6 +211,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
       // D116 §2.3/§2.4: a root jump into this instance (its approval is bound to it; never the Docker socket).
       if (user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'a root session is the owner\'s only (alpha)');
       if (inst.inPool) throw new HomeDeniedError('not-authorized', 'a pool member belongs to no user yet: no root session');
+      if (req.network) throw new ExecBridgeError(400, 'bad-request', '--network applies to the master only');
       await this.checkRootBinding(instanceId, req.caller.root);
       return this.rootContext(user.userId, req.caller.root.home as 'private' | 'root', { ...base, AURA_SESSION_HOME: req.caller.root.home });
     }
@@ -260,7 +262,8 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
    * asked or opened, and the digest of what the approval is bound to (the runtime, its root feature, the facts
    * of its prerequisites, target and HOME). Refuses (RuntimeFeatureError, D105) as §4.1 says; never configures.
    */
-  async rootSessionPlan(target: string, home: 'private' | 'root'): Promise<RootSessionPlan> {
+  async rootSessionPlan(target: string, home: 'private' | 'root', networkMode?: SessionNetworkMode): Promise<RootSessionPlan> {
+    const network = sessionNetwork(target, networkMode);
     const modules = this.lifecycle.sessionRuntimes();
     let module;
     if (target === MASTER_TARGET) {
@@ -283,14 +286,15 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     requireRootSession(module, {}, { target, home, rootEnabled, idmap });
     const feature = moduleFeatures(module, {}).find((f) => f.id === 'sessions.identity.root');
     const runtime = module.descriptor.id;
-    const config = createHash('sha256').update(JSON.stringify({ runtime, feature, rootEnabled, idmap, target, home })).digest('hex').slice(0, 32);
-    return { target, home, runtime, config, privateHome: home === 'private', master: target === MASTER_TARGET };
+    const config = createHash('sha256').update(JSON.stringify({ runtime, feature, rootEnabled, idmap, target, home, network })).digest('hex').slice(0, 32);
+    return { target, home, runtime, config, privateHome: home === 'private', master: target === MASTER_TARGET, ...(network ? { network } : {}) };
   }
 
   /** The grant's binding against what holds now: the same runtime and root configuration (else a new approval). */
-  private async checkRootBinding(target: string, b: RootBinding): Promise<void> {
+  private async checkRootBinding(target: string, b: RootBinding, network?: SessionNetworkMode): Promise<void> {
     if (b.home === 'master' || b.target !== target) throw new HomeDeniedError('not-authorized', 'the root approval names another target or HOME');
-    const plan = await this.rootSessionPlan(target, b.home);
+    const plan = await this.rootSessionPlan(target, b.home, network);
+    if (plan.network !== b.network) throw new HomeDeniedError('not-authorized', 'the root approval names another network mode: ask again');
     if (plan.runtime !== b.runtime || plan.config !== b.config) {
       throw new HomeDeniedError('not-authorized', 'the runtime or its root configuration changed since the approval: ask again');
     }
@@ -331,11 +335,12 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     if (!user) throw new HomeDeniedError('not-authorized', 'a master session is a user\'s (the owner\'s) only');
     if (user.role !== 'owner') throw new HomeDeniedError('not-authorized', 'only the owner may open a master session (alpha, D116 §6.1)');
     if (req.detach || req.attach) throw new ExecBridgeError(409, 'not-detachable', 'a master session is never detachable');
-    const isolation = { masks: masterMasks(this.dataDir), readOnly: ['/workspace'], ownNetwork: true };
+    const network = sessionNetwork(MASTER_TARGET, req.network)!;
+    const isolation = { masks: masterMasks(this.dataDir), readOnly: ['/workspace'], network };
     const base = { HOME: '/', SHELL: '/bin/bash', TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/run/aura-session', PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', AURA_SESSION_TARGET: MASTER_TARGET };
     if (req.caller.root) {
       if (req.caller.root.home === 'master') throw new HomeDeniedError('not-authorized', 'the master home is the `aura master` session\'s (in your Terminal)');
-      await this.checkRootBinding(MASTER_TARGET, req.caller.root);
+      await this.checkRootBinding(MASTER_TARGET, req.caller.root, network);
       return { ...(await this.rootContext(user.userId, req.caller.root.home, { ...base, AURA_SESSION_HOME: req.caller.root.home })), isolation };
     }
     if (req.mode !== 'private') throw new HomeDeniedError('not-authorized', 'a master session has your Private Home (--home private)');
@@ -557,6 +562,31 @@ export interface RootSessionPlan {
   config: string;
   privateHome: boolean;
   master: boolean;
+  /** The master target's network (owner 2026-12-01 §1). */
+  network?: SessionNetwork;
+}
+
+/**
+ * Owner 2026-12-01 §1: a master session's network, independent of identity and runtime. Default `outbound`;
+ * `none` waits for the session-bound kernel IPC path (A11);
+ * `host` (the master's own network, with its loopback services) is refused until Valkey and the other protected
+ * master services are secured (D105 `network-unavailable`); an instance target takes no network mode.
+ */
+export function sessionNetwork(target: string, mode: SessionNetworkMode | undefined): SessionNetwork | undefined {
+  if (target !== MASTER_TARGET) {
+    if (mode) throw new ExecBridgeError(400, 'bad-request', '--network applies to the master only (aura jump master|-m --network none|outbound)');
+    return undefined;
+  }
+  if (mode === 'host') {
+    throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network host.\n\nTarget: master\nReason: the master\'s own network reaches its protected services (Valkey and others), which are not secured for sessions yet.\n\nUse --network outbound (the default: the reach of your own Terminal) or --network none (isolated).');
+  }
+  if (mode === 'none') {
+    // Owner 2026-12-01 §1/§2: every network mode keeps the controlled kernel IPC and the authorized capability tools.
+    // The `aura` CLI reaches the kernel over HTTP only, so an isolated session needs a session-bound kernel IPC path
+    // first (capability review A11, with the session principal A6); until then `none` is refused, never half-working.
+    throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network none yet.\n\nTarget: master\nReason: an isolated session needs the session-bound kernel IPC path (to keep `aura` and your authorized capabilities working without a network), which this release does not have yet.\n\nUse --network outbound (the default: the reach of your own Terminal).');
+  }
+  return mode ?? 'outbound';
 }
 
 /**
@@ -576,6 +606,8 @@ export interface SessionContextRequest {
   detach?: boolean;
   /** D116 WP-S: re-authorizing a reattach of this session (S1: decided again, as for a new session). */
   attach?: string;
+  /** Owner 2026-12-01 §1: the master target's network mode (default outbound). */
+  network?: SessionNetworkMode;
 }
 
 const TTL_MS: Record<string, number | null> = { '1h': 3_600_000, '8h': 28_800_000, '24h': 86_400_000, '7d': 604_800_000, '30d': 2_592_000_000, unlimited: null };

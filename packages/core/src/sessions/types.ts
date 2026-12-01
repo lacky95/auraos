@@ -22,6 +22,7 @@ import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import type { UserSessionsEnded } from '../auth/identityContracts.js';
 import type { AuthServices } from '../auth/services.js';
 import type { RootSessionPlan } from './ExecutionContexts.js';
+import type { SessionNetworkMode } from '../runtimes/ari.js';
 import type { GrantedContextDeps } from '../context/grantedContext.js';
 import type { HomeResolver, JumpHomeMode, ResolvedHome } from '../homes/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
@@ -64,7 +65,7 @@ export interface ExecutionContexts {
   instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }>;
   resolveAppHome(appId: string, opts?: { userId?: string }): Promise<AppHomeResolution>;
   appHomeOf(instanceId: string): Promise<ResolvedHome | null>;
-  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string }): Promise<SessionContext>;
+  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string; network?: SessionNetworkMode }): Promise<SessionContext>;
   openSessions(): RuntimeSessionInfo[];
   /** `reason` (D116 N15) defaults to `terminated`. */
   endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
@@ -74,7 +75,7 @@ export interface ExecutionContexts {
   endedSessions(): RuntimeSessionEnded[];
   endRootSessions(instanceId?: string): Promise<string[]>;
   /** D116 J7: refuses a root session the runtime can't create (§4.1); else what its approval is bound to. */
-  rootSessionPlan(target: string, home: 'private' | 'root'): Promise<RootSessionPlan>;
+  rootSessionPlan(target: string, home: 'private' | 'root', network?: SessionNetworkMode): Promise<RootSessionPlan>;
   endUserSessions(userId: string): Promise<UserSessionsEnded>;
   installationRunAs(appId: string): Promise<InstallationRunAs | null>;
   execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<ExecResultView>;
