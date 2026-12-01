@@ -17,6 +17,8 @@
  *             (system mode, shell mode); an `env` variable wins over it.
  *             Listed here, changed where it always was.
  *   reserved  declared for the future; not yet available.
+ *   fixed     an invariant (D117 class `invariant`): documented and tested,
+ *             never toggled; no value is stored anywhere and nothing writes it.
  *
  * An `envOverride` wins over the policy record, except for an option with
  * `envStricterOnly` (access-enforce): there the host variable may only make
@@ -26,12 +28,16 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type SecurityOptionSource = 'policy' | 'env' | 'record' | 'file' | 'reserved';
+export type SecurityOptionSource = 'policy' | 'env' | 'record' | 'file' | 'reserved' | 'fixed';
+/** D117 (Central Security Registry): the class of an entry; absent = `control`. */
+export type SecurityEntryClass = 'control' | 'invariant';
 export type SecurityOptionType = 'boolean' | 'enum' | 'list' | 'record';
 export type SecurityOptionValue = boolean | string | readonly string[] | null;
 
 export interface SecurityOption {
   id: string;
+  /** D117: absent = `control` (a switch); `invariant` entries are `fixed`, never writable. */
+  class?: SecurityEntryClass;
   title: string;
   /** Plain words: what it protects, what on and off (or each value) do. */
   description: string;
@@ -78,6 +84,26 @@ export const INTERFACE_GRANTS_OPTION = 'interface-grants';
 
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
+
+/**
+ * D120 invariant: the Context key names a per-installation Context key grant
+ * (`context.key:<KEY|PREFIX_*>`) never reaches. A wildcard never matches one,
+ * and neither an exact grant nor a wildcard selector may name one: the
+ * kernel's own env (`AURA_*`, `APP_*`, `OS_API_BASE`, the identity and the
+ * process env a spawn sets) and loader/runtime hooks (`LD_*`, `NODE_OPTIONS`,
+ * …). An entry ending in `_` is a prefix, every other entry one exact name.
+ */
+export const CONTEXT_PROTECTED_KEYS_INVARIANT = 'inv.context-protected-keys';
+export const CONTEXT_PROTECTED_KEYS: readonly string[] = Object.freeze([
+  'AURA_', 'APP_', 'LD_', 'DOCKER_',
+  'OS_API_BASE', 'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'HOSTNAME', 'PWD', 'TERM', 'COLORTERM', 'LANG', 'LC_ALL',
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_ENV', 'PORT', 'TMPDIR',
+]);
+
+/** Whether a Context key name is protected (D120, `inv.context-protected-keys`). */
+export function isProtectedContextKey(key: string): boolean {
+  return CONTEXT_PROTECTED_KEYS.some((p) => (p.endsWith('_') ? key.startsWith(p) : key === p));
+}
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
@@ -259,6 +285,17 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-26', phase: '5 (D55, P5-4)',
   },
   {
+    id: CONTEXT_PROTECTED_KEYS_INVARIANT,
+    class: 'invariant',
+    title: 'Protected Context keys (never granted per installation)',
+    description: 'A Context key grant for one app installation (`aura grant ctx <app> <KEY|PREFIX_*>`, D120) never reaches '
+      + 'these names: a wildcard never matches them and no grant may name them. Prefixes (ending in _) and names: '
+      + `${CONTEXT_PROTECTED_KEYS.join(', ')}. They are the kernel's own env, the identity and the process env of a start, `
+      + 'and loader hooks; the spawn sets them itself. An invariant: listed here, never toggled.',
+    type: 'list', default: CONTEXT_PROTECTED_KEYS, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
+  },
+  {
     id: 'access-profile',
     title: 'Access profile',
     description: 'Open (the alpha) or Zero Trust (every app call needs an explicit grant). Not yet available: '
@@ -384,6 +421,7 @@ export function resolveSecurityOptions(
       if (o.values?.includes(v)) return { ...o, value: v, effectiveSource: `file /data/${o.file}`, writable };
     }
     if (o.source === 'reserved') return { ...o, value: o.default, effectiveSource: 'reserved', writable };
+    if (o.source === 'fixed') return { ...o, value: o.default, effectiveSource: 'fixed', writable };
     return { ...o, value: o.default, effectiveSource: 'default', writable };
   });
 }

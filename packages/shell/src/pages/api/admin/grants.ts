@@ -1,10 +1,11 @@
 import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
-import { jsonResponse } from '../../../lib/appResponse.js';
+import { errorResponse, jsonResponse } from '../../../lib/appResponse.js';
 import { readJson } from '../../../lib/notificationCaller.js';
 import { auditOwner, grantLevel, ownerAction } from '../../../lib/approvals/admin.ts';
 import { ownerUiApp } from '../../../../server/gateway-identity.mjs';
 import { interfaceGrantFacts, liveInterfaceGrantDeps } from '../../../lib/access/interfaceGrants.ts';
+import { deleteContextKeyGrant, getContextKeyGrants, postContextKeyGrant } from '../../../lib/contextGrants.ts';
 
 /**
  * The owner's grants of privileged permissions (core auth `GrantStore`).
@@ -53,6 +54,9 @@ import { interfaceGrantFacts, liveInterfaceGrantDeps } from '../../../lib/access
  *            last tool revokes it). A revoke or narrowing ends open delegated
  *            connections (`permissions:changed`). Adding tools or extending
  *            the expiry is a new request and approval, never here.
+ * D120: `context.key:<KEY|PREFIX_*>` (a Context key grant for one installation
+ * and one user, `userId`, no declaration needed; a wildcard with an explicit
+ * `mode` existing|future) and `GET ?view=context` go to lib/contextGrants.ts.
  */
 function fail(err: unknown): Response {
   const status = (err as { status?: unknown }).status;
@@ -176,6 +180,7 @@ function liveRowDeps(): InterfaceGrantRowDeps {
 }
 
 export const GET: APIRoute = async (ctx) => {
+  if (ctx.url.searchParams.get('view') === 'context') return getContextKeyGrants(ctx);
   const actor = await ownerAction(ctx, { action: 'admin.read', payload: { view: 'grants' }, level: 'session', title: 'Show the permission grants' });
   if (actor instanceof Response) return actor;
   const { grants, authorizer } = core.getAuthServices();
@@ -226,6 +231,14 @@ export const POST: APIRoute = async (ctx) => {
       message: 'An interface grant is requested by the app (osClient.interfaces.request) or with `aura grant iface <app> <provider>/<interface>`, '
         + 'and approved in the AuraOS dialog with its tools and expiry.',
     }, 400);
+  }
+  if (a.permission.startsWith(core.CONTEXT_KEY_GRANT_PREFIX)) {
+    // D120: refused before any approval is asked: a bare *, a malformed selector, another subject.
+    if (!core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
+      return errorResponse(400, { error: 'invalid-selector', message: 'context.key:<KEY|PREFIX_*>: an exact key, or a prefix of 2+ characters ending in _ plus * (no bare *)' });
+    }
+    if (a.kind !== 'app') return errorResponse(400, { error: 'invalid-subject', message: 'A Context key grant is an app installation\'s.' });
+    return postContextKeyGrant(ctx, a);
   }
   const { grants, apiKeys } = core.getAuthServices();
   const warnings: string[] = [];
@@ -292,6 +305,10 @@ export const DELETE: APIRoute = async (ctx) => {
   const a = await subjectArgs(ctx.request, ctx.url);
   if (a instanceof Response) return a;
   if (core.parseInterfaceUsePermission(a.permission)) return revokeInterfaceGrant(ctx, a);
+  if (core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
+    if (a.kind !== 'app') return errorResponse(400, { error: 'invalid-subject', message: 'A Context key grant is an app installation\'s.' });
+    return deleteContextKeyGrant(ctx, a);
+  }
   const actor = await ownerAction(ctx, {
     action: 'admin.revoke', level: 'session',
     payload: { subjectKind: a.kind, subjectId: a.id, permission: a.permission },

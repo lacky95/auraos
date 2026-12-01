@@ -14,12 +14,25 @@
  * shells only (ContextStore). A vault key has no inject set: its raw-read
  * grant is the owner's audited answer, and every read of it is audited.
  *
+ * Context key grants (D120, `context.key:<KEY|PREFIX_*>`): the owner can
+ * authorize a key, or the keys of a prefix, for one installation acting for
+ * one user, without a manifest declaration. Such a key resolves from that
+ * user's vault, else from the System Context (its `env` target, as above);
+ * protected keys (`inv.context-protected-keys`) never match. It reaches the
+ * instance's own start and `context.get` only: never a sidecar's
+ * `envInherit`, another user's instance or another installation. Each start
+ * that got keys this way is audited (`context.grant-use`, names only) and
+ * recorded, so a revoke can name the instances that still hold a value.
+ *
  * Grants are pinned to the app's install scope, like every app grant: a
  * clone or scaffold that shadows the app under the same id does not inherit
  * them. Values never appear in a log, an error or the audit trail.
  */
-import type { GrantStore } from '../auth/GrantStore.js';
-import { appGrantCounts, contextReadPermission, credentialReadPermission, userScope } from '../auth/GrantStore.js';
+import type { ContextKeyUse, GrantRecord, GrantStore } from '../auth/GrantStore.js';
+import {
+  CONTEXT_KEY_GRANT_PERMISSION_RE, CONTEXT_KEY_GRANT_PREFIX, appGrantCounts, contextKeyGrantCovers, contextReadPermission,
+  credentialReadPermission, userScope,
+} from '../auth/GrantStore.js';
 import { OS_SCOPE, type AppGrantBinding, type GrantScope } from '../auth/types.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import type { ContextStore } from './ContextStore.js';
@@ -36,6 +49,8 @@ export interface GrantedContextRequest {
   userId?: string;
   /** The instance, for the audit row of a vault read. */
   instanceId?: string;
+  /** D120: false for a sidecar (its `envInherit` or its own token): Context key grants never reach one. */
+  keyGrants?: boolean;
 }
 
 export interface GrantedContextDeps {
@@ -49,6 +64,21 @@ export interface GrantedContextDeps {
   systemValue(key: string): Promise<string | null>;
   /** One vault value, recorded as used and audited; null when the user has none. */
   vaultValue(userId: string, key: string, read: { appId: string; instanceId?: string; via: string }): Promise<string | null>;
+  /**
+   * D120: the app's Context key grants for `userId` that count now (current
+   * installation and install scope). Absent: none (a fake without D120).
+   */
+  keyGrants?(appId: string, userId: string): Promise<Array<Pick<GrantRecord, 'permission' | 'context'>>>;
+  /** D120: the key names a grant may match: `userId`'s vault and the System Context. */
+  keyNames?(userId: string): Promise<{ vault: string[]; system: string[] }>;
+  /** D120: a start got keys through Context key grants (audit + the revoke record; names only). */
+  keyGrantUse?(use: Omit<ContextKeyUse, 'installationId' | 'at'> & { via: string }): Promise<void>;
+}
+
+/** The first grant (by permission) that covers `key`, as its selector; null when none. */
+function coveringSelector(grants: ReadonlyArray<Pick<GrantRecord, 'permission' | 'context'>>, key: string): string | null {
+  const g = [...grants].sort((a, b) => a.permission.localeCompare(b.permission)).find((x) => contextKeyGrantCovers(x, key));
+  return g ? g.permission.slice(CONTEXT_KEY_GRANT_PREFIX.length) : null;
 }
 
 /** Why `context.get` gets no value. */
@@ -66,7 +96,7 @@ function declaredKeys(declared: readonly string[] | undefined): string[] {
  */
 export async function grantedContextEnv(
   req: GrantedContextRequest, deps: GrantedContextDeps, via = 'spawn-env',
-): Promise<{ env: Record<string, string>; sources: Record<string, ContextSource> }> {
+): Promise<{ env: Record<string, string>; sources: Record<string, ContextSource>; granted: Record<string, string> }> {
   const env: Record<string, string> = {};
   const sources: Record<string, ContextSource> = {};
   const system: string[] = [];
@@ -83,11 +113,58 @@ export async function grantedContextEnv(
       if (values[key] !== undefined) { env[key] = values[key]; sources[key] = 'system'; }
     }
   }
-  return { env, sources };
+  // D120: the keys the owner granted this installation for this user. Only the
+  // instance's own start (a sidecar's envInherit asks with keyGrants: false).
+  const granted: Record<string, string> = {};
+  if (req.userId && req.keyGrants !== false && deps?.keyGrants && deps.keyNames) {
+    const grants = await deps.keyGrants(req.appId, req.userId);
+    if (grants.length) {
+      const names = await deps.keyNames(req.userId);
+      const inVault = new Set(names.vault);
+      const systemWanted: Array<[string, string]> = [];
+      for (const key of [...new Set([...names.vault, ...names.system])].sort()) {
+        if (key in env || !KEY_RE.test(key)) continue;
+        const selector = coveringSelector(grants, key);
+        if (!selector) continue;
+        if (inVault.has(key)) {
+          const value = await deps.vaultValue(req.userId, key, { appId: req.appId, ...(req.instanceId ? { instanceId: req.instanceId } : {}), via });
+          if (value !== null) { env[key] = value; sources[key] = 'vault'; granted[key] = selector; continue; }
+        }
+        systemWanted.push([key, selector]);
+      }
+      if (systemWanted.length) {
+        const values = await deps.systemEnv(systemWanted.map(([k]) => k));
+        for (const [key, selector] of systemWanted) {
+          if (values[key] !== undefined) { env[key] = values[key]; sources[key] = 'system'; granted[key] = selector; }
+        }
+      }
+    }
+    // Recorded on every start of a user's instance (an empty record clears the previous one).
+    if (req.instanceId && deps.keyGrantUse) {
+      await deps.keyGrantUse({ instanceId: req.instanceId, appId: req.appId, userId: req.userId, keys: granted, via });
+    }
+  }
+  return { env, sources, granted };
 }
 
 /** `osClient.context.get(key)`: the same rule for one key (any inject target of a system key). */
 export async function grantedContextValue(
+  req: GrantedContextRequest & { key: string }, deps: GrantedContextDeps,
+): Promise<{ value: string; source: ContextSource } | { refused: ContextRefusal }> {
+  const declared = await declaredContextValue(req, deps);
+  if ('value' in declared) return declared;
+  // D120: a key the owner granted this installation for this user, declared or not.
+  const grants = req.userId && req.keyGrants !== false && deps.keyGrants && KEY_RE.test(req.key) ? await deps.keyGrants(req.appId, req.userId) : [];
+  if (!coveringSelector(grants, req.key)) return declared;
+  const inVault = deps.keyNames ? (await deps.keyNames(req.userId!)).vault.includes(req.key) : true;
+  const fromVault = !inVault ? null : await deps.vaultValue(req.userId!, req.key, { appId: req.appId, ...(req.instanceId ? { instanceId: req.instanceId } : {}), via: 'context.get' });
+  if (fromVault !== null) return { value: fromVault, source: 'vault' };
+  const value = await deps.systemValue(req.key);
+  return value === null ? { refused: 'not-set' } : { value, source: 'system' };
+}
+
+/** The manifest-declared rule (Q7) for one key. */
+async function declaredContextValue(
   req: GrantedContextRequest & { key: string }, deps: GrantedContextDeps,
 ): Promise<{ value: string; source: ContextSource } | { refused: ContextRefusal }> {
   if (!declaredKeys(req.declared).includes(req.key)) return { refused: 'undeclared' };
@@ -103,11 +180,12 @@ export async function grantedContextValue(
 }
 
 export interface LiveGrantedContextOptions {
-  grants: Pick<GrantStore, 'get'>;
+  /** `listFor`/`recordContextKeyUse`: D120 (absent: no Context key grants count). */
+  grants: Pick<GrantStore, 'get'> & Partial<Pick<GrantStore, 'listFor' | 'recordContextKeyUse'>>;
   /** The install scope an app id resolves to now and its installation there (S1). */
   appBinding(appId: string): Promise<AppGrantBinding>;
-  store: Pick<ContextStore, 'resolveEnv' | 'get'>;
-  vault: Pick<CredentialVault, 'reveal'>;
+  store: Pick<ContextStore, 'resolveEnv' | 'get'> & Partial<Pick<ContextStore, 'list'>>;
+  vault: Pick<CredentialVault, 'reveal'> & Partial<Pick<CredentialVault, 'list'>>;
   audit(entry: AuditInput): Promise<unknown>;
 }
 
@@ -130,5 +208,41 @@ export function liveGrantedContextDeps(o: LiveGrantedContextOptions): GrantedCon
       } catch { /* the audit trail must not fail the read */ }
       return value;
     },
+    ...(o.grants.listFor ? {
+      keyGrants: async (appId: string, userId: string) => {
+        try {
+          const current = await o.appBinding(appId);
+          return (await o.grants.listFor!({ kind: 'app', id: appId })).filter((g) => CONTEXT_KEY_GRANT_PERMISSION_RE.test(g.permission)
+            && g.scope?.kind === 'user' && g.scope.id === userId && appGrantCounts(g, current));
+        } catch (err) {
+          // Fail closed: grants that can't be read grant nothing (no key, never a broader one).
+          console.warn(`[context] ${appId}: Context key grants unreadable, none applied (${(err as Error).message})`);
+          return [];
+        }
+      },
+      keyNames: async (userId: string) => {
+        const vault: string[] = [];
+        try { if (o.vault.list) vault.push(...(await o.vault.list(userId)).map((c) => c.name)); } catch { /* no vault: system keys only */ }
+        const system = o.store.list ? (await o.store.list()).map((e) => e.key) : [];
+        return { vault, system };
+      },
+      keyGrantUse: async (use: Omit<ContextKeyUse, 'installationId' | 'at'> & { via: string }) => {
+        const { via, ...rest } = use;
+        let installationId: string | null = null;
+        try {
+          installationId = (await o.appBinding(use.appId)).installationId;
+          if (installationId && o.grants.recordContextKeyUse) await o.grants.recordContextKeyUse({ ...rest, installationId, at: Date.now() });
+        } catch (err) {
+          if (Object.keys(use.keys).length) console.warn(`[context] ${use.instanceId}: its Context key use could not be recorded (${(err as Error).message})`);
+        }
+        if (!Object.keys(use.keys).length) return;
+        try {
+          await o.audit({
+            by: { kind: 'system' }, action: 'context.grant-use', target: `app:${use.appId}`, outcome: 'ok',
+            detail: { app: use.appId, instance: use.instanceId, user: use.userId, installationId, keys: Object.keys(use.keys), selectors: [...new Set(Object.values(use.keys))], via },
+          });
+        } catch { /* the audit trail must not fail the start */ }
+      },
+    } : {}),
   };
 }
