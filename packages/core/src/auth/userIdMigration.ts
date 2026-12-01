@@ -33,6 +33,7 @@ import {
   userIdMigrationReport, type ProbedPath, type UserIdMigrationReport,
 } from '../system/userIdMigrationReport.js';
 import { GRANT_INDEX_KEY, rekeyUserGrants } from './GrantStore.js';
+import { rekeyAppHostUser, type AppHostUserEntry } from '../app-hosts/keys.js';
 import { OWNER_INDEX_KEY, generateUserId, userAliasKey, userRecordKey, userHomeKey, type ValkeyUserStore } from './ValkeyUserStore.js';
 import type { AuditInput } from './AdminAudit.js';
 import { AuraError } from '../errors/auraError.js';
@@ -253,6 +254,7 @@ async function planKv(deps: UserIdMigrationDeps, from: string, to: string): Prom
   const writes: KvWrite[] = [];
   const touched = new Set<string>();
   const grantHashes: Array<{ key: string; fields: Record<string, string> }> = [];
+  const appHostEntries: AppHostUserEntry[] = [];
   for await (const k of scanValkeyKeys(redis as never)) {
     const why = candidateWhy(k, from);
     if (!why) continue;
@@ -265,6 +267,12 @@ async function planKv(deps: UserIdMigrationDeps, from: string, to: string): Prom
     if (fam.id === 'grants') {
       if (k.key === GRANT_INDEX_KEY) writes.push({ op: 'srem-sadd', key: k.key, rem: `grant:user:${from}`, add: `grant:user:${to}` });
       else grantHashes.push({ key: k.key, fields: await redis.hgetall(k.key) });
+      continue;
+    }
+    if (fam.id === 'app-hosts') {
+      if (k.type === 'hash') appHostEntries.push({ key: k.key, type: 'hash', fields: await redis.hgetall(k.key) });
+      else if (k.type === 'string') appHostEntries.push({ key: k.key, type: 'string', value: (await redis.get(k.key)) ?? '' });
+      else throw new UserIdMigrationError('blocked', `app-hosts: ${k.key} is a ${k.type}`);
       continue;
     }
     if (plan === 'rewrite') {
@@ -302,6 +310,22 @@ async function planKv(deps: UserIdMigrationDeps, from: string, to: string): Prom
     if (g.key !== g.from) writes.push({ op: 'del', key: g.from });
     else writes.push({ op: 'del', key: g.key });
     writes.push({ op: 'hset', key: g.key, fields: g.fields });
+  }
+  // App Host state (the user slot of bindings, installations, host records, labels): app-hosts' own rule.
+  let appHostWrites: ReturnType<typeof rekeyAppHostUser>;
+  try { appHostWrites = rekeyAppHostUser(appHostEntries, from, to); } catch (err) {
+    throw new UserIdMigrationError('blocked', `app-hosts: ${(err as Error).message}`);
+  }
+  const rekeyed = new Set(appHostWrites.map((w) => w.from));
+  const missed = appHostEntries.find((e) => !rekeyed.has(e.key));
+  if (missed) throw new UserIdMigrationError('blocked', 'app-hosts: a value names the legacy id in an unknown form');
+  for (const w of appHostWrites) {
+    if (w.key !== w.from && (await redis.exists(w.key))) throw new UserIdMigrationError('blocked', `app-hosts: ${w.key} exists already`);
+    touched.add(w.from);
+    touched.add(w.key);
+    writes.push({ op: 'del', key: w.from });
+    if (w.type === 'hash') writes.push({ op: 'hset', key: w.key, fields: w.fields });
+    else writes.push({ op: 'set', key: w.key, value: w.value });
   }
   // The permanent sealed alias (spec §11): historical references resolve through it.
   touched.add(userAliasKey(from));

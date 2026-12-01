@@ -66,6 +66,8 @@ export const USER_ID_FAMILIES: readonly UserIdFamily[] = Object.freeze([
   { id: 'user-prefs', owner: 'users', action: 'module-rekey', match: /^user\/[^:]+:|^user:[^:]+:/ },
   { id: 'app-user-data', owner: 'users', action: 'module-rekey', match: /^app\/[^:]+\/u\/[^/:]+:/ },
   { id: 'grants', owner: 'auth', action: 'rewrite-subject', match: /^grant:/ },
+  // The user slot of App Host bindings, installations, host records and labels (app-hosts `rekeyAppHostUser`).
+  { id: 'app-hosts', owner: 'app-hosts', action: 'module-rekey', match: /^apphost:(bind|install|hosts|label):/ },
   // API keys are not bound to a user: `createdBy` is an attribution (history), resolved through the alias.
   { id: 'api-keys', owner: 'auth', action: 'keep-alias', match: /^apikey:/ },
   { id: 'login-sessions', owner: 'auth', action: 'revoke', match: /^usersess:/ },
@@ -88,7 +90,7 @@ export const USER_ID_FAMILIES: readonly UserIdFamily[] = Object.freeze([
 export type UserIdKeyPlan = 'rename' | 'rewrite' | 'keep' | 'blocked';
 
 /** Families whose VALUE the migration can rewrite (each by its owner's rule). */
-const VALUE_REWRITE = new Set(['owner-index', 'username-index', 'home-index', 'linux-identity', 'grants']);
+const VALUE_REWRITE = new Set(['owner-index', 'username-index', 'home-index', 'linux-identity', 'grants', 'app-hosts']);
 
 export function keyPlanOf(family: UserIdFamily, why: 'name' | 'value'): UserIdKeyPlan {
   if (family.action === 'keep-alias' || family.action === 'revoke') return 'keep';

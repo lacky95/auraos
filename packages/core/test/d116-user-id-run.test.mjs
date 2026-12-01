@@ -21,6 +21,10 @@ import { reidentifyData } from '../dist/system/bootstrap.js';
 import { LinuxIdentityStore, identityUserKey } from '../dist/identity/LinuxIdentityStore.js';
 import { ValkeyApprovalStore } from '../dist/approvals/ValkeyApprovalStore.js';
 import { StepJournal } from '../dist/system/stepJournal.js';
+import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
+import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
+import { AUTH_SERVICES_GLOBAL_KEY } from '../dist/auth/owner.js';
+import { candidateWhy, scanValkeyKeys } from '../dist/system/userIdMigrationReport.js';
 
 const ROOT = mkdtempSync(join(tmpdir(), 'aura-d116-m2-'));
 const PASSWORD = 'correct horse battery';
@@ -33,6 +37,23 @@ beforeEach(async () => { await redis.flushdb(); });
 
 const UUIDV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OWNER = { kind: 'user', userId: 'default' };
+const APP_SRC = { kind: 'oci', ref: 'reg.example/apps/notes:1.0.0' };
+
+/** What `ownerUserId()` returns while `fn` runs (the boot pins the auth services; tests pin a stub). */
+async function asOwner(id, fn) {
+  const prev = globalThis[AUTH_SERVICES_GLOBAL_KEY];
+  globalThis[AUTH_SERVICES_GLOBAL_KEY] = { users: { knownOwnerId: () => id } };
+  try { return await fn(); } finally {
+    if (prev === undefined) delete globalThis[AUTH_SERVICES_GLOBAL_KEY]; else globalThis[AUTH_SERVICES_GLOBAL_KEY] = prev;
+  }
+}
+
+/** The App Host keys that still name `id` (the report's own detection). */
+async function appHostKeysNaming(id) {
+  const out = [];
+  for await (const k of scanValkeyKeys(redis)) if (k.key.startsWith('apphost:') && candidateWhy(k, id)) out.push(k.key);
+  return out;
+}
 
 /** An installation from before M2: the owner is `default` (built with the store's own seal helpers). */
 async function legacySystem() {
@@ -64,10 +85,14 @@ async function legacySystem() {
   await redis.hset('grant:app:com.x', 'user:default|credential.read:TOKEN', JSON.stringify({ subject: { kind: 'app', id: 'com.x' }, permission: 'credential.read:TOKEN', scope: { kind: 'user', id: 'default' } }));
   await redis.sadd('grant:idx', 'grant:user:default', 'grant:app:com.x');
   await audit.record({ by: OWNER, action: 'auth.login', target: 'user:default' });
+  // An app installed before M2: its App Host binding, installation, host record and label name `default`.
+  const appHosts = createAppHostRegistry(r);
+  const app = await new AppHostLifecycle(appHosts).sync({ appId: 'com.example.notes', originId: 'origin-1', scope: 'user', source: APP_SRC });
+  assert.equal(app.installation.userId, 'default');
   for (const d of ['aura/home/default', 'scopes/users/default/apps']) mkdirSync(join(dataDir, d), { recursive: true });
   writeFileSync(join(dataDir, 'aura/home/default/.profile'), 'x');
   const { user: owner } = { user: await users.getOwner() };
-  return { dataDir, deps, users, identity, audit, owner, linux };
+  return { dataDir, deps, users, identity, audit, owner, linux, appHosts, app };
 }
 
 /** Every key except the audit stream and revoked sessions, with an exact DUMP: the rollback's yardstick. */
@@ -87,7 +112,8 @@ test('M2: the dry run blocks nothing on a clean legacy system and changes nothin
   assert.deepEqual(rep.blockers, []);
   assert.match(rep.digest, /^[0-9a-f]{64}$/);
   const fams = Object.fromEntries(rep.families.map((f) => [f.family, f.keys]));
-  for (const f of ['user-record', 'owner-index', 'username-index', 'home-index', 'linux-identity', 'grants', 'user-prefs']) assert.ok(fams[f] > 0, f);
+  for (const f of ['user-record', 'owner-index', 'username-index', 'home-index', 'linux-identity', 'grants', 'user-prefs', 'app-hosts']) assert.ok(fams[f] > 0, f);
+  assert.equal(fams['app-hosts'], 4, 'binding, installation, host record, label');
   assert.deepEqual(await snapshot(), before, 'read-only');
   // A login session or an audit row more does not change what the run does (the digest binds the plan).
   await deps.loginSessions.issue({ userId: 'default', method: 'password' }).catch(() => undefined);
@@ -96,7 +122,7 @@ test('M2: the dry run blocks nothing on a clean legacy system and changes nothin
 });
 
 test('M2: the armed run migrates at boot: new UUIDv7 from createdAt, re-sealed, alias, grants, storage; history kept', async () => {
-  const { deps, users, identity, audit, owner, linux, dataDir } = await legacySystem();
+  const { deps, users, identity, audit, owner, linux, dataDir, appHosts, app } = await legacySystem();
   const rep = await liveUserIdReport(deps);
   await assert.rejects(armUserIdMigration(deps, '0'.repeat(64), OWNER), (e) => e.code === 'digest-mismatch');
   const { toId } = await armUserIdMigration(deps, rep.digest, OWNER);
@@ -125,6 +151,17 @@ test('M2: the armed run migrates at boot: new UUIDv7 from createdAt, re-sealed, 
   assert.equal(JSON.parse(await redis.get(`user/${toId}/prefs:theme`)).value, 'dark');
   assert.ok(existsSync(join(dataDir, `aura/home/${toId}/.profile`)) && !existsSync(join(dataDir, 'aura/home/default')));
   assert.ok(existsSync(join(dataDir, `scopes/users/${toId}/apps`)));
+  // App Hosts: the same installation, host and label, now under the new id (the gateway's relay claim names it).
+  assert.deepEqual(await appHostKeysNaming('default'), [], 'no App Host key or value names the old id');
+  assert.equal(await redis.get(`apphost:bind:user:${toId}:com.example.notes`), app.installation.installationId);
+  const inst = await asOwner(toId, () => appHosts.findInstallation('com.example.notes', 'user'));
+  assert.equal(inst.installationId, app.installation.installationId);
+  assert.equal(inst.userId, toId);
+  const [hostRec] = await appHosts.listForApp('com.example.notes');
+  assert.deepEqual(hostRec.instanceScope, { kind: 'user', userId: toId });
+  assert.equal(hostRec.baseName, app.record.baseName, 'the host name is kept');
+  const resolved = await appHosts.resolveLabel(app.record.baseName);
+  assert.equal(resolved.status, 'active');
   const rows = await audit.list(50);
   assert.ok(rows.some((e) => e.action === 'auth.login' && e.actor === 'user:default'), 'history is never rewritten');
   assert.equal(rows.filter((e) => e.action === 'user-id.migrated').length, 1, 'one migration audit row');
@@ -250,4 +287,15 @@ test('M2: a crash after the kv step resumes at the next boot from the recorded p
   assert.equal(res.ran, 'migrated', res.error);
   assert.ok(await users.isOwner(toId));
   assert.ok(existsSync(join(dataDir, `aura/home/${toId}/.profile`)));
+});
+
+test('M1: a fresh installation (owner = UUIDv7) gives its App Hosts the owner\'s id, never `default`', async () => {
+  const owner = '0190a0b0-0000-7000-8000-000000000001';
+  const registry = createAppHostRegistry(r);
+  const { installation, record } = await asOwner(owner, () => new AppHostLifecycle(registry).sync({ appId: 'com.example.notes', originId: 'origin-1', scope: 'user', source: APP_SRC }));
+  assert.equal(installation.userId, owner);
+  assert.deepEqual(record.instanceScope, { kind: 'user', userId: owner });
+  assert.equal((await asOwner(owner, () => registry.findInstallation('com.example.notes', 'user'))).installationId, installation.installationId);
+  assert.deepEqual(await appHostKeysNaming('default'), []);
+  assert.equal(await redis.get(`apphost:bind:user:${owner}:com.example.notes`), installation.installationId);
 });

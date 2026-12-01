@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StepJournal, StepJournalError } from '../dist/system/stepJournal.js';
 import { candidateWhy, legacyStoragePaths, redactKey, scanValkeyKeys, userIdMigrationReport } from '../dist/system/userIdMigrationReport.js';
+import { rekeyAppHostUser } from '../dist/app-hosts/keys.js';
 
 function tmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'd116-mig-'));
@@ -120,6 +121,9 @@ test('report: families with owner and action, unclassified keys block, members c
     k('audit:admin', '{"by":"user:default"}', 'list'), k('os:scopes/users/default', '{}'),
     k('user:policy:security', '{"by":"user:default"}'),
     k('mystery:default:thing', '1'),
+    // App Host state of the owner's installations (by name: the binding; by value: install, hosts, label).
+    k('apphost:bind:user:default:com.example.notes', 'inst-1'), k('apphost:install:inst-1', '{"installationId":"inst-1","userId":"default"}'),
+    k('apphost:hosts:inst-1', '{"user:default":"{}"}', 'hash'), k('apphost:label:notes', '{"installationId":"inst-1","scopeKey":"user:default","slot":1}'),
     k('os:theme', '{"name":"default"}'), k('user:0190a0b0-0000-7000-8000-000000000001', 'sealed'),
   ];
   const input = {
@@ -130,7 +134,7 @@ test('report: families with owner and action, unclassified keys block, members c
   const r = await userIdMigrationReport(input);
   const fam = Object.fromEntries(r.families.map((f) => [f.family, [f.owner, f.action, f.keys]]));
   assert.deepEqual(fam, {
-    audit: ['auth', 'keep-alias', 1], grants: ['auth', 'rewrite-subject', 1], 'home-index': ['auth', 'rename-key', 1],
+    'app-hosts': ['app-hosts', 'module-rekey', 4], audit: ['auth', 'keep-alias', 1], grants: ['auth', 'rewrite-subject', 1], 'home-index': ['auth', 'rename-key', 1],
     'linux-identity': ['identity', 'module-rekey', 2], 'login-sessions': ['auth', 'revoke', 1], 'owner-index': ['auth', 'rewrite-value', 1],
     'user-policies': ['security, runtimes, auth, capabilities', 'keep-alias', 1], 'user-prefs': ['users', 'module-rekey', 1],
     'user-record': ['auth', 're-seal', 2], 'user-scope': ['scopes', 'module-rekey', 1], 'username-index': ['auth', 'rewrite-value', 1],
@@ -180,4 +184,31 @@ test('scanValkeyKeys: SCAN to the end, every type read bounded, never a write', 
   assert.deepEqual(got.map((x) => [x.key, x.type, x.text]), [
     ['a', 'string', 'default'], ['b', 'hash', '{"userId":"default"}'], ['c', 'list', 'x\nuser:default'], ['d', 'set', 'm'], ['e', 'zset', 'z'], ['f', 'stream', null]]);
   assert.ok(calls.every((c) => ['scan', 'type', 'strlen', 'get', 'hgetall', 'lrange', 'smembers', 'zrange'].includes(c)), 'read-only calls only');
+});
+
+test('rekeyAppHostUser: the owner\'s bindings, installations, host records and labels move to the new id; nothing else', () => {
+  const NEW = '0190a0b0-0000-7000-8000-000000000001';
+  const rec = (userId) => JSON.stringify({ installationId: 'i1', appId: 'com.x', instanceScope: { kind: 'user', userId }, baseName: 'x', state: 'active', slots: [], createdAt: 1 });
+  const entries = [
+    { key: 'apphost:bind:user:default:com.x', type: 'string', value: 'i1' },
+    { key: 'apphost:bind:user:u2:com.x', type: 'string', value: 'i2' },
+    { key: 'apphost:install:i1', type: 'string', value: JSON.stringify({ installationId: 'i1', userId: 'default', scope: 'user' }) },
+    { key: 'apphost:install:i2', type: 'string', value: JSON.stringify({ installationId: 'i2', userId: 'u2', scope: 'user' }) },
+    { key: 'apphost:hosts:i1', type: 'hash', fields: { 'user:default': rec('default'), shared: JSON.stringify({ instanceScope: { kind: 'shared' } }) } },
+    { key: 'apphost:label:x', type: 'string', value: JSON.stringify({ installationId: 'i1', scopeKey: 'user:default', slot: 1 }) },
+    { key: 'apphost:label:old', type: 'string', value: JSON.stringify({ tombstone: { label: 'old', installationId: 'i0', appId: 'com.x', retiredAt: 1 } }) },
+  ];
+  const out = rekeyAppHostUser(entries, 'default', NEW);
+  assert.deepEqual(out.map((w) => `${w.from} -> ${w.key}`), [
+    `apphost:bind:user:default:com.x -> apphost:bind:user:${NEW}:com.x`, 'apphost:install:i1 -> apphost:install:i1',
+    'apphost:hosts:i1 -> apphost:hosts:i1', 'apphost:label:x -> apphost:label:x',
+  ]);
+  assert.equal(out[0].value, 'i1', 'the binding still names the same installation');
+  assert.equal(JSON.parse(out[1].value).userId, NEW);
+  assert.deepEqual(Object.keys(out[2].fields).sort(), ['shared', `user:${NEW}`]);
+  assert.equal(JSON.parse(out[2].fields[`user:${NEW}`]).instanceScope.userId, NEW);
+  assert.equal(out[2].fields.shared, entries[4].fields.shared);
+  assert.equal(JSON.parse(out[3].value).scopeKey, `user:${NEW}`);
+  for (const w of out) assert.equal(candidateWhy({ key: w.key, type: w.type, text: w.type === 'hash' ? JSON.stringify(w.fields) : w.value }, 'default'), null, w.key);
+  assert.throws(() => rekeyAppHostUser([{ key: 'apphost:hosts:i1', type: 'hash', fields: { 'user:default': rec('default'), [`user:${NEW}`]: rec(NEW) } }], 'default', NEW), /both/);
 });

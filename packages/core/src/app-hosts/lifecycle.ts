@@ -19,10 +19,11 @@ import { join } from 'node:path';
 import { scanInstalledIdentities } from '../app-manager/index.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
 import type { AppHostRecord, AppInstallation, AppInstanceScope, AppSourceFingerprint } from './contracts.js';
-import { APP_HOST_DEFAULT_USER, sameAppSource, type AppHostStore } from './AppHostRegistry.js';
+import { sameAppSource, type AppHostStore } from './AppHostRegistry.js';
 import { manifestHostClaim, type ManifestHostGuard } from './manifestHostGuard.js';
 import { isProtectedHostName } from '../types/hostRules.js';
 import { newInstallationRunAs } from '../identity/types.js';
+import { ownerUserId } from '../auth/owner.js';
 import { appSourceFingerprint } from './sourceFingerprint.js';
 export { appSourceFingerprint };
 import type { ExecutionApproval } from '../identity/execution.js';
@@ -124,7 +125,7 @@ export class AppHostLifecycle {
       if ((await this.registry.listInstallations(app.appId)).some((i) => i.scope === app.scope)) {
         await this.revokeGrants(app.appId, app.scope);
       }
-      return this.registry.createInstallation({ ...app, userId: APP_HOST_DEFAULT_USER, runAs: newInstallationRunAs(app.scope) });
+      return this.registry.createInstallation({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope) });
     }
     if (bound.state === 'reserved') {
       if (bound.originId === app.originId && sameAppSource(bound.source, app.source)) return this.reactivated(bound, app);
