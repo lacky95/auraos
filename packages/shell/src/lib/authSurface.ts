@@ -63,7 +63,7 @@ export interface AuthSurfaceServices {
   users: UserStore
     & Pick<ValkeyUserStore, 'setPasswordWithTicket' | 'credentialEpoch'
       | 'getPasswordPolicy' | 'checkNewPassword' | 'changeOwnerPassword' | 'setPasswordPolicy'>
-    & Partial<Pick<ValkeyUserStore, 'identityKeyStatus'>>;
+    & Partial<Pick<ValkeyUserStore, 'identityKeyStatus' | 'renameOwnAccount'>>;
   loginSessions: LoginSessions;
   setupTickets: SetupTickets;
   audit?: AuthAudit;
@@ -584,7 +584,8 @@ export async function authRenameUsername(ctx: AuthContext, deps: AuthSurfaceDeps
   const rename = async (svc: AuthSurfaceServices, body: Body, userId: string): Promise<Response> => {
     const { current: password, username } = body;
     if (typeof password !== 'string' || typeof username !== 'string') return json({ error: 'invalid-request' }, 400);
-    let result: Awaited<ReturnType<AuthSurfaceServices['users']['renameOwnAccount']>>;
+    if (!svc.users.renameOwnAccount) return json({ error: 'unavailable', message: 'this user store cannot rename accounts' }, 503);
+    let result: Awaited<ReturnType<ValkeyUserStore['renameOwnAccount']>>;
     try {
       result = await svc.users.renameOwnAccount(userId, password, username, { rateLimitKey: clientRateKey(ctx, deps.env) });
     } catch (err) { return usernameError(err, username); }

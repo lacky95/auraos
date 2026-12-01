@@ -147,6 +147,7 @@ export { bootSystem, getSystem, restartKernel, shutdownSystem, announceShutdown,
 export type * from './system/types.js';
 import { composeKernel } from './system/compose.js';
 export { userIdMigrationDeps } from './system/compose.js';
+export { readBootStatus } from './system/status.js';
 composeKernel();
 // Phase 6 Stage 1b (6B.0, D108 A3): the frozen maintenance-start / updateInstance contract (stream M implements it).
 export { MAINTENANCE_REASONS } from './app-manager/maintenance.js';
