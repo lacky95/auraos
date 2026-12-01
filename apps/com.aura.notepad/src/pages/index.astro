@@ -513,6 +513,16 @@ const activityId = Astro.request.headers.get('x-aura-activity-id') ?? '(none)';
     }
     scrollLeftBtn.addEventListener('click',  () => scrollTabs(-1));
     scrollRightBtn.addEventListener('click', () => scrollTabs(1));
+    // The mouse wheel scrolls the tab strip sideways: while the tabs overflow,
+    // its vertical delta becomes horizontal. A trackpad's own sideways swipe
+    // (deltaX) and Ctrl+wheel (zoom) pass through untouched.
+    tabList.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || tabList.scrollWidth <= tabList.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const step = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? tabList.clientWidth : 1;
+      e.preventDefault();
+      tabList.scrollLeft += e.deltaY * step;
+    }, { passive: false });
     tabList.addEventListener('scroll', updateTabLayout, { passive: true });
     // React to both the list resizing and the window/iframe resizing.
     if (typeof ResizeObserver !== 'undefined') {
