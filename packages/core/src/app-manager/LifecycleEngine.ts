@@ -90,7 +90,7 @@ import { RELAY_CLAIM_HEADER, signRelayClaim } from '../app-hosts/relayClaim.js';
 import type { InterfaceRegistryWriter } from '../interfaces/types.js';
 import { ScopeRegistry } from '../scopes/index.js';
 import type { ScopeId } from '../scopes/types.js';
-import { getAppHostServices, type AppHostServices } from '../app-hosts/services.js';
+import type { AppHostServices } from '../app-hosts/services.js';
 import type { ServiceSupervisor } from '../supervisor/index.js';
 import { appDisabledError } from '../catalog/index.js';
 import type {
@@ -225,9 +225,9 @@ export interface LifecycleEngineOptions {
    */
   auth?: () => KernelAuthServices;
   /**
-   * The App Host registry, lifecycle and guard (`getAppHostServices` from the
-   * composition root, Phase 6 K). Default: the accessor, a contract file
-   * that imports nothing at runtime (D97: no app-manager <-> app-hosts cycle).
+   * The App Host registry, lifecycle and guard (`getAppHostServices`, handed in
+   * by the composition root, Phase 6 K / 8.B H2). Required: without it a call
+   * throws (D97: app-manager imports app-hosts' types only).
    */
   appHosts?: () => AppHostServices;
   /** More runtimes next to the built-in ones (ARI; tests register a fake one). */
@@ -359,7 +359,7 @@ export class LifecycleEngine {
     this.late = modules.late;
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
-    this.appHosts = opts.appHosts ?? getAppHostServices;
+    this.appHosts = opts.appHosts ?? (() => { throw new Error('LifecycleEngine: no App Host services were handed in (opts.appHosts)'); });
     this.baseRootfs = opts.baseRootfs;
     this.scopeRegistry = modules.scopeRegistry;
     this.ports = new PortAllocator(opts.portStart ?? 4001, opts.portEnd ?? 4999);

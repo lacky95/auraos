@@ -622,7 +622,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     placement: opts.restartPlacement ?? null,
   });
   // D7: the lifecycle engine (instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports).
-  lifecycle = new LifecycleEngine(opts, {
+  lifecycle = new LifecycleEngine({ ...opts, appHosts }, {
     catalog,
     scopeRegistry,
     builds,
