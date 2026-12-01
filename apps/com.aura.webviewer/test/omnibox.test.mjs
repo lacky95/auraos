@@ -42,3 +42,12 @@ test('Aura refs win over web addresses only by their shape', () => {
   assert.equal(classifyInput('example.com')?.kind, 'url', 'two labels are a website');
   assert.equal(classifyInput('https://com.example.app/')?.kind, 'url', 'https:// forces a web address');
 });
+
+test('cached files: file addresses and bare paths', () => {
+  assert.equal(resolveInput('file:///notes/a.md'), 'file:///notes/a.md');
+  assert.equal(resolveInput('file:/notes/a.md'), 'file:///notes/a.md');
+  assert.equal(resolveInput('/notes/a b.md'), 'file:///notes/a%20b.md');
+  assert.equal(resolveInput('/notes/../etc/passwd'), null, 'no way out of the store');
+  assert.equal(resolveInput('file://host/a.md'), null, 'no hosts');
+  assert.equal(resolveInput('//cdn.example.com/x'), null);
+});

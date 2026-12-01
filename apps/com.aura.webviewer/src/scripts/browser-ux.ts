@@ -24,6 +24,8 @@ interface Host {
   closeSettingsMenu(): void;
   usePolicy(policy: EnginePolicy): void;
   onNotice(cb: (n: EngineNotice) => void): void;
+  onLocal(cb: (url: string) => void): void;
+  setPageTitle(title: string): void;
 }
 interface EnginePolicy {
   classify(url: string): EngineTarget;
@@ -62,7 +64,8 @@ function hostInitial(url: string) {
   try { return (new URL(url).hostname.replace(/^www\./, '')[0] || '•').toUpperCase(); } catch { return '•'; }
 }
 
-const isWeb = (url: string) => /^https?:/i.test(url);
+// What history and bookmarks keep: web pages and cached files.
+const isWeb = (url: string) => /^(https?|file):/i.test(url);
 
 function init(host: Host, viewer: Viewer) {
   const urlInput = document.getElementById('url-input') as HTMLInputElement;
@@ -102,9 +105,9 @@ function init(host: Host, viewer: Viewer) {
   }
 
   function onUrl(url: string, title: string) {
-    const secure = /^https:/i.test(url);
+    const secure = /^(https|file):/i.test(url);
     lock.dataset.secure = String(secure);
-    lock.title = secure ? 'Secure connection (https)' : 'Not secure';
+    lock.title = /^file:/i.test(url) ? 'Cached file in the Webviewer' : secure ? 'Secure connection (https)' : 'Not secure';
     updateStar();
     recordVisit(url, title);
   }
@@ -424,6 +427,53 @@ function init(host: Host, viewer: Viewer) {
   onUrl(host.currentUrl(), host.currentTitle());
   loadBookmarks();
   loadHistory();
+  initLocal(host);
+  initChannel(host);
+}
+
+// ---- cached files and the page channel ---------------------------------------
+
+// The viewer panel loads on the first cached file only: CodeMirror, marked
+// and the JSON tree stay out of the web view.
+function initLocal(host: Host) {
+  const root = document.getElementById('content-view')!;
+  let viewer: Promise<import('./content-viewer').ContentViewer> | null = null;
+  host.onLocal((url) => {
+    viewer ??= import('./content-viewer').then((m) => new m.ContentViewer(root, { navigate: (u) => host.navigate(u) }));
+    viewer
+      .then((v) => v.show(url))
+      .then((title) => { if (host.currentUrl() === url) host.setPageTitle(title); })
+      .catch((err) => {
+        console.warn('[webviewer] viewer', err);
+        viewer = null;
+        root.textContent = `The viewer could not load (${err instanceof Error ? err.message : String(err)}). Reload to try again.`;
+      });
+  });
+}
+
+// MCP `open` with mode "reuse" reaches this window here (lib/channel.ts):
+// a `show` event navigates like the address bar and is acknowledged; the
+// server falls back to reloading the window when no page answers. The page
+// also says when it was used, which picks the window "reuse" means.
+function initChannel(host: Host) {
+  const activity = appHostRuntime()?.activityId;
+  if (!activity || typeof EventSource === 'undefined') return;
+  const post = (body: Record<string, unknown>) =>
+    fetch('api/channel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ activity, ...body }), keepalive: true })
+      .catch(() => {});
+  const es = new EventSource(`api/channel?activity=${encodeURIComponent(activity)}`);
+  es.addEventListener('show', (e) => {
+    let msg: { id?: unknown; address?: unknown };
+    try { msg = JSON.parse((e as MessageEvent).data); } catch { return; }
+    if (typeof msg.address !== 'string' || typeof msg.id !== 'string') return;
+    host.navigate(msg.address);
+    void post({ ack: msg.id });
+  });
+  let last = 0;
+  const used = () => { const now = Date.now(); if (now - last > 5000) { last = now; void post({}); } };
+  window.addEventListener('focus', used);
+  window.addEventListener('pointerdown', used, { capture: true });
+  host.onUrlChange(() => used());
 }
 
 // ---- engine policy and notice ----------------------------------------------

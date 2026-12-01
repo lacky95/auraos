@@ -3,6 +3,7 @@
 // behind the suggestion dropdown. No DOM, no node imports — keep it that way
 // so both sides can import it. Ported from the SteelAIBrowser omnibox. There
 // is no search: Webviewer shows addresses, it does not look things up.
+import { fileAddress, pathFromAddress } from './content-types.ts';
 
 export type Classified =
   | { kind: 'url'; url: string }
@@ -17,14 +18,19 @@ const HOST_PORT = /^[a-z0-9-]+:\d+([/?#].*)?$/i;
 const DOMAIN = /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?([/?#].*)?$/i;
 
 // Decide what the address bar should do with typed text: an Aura ref, a web
-// address, or nothing (null: text with spaces, a bare word, another scheme).
-// An Aura ref is checked first, so `com.aura.sentinel` is the app, not a site.
+// address or a cached file (`file:///notes/a.md`, or just `/notes/a.md`), or
+// nothing (null: text with spaces, a bare word, another scheme). An Aura ref
+// is checked first, so `com.aura.sentinel` is the app, not a site.
 export function classifyInput(raw: string): Classified | null {
   const s = raw.trim();
   if (!s) return null;
   const ref = parseAuraRef(s);
   if (ref) return { kind: 'aura', ref };
-  if (/^(about|data|file):/i.test(s)) return { kind: 'url', url: s };
+  if (/^file:/i.test(s) || (s.startsWith('/') && !s.startsWith('//'))) {
+    const path = pathFromAddress(s);
+    return path ? { kind: 'url', url: fileAddress(path) } : null;
+  }
+  if (/^(about|data):/i.test(s)) return { kind: 'url', url: s };
   if (/^https?:\/\/\S+$/i.test(s)) return { kind: 'url', url: s };
   if (/\s/.test(s)) return null;
   // `host:port` would otherwise look like a scheme.

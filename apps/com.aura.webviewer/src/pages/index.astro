@@ -4,7 +4,9 @@
  *
  * Formerly com.aura.browser ("Browser"). The address bar takes addresses
  * and Aura refs only (lib/omnibox.ts), never a search; with no address the
- * engine shows an empty start view.
+ * engine shows an empty start view. Cached files (`file:///…`, MCP
+ * set_content) never load in the engine: the viewer panel shows them
+ * (scripts/content-viewer.ts), in history like any page.
  *
  * Layout: a sticky toolbar at the top (back / forward / reload / URL bar /
  * go / home) and a single nested <iframe> filling the rest of the viewport.
@@ -41,7 +43,7 @@ import { readIdentityHeaders } from '@aura/app-sdk';
 // is also where the home button goes. The page script classifies the
 // address like any other before loading it.
 const rawUrl = Astro.url.searchParams.get('url');
-const INITIAL_URL = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+const INITIAL_URL = rawUrl && /^(https?:\/\/|file:\/\/\/)/i.test(rawUrl) ? rawUrl : '';
 
 // Identity for the host's URL-relay script. Every nested frame the
 // WebView host loads runs an injected script that postMessages
@@ -104,6 +106,7 @@ const FRAME_NAME = JSON.stringify({
     </header>
 
     <div class="engine-wrap" id="engine-wrap">
+      <div id="content-view" class="content-view" aria-live="polite"></div>
       <div class="start-view" aria-hidden="true">
         <strong>Webviewer</strong>
         <span>Type a web address, or an Aura app id such as <code>com.aura.terminal-6#a17</code>.</span>
@@ -465,6 +468,89 @@ const FRAME_NAME = JSON.stringify({
       .start-view code { color: var(--aura-color-text, #ccffcc); }
       .engine-wrap[data-start] .start-view { display: flex; }
       .engine-wrap[data-start] .engine { visibility: hidden; }
+
+      /* ── Viewer panel for cached files (scripts/content-viewer.ts) ── */
+      .content-view {
+        position: absolute;
+        inset: 0;
+        display: none;
+        flex-direction: column;
+        background: var(--aura-color-bg, #0a0a0a);
+        z-index: 1;
+      }
+      .engine-wrap[data-local] .content-view { display: flex; }
+      .engine-wrap[data-local] .engine { visibility: hidden; }
+      .cv-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 10px;
+        border-bottom: 1px solid var(--aura-color-border, #222);
+        background: var(--aura-color-surface, #111);
+        flex-shrink: 0;
+        min-width: 0;
+      }
+      .cv-tabs { display: flex; flex-shrink: 0; }
+      .cv-tab {
+        font: inherit;
+        font-size: 0.72rem;
+        letter-spacing: 0.04em;
+        padding: 3px 10px;
+        background: transparent;
+        color: var(--aura-color-text-dim, #557755);
+        border: 1px solid var(--aura-color-border, #222);
+        cursor: pointer;
+      }
+      .cv-tab + .cv-tab { border-left: none; }
+      .cv-tab[aria-selected="true"] { color: var(--aura-color-primary, #00ff41); border-color: var(--aura-color-primary, #00ff41); }
+      .cv-tab:focus-visible { outline: 1px solid var(--aura-color-primary, #00ff41); outline-offset: 1px; }
+      .cv-meta {
+        font-size: 0.72rem;
+        color: var(--aura-color-text-dim, #557755);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .cv-hint {
+        padding: 4px 10px;
+        font-size: 0.75rem;
+        color: var(--aura-color-warning, #ffcc00);
+        border-bottom: 1px solid var(--aura-color-border, #222);
+        flex-shrink: 0;
+      }
+      .cv-body { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
+      .cv-body > .cm-editor { height: 100%; }
+      .cv-raw {
+        margin: 0;
+        padding: 10px 14px;
+        font-size: 13px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: var(--aura-color-text, #ccffcc);
+      }
+      .cv-markdown {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 16px 20px 40px;
+        font-family: var(--aura-font-sans, system-ui, sans-serif);
+        line-height: 1.55;
+        color: var(--aura-color-text, #ccffcc);
+      }
+      .cv-markdown a { color: var(--aura-color-primary, #00ff41); }
+      .cv-markdown pre, .cv-markdown code { font-family: var(--aura-font-mono, ui-monospace, monospace); font-size: 0.9em; }
+      .cv-markdown pre { padding: 10px 12px; overflow: auto; background: var(--aura-color-surface, #111); border: 1px solid var(--aura-color-border, #222); }
+      .cv-markdown :not(pre) > code { padding: 0 4px; background: var(--aura-color-surface, #111); }
+      .cv-markdown img { max-width: 100%; }
+      .cv-markdown table { border-collapse: collapse; }
+      .cv-markdown th, .cv-markdown td { border: 1px solid var(--aura-color-border, #222); padding: 4px 8px; }
+      .cv-markdown blockquote { margin-left: 0; padding-left: 12px; border-left: 3px solid var(--aura-color-border, #222); color: var(--aura-color-text-dim, #557755); }
+      .cv-tree { display: block; min-height: 100%; }
+      .cv-page { width: 100%; height: 100%; border: none; background: white; display: block; }
+      .cv-image { display: block; max-width: 100%; margin: 12px auto; }
+      .cv-message { display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; text-align: center; padding: 24px 16px; color: var(--aura-color-text-dim, #557755); font-size: 0.85rem; height: 100%; box-sizing: border-box; }
+      .cv-message strong { color: var(--aura-color-text, #ccffcc); }
+      .cv-message a { color: var(--aura-color-primary, #00ff41); }
       .engine {
         position: absolute;
         top: 0;
@@ -693,6 +779,10 @@ const FRAME_NAME = JSON.stringify({
         // address loads before it arrives; that call also loads INITIAL.
         var policy = null;
         var noticeListener = null;
+        // browser-ux.ts's viewer panel for cached files (onLocal), and the
+        // address it missed while it was still loading.
+        var localListener = null;
+        var pendingLocal = null;
         var pendingNotice = null;
         // Per-navigation timing.
         var navStartedAt = 0;
@@ -820,6 +910,7 @@ const FRAME_NAME = JSON.stringify({
             engine.setAttribute('src', 'about:blank');
             dbgSetState('idle');
             engineWrap.dataset.start = 'true';
+            delete engineWrap.dataset.local;
             dbgLog_line('ok', 'start view');
             syncInputFromHistory();
             syncButtons();
@@ -827,6 +918,7 @@ const FRAME_NAME = JSON.stringify({
             return;
           }
           var target = policy.classify(url);
+          if (target.kind === 'local') { showLocal(target.url, push); return; }
           if (target.kind !== 'external') {
             // Never pushed: back/forward only ever walk addresses that loaded.
             dbgLog_line('warn', 'not loaded here (' + target.kind + ') → ' + target.url);
@@ -836,6 +928,7 @@ const FRAME_NAME = JSON.stringify({
           }
           url = target.url;
           delete engineWrap.dataset.start;
+          delete engineWrap.dataset.local;
           if (push) {
             history.length = cursor + 1;
             history.push(url);
@@ -873,6 +966,32 @@ const FRAME_NAME = JSON.stringify({
           syncInputFromHistory();
           syncButtons();
           dbgRefresh();
+        }
+
+        // A cached file: the viewer panel shows it over a parked, blank engine.
+        function showLocal(url, push) {
+          if (push) {
+            history.length = cursor + 1;
+            history.push(url);
+            cursor = history.length - 1;
+          }
+          pageTitle = '';
+          setUrlStale(false);
+          clearTimeout(loadWatchdog);
+          chrome.dataset.loading = '';
+          detachSurface('local file');
+          delete engineWrap.dataset.start;
+          engineWrap.dataset.local = 'true';
+          suppressPush = true;
+          engine.setAttribute('sandbox', policy.blankSandbox);
+          engine.setAttribute('src', 'about:blank');
+          dbgSetState('idle');
+          dbgLog_line('ok', 'local file → ' + url);
+          syncInputFromHistory();
+          syncButtons();
+          dbgRefresh();
+          if (localListener) { try { localListener(url); } catch (err) { console.warn('[webviewer] local view', err); } }
+          else pendingLocal = url;
         }
 
         engine.addEventListener('load', function () {
@@ -1329,6 +1448,13 @@ const FRAME_NAME = JSON.stringify({
           currentTitle: function () { return pageTitle; },
           // cb(url, title) on every change of the current URL or title.
           onUrlChange: function (cb) { urlListeners.push(cb); },
+          // cb(url) whenever a cached file is to be shown (the viewer panel).
+          onLocal: function (cb) {
+            localListener = cb;
+            if (pendingLocal) { var u = pendingLocal; pendingLocal = null; cb(u); }
+          },
+          // The viewer panel names the page it shows (history titles).
+          setPageTitle: function (title) { pageTitle = String(title || ''); syncInputFromHistory(); },
           // Our popups paint under a native window; step it aside meanwhile.
           coverEngine: function (reason, covered) { if (nativeMode) setHidden(reason, covered); },
           closeSettingsMenu: function () { toggleMenu(false); },
