@@ -121,6 +121,12 @@ const g = (): SessionGlobal => ((globalThis as { [G_KEY]?: SessionGlobal })[G_KE
 });
 // A state made by an older module copy has no `users` yet.
 const writtenUsers = (): Set<string> => (g().users ??= new Set());
+/**
+ * After a kernel restart the user ids written before may be gone (D116 M2 re-keys `default` to the owner's new id
+ * inside the soft restart): forget them, so the next snapshot writes only the current owner and the instance owners
+ * and never re-creates a migrated user's `prefs:session` under the old id.
+ */
+export function forgetWrittenUsers(): void { writtenUsers().clear(); }
 // A stop runs `shutdownForSignal` as the kernel shutdown's Web Shell hook (lib/bootHooks.ts, Phase 6 K).
 
 async function withKv<T>(fn: (kv: ReturnType<typeof defaultKv>) => Promise<T>): Promise<T> {

@@ -94,3 +94,11 @@ test('one respawner: the desktop session has no respawn path left', () => {
   assert.doesNotMatch(src, /respawn: true|i\.respawn\b|RESPAWN_STATES|survivesShellRestart/);
   assert.match(src, /respawnedInstance\(oldId\)/);
 });
+
+test('D116 M2: a kernel restart forgets the users written before (never re-creates a migrated user\'s prefs:session)', () => {
+  const kr = readFileSync(new URL('../src/lib/kernelRestart.ts', import.meta.url), 'utf8');
+  assert.match(kr, /await core\.restartKernel\(\); forgetWrittenUsers\(\);/);
+  const ds = readFileSync(new URL('../src/lib/desktopSession.ts', import.meta.url), 'utf8');
+  assert.match(ds, /export function forgetWrittenUsers\(\): void \{ writtenUsers\(\)\.clear\(\); \}/);
+  assert.match(ds, /new Set<string>\(\[localOwnerId\(\), \.\.\.writtenUsers\(\)\]\)/, 'the current owner always comes from core.ownerUserId()');
+});
