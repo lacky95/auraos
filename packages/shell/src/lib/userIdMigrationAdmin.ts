@@ -29,10 +29,9 @@ async function body(ctx: Ctx): Promise<Record<string, unknown> | Response> {
   } catch { return json({ error: 'invalid-request', message: 'body must be JSON' }, 400); }
 }
 
-/** A refusal of the migration (its own coded message) or, for anything else, the D105 failure answer. */
-function refused(ctx: Ctx, err: unknown): Promise<Response> | Response {
-  if (err instanceof core.UserIdMigrationError) return json({ error: err.code, message: err.message }, err.code === 'invalid' ? 400 : 409);
-  return failureResponse(ctx, err);
+/** A refusal of the migration (UserIdMigrationError carries its D105 body) or, for anything else, the D105 failure answer. */
+function refused(ctx: Ctx, err: unknown): Promise<Response> {
+  return failureResponse(ctx, err, { coded: true });
 }
 
 /** The run happens in the soft restart; its outcome is the boot status (`status.json` `userIdMigration`). */

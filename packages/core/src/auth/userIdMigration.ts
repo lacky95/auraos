@@ -36,6 +36,7 @@ import { GRANT_INDEX_KEY, rekeyUserGrants } from './GrantStore.js';
 import { OWNER_INDEX_KEY, generateUserId, userAliasKey, userRecordKey, userHomeKey, type ValkeyUserStore } from './ValkeyUserStore.js';
 import type { AuditInput } from './AdminAudit.js';
 import { AuraError } from '../errors/auraError.js';
+import type { AuraErrorBody } from '../errors/contracts.js';
 
 export const USER_ID_MIGRATION_KIND = 'user-id';
 /** D124 future permission ids (Alpha: the owner, fresh, through the shell's owner boundary). */
@@ -55,10 +56,15 @@ export const USER_ID_STEPS = Object.freeze(['revoke-sessions', 'kv', 'storage'] 
 export const userIdMigrationDir = (dataDir: string): string => join(dataDir, 'aura', 'runtime', 'migration-user-id');
 const ARMED = 'armed.json';
 
+/** A refusal of the migration: its own coded message, with the D105 body a boundary answers as is (`auraErrorOf`). */
 export class UserIdMigrationError extends Error {
+  readonly status: number;
+  readonly body: AuraErrorBody;
   constructor(readonly code: 'blocked' | 'digest-mismatch' | 'state' | 'invalid' | 'not-validated', message: string) {
     super(message);
     this.name = 'UserIdMigrationError';
+    this.status = code === 'invalid' ? 400 : 409;
+    this.body = { error: code, category: code === 'invalid' ? 'invalid-input' : 'conflict', message };
   }
 }
 
