@@ -34,7 +34,7 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
   const session = { inputs: [] as string[], resizes: [] as number[][], signals: [] as string[], eof: false, closed: false };
   const server = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
   attachExecBridge(server, {
-    decide: async (o: { instanceId: string }) => (who.reason && o.instanceId !== 'no-such-1'
+    decide: async (o: { instanceId?: string }) => (o.instanceId === 'master' ? { outcome: 'deny', reason: 'unknown-instance' } : who.reason && o.instanceId !== 'no-such-1'
       ? { outcome: 'allow', reason: who.reason } : { outcome: 'deny', reason: 'wrong-principal' }),
     appOf: async (id: string) => (id === 'no-such-1' ? null : 'com.acme.notes'),
     parseOpen: async (frame: unknown) => parseSessionOpen(frame),

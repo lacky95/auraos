@@ -107,10 +107,11 @@ async function upgrade(req, socket, head, rawId, wss, deps) {
   if (!offered.includes(EXEC_SUBPROTOCOL)) { report(400); return refuse(socket, 400, 'Bad Request'); }
 
   // An unknown instance is refused like a forbidden one: no existence oracle.
-  const decision = await deps.decide({ subject: SUBJECT, method: 'UPGRADE', instanceId, identity });
   // D116 §2.2/§6.1 (J1-A): the master target (`aura jump master`) is the owner's only in the alpha; the kernel
-  // checks the role again. It is no instance: no app, no own-instance or member path.
+  // checks the role again. It is no instance (decided without one: the surface's owner rule only), no app, no
+  // own-instance or member path.
   const master = instanceId === MASTER_TARGET;
+  const decision = await deps.decide({ subject: SUBJECT, method: 'UPGRADE', ...(master ? {} : { instanceId }), identity });
   const appId = master ? null : await deps.appOf(instanceId).catch(() => null);
   const verified = await Promise.resolve(identity?.verified ?? null).catch(() => null);
   const principal = verified?.principal ?? null;
