@@ -316,7 +316,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     const path = await this.auth().users.homePathOf(userId);
     if (!isMountableHomePath(path)) throw new HomeDeniedError('identity-unresolved', `user ${userId} has no personal home path`);
     const hostPath = homeDirFor(this.dataDir, userId);
-    if (!existsSync(hostPath)) throw new HomeDeniedError('home-denied', `user ${userId} has no Private Home yet (open your Terminal once)`);
+    if (!existsSync(hostPath)) throw new HomeDeniedError('home-unsafe', `user ${userId} has no Private Home yet (open your Terminal once)`);
     return { hostPath, path, uid: id.uid, gid: id.gid, account: path.slice('/home/'.length) };
   }
 

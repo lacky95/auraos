@@ -29,7 +29,7 @@ test('invalid combinations are refused explicitly', () => {
     [undefined, { root: true }, /needs a target/],
     ['io.x', { master: true }, /takes no other target/],
     [undefined, { master: true, home: 'private' }, /do not apply/],
-    [undefined, { master: true, detach: true }, /do not apply/],
+    [undefined, { master: true, detach: true }, /--detach is for a session inside an app/],
     [undefined, { master: true, sidecar: 'db' }, /do not apply/],
     ['master', { detach: true }, /not a sidecar or the master/],
     ['master', { home: 'app' }, /Private Home/],

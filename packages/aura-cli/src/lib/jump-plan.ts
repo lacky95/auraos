@@ -27,7 +27,8 @@ export function jumpPlan(target: string | undefined, o: JumpOpts): JumpPlan | { 
   if (o.rootHome && !o.root && !o.master) return { error: '--root-home is only valid together with --root' };
   if (o.master) {
     if (target && target !== MASTER_TARGET) return { error: '-m is `aura jump master --root --root-home`: it takes no other target' };
-    if (o.home || o.sidecar || o.detach) return { error: '-m is `aura jump master --root --root-home`: --home, --sidecar and --detach do not apply' };
+    if (o.detach) return { error: '--detach is for a session inside an app (not a sidecar or the master)' };
+    if (o.home || o.sidecar) return { error: '-m is `aura jump master --root --root-home`: --home and --sidecar do not apply' };
     return { kind: 'session', target: MASTER_TARGET, detach: false, root: 'root' };
   }
   if (o.root) {

@@ -434,7 +434,7 @@ export class ExecBridge {
       throw new ExecBridgeError(404, 'not-found', `no detachable session ${open.session} of yours is open in ${instanceId}`);
     }
     // A root (master) session never detaches (S3), so a record with the master home is never reattached.
-    if (rec.home === 'master') throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable: it ends with its client');
+    if (rec.home === 'master' || rec.home === 'root' || rec.kind === 'root') throw new ExecBridgeError(409, 'not-detachable', 'a root session is never detachable: it ends with its client');
     let ctx: SessionContext;
     try {
       ctx = await this.deps.sessionContext(instanceId, { mode: rec.home, caller, attach: rec.sessionId });
