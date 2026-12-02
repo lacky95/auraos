@@ -222,6 +222,24 @@ export class InterfacesApi {
     };
   }
 
+  /**
+   * Give up this app's OWN grant for `appId`/`name` (owner 2026-12-02): the
+   * subject is always the calling app (never another app's grant), it is
+   * idempotent (`released: false` when there was none), audited, and ends
+   * open MCP sessions and streams that rode on it at once, like the owner's
+   * revoke. Getting it back is a new request and a new owner approval.
+   */
+  async release(ref: { appId: string; name: string }, opts: { token?: string } = {}): Promise<{ ok: true; released: boolean }> {
+    checkRef('release', ref.appId, ref.name);
+    const base = osBase({ mode: isBrowser() ? 'relative' : 'server' });
+    const url = `${base}/api/interfaces/grants?${new URLSearchParams({ appId: ref.appId, name: ref.name })}`;
+    const res = await fetch(url, { method: 'DELETE', headers: { accept: 'application/json', ...osAuthHeaders(url, opts.token !== undefined ? { token: opts.token } : {}) } });
+    if (!res.ok) throw await osErrorFrom(res, 'interfaces.release');
+    const body = await res.json().catch(() => ({})) as { ok?: unknown; released?: unknown };
+    if (body.ok !== true) throw new OsError(res.status, 'invalid-response', 'interfaces.release: no answer');
+    return { ok: true, released: body.released === true };
+  }
+
   /** Everything the OS knows about, optionally filtered. */
   async list(filter: InterfaceFilter = {}): Promise<InterfaceView[]> {
     const q = new URLSearchParams();

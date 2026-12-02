@@ -333,6 +333,18 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (D113)',
   },
   {
+    id: 'inv.interface-grant-release', class: 'invariant',
+    title: 'An app releases only its own interface grants',
+    description: 'An app may give up its own interface grant (DELETE /api/interfaces/grants?appId=&name=, SDK '
+      + 'interfaces.release): the subject is the verified calling app and the user its instance acts for, never a '
+      + 'parameter (a for parameter is refused, a sidecar never), and only the calling installation\'s record. It is '
+      + 'idempotent (nothing to release answers the same, whatever other apps hold), audited (interface.grant-released, '
+      + 'the app as actor), and ends open MCP sessions and streams on the grant at once, like the owner\'s revoke. It '
+      + 'only removes: no escalation, no transfer. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (SMG track 2 decision 2)',
+  },
+  {
     id: 'access-profile',
     title: 'Access profile',
     description: 'Open (the alpha) or Zero Trust (every app call needs an explicit grant). Not yet available: '
