@@ -570,9 +570,12 @@ write_data() {
   [ -d "$STATE_DIR/credentials" ] && seedargs="$seedargs --credentials $STATE_DIR/credentials"
   # The Normal layout's runtime override (network.dns), kept on the data volume for os/release-ctl.sh.
   [ "$MODE" = normal ] && [ -f "$STATE_DIR/compose.release-infra.yml" ] && seedargs="$seedargs --release-override $STATE_DIR/compose.release-infra.yml"
+  # $TMP (this run's own mktemp scratch, removed at exit) carries `z`: on a labelling SELinux host the helper
+  # (container_t) cannot open the host's user_tmp_t source.json otherwise (vm7 AVC, ADR-selinux F7); the relabel is
+  # kept for the later builder/runner binds of $TMP. No effect without SELinux.
   # shellcheck disable=SC2086
   logged docker run --rm --network none -e HOME=/tmp -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$STATE_DIR:$STATE_DIR:ro" \
-    -v "$TMP:$TMP:ro" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
+    -v "$TMP:$TMP:ro,z" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
     --system-mode "$MODE" --source-json "$TMP/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
 }
 
