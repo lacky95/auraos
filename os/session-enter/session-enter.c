@@ -38,7 +38,8 @@
  *   6  fork: the child is in the app's PID namespace; it mounts its own
  *      procfs (Docker's masked paths re-applied) and joins the app's cgroup;
  *   7  a pty from the app's devpts (TIOCGPTPEER), owned by the session;
- *   8  drop: AppArmor exec profile, groups, gid, uid, every capability set
+ *   8  drop: AppArmor exec profile, the app's SELinux context (not for the root tab that holds the Docker
+ *      socket: it keeps the broker's, F5), groups, gid, uid, every capability set
  *      (a root session keeps Docker's default set), no_new_privs, the app's
  *      seccomp filters;
  *   9  relay between the exec's stdio and the pty, exec the command.
@@ -497,6 +498,13 @@ static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
   return n;
 }
 
+/* F5 (owner decision 2026-12-02 §2, ADR-selinux): the ONE session that keeps the broker's SELinux context instead of
+ * the app's: the authorized host-operator root tab, which already holds the Docker socket (its grant is the owner's
+ * fresh approval; the socket is host root). A labelled (container_t) process may not write the socket, so that tab
+ * could not use what it was granted. Every other session (app, user, --home app/ephemeral, a root session WITHOUT the
+ * socket) still takes the app's context; nothing is relabelled; the exception ends with the session's processes. */
+static int keeps_broker_label(const struct spec *sp) { return sp->kind == KIND_ROOT && sp->socket != NULL; }
+
 static void pin(const struct spec *sp, struct pinned *pn) {
   memset(pn, 0, sizeof *pn);
   pn->home_tree = pn->socket_tree = pn->cli_tree = -1;
@@ -589,7 +597,7 @@ static void pin(const struct spec *sp, struct pinned *pn) {
        * under no_new_privs is refused there (vm: "bash: Operation not permitted", 126). */
       char *self = read_file("/proc/self/attr/current", 255);
       if (self) { char *n2 = strchr(self, '\n'); if (n2) *n2 = '\0'; }
-      if (!self || strcmp(self, cur)) snprintf(pn->selinux, sizeof pn->selinux, "%s", cur);
+      if (!keeps_broker_label(sp) && (!self || strcmp(self, cur))) snprintf(pn->selinux, sizeof pn->selinux, "%s", cur);
       free(self);
     }
     free(cur);
@@ -1073,11 +1081,11 @@ int main(int argc, char **argv) {
     /* Validate a spec without touching anything (tests, diagnose). */
     struct spec sp;
     read_spec(argv[2], &sp);
-    printf("kind=%s home=%s uid=%u gid=%u groups=%d tty=%d argv0=%s socket=%d procfs=%s\n",
+    printf("kind=%s home=%s uid=%u gid=%u groups=%d tty=%d argv0=%s socket=%d procfs=%s selinux=%s\n",
       sp.kind == KIND_USER ? "user" : sp.kind == KIND_APP ? "app" : "root",
       sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
-      procfs_hidden(sp.kind) ? "invisible" : "full");
+      procfs_hidden(sp.kind) ? "invisible" : "full", keeps_broker_label(&sp) ? "broker" : "app");
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
