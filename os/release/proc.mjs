@@ -7,7 +7,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync } f
 import { join } from 'node:path';
 
 /** Runs a command asynchronously; resolves { code, out }. */
-export function run(cmd, args, { env, cwd, input, timeoutMs = 0, onLine, name } = {}) {
+export function run(cmd, args, { env, cwd, input, timeoutMs = 0, onLine, name, uid, gid } = {}) {
   return new Promise((resolve) => {
     let out = '';
     const keep = (d) => {
@@ -15,7 +15,8 @@ export function run(cmd, args, { env, cwd, input, timeoutMs = 0, onLine, name } 
       out = (out + s).slice(-64_000);
       if (onLine) for (const l of s.split('\n')) if (l) onLine(l);
     };
-    const child = spawn(cmd, args, { env: env ?? process.env, cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    // uid/gid: a root caller runs the command as that user (the D121 switch job's git on the owner's checkout).
+    const child = spawn(cmd, args, { env: env ?? process.env, cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(uid !== undefined ? { uid, gid } : {}) });
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     if (input) input(child.stdin);

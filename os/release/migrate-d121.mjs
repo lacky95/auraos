@@ -24,6 +24,22 @@
 //   recreate       = `adopt` apply (lead decision): the claimed instances run again under this
 //                  installation's labels (and, with O6, scoped names); the legacy containers stay stopped
 //
+// The Developer layout (live's own path, owner answer d: live stays in Developer Mode). An installation whose shell runs
+// from a host checkout (`docker compose` of the checkout, `/workspace` bind-mounted) has no compose.env: `plan` reads
+// the project, the data and node-modules volumes and the checkout from the legacy shell's compose labels and mounts,
+// and the checkout's facts by git (the ctl container mounts the checkout at its HOST path, as install.sh does). The
+// target revision is the release's commit; it must be in the checkout and a fast-forward of its HEAD (the Developer
+// Mode update rule). The steps differ there:
+//   checkout       (after quiesce: the legacy shell must not reload the new code) the checkout fast-forwards to the
+//                  target commit as the checkout's owner (git, never root-owned files); tracked uncommitted changes
+//                  refuse (R-a could not restore them); revert = back to the captured commit (`reset --keep`)
+//   project        the identity lines of the checkout's .env (AURA_SYSTEM_ID, AURA_SCOPE, COMPOSE_PROJECT_NAME, as
+//                  install.sh writes them; other keys kept) instead of compose.env/pointer; the captured .env is
+//                  restored by R-a
+//   build          `docker compose build aura-base aura-os` of the checkout (replaces retag-images: a Developer shell
+//                  image is the checkout's `development` stage, `aura-<scope>-shell:dev`)
+//   first-boot     `docker compose -p aura-<scope> --project-directory <checkout> up -d --no-build aura-os`
+//
 // Every step runs on the shared step journal (D116 M-f: `system/stepJournal.ts`, one mechanism, own
 // kind/dir/plan/finalize) at /data/aura/runtime/migration-d121/<id>.json on the LEGACY volume (it survives
 // a failed new boot), mirrored onto the new volume after every transition. A crash resumes from the last
@@ -50,7 +66,7 @@
 //   migrate-d121.mjs report   --data D --id J                         the acceptance report (written to the new volume)
 //   migrate-d121.mjs finalize --data D --id J                         only after the kernel's acceptance record
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { throwawayArgs } from './container.mjs';
@@ -64,6 +80,12 @@ export const MIGRATION_KIND = 'd121-switch';
 /** Relative to a data root (legacy: the journal; new: its mirror, the report, the kernel's acceptance record). */
 export const MIGRATION_DIR = 'aura/runtime/migration-d121';
 export const STEPS = Object.freeze(['quiesce', 'copy-volumes', 'retag-images', 'project', 'first-boot', 'recreate']);
+/** The Developer layout's steps (see the header). */
+export const DEV_STEPS = Object.freeze(['quiesce', 'checkout', 'copy-volumes', 'project', 'build', 'first-boot', 'recreate']);
+export const stepsOf = (plan) => (plan.layout === 'developer' ? DEV_STEPS : STEPS);
+/** Disk headroom the copy needs on the volumes' filesystem: 1.2 × the source's bytes (PLAN L2 disk check). */
+export const DISK_FACTOR_PCT = 120;
+const COMMIT = /^[0-9a-f]{40}$/;
 /** Never part of a copy or a manifest: they change while the job runs (its own journal, the activation lock). */
 export const VOLATILE = Object.freeze([MIGRATION_DIR, 'aura/release/lock']);
 const WORKLOAD_KINDS = new Set(['instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater']);
@@ -99,6 +121,25 @@ export function scopedVolumeName(legacyName, legacyProject, scope) {
 // ── the plan (from the approved D-4 inventory) ──────────────────────────────
 
 /**
+ * The Developer-layout source from the legacy shell's inspect JSON: the compose project and the checkout (compose
+ * labels), the data and node-modules volumes and the `/workspace` bind (mounts). null when it is not a Developer
+ * shell (no project label or working dir, no named /data volume, or `/workspace` is not the checkout).
+ */
+export function developerSource(shellInspect) {
+  const labels = shellInspect?.Config?.Labels ?? {};
+  const mounts = shellInspect?.Mounts ?? [];
+  const project = labels['com.docker.compose.project'];
+  const checkout = labels['com.docker.compose.project.working_dir'];
+  const at = (dest) => mounts.find((m) => m.Destination === dest);
+  const data = at('/data');
+  const ws = at('/workspace');
+  if (!project || !checkout || !checkout.startsWith('/') || data?.Type !== 'volume' || !data.Name) return null;
+  if (ws?.Type !== 'bind' || ws.Source !== checkout) return null;
+  const nm = at('/workspace/node_modules');
+  return { project, checkout, dataVolume: data.Name, nodeModulesVolume: nm?.Type === 'volume' ? nm.Name : null };
+}
+
+/**
  * The switch plan from a D-4 inventory (`release-ctl.sh inventory -o json`): only the CLAIM (adoptable items
  * with evidence) moves; ambiguous resources nothing references are listed, never touched (OQ-13).
  * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, await inspect(id) }.
@@ -113,10 +154,18 @@ export function planFrom(inventory, ctx) {
   const claimed = inv.claim.items.filter((i) => !i.refusal && i.change !== 'none');
   const shells = [...claimed.filter((i) => i.kind === 'shell'), ...(inv.owned ?? []).filter((o) => o.kind === 'shell')];
   if (shells.length !== 1) refuse('no-own-shell', `the inventory must name exactly one own shell (found ${shells.length})`);
-  const env = ctx.composeEnv ?? {};
+  // ctx.developer: the Developer-layout facts (developerSource + the checkout's git facts, see main()).
+  const dev = ctx.developer ?? null;
+  const env = dev ? { COMPOSE_PROJECT_NAME: dev.project, AURA_APP_DATA_VOLUME: dev.dataVolume } : (ctx.composeEnv ?? {});
   const legacyVolume = env.AURA_APP_DATA_VOLUME;
   const legacyProject = env.COMPOSE_PROJECT_NAME;
-  if (!legacyVolume || !legacyProject) refuse('no-compose-env', 'the legacy compose.env names no project or data volume');
+  if (!legacyVolume || !legacyProject) refuse('no-compose-env', 'neither a Normal-layout compose.env nor a Developer-layout shell (compose labels, the /data volume, the checkout bind) names the project and data volume');
+  if (dev) {
+    if (!COMMIT.test(ctx.releaseRecord?.commit ?? '')) refuse('invalid-release', `release ${ctx.release} names no commit`);
+    if (!COMMIT.test(dev.head ?? '')) refuse('checkout-unreadable', `the checkout ${dev.checkout} has no readable HEAD`);
+    if (!dev.hasTarget) refuse('target-commit-missing', `the checkout ${dev.checkout} does not have ${ctx.releaseRecord.commit.slice(0, 12)}: fetch it first (no working tree change)`);
+    if (!dev.fastForward) refuse('not-fast-forward', `${ctx.releaseRecord.commit.slice(0, 12)} is not a fast-forward of the checkout's HEAD ${dev.head.slice(0, 12)} (Developer Mode updates fast-forward only)`);
+  }
   const scope = inv.scope;
   const idOf = (ref) => String(ref).replace(/^container:/, '');
 
@@ -136,23 +185,32 @@ export function planFrom(inventory, ctx) {
   }).sort((a, b) => a.id.localeCompare(b.id));
 
   const volumeNames = new Set([legacyVolume, ...claimed.filter((i) => i.kind === 'volume').map((i) => i.name)]);
-  if (ctx.nodeModulesVolume) volumeNames.add(ctx.nodeModulesVolume); // OQ-9 (a): copied and verified, no network
+  const nodeModules = dev ? dev.nodeModulesVolume : ctx.nodeModulesVolume;
+  if (nodeModules) volumeNames.add(nodeModules); // OQ-9 (a): copied and verified, no network
   const volumes = [...volumeNames].sort().map((from) => ({ from, to: from === legacyVolume ? `aura-${scope}-app-data` : scopedVolumeName(from, legacyProject, scope) }));
   for (const v of volumes) if (!NAME.test(v.from) || !NAME.test(v.to)) refuse('invalid-name', `not a volume name: ${v.from} → ${v.to}`);
 
   const shell = shells[0];
   // The release compose's shell name (O3: `aura-${AURA_SCOPE}-shell`; before O3 the fixed legacy `aura-shell`).
-  const rawName = /^\s*container_name:\s*["']?([^\s"']+)/m.exec(ctx.composeFile ?? '')?.[1] ?? null;
+  const rawName = /^\s*container_name:\s*["']?([^\s"']+)/m.exec((dev ? dev.composeFile : ctx.composeFile) ?? '')?.[1] ?? null;
   const containerName = rawName ? rawName.replace(/\$\{AURA_SCOPE[^}]*\}/g, inv.scope) : null;
   const plan = {
     v: 1, kind: MIGRATION_KIND, inventoryId: inv.inventoryId, systemId: inv.systemId, scope, release: ctx.release,
-    legacy: { project: legacyProject, dataVolume: legacyVolume, current: ctx.legacyCurrent ?? null, shell: { id: idOf(shell.ref), name: shell.name } },
+    ...(dev ? { layout: 'developer' } : {}),
+    legacy: {
+      project: legacyProject, dataVolume: legacyVolume, current: ctx.legacyCurrent ?? null, shell: { id: idOf(shell.ref), name: shell.name },
+      ...(dev ? { checkout: dev.checkout, commit: dev.head, ref: dev.ref ?? null } : {}),
+    },
     target: {
       project: `aura-${scope}`, dataVolume: `aura-${scope}-app-data`, network: `aura-${scope}-net`, imageId: ctx.imageId,
-      shellImage: `aura-${scope}-shell:${ctx.release}`, baseImage: ctx.releaseRecord?.images?.base ?? null,
+      shellImage: dev ? `aura-${scope}-shell:dev` : `aura-${scope}-shell:${ctx.release}`, baseImage: dev ? null : ctx.releaseRecord?.images?.base ?? null,
       // Before O3 the release compose names the shell `aura-shell` like the legacy one: the stopped legacy shell steps aside.
       containerName, renameLegacyShell: containerName !== null && containerName === shell.name,
-      env: Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
+      // Developer: the checkout's .env keeps its other keys (D117.6/7 AURA_BIND, …); only the identity is written.
+      env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
+      // Where the new shell's release tooling is (activate.mjs health): the image's /os, or the checkout's.
+      osRoot: dev ? '/workspace/os' : '/os',
+      ...(dev ? { commit: ctx.releaseRecord.commit } : {}),
     },
     volumes, workloads,
     networks: claimed.filter((i) => i.kind === 'network').map((i) => ({ ref: i.ref, name: i.name })),
@@ -169,10 +227,19 @@ export function planFrom(inventory, ctx) {
 export function dockerOps({ docker = 'docker' } = {}) {
   return {
     // The release tooling's one docker CLI runner (proc.mjs; outputs are small: ids, inspect JSON, a manifest line).
-    docker: async (args, { input, timeoutMs = 600_000 } = {}) => {
-      const r = await runProc(docker, args, { timeoutMs, ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+    docker: async (args, { input, timeoutMs = 600_000, env } = {}) => {
+      const r = await runProc(docker, args, { timeoutMs, ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
+    // git on the Developer checkout, as the checkout's owner (a root job never leaves root-owned files there).
+    git: async (dir, args, { uid, gid } = {}) => {
+      const r = await runProc('git', ['-c', `safe.directory=${dir}`, '-C', dir, ...args], {
+        timeoutMs: 300_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp', GIT_TERMINAL_PROMPT: '0' }, ...(uid !== undefined ? { uid, gid } : {}),
+      });
+      return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
+    },
+    // The checkout's owner (the job writes .env and runs git as them).
+    ownerOf: (path) => { const st = statSync(path); return { uid: st.uid, gid: st.gid }; },
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
@@ -256,8 +323,8 @@ const running = (ins) => ins?.State?.Running === true;
 const findNewShell = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`, '--filter', 'label=com.docker.compose.service=aura-os']), 'listing the new shell').trim().split('\n').filter(Boolean)[0] ?? null;
 const ownedContainers = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos']), 'listing owned containers').trim().split('\n').filter(Boolean);
 
-async function healthOf(ops, shellId, since) {
-  const r = await ops.docker(['exec', shellId, 'node', '/os/release/activate.mjs', 'health', '--data', '/data', ...(since ? ['--since', since] : [])], { timeoutMs: 60_000 });
+async function healthOf(ops, plan, shellId, since) {
+  const r = await ops.docker(['exec', shellId, 'node', `${plan.target.osRoot ?? '/os'}/release/activate.mjs`, 'health', '--data', '/data', ...(since ? ['--since', since] : [])], { timeoutMs: 60_000 });
   try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return { ok: false, waiting: ['the new kernel'] }; }
 }
 
@@ -275,7 +342,22 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     }
   };
 
-  return [
+  const dev = plan.layout === 'developer';
+  // The compose invocation of the target: the release's compose file with the job's env file (Normal), or the
+  // checkout's own compose project with its .env (Developer; AURA_HOST_WORKSPACE as install.sh passes it).
+  const compose = () => {
+    if (dev) {
+      const co = plan.legacy.checkout;
+      return { args: ['compose', '-p', plan.target.project, '--project-directory', co, '--env-file', dotenvPath(plan), '-f', join(co, 'docker-compose.yml')], env: { AURA_HOST_WORKSPACE: co } };
+    }
+    const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
+    writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
+    return { args: ['compose', '-p', plan.target.project, '--env-file', envFile, '-f', join(layout(dataDir).release(plan.release), 'docker-compose.release.yml')] };
+  };
+  const git = async (args, owner) => ops.git(plan.legacy.checkout, args, owner);
+  const gitOut = async (args, owner) => must(await git(args, owner), `git ${args[0]}`).trim();
+  const tracked = async (owner) => gitOut(['status', '--porcelain', '--untracked-files=no'], owner);
+  const defs = [
     {
       id: 'quiesce',
       capture: async () => ({
@@ -328,6 +410,8 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
             { type: 'volume', source: v.from, target: '/from', readonly: true }, { type: 'volume', source: v.to, target: '/to' },
           ], `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
 find /to -mindepth 1 -delete
+need=$(du -sB1 /from | cut -f1); avail=$(df -PB1 /to | awk 'NR==2 {print $4}')
+[ "$avail" -ge $((need / 100 * ${DISK_FACTOR_PCT})) ] || { echo "not enough disk for ${v.from}: $need bytes need ${DISK_FACTOR_PCT} % headroom, $avail free" >&2; exit 28; }
 cd /from && tar ${tarFlags} ${excludes} -cpf - . | (cd /to && tar ${tarFlags} -xpf -)
 sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           const a = await manifestOf(ops, plan, v.from, 'manifest');
@@ -347,6 +431,49 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       },
     },
     {
+      id: 'checkout',
+      // Developer only, right after quiesce (the stopped legacy shell does not reload the new code).
+      capture: async () => {
+        const owner = ops.ownerOf(plan.legacy.checkout);
+        const ref = (await git(['symbolic-ref', '-q', 'HEAD'], owner)).stdout.trim() || null;
+        return { head: await gitOut(['rev-parse', 'HEAD'], owner), ref, owner };
+      },
+      apply: async (p) => {
+        const head = await gitOut(['rev-parse', 'HEAD'], p.owner);
+        if (head === plan.target.commit) return { head };
+        if (head !== plan.legacy.commit) throw new Error(`the checkout moved since the plan (HEAD ${head.slice(0, 12)}, planned ${plan.legacy.commit.slice(0, 12)}): nothing changed`);
+        if (await tracked(p.owner)) throw new Error('the checkout has uncommitted changes in tracked files: commit or stash them first (R-a could not restore them); nothing changed');
+        if ((await git(['merge-base', '--is-ancestor', head, plan.target.commit], p.owner)).status !== 0) throw new Error(`${plan.target.commit.slice(0, 12)} is not a fast-forward of ${head.slice(0, 12)}`);
+        must(await git(p.ref ? ['merge', '--ff-only', '-q', plan.target.commit] : ['checkout', '-q', '--detach', plan.target.commit], p.owner), 'moving the checkout to the target commit');
+        return { head: plan.target.commit };
+      },
+      verify: async () => (await gitOut(['rev-parse', 'HEAD'], ops.ownerOf(plan.legacy.checkout))) === plan.target.commit,
+      revert: async (p) => {
+        const owner = p.owner;
+        if ((await gitOut(['rev-parse', 'HEAD'], owner)) === p.head) return;
+        if (await tracked(owner)) throw new Error('the checkout has uncommitted changes in tracked files: R-a never discards them (commit or stash them, then roll back again)');
+        const ref = (await git(['symbolic-ref', '-q', 'HEAD'], owner)).stdout.trim() || null;
+        if (ref !== p.ref) throw new Error(`the checkout is on ${ref ?? 'a detached HEAD'}, not ${p.ref ?? 'a detached HEAD'} as before: put it back by hand, then roll back again`);
+        must(await git(p.ref ? ['reset', '-q', '--keep', p.head] : ['checkout', '-q', '--detach', p.head], owner), 'moving the checkout back');
+      },
+    },
+    {
+      id: 'build',
+      // Developer only: the checkout's images (aura-base, then the shell's `development` stage), as `make up` builds them.
+      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null }),
+      apply: async () => {
+        const c = compose();
+        must(await ops.docker([...c.args, 'build', 'aura-base', 'aura-os'], { timeoutMs: 3_600_000, env: c.env }), 'building the shell image of the checkout');
+        const id = (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null;
+        if (!id) throw new Error(`the build left no ${plan.target.shellImage}`);
+        return { ref: plan.target.shellImage, id };
+      },
+      revert: async (p) => {
+        // Only the scoped tag this job made; aura-base is the legacy installation's too and stays.
+        if (p.tagged === null && await inspect(ops, 'image', plan.target.shellImage)) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
+      },
+    },
+    {
       id: 'retag-images',
       capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null }),
       apply: async () => {
@@ -362,13 +489,17 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
     },
     {
       id: 'project',
-      capture: async () => ({}),
+      // Developer: the checkout's .env as it was (restored by R-a); Normal: nothing outside the new volume.
+      capture: async () => (dev ? { dotenv: readDotenv(plan) } : {}),
       apply: async () => {
         const q = pre('quiesce');
         const vol = plan.target.dataVolume;
-        await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
-        const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
-        await writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
+        if (dev) writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
+        else {
+          await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
+          const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
+          await writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
+        }
         // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
         // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
         let rec = { v: 1, entries: [] };
@@ -383,7 +514,13 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         await writeToVolume(ops, plan, vol, `${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify({ v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks }, null, 1)}\n`);
         return { respawn: rec.entries.length };
       },
-      revert: async () => { /* everything it wrote is on the new volume, which copy-volumes' revert removes */ },
+      revert: async (p) => {
+        // Everything it wrote on the new volume goes with copy-volumes' revert; the Developer .env comes back exactly.
+        if (dev && p) {
+          if (p.dotenv) writeDotenv(ops, plan, p.dotenv.text, p.dotenv.mode);
+          else rmSync(dotenvPath(plan), { force: true });
+        }
+      },
     },
     {
       id: 'first-boot',
@@ -399,20 +536,18 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         const since = new Date(ops.now()).toISOString();
         let id = await findNewShell(ops, plan);
         if (!id || !running(await inspect(ops, 'container', id))) {
-          const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
-          writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
-          const file = join(layout(dataDir).release(plan.release), 'docker-compose.release.yml');
+          const c = compose();
           // O3: the installation network, labelled, before `up` (as release-ctl.sh up does); another's fails closed.
           const held = await ops.docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', plan.target.network]);
           if (held.status !== 0) {
             const l = ownershipLabels(plan.systemId, 'network', 'net');
             must(await ops.docker(['network', 'create', '--driver', 'bridge', ...Object.entries(l).flatMap(([k, x]) => ['--label', `${k}=${x}`]), plan.target.network]), `creating ${plan.target.network}`);
           } else if (held.stdout.trim() !== plan.systemId) throw new Error(`${plan.target.network} exists and is not this installation's network (runtime-ownership-collision)`);
-          must(await ops.docker(['compose', '-p', plan.target.project, '--env-file', envFile, '-f', file, 'up', '-d', '--no-build', 'aura-os'], { timeoutMs: 600_000 }), 'starting the new shell');
+          must(await ops.docker([...c.args, 'up', '-d', '--no-build', 'aura-os'], { timeoutMs: 600_000, env: c.env }), 'starting the new shell');
           id = await findNewShell(ops, plan);
         }
         if (!id) throw new Error('the new shell did not appear');
-        await wait('the new kernel', bootTimeoutMs, async () => { const h = await healthOf(ops, id, p.started ?? since); return h.failed ? (() => { throw new Error(h.failed); })() : { ok: h.ok, why: (h.waiting ?? []).join(', ') }; });
+        await wait('the new kernel', bootTimeoutMs, async () => { const h = await healthOf(ops, plan, id, p.started ?? since); return h.failed ? (() => { throw new Error(h.failed); })() : { ok: h.ok, why: (h.waiting ?? []).join(', ') }; });
         return { shellId: id, legacyAside: plan.target.renameLegacyShell ? legacyAside : null };
       },
       revert: async (p, post) => {
@@ -470,6 +605,32 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       },
     },
   ];
+  return stepsOf(plan).map((sid) => defs.find((d) => d.id === sid));
+}
+
+// ── the Developer checkout's .env ─────────────────────────────────────────────
+const IDENTITY_KEYS = /^(AURA_SYSTEM_ID|AURA_SCOPE|COMPOSE_PROJECT_NAME)=/;
+export const dotenvPath = (plan) => join(plan.legacy.checkout, '.env');
+
+/** The .env as it is: { text, mode } or null when there is none. */
+export function readDotenv(plan) {
+  try { const f = dotenvPath(plan); return { text: readFileSync(f, 'utf8'), mode: statSync(f).mode & 0o777 }; } catch { return null; }
+}
+
+/** The new .env: every other key kept in order, then the identity (as install.sh writes it). */
+export function dotenvText(plan, prior) {
+  const keep = prior.split('\n').filter((l) => l !== '' && !IDENTITY_KEYS.test(l));
+  return [...keep, `AURA_SYSTEM_ID=${plan.systemId}`, `AURA_SCOPE=${plan.scope}`, `COMPOSE_PROJECT_NAME=${plan.target.project}`, ''].join('\n');
+}
+
+/** Atomic write in the checkout, owned by the checkout's owner. */
+function writeDotenv(ops, plan, text, mode = 0o644) {
+  const f = dotenvPath(plan);
+  const tmp = `${f}.d121-${process.pid}.tmp`;
+  writeFileSync(tmp, text, { mode });
+  const o = ops.ownerOf(plan.legacy.checkout);
+  if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(tmp, o.uid, o.gid);
+  renameSync(tmp, f);
 }
 
 export function composeEnvText(plan) {
@@ -527,7 +688,7 @@ export async function run(dataDir, { id, planDigest, ops = dockerOps(), lock = t
   const { StepJournal } = await journalModule();
   const dir = dirOf(dataDir);
   let j;
-  try { j = StepJournal.open(dir, id); } catch { j = StepJournal.create(dir, { kind: MIGRATION_KIND, id, planDigest: made.planDigest, steps: [...STEPS] }); }
+  try { j = StepJournal.open(dir, id); } catch { j = StepJournal.create(dir, { kind: MIGRATION_KIND, id, planDigest: made.planDigest, steps: [...stepsOf(made.plan)] }); }
   // A finished job resumed again is a no-op (the mirror may have missed its last state).
   if (j.view().state === 'applied' || j.view().state === 'finalized') { await mirror(ops, made.plan, j.view()); return j.view(); }
   const held = lock ? takeLock(dataDir, id) : null;
@@ -580,7 +741,7 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   check('ownership', rec !== null && !legacyRunning.length && !running(await inspect(ops, 'container', plan.legacy.shell.id)),
     rec === null ? 'the claimed workloads are not recreated' : legacyRunning.length ? `legacy workloads run: ${legacyRunning.join(', ')}`
       : `recreated under ${plan.systemId}: ${Object.entries(rec).map(([k, v]) => `${k.replace(/\|$/, '')} ×${v.length}`).join(', ') || 'none ran'}; legacy stopped`);
-  const h = shell && running(shell) ? await healthOf(ops, shellId, null) : { ok: false, waiting: ['the new shell is not running'] };
+  const h = shell && running(shell) ? await healthOf(ops, plan, shellId, null) : { ok: false, waiting: ['the new shell is not running'] };
   check('readiness', h.ok, h.ok ? `kernel ready (systemId ${h.systemId ?? '?'})` : `waiting: ${(h.waiting ?? []).join(', ')}${h.failed ? `; ${h.failed}` : ''}`);
   const legacyShell = await inspect(ops, 'container', plan.legacy.shell.id);
   const legacyVols = [];
@@ -638,6 +799,23 @@ function takeLock(dataDir, id) {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
+/**
+ * The Developer checkout's git facts for the plan (read-only, as the checkout's owner): HEAD, its branch, whether the
+ * target commit is there and a fast-forward of HEAD, and the target's docker-compose.yml. The ctl container must
+ * mount the checkout at its host path.
+ */
+export async function checkoutFacts(ops, dir, target) {
+  let owner;
+  try { owner = ops.ownerOf(dir); } catch { refuse('checkout-unreadable', `the checkout ${dir} is not mounted here (mount it at its host path)`); }
+  const g = (args) => ops.git(dir, args, owner);
+  const head = (await g(['rev-parse', 'HEAD'])).stdout.trim();
+  const ref = (await g(['symbolic-ref', '-q', 'HEAD'])).stdout.trim() || null;
+  const hasTarget = COMMIT.test(target ?? '') && (await g(['cat-file', '-e', `${target}^{commit}`])).status === 0;
+  const fastForward = hasTarget && (await g(['merge-base', '--is-ancestor', head, target])).status === 0;
+  const composeFile = hasTarget ? (await g(['show', `${target}:docker-compose.yml`])).stdout : null;
+  return { head, ref, hasTarget, fastForward, composeFile };
+}
+
 function flag(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
 
 export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
@@ -665,9 +843,16 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
             if (String(i.ref ?? '').startsWith('container:')) inspected.set(cid, await inspect(ops, 'container', cid));
           }
         }
+        // No Normal-layout compose.env: the Developer layout, from the legacy shell (the one own shell of the claim).
+        let developer = null;
+        if (!composeEnv.COMPOSE_PROJECT_NAME) {
+          const shells = [...inspected.values()].filter((i) => i && developerSource(i) && (i.Config?.Labels?.['com.docker.compose.service'] === 'aura-os'));
+          const src = shells.length === 1 ? developerSource(shells[0]) : null;
+          if (src) developer = { ...src, ...await checkoutFacts(ops, src.checkout, releaseRecord?.commit) };
+        }
         const made = planFrom(inventory, {
-          release, releaseRecord, legacyCurrent: ptr?.current ?? null, composeEnv,
-          composeFile: readFileSync(join(relDir, 'docker-compose.release.yml'), 'utf8'),
+          release, releaseRecord, legacyCurrent: ptr?.current ?? null, composeEnv, developer,
+          composeFile: developer ? null : readFileSync(join(relDir, 'docker-compose.release.yml'), 'utf8'),
           imageId: (await inspect(ops, 'image', releaseRecord?.images?.shell ?? ''))?.Id ?? null,
           inspect: (cid) => inspected.get(cid) ?? null,
           nodeModulesVolume: nm && await inspect(ops, 'volume', nm) ? nm : null,
