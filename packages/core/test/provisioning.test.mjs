@@ -9,8 +9,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -182,7 +182,7 @@ test('the provisioning shell brackets its work in markers', () => {
 test('an app without its own pnpm workspace does not install into the OS workspace (the builder)', () => {
   const sh = provisionShell('astro', { builder: true });
   assert.match(sh, /if \[ ! -f pnpm-workspace\.yaml \]; then PNPM_SCOPE="--ignore-workspace"; fi/);
-  assert.match(sh, /\$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 \|\| \$PNPM install \$PNPM_SCOPE 2>&1/);
+  assert.match(sh, /\$PNPM install \$PNPM_SCOPE --frozen-lockfile --config\.strict-dep-builds=false 2>&1; then/);
 });
 
 // ── install scripts run only in the builder (option C, R1 P5-3) ──────────
@@ -229,7 +229,66 @@ test('the builder runs the same block with install scripts (npm, or pnpm for a p
   const p = appDir({ name: 'bp', dependencies: { astro: '^7' } });
   writeFileSync(join(p, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
   runShell(sh, p);
-  assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile');
+  assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds=false');
+});
+
+// ── 8.SR M-C: a lockfile installs as locked or not at all; pnpm pinned, never @latest ──
+/** The builder block over stubs; `fail` names the stub tools that exit 1 (a lockfile drift); `pnpm` false: none on PATH. */
+function builderRun(d, { fail = [], pnpm = true } = {}) {
+  const bin = stubs();
+  if (!pnpm) rmSync(join(bin, 'pnpm'));
+  for (const tool of fail) writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> calls.log\necho ERR_PNPM_OUTDATED_LOCKFILE >&2\nexit 1\n`);
+  return spawnSync('bash', ['-c', builderProvisionShell('astro').replace(/^aura\(\) .*$/m, '')], { cwd: d, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: join(d, '.h') }, encoding: 'utf-8' });
+}
+
+test('the builder never re-resolves a drifted lockfile: pnpm --frozen-lockfile or npm ci fails the install with a coded reason', () => {
+  const p = appDir({ name: 'drift', dependencies: { astro: '^7' }, packageManager: 'pnpm@10.4.1' });
+  writeFileSync(join(p, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  let r = builderRun(p, { fail: ['pnpm'] });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /dependency-lockfile: pnpm install --frozen-lockfile failed/);
+  assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds=false', 'no second, unlocked install');
+  const n = appDir({ name: 'npmdrift', dependencies: { astro: '^7' } });
+  writeFileSync(join(n, 'package-lock.json'), '{"lockfileVersion":3}\n');
+  r = builderRun(n, { fail: ['npm'] });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /dependency-lockfile: npm ci failed/);
+  assert.equal(pmCalls(n), 'npm ci --prefer-offline', 'npm ci, never npm install');
+  // a matching package-lock installs with npm ci
+  const ok = appDir({ name: 'npmok', dependencies: { astro: '^7' } });
+  writeFileSync(join(ok, 'package-lock.json'), '{"lockfileVersion":3}\n');
+  assert.equal(builderRun(ok).status, 0);
+  assert.equal(pmCalls(ok), 'npm ci --prefer-offline');
+});
+
+test('the builder\'s pnpm is pinned: the exact packageManager version, else the platform\'s, never pnpm@latest; a range is refused', () => {
+  const sh = builderProvisionShell('astro');
+  assert.ok(!sh.includes('pnpm@latest'));
+  const declared = appDir({ name: 'pm', dependencies: { astro: '^7' }, packageManager: 'pnpm@10.4.1+sha512.abc' });
+  writeFileSync(join(declared, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  assert.equal(builderRun(declared, { pnpm: false }).status, 0);
+  assert.match(pmCalls(declared), /^npx --yes pnpm@10\.4\.1 install --ignore-workspace --frozen-lockfile/);
+  const range = appDir({ name: 'pmr', dependencies: { astro: '^7' }, packageManager: 'pnpm@10' });
+  writeFileSync(join(range, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  const r = builderRun(range, { pnpm: false });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /dependency-package-manager: no exact pnpm version/);
+  assert.equal(pmCalls(range), '', 'nothing ran');
+  // undeclared: the platform's own pin (the OS package.json at /workspace) — or, where there is none, refused
+  const none = appDir({ name: 'pmn', dependencies: { astro: '^7' } });
+  writeFileSync(join(none, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  const os = JSON.parse(existsSync('/workspace/package.json') ? readFileSync('/workspace/package.json', 'utf-8') : '{}').packageManager;
+  const rn = builderRun(none, { pnpm: false });
+  if (/^pnpm@\d+\.\d+\.\d+/.test(os ?? '')) assert.match(pmCalls(none), new RegExp(`^npx --yes ${os.split('+')[0].replace(/\./g, '\\.')} install`));
+  else { assert.notEqual(rn.status, 0); assert.match(rn.stderr, /dependency-package-manager/); }
+});
+
+test('the builder says so when an app ships no lockfile (resolved at install time), never silently', () => {
+  const d = appDir({ name: 'nolock', dependencies: { astro: '^7' } });
+  const r = builderRun(d);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /ships no lockfile, so its dependencies resolve at install time \(unlocked\)/);
+  assert.equal(pmCalls(d), 'npm install --prefer-offline');
 });
 
 test('the builder fails when the tree is still missing, and clears setuid/setgid bits in the app tree', () => {

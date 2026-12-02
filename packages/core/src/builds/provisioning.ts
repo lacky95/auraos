@@ -111,20 +111,40 @@ export function provisionShell(runtime: 'astro' | 'raw', opts: { builder?: boole
     ? `    # The builder (P5-3): install with the package manager the lockfile
     # belongs to. A pnpm project installed by npm resolves from scratch and can
     # miss platform-specific optional deps (npm/cli#4828, e.g. rollup's native
-    # binary). pnpm isn't in the base image, so fall back to npx, pinned to
-    # package.json's "packageManager" when it names pnpm.
+    # binary). pnpm isn't in the base image, so fall back to npx, pinned: the
+    # exact version package.json's "packageManager" names, else the platform's
+    # own (the OS package.json). Fail closed (8.SR M-C, D117 "no silent
+    # fallbacks"): a lockfile is installed as locked or not at all, never
+    # re-resolved, and never with pnpm@latest.
     if [ -f pnpm-lock.yaml ]; then
       PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' package.json 2>/dev/null | head -n1)
-      if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes \${PNPM_SPEC:-pnpm@latest}"; fi
+      if [ -z "$PNPM_SPEC" ]; then
+        PNPM_SPEC=$(sed -n 's/.*"packageManager": *"\\(pnpm@[^"+]*\\).*/\\1/p' /workspace/package.json 2>/dev/null | head -n1)
+      fi
+      if ! printf '%s' "$PNPM_SPEC" | grep -Eq '^pnpm@[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+        echo "[\${APP_ID:-app}] dependency-package-manager: no exact pnpm version to install pnpm-lock.yaml with (packageManager '\${PNPM_SPEC:-none}'): name one in package.json, e.g. \\"packageManager\\": \\"pnpm@10.0.0\\". Nothing was installed." >&2
+        exit 1
+      fi
+      if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes $PNPM_SPEC"; fi
       # An app with no pnpm-workspace.yaml of its own would resolve upward to
       # the OS workspace file mounted at /workspace and fail on its lockfile.
       PNPM_SCOPE=""
       if [ ! -f pnpm-workspace.yaml ]; then PNPM_SCOPE="--ignore-workspace"; fi
-      echo "[\${APP_ID:-app}] pnpm install via '\$PNPM' (dependencies not yet installed)..."
-      \$PNPM install \$PNPM_SCOPE --frozen-lockfile 2>&1 || \$PNPM install \$PNPM_SCOPE 2>&1 \\
-        || echo "[\${APP_ID:-app}] WARNING: pnpm install exited non-zero (often just ignored build scripts) — trying to boot anyway"
+      echo "[\${APP_ID:-app}] pnpm install --frozen-lockfile via '\$PNPM' (dependencies not yet installed)..."
+      # Ignored dependency builds stay a warning (pnpm 11+ fails on them by default); it runs no more scripts.
+      if ! \$PNPM install \$PNPM_SCOPE --frozen-lockfile --config.strict-dep-builds=false 2>&1; then
+        echo "[\${APP_ID:-app}] dependency-lockfile: pnpm install --frozen-lockfile failed: pnpm-lock.yaml does not match package.json, or does not install as locked. AuraOS installs an app only from its lockfile, never a re-resolved tree: update the lockfile (pnpm install) and publish again. Nothing was installed." >&2
+        exit 1
+      fi
+    elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+      echo "[\${APP_ID:-app}] npm ci (dependencies not yet installed)..."
+      if ! npm ci --prefer-offline 2>&1; then
+        echo "[\${APP_ID:-app}] dependency-lockfile: npm ci failed: package-lock.json does not match package.json, or does not install as locked. AuraOS installs an app only from its lockfile, never a re-resolved tree: update the lockfile (npm install) and publish again. Nothing was installed." >&2
+        exit 1
+      fi
     else
-      echo "[\${APP_ID:-app}] npm install (dependencies not yet installed)..."
+      # No lockfile: nothing to hold the tree to, so it resolves now; said, never silent.
+      echo "[\${APP_ID:-app}] npm install: the app ships no lockfile, so its dependencies resolve at install time (unlocked)..."
       npm install --prefer-offline 2>&1 || npm install
     fi`
     : `    # An app's own sandbox never runs an install script, nor pnpm (it runs
