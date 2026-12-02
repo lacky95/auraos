@@ -231,6 +231,12 @@ export interface AdiCloseRequest extends AdiRequest {
  * `presentation.subscribe`: a persistent answer stream, one event per
  * message, until the client cancels it or the provider ends it with a
  * refusal. At most one subscription per client is expected.
+ *
+ * Replay: surfaces outlive the client (a client reload does not close them).
+ * A provider first sends one `mapped` event for every surface currently
+ * mapped, then live events. A client adopts a replayed id instead of
+ * launching it again, and closes a replayed id it no longer has an activity
+ * for.
  */
 export type AdiPresentationEvent =
   | { type: 'applied'; serial: number }

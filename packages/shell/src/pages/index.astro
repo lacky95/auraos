@@ -1540,6 +1540,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         if (!app || !v.activityId) return [];
         return [{ id: v.activityId, app, slot: layoutHost.slotOf(v.viewId) }];
       }),
+      activityExists: (id) => views.some((v) => v.activityId === id),
       mapped: (id, title) => {
         setNativeStatus(id, '');
         if (title) setNativeTitle(id, title);

@@ -11,7 +11,9 @@
  *   - launches the native application for the activity id (development
  *     operation `presentation.launch`; the permanent path is an ARI runtime
  *     provider, open decision D5) and closes it when the activity's view is
- *     gone, by whatever path;
+ *     gone, by whatever path. Native windows survive a Shell reload: the
+ *     provider replays its mapped surfaces on subscribe and they are adopted
+ *     instead of launched again (reattach.ts);
  *   - publishes the scene: every native slot body, its stacking rank and the
  *     Shell regions painted above it (lib/presentation/occlusion.ts), at most
  *     once per frame and only when it changed. It is a projection of the
@@ -23,6 +25,7 @@
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
 import { presentationApply, presentationClose, presentationLaunch, presentationSubscribe } from '../nativeConnectors.ts';
 import { browserEnv, compareStacking, elementsAbove, type OcclusionEnv } from './occlusion.ts';
+import { planSync } from './reattach.ts';
 import { buildScene, insetForOwnChrome, roundNear, roundOut, sameScene, type NativeSlotMeasure } from './scene.ts';
 
 /** One native activity as the desktop currently has it. */
@@ -37,6 +40,8 @@ export interface NativeViewRef {
 
 export interface NativePresentationHost {
   nativeViews(): NativeViewRef[];
+  /** The desktop has a view for this activity id (native or not yet known). */
+  activityExists(id: string): boolean;
   mapped(id: string, title: string): void;
   title(id: string, title: string): void;
   focusRequested(id: string): void;
@@ -55,11 +60,20 @@ export interface NativePresentation {
 }
 
 /** The selector of a native slot's body (set by the desktop on the empty body). */
+/** How long to wait for the provider's replay of mapped surfaces after subscribing. */
+export const REPLAY_SETTLE_MS = 300;
+
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
 export function startNativePresentation(target: string, host: NativePresentationHost, env: OcclusionEnv = browserEnv()): NativePresentation {
   const launched = new Set<string>();
   const failed = new Set<string>();
+  /** Surfaces the provider reports mapped (its replay on subscribe, then live). */
+  const mapped = new Set<string>();
+  const closing = new Set<string>();
+  // Until the provider's replay of mapped surfaces has arrived, nothing is
+  // launched, closed or published (a reload must adopt, not relaunch).
+  let settled = false;
   let focus: string | null = null;
   let serial = 0;
   let last: AdiScene | null = null;
@@ -76,10 +90,12 @@ export function startNativePresentation(target: string, host: NativePresentation
   const onEvent = (ev: AdiPresentationEvent): void => {
     switch (ev.type) {
       case 'applied': return;
-      case 'mapped': host.mapped(ev.id, ev.title); request(); return;
+      case 'mapped': mapped.add(ev.id); host.mapped(ev.id, ev.title); if (settled) sync(); else request(); return;
       case 'title': host.title(ev.id, ev.title); return;
       case 'focus-requested': setFocus(ev.id); host.focusRequested(ev.id); return;
       case 'unmapped':
+        mapped.delete(ev.id);
+        closing.delete(ev.id);
         launched.delete(ev.id);
         if (focus === ev.id) focus = null;
         host.ended(ev.id, ev.reason);
@@ -92,25 +108,30 @@ export function startNativePresentation(target: string, host: NativePresentation
         return;
     }
   };
-  presentationSubscribe(target, onEvent, (r) => log('event stream ended:', r.code, r.message));
+  const settle = (): void => { if (!settled) { settled = true; sync(); } };
+  presentationSubscribe(target, onEvent, (r) => { log('event stream ended:', r.code, r.message); settle(); });
+  setTimeout(settle, REPLAY_SETTLE_MS);
 
   // ---- launch / close ----------------------------------------------------------
   function sync(): void {
+    if (!settled) return;
     const views = host.nativeViews();
     const ids = new Set(views.map((v) => v.id));
-    for (const v of views) {
-      if (launched.has(v.id) || failed.has(v.id)) continue;
-      launched.add(v.id);
-      void presentationLaunch(target, v.id, v.app).then((r) => {
+    const plan = planSync([...ids], host.activityExists, { launched, failed, mapped, closing });
+    for (const id of plan.adopt) launched.add(id);
+    for (const id of plan.launch) {
+      const app = views.find((v) => v.id === id)!.app;
+      launched.add(id);
+      void presentationLaunch(target, id, app).then((r) => {
         if (r.ok) return;
-        launched.delete(v.id);
-        failed.add(v.id);
-        host.launchFailed(v.id, r.refusal.message || r.refusal.code);
+        launched.delete(id);
+        failed.add(id);
+        host.launchFailed(id, r.refusal.message || r.refusal.code);
       });
     }
-    for (const id of [...launched]) {
-      if (ids.has(id)) continue;
+    for (const id of plan.close) {
       launched.delete(id);
+      closing.add(id);
       void presentationClose(target, id);
     }
     for (const id of [...failed]) if (!ids.has(id)) failed.delete(id);
@@ -150,6 +171,7 @@ export function startNativePresentation(target: string, host: NativePresentation
 
   function tick(): void {
     frame = 0;
+    if (!settled) return;
     const scene = measure();
     const active = host.nativeViews().length > 0;
     observe(active);
@@ -191,14 +213,7 @@ export function startNativePresentation(target: string, host: NativePresentation
   document.addEventListener('transitionend', endTransition, true);
   document.addEventListener('transitioncancel', endTransition, true);
 
-  // The native windows belong to this document: close them when it goes away
-  // (reload, navigation). The desktop launches them again for the activities
-  // it restores.
-  window.addEventListener('pagehide', () => {
-    for (const id of launched) void presentationClose(target, id);
-    launched.clear();
-  });
-
-  sync();
+  // Native windows outlive this document: a reload adopts them again from the
+  // provider's replay (planSync); nothing is closed on pagehide.
   return { sync, setFocus, request };
 }
