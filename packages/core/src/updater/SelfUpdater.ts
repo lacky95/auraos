@@ -58,6 +58,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
+import { masterHomeDir } from '../scopes/index.js';
 import { latestSnapshotInto, systemLockHolder } from '../release/index.js';
 
 /**
@@ -849,7 +850,7 @@ export class SelfUpdater {
       // GitHub answers unauthenticated protocol-v2 upload-pack with an
       // intermittent 401, which git turns into a username prompt it cannot
       // answer — an update that fails on GitHub's throttle, not on our state.
-      '-e', `HOME=${updaterHome()}`,
+      '-e', `HOME=${updaterHome(this.dataDir)}`,
       // D94 IC-5: the infrastructure defaults (proxy without credentials, CA, git/npm config) for its
       // git fetch and builds; the render read-only at /etc/aura/infra. None without a config.
       ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'] }),
@@ -878,18 +879,19 @@ export class SelfUpdater {
 }
 
 /**
- * $HOME for the updater container.
+ * $HOME for the updater container: the master's home as the Home Resolver
+ * places it (scopes/home.ts masterHomeDir, D116 M-e).
  *
- * The shell's own /home/master is a symlink into the app-data volume, and that
- * volume is mounted at the same /data path inside the updater — so the resolved
- * target is valid in both containers, while the symlink itself is not (the
+ * The shell's own /home/master is a symlink to that dir on the app-data volume,
+ * and the volume is mounted at the same /data path inside the updater — so the
+ * resolved dir is valid in both containers, while the symlink itself is not (the
  * image's CMD creates it, and the updater replaces the command). Anything
  * outside /data would not survive the crossing, so fall back to /root: the
  * fetch then runs unauthenticated, which is degraded but not broken.
  */
-function updaterHome(): string {
+function updaterHome(dataDir: string): string {
   try {
-    const real = realpathSync(process.env['HOME'] || '/home/master');
+    const real = realpathSync(masterHomeDir(dataDir));
     if (real === '/data' || real.startsWith('/data/')) return real;
   } catch { /* no home to resolve */ }
   return '/root';

@@ -25,6 +25,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultKv, type KvNamespace } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
+import { APP_HOME_PATH } from '../homes/types.js';
 
 const VOLUMES_NS: KvNamespace = 'context:volumes';
 
@@ -53,7 +54,7 @@ export interface VolumeEntry {
  * system dirs. A user mountPath is rejected if it equals or nests under any.
  */
 const RESERVED_PREFIXES: readonly string[] = [
-  '/', '/workspace', '/data', '/aura', '/mnt/aura', '/home/aura', '/run/context',
+  '/', '/workspace', '/data', '/aura', '/mnt/aura', APP_HOME_PATH, '/run/context',
   '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/proc', '/sys', '/dev',
   '/os', '/run', '/var', '/root', '/boot',
 ];

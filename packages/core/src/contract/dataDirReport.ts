@@ -20,6 +20,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { RuntimeDiagnostics } from '../runtimes/ari.js';
+import { APP_HOME_PATH } from '../homes/types.js';
 
 /** Build output and dependencies: written by the build, not by the running app. */
 const BUILD_DIRS = new Set(['node_modules', 'dist', '.astro', '.next', '.turbo', '.cache', '.git', '.svelte-kit', '.output', '.vite']);
@@ -133,7 +134,7 @@ export async function dataDirReport(apps: readonly DataDirAppInput[], deps: Data
 }
 
 /** The live deps: the instance's runtime diagnostics (5b-2 D-R), the shell's filesystem. */
-export function liveDataDirDeps(diagnosticsOf: (instanceId: string) => RuntimeDiagnostics | null, homePath = '/home/aura'): DataDirDeps {
+export function liveDataDirDeps(diagnosticsOf: (instanceId: string) => RuntimeDiagnostics | null, homePath: string = APP_HOME_PATH): DataDirDeps {
   return {
     homePath,
     installWrites: (dir) => scanInstallWrites(dir),
