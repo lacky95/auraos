@@ -28,7 +28,6 @@ export const ALLOWED_LIVE_REQUESTS = Object.freeze([
   { method: 'GET', path: `/api/apps/${TERMINAL_APP_ID}/instances` },
   { method: 'GET', path: '/api/interfaces?consumers=0' },
   { method: 'GET', path: '/api/flights' },
-  { method: 'GET', path: '/api/instances/io.lakner.terminalx/status' },
   { method: 'GET', path: '/api/nexus/installed' },
   { method: 'GET', path: '/api/notifications' },
   { method: 'GET', path: '/api/hosts' },

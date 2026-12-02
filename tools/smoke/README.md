@@ -29,6 +29,8 @@ Exit codes: `0` no failures, `1` a check failed, `2` usage error.
 
 ## Tiers
 
-`live` runs the read-only checks. Workflows that change state or need fixtures are tagged `test-instance` and reported as skipped: PTY attach, MCP handshake, Activities, Flights, TerminalX embed, Nexus install and update, jump, sidecar/mount/port changes, KV writes, and update/rollback.
+`live` runs the read-only checks. Workflows that change state or need fixtures are tagged `test-instance` and reported as skipped: PTY attach, MCP handshake, Activities, Flights, the Terminal embed, Nexus install and update, jump, sidecar/mount/port changes, KV writes, and update/rollback.
 
-`--tier test-instance` runs the same read-only checks, but skips the Excalidraw and TerminalX checks when those apps are not installed or running. `live` always requires them. **The fixture workflows are not automated yet**, so they are still reported as skipped and do not count as passing. Use [MANUAL.md](MANUAL.md) for them.
+`--tier test-instance` runs the same read-only checks. **The fixture workflows are not automated yet**, so they are still reported as skipped and do not count as passing. Use [MANUAL.md](MANUAL.md) for them.
+
+**No agent, no optional app (D96).** The smoke test needs only what AuraOS ships: the system apps and the `aura` CLI. It never looks for an AI agent, its binary or its login. Interfaces of optional apps (anything not a system app) are recorded when present (`interfaces-optional`), skipped when there are none, and never fail the run.
