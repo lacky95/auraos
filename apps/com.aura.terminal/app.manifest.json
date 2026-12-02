@@ -23,9 +23,7 @@
     "bash",
     "git",
     "node",
-    "claude-code",
-    "adb",
-    "copilot"
+    "adb"
   ],
   "provides": [
     {
