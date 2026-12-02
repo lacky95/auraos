@@ -567,6 +567,19 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
   }
 });
 
+test('D121 O11 Developer layout R-a: networks the new kernel made at its first boot (new systemId) are removed; others stay', async () => {
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  const sid = made.plan.systemId;
+  f.st.networks.set(`aura-${SCOPE}-term-default`, { 'aura.system-id': sid, 'aura.managed-by': 'auraos', 'aura.kind': 'network' });
+  f.st.networks.set('somebody-else', { 'aura.system-id': 'other', 'aura.managed-by': 'auraos' });
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.equal(f.st.networks.has(`aura-${SCOPE}-term-default`), false, 'the first boot\'s Terminal network is gone');
+  assert.equal(f.st.networks.has('somebody-else'), true, 'another installation\'s network stays');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
 test('D121 O11 Developer layout: a crash at EVERY docker or git call → resume reaches the same end state', async () => {
   const ref = legacyDev();
   const r = await setupDev(ref);
