@@ -126,6 +126,12 @@ export const AURA_CHANNEL_MESSAGES = {
   'aura.user.confirm.request': TO_SHELL,
   'aura.user.confirm.result': TO_APP,
 
+  // Operating-system information (ASI, ADR 0043): the app asks with a ticket
+  // the kernel issued it, the Shell redeems the ticket and asks the native
+  // host. Payloads: AuraAsiRequest, AuraAsiResult below.
+  'aura.asi.request': TO_SHELL,
+  'aura.asi.result': TO_APP,
+
   // Terminal session share: an embed host asks, the owner decides in the Shell (D25)
   'aura.terminal.share.request': TO_SHELL,
   'aura.terminal.share.result': TO_APP,
@@ -245,6 +251,33 @@ export interface AuraUserConfirmResult {
   confirmed: boolean;
   approvalId?: string;
   feedback?: string;
+}
+
+// ── ASI payloads (ADR 0043) ─────────────────────────────────────────────────
+// Shapes of `value` and `refusal` are the ASI contract's (`@aura/core/asi`);
+// this file stays import-free, so they are typed loosely here.
+
+/**
+ * `aura.asi.request`: one ASI operation for the app in the sending window.
+ * `ticket` is the single-use ticket the kernel issued this app instance for
+ * exactly this operation (`POST /_aura/os/api/os/asi/ticket/<operation>`).
+ * The Shell fixes the interface to `asi`; it never forwards anything else.
+ */
+export interface AuraAsiRequest {
+  type: 'aura.asi.request';
+  requestId: string;
+  operation: string;
+  params?: Record<string, unknown>;
+  ticket: string;
+}
+
+/** `aura.asi.result`: the provider's answer, or a refusal with a stable `code`. */
+export interface AuraAsiResult {
+  type: 'aura.asi.result';
+  requestId: string;
+  ok: boolean;
+  value?: unknown;
+  refusal?: { code: string; category: string; message: string };
 }
 
 /**
