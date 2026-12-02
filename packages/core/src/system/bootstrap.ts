@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer, kvServerHolding } from '@aura/kv-store';
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
 import { bootstrapKv } from './kvBootstrap.js';
-import { BOOTSTRAP_VERSION, writeBootStatus } from './status.js';
+import { BOOTSTRAP_VERSION, readBootStatus, writeBootStatus } from './status.js';
 import { composeAppManager, composeKernel, createInterfaces, createSetupEngine, homeEnvironmentPort, privateHomeForSpawn } from './compose.js';
 import { readWritesHeld } from '../release/activate.js';
 import { runningRelease } from '../runtimes/spawn/systemTreeArgs.js';
@@ -46,6 +46,7 @@ import { userHomeSubpath } from '../scopes/home.js';
 import { getAppHostServices } from '../app-hosts/services.js';
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
 import { rekeyExecutionSeal } from '../security/installationSeal.js';
+import { noteSealEpoch } from '../security/SealedPolicyRecord.js';
 import { getNotificationService } from '../notifications/NotificationService.js';
 import { ContextStore } from '../context/ContextStore.js';
 import { VolumeStore } from '../context/VolumeStore.js';
@@ -127,6 +128,10 @@ export function bootSystem(options: BootOptions): SystemHandle {
   const dataDir = options.dataDir ?? process.env['AURA_DATA_DIR'] ?? '/data';
   const composition = options.composition ?? compositionFromEnv();
   const opts = { ...options, dataDir, composition };
+  // 8.SR L-B: the last boot was an older kernel (no sealed-record generations, e.g. a rollback): new mark
+  // epoch, so the sealed records it wrote are adopted, not refused as replays. Read before this boot's status.
+  try { if (noteSealEpoch(defaultIdentityKeyFile(dataDir), readBootStatus(dataDir))) console.log('[boot] sealed records: an older kernel ran since the last boot; new generation epoch'); }
+  catch (err) { console.warn(`[boot] sealed-record generation epoch not checked: ${(err as Error).message}`); }
   const status: BootStatus = {
     v: 1, bootstrapVersion: BOOTSTRAP_VERSION, pid: process.pid,
     systemId: null, identity: { ok: false },
@@ -139,7 +144,7 @@ export function bootSystem(options: BootOptions): SystemHandle {
     acceptingWrites: readWritesHeld(dataDir) === null, acceptingWritesAt: null,
     appManagers: 0, kv: { embedded: true, version: null },
     accessMode: safe(() => opts.accessMode?.() ?? null, null),
-    services: {}, firstRequestAt: null, hooks: {}, infra: null,
+    services: {}, firstRequestAt: null, hooks: {}, infra: null, sealGenerations: 1,
   };
   let resolveReady!: () => void;
   let rejectReady!: (err: Error) => void;

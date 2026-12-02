@@ -129,6 +129,17 @@ closed (below) until you reconfirm it. From then on:
   rollback), never a weaker one; `off` only if there never was a valid config.
   A missing, corrupted or tampered rendered config is reported by
   `aura admin infra doctor` (check `integrity`); re-apply the config to repair it.
+- **Replayed:** every sealed record (the security configuration, Runtime
+  Settings, app setup records, the last valid infrastructure config) carries a
+  generation that only moves up; its high-water mark lives beside the identity
+  key (`/data/aura/secrets/sealed-generations/`, never in Valkey). An older,
+  once valid record put back into Valkey, or one stripped of its generation,
+  counts as **tampered**. The protection covers the time a release that keeps
+  generations runs: while you have rolled back to an older release nothing is
+  replay-protected, and the first start of a newer release after it adopts the
+  records the older one wrote. A data restore of a release rollback restores
+  the marks with the data. Like the other seals, it guards against someone who
+  can write Valkey, not against AuraOS's own account.
 - **No silent repair:** `aura admin security set` is refused until you
   reconfirm. Nothing rewrites or resets the record by itself.
 - **Recovery:** `aura admin security reconfirm --reason "<why>"` (your

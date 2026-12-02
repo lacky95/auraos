@@ -17,7 +17,7 @@
 //                     long-lived process for the whole job, heartbeat 30 s
 //   verify            the target is complete, its treeDigest recomputes, its
 //                     signed metadata verifies with the CURRENT trust (D71)
-//   snapshot          kv/ + every path a declared migration touches →
+//   snapshot          kv/ + the sealed-record marks + every path a declared migration touches →
 //                     aura/release/snapshots/<fromId>-<ts>/ (cp -a --reflink=auto)
 //   switch            pointer.json {current:new, previous:old}, then
 //                     aura/boot/writes-held (the new kernel starts held)
@@ -64,6 +64,11 @@ import {
 export const WRITES_HELD_VERSION = 1;
 /** The kernel's KV directory under the data root (kvServer `${dataDir}/kv`): always snapshotted. */
 export const KV_DIR = 'kv';
+/**
+ * The sealed records' generation marks (core SealedPolicyRecord.ts `sealedGenerationsDir`, 8.SR L-B):
+ * always snapshotted with the kv, so a data restore puts back marks that match the restored records.
+ */
+export const SEALED_MARKS_DIR = 'aura/secrets/sealed-generations';
 /** The boot status the kernel writes (core system/status.ts `bootStatusFile`). */
 export const BOOT_STATUS = 'aura/boot/status.json';
 /** The accept-writes route the updater calls with an operator ticket. */
@@ -361,7 +366,8 @@ function assertDataPath(rel) {
 
 /**
  * The data snapshot before the switch (the kernel is stopped: Valkey wrote
- * its dump/AOF on shutdown). `kv/` plus every path the target's declared
+ * its dump/AOF on shutdown). `kv/`, the sealed-record generation marks
+ * (SEALED_MARKS_DIR), plus every path the target's declared
  * migrations touch. Written into `<fromId>-<ts>.tmp`, then renamed: a
  * snapshot is complete or absent.
  */
@@ -371,7 +377,7 @@ export function snapshot(dataRoot, { from, to, jobId, paths, now = new Date() })
   assertReleaseId(to);
   const L = layout(dataRoot);
   const target = readRelease(dataRoot, to);
-  const roots = [...new Set([KV_DIR, ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
+  const roots = [...new Set([KV_DIR, SEALED_MARKS_DIR, ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
   roots.forEach(assertDataPath);
   const id = `${from}-${compactTs(now)}`;
   const dir = join(L.snapshots, id);

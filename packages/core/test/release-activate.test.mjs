@@ -130,6 +130,16 @@ test('snapshot and restore: complete or absent, hashed, the replaced data kept a
   assert.equal(err(() => A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2, paths: ['../etc'] })).code, 'bad-path');
 });
 
+test('the sealed-record generation marks are snapshotted and restored with the kv (8.SR L-B)', () => {
+  const { data, a, b } = install();
+  write(data, `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`, '{"g":3,"e":0}\n');
+  const s = A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2 });
+  assert.ok(s.files.some((f) => f.path === `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`));
+  write(data, `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`, '{"g":9,"e":0}\n');
+  A.restore(data, { snapshot: s.id });
+  assert.equal(readFileSync(join(data, A.SEALED_MARKS_DIR, 'user+3apolicy+3asecurity.gen'), 'utf8'), '{"g":3,"e":0}\n', 'the marks match the restored records');
+});
+
 test('a path a migration creates is removed again by the restore (kept aside)', () => {
   const { data, a, b } = install({ b: { record: { migrations: [{ id: 'm1', paths: ['apps/new'] }] } } });
   const s = A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2 });
