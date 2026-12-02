@@ -120,3 +120,41 @@ test('answers from anyone but the Shell, or for another request, are ignored', a
   }
   await assert.rejects(p, (e) => e.code === 'provider-unavailable');
 });
+
+test('a ticket request that never answers: one deadline for the whole call, the fetch is aborted, no hang', async () => {
+  page({ shell: answer(INFO) });
+  let aborted = 0;
+  globalThis.fetch = (_url, init = {}) => new Promise((_resolve, reject) => {
+    init.signal?.addEventListener('abort', () => { aborted++; reject(init.signal.reason ?? new Error('aborted')); });
+  });
+  const t0 = Date.now();
+  assert.deepEqual(await new AsiApi().describe({ timeoutMs: 80 }), { available: false, code: 'provider-unavailable' });
+  await assert.rejects(new AsiApi().osInfo({ timeoutMs: 80 }), (e) => e.code === 'provider-unavailable');
+  assert.ok(Date.now() - t0 < 2000, 'bounded by the deadline');
+  assert.equal(aborted, 2, 'each hanging ticket fetch was aborted');
+  assert.equal(posted.length, 0, 'the Shell is never asked without a ticket');
+});
+
+test('a slow ticket leaves the Shell only the rest of the deadline', async () => {
+  page({});
+  globalThis.fetch = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return new Response(JSON.stringify({ ticket: 'dt1.s' }), { status: 201 });
+  };
+  const t0 = Date.now();
+  assert.deepEqual(await new AsiApi().describe({ timeoutMs: 120 }), { available: false, code: 'provider-unavailable' });
+  const took = Date.now() - t0;
+  assert.ok(took < 400, `one deadline, not ticket + full Shell timeout (${took} ms)`);
+  assert.equal(posted.length, 1);
+});
+
+test('404: unsupported-operation only when the ticket route says so; any other 404 is an AuraOS without ASI', async () => {
+  page({ shell: answer(INFO) });
+  serve(() => [404, { error: 'unsupported-operation' }]);
+  assert.deepEqual(await new AsiApi().describe(), { available: false, code: 'unsupported-operation' });
+  serve(() => [404, { error: 'not-found' }]);
+  assert.deepEqual(await new AsiApi().describe(), { available: false, code: 'provider-unavailable' });
+  serve(() => [404, 'Not Found']);
+  await assert.rejects(new AsiApi().osInfo(), (e) => e.code === 'provider-unavailable');
+  assert.equal(posted.length, 0);
+});

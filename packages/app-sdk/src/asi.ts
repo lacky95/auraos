@@ -14,11 +14,12 @@
  * desktop Shell (AuraChannel `aura.asi.request`), which checks it belongs to
  * this window's app and asks the native host.
  *
- * Absence is normal: in an ordinary browser, outside an App Host page, or
- * when the Shell does not answer within the timeout (an older Shell),
- * `describe()` resolves `{ available: false, code: 'provider-unavailable' }`
- * and `osInfo()` rejects with that code. Nothing throws at import, and
- * nothing waits forever.
+ * Absence is normal: in an ordinary browser, outside an App Host page, on an
+ * AuraOS without the ticket route, or when AuraOS or the Shell does not
+ * answer within the timeout (an older Shell), `describe()` resolves
+ * `{ available: false, code: 'provider-unavailable' }` and `osInfo()` rejects
+ * with that code. Nothing throws at import, and nothing waits forever: one
+ * deadline (`timeoutMs`) covers the ticket request and the Shell's answer.
  *
  * Capability is not permission: `describe()` says what the host offers;
  * a missing permission is the code `permission-denied`. Refusals are
@@ -36,7 +37,11 @@ import { OsError } from './errors.js';
 export type { AsiDescribe, AsiOsInfo, AsiRefusalCode, AsiErrorCategory } from '@aura/core/asi';
 export type { AsiAvailability, AsiModule, AsiProvider, AsiTarget } from '@aura/core/asi';
 
-/** How long the Shell may take to answer one request before it counts as `provider-unavailable`. */
+/**
+ * The deadline for one call, ticket request and the Shell's answer together,
+ * before it counts as `provider-unavailable`. The Shell bounds its own part
+ * to less than this (lib/asiChannel.ts).
+ */
 export const ASI_SHELL_TIMEOUT_MS = 8_000;
 
 /** An ASI refusal. `code` is the stable ASI code; `category` what the app may do about it. */
@@ -55,7 +60,7 @@ export type AsiDescribeResult =
   | { available: false; code: AsiRefusalCode };
 
 export interface AsiOptions {
-  /** Default `ASI_SHELL_TIMEOUT_MS`. */
+  /** The whole call's deadline in ms. Default `ASI_SHELL_TIMEOUT_MS`. */
   timeoutMs?: number;
 }
 
@@ -68,22 +73,39 @@ function requestId(): string {
 
 const unavailable = (why: string): Answer => ({ ok: false, refusal: asiRefusal('provider-unavailable', why) });
 
-/** The kernel's ticket for `operation`, or the refusal. */
-async function ticketFor(operation: AsiOperation): Promise<{ ticket: string } | Answer> {
+/** A signal that aborts after `ms`; `clear()` once the request is done. */
+function timeoutSignal(ms: number): { signal: AbortSignal; clear(): void } {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  return { signal: c.signal, clear: () => clearTimeout(t) };
+}
+
+/** The kernel's ticket for `operation`, or the refusal; gives up after `timeoutMs`. */
+async function ticketFor(operation: AsiOperation, timeoutMs: number): Promise<{ ticket: string } | Answer> {
   const url = `${osBase({ mode: 'relative' })}/api/os/asi/ticket/${encodeURIComponent(operation)}`;
+  const deadline = timeoutSignal(timeoutMs);
   let res: Response;
+  let body: { ticket?: unknown; error?: unknown; message?: unknown } | null;
   try {
-    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...osAuthHeaders(url) }, body: '{}' });
+    res = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...osAuthHeaders(url) }, body: '{}', signal: deadline.signal,
+    });
+    body = await res.json().catch(() => null) as typeof body;
   } catch {
     return unavailable('AuraOS did not answer');
+  } finally {
+    deadline.clear();
   }
-  const body = await res.json().catch(() => null) as { ticket?: unknown; error?: unknown; message?: unknown } | null;
   if (res.ok && typeof body?.ticket === 'string') return { ticket: body.ticket };
   const message = typeof body?.message === 'string' ? body.message : '';
   // The edge (`gateway-denied`) and the kernel (`permission-denied`) refuse the same way for the app.
   if (res.status === 403) return { ok: false, refusal: asiRefusal('permission-denied', message || 'asi permission missing') };
-  if (res.status === 404) return { ok: false, refusal: asiRefusal('unsupported-operation', message || `${operation} is not available to apps`) };
-  return unavailable(message || `ticket refused (${res.status})`);
+  // Only the ticket route's own answer means the operation is not one apps can reach;
+  // any other 404 is an AuraOS without the route.
+  if (res.status === 404 && body?.error === 'unsupported-operation') {
+    return { ok: false, refusal: asiRefusal('unsupported-operation', `${operation} is not available to apps`) };
+  }
+  return unavailable(`ticket refused (${res.status})`);
 }
 
 /** Hand the ticket to the Shell and wait for its one answer, at most `timeoutMs`. */
@@ -113,9 +135,12 @@ function askShell(operation: AsiOperation, ticket: string, timeoutMs: number): P
 
 async function call(operation: AsiOperation, opts: AsiOptions): Promise<Answer> {
   if (!isBrowser() || !appHostRuntime()) return unavailable('ASI needs an App Host page inside AuraOS');
-  const t = await ticketFor(operation);
+  const deadline = Date.now() + (opts.timeoutMs ?? ASI_SHELL_TIMEOUT_MS);
+  const t = await ticketFor(operation, Math.max(0, deadline - Date.now()));
   if (!('ticket' in t)) return t;
-  return askShell(operation, t.ticket, opts.timeoutMs ?? ASI_SHELL_TIMEOUT_MS);
+  const left = deadline - Date.now();
+  if (left <= 0) return unavailable('no answer in time');
+  return askShell(operation, t.ticket, left);
 }
 
 export class AsiApi {
