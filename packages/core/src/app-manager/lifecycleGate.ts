@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { LIFECYCLE_TOKEN_HEADER } from '../types/hostRules.js';
-import { securityPolicyValue } from '../security/options.js';
+import { securityEnvValue, securityPolicyValue } from '../security/options.js';
 
 /**
  * The kernel side of the lifecycle token and the health identity check,
