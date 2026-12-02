@@ -14,7 +14,7 @@ import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuditInput } from '@aura/core';
 import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
-import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
+import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, resetSecurityOptions, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 import { deploymentProbes } from '../src/lib/deploymentProbes.ts';
 import { resolveAccessMode } from '../server/access-mode.mjs';
@@ -401,7 +401,8 @@ test('the switch management routes keep their rule in every access mode (guard)'
   const routes = ROUTE_ACCESS_MANIFEST.routes;
   const guarded = (route: string, method: string) => (routes[route]?.methods as Record<string, { guard?: string }> | undefined)?.[method]?.guard;
   for (const [route, method] of [
-    ['/api/admin/security-options', 'GET'], ['/api/admin/security-options', 'PUT'],
+    ['/api/admin/security-options', 'GET'], ['/api/admin/security-options', 'PUT'], ['/api/admin/security-options', 'DELETE'],
+    ['/api/admin/security-options/[id]', 'DELETE'],
     ['/api/approvals', 'GET'], ['/api/approvals', 'POST'], ['/api/approvals/[id]', 'GET'], ['/api/approvals/[id]/[decision]', 'POST'],
     ['/api/approvals/blocked/[appId]', 'DELETE'], ['/api/auth/password', 'POST'], ['/api/auth/password-policy', 'PUT'],
     ['/api/auth/account', 'GET'], ['/api/auth/sessions/revoke-others', 'POST'],
@@ -529,4 +530,74 @@ test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the
   assert.equal(shown.find((o) => o.id === 'deploy.port-binding')!.weakened, true);
   const put = await read(await putSecurityOption(req('PUT', { id: 'deploy.port-binding', value: 'loopback' }), deps()));
   assert.deepEqual([put.status, put.body.error], [409, 'set-on-host'], 'a deployment decision is never set here');
+});
+
+// ── D117.9: reset (review F-M6) ─────────────────────────────────────────────
+
+test('D117.9 route: reset <id> needs the owner\'s fresh approval, removes the id from the record (default again), audited', async () => {
+  caller = OPERATOR;
+  await putSecurityOption(req('PUT', { id: core.FRESH_AUTH_REQUIRE_HTTPS, value: true }), deps());
+  await putSecurityOption(req('PUT', { id: 'aura-root', value: 'disabled' }), deps());
+  caller = SETTINGS;
+  const ask = await read(await resetSecurityOptions(req('DELETE'), { id: core.FRESH_AUTH_REQUIRE_HTTPS }, deps()));
+  assert.deepEqual([ask.status, ask.body.level], [202, 'fresh']);
+  assert.match(ask.body.display.title, /Reset Require HTTPS for password confirmations to its default \(off\)/);
+  assert.equal((await approvals.approve(ask.body.approvalId, CLICK_OWNER)).ok, false, 'one click is not enough');
+  await approvals.approve(ask.body.approvalId, FRESH_OWNER);
+  const done = await read(await resetSecurityOptions(req('DELETE', undefined, { 'x-aura-approval': ask.body.approvalId }), { id: core.FRESH_AUTH_REQUIRE_HTTPS }, deps()));
+  assert.deepEqual([done.status, done.body.changed], [200, true]);
+  assert.deepEqual(done.body.changes, [{ id: core.FRESH_AUTH_REQUIRE_HTTPS, previous: true, value: false }]);
+  assert.deepEqual([done.body.options[0].value, done.body.options[0].effectiveSource], [false, 'default']);
+  assert.deepEqual(audits.at(-1), { action: 'security.option-changed', opts: { target: 'security:fresh-auth-require-https', detail: { from: true, to: false, via: 'reset' } } });
+  const policy = await store.get();
+  assert.equal(core.FRESH_AUTH_REQUIRE_HTTPS in policy, false, 'removed from the sealed record');
+  assert.equal(policy['aura-root'], 'disabled', 'the other options stay');
+  // The approval binds the target: approving one id never resets everything.
+  const one = await read(await resetSecurityOptions(req('DELETE'), { id: 'aura-root' }, deps()));
+  await approvals.approve(one.body.approvalId, FRESH_OWNER);
+  const all = await resetSecurityOptions(req('DELETE', undefined, { 'x-aura-approval': one.body.approvalId }), { all: 'default' }, deps());
+  assert.notEqual(all.status, 200);
+});
+
+test('D117.9 route: reset --all writes the defaults, --secure every Zero Trust baseline (open-by-decision ones too); idempotent', async () => {
+  caller = OPERATOR;
+  await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'report' }), deps());
+  const sec = await read(await resetSecurityOptions(req('DELETE'), { all: 'secure' }, deps()));
+  assert.equal(sec.status, 200);
+  const v = (id: string) => option(sec.body.options, id).value;
+  assert.equal(v('access-enforce'), 'enforce');
+  assert.equal(v(core.FRESH_AUTH_REQUIRE_HTTPS), true, 'the secure baseline, not the open-by-decision default');
+  assert.equal(v('interface-grants'), false);
+  assert.ok(sec.body.options.every((o: any) => o.source !== 'policy' || !o.weakened), 'no policy option weakened after --secure');
+  assert.ok(audits.some((a: any) => a.opts.detail?.via === 'reset-secure'));
+  const again = await read(await resetSecurityOptions(req('DELETE'), { all: 'secure' }, deps()));
+  assert.deepEqual([again.status, again.body.changed], [200, false]);
+  const def = await read(await resetSecurityOptions(req('DELETE'), { all: 'default' }, deps()));
+  assert.equal(def.status, 200);
+  assert.deepEqual(await store.get(), {}, 'every id removed: the defaults run');
+  assert.equal(option(def.body.options, 'access-enforce').value, 'enforce');
+  assert.equal(option(def.body.options, core.FRESH_AUTH_REQUIRE_HTTPS).value, false);
+});
+
+test('D117.9 route: reset refuses non-policy, unknown and bad input before asking, and a failed-closed configuration', async () => {
+  caller = SETTINGS;
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'nope' }, deps())).status, 404);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'password-policy' }, deps())).status, 409);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'host-policy' }, deps())).status, 409);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { all: 'weak' as never }, deps())).status, 400);
+  assert.equal(approvals.records.size, 0, 'no approval for an invalid reset');
+  caller = OPERATOR;
+  const s = await initializedStore();
+  kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
+  const r = await read(await resetSecurityOptions(req('DELETE'), { all: 'default' }, { ...deps(), store: s }));
+  assert.deepEqual([r.status, r.body.error], [409, 'policy-failed-closed']);
+  assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), 'tampered', 'a reset never replaces a damaged record');
+});
+
+test('D117.9: the reset routes are owner routes in the access manifest', () => {
+  const routes = ROUTE_ACCESS_MANIFEST.routes;
+  for (const [route, m] of [['/api/admin/security-options', 'DELETE'], ['/api/admin/security-options/[id]', 'DELETE']] as const) {
+    const rule = (routes[route]?.methods as Record<string, any>)?.[m];
+    assert.deepEqual(rule?.allow, ['own-instance', 'owner'], `${m} ${route}`);
+  }
 });

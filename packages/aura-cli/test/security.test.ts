@@ -117,3 +117,19 @@ test('set: an env option is refused with where to set it', async () => {
   await fakeShell(() => [409, { error: 'set-on-host', message: 'Set on the host: AURA_HOST_POLICY in compose/.env, then restart.' }]);
   await assert.rejects(run('set', 'host-policy', 'report'), /AURA_HOST_POLICY in compose\/\.env/);
 });
+
+test('reset (D117.9): <id> deletes that option, --all and --secure the whole configuration; exactly one form', async () => {
+  const seen = await fakeShell((r) => (r.method === 'DELETE'
+    ? [200, { ok: true, changed: true, changes: [{ id: 'fresh-auth-require-https', previous: true, value: false }] }] : [404, {}]));
+  assert.match(await run('reset', 'fresh-auth-require-https'), /fresh-auth-require-https: on → off/);
+  await run('reset', '--all');
+  await run('reset', '--secure');
+  assert.deepEqual(seen.map((r) => [r.method, r.url]), [
+    ['DELETE', '/api/admin/security-options/fresh-auth-require-https'],
+    ['DELETE', '/api/admin/security-options?to=default'],
+    ['DELETE', '/api/admin/security-options?to=secure'],
+  ]);
+  await assert.rejects(run('reset'), /exit 1/);
+  await assert.rejects(run('reset', 'x', '--all'), /exit 1/);
+  assert.equal(seen.length, 3, 'nothing sent for a bad form');
+});

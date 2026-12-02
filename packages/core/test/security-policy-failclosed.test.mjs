@@ -175,3 +175,32 @@ test('the effective view marks every policy option failed closed, with its sourc
   assert.equal(ae.value, 'enforce');
   assert.equal(opts.find((o) => o.id === 'lifecycle-strict').failedClosed, undefined, 'env options are not policy options');
 });
+
+test('D117.9 reset: default removes the ids from the sealed record, secure writes every baseline; refused while failed closed', async () => {
+  const { kv, store } = fixture();
+  await store.initialize('setup');
+  await store.set(FRESH_AUTH_REQUIRE_HTTPS, true);
+  await store.set('access-enforce', 'report');
+  const one = await store.reset([FRESH_AUTH_REQUIRE_HTTPS]);
+  assert.deepEqual(one, { ok: true, changes: [{ id: FRESH_AUTH_REQUIRE_HTTPS, previous: true, value: false }] });
+  assert.deepEqual(await store.get(), { 'access-enforce': 'report' }, 'only the named id is removed');
+  assert.deepEqual(await store.reset([FRESH_AUTH_REQUIRE_HTTPS]), { ok: true, changes: [] }, 'idempotent');
+  await assert.rejects(store.reset(['lifecycle-x']), /unknown security option/);
+  await assert.rejects(store.reset(['password-policy']), (e) => e.code === 'not-writable');
+  const sec = await store.reset('all', 'secure');
+  assert.equal(sec.ok, true);
+  const p = await store.get();
+  assert.equal(p['access-enforce'], 'enforce');
+  assert.equal(p[FRESH_AUTH_REQUIRE_HTTPS], true, 'the secure baseline, not the open-by-decision default');
+  assert.equal(p['aura-root'], 'disabled');
+  assert.equal(p['infra-proxy'], undefined, 'no baseline (OD3): removed, its default runs');
+  assert.equal((await store.state()).state, 'ok');
+  const all = await store.reset('all');
+  assert.equal(all.ok, true);
+  assert.deepEqual(await store.get(), {});
+  kv.data.set(SECURITY_POLICY_KEY, 'tampered');
+  await assert.rejects(store.reset('all'), (e) => e.code === 'policy-failed-closed');
+  assert.equal(kv.data.get(SECURITY_POLICY_KEY), 'tampered', 'never replaced by a reset');
+  kv.data.delete(SECURITY_POLICY_KEY);
+  await assert.rejects(store.reset('all', 'secure'), (e) => e.code === 'policy-failed-closed', 'missing after setup: reconfirm, not reset');
+});

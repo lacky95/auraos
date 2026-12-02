@@ -197,5 +197,18 @@ only tighten) is shown as `configured` beside the value that runs. Every control
 and deployment entry also declares its fail-closed value: what a missing,
 damaged or unreadable configuration means.
 
+## Reset
+
+`aura admin security reset <id>` puts one stored option back to its default: it
+is removed from the security configuration, so the registry default runs again.
+`--all` does that for every stored option; `--secure` instead writes every
+stored option's Zero Trust baseline (`secure`), the open-by-decision ones too
+(an option without a baseline is removed). Each needs your password (or runs on
+the host), and every option it changes is audited like a `set`. A reset is
+refused while the configuration is missing, damaged or unreadable: that is
+`reconfirm`'s job, and a reset never replaces a damaged record. The API is
+`DELETE /api/admin/security-options/<id>` and
+`DELETE /api/admin/security-options?to=default|secure`.
+
 A full **Security** page in Settings comes later; until then the HTTPS switch
 lives under Users & Identities → Global.

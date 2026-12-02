@@ -65,6 +65,12 @@ export type SecurityOptionChangeResult =
   | { ok: true; changed: boolean; previous: boolean | string; value: boolean | string }
   | { ok: false; reason: 'conflict' };
 
+/** D117.9: one option a reset changed: what ran before and what runs now. */
+export interface SecurityPolicyResetChange { id: string; previous: boolean | string; value: boolean | string }
+export type SecurityPolicyResetResult =
+  | { ok: true; changes: SecurityPolicyResetChange[] }
+  | { ok: false; reason: 'conflict' };
+
 export interface SecurityPolicyStoreOptions {
   identityKeyFile: string;
   redis: () => Redis;
@@ -214,6 +220,47 @@ export class SecurityPolicyStore {
     // D112 P5: decisions that depend on an option (open delegated streams) check it again at once.
     try { OsEventBus.emit('security:optionChanged', { id, value }); } catch { /* the bus must never break a change */ }
     return { ok: true, changed: true, previous, value };
+  }
+
+  /**
+   * D117.9 reset (review F-M6): `default` removes the named `policy` options (or every one,
+   * `'all'`) from the sealed record, so their registry default runs again; `secure` writes every
+   * `policy` option's Zero Trust baseline (`secure`; one without a baseline is removed: its
+   * default). The caller decides who may (the owner at `fresh`, or the host operator) and audits
+   * each change. Compare-and-set like `set`, and refused the same way while the policy is failed
+   * closed: a reset never replaces a missing or damaged record (`reconfirm` is the recovery).
+   */
+  async reset(ids: readonly string[] | 'all', to: 'default' | 'secure' = 'default'): Promise<SecurityPolicyResetResult> {
+    const targets = ids === 'all' ? SECURITY_OPTIONS.filter((o) => o.source === 'policy') : ids.map((id) => {
+      const option = securityOption(id);
+      if (!option) throw new SecurityOptionError('unknown-option', `unknown security option: ${id}`);
+      if (option.source !== 'policy') throw new SecurityOptionError('not-writable', `${id} is not stored by AuraOS`);
+      return option;
+    });
+    this.record.assertKey();
+    const read = await this.record.read();
+    if (read.problem || (!read.value && this.initialized())) {
+      throw new SecurityOptionError('policy-failed-closed',
+        `the security configuration is ${read.problem ?? 'missing'}: reconfirm it first (aura admin security reconfirm)`);
+    }
+    const current = read.value ?? {};
+    const next: SecurityPolicy = { ...current };
+    const changes: SecurityPolicyResetChange[] = [];
+    for (const o of targets) {
+      const previous = current[o.id] ?? (o.default as boolean | string);
+      const baseline = to === 'secure' && (typeof o.secure === 'boolean' || typeof o.secure === 'string') ? o.secure : undefined;
+      if (baseline === undefined) delete next[o.id]; else next[o.id] = baseline;
+      const value = baseline ?? (o.default as boolean | string);
+      // A stored value equal to the default is still removed (the record no longer pins it), but it changes nothing that runs.
+      if (previous !== value) changes.push({ id: o.id, previous, value });
+    }
+    const recordChanged = JSON.stringify(Object.entries(next).sort()) !== JSON.stringify(Object.entries(current).sort());
+    if (!recordChanged) return { ok: true, changes: [] };
+    if (!(await this.record.compareAndSet(read.stored, next))) return { ok: false, reason: 'conflict' };
+    for (const c of changes) {
+      try { OsEventBus.emit('security:optionChanged', { id: c.id, value: c.value }); } catch { /* the bus must never break a change */ }
+    }
+    return { ok: true, changes };
   }
 
   /**

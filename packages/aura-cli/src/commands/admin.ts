@@ -442,6 +442,21 @@ function registerAdminSecurity(admin: Command): void {
     });
 
   security
+    .command('reset [id]')
+    .description('Reset a security option to its default (removed from the security configuration), every option with --all, or set every option to its secure baseline with --secure (D117.9). Needs the owner\'s password, or run it on the host. Audited per option.')
+    .option('--all', 'every security option back to its default')
+    .option('--secure', 'every security option at its secure (Zero Trust) baseline, open-by-decision ones too')
+    .action(async (id: string | undefined, opts: { all?: boolean; secure?: boolean }) => {
+      const forms = [id !== undefined, !!opts.all, !!opts.secure].filter(Boolean).length;
+      if (forms !== 1) fail('name exactly one of: <id>, --all, --secure');
+      const r = await api.del<{ changed: boolean; changes: Array<{ id: string; previous: unknown; value: unknown }> }>(id !== undefined
+        ? `/api/admin/security-options/${encodeURIComponent(id)}`
+        : `/api/admin/security-options?to=${opts.secure ? 'secure' : 'default'}`);
+      if (!r.changed) { info(id !== undefined ? `${id} is already at its default` : 'nothing changed'); return; }
+      for (const c of r.changes) ok(`${color.bold(c.id)}: ${showValue(c.previous)} → ${showValue(c.value)}`);
+    });
+
+  security
     .command('reconfirm')
     .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
     .requiredOption('--reason <text>', 'why (audited with the recovery)')

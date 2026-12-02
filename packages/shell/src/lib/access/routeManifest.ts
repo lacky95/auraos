@@ -226,7 +226,11 @@ const routes: RouteAccessManifest['routes'] = {
     methods: {
       GET: ownerManages('The security options registry (D64): every switch, its value and source. An owner view.'),
       PUT: ownerManages('Sets a writable security option (D64): the owner decides with the password (fresh); the operator directly.'),
+      DELETE: ownerManages('Resets every security option to its default, or (?to=secure) to its secure baseline (D117.9): the owner decides with the password (fresh); the operator directly. Audited per option.'),
     },
+  },
+  '/api/admin/security-options/[id]': {
+    methods: { DELETE: ownerManages('Resets one security option to its default (D117.9): removed from the sealed record; the owner decides with the password (fresh); the operator directly. Audited.') },
   },
   '/api/admin/context-key': {
     methods: { GET: ownerManages('The Context master key custody (D117.2): origin, fingerprint, problem; never the key. An owner view.') },
