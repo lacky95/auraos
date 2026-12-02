@@ -316,6 +316,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { afterUserClose } from '../lib/lastWindowDialog.ts';
   import * as nativeConnectors from '../lib/nativeConnectors.ts';
   import { startNativePresentation, type NativePresentation } from '../lib/presentation/nativePresentation.ts';
+  import { devLauncher } from '../lib/presentation/devLauncher.ts';
 
   const layoutLog = createLogger('shell:layout');
   const iframeLog = createLogger('shell:iframe');
@@ -1525,7 +1526,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   async function startNativeActivities(): Promise<void> {
     const found = await nativeConnectors.discover();
     const support = nativeConnectors.presentationSupport(found.adi);
-    if (found.adi.status !== 'available' || !support.scene || !support.launch) return;
+    if (found.adi.status !== 'available' || !support.scene) return;
     const target = found.adi.describe.target.id;
     // Learn which installed apps are native before the first native render.
     try {
@@ -1561,8 +1562,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         const v = viewOfActivity(id);
         if (v) closeView_(v.viewId, { user: reason === 'closed' });
       },
-      launchFailed: (id, message) => setNativeStatus(id, `NATIVE APP FAILED · ${message}`),
-    });
+      notRunning: (id, message) => setNativeStatus(id, message.toUpperCase()),
+    // TEMPORARY development launcher (not ADI; ARI decision D5 pending): null when the host offers none.
+    }, await devLauncher());
     renderLayout();
   }
   function setNativeTitle(activityId: string, title: string): void {

@@ -37,3 +37,7 @@ test('a launched or adopted window whose view is gone is closed once', () => {
 test('already launched, failed or closing ids are not launched again', () => {
   assert.deepEqual(planSync(['a#1', 'b#1', 'c#1'], exists(['a#1', 'b#1', 'c#1']), state({ launched: ['a#1'], failed: ['b#1'], closing: ['c#1'] })), { launch: [], adopt: [], close: [] });
 });
+
+test('a window that appears for an activity whose start failed or was impossible is adopted', () => {
+  assert.deepEqual(planSync(['a#1'], exists(['a#1']), state({ failed: ['a#1'], mapped: ['a#1'] })), { launch: [], adopt: ['a#1'], close: [] });
+});

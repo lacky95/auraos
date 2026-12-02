@@ -37,7 +37,7 @@ export const ADI_INTERFACE = 'adi';
 /** Operations of ADI 2 (ADI 1 had `describe` and `session.info`). */
 export const ADI_OPERATIONS = [
   'describe', 'session.info',
-  'presentation.apply', 'presentation.launch', 'presentation.close', 'presentation.subscribe',
+  'presentation.apply', 'presentation.close', 'presentation.subscribe',
 ] as const;
 export type AdiOperation = (typeof ADI_OPERATIONS)[number];
 
@@ -50,13 +50,12 @@ export const ADI_OPERATION_SINCE: Readonly<Record<AdiOperation, number>> = Objec
   'describe': 1,
   'session.info': 1,
   'presentation.apply': 2,
-  'presentation.launch': 2,
   'presentation.close': 2,
   'presentation.subscribe': 2,
 });
 
 /** Capability keys, in display order. Keys introduced after version 1 may be missing from an older provider's `describe` (read as `unsupported`). */
-export const ADI_CAPABILITY_KEYS = ['session.info', 'presentation.scene', 'presentation.launch'] as const;
+export const ADI_CAPABILITY_KEYS = ['session.info', 'presentation.scene'] as const;
 export type AdiCapability = (typeof ADI_CAPABILITY_KEYS)[number];
 
 /** Capability keys every provider declares (those of ADI 1). */
@@ -64,14 +63,12 @@ export const ADI_REQUIRED_CAPABILITY_KEYS: readonly AdiCapability[] = ['session.
 
 /**
  * The capability an operation needs. `presentation.scene` covers apply,
- * close and subscribe; `presentation.launch` is the temporary development
- * launch (see `AdiLaunchRequest`).
+ * close and subscribe.
  */
 export const ADI_CAPABILITY_OF_OPERATION: Readonly<Record<AdiOperation, AdiCapability | null>> = Object.freeze({
   'describe': null,
   'session.info': 'session.info',
   'presentation.apply': 'presentation.scene',
-  'presentation.launch': 'presentation.launch',
   'presentation.close': 'presentation.scene',
   'presentation.subscribe': 'presentation.scene',
 });
@@ -81,7 +78,7 @@ export type AdiSupport = 'supported' | 'unsupported';
 /**
  * A request, as sent by a client. `target` is required for every operation
  * except `describe`; the presentation operations carry their own fields
- * (`AdiApplyRequest`, `AdiLaunchRequest`, `AdiCloseRequest`).
+ * (`AdiApplyRequest`, `AdiCloseRequest`).
  */
 export interface AdiRequest {
   interface: typeof ADI_INTERFACE;
@@ -90,7 +87,6 @@ export interface AdiRequest {
   target?: string;
   scene?: AdiScene;
   id?: string;
-  app?: string;
 }
 
 /** What a provider declares about itself. */
@@ -205,21 +201,6 @@ export interface AdiApplied {
   serial: number;
 }
 
-/**
- * `presentation.launch`: TEMPORARY DEVELOPMENT OPERATION. Starts one of the
- * provider's configured development applications, named by `app`, and binds
- * its first surface to `id`. Answered with `{}` once started; the surface
- * arrives later as a `mapped` event, a failure as `launch-failed`.
- * The permanent path for starting native applications is an ARI runtime
- * provider, not ADI (open decision D5); this operation goes away then.
- */
-export interface AdiLaunchRequest extends AdiRequest {
-  operation: 'presentation.launch';
-  target: string;
-  id: string;
-  app: string;
-}
-
 /** `presentation.close`: asks the surface bound to `id` to close; answered with `{}`. The `unmapped` event follows. */
 export interface AdiCloseRequest extends AdiRequest {
   operation: 'presentation.close';
@@ -235,8 +216,11 @@ export interface AdiCloseRequest extends AdiRequest {
  * Replay: surfaces outlive the client (a client reload does not close them).
  * A provider first sends one `mapped` event for every surface currently
  * mapped, then live events. A client adopts a replayed id instead of
- * launching it again, and closes a replayed id it no longer has an activity
+ * starting it again, and closes a replayed id it no longer has an activity
  * for.
+ *
+ * ADI never starts applications (execution is ARI, ADR 0024): a surface
+ * appears as `mapped` for an id bound by whatever started it.
  */
 export type AdiPresentationEvent =
   | { type: 'applied'; serial: number }
@@ -245,8 +229,7 @@ export type AdiPresentationEvent =
   /** `reason`: `closed` (the surface closed itself or was closed), `exited` or `crashed` (its application ended). */
   | { type: 'unmapped'; id: string; reason: string }
   /** The user interacted with the surface (pointer); the client decides whether it gets focus. */
-  | { type: 'focus-requested'; id: string }
-  | { type: 'launch-failed'; id: string; message: string };
+  | { type: 'focus-requested'; id: string };
 
 export type AdiPresentationEventType = AdiPresentationEvent['type'];
 
@@ -331,8 +314,7 @@ export function adiRequestRefusal(value: unknown): AdiRefusal | null {
     const problem = adiSceneProblem(r.scene);
     if (problem) return adiRefusal('invalid-request', problem);
   }
-  if ((op === 'presentation.launch' || op === 'presentation.close') && !isId(r.id)) return adiRefusal('invalid-request', `${op} needs an id`);
-  if (op === 'presentation.launch' && !(typeof r.app === 'string' && r.app.length > 0 && r.app.length <= 64)) return adiRefusal('invalid-request', 'presentation.launch needs an app');
+  if (op === 'presentation.close' && !isId(r.id)) return adiRefusal('invalid-request', `${op} needs an id`);
   return null;
 }
 
@@ -348,7 +330,6 @@ export function asAdiPresentationEvent(value: unknown): AdiPresentationEvent | n
     case 'title': return isId(e.id) && str('title') ? { type: 'title', id: e.id, title: e.title as string } : null;
     case 'unmapped': return isId(e.id) && str('reason') ? { type: 'unmapped', id: e.id, reason: e.reason as string } : null;
     case 'focus-requested': return isId(e.id) ? { type: 'focus-requested', id: e.id } : null;
-    case 'launch-failed': return isId(e.id) && str('message') ? { type: 'launch-failed', id: e.id, message: e.message as string } : null;
     default: return null;
   }
 }

@@ -13,7 +13,7 @@ import { adiSceneProblem } from '@aura/core/adi';
 import { dom, resetDom } from './dom.ts';
 
 const { buildScene, clipAll, insetForOwnChrome, roundOut, roundNear, sameScene } = await import('../src/lib/presentation/scene.ts');
-const { elementsAbove, isBackdrop, alphaOf, compareStacking } = await import('../src/lib/presentation/occlusion.ts');
+const { elementsAbove, isBackdrop, alphaOf, compareStacking, sampleStep } = await import('../src/lib/presentation/occlusion.ts');
 type Env = import('../src/lib/presentation/occlusion.ts').OcclusionEnv;
 type R = { x: number; y: number; width: number; height: number };
 
@@ -157,4 +157,18 @@ test('the native slot\'s own edge zones inset the surface; its corner grip stays
   assert.deepEqual(scene.surfaces[0]!.rect, own.body);
   assert.deepEqual(scene.patches.map((p) => p.z), [3, 3]);
   assert.ok(scene.patches.every((p) => p.rect.x >= 206 && p.rect.x + p.rect.width <= 754), 'patches clipped to the inset surface');
+});
+
+test('limitation: an unregistered element smaller than the grid step, between sample points, is missed', () => {
+  resetDom(`<div id="slot"><div id="body"></div></div><div id="dot"></div>`);
+  const [slot, body, dot] = pick('slot', 'body', 'dot');
+  const bodyRect = { x: 0, y: 0, width: 600, height: 400 };
+  const step = sampleStep(bodyRect.width, bodyRect.height);
+  // 4x4 px in the middle of a grid cell's corner gap: no sample point lands on it.
+  const rects = new Map<Element, R>([[slot, bodyRect], [body, bodyRect], [dot, { x: step * 3 + 1, y: step * 3 + 1, width: 4, height: 4 }]]);
+  const env = fakeEnv([slot, body, dot], rects, new Map([[dot, { backgroundColor: 'rgb(1, 1, 1)' }]]));
+  assert.deepEqual(elementsAbove(slot, body, bodyRect, env, () => true).others, [], 'documented limitation (occlusion.ts)');
+  // The same element on a sample point is found.
+  rects.set(dot, { x: step * 3 + step / 2 - 2, y: step * 3 + step / 2 - 2, width: 4, height: 4 });
+  assert.equal(elementsAbove(slot, body, bodyRect, env, () => true).others.length, 1);
 });

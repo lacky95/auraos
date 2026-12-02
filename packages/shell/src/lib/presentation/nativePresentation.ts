@@ -2,16 +2,17 @@
  * Native presentation: the Shell side of ADI presentation (Aura Native M1).
  *
  * Active only when the ADI provider's `describe` reports `presentation.scene`
- * and `presentation.launch` (lib/nativeConnectors.ts); in an ordinary
- * browser nothing here is created.
+ * (lib/nativeConnectors.ts); in an ordinary browser nothing here is created.
+ * ADI never starts applications (ADR 0024).
  *
  * A native activity is an ordinary AuraOS activity of an app whose manifest
  * names a `nativeApp`. The desktop renders its slot with an empty body (no
  * iframe); this module
- *   - launches the native application for the activity id (development
- *     operation `presentation.launch`; the permanent path is an ARI runtime
- *     provider, open decision D5) and closes it when the activity's view is
- *     gone, by whatever path. Native windows survive a Shell reload: the
+ *   - starts the native application for the activity id through the
+ *     TEMPORARY development launcher (devLauncher.ts, not ADI; the permanent
+ *     path is an ARI runtime provider, open decision D5) when the host offers
+ *     one — without it the slot says the application is not running — and
+ *     closes the window when the activity's view is gone, by whatever path. Native windows survive a Shell reload: the
  *     provider replays its mapped surfaces on subscribe and they are adopted
  *     instead of launched again (reattach.ts);
  *   - publishes the scene: every native slot body, its stacking rank and the
@@ -23,7 +24,8 @@
  * Coordinates are top-level Shell CSS pixels (after page zoom).
  */
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
-import { presentationApply, presentationClose, presentationLaunch, presentationSubscribe } from '../nativeConnectors.ts';
+import { presentationApply, presentationClose, presentationSubscribe } from '../nativeConnectors.ts';
+import type { DevLaunch } from './devLauncher.ts';
 import { browserEnv, compareStacking, elementsAbove, type OcclusionEnv } from './occlusion.ts';
 import { planSync } from './reattach.ts';
 import { buildScene, insetForOwnChrome, roundNear, roundOut, sameScene, type NativeSlotMeasure } from './scene.ts';
@@ -47,7 +49,8 @@ export interface NativePresentationHost {
   focusRequested(id: string): void;
   /** The native application ended (`closed`, `exited`, `crashed`). */
   ended(id: string, reason: string): void;
-  launchFailed(id: string, message: string): void;
+  /** No window for this activity: not started (no launcher) or the start failed. */
+  notRunning(id: string, message: string): void;
 }
 
 export interface NativePresentation {
@@ -65,7 +68,9 @@ export const REPLAY_SETTLE_MS = 300;
 
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
-export function startNativePresentation(target: string, host: NativePresentationHost, env: OcclusionEnv = browserEnv()): NativePresentation {
+export function startNativePresentation(
+  target: string, host: NativePresentationHost, launch: DevLaunch | null, env: OcclusionEnv = browserEnv(),
+): NativePresentation {
   const launched = new Set<string>();
   const failed = new Set<string>();
   /** Surfaces the provider reports mapped (its replay on subscribe, then live). */
@@ -101,11 +106,6 @@ export function startNativePresentation(target: string, host: NativePresentation
         host.ended(ev.id, ev.reason);
         request();
         return;
-      case 'launch-failed':
-        launched.delete(ev.id);
-        failed.add(ev.id);
-        host.launchFailed(ev.id, ev.message);
-        return;
     }
   };
   const settle = (): void => { if (!settled) { settled = true; sync(); } };
@@ -118,15 +118,16 @@ export function startNativePresentation(target: string, host: NativePresentation
     const views = host.nativeViews();
     const ids = new Set(views.map((v) => v.id));
     const plan = planSync([...ids], host.activityExists, { launched, failed, mapped, closing });
-    for (const id of plan.adopt) launched.add(id);
+    for (const id of plan.adopt) { launched.add(id); failed.delete(id); }
     for (const id of plan.launch) {
       const app = views.find((v) => v.id === id)!.app;
+      if (!launch) { failed.add(id); host.notRunning(id, 'native application not running'); continue; }
       launched.add(id);
-      void presentationLaunch(target, id, app).then((r) => {
-        if (r.ok) return;
+      void launch(id, app).then((error) => {
+        if (error === null) return;
         launched.delete(id);
         failed.add(id);
-        host.launchFailed(id, r.refusal.message || r.refusal.code);
+        host.notRunning(id, error);
       });
     }
     for (const id of plan.close) {
@@ -148,7 +149,9 @@ export function startNativePresentation(target: string, host: NativePresentation
   // ---- scene -----------------------------------------------------------------------
   function measure(): AdiScene | null {
     const views = host.nativeViews();
-    if (views.length === 0 && (!last || last.surfaces.length === 0)) return null;
+    // With no native views, publish one explicit empty scene (also the first
+    // scene of this document), then nothing until that changes.
+    if (views.length === 0 && last && last.surfaces.length === 0 && last.patches.length === 0) return null;
     const placed = views.map((v) => {
       const body = v.slot?.querySelector<HTMLElement>(NATIVE_BODY_SELECTOR) ?? null;
       const r = body ? env.rectOf(body) : null;
@@ -214,6 +217,11 @@ export function startNativePresentation(target: string, host: NativePresentation
   document.addEventListener('transitioncancel', endTransition, true);
 
   // Native windows outlive this document: a reload adopts them again from the
-  // provider's replay (planSync); nothing is closed on pagehide.
+  // provider's replay (planSync); nothing is closed on pagehide. The scene of
+  // this document must not outlive it, though: best effort, an empty one.
+  window.addEventListener('pagehide', () => {
+    serial += 1;
+    void presentationApply(target, { serial, scale: last?.scale ?? 1, surfaces: [], patches: [], focus: null });
+  });
   return { sync, setFocus, request };
 }

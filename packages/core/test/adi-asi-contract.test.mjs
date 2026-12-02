@@ -109,8 +109,8 @@ for (const c of CONTRACTS) {
 // ---- ADI 2: presentation ----------------------------------------------------
 
 test('adi 1 compatibility: a version-1 request and a version-1 describe stay valid', () => {
-  assert.deepEqual([...adi.ADI_OPERATIONS], ['describe', 'session.info', 'presentation.apply', 'presentation.launch', 'presentation.close', 'presentation.subscribe']);
-  assert.deepEqual([...adi.ADI_CAPABILITY_KEYS], ['session.info', 'presentation.scene', 'presentation.launch']);
+  assert.deepEqual([...adi.ADI_OPERATIONS], ['describe', 'session.info', 'presentation.apply', 'presentation.close', 'presentation.subscribe']);
+  assert.deepEqual([...adi.ADI_CAPABILITY_KEYS], ['session.info', 'presentation.scene']);
   assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 1, operation: 'session.info', target: 't' }), null);
   assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 2, operation: 'session.info', target: 't' }), null);
   const v1 = {
@@ -118,7 +118,7 @@ test('adi 1 compatibility: a version-1 request and a version-1 describe stay val
     capabilities: { 'session.info': 'supported' }, target: { id: 't', kind: 'desktop-session', label: 'seat0' },
   };
   const d = adi.asAdiDescribe(v1);
-  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported', 'presentation.launch': 'unsupported' });
+  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported' });
   for (const op of adi.ADI_OPERATIONS) assert.ok(op === 'describe' || adi.ADI_CAPABILITY_OF_OPERATION[op], `${op} names its capability`);
   assert.ok(Object.isFrozen(adi.ADI_OPERATION_SINCE));
 });
@@ -131,8 +131,7 @@ test('adi 2: presentation operations need version 2, a target and their own fiel
   assert.equal(code({ ...base, version: 1, operation: 'presentation.apply', scene }), 'unsupported-operation');
   assert.equal(code({ interface: 'adi', version: 2, operation: 'presentation.subscribe' }), 'invalid-request');
   assert.equal(code({ ...base, operation: 'presentation.subscribe' }), null);
-  assert.equal(code({ ...base, operation: 'presentation.launch', id: 'a#1', app: 'foot' }), null);
-  assert.equal(code({ ...base, operation: 'presentation.launch', id: 'a#1' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.launch', id: 'a#1', app: 'foot' }), 'unsupported-operation', 'ADI never starts applications (ARI, ADR 0024)');
   assert.equal(code({ ...base, operation: 'presentation.close', id: '' }), 'invalid-request');
   assert.equal(code({ ...base, operation: 'presentation.close', id: 'a#1' }), null);
   // Scene shape.
@@ -155,7 +154,7 @@ test('adi 2: presentation events are checked for shape', () => {
   assert.deepEqual(ev({ type: 'title', id: 'a', title: 'x' }), { type: 'title', id: 'a', title: 'x' });
   assert.deepEqual(ev({ type: 'unmapped', id: 'a', reason: 'crashed' }), { type: 'unmapped', id: 'a', reason: 'crashed' });
   assert.deepEqual(ev({ type: 'focus-requested', id: 'a' }), { type: 'focus-requested', id: 'a' });
-  assert.deepEqual(ev({ type: 'launch-failed', id: 'a', message: 'no such app' }), { type: 'launch-failed', id: 'a', message: 'no such app' });
+  assert.equal(ev({ type: 'launch-failed', id: 'a', message: 'no such app' }), null, 'no execution events in ADI');
   assert.equal(ev({ type: 'mapped', id: 'a', title: 'x' }), null);
   assert.equal(ev({ type: 'unknown', id: 'a' }), null);
   assert.equal(ev(null), null);
@@ -166,4 +165,5 @@ test('adi: the presentation contract names no platform or toolkit', () => {
   const src = all.slice(all.indexOf('// Presentation (ADI 2)'));
   assert.ok(src.length > 1000);
   assert.doesNotMatch(src, /wayland|xdg_|\bCEF\b|\bCage\b|\bLinux\b/i);
+  assert.doesNotMatch(all.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''), /launch|spawn|exec\b/i, 'no execution in the ADI contract (code)');
 });

@@ -171,10 +171,12 @@ Optional: `sandbox`, `environmentScope`, `maxInstances`,
 `dataProvider`, `provides`, `consumes`, `context`, `services`, `serverPort`,
 `icon`, `entrypoint`, `nativeApp`.
 
-- `nativeApp: "<id>"` (experimental, Aura Native): the app's window is a
-  native application the desktop host resolves by that id; under a host
-  without native presentation (any ordinary browser) the app's own web page
-  is shown instead, so it should explain that a native host is needed.
+- `nativeApp: "<id>"` (temporary development field, Aura Native, pending
+  decision D5): the app's window is a native application the desktop host
+  resolves by that id; under a host without native presentation (any
+  ordinary browser) the app's own web page is shown instead, so it should
+  explain that a native host is needed. The app's `sandbox` and permissions
+  say nothing about the native application's isolation.
 
 - `repository: { url, branch?, commit? }`: where the app is developed.
   Bundles never ship `.git`; publish fills in `branch` + `commit` (keep

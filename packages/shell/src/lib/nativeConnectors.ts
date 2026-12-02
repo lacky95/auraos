@@ -52,7 +52,16 @@ export function isSupported(): boolean {
 
 type Answer = { ok: true; value: unknown } | { ok: false; code: number; text: string };
 
-/** One request over the host bridge; never throws, never waits past the timeout. */
+/**
+ * One request over the host bridge; never throws, never waits past the
+ * timeout. Exported for the temporary development launcher
+ * (lib/presentation/devLauncher.ts), which is not an ADI/ASI interface.
+ */
+export function queryNative(request: Record<string, unknown>, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<NativeAnswer> {
+  return send(request, timeoutMs);
+}
+export type NativeAnswer = Answer;
+
 function send(request: Record<string, unknown>, timeoutMs: number): Promise<Answer> {
   const q = queryFn();
   if (!q) return Promise.resolve({ ok: false, code: -1, text: '' });
@@ -157,13 +166,11 @@ export async function asiOsInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT
 /** Which presentation capabilities the ADI provider declared. */
 export interface PresentationSupport {
   scene: boolean;
-  launch: boolean;
 }
 
 export function presentationSupport(adi: NativeConnectors['adi']): PresentationSupport {
-  if (adi.status !== 'available') return { scene: false, launch: false };
-  const c = adi.describe.capabilities;
-  return { scene: c['presentation.scene'] === 'supported', launch: c['presentation.launch'] === 'supported' };
+  if (adi.status !== 'available') return { scene: false };
+  return { scene: adi.describe.capabilities['presentation.scene'] === 'supported' };
 }
 
 export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AdiRefusal };
@@ -179,16 +186,6 @@ export async function presentationApply(target: string, scene: AdiScene, timeout
   const serial = (a.value as { serial?: unknown } | null)?.serial;
   if (typeof serial !== 'number') return { ok: false, refusal: adiRefusal('invalid-request', 'malformed apply answer') };
   return { ok: true, value: { serial } };
-}
-
-/**
- * `presentation.launch`, a TEMPORARY DEVELOPMENT operation: starts the
- * provider's application `app` for the activity `id`. The permanent path is
- * an ARI runtime provider (open decision D5).
- */
-export async function presentationLaunch(target: string, id: string, app: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
-  const a = await send(adiRequest('presentation.launch', { target, id, app }), timeoutMs);
-  return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
 }
 
 /** `presentation.close`: asks the surface bound to `id` to close. */

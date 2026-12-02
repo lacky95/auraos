@@ -12,6 +12,11 @@
  * known overlays (reused from lib/nativeSurface.ts plus a few more) is
  * checked as a complement.
  *
+ * Limitation: an element smaller than the grid step (12 px or more; see
+ * `sampleStep`) that lies between sample points, away from the body's
+ * edges, is missed unless it is in the registry; native content then covers
+ * it. Small Shell popups over native windows belong in the registry.
+ *
  * Dimming backdrops (a translucent element covering the whole viewport, as
  * behind modal dialogs) are never a candidate: only the dialog's own box is.
  * Native content is therefore not dimmed under a modal (known limitation of

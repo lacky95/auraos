@@ -617,8 +617,12 @@ export const AppManifestSchema = z.object({
    * A client with a provider that supports `presentation.launch` shows the
    * activity as that native window; every other client shows the app's own
    * web page (which should say that a native host is needed).
-   * Experimental (Aura Native milestone 1): the permanent way to run native
-   * applications is an ARI runtime provider (open decision D5).
+   * TEMPORARY DEVELOPMENT FIELD (Aura Native milestone 1), pending open
+   * decision D5: the permanent way to run native applications is an ARI
+   * runtime provider, and this field may change or go away with it. The
+   * hosting app's `sandbox` and permissions describe only its own web
+   * process, never the native application's isolation (it runs as the host
+   * user, unconfined); no permission governs it yet.
    */
   nativeApp: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'nativeApp must be a lowercase application id (letters, digits, dot, dash, underscore; at most 64)' }).optional(),
   /**

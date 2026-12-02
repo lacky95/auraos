@@ -79,32 +79,28 @@ test('no answer within the timeout counts as provider-unavailable and is cancell
 test('presentation: support read from describe; a version-1 provider has none', async () => {
   fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
   const r = await nc.discover();
-  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, launch: false });
+  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false });
   fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
-    ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.launch': 'supported' } }
+    ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, launch: true });
-  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, launch: false });
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true });
+  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false });
 });
 
-test('presentation: apply, launch and close send version 2 with their fields; version-1 operations keep version 1', async () => {
+test('presentation: apply and close send version 2 with their fields; version-1 operations keep version 1', async () => {
   const seen = fakeHost((req, a) => {
     if (req.operation === 'presentation.apply') a.onSuccess(JSON.stringify({ serial: (req.scene as { serial: number }).serial }));
-    else if (req.operation === 'presentation.launch') refuse(a, 'unsupported-operation', 'no such app');
     else a.onSuccess('{}');
   });
   const scene = { serial: 3, scale: 1, surfaces: [], patches: [], focus: null };
   assert.deepEqual(await nc.presentationApply('sess-1', scene), { ok: true, value: { serial: 3 } });
-  const launched = await nc.presentationLaunch('sess-1', 'app#a1', 'foot');
-  assert.equal(launched.ok, false);
-  assert.equal(!launched.ok && launched.refusal.code, 'unsupported-operation');
   assert.deepEqual(await nc.presentationClose('sess-1', 'app#a1'), { ok: true, value: {} });
   assert.deepEqual(seen.map((s) => [s.operation, s.version, s.target]), [
-    ['presentation.apply', 2, 'sess-1'], ['presentation.launch', 2, 'sess-1'], ['presentation.close', 2, 'sess-1'],
+    ['presentation.apply', 2, 'sess-1'], ['presentation.close', 2, 'sess-1'],
   ]);
-  assert.deepEqual([seen[1]!.id, seen[1]!.app], ['app#a1', 'foot']);
+  assert.equal(seen[1]!.id, 'app#a1');
   await nc.discover();
-  assert.ok(seen.slice(3).every((s) => s.version === 1), 'describe stays version 1');
+  assert.ok(seen.slice(2).every((s) => s.version === 1), 'describe stays version 1');
 });
 
 test('presentation: subscribe is one persistent query; events are shape-checked; cancel ends it', async () => {
@@ -139,6 +135,25 @@ test('presentation: without a host, subscribe ends at once and sends nothing', (
   const ends: Array<{ code: string }> = [];
   nc.presentationSubscribe('sess-1', () => undefined, (r) => ends.push(r));
   assert.equal(ends[0]?.code, 'provider-unavailable');
+});
+
+test('dev launcher (temporary, not ADI): describe then launch over its own interface; absent or unsupported → null', async () => {
+  const { devLauncher } = await import('../src/lib/presentation/devLauncher.ts');
+  const seen = fakeHost((req, a) => {
+    if (req.operation === 'describe') a.onSuccess(JSON.stringify({ capabilities: { launch: 'supported' } }));
+    else a.onFailure(404, JSON.stringify({ code: 'unknown-app', message: 'no such app' }));
+  });
+  const launch = await devLauncher();
+  assert.ok(launch);
+  assert.equal(await launch!('app#a1', 'nope'), 'no such app');
+  assert.deepEqual(seen, [
+    { interface: 'aura-native-dev', version: 1, operation: 'describe' },
+    { interface: 'aura-native-dev', version: 1, operation: 'launch', id: 'app#a1', app: 'nope' },
+  ]);
+  fakeHost((_req, a) => a.onSuccess(JSON.stringify({ capabilities: { launch: 'unsupported' } })));
+  assert.equal(await devLauncher(), null);
+  fakeHost((_req, a) => a.onFailure(400, 'unknown interface'));
+  assert.equal(await devLauncher(), null);
 });
 
 test('info calls name the target and reject answers for another target', async () => {
