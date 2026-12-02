@@ -162,7 +162,19 @@ type StoredLabel =
   | { embed: AppHostEmbedBinding; scopeKey: string }
   | { tombstone: AppHostLabelTombstone };
 
+/**
+ * D117 R4: the execution seal port (security/installationSeal.ts `ExecutionSealPort`), handed in by
+ * the composition root. Structural, so app-hosts imports nothing of security at runtime.
+ */
+export interface InstallationSealPort {
+  seal(rec: AppInstallation): NonNullable<AppInstallation['executionSeal']>;
+  verify(rec: AppInstallation): { ok: boolean };
+  committed(rec: AppInstallation): void;
+}
+
 export interface AppHostRegistryOpts {
+  /** D117 R4: seal runAs/execution/typeReview with every write of them (absent: tests and tools write no seal). */
+  executionSeal?: InstallationSealPort;
   /** Names manifests hold: a generated name must never equal one. */
   reservedNames?: () => Iterable<string>;
   now?: () => number;
@@ -220,6 +232,17 @@ export interface AppHostStore extends AppHostRegistry {
    * (`off` removes the field: absent = off). The caller has passed the owner gate (fresh).
    */
   setTypeReview(installationId: string, on: boolean): Promise<{ ok: boolean; installation: AppInstallation | null }>;
+  /**
+   * D117 R4 migration: seal an UNSEALED record's current execution identity, compare-and-set, only
+   * when it still is exactly `expect` (the inventory's to-seal row). Never re-seals a record that
+   * holds a seal (a tampered or replayed one stays refused until the owner's run-as).
+   */
+  sealExecution(installationId: string, expect: { runAs: 'root' | 'app'; executionDigest: string | null }): Promise<{ ok: boolean; installation: AppInstallation | null }>;
+  /**
+   * D117.13 (reidentify): re-seal every sealed installation record with `next` (compare-and-set per
+   * record): `next` answers the new seal, or why none is written. Counts only.
+   */
+  rewriteExecutionSeals(next: (rec: AppInstallation) => NonNullable<AppInstallation['executionSeal']> | 'already' | 'unverified' | 'none'): Promise<{ rekeyed: number; unverified: number }>;
   /** `null` until the first boot migration recorded them. */
   getKnownManifestHosts(): Promise<Set<string> | null>;
   addKnownManifestHosts(claims: readonly string[]): Promise<void>;
@@ -292,6 +315,18 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
     return false;
   }
 
+  /** D117 R4: `next` with a fresh seal of its execution identity (only an explicit runAs is sealed; a legacy record stays unsealed). */
+  function sealed(next: AppInstallation): AppInstallation {
+    if (!opts.executionSeal || (next.runAs !== 'app' && next.runAs !== 'root')) return next;
+    return { ...next, executionSeal: opts.executionSeal.seal(next) };
+  }
+  /** Whether the stored record's seal holds (no port: nothing to check). */
+  const sealHolds = (rec: AppInstallation): boolean => !opts.executionSeal || opts.executionSeal.verify(rec).ok;
+  /** After a committed write: the seal's generation becomes the high-water mark (a crash before it leaves an older mark: still safe). */
+  function afterSealedWrite(rec: AppInstallation): void {
+    if (opts.executionSeal && rec.executionSeal) opts.executionSeal.committed(rec);
+  }
+
   const store: AppHostStore = {
     async getInstallation(id) {
       return (await readInstallation(id))?.value ?? null;
@@ -325,12 +360,12 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
           throw new Error(`installation ${input.replaces} no longer holds ${input.appId}`);
         }
         const at = now();
-        const installation: AppInstallation = {
+        const installation: AppInstallation = sealed({
           installationId: randomUUID(), appId: input.appId, originId: input.originId,
           scope: input.scope, userId, source: input.source, state: 'active',
           ...(input.runAs ? { runAs: input.runAs } : {}),
           createdAt: at, updatedAt: at,
-        };
+        });
         const ok = await commit(
           [{ key: bind, expect: bound }],
           [
@@ -339,6 +374,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
             { op: 'sadd', key: appKey(input.appId), value: installation.installationId },
           ],
         );
+        if (ok) afterSealedWrite(installation);
         return ok ? installation : undefined;
       });
     },
@@ -365,13 +401,15 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       if (typeof on !== 'boolean') throw new Error('invalid type-review value');
       const cur = await readInstallation(id);
       if (!cur) return { ok: false, installation: null };
-      if ((cur.value.typeReview === undefined ? false : cur.value.typeReview) === on) return { ok: true, installation: cur.value };
+      if ((cur.value.typeReview === undefined ? false : cur.value.typeReview) === on && sealHolds(cur.value)) return { ok: true, installation: cur.value };
       const { typeReview: _old, ...rest } = cur.value;
-      const next: AppInstallation = { ...rest, ...(on ? { typeReview: true } : {}), updatedAt: now() };
+      // D117 R4: typeReview is covered by the execution seal: the same write re-seals it.
+      const next: AppInstallation = sealed({ ...rest, ...(on ? { typeReview: true } : {}), updatedAt: now() });
       const ok = await commit(
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
       );
+      if (ok) afterSealedWrite(next);
       return ok ? { ok: true, installation: next } : { ok: false, installation: cur.value };
     },
 
@@ -384,20 +422,64 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       if (!cur) return { ok: false, installation: null };
       if (expect !== undefined && (cur.value.runAs ?? 'root') !== expect) return { ok: false, installation: cur.value };
       const sameExecution = (cur.value.execution?.digest ?? null) === (execution?.digest ?? null);
-      if ((cur.value.runAs ?? 'root') === runAs && cur.value.runAs !== undefined && sameExecution && !migrated) return { ok: true, installation: cur.value };
+      // Unchanged: nothing to write, unless its seal does not hold (D117 R4: the owner's run-as is the recovery; it re-seals).
+      if ((cur.value.runAs ?? 'root') === runAs && cur.value.runAs !== undefined && sameExecution && !migrated && sealHolds(cur.value)) return { ok: true, installation: cur.value };
       if (migrated && migrated.journal !== null && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(migrated.journal)) throw new Error('invalid journal name');
       const { execution: _old, runAsMigration: _pending, runAsJournal: _journal, ...rest } = cur.value;
-      const next: AppInstallation = {
+      const next: AppInstallation = sealed({
         ...rest, runAs, ...(execution ? { execution } : {}),
         // The flip of a run-as migration ends it and names its journal; a plain flip keeps both.
         ...(migrated ? (migrated.journal ? { runAsJournal: migrated.journal } : {})
           : { ...(_pending ? { runAsMigration: _pending } : {}), ...(_journal ? { runAsJournal: _journal } : {}) }),
         updatedAt: now(),
-      };
+      });
       const ok = await commit(
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
       );
+      if (ok) afterSealedWrite(next);
+      return ok ? { ok: true, installation: next } : { ok: false, installation: (await readInstallation(id))?.value ?? null };
+    },
+
+    async rewriteExecutionSeals(next) {
+      let rekeyed = 0, unverified = 0;
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await redis().scan(cursor, 'MATCH', installKey('*'), 'COUNT', 200);
+        cursor = nextCursor;
+        for (const key of keys) {
+          const id = key.slice(installKey('').length);
+          await retry('rewriteExecutionSeals', async () => {
+            const cur = await readInstallation(id);
+            if (!cur) return true;
+            const r = next(cur.value);
+            if (r === 'none') return true;
+            if (r === 'already' || r === 'unverified') { if (r === 'already') rekeyed++; else unverified++; return true; }
+            const ok = await commit([{ key: installKey(id), expect: cur.raw }],
+              [{ op: 'set', key: installKey(id), value: JSON.stringify({ ...cur.value, executionSeal: r }) }]);
+            if (ok) rekeyed++;
+            return ok ? true : undefined;
+          });
+        }
+      } while (cursor !== '0');
+      return { rekeyed, unverified };
+    },
+
+    async sealExecution(id, expect) {
+      if (!opts.executionSeal) return { ok: false, installation: null };
+      const cur = await readInstallation(id);
+      if (!cur) return { ok: false, installation: null };
+      const v = cur.value;
+      // Only exactly the identity the inventory decided on, and only an unsealed record (never re-seals a bad one).
+      if (v.executionSeal !== undefined || v.runAs !== expect.runAs || (v.execution?.digest ?? null) !== expect.executionDigest) {
+        return { ok: false, installation: v };
+      }
+      const next = sealed({ ...v, updatedAt: now() });
+      const ok = await commit(
+        [{ key: installKey(id), expect: cur.raw }],
+        [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
+      );
+      if (ok) afterSealedWrite(next);
       return ok ? { ok: true, installation: next } : { ok: false, installation: (await readInstallation(id))?.value ?? null };
     },
 

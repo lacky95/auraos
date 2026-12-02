@@ -64,6 +64,11 @@ export interface CatalogOptions {
     /** A Context secret for a pull credential (`ContextStore.get`). */
     secret(key: string): Promise<string | null>;
   };
+  /**
+   * D117 R4 (owner: runAs sealing): the execution seal migration over the installations of these apps
+   * (security/installationSeal.ts `migrateExecutionSeals`), from the composition root. Absent: none (tests).
+   */
+  executionSealMigration?: (input: { appIds: string[]; registry: AppHostServices['registry']; audit: Pick<AuthServices, 'audit'>['audit'] }) => Promise<void>;
   /** The grants and audit of the grant installation migration (S1). */
   auth: () => Pick<AuthServices, 'grants' | 'audit'>;
   /** After the App Host migration: the lifecycle's adopted-instance slots (AppManager `settleAdoptedSlots`). */
@@ -230,6 +235,22 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
    * never fatal: until it ran, those grants do not count (fail closed), and
    * the next boot retries. Waits for the App Host migration.
    */
+  /** D117 R4: seal the explicit, valid execution identities once, before any start (idempotent; after the App Host migration). */
+  async migrateExecutionSeals(): Promise<void> {
+    if (!this.opts.executionSealMigration) return;
+    if (!this.appHostsReady) {
+      console.warn('[AppManager] execution seal migration waits for the App Host migration: unsealed installations stay refused until it ran');
+      return;
+    }
+    try {
+      await this.opts.executionSealMigration({
+        appIds: this.registry.getAll().map((m) => m.id), registry: this.ports.appHosts().registry, audit: this.opts.auth().audit,
+      });
+    } catch (err) {
+      console.warn(`[AppManager] execution seal migration failed (unsealed installations stay refused; retried at the next start): ${(err as Error).message}`);
+    }
+  }
+
   async migrateGrantInstallations(): Promise<void> {
     if (!this.appHostsReady) {
       console.warn('[AppManager] grant installation migration waits for the App Host migration: app grants from before 5-main do not count until it ran');

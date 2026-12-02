@@ -36,7 +36,7 @@ import { AppHostLifecycle } from '../app-hosts/lifecycle.js';
 import { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { MaintenanceStarter } from '../app-manager/maintenance.js';
 import { createBuildService, runtimeBuilder, serveState, toolchainMirrorBin } from '../builds/index.js';
 import type { AppManagerModules } from '../app-manager/facadeModules.js';
@@ -71,6 +71,7 @@ import { OS_SCOPE } from '../auth/types.js';
 import { toolBinaryName, toolsGrant } from '../capabilities/tool-allowlist.js';
 import { CredentialVault } from '../context/CredentialVault.js';
 import { securityPolicyValue } from '../security/options.js';
+import { createExecutionSealPort, migrateExecutionSeals, EXECUTION_SEAL_AUDIT_ACTIONS, type ExecutionSealPort } from '../security/installationSeal.js';
 import type { ApprovalRequester } from '../approvals/types.js';
 import type { ResolverPorts, SetupActor } from '../setup/contracts.js';
 import type { HomeEnvironmentPort, ResolverPortsQuery, SetupEngine } from '../setup/ports.js';
@@ -237,13 +238,27 @@ async function initializeSecurityPolicyOnce(svc: AuthServices): Promise<void> {
   }
 }
 
+/**
+ * D117 R4 (owner: runAs sealing): the one execution seal port, over identity.key and the
+ * generation high-water marks beside it (`<data>/aura/secrets/installation-seals/`, never Valkey).
+ */
+let sealPort: ExecutionSealPort | null = null;
+export function installationSealPort(): ExecutionSealPort {
+  if (!sealPort) {
+    const keyFile = defaultIdentityKeyFile();
+    sealPort = createExecutionSealPort(keyFile, join(dirname(keyFile), 'installation-seals'));
+  }
+  return sealPort;
+}
+
 /** The App Host registry, lifecycle and guard on the central Valkey. Constructing never connects. */
 export function createAppHostServices(): AppHostServices {
   const guard = new ManifestHostGuard();
   const svc: AppHostServices = {
     guard,
     manifestHostNames: () => [],
-    registry: createAppHostRegistry(() => defaultRedis(), { reservedNames: () => svc.manifestHostNames() }),
+    // D117 R4: every write of runAs/execution/typeReview is sealed (installationSeal.ts).
+    registry: createAppHostRegistry(() => defaultRedis(), { reservedNames: () => svc.manifestHostNames(), executionSeal: installationSealPort() }),
     lifecycle: null as unknown as AppHostLifecycle,
   };
   // Grants follow the installation (lifecycle.ts, Hotfix 2 S1). GrantStore holds no state
@@ -612,6 +627,26 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     },
     installRecovery: opts.installRecovery ?? null,
     pullCredential: opts.pullCredential ?? null,
+    // D117 R4 (owner: runAs sealing): the one-time seal migration, every boot (idempotent).
+    executionSealMigration: async ({ appIds, registry, audit }) => {
+      const keyFile = defaultIdentityKeyFile();
+      const rows = await migrateExecutionSeals({
+        identityKeyFile: keyFile, generationsDir: join(dirname(keyFile), 'installation-seals'), port: installationSealPort(),
+        records: {
+          list: async () => (await Promise.all([...new Set(appIds)].map((id) => registry.listInstallations(id)))).flat(),
+          sealExecution: (id, expect) => registry.sealExecution(id, expect),
+        },
+        audit: (row) => audit.record({
+          by: { kind: 'system' }, action: EXECUTION_SEAL_AUDIT_ACTIONS.sealed, target: `installation:${row.installationId}`,
+          detail: { appId: row.appId, installationId: row.installationId, runAs: row.runAs, source: 'migration' },
+        }),
+      });
+      const count = (o: string) => rows.filter((r) => r.outcome === o).length;
+      if (count('sealed-now') || count('refused') || count('system-pending')) {
+        console.log(`[AppManager] execution seals: ${count('sealed-now')} sealed now, ${count('kept')} kept, ${count('system-pending')} system (owner decision pending), ${count('refused')} refused until \`aura admin apps run-as\``);
+      }
+      for (const r of rows.filter((x) => x.outcome === 'refused')) console.warn(`[AppManager] ${r.appId}: execution identity ${r.problem ?? r.state}: refused until the owner confirms it (aura admin apps run-as ${r.appId} app|root)`);
+    },
     sources: {
       effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint,
       secret: (key) => new ContextStore(dataDir).get(key),
@@ -729,6 +764,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     },
     homes: lifecycle.homes, identities: lifecycle.identities, context: lifecycle.context, auth: () => auth(),
     dataDir,
+    executionSeal: installationSealPort(),
   });
   const execBridge = new ExecBridge({
     instance: (id) => lifecycle.getInstance(id),

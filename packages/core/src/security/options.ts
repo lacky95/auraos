@@ -334,7 +334,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     description: 'How an installed app\'s processes run. app: as the installation\'s own app identity (uid 200000+), with no '
       + 'capabilities and no-new-privileges; its data is owned by that identity and its source stays root-owned. root: as before. '
       + 'Installations recorded before 5-apps run as root; new installations start as app (built-in apps stay root until the owner '
-      + 'flips them). A failed app start is never retried as root. Changed per app with `aura admin apps run-as <app> app|root`; '
+      + 'flips them). A failed app start is never retried as root. Sealed per installation (R4, inv.runas-sealed): a missing, '
+      + 'tampered or replayed seal refuses the start. Changed per app with `aura admin apps run-as <app> app|root`; '
       + '`aura admin apps privileges` is the review (Phase 5, P5-3).',
     type: 'record', default: null, source: 'record', record: `${APP_INSTALLATION_KEY_DOC} runAs`, restartRequired: false, change: 'fresh',
     since: '2026-11-26', phase: '5 (P5-3)',
@@ -609,6 +610,19 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'until those apps get dedicated routes. The owner reads every key. An invariant: listed here, never toggled.',
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.4)',
+  },
+  {
+    id: 'inv.runas-sealed', class: 'invariant', decisions: ['D117 R4', 'P5-3'],
+    title: 'An app\'s execution identity is sealed, never defaulted to root',
+    description: 'Each installation\'s execution identity (runAs, its approved root request and its type review) is sealed '
+      + 'on its record with the system identity key, at a generation only moving up. A missing, tampered (e.g. a Valkey write '
+      + 'app -> root), replayed or unverifiable seal refuses the start (app-identity-unsealed), never runs it as root, and is '
+      + 'audited; the owner confirms the identity with `aura admin apps run-as <app> app|root` (password), which re-seals it. '
+      + 'The R4 migration seals only explicit, valid identities. Built-in system apps: sealed by the owner\'s run-as, or by '
+      + 'the release once the owner decision on their shipped declaration is in (until then they keep today\'s identity). '
+      + 'An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117, owner runAs sealing)',
   },
   {
     id: 'inv.ordinary-session-no-app-credential', class: 'invariant', decisions: ['D116 R-A', 'D79', 'D117'],

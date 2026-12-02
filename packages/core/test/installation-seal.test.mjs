@@ -133,3 +133,44 @@ test('migration inventory: seals only explicit valid identities; missing and amb
   assert.match(canonicalExecution(rec(), 1), /"aura-installation-execution",1,"inst-1"/);
   assert.ok(!readFileSync(key, 'utf8').includes('aura-installation-execution'), 'nothing written into the key');
 });
+
+// @security-test inv.runas-sealed
+test('D117 R4 migration: seals only explicit valid identities, keeps the originals, reports legacy/ambiguous; system ones wait for the owner decision', async () => {
+  const { migrateExecutionSeals, createExecutionSealPort } = await import('../dist/security/installationSeal.js');
+  const d = dir();
+  const key = join(d, 'identity.key');
+  const gens = join(d, 'installation-seals');
+  const port = createExecutionSealPort(key, gens);
+  const store = new Map([
+    ['a', { installationId: 'a', appId: 'org.app', runAs: 'app', scope: 'user', source: { kind: 'oci' }, state: 'active' }],
+    ['b', { installationId: 'b', appId: 'org.approved', runAs: 'root', execution: { runAs: 'root', digest: 'sha256:' + 'a'.repeat(64) }, scope: 'user', source: { kind: 'oci' }, state: 'active' }],
+    ['c', { installationId: 'c', appId: 'org.legacy', scope: 'user', source: { kind: 'oci' }, state: 'active' }],
+    ['d', { installationId: 'd', appId: 'org.unapproved', runAs: 'root', scope: 'global', source: { kind: 'oci' }, state: 'active' }],
+    ['e', { installationId: 'e', appId: 'com.aura.settings', runAs: 'root', scope: 'system', source: { kind: 'system' }, state: 'active' }],
+    ['f', { installationId: 'f', appId: 'org.gone', runAs: 'app', scope: 'user', source: { kind: 'oci' }, state: 'retired' }],
+  ]);
+  const records = {
+    list: async () => [...store.values()],
+    sealExecution: async (id, expect) => {
+      const r = store.get(id);
+      if (r.executionSeal || r.runAs !== expect.runAs) return { ok: false, installation: r };
+      const next = { ...r, executionSeal: port.seal(r) };
+      store.set(id, next); port.committed(next);
+      return { ok: true, installation: next };
+    },
+  };
+  const audited = [];
+  const dry = await migrateExecutionSeals({ identityKeyFile: key, generationsDir: gens, records, port, dryRun: true });
+  assert.ok(![...store.values()].some((r) => r.executionSeal), 'the inventory writes nothing');
+  const rows = await migrateExecutionSeals({ identityKeyFile: key, generationsDir: gens, records, port, audit: async (r) => { audited.push(r.installationId); }, now: () => 7 });
+  assert.deepEqual(dry.map((r) => [r.installationId, r.outcome]), rows.map((r) => [r.installationId, r.outcome]));
+  assert.deepEqual(rows.map((r) => [r.installationId, r.outcome]),
+    [['a', 'sealed-now'], ['b', 'sealed-now'], ['c', 'refused'], ['d', 'refused'], ['e', 'system-pending']], 'retired ones are left out');
+  assert.deepEqual(audited, ['a', 'b']);
+  assert.equal(port.verify(store.get('a')).ok, true);
+  assert.equal(port.verify(store.get('c')).ok, false, 'legacy stays refused: never a trusted root');
+  const journal = JSON.parse(readFileSync(join(gens, 'migration-7.json'), 'utf8'));
+  assert.deepEqual(journal.map((r) => r.installationId), ['a', 'b'], 'the originals of what it sealed');
+  const again = await migrateExecutionSeals({ identityKeyFile: key, generationsDir: gens, records, port, now: () => 8 });
+  assert.deepEqual(again.filter((r) => r.outcome === 'kept').map((r) => r.installationId), ['a', 'b'], 'idempotent');
+});

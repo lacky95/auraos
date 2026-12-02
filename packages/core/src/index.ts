@@ -146,6 +146,9 @@ export { type HomePlanInstance, type HomePlanReport, homePlan } from './homes/pl
 export { bootSystem, getSystem, restartKernel, shutdownSystem, announceShutdown, compositionFromEnv, reidentifyData, SHUTDOWN_BUDGET_MS, SHUTDOWN_HOOKS_MS } from './system/bootstrap.js';
 export type * from './system/types.js';
 import { composeKernel } from './system/compose.js';
+// D117 R4 (owner: runAs sealing): the one execution seal port, for the run-as recovery route.
+export { installationSealPort } from './system/compose.js';
+export { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS } from './security/index.js';
 composeKernel();
 // Phase 6 Stage 1b (6B.0, D108 A3): the frozen maintenance-start / updateInstance contract (stream M implements it).
 export { MAINTENANCE_REASONS } from './app-manager/maintenance.js';

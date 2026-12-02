@@ -59,6 +59,8 @@ let records: Map<string, core.AppInstallation>;
 let steps: string[];
 let applyFails: boolean | 'changed';
 let restoreSkips: string[];
+/** D117 R4: installations whose execution seal does not hold. */
+let unsealed: Set<string>;
 /** Apps registered without an installation record (`ensureInstallation` repairs them), and the ones it can't. */
 let missing: Set<string>;
 let unrepairable: Set<string>;
@@ -119,6 +121,7 @@ function deps(): RunAsDeps {
         return { ok: true, installation: next };
       },
     },
+    sealHolds: (i: core.AppInstallation) => !unsealed.has(i.installationId),
     rootPolicy: async () => rootPolicy,
     migration: {
       input: async (appId, runAs) => {
@@ -173,6 +176,7 @@ beforeEach(() => {
   steps = [];
   applyFails = false;
   restoreSkips = [];
+  unsealed = new Set();
   missing = new Set(['org.a.new']);
   unrepairable = new Set();
   rootPolicy = 'approve';
@@ -192,6 +196,24 @@ const req = (body: unknown, approval?: string) => ({
   cookies: {} as never,
 });
 const read = async (r: Response) => ({ status: r.status, body: await r.json() as Record<string, any> });
+
+// @security-test inv.runas-sealed
+test('D117 R4: run-as with the same identity re-confirms an unsealed or bad seal (owner, fresh): re-sealed and audited; a sealed one is a no-op', async () => {
+  const rec = records.get('i-rooted')!;
+  const same = rec.runAs ?? 'root';
+  const noop = await read(await postRunAs(req({ appId: 'org.a.rooted', runAs: same }), deps()));
+  assert.equal(noop.body.changed, false, 'a holding seal: nothing to do');
+  unsealed.add('i-rooted');
+  caller = SETTINGS;
+  const ask = await read(await postRunAs(req({ appId: 'org.a.rooted', runAs: same }), deps()));
+  assert.deepEqual([ask.status, ask.body.level], [202, 'fresh'], 'the re-confirmation is the owner\'s, with the password');
+  assert.match(ask.body.display.title, /Confirm org\.a\.rooted's execution identity/);
+  caller = OPERATOR;
+  const done = await read(await postRunAs(req({ appId: 'org.a.rooted', runAs: same }), deps()));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.ok(steps.includes(`flip ${same}`), 'the registry write re-seals it');
+  assert.equal(audits.at(-1)?.action, 'app.execution-sealed');
+});
 
 test('from Settings: a dry run first (changes nothing), then the flip of exactly that digest needs the owner\'s password (fresh)', async () => {
   caller = SETTINGS;

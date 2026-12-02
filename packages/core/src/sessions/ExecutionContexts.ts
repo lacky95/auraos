@@ -21,12 +21,13 @@ import { ownershipJournalPath } from '../identity/index.js';
 import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/index.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs } from '../identity/types.js';
-import type { AppRunAsMigration } from '../app-hosts/contracts.js';
+import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import type { RuntimeSessionInfo } from '../runtimes/ari.js';
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/index.js';
 import { infraEnvFor } from '../runtimes/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
+import { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS } from '../security/index.js';
 import type { SessionCaller, SessionContext } from './ExecBridge.js';
 import { seedHomeAs } from './homeSeed.js';
 import type { ExecutionContexts, InstallationRunAs, RunAsOwnership, SessionPorts } from './types.js';
@@ -57,6 +58,9 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
   private readonly context: SessionPorts['context'];
   private readonly auth: SessionPorts['auth'];
   private readonly dataDir: string;
+  private readonly executionSeal: SessionPorts['executionSeal'];
+  /** The stored records whose refusal was audited (once per record bytes, like onTampered). */
+  private readonly sealRefusalsAudited = new Set<string>();
 
   constructor(ports: SessionPorts) {
     this.lifecycle = ports.lifecycle;
@@ -66,6 +70,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     this.context = ports.context;
     this.auth = ports.auth;
     this.dataDir = ports.dataDir;
+    this.executionSeal = ports.executionSeal;
   }
 
   /**
@@ -291,13 +296,48 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
    * hiccuped.
    */
   async installationRunAs(appId: string): Promise<InstallationRunAs | null> {
+    const inst = await this.installationRecord(appId);
+    if (inst) this.verifyExecutionSeal(appId, inst);
+    return this.runAsView(inst);
+  }
+
+  /**
+   * D117 R4 (owner: runAs sealing): the one read point checks the record's execution seal; a
+   * missing, tampered, replayed or unverifiable one refuses (`app-identity-unsealed`, D105), never
+   * a root fallback, audited once per stored record. Not checked yet (owner decision pending,
+   * HANDS-OFF-STATE "System runAs option A"): an UNSEALED verified system installation (scope and
+   * source `system`), which keeps today's behaviour and is listed by the inventory as system-pending.
+   */
+  // @security-control app-run-as
+  // @security-control inv.runas-sealed
+  private verifyExecutionSeal(appId: string, inst: AppInstallation): void {
+    if (!this.executionSeal) return;
+    if (inst.executionSeal === undefined && inst.scope === 'system' && inst.source?.kind === 'system') return;
+    const v = this.executionSeal.verify(inst);
+    if (v.ok) return;
+    const stored = JSON.stringify(inst);
+    if (!this.sealRefusalsAudited.has(stored)) {
+      this.sealRefusalsAudited.add(stored);
+      console.warn(`[sessions] ${appId}: execution identity ${v.problem}: not started (app-identity-unsealed)`);
+      void Promise.resolve().then(() => this.auth().audit.record({
+        by: { kind: 'system' }, action: EXECUTION_SEAL_AUDIT_ACTIONS.refused, outcome: 'failed',
+        target: `installation:${inst.installationId}`, detail: { appId, installationId: inst.installationId, problem: v.problem },
+      })).catch(() => undefined);
+    }
+    throw new ExecutionSealError(appId, v.problem);
+  }
+
+  /** The installation record as stored, unchecked: the run-as recovery reads it (it is how a bad seal is repaired). */
+  private async installationRecord(appId: string): Promise<AppInstallation | null> {
     // An app discovered moments ago (scaffold, clone) gets its record from the
     // background sync; `ensureInstallation` records it now rather than fail the first start (D65).
-    let inst;
-    try { inst = (await this.catalog.ensureInstallation(appId)).installation; }
+    try { return (await this.catalog.ensureInstallation(appId)).installation ?? null; }
     catch (err) {
       throw new Error(`${appId}: its installation record can't be read (${(err as Error).message}); not started, since how it runs is unknown`);
     }
+  }
+
+  private runAsView(inst: AppInstallation | null): InstallationRunAs | null {
     return inst ? {
       installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
       ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
@@ -318,7 +358,8 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
     const manifest = this.catalog.getManifest(appId);
     if (!manifest) throw new Error(`unknown app: ${appId}`);
     if (isUserEnvironment({ appId })) throw new Error(`${appId}: its instances run as their user (stream T); run-as does not apply`);
-    const installation = await this.installationRunAs(appId);
+    // The recovery's own input: the record as stored (a bad seal is what the owner's run-as repairs).
+    const installation = this.runAsView(await this.installationRecord(appId));
     if (!installation) throw new HomeDeniedError('installation-unresolved', `${appId} has no recorded installation`);
     const current = installation.runAs ?? 'root';
     const appIdentity = await this.identities.identityFor({ appId, installationId: installation.installationId, runAs: 'app' });

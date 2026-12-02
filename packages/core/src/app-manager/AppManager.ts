@@ -277,6 +277,8 @@ export class AppManager {
     await this.catalog.migrateAppHosts();
     // S1: app grants pinned to their installation, before the Context migration grants more.
     await this.catalog.migrateGrantInstallations();
+    // D117 R4: before any start, the explicit execution identities are sealed (the rest refuses until the owner's run-as).
+    await this.catalog.migrateExecutionSeals();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
     // D117.5 (RQ1): with an owner, the Runtime Settings record exists from here on; a later deletion fails closed (container only).
     await this.lifecycle.initializeRuntimeSettingsOnce('boot');
