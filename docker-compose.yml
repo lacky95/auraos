@@ -128,6 +128,11 @@ services:
       - SYS_PTRACE
     security_opt:
       - seccomp:unconfined
+      # SELinux (labelling Docker): the shell holds the Docker socket (host root already, see above), and a labelled
+      # container_t may not write the socket (vm7 AVC: container_t -> container_var_run_t sock_file write), so the
+      # shell runs unlabelled (spc_t), as a --privileged container would. Workloads stay labelled (container_t).
+      # Ignored where Docker does not label. docker-compose.no-proot.yml keeps it.
+      - label=disable
     # No dns: here (D94 O11): the shell uses Docker's resolver, which follows
     # the host's (corporate DNS, VPN, split DNS keep working). Servers and
     # search domains are set through the infrastructure config (network.dns),

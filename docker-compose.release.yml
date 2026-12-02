@@ -86,6 +86,9 @@ services:
       - SYS_PTRACE
     security_opt:
       - seccomp:unconfined
+      # SELinux (labelling Docker): the shell holds the Docker socket, which a labelled container_t may not write;
+      # it runs unlabelled (spc_t) like in docker-compose.yml. Workloads stay labelled. Ignored where Docker does not label.
+      - label=disable
     stdin_open: true
     tty: true
     networks:

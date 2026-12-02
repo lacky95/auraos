@@ -163,11 +163,22 @@ test('SELinux: only the checkout bind is relabelled (:z, shared, never :Z); no d
   for (const f of ['docker-compose.release.yml', 'docker-compose.no-proot.yml']) assert.doesNotMatch(readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, ''), /:[zZ]\b/, f);
 });
 
+test('SELinux: the shell (the Docker socket holder) runs unlabelled in every layout and with PRoot off; nothing else does', () => {
+  const body = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, '');
+  for (const f of ['docker-compose.yml', 'docker-compose.release.yml']) {
+    const c = body(f);
+    assert.match(c, /security_opt:\n\s+- seccomp:unconfined\n\s+- label=disable\n/, f);
+    assert.equal(c.match(/label=/g).length, 1, `${f}: only the shell's label=disable`);
+    assert.match(c, /\/var\/run\/docker\.sock:\/var\/run\/docker\.sock/, `${f}: it is the socket holder`);
+  }
+  assert.match(body('docker-compose.no-proot.yml'), /security_opt: !override\n\s+- label=disable\n/, 'PRoot off drops seccomp unconfined, keeps the label exception');
+});
+
 test('docker-compose.yml requires both values (a missing one refuses the start) and .env stays out of git', () => {
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /- "\$\{AURA_BIND:\?[^}]+\}:3000:3000"/);
   assert.match(compose, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:\?[^}]+\}"/);
   assert.doesNotMatch(compose, /AURA_USE_PROOT: "true"|"3000:3000"|AURA_BIND:-|AURA_PROOT_HOST:-/, 'no default');
-  assert.match(readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8'), /cap_add: !reset \[\]\n\s+security_opt: !reset \[\]/);
+  assert.match(readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8'), /cap_add: !reset \[\]\n(\s+#.*\n)*\s+security_opt: !override\n\s+- label=disable\n/);
   assert.match(readFileSync(join(ROOT, '.gitignore'), 'utf8'), /^\.env$/m);
 });
