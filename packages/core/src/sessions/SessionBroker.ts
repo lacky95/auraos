@@ -100,6 +100,8 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   if (!Number.isInteger(target.pid) || target.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the app container has no running init');
   if (spec.home.mode === 'private' && !spec.home.hostPath) throw new ExecBridgeError(409, 'home-denied', 'a private session has no Private Home');
   const root = spec.kind === 'root';
+  /* The approved root tab only (the consumed owner grant): the socket and F5 are keyed on it, never on kind alone. */
+  const rootTab = root && spec.rootTab === true;
   const env = { ...spec.env };
   if (root) env['PATH'] = `/run/aura-session/bin:${env['PATH'] ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}`;
   return {
@@ -118,7 +120,8 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
     tty: spec.tty,
     ...(spec.passwd !== undefined ? { passwd: spec.passwd } : {}),
     ...(spec.group !== undefined ? { group: spec.group } : {}),
-    ...(root && spec.dockerSocket ? { socket: DOCKER_SOCKET_PATH, ...(paths.dockerCli ? { dockerCli: paths.dockerCli } : {}) } : {}),
+    ...(rootTab ? { rootTab: true } : {}),
+    ...(rootTab && spec.dockerSocket ? { socket: DOCKER_SOCKET_PATH, ...(paths.dockerCli ? { dockerCli: paths.dockerCli } : {}) } : {}),
   };
 }
 

@@ -62,8 +62,12 @@ test('enterSpec: the kernel\'s spec and the engine\'s facts only; the socket is 
   assert.equal(user.homePath, '/data/aura/home/default');
   const smuggled = enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.equal(smuggled.socket, undefined, 'a user session never gets the socket, whatever the spec says');
-  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
-  assert.deepEqual([root.socket, root.dockerCli], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker']);
+  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, rootTab: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
+  assert.deepEqual([root.socket, root.dockerCli, root.rootTab], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker', true]);
+  // Review L1: kind root alone is not the approved root tab: no socket, no rootTab (so no F5) without the kernel's flag.
+  const rootNoGrant = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
+  assert.deepEqual([rootNoGrant.socket, rootNoGrant.dockerCli, rootNoGrant.rootTab], [undefined, undefined, undefined]);
+  assert.equal(enterSpec(spec({ rootTab: true }), { containerId: CID, pid: 4321 }).rootTab, undefined, 'never on a user session');
   assert.ok(root.env.includes('PATH=/run/aura-session/bin:/aura/my-tools:/usr/bin:/bin'));
   const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null } }), { containerId: CID, pid: 4321 });
   assert.equal(eph.homePath, undefined);
@@ -93,7 +97,7 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible selinux=app$/m,
     'a user session\'s procfs lists its own processes only: no other user\'s session (owner answer 1)');
-  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }));
+  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, rootTab: true }), { containerId: CID, pid: 4321 }));
   assert.equal(root.status, 0, root.stderr);
   assert.match(root.stdout, /kind=root .* socket=1 procfs=full selinux=broker$/m, 'a root tab sees its own Terminal');
   // M1: every end of a root session ends every process in its mount namespace (nothing it started keeps uid 0,
@@ -122,6 +126,9 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
     ['a user session with gid 0', { ...base, gid: 0 }],
     ['a user session with group 0', { ...base, groups: [1000, 0] }],
     ['the socket in a user session', { ...base, socket: '/var/run/docker.sock' }],
+    ['L1: the socket in a root session without the root-tab flag', { ...base, kind: 'root', uid: 0, gid: 0, groups: [], socket: '/var/run/docker.sock' }],
+    ['L1: the docker CLI without the root-tab flag', { ...base, kind: 'root', uid: 0, gid: 0, groups: [], dockerCli: '/data/aura/toolchain/bin/docker' }],
+    ['L1: the root-tab flag on a user session', { ...base, rootTab: true }],
     ['a root tab not as 0:0', { ...base, kind: 'root', uid: 1000 }],
     ['an app session with a Private Home', { ...base, kind: 'app' }],
     ['the App Home for a user', { ...base, home: 'app' }],
@@ -203,6 +210,7 @@ test('private: the user\'s uid/gid and Private Home, passwd with the user and th
   assert.ok(!/^node:/m.test(c.passwd), 'the owner\'s uid 1000 replaces the image\'s node');
   assert.deepEqual([c.env.HOME, c.env.USER, c.env.TMPDIR], ['/home/aura', 'alice', '/run/aura-session']);
   assert.equal(c.dockerSocket, undefined);
+  assert.equal(c.rootTab, undefined);
   const e = await m.ctx('ephemeral', OWNER);
   assert.deepEqual([e.kind, e.home.mode, e.home.hostPath, e.uid], ['user', 'ephemeral', null, 1000]);
 });
@@ -306,7 +314,12 @@ test('J.6: a root tab only in the user\'s own Terminal instance, with the socket
   await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
   const m = manager({ appId: 'com.aura.terminal', runAs: 'root' });
   const c = await m.ctx('private', { ...OWNER, root: true });
-  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.hostPath], ['root', 0, 0, true, join(m.dataDir, 'aura/home/default')]);
+  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.rootTab, c.home.hostPath], ['root', 0, 0, true, true, join(m.dataDir, 'aura/home/default')]);
+  // Review L1: only the consumed owner grant (caller.root) yields kind root, the socket and the root-tab flag.
+  for (const mode of ['private', 'ephemeral', 'app']) {
+    const o = await m.ctx(mode, OWNER).catch(() => null);
+    if (o) assert.deepEqual([o.kind === 'root', o.dockerSocket, o.rootTab], [false, undefined, undefined], mode);
+  }
 });
 
 // ─── J.7 ──────────────────────────────────────────────────────────────────

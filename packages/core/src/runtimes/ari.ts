@@ -129,6 +129,12 @@ export interface SessionSpec {
   group?: string;
   /** A root tab only: the Docker socket and CLI in the session's namespace (J.6). */
   dockerSocket?: boolean;
+  /**
+   * Set only where the kernel opens a root tab from the consumed owner root grant (`caller.root`, J.6). The
+   * socket and, on SELinux, the broker's context (F5) require it: another path that builds a `root` session
+   * gets neither.
+   */
+  rootTab?: true;
   /** The human user the session acts for (audit, the session table). */
   userId?: string;
 }

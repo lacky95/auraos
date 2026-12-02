@@ -184,7 +184,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
       const home = await this.homes.resolve({ ...homeReq, executionContext: 'user-environment' });
       return {
         kind: 'root', home: { mode: 'private', hostPath: home.hostPath }, uid: 0, gid: 0, groups: [],
-        env: { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, userId: user.userId,
+        env: { ...base, USER: 'root', LOGNAME: 'root', AURA_ROOT_SESSION: '1' }, dockerSocket: true, rootTab: true, userId: user.userId,
       };
     }
 

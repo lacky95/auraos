@@ -308,6 +308,7 @@ struct spec {
   gid_t groups[32];
   int ngroups;
   char **env, **argv;
+  int root_tab;             /* the approved root tab (the kernel's consumed owner grant, J.6): socket and F5 need it */
 };
 
 static int valid_hex_id(const char *s) {
@@ -367,7 +368,9 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->group = jstr(o, "group", 0);
   sp->socket = jstr(o, "socket", 0);
   sp->docker_cli = jstr(o, "dockerCli", 0);
-  if ((sp->socket || sp->docker_cli) && sp->kind != KIND_ROOT) { errno = 0; die("spec: the Docker socket is a root session's only"); }
+  sp->root_tab = jbool(o, "rootTab");
+  if (sp->root_tab && sp->kind != KIND_ROOT) { errno = 0; die("spec: rootTab is a root session's only"); }
+  if ((sp->socket || sp->docker_cli) && !sp->root_tab) { errno = 0; die("spec: the Docker socket is the approved root tab's only"); }
   if (sp->socket && !valid_abs_path(sp->socket)) jbad();
   if (sp->docker_cli && !valid_abs_path(sp->docker_cli)) jbad();
   sp->tty = jbool(o, "tty");
@@ -503,8 +506,10 @@ static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
  * the app's: the authorized host-operator root tab, which already holds the Docker socket (its grant is the owner's
  * fresh approval; the socket is host root). A labelled (container_t) process may not write the socket, so that tab
  * could not use what it was granted. Every other session (app, user, --home app/ephemeral, a root session WITHOUT the
- * socket) still takes the app's context; nothing is relabelled; the exception ends with the session's processes. */
-static int keeps_broker_label(const struct spec *sp) { return sp->kind == KIND_ROOT && sp->socket != NULL; }
+ * socket) still takes the app's context; nothing is relabelled; the exception ends with the session (every process in its
+ * mount namespace, M1). Keyed on the explicit root-tab flag the kernel sets only from the consumed owner grant (review
+ * L1), never on kind root alone. */
+static int keeps_broker_label(const struct spec *sp) { return sp->kind == KIND_ROOT && sp->root_tab && sp->socket != NULL; }
 
 static void pin(const struct spec *sp, struct pinned *pn) {
   memset(pn, 0, sizeof *pn);
