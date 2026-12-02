@@ -155,6 +155,14 @@ test('check: missing, invalid or inconsistent settings fail (PRoot off without t
   assert.equal(run(['check', '--dir', dir]).status, 0);
 });
 
+test('SELinux: only the checkout bind is relabelled (:z, shared, never :Z); no data, home or socket bind carries a label option', () => {
+  const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /^\s+- \.:\/workspace:z$/m);
+  const relabelled = compose.split('\n').filter((l) => /^\s+- [^#]*:[zZ](,|$)/.test(l) || /:Z\b/.test(l.replace(/#.*/, '')));
+  assert.deepEqual(relabelled.map((l) => l.trim()), ['- .:/workspace:z']);
+  for (const f of ['docker-compose.release.yml', 'docker-compose.no-proot.yml']) assert.doesNotMatch(readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, ''), /:[zZ]\b/, f);
+});
+
 test('docker-compose.yml requires both values (a missing one refuses the start) and .env stays out of git', () => {
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /- "\$\{AURA_BIND:\?[^}]+\}:3000:3000"/);
