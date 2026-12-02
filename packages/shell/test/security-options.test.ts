@@ -114,7 +114,7 @@ beforeEach(() => {
   // Its own marker and quarantine per test: a reconfirm completes initialization (D117.5), which must not leak.
   const own = mkdtempSync(join(tmpdir(), 'sec-opt-init-'));
   store = new core.SecurityPolicyStore({ identityKeyFile: keyFile, redis: () => kv.redis as never, onTampered: () => { tampered += 1; },
-    initializedFile: join(own, 'security-policy.initialized'), quarantineDir: join(own, 'quarantine') });
+    initializedFile: join(own, 'security-policy.initialized'), extInitializedFile: join(own, 'security-policy-ext.initialized'), quarantineDir: join(own, 'quarantine') });
   caller = SETTINGS;
   audits = [];
   env = {};
