@@ -66,6 +66,25 @@ change it.
   expires — wherever that happened (another tab, `aura approve` on the host). AuraOS never
   adds an "approved" or "denied" notification; the outcome is in the audit log.
 
+### A request that expired without a decision
+
+A request waits **10 minutes** for your decision (24 hours once on hold). When one expires
+undecided — pending or on hold — AuraOS leaves **one notification** about it, so you see what
+you missed:
+
+- It shows what the dialog showed: the title, the details, the high-risk items, the choices
+  that were offered (tools and expiry options), the verified requester and its app, the
+  action, the level, when it was asked and when it expired, and the requester's own words
+  under "in the requester's own words (not verified)". Never a password, a secret, a
+  payload or anything the dialog did not show; a diff or a requester's summary is only named.
+- It is **informational**: normal priority, you dismiss it, a locked screen shows only
+  "A request expired without a decision". It has no button that approves or reopens
+  anything. Nothing was approved; to do it, the requester has to ask again.
+- It replaces the request's on-hold notification. It comes exactly once per request, also
+  when the deadline passed while AuraOS was down (it appears after the restart).
+- An approval that was given but not used in time, and denied, withdrawn or used requests,
+  get no such notification.
+
 Once approved, the requester has **10 minutes** to use the approval, once, for exactly the
 request you saw. Before you approve, and again before the requester uses it, AuraOS checks
 that the request is still valid (the requesting app is still installed, running and not

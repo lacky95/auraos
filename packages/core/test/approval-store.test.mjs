@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 import { kvServer, createRedis } from '@aura/kv-store';
 import {
-  APPROVAL_CREATES_PER_MINUTE, APPROVAL_PENDING_KEY, APPROVAL_TTL_MS, FileSetupTickets, HOLD_TTL_MS, ValkeyApprovalStore,
+  APPROVAL_CREATES_PER_MINUTE, APPROVAL_PENDING_KEY, APPROVAL_TTL_MS, APPROVAL_UNSWEPT_KEEP_MS, FileSetupTickets, HOLD_TTL_MS, ValkeyApprovalStore,
   createSetupTicket, defaultSetupTicketDir, payloadHash, requesterAppId,
 } from '../dist/index.js';
 
@@ -275,4 +275,78 @@ test('D102: notice id on the record; deny keeps the owner feedback', async () =>
   assert.equal(d.record.feedback, 'not today');
   assert.equal(d.record.notice, 'ntf_abcdefghij', 'the shell removes the notice from it');
   assert.deepEqual(await store.setNotice(record.id, null), { ok: false, reason: 'wrong-state' });
+});
+
+// ── expiry notices (owner 2026-12-02) ───────────────────────────────────────
+
+const drain = async () => { const seen = []; await store.drainExpired(async (r) => { seen.push(r); }); return seen; };
+
+test('expired undecided: drainExpired hands each request out exactly once (listPending marks it)', async () => {
+  const { record } = await store.create(request());
+  assert.deepEqual(await drain(), [], 'nothing before the deadline');
+  clock += APPROVAL_TTL_MS;
+  assert.deepEqual(await drain(), [], 'not marked yet: listPending (the sweep) marks it');
+  assert.deepEqual(await store.listPending(), []);
+  const [r, ...rest] = await drain();
+  assert.equal(rest.length, 0);
+  assert.equal(r.id, record.id);
+  assert.equal(r.state, 'expired');
+  assert.deepEqual(r.display, DISPLAY);
+  assert.deepEqual(await drain(), [], 'once');
+  await store.listPending();
+  assert.deepEqual(await drain(), [], 'a second sweep does not announce it again');
+});
+
+test('expired undecided: a transition that finds it expired marks it too; a held request expires the same way', async () => {
+  const { record } = await store.create(request());
+  clock += APPROVAL_TTL_MS;
+  assert.deepEqual(await store.approve(record.id, OWNER), { ok: false, reason: 'expired' });
+  assert.deepEqual((await drain()).map((r) => r.id), [record.id]);
+
+  const h = await store.create(openReq());
+  await store.hold(h.record.id, OWNER);
+  await store.setNotice(h.record.id, 'ntf_abcdefghij');
+  clock += HOLD_TTL_MS;
+  await store.listPending();
+  const [held] = await drain();
+  assert.equal(held.id, h.record.id);
+  assert.equal(held.notice, 'ntf_abcdefghij', 'the hold notice id, so the shell replaces it');
+  assert.equal(typeof held.heldAt, 'number');
+});
+
+test('expired undecided only: approved-then-unused, denied, cancelled and consumed requests are never announced', async () => {
+  const a = await store.create(request());
+  await store.approve(a.record.id, OWNER);
+  clock += APPROVAL_TTL_MS;
+  assert.deepEqual(await store.consume(a.record.id, claim()), { ok: false, reason: 'expired' });
+  await store.listPending();
+  assert.deepEqual(await drain(), [], 'approved but not used');
+  const d = await store.create(request({ payloadHash: payloadHash({ n: 'd' }) }));
+  await store.deny(d.record.id, OWNER);
+  const c = await store.create(request({ payloadHash: payloadHash({ n: 'c' }) }));
+  await store.cancel(c.record.id, { kind: 'requester', requester: TERMINAL });
+  const u = await store.create(request({ payloadHash: payloadHash({ n: 'u' }) }));
+  await store.approve(u.record.id, OWNER);
+  await store.consume(u.record.id, claim({ payloadHash: payloadHash({ n: 'u' }) }));
+  clock += 2 * APPROVAL_TTL_MS;
+  await store.listPending();
+  for (const id of [d.record.id, c.record.id, u.record.id]) assert.deepEqual(await store.approve(id, OWNER), { ok: false, reason: 'wrong-state' });
+  assert.deepEqual(await drain(), [], 'denied, cancelled, consumed');
+});
+
+test('expired undecided: a failed announce is put back for the next drain', async () => {
+  const { record } = await store.create(request());
+  clock += APPROVAL_TTL_MS;
+  await store.listPending();
+  assert.equal(await store.drainExpired(async () => { throw new Error('notifications down'); }), 0);
+  assert.deepEqual((await drain()).map((r) => r.id), [record.id]);
+  assert.deepEqual(await drain(), []);
+});
+
+test('expired undecided: an unswept pending record outlives the 10-minute keep (the shell was down)', async () => {
+  const { record } = await store.create(request());
+  assert.ok(await redis.pttl(`approval:${record.id}`) > APPROVAL_TTL_MS + APPROVAL_UNSWEPT_KEEP_MS - 1000);
+  clock += APPROVAL_TTL_MS + 60 * 60 * 1000; // an hour past the deadline, nobody looked
+  await store.listPending();
+  assert.deepEqual((await drain()).map((r) => r.id), [record.id]);
 });

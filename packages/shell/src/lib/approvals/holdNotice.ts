@@ -15,9 +15,10 @@
  * of one or a payload (D56).
  *
  * It is removed, not turned into an outcome notice, when the request is
- * approved, denied, cancelled or expires (D102); the sweeper removes it at the
- * deadline even if the shell was down, and `reconcileHoldNotices` removes any
- * left over at boot.
+ * approved, denied or cancelled (D102). When it expires undecided, the expiry
+ * notice (expiryNotice.ts, owner 2026-12-02) replaces it: the shell's expiry
+ * sweep removes it and posts that one, also after the shell was down, and
+ * `reconcileHoldNotices` removes any left over at boot.
  */
 import * as core from '@aura/core';
 import type { ApprovalRecord } from '@aura/core';
