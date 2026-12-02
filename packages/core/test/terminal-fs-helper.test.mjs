@@ -294,7 +294,7 @@ test('Stage A review F7: a replacing move approved with nothing at the target ne
   ok(fs(h, { op: 'write', intent: 'create', path: '~/a', data: 'a' }));
   const mp = ok(fs(h, { op: 'move', from: '~/a', to: '~/b', replace: true, plan: true }));
   assert.equal(mp.replaced, undefined);
-  writeFileSync(own(join(h, 'b')), 'appeared');
+  writeFileSync(join(h, 'b'), 'appeared'); own(join(h, 'b'));
   err(fs(h, { op: 'move', from: '~/a', to: '~/b', replace: true, expect: mp }), 'stale');
   assert.equal(readFileSync(join(h, 'b'), 'utf8'), 'appeared');
 });
@@ -302,11 +302,11 @@ test('Stage A review F7: a replacing move approved with nothing at the target ne
 test('Stage A review F10: stale temp files of a killed helper are swept before a new one; fresh ones and others are kept', { skip }, () => {
   const h = home();
   ok(fs(h, { op: 'write', intent: 'create', path: '~/e', data: '1' }));
-  const old = own(join(h, '.aura-fs-0123456789abcdef.tmp')); writeFileSync(old, 'x');
+  const old = join(h, '.aura-fs-0123456789abcdef.tmp'); writeFileSync(old, 'x'); own(old);
   const past = new Date(Date.now() - 3600_000);
   utimesSync(old, past, past);
-  const fresh = own(join(h, '.aura-fs-fedcba9876543210.tmp')); writeFileSync(fresh, 'y');
-  const other = own(join(h, '.aura-fs-notatempfile.tmp')); writeFileSync(other, 'z'); utimesSync(other, past, past);
+  const fresh = join(h, '.aura-fs-fedcba9876543210.tmp'); writeFileSync(fresh, 'y'); own(fresh);
+  const other = join(h, '.aura-fs-notatempfile.tmp'); writeFileSync(other, 'z'); own(other); utimesSync(other, past, past);
   ok(fs(h, { op: 'write', intent: 'edit', path: '~/e', data: '2', expectedRev: sha('1') }));
   assert.equal(existsSync(old), false, 'swept');
   assert.equal(existsSync(fresh), true, 'younger than 10 minutes: kept');
