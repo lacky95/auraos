@@ -122,10 +122,8 @@ if [ -f /data/aura/infra/config.yaml ]; then
     . /etc/aura/infra/env.sh
     infra_links on
     # pnpm reads no global npmrc: the boot's install uses the rendered one as
-    # its user config, unless the master has its own user config (that wins;
-    # npm names where it is, D96 P3: the file belongs to the tool).
-    _user_npmrc=$(npm config get userconfig 2>/dev/null || true)
-    if [ -f /etc/aura/infra/npmrc ] && { [ -z "$_user_npmrc" ] || [ ! -f "$_user_npmrc" ]; }; then INFRA_NPMRC=/etc/aura/infra/npmrc; fi
+    # its user config, unless the master has its own ~/.npmrc (that wins).
+    if [ -f /etc/aura/infra/npmrc ] && [ ! -f "$HOME/.npmrc" ]; then INFRA_NPMRC=/etc/aura/infra/npmrc; fi
   else
     echo '[aura] boot: the infrastructure config was not applied (see above): the shell starts without it — aura admin infra doctor' | tee -a "$LOG"
   fi

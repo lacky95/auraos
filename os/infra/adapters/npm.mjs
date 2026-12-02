@@ -25,7 +25,7 @@ export function render(cfg, view) {
   const p = cfg.network?.proxy;
   const corp = corporateCas(cfg, view.files);
   if (!r && !p && !corp) return {};
-  const lines = ['# AuraOS infrastructure configuration (D94): global layer, managed. The user\'s and a project\'s npmrc win.'];
+  const lines = ['# AuraOS infrastructure configuration (D94): global layer, managed. ~/.npmrc and a project .npmrc win.'];
   const env = { NPM_CONFIG_GLOBALCONFIG: `${view.root}/npmrc` };
   if (r) {
     lines.push(`registry=${r.url}`);

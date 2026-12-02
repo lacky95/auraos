@@ -76,9 +76,7 @@ export function unprivilegedPnpm(toolsDir: string, env: NodeJS.ProcessEnv = proc
   const copy = join(toolsDir, `pnpm-${version}`);
   const entry = join(copy, 'bin', 'pnpm.mjs');
   if (existsSync(entry)) return entry;
-  // corepack's cache, as the image pins it (Dockerfile ENV COREPACK_HOME); without it there is no known pnpm.
-  const home = env['COREPACK_HOME'];
-  if (!home) return null;
+  const home = env['COREPACK_HOME'] ?? join(env['HOME'] ?? '/root', '.cache', 'node', 'corepack');
   const source = join(home, 'v1', 'pnpm', version);
   if (!existsSync(join(source, 'bin', 'pnpm.mjs'))) return null;
   const staging = `${copy}.tmp-${process.pid}`;
