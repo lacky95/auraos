@@ -234,6 +234,18 @@ function checkArgv(argv: unknown, what: string): string[] {
 const dimension = (v: unknown, fallback: number): number =>
   Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 1000 ? v as number : fallback;
 
+/** D115 §3.11: the Terminal session claim {id, proof} of an interactive jump or a reattach (validated shape only). */
+function terminalSessionOf(f: Record<string, unknown>): { id: string; proof: string } | undefined {
+  const ts = f['terminalSession'];
+  if (ts === undefined) return undefined;
+  const t = (ts && typeof ts === 'object' ? ts : {}) as Record<string, unknown>;
+  if ((f['kind'] !== 'jump' && f['kind'] !== 'attach') || typeof t['id'] !== 'string' || typeof t['proof'] !== 'string'
+    || !/^[A-Za-z0-9_.:@#-]{1,256}$/.test(t['id']) || !/^[A-Za-z0-9_-]{1,200}$/.test(t['proof'])) {
+    throw bad('terminalSession: {id, proof} of the Terminal session, for an interactive jump or reattach');
+  }
+  return { id: t['id'], proof: t['proof'] };
+}
+
 /** Validate a session's first frame (`{op:'open', …}`). */
 export function parseSessionOpen(frame: unknown): SessionOpen {
   if (!frame || typeof frame !== 'object' || (frame as { op?: unknown }).op !== 'open') throw bad('the first frame must be {op:"open", …}');
@@ -243,7 +255,9 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
     if (typeof f['session'] !== 'string' || !SESSION_ID.test(f['session'])) throw bad('attach needs a session id');
     for (const k of ['argv', 'home', 'cwd', 'sidecar', 'root', 'detach']) if (f[k] !== undefined) throw bad(`attach takes no ${k}`);
     if (f['tty'] !== true) throw bad('attach is a terminal session (tty)');
-    return { kind: 'attach', session: f['session'], tty: true, cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24), env: {} };
+    // ED-2: a reattach names the Terminal session that attaches it, like a jump (attested by the shell).
+    const terminalSession = terminalSessionOf(f);
+    return { kind: 'attach', session: f['session'], tty: true, cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24), env: {}, ...(terminalSession ? { terminalSession } : {}) };
   }
   if (f['kind'] !== 'jump' && f['kind'] !== 'exec') throw bad('kind must be jump, exec or attach');
   if (f['session'] !== undefined) throw bad('session: attach only');
@@ -265,16 +279,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined)) {
     throw bad('root: a root grant, into the instance itself (or the master), never a sidecar');
   }
-  let terminalSession: { id: string; proof: string } | undefined;
-  const ts = f['terminalSession'];
-  if (ts !== undefined) {
-    const t = (ts && typeof ts === 'object' ? ts : {}) as Record<string, unknown>;
-    if ((f['kind'] !== 'jump' && f['kind'] !== 'attach') || typeof t['id'] !== 'string' || typeof t['proof'] !== 'string'
-      || !/^[A-Za-z0-9_.:@#-]{1,256}$/.test(t['id']) || !/^[A-Za-z0-9_-]{1,200}$/.test(t['proof'])) {
-      throw bad('terminalSession: {id, proof} of the Terminal session, for an interactive jump or reattach');
-    }
-    terminalSession = { id: t['id'], proof: t['proof'] };
-  }
+  const terminalSession = terminalSessionOf(f);
   const env: Record<string, string> = {};
   const rawEnv = (f['env'] && typeof f['env'] === 'object' ? f['env'] : {}) as Record<string, unknown>;
   for (const key of SESSION_ENV) {
