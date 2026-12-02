@@ -34,7 +34,8 @@ import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { getAppHostServices, installAppHostServicesFactory, type AppHostServices } from '../app-hosts/services.js';
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
-import { AppHostLifecycle, systemIdentityAt } from '../app-hosts/lifecycle.js';
+import { AppHostLifecycle } from '../app-hosts/lifecycle.js';
+import { systemIdentityAt } from '../security/systemIdentity.js';
 import { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
 import { existsSync } from 'node:fs';

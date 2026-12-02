@@ -23,7 +23,7 @@ import { sameAppSource, type AppHostStore } from './AppHostRegistry.js';
 import { manifestHostClaim, type ManifestHostGuard } from './manifestHostGuard.js';
 import { isProtectedHostName } from '../types/hostRules.js';
 import { newInstallationRunAs, type AppRunAs } from '../identity/types.js';
-import { SystemIdentitySchema } from '../types/manifest.js';
+import { systemIdentityAt } from '../security/systemIdentity.js';
 import { ownerUserId } from '../auth/owner.js';
 import { appSourceFingerprint } from './sourceFingerprint.js';
 export { appSourceFingerprint };
@@ -36,22 +36,11 @@ export interface AppIdentityFacts {
   source: AppSourceFingerprint;
   /**
    * D117 R4 (owner 2026-12-02 §1): a system-scope app's shipped `systemIdentity.runAs`
-   * (`systemIdentityAt`); a new system installation is recorded with it. Ignored in every other scope.
+   * (`security/systemIdentity.ts` `systemIdentityAt`); a new system installation is recorded with it. Ignored in every other scope.
    */
   systemIdentity?: AppRunAs | null;
 }
 
-/**
- * The execution identity a manifest file in the system apps dir declares (`systemIdentity`,
- * schema-checked), or null: none, invalid or unreadable (never a default).
- */
-export function systemIdentityAt(manifestPath: string): AppRunAs | null {
-  try {
-    const m = JSON.parse(readFileSync(manifestPath, 'utf-8')) as { systemIdentity?: unknown };
-    const r = SystemIdentitySchema.safeParse(m.systemIdentity);
-    return r.success ? r.data.runAs : null;
-  } catch { return null; }
-}
 
 /** May an install take over what a previous installation left behind? */
 export type AppRestoreCheck =

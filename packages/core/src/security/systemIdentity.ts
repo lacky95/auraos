@@ -16,6 +16,7 @@
  * authorized transition is the owner's `aura admin apps run-as <app> app|root` (fresh password),
  * which re-seals at the next generation. Pure, a leaf: no runtime import of another core module.
  */
+import { readFileSync } from 'node:fs';
 import type { AuraErrorBody } from '../errors/contracts.js';
 
 export type SystemIdentityRunAs = 'root' | 'app';
@@ -76,4 +77,24 @@ export function declaredSystemIdentity(manifest: SystemIdentityManifest | null |
   if (!manifest || !isVerifiedSystemInstallation(rec)) return null;
   const runAs = manifest.systemIdentity?.runAs;
   return runAs === 'root' || runAs === 'app' ? runAs : null;
+}
+
+/** Whether a value is a valid declaration (the same rule as `types/manifest.ts` SystemIdentitySchema; strict). */
+export function isSystemIdentityDeclaration(v: unknown): v is { runAs: SystemIdentityRunAs; reason: string } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  const reason = typeof o['reason'] === 'string' ? o['reason'].trim() : '';
+  return Object.keys(o).every((k) => k === 'runAs' || k === 'reason')
+    && (o['runAs'] === 'root' || o['runAs'] === 'app') && reason.length >= 1 && reason.length <= 300;
+}
+
+/**
+ * The execution identity a manifest file in the system apps dir declares, or null: none, invalid or
+ * unreadable (never a default). The boot migration and the catalog read the shipped file with it.
+ */
+export function systemIdentityAt(manifestPath: string): SystemIdentityRunAs | null {
+  try {
+    const m = JSON.parse(readFileSync(manifestPath, 'utf-8')) as { systemIdentity?: unknown };
+    return isSystemIdentityDeclaration(m.systemIdentity) ? m.systemIdentity.runAs : null;
+  } catch { return null; }
 }

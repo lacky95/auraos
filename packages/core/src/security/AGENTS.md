@@ -19,7 +19,7 @@ Read `packages/core/AGENTS.md` first. This module is the one list of AuraOS's se
 
 ## Installation execution seal (R4, `installationSeal.ts`, `inv.runas-sealed`)
 
-runAs, the approved root request and typeReview are sealed on the installation record (purpose `installation-execution`, generation high-water beside identity.key). Only AppHostRegistry writes it (port from `system/compose.ts`, same CAS as the fields); only `sessions/ExecutionContexts.installationRunAs` checks it (refusal `app-identity-unsealed`, D105). Recovery = the owner's `aura admin apps run-as`. Built-in system apps (owner 2026-12-02 §1): `systemIdentity.ts` — the shipped manifest's system-only `systemIdentity` is sealed once for a verified system installation (scope + source `system`); none declared = refused (`undeclared`); a later different declaration = `identity-transition-required`, seal kept; any other scope declaring it is refused (`system-identity-not-allowed`: catalog load, installer, `aura dev validate`).
+runAs, the approved root request and typeReview are sealed on the installation record (purpose `installation-execution`, generation high-water beside identity.key). Only AppHostRegistry writes it (port from `system/compose.ts`, same CAS as the fields); only `sessions/ExecutionContexts.installationRunAs` checks it (refusal `app-identity-unsealed`, D105). Recovery = the owner's `aura admin apps run-as`. System apps: `systemIdentity.ts` (owner 2026-12-02 §1).
 
 ## Annotations (linking the registry to code and tests)
 

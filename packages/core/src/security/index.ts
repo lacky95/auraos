@@ -11,6 +11,6 @@ export {
 } from './installationSeal.js';
 // D117 R4 (owner 2026-12-02 §1): the system-only execution identity declaration of built-in system apps.
 export {
-  systemIdentityRefusal, declaredSystemIdentity, declaresSystemIdentity, isVerifiedSystemInstallation, SYSTEM_IDENTITY_FIELD,
+  systemIdentityRefusal, declaredSystemIdentity, declaresSystemIdentity, systemIdentityAt, isSystemIdentityDeclaration, isVerifiedSystemInstallation, SYSTEM_IDENTITY_FIELD,
   type SystemIdentityRunAs, type SystemIdentityManifest, type SystemIdentityInstallation,
 } from './systemIdentity.js';

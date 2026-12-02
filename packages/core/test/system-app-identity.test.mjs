@@ -11,12 +11,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  declaredSystemIdentity, isVerifiedSystemInstallation, systemIdentityRefusal,
+  declaredSystemIdentity, isSystemIdentityDeclaration, isVerifiedSystemInstallation, systemIdentityAt, systemIdentityRefusal,
 } from '../dist/security/systemIdentity.js';
 import { createExecutionSealPort, migrateExecutionSeals, executionSealRefusal } from '../dist/security/installationSeal.js';
 import { AppManifestSchema, SystemIdentitySchema } from '../dist/types/manifest.js';
 import { newInstallationRunAs } from '../dist/identity/types.js';
-import { systemIdentityAt } from '../dist/app-hosts/lifecycle.js';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const DECL = { runAs: 'root', reason: 'kept for the alpha' };
@@ -53,9 +52,11 @@ test('a declaration is honoured only for a verified system installation (scope A
 test('schema: systemIdentity is strict (runAs root|app, a reason, no other key)', () => {
   assert.equal(SystemIdentitySchema.safeParse(DECL).success, true);
   assert.equal(SystemIdentitySchema.safeParse({ runAs: 'app', reason: 'x' }).success, true);
-  for (const bad of [{ runAs: 'root' }, { runAs: 'user', reason: 'x' }, { runAs: 'root', reason: ' ' }, { ...DECL, privileged: true }]) {
+  for (const bad of [{ runAs: 'root' }, { runAs: 'user', reason: 'x' }, { runAs: 'root', reason: ' ' }, { ...DECL, privileged: true }, { runAs: 'root', reason: 'x'.repeat(301) }, null, []]) {
     assert.equal(SystemIdentitySchema.safeParse(bad).success, false, JSON.stringify(bad));
+    assert.equal(isSystemIdentityDeclaration(bad), false, `the leaf rule matches the schema: ${JSON.stringify(bad)}`);
   }
+  assert.equal(isSystemIdentityDeclaration(DECL), true);
   const parsed = AppManifestSchema.safeParse({ id: 'com.aura.settings', name: 'S', version: '1.0.0', systemIdentity: DECL });
   assert.equal(parsed.success, true);
   assert.deepEqual(parsed.data.systemIdentity, DECL);

@@ -20,7 +20,7 @@ import type { AuthServices } from '../auth/services.js';
 import type { ExecutionMigrationRow } from '../security/installationSeal.js';
 import type { AppInstallation, AppSourceFingerprint } from '../app-hosts/contracts.js';
 import type { AppHostServices } from '../app-hosts/services.js';
-import { systemIdentityAt } from '../app-hosts/index.js';
+import { systemIdentityAt } from '../security/systemIdentity.js';
 import type { InstallOrigin } from '../nexus/RegistryAuth.js';
 import type { SourceModeInfo } from '../nexus/AppSource.js';
 import type { PullCredential } from '../nexus/types.js';
