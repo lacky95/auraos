@@ -238,7 +238,7 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     action: 'admin.change', payload: { securityOption: option.id, value }, level: option.change,
     title: `${option.title}: ${show(before.value)} → ${show(value)}`,
     details: option.id === core.ACCESS_ENFORCE_OPTION && value !== 'enforce'
-      ? [ACCESS_POLICY_OFF_WARNING(value), option.description]
+      ? [ACCESS_POLICY_OFF_WARNING(String(value)), option.description]
       : [option.description],
   });
   if (actor instanceof Response) return actor;

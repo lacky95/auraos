@@ -57,6 +57,7 @@ export interface AuthAudit {
     action: string;
     target?: string;
     outcome?: 'ok' | 'denied' | 'failed';
+    detail?: Record<string, unknown>;
   }): Promise<unknown>;
 }
 

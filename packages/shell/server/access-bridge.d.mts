@@ -45,3 +45,5 @@ export function relayClaimOf(call: {
 }): string | null;
 /** I.2 (D82): the user an instance belongs to; null for an unknown one or an unclaimed pool member. */
 export function instanceOwnerOf(instanceId: string): string | null;
+/** D112 P2: the call a relay claim was signed for has ended; its owner-level note is dead from now on. */
+export function releaseRelayOf(note: string | null | undefined): void;

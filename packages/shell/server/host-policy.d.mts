@@ -9,7 +9,11 @@ export function originOf(scheme: string, host: string): string;
 export function edgeView(request: { peer: unknown; encrypted?: boolean; header: (name: string) => unknown }, env?: Env): EdgeView;
 export function requestEdge(req: unknown, env?: Env): EdgeView;
 export function hostParses(host: unknown): boolean;
-export function classifyHost(host: unknown): HostClass;
+export function classifyHost(host: unknown, scope?: string | null): HostClass;
+/** D121: the Terminal-network host pattern of this installation's scope (null: no valid scope, nothing matches). */
+export function termNetHostRe(scope: unknown): RegExp | null;
+/** D121 OQ-3: this installation's scope from system.json, else AURA_SYSTEM_ID; null when neither is readable. */
+export function ownScope(env?: Env, readFile?: (f: string) => string): string | null;
 export function hostPolicy(env?: Env): 'report' | 'enforce';
 export function desktopHosts(env?: Env): Set<string>;
 export function hostListed(host: HostClass, env?: Env): boolean;
