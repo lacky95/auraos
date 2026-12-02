@@ -636,10 +636,10 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
           list: async () => (await Promise.all([...new Set(appIds)].map((id) => registry.listInstallations(id)))).flat(),
           sealExecution: (id, expect) => registry.sealExecution(id, expect),
         },
-        audit: (row) => audit.record({
+        audit: async (row) => { await audit.record({
           by: { kind: 'system' }, action: EXECUTION_SEAL_AUDIT_ACTIONS.sealed, target: `installation:${row.installationId}`,
           detail: { appId: row.appId, installationId: row.installationId, runAs: row.runAs, source: 'migration' },
-        }),
+        }); },
       });
       const count = (o: string) => rows.filter((r) => r.outcome === o).length;
       if (count('sealed-now') || count('refused') || count('system-pending')) {
