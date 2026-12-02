@@ -1732,6 +1732,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       'run', '--rm', '--name', builderName('build', appId, this.ownedBy?.scope() ?? null),
       // D121 (C10): a builder of this installation (labels only while its identity is set: buildApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `build/${appId}`, app: appId }),
+      // App-supplied code runs here (astro config, vite plugins): confined at least like the
+      // dependency install of the same code (provisionAppArgs): no NET_RAW, no setuid gain.
+      ...rawSocketArgs(), '--security-opt', 'no-new-privileges',
       // D106: the one limits mapping (runtimes/container/limits.ts); the build profile unless the caller names one.
       ...limitArgs(limits),
       '--workdir', `/workspace/apps/${appId}`,
