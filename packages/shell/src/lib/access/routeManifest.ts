@@ -376,6 +376,26 @@ const routes: RouteAccessManifest['routes'] = {
   // Reached only through the App Host gateway, which names the instance.
   '/api/os/app-runtime.js': { methods: on(['GET'], rule(['own-instance'], 'system')) },
 
+  // ASI for apps (ADR 0043). The ticket: only through the App Host gateway,
+  // which proves the instance; the permission is the one the ASI contract
+  // leaf names for the operation (`asi.<operation>`, observer.ts), so an
+  // operation outside that table is refused. Never the owner through a
+  // trusted UI: the decision is the app instance's own.
+  '/api/os/asi/ticket/[operation]': {
+    methods: {
+      POST: rule(['app-permission'], 'system', {
+        permissions: ['asi.<operation>'], credentials: ['gateway'], guard: 'rule', ...why(
+          'An app instance through its App Host gateway, holding the ASI permission of the operation (asi.<module>.read, declared). The kernel issues a single-use ticket bound to the instance, app and operation (core DecisionTickets).'),
+      }),
+    },
+  },
+  // The redeem: the owner's desktop session itself, which performs the call for the app window that sent the ticket.
+  '/api/os/asi/redeem': {
+    methods: {
+      POST: rule(OWNER, 'session', { credentials: ['login-session'], guard: 'rule', ...why(
+        'Only the desktop\'s own login session (the Shell\'s AuraChannel handler): it spends a ticket once and checks it belongs to the sending window\'s app and operation. No app, also not through a trusted UI.') }),
+    },
+  },
   '/api/os/about': {
     methods: {
       GET: rule(OWNER, 'system', why(

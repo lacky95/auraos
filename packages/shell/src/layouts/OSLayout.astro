@@ -592,8 +592,11 @@ const activeThemeId   = activeTheme.id;
     import { startLogControl } from '../lib/logControl.ts';
     import { postToFrame } from '../lib/appFrame.ts';
     import { installShellChannel } from '../lib/auraChannelShell.ts';
+    import { installAsiChannel } from '../lib/asiChannel.ts';
 
     installShellChannel();
+    // Apps reach the native host's ASI provider only through this (ADR 0043).
+    installAsiChannel();
 
     const themeLog = createLogger('shell:theme');
     mark('first-module');

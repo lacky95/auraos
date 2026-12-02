@@ -22,8 +22,8 @@ import {
   type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
 } from '@aura/core/adi';
 import {
-  ASI_INTERFACE, ASI_VERSION, asiRefusal, asAsiDescribe, asAsiRefusal,
-  type AsiDescribe, type AsiOsInfo, type AsiRefusal,
+  ASI_INTERFACE, ASI_OPERATION_SINCE, ASI_VERSION, asiRefusal, asAsiDescribe, asAsiOsInfo, asAsiRefusal,
+  type AsiDescribe, type AsiOperation, type AsiOsInfo, type AsiRefusal,
 } from '@aura/core/asi';
 
 /** How long one request may take before it counts as `provider-unavailable`. */
@@ -120,8 +120,17 @@ async function describeAdi(timeoutMs: number): Promise<NativeConnectors['adi']> 
   return { status: 'refused', refusal: r ?? adiRefusal('provider-unavailable', a.text || TIMED_OUT) };
 }
 
+/**
+ * An ASI request sent with the version that introduced its operation, so a
+ * version-1 host keeps answering the Shell's own About dialog. Apps get the
+ * current version through `asiCall`.
+ */
+function asiRequest(operation: AsiOperation, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { interface: ASI_INTERFACE, version: ASI_OPERATION_SINCE[operation], operation, ...fields };
+}
+
 async function describeAsi(timeoutMs: number): Promise<NativeConnectors['asi']> {
-  const a = await send({ interface: ASI_INTERFACE, version: ASI_VERSION, operation: 'describe' }, timeoutMs);
+  const a = await send(asiRequest('describe'), timeoutMs);
   if (a.ok) {
     const d = asAsiDescribe(a.value);
     return d ? { status: 'available', describe: d } : { status: 'refused', refusal: asiRefusal('invalid-request', 'malformed describe answer') };
@@ -151,11 +160,32 @@ export async function adiSessionInfo(target: string, timeoutMs = NATIVE_QUERY_TI
 
 /** `os.info` for the ASI target named by `describe`; null when refused or malformed. */
 export async function asiOsInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<AsiOsInfo | null> {
-  const a = await send({ interface: ASI_INTERFACE, version: ASI_VERSION, operation: 'os.info', target }, timeoutMs);
-  if (!a.ok || !a.value || typeof a.value !== 'object') return null;
-  const v = a.value as Partial<AsiOsInfo>;
-  if (v.target?.id !== target || typeof v.prettyName !== 'string' || typeof v.kernelRelease !== 'string') return null;
-  return v as AsiOsInfo;
+  const a = await send(asiRequest('os.info', { target }), timeoutMs);
+  return a.ok ? asAsiOsInfo(a.value, target) : null;
+}
+
+export type AsiCallResult = { ok: true; value: AsiDescribe | AsiOsInfo } | { ok: false; refusal: AsiRefusal };
+
+/**
+ * One ASI operation at the current contract version, for an app (lib/asiChannel.ts).
+ * The interface is fixed to `asi` and `operation` is one of the contract's;
+ * nothing else can be sent through here. A host that only speaks an older
+ * version (`unsupported-version`) is asked again at the operation's own
+ * version; the answer is read by the contract's readers either way. Never
+ * throws; without a host it refuses `provider-unavailable`.
+ */
+export async function asiCall(
+  operation: AsiOperation, target: string | undefined, timeoutMs = NATIVE_QUERY_TIMEOUT_MS,
+): Promise<AsiCallResult> {
+  if (!isSupported()) return { ok: false, refusal: asiRefusal('provider-unavailable', 'no native host') };
+  const fields = target === undefined ? {} : { target };
+  let a = await send({ interface: ASI_INTERFACE, version: ASI_VERSION, operation, ...fields }, timeoutMs);
+  if (!a.ok && asAsiRefusal(parseJson(a.text))?.code === 'unsupported-version' && ASI_OPERATION_SINCE[operation] < ASI_VERSION) {
+    a = await send(asiRequest(operation, fields), timeoutMs);
+  }
+  if (!a.ok) return { ok: false, refusal: asAsiRefusal(parseJson(a.text)) ?? asiRefusal('provider-unavailable', a.text || TIMED_OUT) };
+  const value = operation === 'describe' ? asAsiDescribe(a.value) : asAsiOsInfo(a.value, target ?? '');
+  return value ? { ok: true, value } : { ok: false, refusal: asiRefusal('invalid-request', `malformed ${operation} answer`) };
 }
 
 // ---- ADI presentation (ADI 2) ----------------------------------------------

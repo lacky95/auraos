@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import * as core from '@aura/core';
 import type { AccessPrincipal, AppManager, InstancePrincipal } from '@aura/core';
 import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
+import { ASI_PERMISSION_OF_OPERATION } from '@aura/core/asi';
 import { defaultRedis } from '@aura/kv-store';
 import { accessMode, wouldEnforce } from '../../../server/access-mode.mjs';
 import { userSessionOf, sessionCookieToken } from '../authSurface.ts';
@@ -278,6 +279,9 @@ export function resourceFor(rule: AccessRule, s: RequestSnapshot, mgr: ObserverM
   return r;
 }
 
+/** The ticket route's placeholder: the permission `ASI_PERMISSION_OF_OPERATION` names for the path's `[operation]`. */
+export const ASI_OPERATION_PERMISSION = 'asi.<operation>';
+
 /** Fill the manifest's `<placeholder>` permissions from this request. */
 export function concreteRule(
   rule: AccessRule, s: RequestSnapshot, principal: AccessPrincipal, mgr: ObserverManager | null,
@@ -292,6 +296,12 @@ export function concreteRule(
       const needed = m === 'GET' || m === 'HEAD' ? p.entry.readPermission : p.entry.writePermission;
       if (!needed || (principal.kind === 'instance' && principal.appId === p.appId)) continue;
       permissions.push(`data:${s.params['authority']}:${needed}`);
+    } else if (permission === ASI_OPERATION_PERMISSION) {
+      // The ASI ticket route (ADR 0043): the permission the contract leaf names for the operation; unknown stays unresolved (refused).
+      const op = s.params['operation'];
+      const needed = op && Object.prototype.hasOwnProperty.call(ASI_PERMISSION_OF_OPERATION, op)
+        ? ASI_PERMISSION_OF_OPERATION[op as keyof typeof ASI_PERMISSION_OF_OPERATION] : null;
+      permissions.push(needed ?? permission);
     } else if (permission === 'system.kv.os.<topic>.write') {
       const topic = kvSegments(s).slice(1).join('/').split(/[./]/, 1)[0];
       permissions.push(topic ? `system.kv.os.${topic}.write` : permission);

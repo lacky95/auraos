@@ -106,12 +106,15 @@ const SETTINGS_ONLY: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Messages that ask the owner something about the sending app: only an App
- * Host window itself, so the dialog names the app from the frame, never the
- * payload. Approvals (5.10, D49) also have to be the frame's app's own.
+ * Messages that ask the owner something about the sending app, or act for it:
+ * only an App Host window itself, so the app is named by the frame, never the
+ * payload. Approvals (5.10, D49) and ASI tickets also have to be the frame's
+ * app's own.
  */
 const APP_WINDOW_ONLY: ReadonlySet<string> = new Set([
   'aura.terminal.share.request', 'aura.approval.request', 'aura.user.confirm.request',
+  // ASI for apps (ADR 0043): the ticket must be the frame's app's own (lib/asiChannel.ts).
+  'aura.asi.request',
 ]);
 
 /** Whether a verified sender may deliver this message to the shell. */
