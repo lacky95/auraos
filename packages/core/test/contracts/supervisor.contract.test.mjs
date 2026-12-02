@@ -239,4 +239,41 @@ test(`${label} the reconciler: a failing lifecycle pass ends the tick before the
   assert.ok(!calls.some((c) => c[0] === 'spawnPoolMember' || c[0] === 'reconcileLeftovers'), 'no top-up or later step after a failed pass');
 });
 
+// Live 2026-12-02 (io.lakner.terminaltest): a DISABLED app kept refilling its warm pool. A disabled app gets no
+// pool member from any path, and an idle member it still has is drained; a claimed (user's) instance is untouched.
+test(`${label} a disabled app: no refill (scheduleRefill, startPools, the tick); the tick drains its idle pool members only`, async (t) => {
+  quiet(t);
+  const pool = app('a.off', { instanceMode: 'multi', warmPool: 2 });
+  const { sup, calls, inst } = setup({
+    manifests: [pool],
+    disabled: ['a.off'],
+    instances: [{ instanceId: 'm1', appId: 'a.off', inPool: true }, { instanceId: 'u1', appId: 'a.off', inPool: false }],
+  });
+  sup.scheduleRefill('a.off');
+  sup.startPools();
+  sup.startReconciler();
+  await tick(40);
+  sup.dispose();
+  await tick(15);
+  assert.ok(!calls.some((c) => c[0] === 'spawnPoolMember'), 'no pool member is spawned for a disabled app');
+  assert.deepEqual(calls.filter((c) => c[0] === 'stop').map((c) => c[1]), ['m1'], 'the idle member is drained, once');
+  assert.equal(sup.countPool('a.off'), 0);
+  assert.ok(inst.has('u1'), "a user's (claimed) instance is not the pool's to stop");
+});
+
+test(`${label} a disabled app: a refill in flight at the disable is stopped when it lands`, async (t) => {
+  quiet(t);
+  const disabled = [];
+  const { sup, calls, ports } = setup({ manifests: [app('a.multi', { instanceMode: 'multi', warmPool: 1 })] });
+  ports.catalog.isEnabled = (id) => !disabled.includes(id);
+  sup.scheduleRefill('a.multi');           // in flight (the fake spawn yields once)
+  disabled.push('a.multi');                // disabled before the member exists
+  await tick(5);
+  assert.deepEqual(calls.filter((c) => c[0] === 'spawnPoolMember').length, 1);
+  assert.deepEqual(calls.filter((c) => c[0] === 'stop').map((c) => c[1]), ['a.multi-p1'], 'the late member is stopped');
+  assert.equal(sup.countPool('a.multi'), 0);
+  sup.scheduleRefill('a.multi');
+  assert.equal(calls.filter((c) => c[0] === 'spawnPoolMember').length, 1, 'and none follows');
+});
+
 guard.finish();

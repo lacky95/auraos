@@ -8,6 +8,8 @@
 ## Allowed dependencies
 Ports: lifecycle (`start`/`stop`, `InstanceLookupPort`, `InstancePoolPort.poolSize`, `InstanceLivenessPort.reconcileInstances`, `SupervisorTickPort` (`reconcileAdoption`, `reconcileLeftovers`), `SupervisorSpawnPort`: `spawnService`, `spawnPoolMember`, `refillPaused`), catalog, `previews.reapIdlePreviews`, the setup boundary (skip a blocked app, A2/A4), D100 `DesiredStateReconciler` (8.DS).
 
+**A disabled app has no warm pool:** no refill from any path (`scheduleRefill`, `startPools`, the tick), and the tick (or a refill that lands after the disable) stops its idle pool members; claimed instances are the user's (the disable itself stops every instance).
+
 ## State it owns
 Desired service state and refill counters (in memory), the timer. **Not** pool membership (instance state, the lifecycle's) and **not** the D100 desired-state record (`app-manager/desired-state-types.ts`).
 
