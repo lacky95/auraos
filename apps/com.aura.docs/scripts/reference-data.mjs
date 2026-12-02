@@ -50,6 +50,7 @@ export const ACCESS_REASON_TEXT = {
   'rule-denied': { why: 'The route is closed to every caller.', fix: 'None: by design.', who: 'nobody' },
   'ambiguous-rule': { why: 'The request matches several access rules and only its body could tell them apart.', fix: 'Send the documented body shape for the call (a JSON body with the fields the API names).', who: 'developer' },
   'foreign-system': { why: 'The caller belongs to another Aura (another `systemId`). It has no authority here; system connections come with the beta.', fix: 'None in the alpha.', who: 'nobody' },
+  'not-delegable': { why: 'The caller acts for another app through an interface grant (D112), and this operation is not delegable to it (not marked delegable, or a protected target).', fix: 'Call it as the app itself, with its own declared and granted permissions; an interface grant never widens what the consumer may do.', who: 'nobody' },
   'approval-required': { why: 'The request needs the owner\'s approval.', fix: 'Ask with `POST /api/approvals` for this action, then send the same request again with `X-Aura-Approval: <approval id>` (the CLI and Settings do it for you; an app uses `osClient.approvals.request`).', who: 'owner' },
   'fresh-auth-required': { why: 'The change needs the owner\'s fresh approval (the password, now).', fix: 'As for `approval-required`; the owner approves in the desktop.', who: 'owner' },
   'https-required': { why: 'Signing in over plain HTTP is refused on a public deployment.', fix: 'Open AuraOS over HTTPS.', who: 'owner' },
@@ -160,7 +161,9 @@ export const PERMISSION_NOTES = {
 /** The grant families of core auth/GrantStore.ts (every `export const *_PERMISSION_RE`), by their names as people write them. */
 export const GRANT_FAMILIES = {
   CONTEXT_READ_PERMISSION_RE: 'context.read:<KEY>',
+  CONTEXT_KEY_GRANT_PERMISSION_RE: 'context.key:<KEY>, context.key:<PREFIX>_*',
   CREDENTIAL_READ_PERMISSION_RE: 'credential.read:<NAME>',
+  INTERFACE_USE_PERMISSION_RE: 'interface.use:<providerAppId>/<interface>',
   HOME_PRIVATE_PERMISSION_RE: 'home.private, home.private.sidecar:<name>',
   HOME_INHERIT_SIDECAR_PERMISSION_RE: 'home.inherit.sidecar:<template>',
   KV_OS_WRITE_PERMISSION_RE: 'system.kv.os.<topic>.write',

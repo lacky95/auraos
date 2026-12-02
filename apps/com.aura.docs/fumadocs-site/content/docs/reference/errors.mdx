@@ -167,6 +167,14 @@ The caller belongs to another Aura (another `systemId`). It has no authority her
 
 **Who can fix it:** nobody (a boundary by design).
 
+#### `not-delegable`
+
+The caller acts for another app through an interface grant (D112), and this operation is not delegable to it (not marked delegable, or a protected target).
+
+**Fix:** Call it as the app itself, with its own declared and granted permissions; an interface grant never widens what the consumer may do.
+
+**Who can fix it:** nobody (a boundary by design).
+
 #### `approval-required`
 
 The request needs the owner's approval.
