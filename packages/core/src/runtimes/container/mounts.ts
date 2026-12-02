@@ -52,7 +52,8 @@ export function containerMounts(runner: ContainerMountBackend, opts: { helperIma
    */
   const runHelper = (consumer: string, mounts: string[], script: string, ...args: string[]): void => {
     execFileSync('docker', [
-      'run', '--rm', '--privileged',
+      // No network: a (un)mount needs none (as the idmap probe, ContainerRunner.canIdmapMounts).
+      'run', '--rm', '--privileged', '--network', 'none',
       ...helperLabels(consumer),
       ...mounts,
       opts.helperImage,
