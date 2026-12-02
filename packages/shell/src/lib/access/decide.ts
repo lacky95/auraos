@@ -102,8 +102,10 @@ export interface DecideDeps {
  * The user a principal acts for (D46, D69): a user, the user an instance acts
  * for (its token's `u` or its owner, identify.ts), and the owner for the host
  * operator and an API key (both the owner's, host-issued, in the alpha).
- * Null for anyone else: never a guess.
+ * Null for anyone else: never a guess. An API key acting for the owner is a
+ * transitional alpha system delegation (D131): its authority stays its scopes.
  */
+// @security-control inv.delegation.owner-api-key
 export function actingUser(p: AccessPrincipal | { kind: 'operator' }): string | null {
   const q = p as AccessPrincipal & { userId?: unknown };
   if (q.kind === 'operator' || q.kind === 'apiKey') return core.ownerUserId();

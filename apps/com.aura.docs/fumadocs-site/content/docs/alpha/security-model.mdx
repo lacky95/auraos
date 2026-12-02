@@ -43,6 +43,22 @@ Besides the five checks, a release needs a clean security regression run, an
 assessment of every known failure, and a rehearsed rollback to a release that
 already has every resolved critical security fix.
 
+## System delegations (alpha)
+
+Three existing ways of acting for you stay in the alpha as explicit,
+transitional system delegations (owner decision D131). Each is limited to its
+existing purpose, listed in [Security options](/docs/security-options),
+audited with the real caller (never shown as you acting directly), and
+revocable. None may be widened, and no new one may be added. Replacing each
+with explicitly scoped authorization in the central permission architecture is
+mandatory beta work.
+
+| Delegation | What it allows, and no more | The caller on record | How you end it | Beta replacement |
+|---|---|---|---|---|
+| Trusted system UIs (`inv.delegation.owner-ui`, D45) | Your desktop session acts through the built-in Settings, Nexus and System Terminal, for the API routes fixed per app | you, with the app beside it | sign out | explicitly scoped grants |
+| Your System Terminal as your agent (`inv.delegation.owner-agent`, D29) | your own System Terminal instance acts at your level; its shells (the `aura` CLI, agents) inherit its token and its granted Context keys. Owner management changes still ask you | the Terminal instance | stop the instance | a scoped agent identity, session-bound credentials |
+| API keys (`inv.delegation.owner-api-key`, D50) | a key acts for your user, with only its scopes and the permissions you granted to it; never the owner level | the key | revoke it in Settings | keys as their own scoped subject |
+
 ## What the alpha does not cover
 
 These are planned for the beta. Until then, treat them as not provided:

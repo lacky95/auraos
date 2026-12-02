@@ -138,6 +138,7 @@ const GOLDEN_IDS = [
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
   'app-private-home', 'test-fault-points', // phase8 line (R3 -> phase8 merge)
   'session-detach-ttl', 'session-detach-max', 'session-detach-ring', // D116 WP-S (R4 merge)
+  'inv.delegation.owner-ui', 'inv.delegation.owner-agent', 'inv.delegation.owner-api-key', // D131 (R4)
 ];
 
 test('D117 golden ids: no id is removed or renamed without an alias', () => {

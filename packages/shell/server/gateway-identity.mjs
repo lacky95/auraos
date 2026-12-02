@@ -31,7 +31,9 @@ const OWNER_SSR_USE = 'owner-ssr';
  * other. Fixed here, never configurable, and only their `system` scope copy
  * qualifies. Each lists the API groups (first segment after `/api`) and exact
  * routes where the owner rule may apply; anything else stays on instance rules.
+ * A transitional alpha system delegation (D131): listed in the registry, never widened.
  */
+// @security-control inv.delegation.owner-ui
 export const OWNER_UI_APPS = Object.freeze({
   'com.aura.settings': Object.freeze({
     // `notifications`: the owner reads them through Settings (core notifications `OwnerCaller`).
