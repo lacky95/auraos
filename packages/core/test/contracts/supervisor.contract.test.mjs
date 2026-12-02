@@ -144,6 +144,10 @@ test(`${label} scheduleRefill: a skipped pool spawn (null) and a failed one rele
   await tick();
   sup.scheduleRefill('a.multi');
   await tick();
+  assert.equal(calls.length, 2, 'after the failure the refill backoff holds the next spawn (R3: no spawn per tick)');
+  sup.resetRefillBackoff('a.multi'); // a successful start of the app (LifecycleEngine) ends the backoff
+  sup.scheduleRefill('a.multi');
+  await tick();
   assert.equal(calls.length, 3, 'each request found its slot free again');
 });
 

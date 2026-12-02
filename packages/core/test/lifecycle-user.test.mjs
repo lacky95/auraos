@@ -101,7 +101,7 @@ test('Finding A: an activity opened on a pool member of another identity is refu
     [{ instanceId: 'a.multi-1', appId: 'a.multi', inPool: true, runAs: 'app', uid: 200001, gid: 200001 }]);
   const stopped = [];
   m.stop = async (id) => { stopped.push(id); };
-  await assert.rejects(m.openActivity('a.multi-1', undefined, { userId: 'u-caller' }), /another identity/);
+  await assert.rejects(m.claimPoolMember('a.multi-1', 'u-caller'), /another identity/);
   assert.equal(m.instances.get('a.multi-1').inPool, true, 'never handed out');
   assert.equal(m.instances.get('a.multi-1').owner, undefined);
   assert.deepEqual(stopped, ['a.multi-1']);

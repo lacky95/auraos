@@ -124,6 +124,7 @@ const GOLDEN_IDS = [
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
   'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
+  'app-private-home', 'test-fault-points', // phase8 line (R3 -> phase8 merge)
 ];
 
 test('D117 golden ids: no id is removed or renamed without an alias', () => {
