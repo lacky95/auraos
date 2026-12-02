@@ -481,6 +481,9 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
   },
+  '/api/admin/apps/host-account': {
+    methods: { POST: ownerManages('Approves (or revokes) that an installation runs as a runtime\'s host account, no app identity (ADR 0078): the owner decides with the password (fresh).') },
+  },
   '/api/admin/homes/plan': { methods: { GET: ownerManages('The Home Resolver in report mode: each instance\'s home today against the Phase 5 target; an owner view.') } },
   '/api/admin/homes/import-report': { methods: { GET: ownerManages('The home import report (Q15): which dot-dirs each app may want; paths and sizes only, an owner view.') } },
   // Phase 5 stream H: the home operations. Every change is the owner's at `fresh` (lib/homesAdmin.ts).

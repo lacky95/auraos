@@ -177,7 +177,7 @@ export async function privilegeReview(): Promise<core.PrivilegeReview> {
   for (const m of mgr.registry.getAll()) {
     const inst = await installationOf(m.id);
     const app = inst ? await svc.identity.getApp(inst.installationId) : null;
-    let runtime: { id: string | null; identity: 'none' | 'emulated' | 'enforced' | null } = { id: null, identity: null };
+    let runtime: { id: string | null; identity: core.RuntimeIdentityModel | null } = { id: null, identity: null };
     try {
       const r = await mgr.resolveRuntime(m.id, m, { sourceMode: mgr.sourceModeOf(m.id)?.mode ?? 'closed' });
       runtime = { id: r.runtime, identity: r.capabilities.identity };
@@ -196,6 +196,10 @@ export async function privilegeReview(): Promise<core.PrivilegeReview> {
         return c ? { digest: core.executionDigest(c), reason: String((m as { execution?: { reason?: string } }).execution?.reason ?? '') } : null;
       })(),
       rootApproval: inst?.execution ?? null,
+      hostAccount: runtime.identity === 'host-account' && runtime.id ? (() => {
+        const c = core.hostAccountConfigOf(m);
+        return { runtime: runtime.id, declared: !!c, approved: !!c && core.hostAccountApproved(c, inst) };
+      })() : null,
     });
   }
   return core.buildPrivilegeReview(inputs);

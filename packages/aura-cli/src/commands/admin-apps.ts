@@ -11,6 +11,9 @@
  *                                             data journaled, flips, starts it again. `root` is the
  *                                             per-app rollback; it restores the earlier migration.
  *   aura admin apps run-as <app> --recover    restore an unfinished migration from its journal
+ *   aura admin apps host-account <app> [--revoke]
+ *                                             approve (your password) that the app runs as its runtime's
+ *                                             host account, no app identity (ADR 0078); --revoke removes it
  *
  * A failed `app` start is never retried as root: it fails, visibly.
  */
@@ -125,6 +128,22 @@ export function registerAdminApps(admin: Command): void {
       }
       ok(`${appId} now runs as ${r.runAs} from its next start`);
       if (r.running) info(`restart it to apply: aura restart app ${appId}`);
+    });
+
+  apps
+    .command('host-account')
+    .description('Approve that an app runs as its runtime\'s host account (a runtime with identity host-account runs every workload as the account it runs as on its host: no app identity, unconfined there). The app must declare hostAccount in its manifest. Asks for your password; --revoke removes the approval.')
+    .argument('<app>', 'the app id')
+    .option('--revoke', 'remove the approval: it does not start on such a runtime any more')
+    .option('-o, --output <format>', 'json')
+    .action(async (appId: string, opts: { revoke?: boolean; output?: string }) => {
+      let r: { changed: boolean; approved: boolean; digest?: string; installationId: string };
+      try { r = await api.post('/api/admin/apps/host-account', { appId, ...(opts.revoke ? { revoke: true } : {}) }); }
+      catch (err) { fail(`host-account: ${refusal(err)}`); }
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      if (!r.changed) { ok(r.approved ? `${appId} is already approved to run as the host account` : `${appId} holds no host-account approval`); return; }
+      ok(r.approved ? `${appId} may run as its runtime's host account from its next start (installation ${r.installationId})`
+        : `${appId} no longer runs as a host account (running instances keep running until stopped)`);
     });
 }
 
