@@ -377,8 +377,11 @@ export const isFsParseError = (v: FsRequest | FsParseError): v is FsParseError =
 /** Whether `req` changes something (the mutation rate and audit, §3.8). */
 export const isFsMutation = (req: FsRequest): boolean => req.op !== 'list' && req.op !== 'stat' && req.op !== 'read';
 
-/** `list`/`stat`: audited sampled, not per call (§3.8). */
-export const isFsSampled = (req: FsRequest): boolean => req.op === 'list' || req.op === 'stat';
+/**
+ * `list`: audited sampled, not per call (§3.8). `stat` answers the content's revision (a sha256 of a small
+ * file), so it is audited per call like a read (review F9).
+ */
+export const isFsSampled = (req: FsRequest): boolean => req.op === 'list';
 
 /**
  * The destructive class of a request, or null (§3.2, owner Q2). Explicit in
@@ -499,10 +502,20 @@ export interface FsApprovalPayload {
   plan: FsPlan;
   caller: FsCallerBinding;
   session: FsSessionBinding;
+  /** replace: the new content's size and sha256 (review F3: swapped content on the retry is a `mismatch`). Never the content. */
+  content?: FsContentBinding;
+  /** move-replace: the destination as requested (review F7: bound even when nothing is there to replace). */
+  to?: string;
 }
 
+/** What a replace approval binds of the new content (the gate hashes the request's decoded data). */
+export interface FsContentBinding { bytes: number; sha256: string }
+
+/** The request facts the gate adds to the plan's: the new content of a replace, the destination of a move. */
+export interface FsRequestBinding { content?: FsContentBinding; to?: string }
+
 /** The payload, with a fixed key order so equal facts hash equally. */
-export function fsApprovalPayload(plan: FsPlan, caller: FsCallerBinding, session: FsSessionBinding): FsApprovalPayload {
+export function fsApprovalPayload(plan: FsPlan, caller: FsCallerBinding, session: FsSessionBinding, request: FsRequestBinding = {}): FsApprovalPayload {
   const facts = (f: FsObjectFacts): FsObjectFacts => ({
     path: f.path, type: f.type, dev: f.dev, ino: f.ino, parentDev: f.parentDev, parentIno: f.parentIno,
     ...(f.rev !== undefined ? { rev: f.rev } : {}),
@@ -523,6 +536,8 @@ export function fsApprovalPayload(plan: FsPlan, caller: FsCallerBinding, session
       terminalInstance: session.terminalInstance, terminalSession: session.terminalSession, context: session.context,
       ...(session.jump ? { jump: { sessionId: session.jump.sessionId, instanceId: session.jump.instanceId, uid: session.jump.uid, home: session.jump.home } } : {}),
     },
+    ...(request.content ? { content: { bytes: request.content.bytes, sha256: request.content.sha256 } } : {}),
+    ...(request.to !== undefined ? { to: request.to } : {}),
   };
 }
 
@@ -532,13 +547,16 @@ const fmtBytes = (n: number): string =>
 /** The dialog's title and facts, server-built from the payload (§3.5 "Display"). No content preview. */
 export function fsApprovalSummary(p: FsApprovalPayload): { title: string; details: string[] } {
   const t = p.plan.target;
+  const deleteFile = `Delete ${t.path}${t.bytes !== undefined ? ` (${fmtBytes(t.bytes)})` : ''}`;
   const what = (() => {
     switch (p.op) {
-      case 'delete': return t.type === 'dir' ? `Delete the empty folder ${t.path}` : `Delete ${t.path}`;
-      case 'delete-recursive': return `Delete ${t.entries ?? 0} files and folders (${fmtBytes(t.bytes ?? 0)}) under ${t.path}`;
-      case 'replace': return `Replace the contents of ${t.path}`;
-      case 'truncate': return p.plan.length === 0 ? `Empty ${t.path}` : `Cut ${t.path} to ${fmtBytes(p.plan.length ?? 0)}`;
-      case 'move-replace': return `Move ${t.path} over ${p.plan.replaced?.path ?? 'its target'}`;
+      case 'delete': return t.type === 'dir' ? `Delete the empty folder ${t.path}` : deleteFile;
+      // Review F4: only a folder is a tree; anything else is shown as the one object it is.
+      case 'delete-recursive': return t.type === 'dir' ? `Delete ${t.entries ?? 0} files and folders (${fmtBytes(t.bytes ?? 0)}) under ${t.path}` : deleteFile;
+      case 'replace': return `Replace the contents of ${t.path}${t.bytes !== undefined ? ` (${fmtBytes(t.bytes)})` : ''}`
+        + (p.content ? ` with ${fmtBytes(p.content.bytes)} of new content` : '');
+      case 'truncate': return p.plan.length === 0 ? `Empty ${t.path}` : `Cut ${t.path}${t.bytes !== undefined ? ` from ${fmtBytes(t.bytes)}` : ''} to ${fmtBytes(p.plan.length ?? 0)}`;
+      case 'move-replace': return `Move ${t.path} over ${p.plan.replaced?.path ?? p.to ?? 'its target'}`;
     }
   })();
   const where = p.session.context === 'jump' && p.session.jump
@@ -548,6 +566,10 @@ export function fsApprovalSummary(p: FsApprovalPayload): { title: string; detail
     title: what,
     details: [
       `Terminal session ${p.session.terminalSession} of ${p.session.terminalInstance}, ${where}`,
+      // Review F8: whose files (D82 members).
+      `Files of user ${p.caller.userId ?? 'unknown'}`,
+      // Review F3: the size is shown; the digest is bound (payload hash), never displayed.
+      ...(p.content ? [`New content: ${p.content.bytes} bytes (this exact content only)`] : []),
       ...(p.plan.replaced ? [`The existing ${p.plan.replaced.type === 'dir' ? 'folder' : 'file'} ${p.plan.replaced.path} is lost`] : []),
       'One operation, once: a later change asks again',
     ],

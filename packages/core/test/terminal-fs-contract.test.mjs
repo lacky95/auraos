@@ -129,6 +129,21 @@ test('the approval payload binds op, target identity and revision, caller and se
   const s = fsApprovalSummary(fsApprovalPayload({ class: 'delete-recursive', target: facts({ type: 'dir', rev: undefined, treeDigest: REV, entries: 312, bytes: 41 * 1024 * 1024 }) }, caller, session));
   assert.match(s.title, /Delete 312 files and folders \(41\.0 MB\) under \/h\/x/);
   assert.ok(!JSON.stringify(s).includes('sha256'), 'the display carries no hash');
+  // Stage A review F4: a "recursive" delete of a file names the file and its size, never "0 files and folders".
+  const f = fsApprovalSummary(fsApprovalPayload({ class: 'delete-recursive', target: facts({ bytes: 2048 }) }, caller, session));
+  assert.equal(f.title, 'Delete /h/x (2.0 KB)');
+  // F8: whose files.
+  assert.ok(f.details.includes(`Files of user ${caller.userId}`));
+  // F3/F7: the new content and the destination are bound (the payload hash), the digest never shown.
+  const content = { bytes: 5, sha256: REV };
+  const r1 = fsApprovalPayload({ class: 'replace', target: facts() }, caller, session, { content });
+  assert.notEqual(payloadHash(r1), payloadHash(fsApprovalPayload({ class: 'replace', target: facts() }, caller, session, { content: { ...content, sha256: `sha256:${'c'.repeat(64)}` } })));
+  assert.notEqual(payloadHash(r1), payloadHash(fsApprovalPayload({ class: 'replace', target: facts() }, caller, session)));
+  const rs = fsApprovalSummary(r1);
+  assert.match(rs.title, /Replace the contents of \/h\/x .*with 5 B of new content/);
+  assert.ok(!JSON.stringify(rs).includes('sha256'));
+  const mv = (to) => payloadHash(fsApprovalPayload({ class: 'move-replace', target: facts() }, caller, session, { to }));
+  assert.notEqual(mv('/h/b'), mv('/h/c'));
 });
 
 test('direct human initiation: only a cookie login, no app identity, same origin and a bound UI nonce (Q4)', () => {

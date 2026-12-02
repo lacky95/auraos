@@ -107,3 +107,32 @@ test('D115: the fs executor and the session attestation answer only the shell\'s
     assert.equal(await input.text(), 'ok', 'other routes keep their rule');
   } finally { process.env.AURA_RELAY_STRICT = 'warn'; }
 });
+
+test('D115 review F1: path variants the router maps to fs/attest (trailing slash, %-encoded, //, case) are refused for a relayed call; the handlers re-check locals', async () => {
+  const { shellGateRefusal, SHELL_ITSELF, routedPath } = await import('../src/shell-gate.ts');
+  process.env.AURA_RELAY_STRICT = 'strict';
+  try {
+    for (const p of ['/api/sessions/fs/?id=s1', '/api/sessions/f%73?id=s1', '/api/sessions/%66s', '//api/sessions//fs', '/api/sessions/FS',
+      '/api/sessions/attest/', '/api/sessions/att%65st', '/api/sessions/%zz']) {
+      const relayed = await onRequest({ ...ctx('10.9.9.2', p, claim(p, { method: 'POST', c: 'user' }), 'POST'), locals: {} }, next);
+      assert.equal(relayed.status, 403, `${p}: refused for a relayed call`);
+    }
+    const p = '/api/sessions/fs?id=s1';
+    const locals = {};
+    const own = await onRequest({ ...ctx('10.9.9.2', p, claim(p, { method: 'POST', u: null, c: 'system' }), 'POST'), locals }, next);
+    assert.equal(await own.text(), 'ok');
+    assert.equal(locals[SHELL_ITSELF], true, 'the middleware records the shell\'s own call');
+    const userLocals = {};
+    await onRequest({ ...ctx('10.9.9.2', '/api/sessions/input', claim('/api/sessions/input', { method: 'POST' }), 'POST'), locals: userLocals }, next);
+    assert.equal(userLocals[SHELL_ITSELF], false);
+  } finally { process.env.AURA_RELAY_STRICT = 'warn'; }
+  assert.equal(shellGateRefusal({}, '/api/sessions/fs').status, 403, 'a handler reached without the middleware\'s verdict refuses');
+  assert.equal(shellGateRefusal(undefined, '/api/sessions/fs').status, 403);
+  assert.equal(shellGateRefusal({ [SHELL_ITSELF]: 'true' }, '/api/sessions/fs').status, 403, 'only a boolean true');
+  assert.equal(shellGateRefusal({ [SHELL_ITSELF]: true }, '/api/sessions/fs'), null);
+  assert.equal(routedPath('/api/sessions/f%73/'), '/api/sessions/fs');
+  for (const f of ['../src/pages/api/sessions/fs.ts', '../src/pages/api/sessions/attest.ts']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.match(src, /const refused = shellGateRefusal\(locals, /, `${f}: refuses in the handler`);
+  }
+});

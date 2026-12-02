@@ -59,7 +59,9 @@ it in the desktop. The caller then sends **the same request** again with
 
 One approval allows **one** operation, once. It is bound to the operation, the exact target
 (its path and file identity, its revision or, for a folder, the digest of the whole tree),
-the caller and the session. Right before the operation runs, AuraOS checks the caller's
+the caller and the session; a replace also to the size and SHA-256 of the new content, a
+replacing move also to its destination, so a retry with other content or another target asks
+again. A truncate only shortens a file. Right before the operation runs, AuraOS checks the caller's
 grants and the session again, and the helper re-checks the target: a file or tree changed
 since the approval answers `stale` (409) and nothing is touched; ask again.
 
@@ -88,8 +90,10 @@ session's user and environment.
 ## Audit
 
 Every change and every read is recorded in the admin audit trail (`terminal.fs.*`): who
-called, which session and paths, sizes and the outcome, **never contents**. Listing and
-stat are recorded once per caller and session an hour.
+called, which session and paths, sizes and the outcome, **never contents**. A stat is
+recorded like a read (it answers the content's revision); listing once per caller and session
+an hour; every refusal, folded per caller and error. Each calling instance has its own rate
+budget, and at most a few operations of one caller run at once (`rate-limited`, 429).
 
 ## Errors
 

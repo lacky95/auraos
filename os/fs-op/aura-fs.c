@@ -66,6 +66,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <ctype.h>
+#include <time.h>
 
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -546,6 +548,12 @@ static void rev_of(int fd, const struct statx *sx, char rev[96]) {
     ssize_t r = pread(fd, chunk, sizeof chunk, off);
     if (r < 0) { if (errno == EINTR) continue; fail_errno(errno, "read"); }
     if (!r) break;
+    /* Review F5: never more than REV_CONTENT_MAX bytes, whatever stx_size said (a growing file, size-0 special
+     * files): past it the revision is the metadata one. */
+    if ((unsigned long long)off + (unsigned long long)r > REV_CONTENT_MAX) {
+      snprintf(rev, 96, "meta:%llu:%llu:%llu", (unsigned long long)sx->stx_size, mtime_ns(sx), (unsigned long long)sx->stx_ino);
+      return;
+    }
     sha_add(&s, chunk, (size_t)r); off += r;
   }
   char hex[65]; sha_hex(&s, hex);
@@ -651,9 +659,11 @@ static void facts_of(int pfd, const char *name, int deep, facts_t *f) {
   if (S_ISREG(sx.stx_mode)) {
     int fd = openat(pfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) fail_errno(errno, name);
+    if (pseudo_fs(fd)) { close(fd); fail_code("pseudo-filesystem", "kernel pseudo-filesystems (/proc, /sys, …) are not reached through the filesystem API"); }
     struct statx again;
     if (xstatx(fd, "", AT_EMPTY_PATH, &again) || again.stx_ino != sx.stx_ino) fail_code("stale", "the file changed while it was read");
     rev_of(fd, &again, f->rev); f->has_rev = 1;
+    f->bytes = (long long)again.stx_size;   /* shown in the dialog (review F4); the rev binds the content */
     close(fd);
   } else if (S_ISDIR(sx.stx_mode)) {
     if ((sx.stx_mask & STATX_MNT_ID) && (px.stx_mask & STATX_MNT_ID) && sx.stx_mnt_id != px.stx_mnt_id) {
@@ -675,7 +685,7 @@ static void put_facts(buf_t *b, const char *path, const facts_t *f) {
   bstr(b, "{\"path\":"); bjs(b, path);
   bfmt(b, ",\"type\":\"%s\",\"dev\":\"%llu\",\"ino\":\"%llu\",\"parentDev\":\"%llu\",\"parentIno\":\"%llu\"",
        f->type, f->dev, f->ino, f->pdev, f->pino);
-  if (f->has_rev) { bstr(b, ",\"rev\":"); bjs(b, f->rev); }
+  if (f->has_rev) { bstr(b, ",\"rev\":"); bjs(b, f->rev); bfmt(b, ",\"bytes\":%lld", f->bytes); }
   if (f->has_tree) { bstr(b, ",\"treeDigest\":"); bjs(b, f->digest); bfmt(b, ",\"entries\":%lld,\"bytes\":%lld", f->entries, f->bytes); }
   bstr(b, "}");
 }
@@ -824,11 +834,16 @@ static unsigned char *write_data(const jv *req, size_t *n) {
   return (unsigned char *)d->s;
 }
 
+static char tmpname[64];
+static int pfd_tmp = -1;
+static void drop_tmp(void) { if (pfd_tmp >= 0 && tmpname[0]) unlinkat(pfd_tmp, tmpname, 0); tmpname[0] = 0; }
+
 static void write_all(int fd, const unsigned char *p, size_t n) {
   size_t off = 0;
   while (off < n) {
     ssize_t w = write(fd, p + off, n - off);
-    if (w < 0) { if (errno == EINTR) continue; fail_errno(errno, "write"); }
+    /* Review F10: ENOSPC/EDQUOT while writing a temp file leaves nothing behind (no-op for an in-place write). */
+    if (w < 0) { if (errno == EINTR) continue; int e = errno; drop_tmp(); fail_errno(e, "write"); }
     off += (size_t)w;
   }
 }
@@ -838,12 +853,31 @@ static void sync_dir(int pfd) {
   if (d >= 0) { fsync(d); close(d); }
 }
 
-static char tmpname[64];
-static int pfd_tmp = -1;
-static void drop_tmp(void) { if (pfd_tmp >= 0 && tmpname[0]) unlinkat(pfd_tmp, tmpname, 0); tmpname[0] = 0; }
+/* Review F10: temp files of an earlier helper that was killed (timeout) before it could drop them: this user's
+ * `.aura-fs-<16 hex>.tmp` regular files in the parent, older than 10 minutes, are removed before a new one. */
+#define TMP_STALE_S 600
+static void sweep_tmp(int pfd) {
+  int d = openat(pfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (d < 0) return;
+  DIR *dir = fdopendir(d);
+  if (!dir) { close(d); return; }
+  time_t now = time(NULL);
+  struct dirent *de;
+  while ((de = readdir(dir))) {
+    const char *nm = de->d_name;
+    if (strlen(nm) != 29 || strncmp(nm, ".aura-fs-", 9) || strcmp(nm + 25, ".tmp")) continue;
+    int hex = 1;
+    for (int i = 9; i < 25; i++) if (!isxdigit((unsigned char)nm[i])) hex = 0;
+    struct statx sx;
+    if (!hex || xstatx(pfd, nm, AT_SYMLINK_NOFOLLOW, &sx) || !S_ISREG(sx.stx_mode) || sx.stx_uid != geteuid()) continue;
+    if (now - (time_t)sx.stx_mtime.tv_sec > TMP_STALE_S) unlinkat(pfd, nm, 0);
+  }
+  closedir(dir);
+}
 
 /* A new temp file in the parent with the content; returns its fd. */
 static int temp_with(int pfd, const unsigned char *p, size_t n, unsigned mode) {
+  sweep_tmp(pfd);
   unsigned char r[8];
   if (getrandom(r, sizeof r, 0) != sizeof r) fail_errno(errno, "getrandom");
   snprintf(tmpname, sizeof tmpname, ".aura-fs-%02x%02x%02x%02x%02x%02x%02x%02x.tmp", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
@@ -894,6 +928,9 @@ static void op_write(const jv *req) {
     if (length < 0) fail_code("missing-input", "length is required");
     struct statx sx; int rfd = target_file(pfd, name, &sx);
     check_expect(req, pfd, name, path, "target");   /* destructive: only with the approved facts */
+    /* Review F8 (defence in depth beside the gate's hash): the length the owner approved, never a growth. */
+    if (jgetn(jget(req, "expect"), "length", -1) != length) fail_code("stale", "the length is not the one the owner approved; ask again");
+    if ((unsigned long long)length > sx.stx_size) fail_code("invalid-input", "length is larger than the file: a truncate only shortens it");
     check_rev(rfd, &sx, want, rev);
     int fd = openat(pfd, name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) fail_errno(errno, name);
@@ -1025,15 +1062,20 @@ static void op_move(const jv *req) {
     close(rfd);
   }
   int replace = jgetb(req, "replace");
+  /* Review F7: overwrite only what the owner approved to be replaced; with nothing approved there, never overwrite
+   * (a file that appeared since the plan is refused by RENAME_NOREPLACE, not clobbered). */
+  int overwrite = 0;
   if (replace) {
     check_expect(req, fpfd, fname, from, "target");
     jv *re = jget(jget(req, "expect"), "replaced");
     facts_t f; facts_of(tpfd, tname, 1, &f);
     if (re ? !facts_match(re, to, &f) : f.present) fail_code("stale", "the target is no longer what the owner approved; ask again");
     if (f.present && !strcmp(f.type, "symlink")) fail_code("is-symlink", "the target is a symbolic link");
+    overwrite = re != NULL;
   }
-  if (renameat2(fpfd, fname, tpfd, tname, replace ? 0 : RENAME_NOREPLACE)) {
-    if (errno == EINVAL && !replace) fail_code("kernel-feature", "this filesystem has no no-replace rename; the API refuses rather than risk overwriting");
+  if (renameat2(fpfd, fname, tpfd, tname, overwrite ? 0 : RENAME_NOREPLACE)) {
+    if (errno == EEXIST && replace) fail_code("stale", "something appeared at the target since the owner approved; ask again");
+    if (errno == EINVAL && !overwrite) fail_code("kernel-feature", "this filesystem has no no-replace rename; the API refuses rather than risk overwriting");
     fail_errno(errno, to);
   }
   sync_dir(fpfd); if (strcmp(fp, tp)) sync_dir(tpfd);
@@ -1081,7 +1123,8 @@ static void op_plan(const jv *req, const char *op) {
     if (xstatx(pfd, name, AT_SYMLINK_NOFOLLOW, &sx)) fail_errno(errno, path);
     if (S_ISLNK(sx.stx_mode)) fail_code("is-symlink", "the target is a symbolic link; name the real path");
     facts_t f; facts_of(pfd, name, recursive || !S_ISDIR(sx.stx_mode), &f);
-    bfmt(&b, "{\"class\":\"%s\",\"target\":", recursive ? "delete-recursive" : "delete");
+    /* Review F4: `recursive` on anything but a directory is a plain delete (the dialog names the file and its size). */
+    bfmt(&b, "{\"class\":\"%s\",\"target\":", recursive && S_ISDIR(sx.stx_mode) ? "delete-recursive" : "delete");
     put_facts(&b, path, &f);
     bstr(&b, "}");
   } else if (!strcmp(op, "write")) {
@@ -1092,6 +1135,8 @@ static void op_plan(const jv *req, const char *op) {
     char *parent; const char *name; split(path, &parent, &name);
     int pfd = open_parent(parent);
     struct statx sx; int rfd = target_file(pfd, name, &sx); close(rfd);
+    /* Review F8: a truncate only shortens (a larger length would grow a sparse file under a "Cut" dialog). */
+    if (trunc && (unsigned long long)jgetn(req, "length", 0) > sx.stx_size) fail_code("invalid-input", "length is larger than the file: a truncate only shortens it");
     facts_t f; facts_of(pfd, name, 1, &f);
     bfmt(&b, "{\"class\":\"%s\",\"target\":", trunc ? "truncate" : "replace");
     put_facts(&b, path, &f);

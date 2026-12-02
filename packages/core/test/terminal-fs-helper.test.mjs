@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  chmodSync, chownSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, chownSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -271,4 +271,44 @@ test('limits: a request over 8 MiB and a read over 4 MiB are too-large; never ro
   err(fs(h, null, { raw: `{"op":"write","intent":"create","path":"~/x","data":"${'a'.repeat(9 * 1024 * 1024)}"}` }), 'too-large');
   err(fs(h, { op: 'read', path: '~', length: 5 * 1024 * 1024 }), 'too-large');
   if (ROOT) err(fs(h, { op: 'stat', path: '/' }, { asRoot: true }), 'permission-denied');
+});
+
+test('Stage A review F4/F8: a recursive delete of a file plans as a plain delete with its size; a truncate never grows and keeps the approved length', { skip }, () => {
+  const h = home();
+  ok(fs(h, { op: 'write', intent: 'create', path: '~/f', data: 'hello' }));
+  const p = ok(fs(h, { op: 'delete', path: '~/f', recursive: true, plan: true }));
+  assert.equal(p.class, 'delete'); assert.equal(p.target.bytes, 5); assert.equal(p.target.entries, undefined);
+  err(fs(h, { op: 'write', intent: 'truncate', path: '~/f', length: 99, plan: true }), 'invalid-input');
+  const tp = ok(fs(h, { op: 'write', intent: 'truncate', path: '~/f', length: 2, plan: true }));
+  err(fs(h, { op: 'write', intent: 'truncate', path: '~/f', length: 1, expect: tp }), 'stale');
+  err(fs(h, { op: 'write', intent: 'truncate', path: '~/f', length: 99, expect: { ...tp, length: 99 } }), 'invalid-input');
+  assert.equal(readFileSync(join(h, 'f'), 'utf8'), 'hello');
+  ok(fs(h, { op: 'write', intent: 'truncate', path: '~/f', length: 2, expect: tp }));
+  assert.equal(readFileSync(join(h, 'f'), 'utf8'), 'he');
+  const p2 = ok(fs(h, { op: 'delete', path: '~/f', recursive: true, plan: true }));
+  assert.equal(ok(fs(h, { op: 'delete', path: '~/f', recursive: true, expect: p2 })).deleted, 1);
+});
+
+test('Stage A review F7: a replacing move approved with nothing at the target never overwrites what appeared since', { skip }, () => {
+  const h = home();
+  ok(fs(h, { op: 'write', intent: 'create', path: '~/a', data: 'a' }));
+  const mp = ok(fs(h, { op: 'move', from: '~/a', to: '~/b', replace: true, plan: true }));
+  assert.equal(mp.replaced, undefined);
+  writeFileSync(own(join(h, 'b')), 'appeared');
+  err(fs(h, { op: 'move', from: '~/a', to: '~/b', replace: true, expect: mp }), 'stale');
+  assert.equal(readFileSync(join(h, 'b'), 'utf8'), 'appeared');
+});
+
+test('Stage A review F10: stale temp files of a killed helper are swept before a new one; fresh ones and others are kept', { skip }, () => {
+  const h = home();
+  ok(fs(h, { op: 'write', intent: 'create', path: '~/e', data: '1' }));
+  const old = own(join(h, '.aura-fs-0123456789abcdef.tmp')); writeFileSync(old, 'x');
+  const past = new Date(Date.now() - 3600_000);
+  utimesSync(old, past, past);
+  const fresh = own(join(h, '.aura-fs-fedcba9876543210.tmp')); writeFileSync(fresh, 'y');
+  const other = own(join(h, '.aura-fs-notatempfile.tmp')); writeFileSync(other, 'z'); utimesSync(other, past, past);
+  ok(fs(h, { op: 'write', intent: 'edit', path: '~/e', data: '2', expectedRev: sha('1') }));
+  assert.equal(existsSync(old), false, 'swept');
+  assert.equal(existsSync(fresh), true, 'younger than 10 minutes: kept');
+  assert.equal(existsSync(other), true, 'not one of ours: kept');
 });

@@ -22,6 +22,8 @@ type Jump = core.FsJumpSessionView;
 function route(opts: {
   grants?: Record<string, string[]>; listed?: string[] | null; owns?: boolean; jumps?: Jump[]; now?: () => number;
   plan?: (req: Record<string, unknown>) => unknown; answer?: (req: Record<string, unknown>) => core.FsHelperAnswer;
+  /** Every execution waits for it (in-flight tests). */
+  hold?: Promise<void>;
 } = {}) {
   const grants = opts.grants ?? { [TX]: ALL };
   const access = createTerminalAccess({
@@ -56,6 +58,7 @@ function route(opts: {
     listed: async (instanceId) => (instanceId === 'com.aura.terminal-2' ? ('listed' in opts ? opts.listed! : [SESSION, OTHER_SESSION]) : null),
     jumpSessions: () => opts.jumps ?? [],
     execute: async (_instanceId, _sessionId, req) => {
+      if (opts.hold) await opts.hold;
       if (req['plan']) {
         const { plan: _plan, ...asked } = req;
         const p = opts.plan?.(req) ?? {
@@ -243,7 +246,10 @@ test('audit: paths and sizes, never contents; list/stat sampled; denials audited
   const text = JSON.stringify(r.audits);
   assert.ok(!text.includes('MARKER-ABC-123') && !text.includes('SECRET-CONTENT'), 'no content');
   assert.ok(!/sha256:/.test(text), 'no content hash');
-  assert.deepEqual(r.audits.map((a) => a.action), ['terminal.fs.write', 'terminal.fs.read', 'terminal.fs.list'], 'stat sampled once');
+  assert.deepEqual(r.audits.map((a) => a.action), ['terminal.fs.write', 'terminal.fs.read', ...Array(5).fill('terminal.fs.list')],
+    'stat audited per call (review F9: it answers a content hash)');
+  for (let i = 0; i < 5; i++) await r.call(TX, { op: 'list', path: `/d${i}` });
+  assert.equal(r.audits.length, 8, 'list sampled once');
   assert.deepEqual(r.audits[0]!.paths, ['/x']);
   const denied = route({ grants: {} });
   await denied.call(TX, { op: 'read', path: '/x' });
@@ -265,6 +271,56 @@ test('security review M-A: a caller without the grant is rate-limited first, and
   for (let i = 0; i < FS_RATES.readsPerMinute + 10; i++) await r.call(TX, { op: 'read', path: '/y' });
   assert.equal((await r.call(TX, { op: 'read', path: '/z' })).body.error, 'rate-limited');
   assert.ok(r.audits.length <= 4, `bounded: ${r.audits.length}`);
+});
+
+test('Stage A review F3/F7: a replace approval binds the new content (size + sha256); a replacing move its destination', async () => {
+  const r = route();
+  const body = { op: 'write', intent: 'replace', path: '/x', data: 'approved content', expectedRev: REV };
+  const ask = await r.call(TX, body);
+  const payload = ask.body.payload as core.FsApprovalPayload;
+  assert.equal(payload.content?.bytes, 16);
+  assert.match(String(payload.content?.sha256), /^sha256:[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(ask.body).includes('approved content'), 'never the content itself');
+  assert.match(String((ask.body.display as { details: string[] }).details.join('\n')), /New content: 16 bytes/);
+  assert.ok(!JSON.stringify(ask.body.display).includes('sha256'), 'the display carries no hash');
+  const id = String(ask.body.approvalId);
+  r.approve(id);
+  const swapped = await r.call(TX, { ...body, data: 'other content!!!' }, { approval: id });
+  assert.deepEqual([swapped.status, swapped.body.refused], [202, 'mismatch'], 'same size, other content: a new approval');
+  assert.equal(r.executed.length, 0);
+  assert.equal((await r.call(TX, body, { approval: id })).status, 200, 'the approved content runs');
+  const m = route();
+  const mv = { op: 'move', from: '/a', to: '/b', replace: true, expectedRev: REV };
+  const ma = await m.call(TX, mv);
+  assert.equal((ma.body.payload as core.FsApprovalPayload).to, '/b');
+  m.approve(String(ma.body.approvalId));
+  const moved = await m.call(TX, { ...mv, to: '/c' }, { approval: String(ma.body.approvalId) });
+  assert.deepEqual([moved.status, moved.body.refused], [202, 'mismatch'], 'another destination: a new approval');
+});
+
+test('Stage A review F10/F9: the helper\'s value never overrides the gate\'s fields; session denials are audited', async () => {
+  const r = route({ answer: () => ({ ok: true, value: { ok: false, context: 'forged', instanceId: 'com.evil-1', bytes: 3 } }) });
+  const res = await r.call(TX, { op: 'read', path: '/x' });
+  assert.deepEqual([res.body.ok, res.body.context, res.body.instanceId, res.body.bytes], [true, 'terminal', 'com.aura.terminal-2', 3]);
+  const d = route();
+  await d.call(TX, { op: 'stat', path: '/x' }, { id: 'nope' });
+  await d.call(TX, { op: 'stat', path: '/x' }, { id: 'com.aura.terminal-2#a9' });
+  assert.deepEqual(d.audits.map((a) => a.error), ['bad-session-id', 'unknown-session']);
+});
+
+test('Stage A review F5: at most FS_MAX_IN_FLIGHT_PER_CALLER ops of one caller run at once', async () => {
+  const { FS_MAX_IN_FLIGHT_PER_CALLER } = await import('../src/lib/terminalFs.ts');
+  let release!: () => void;
+  const r = route({ hold: new Promise<void>((res) => { release = res; }) });
+  const running = Array.from({ length: FS_MAX_IN_FLIGHT_PER_CALLER }, (_, i) => r.call(TX, { op: 'read', path: `/x${i}` }));
+  await new Promise((res) => setTimeout(res, 20));
+  const over = await r.call(TX, { op: 'read', path: '/over' });
+  assert.deepEqual([over.status, over.body.error], [429, 'rate-limited']);
+  const other = r.call(TERMINAL, { op: 'read', path: '/other-caller' });
+  release();
+  assert.ok((await Promise.all(running)).every((x) => x.status === 200));
+  assert.equal((await other).status, 200, 'another caller has its own slots');
+  assert.equal((await r.call(TX, { op: 'read', path: '/after' })).status, 200, 'free again');
 });
 
 test('rates: reads and mutations per caller', async () => {
