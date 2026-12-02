@@ -28,8 +28,8 @@ identity-security: auth permissions approvals security identity
 resource: context users homes
 communication: interfaces app-hosts content
 system-management: nexus patches updater contract capabilities
-platform-services: notifications
-presentation-contracts: theme layout keymap
+platform-services: notifications asi
+presentation-contracts: theme layout keymap adi
 ```
 
 | Sector | Responsibility | Not here |
@@ -40,8 +40,8 @@ presentation-contracts: theme layout keymap
 | **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; `AppRegistry.ts`, `appBuild.ts`, `BaseImage.ts` and `tool-provision.ts` sit in `app-manager` (they move in the Phase 8 decomposition) | grants (Identity & Security) |
-| **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
-| **Presentation contracts** (`theme`, `layout`, `keymap`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
+| **Platform services** (`notifications`, `asi`) | a system service reached through its contract; not a kernel sector (D97 §4). `asi/asi.ts` is the ASI contract (Aura System Interface: operating-system integration by an external provider, headless, transport-neutral, read-only in v1); the kernel does not consume it | kernel decisions; ASI providers (they live outside AuraOS, e.g. Aura Native) |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `adi`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; `adi/adi.ts` is the ADI contract (Aura Desktop Interface: native desktop integration for one graphical session, transport-neutral, read-only in v1); **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs; ADI providers (outside AuraOS) |
 
 ## Dependency direction
 
@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap
 
 ## Public contract
 
-- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`.
+- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (the ADI and ASI contract leaves: no runtime imports, codes with categories, `test/adi-asi-contract.test.mjs`; ADI, ASI and ARI stay independent: no shared types, and no permission in one implies another).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, cross-module imports go straight to implementation files today (131 imports, none through an `index.ts`). New code imports another module's leaf contract file or its `index.ts`. Phase 7 adds the `core-deep-import` rule with a baseline.
 
