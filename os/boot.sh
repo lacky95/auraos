@@ -23,12 +23,14 @@
 set -u
 # Mode: the env var wins; else the persistent switch file (written by
 # `aura shell mode prod|dev`, survives restarts and image rebuilds); else dev.
+# @security-control shell-mode
 SHELL_MODE_FILE=/data/aura/shell-mode
 SHELL_MODE="${AURA_SHELL_MODE:-$(tr -d '[:space:]' < "$SHELL_MODE_FILE" 2>/dev/null)}"
 case "$SHELL_MODE" in prod|dev) ;; *) SHELL_MODE=dev ;; esac
 # Composition (D76, Phase 6 W): AURA_COMPOSITION, else /data/aura/composition, else
 # desktop. `server` builds and serves the shell with no Web Shell (Headless); the
 # kernel, API, App Hosts and WS proxy are the same. Exported for the build and the shell.
+# @security-control composition
 COMPOSITION_FILE=/data/aura/composition
 COMPOSITION="${AURA_COMPOSITION:-$(tr -d '[:space:]' < "$COMPOSITION_FILE" 2>/dev/null)}"
 case "$COMPOSITION" in server|desktop) ;; *) COMPOSITION=desktop ;; esac

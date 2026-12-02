@@ -197,6 +197,7 @@ test('verify: a release changed after it was built is refused; a signed release 
   assert.equal(err(() => A.verifyRelease(data, a.id, {})).code, 'tree-digest-mismatch');
 });
 
+// @security-test update-channel
 test('preflight: no silent downgrade, the lock, a held state, already current; the binding is the release', () => {
   const { data, a, b, L } = install();
   let p = A.preflight(data, { id: b.id, channel: 'signed', measureDisk: false });

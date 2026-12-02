@@ -11,6 +11,7 @@ import { COMPOSITION_MARKER, DESKTOP_PAGES, compositionMarker, compositionOf } f
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// @security-test composition
 test('AURA_COMPOSITION: server or desktop (default); anything else is desktop', () => {
   assert.equal(compositionOf({ AURA_COMPOSITION: 'server' }), 'server');
   assert.equal(compositionOf({}), 'desktop');

@@ -730,6 +730,8 @@ const REGISTRY_FILE = 'packages/core/src/security/options.ts';
 const ANNOTATION = /@security-(control|test)[ \t]+([a-z][a-z0-9.-]*[a-z0-9])/g;
 /** The classes whose non-reserved entries must name an enforcement point and a unit test. */
 const LINKED_CLASSES = new Set(['control', 'deployment', 'invariant']);
+/** Shell scripts are scanned for annotations too: some controls are read only by os/boot.sh (`# @security-control <id>`). */
+const CONTROL_EXT = /\.(?:[cm]?[jt]sx?|astro|svelte|vue|html|sh)$/;
 
 /** The registry as plain data, read from its TypeScript source the way the route audit is. */
 function readRegistry(root) {
@@ -769,7 +771,7 @@ function checkControls(ctx) {
   const links = new Map(reg.entries.map((e) => [e.id, { class: e.class, source: e.source, enforcement: new Set(), tests: new Set() }]));
   const findings = [];
   for (const f of ctx.files) {
-    if (!CODE_EXT.test(f) || f === 'tools/security-check.mjs') continue;
+    if (!CONTROL_EXT.test(f) || f === 'tools/security-check.mjs') continue;
     const text = readText(join(ctx.root, f));
     if (text === null || !text.includes('@security-')) continue;
     const lines = text.split('\n');

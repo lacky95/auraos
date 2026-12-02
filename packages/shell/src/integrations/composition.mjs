@@ -16,6 +16,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /** @returns {'server'|'desktop'} */
+// @security-control composition
 export function compositionOf(env = process.env) {
   return env.AURA_COMPOSITION === 'server' ? 'server' : 'desktop';
 }
