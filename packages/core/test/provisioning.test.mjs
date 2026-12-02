@@ -226,7 +226,7 @@ test('the builder runs the same block with install scripts (npm, or pnpm for a p
   const out = runShell(sh, d);
   assert.ok(out.indexOf(PROVISION_BEGIN) < out.indexOf(PROVISION_END), 'bracketed');
   assert.equal(calls(d), 'npm install --prefer-offline\naura sdk install --quiet\n', 'scripts on: no --ignore-scripts');
-  const p = appDir({ name: 'bp', dependencies: { astro: '^7' } });
+  const p = appDir({ name: 'bp', dependencies: { astro: '^7' }, packageManager: 'pnpm@10.4.1' });
   writeFileSync(join(p, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
   runShell(sh, p);
   assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds=false');
@@ -263,7 +263,7 @@ test('the builder never re-resolves a drifted lockfile: pnpm --frozen-lockfile o
 
 test('the builder\'s pnpm is pinned: the exact packageManager version, else the platform\'s, never pnpm@latest; a range is refused', () => {
   const sh = builderProvisionShell('astro');
-  assert.ok(!sh.includes('pnpm@latest'));
+  assert.ok(!/^[^#\n]*pnpm@latest/m.test(sh), 'no command names pnpm@latest (only the comment says it never runs)');
   const declared = appDir({ name: 'pm', dependencies: { astro: '^7' }, packageManager: 'pnpm@10.4.1+sha512.abc' });
   writeFileSync(join(declared, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
   assert.equal(builderRun(declared, { pnpm: false }).status, 0);
