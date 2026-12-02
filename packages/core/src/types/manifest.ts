@@ -610,6 +610,18 @@ export const AppManifestSchema = z.object({
    */
   preferredLayout: z.string().default('any'),
   /**
+   * The app's UI is a native host application, not its web page: the id of
+   * an application the desktop presentation provider (ADI, e.g. Aura Native)
+   * resolves itself (for example `foot`). Plain data: the kernel validates it
+   * and never interprets it; the app's activities keep their normal lifecycle.
+   * A client with a provider that supports `presentation.launch` shows the
+   * activity as that native window; every other client shows the app's own
+   * web page (which should say that a native host is needed).
+   * Experimental (Aura Native milestone 1): the permanent way to run native
+   * applications is an ARI runtime provider (open decision D5).
+   */
+  nativeApp: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'nativeApp must be a lowercase application id (letters, digits, dot, dash, underscore; at most 64)' }).optional(),
+  /**
    * Per-app keymap action declarations. Each entry surfaces a remappable
    * shortcut in the OS Settings → Keyboard panel and becomes a registry
    * action with id `app.<manifest.id>.<entry.id>`. Apps register handlers

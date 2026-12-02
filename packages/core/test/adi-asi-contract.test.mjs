@@ -21,23 +21,23 @@ const CONTRACTS = [
   {
     name: 'adi', m: adi, VERSION: adi.ADI_VERSION, IFACE: adi.ADI_INTERFACE, OPS: adi.ADI_OPERATIONS, CAPS: adi.ADI_CAPABILITY_KEYS,
     CAT: adi.ADI_CATEGORY_OF_CODE, refusal: adi.adiRequestRefusal, describe: adi.asAdiDescribe, asRefusal: adi.asAdiRefusal,
-    info: 'session.info', kind: 'desktop-session', src: 'src/adi/adi.ts',
+    info: 'session.info', kind: 'desktop-session', src: 'src/adi/adi.ts', MAX: 2,
   },
   {
     name: 'asi', m: asi, VERSION: asi.ASI_VERSION, IFACE: asi.ASI_INTERFACE, OPS: asi.ASI_OPERATIONS, CAPS: asi.ASI_CAPABILITY_KEYS,
     CAT: asi.ASI_CATEGORY_OF_CODE, refusal: asi.asiRequestRefusal, describe: asi.asAsiDescribe, asRefusal: asi.asAsiRefusal,
-    info: 'os.info', kind: 'os-instance', src: 'src/asi/asi.ts',
+    info: 'os.info', kind: 'os-instance', src: 'src/asi/asi.ts', MAX: 1,
   },
 ];
 
 const CODES = ['unauthorized-caller', 'unknown-target', 'unsupported-version', 'unsupported-interface', 'unsupported-operation', 'provider-unavailable', 'invalid-request'];
 
 for (const c of CONTRACTS) {
-  test(`${c.name}: version 1, read-only operations, one capability per non-describe operation`, () => {
-    assert.equal(c.VERSION, 1);
+  test(`${c.name}: version, interface name, the version-1 operations`, () => {
+    assert.equal(c.VERSION, c.MAX);
     assert.equal(c.IFACE, c.name);
-    assert.deepEqual([...c.OPS], ['describe', c.info]);
-    assert.deepEqual([...c.CAPS], [c.info]);
+    assert.deepEqual([...c.OPS].slice(0, 2), ['describe', c.info]);
+    assert.equal(c.CAPS[0], c.info);
   });
 
   test(`${c.name}: every refusal code has exactly one category`, () => {
@@ -63,7 +63,7 @@ for (const c of CONTRACTS) {
     assert.equal(code({ interface: c.name === 'adi' ? 'asi' : 'adi', version: 1, operation: 'describe' }), 'unsupported-interface');
     assert.equal(code({ interface: 'ari', version: 1, operation: 'describe' }), 'unsupported-interface');
     assert.equal(code({ interface: c.name, version: '1', operation: 'describe' }), 'invalid-request');
-    assert.equal(code({ interface: c.name, version: 2, operation: 'describe' }), 'unsupported-version');
+    assert.equal(code({ interface: c.name, version: c.MAX + 1, operation: 'describe' }), 'unsupported-version');
     assert.equal(code({ interface: c.name, version: 0, operation: 'describe' }), 'unsupported-version');
     assert.equal(code({ interface: c.name, version: 1, operation: 'reboot' }), 'unsupported-operation');
     assert.equal(code({ interface: c.name, version: 1 }), 'invalid-request');
@@ -86,7 +86,7 @@ for (const c of CONTRACTS) {
     assert.equal(c.describe(null), null);
     assert.equal(c.describe({ ...good, interface: 'x' }), null);
     assert.equal(c.describe({ ...good, target: { ...good.target, kind: c.kind === 'os-instance' ? 'desktop-session' : 'os-instance' } }), null, 'a target of the other interface is not accepted');
-    assert.equal(c.describe({ ...good, capabilities: {} }), null);
+    assert.equal(c.describe({ ...good, capabilities: {} }), null, 'the version-1 capability is required');
     assert.equal(c.describe({ ...good, capabilities: { [c.info]: 'yes' } }), null);
     assert.equal(c.describe({ ...good, provider: { id: 'x' } }), null);
   });
@@ -105,3 +105,65 @@ for (const c of CONTRACTS) {
     assert.doesNotMatch(src, /\bRuntime(Module|Descriptor|Refusal)\b/);
   });
 }
+
+// ---- ADI 2: presentation ----------------------------------------------------
+
+test('adi 1 compatibility: a version-1 request and a version-1 describe stay valid', () => {
+  assert.deepEqual([...adi.ADI_OPERATIONS], ['describe', 'session.info', 'presentation.apply', 'presentation.launch', 'presentation.close', 'presentation.subscribe']);
+  assert.deepEqual([...adi.ADI_CAPABILITY_KEYS], ['session.info', 'presentation.scene', 'presentation.launch']);
+  assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 1, operation: 'session.info', target: 't' }), null);
+  assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 2, operation: 'session.info', target: 't' }), null);
+  const v1 = {
+    interface: 'adi', version: 1, provider: { id: 'p', version: '0.1.0', title: 'P' },
+    capabilities: { 'session.info': 'supported' }, target: { id: 't', kind: 'desktop-session', label: 'seat0' },
+  };
+  const d = adi.asAdiDescribe(v1);
+  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported', 'presentation.launch': 'unsupported' });
+  for (const op of adi.ADI_OPERATIONS) assert.ok(op === 'describe' || adi.ADI_CAPABILITY_OF_OPERATION[op], `${op} names its capability`);
+  assert.ok(Object.isFrozen(adi.ADI_OPERATION_SINCE));
+});
+
+test('adi 2: presentation operations need version 2, a target and their own fields', () => {
+  const code = (v) => adi.adiRequestRefusal(v)?.code ?? null;
+  const base = { interface: 'adi', version: 2, target: 't' };
+  const scene = { serial: 1, scale: 1, surfaces: [{ id: 'a#1', rect: { x: 0, y: 28, width: 640, height: 400 }, z: 2, visible: true }], patches: [{ rect: { x: 10, y: 30, width: 5, height: 5 }, z: 3 }], focus: 'a#1' };
+  assert.equal(code({ ...base, operation: 'presentation.apply', scene }), null);
+  assert.equal(code({ ...base, version: 1, operation: 'presentation.apply', scene }), 'unsupported-operation');
+  assert.equal(code({ interface: 'adi', version: 2, operation: 'presentation.subscribe' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.subscribe' }), null);
+  assert.equal(code({ ...base, operation: 'presentation.launch', id: 'a#1', app: 'foot' }), null);
+  assert.equal(code({ ...base, operation: 'presentation.launch', id: 'a#1' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.close', id: '' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.close', id: 'a#1' }), null);
+  // Scene shape.
+  const bad = (patch) => code({ ...base, operation: 'presentation.apply', scene: { ...scene, ...patch } });
+  assert.equal(bad({ serial: -1 }), 'invalid-request');
+  assert.equal(bad({ scale: 0 }), 'invalid-request');
+  assert.equal(bad({ focus: 'other' }), 'invalid-request', 'focus names a surface of the scene');
+  assert.equal(bad({ focus: null }), null);
+  assert.equal(bad({ surfaces: [{ ...scene.surfaces[0], rect: { x: 0.5, y: 0, width: 1, height: 1 } }], focus: null }), 'invalid-request', 'integer rects');
+  assert.equal(bad({ surfaces: [scene.surfaces[0], scene.surfaces[0]] }), 'invalid-request', 'unique ids');
+  assert.equal(bad({ patches: [{ rect: { x: 0, y: 0, width: -1, height: 1 }, z: 1 }] }), 'invalid-request');
+  assert.equal(bad({ patches: Array.from({ length: adi.ADI_SCENE_LIMITS.patches + 1 }, () => scene.patches[0]) }), 'invalid-request');
+  assert.equal(adi.adiSceneProblem(JSON.parse(JSON.stringify(scene))), null, 'survives a JSON round trip');
+});
+
+test('adi 2: presentation events are checked for shape', () => {
+  const ev = adi.asAdiPresentationEvent;
+  assert.deepEqual(ev({ type: 'applied', serial: 4 }), { type: 'applied', serial: 4 });
+  assert.deepEqual(ev({ type: 'mapped', id: 'a', title: 'foot', width: 640, height: 400, extra: 1 }), { type: 'mapped', id: 'a', title: 'foot', width: 640, height: 400 });
+  assert.deepEqual(ev({ type: 'title', id: 'a', title: 'x' }), { type: 'title', id: 'a', title: 'x' });
+  assert.deepEqual(ev({ type: 'unmapped', id: 'a', reason: 'crashed' }), { type: 'unmapped', id: 'a', reason: 'crashed' });
+  assert.deepEqual(ev({ type: 'focus-requested', id: 'a' }), { type: 'focus-requested', id: 'a' });
+  assert.deepEqual(ev({ type: 'launch-failed', id: 'a', message: 'no such app' }), { type: 'launch-failed', id: 'a', message: 'no such app' });
+  assert.equal(ev({ type: 'mapped', id: 'a', title: 'x' }), null);
+  assert.equal(ev({ type: 'unknown', id: 'a' }), null);
+  assert.equal(ev(null), null);
+});
+
+test('adi: the presentation contract names no platform or toolkit', () => {
+  const all = readFileSync(join(HERE, '..', 'src/adi/adi.ts'), 'utf8');
+  const src = all.slice(all.indexOf('// Presentation (ADI 2)'));
+  assert.ok(src.length > 1000);
+  assert.doesNotMatch(src, /wayland|xdg_|\bCEF\b|\bCage\b|\bLinux\b/i);
+});
