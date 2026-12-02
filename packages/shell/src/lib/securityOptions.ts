@@ -193,8 +193,15 @@ export async function reconfirmSecurityPolicy(ctx: Ctx, deps: SecurityOptionsDep
   return json({
     ok: true, previous: result?.previous ?? read.state, options: resolved(await deps.store.state(), deps.env),
     ...(runtimes ? { runtimes } : {}),
+    // Backlog reconfirm-quarantine-hint: what the damaged record named, UNTRUSTED (its MAC failed), for the
+    // owner's deliberate re-set; never restored here (D117 Q3/Q7).
+    ...(result?.untrustedHints?.length ? { untrustedHints: { note: UNTRUSTED_HINT_NOTE, values: result.untrustedHints } } : {}),
   });
 }
+
+/** The label every untrusted hint carries (route answer and CLI). */
+export const UNTRUSTED_HINT_NOTE = 'From the damaged record, which failed its integrity check: NOT verified and NOT applied. '
+  + 'Re-set a value only if you chose it yourself: aura admin security set <id> <value>.';
 
 const usable = () => json({ error: 'policy-usable', category: 'conflict', message: 'The security configuration is valid: there is nothing to reconfirm.' }, 409);
 

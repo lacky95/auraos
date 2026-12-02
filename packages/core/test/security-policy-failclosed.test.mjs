@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SecurityPolicyStore, SECURITY_POLICY_KEY, failClosedPolicy, resolveSecurityOptions, securityPolicyValue,
-  isPolicyFailedClosed, FRESH_AUTH_REQUIRE_HTTPS,
+  isPolicyFailedClosed, FRESH_AUTH_REQUIRE_HTTPS, untrustedPolicyHints,
 } from '../dist/index.js';
 
 function memoryRedis() {
@@ -133,6 +133,23 @@ test('reconfirm: keeps the bad bytes, writes the fail-closed values, nothing per
   await assert.rejects(store.reconfirm(), (e) => e.code === 'policy-usable');
   await store.set('aura-root', 'enabled');
   assert.equal(securityPolicyValue(await store.get(), 'aura-root', {}), 'enabled', 'a deliberate, valid record restores the permissive choice');
+});
+
+test('reconfirm-quarantine-hint: a tampered record\'s permissive values come back as untrusted hints only, never applied', async () => {
+  const { kv, store } = fixture();
+  await store.initialize('setup');
+  await store.set('aura-root', 'enabled');
+  // A Valkey writer flips a value and breaks the MAC: the record is tampered.
+  const sealed = JSON.parse(kv.data.get(SECURITY_POLICY_KEY));
+  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify({ ...sealed, values: { ...sealed.values, 'access-enforce': 'off', 'unknown-id': 'x', 'update-channel': 'bogus' } }));
+  const r = await store.reconfirm();
+  assert.deepEqual(r.untrustedHints, [{ id: 'access-enforce', value: 'off' }, { id: 'aura-root', value: 'enabled' }],
+    'only known policy ids with valid values that differ from the fail-closed value; unknown ids and invalid values dropped');
+  const now = await store.state();
+  assert.deepEqual(now.policy, failClosedPolicy(), 'nothing from the hint is restored');
+  assert.equal(securityPolicyValue(now.policy, 'access-enforce', {}), 'enforce');
+  assert.deepEqual(untrustedPolicyHints('not json'), []);
+  assert.deepEqual(untrustedPolicyHints(null), []);
 });
 
 test('reconfirm after a deleted record (missing) writes the fail-closed values; an unreadable identity key cannot be reconfirmed in the OS', async () => {

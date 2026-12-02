@@ -437,7 +437,7 @@ function registerAdminSecurity(admin: Command): void {
     .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
     .requiredOption('--reason <text>', 'why (audited with the recovery)')
     .action(async (opts: { reason: string }) => {
-      let r: { ok: boolean; previous: string; runtimes?: { previous: string } };
+      let r: { ok: boolean; previous: string; runtimes?: { previous: string }; untrustedHints?: { note: string; values: Array<{ id: string; value: unknown }> } };
       try {
         r = await api.post('/api/admin/security-options/reconfirm', { reason: opts.reason });
       } catch (err) {
@@ -450,6 +450,11 @@ function registerAdminSecurity(admin: Command): void {
       }
       ok(`security configuration reconfirmed (was ${r.previous}${r.runtimes ? `; Runtime Settings were ${r.runtimes.previous}` : ''}); the damaged record is kept for review`);
       warn('Set any permissive option again on purpose: aura admin security set <id> <value> (aura runtime for runtimes).');
+      // reconfirm-quarantine-hint: the damaged record's values, untrusted, never restored automatically.
+      if (r.untrustedHints?.values.length) {
+        warn(`UNTRUSTED hint: ${r.untrustedHints.note}`);
+        for (const h of r.untrustedHints.values) info(`  ${color.yellow('untrusted')} ${h.id} = ${showValue(h.value)}   (aura admin security set ${h.id} ${showValue(h.value)})`);
+      }
     });
 }
 

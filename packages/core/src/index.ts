@@ -74,6 +74,8 @@ export {
   SECURITY_POLICY_KEY, SECURITY_AUDIT_ACTIONS, SecurityOptionError, type SecurityOptionChangeResult, SecurityPolicyStore,
   // D117.5 (R3): the fail-closed policy state the shell shows and recovers.
   type SecurityPolicyState, type SecurityPolicyRead, isPolicyFailedClosed, failClosedPolicy,
+  // reconfirm-quarantine-hint: a quarantined record's values, shown as untrusted hints only.
+  type UntrustedPolicyHint, untrustedPolicyHints,
 } from './security/SecurityPolicyStore.js';
 export * from './capabilities/index.js';
 export * from './system/systemIdentity.js';

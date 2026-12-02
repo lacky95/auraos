@@ -96,6 +96,33 @@ export function failClosedPolicy(): SecurityPolicy {
 }
 
 /**
+ * One value of a quarantined record, shown to the owner as an UNTRUSTED hint (backlog
+ * reconfirm-quarantine-hint): the record failed its MAC (or is missing its seal), so nothing in
+ * it is applied; the owner re-sets a value on purpose (`aura admin security set`).
+ */
+export interface UntrustedPolicyHint { id: string; value: boolean | string }
+
+/**
+ * The `policy` option values a damaged record names that differ from the fail-closed values,
+ * parsed for display only: unknown ids and invalid values are dropped, and the MAC is NOT
+ * checked (it failed: that is why the record is quarantined). Never applied (D117 Q3/Q7).
+ */
+export function untrustedPolicyHints(stored: string | null): UntrustedPolicyHint[] {
+  if (!stored) return [];
+  let values: unknown;
+  try { values = (JSON.parse(stored) as { values?: unknown } | null)?.values; } catch { return []; }
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return [];
+  const closed = failClosedPolicy();
+  const out: UntrustedPolicyHint[] = [];
+  for (const [id, raw] of Object.entries(values as Record<string, unknown>)) {
+    const o = SECURITY_OPTIONS.find((x) => x.id === id && x.source === 'policy');
+    const v = o ? parseOptionValue(o, raw) : undefined;
+    if (v !== undefined && v !== closed[id]) out.push({ id, value: v });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
  * The outcome of `initialize`: `values` says what the sealed record holds:
  * the existing valid record kept, or the defaults written because there was none.
  */
@@ -220,7 +247,7 @@ export class SecurityPolicyStore {
    * values written explicitly; nothing becomes permissive by itself. The
    * owner sets a permissive value again with `set`, deliberately.
    */
-  async reconfirm(): Promise<{ previous: SecurityPolicyState; quarantined: string | null; policy: SecurityPolicy }> {
+  async reconfirm(): Promise<{ previous: SecurityPolicyState; quarantined: string | null; policy: SecurityPolicy; untrustedHints: UntrustedPolicyHint[] }> {
     const before = await this.state();
     if (!isPolicyFailedClosed(before.state)) {
       throw new SecurityOptionError('policy-usable', 'the security configuration is valid: there is nothing to reconfirm');
@@ -231,6 +258,7 @@ export class SecurityPolicyStore {
     if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
     // A bad record found before initialization: the recovery completes it.
     if (!this.initialized()) initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, 'reconfirm', this.now());
-    return { previous: before.state, quarantined, policy };
+    // The damaged record's values, for display only: the owner decides each one again (never restored here).
+    return { previous: before.state, quarantined, policy, untrustedHints: untrustedPolicyHints(read.stored) };
   }
 }

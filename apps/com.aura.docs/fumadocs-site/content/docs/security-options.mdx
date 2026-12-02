@@ -131,7 +131,10 @@ closed (below) until you reconfirm it. From then on:
   damaged record is kept for review under
   `/data/aura/secrets/security-policy.quarantine/`, and every option is written
   at its fail-closed value. Set the permissive options you want again on
-  purpose. If the identity key itself is unusable, the host operator restores
+  purpose: the command lists the values the damaged record named, marked
+  **untrusted** (its integrity check failed, so they are neither verified nor
+  applied), each with the `aura admin security set` line to re-set it if you
+  chose it yourself. If the identity key itself is unusable, the host operator restores
   `/data/aura/secrets/identity.key` from its backup first.
 
 ## Classes (Central Security Registry, D117)
