@@ -119,7 +119,7 @@ test('the check container: --rm, the limits profile, only the check capabilities
   const r = B.buildContainerArgs({ name: 'n', image: 'i', dataVolume: 'v', stagingSub: 's', storeSub: 'p', network: 'none' }).join(' ');
   assert.match(r, /^run --rm --name n --network none --cpus=2 --memory=6442450944 --memory-swap=6442450944 --pids-limit=2048 --cap-drop ALL --security-opt no-new-privileges --workdir \/workspace /);
   // node-gyp builds against the image's headers (no download whose root extraction --cap-drop ALL refuses)
-  assert.match(r, / -e HOME=\/tmp -e npm_config_store_dir=\/pnpm-store -e npm_config_nodedir=\/usr\/local --entrypoint sh i$/);
+  assert.match(r, / -e HOME=\/tmp -e npm_config_store_dir=\/pnpm-store -e pnpm_config_cache_dir=\/pnpm-store\/metadata-cache -e npm_config_nodedir=\/usr\/local --entrypoint sh i$/);
 });
 
 test('capProblems: a created container must carry every limit of its profile, --rm, its network and the role label', () => {

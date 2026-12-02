@@ -18,6 +18,7 @@
 //   aura/release/trusted-keys/        operator-added release keys (*.pub, revoked.txt; D64 release-trusted-keys)
 //   aura/boot/writes-held             the release is verifying: mutating requests answer 503 (stream U)
 //   aura/pnpm-store                   the shared pnpm store of the throwaway builds
+//   aura/pnpm-store/metadata-cache    pnpm's registry metadata cache of those builds (offline-first needs it)
 //   aura/overlay/apps/<appId>.json    the settings overlay of one app (stream O)
 //   aura/overlay/capabilities.yaml    the capability registry overlay (stream O)
 //   aura/workspaces/, aura/patches/   app patch workspaces and patch repositories (Track P)
