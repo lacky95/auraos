@@ -125,7 +125,7 @@ export interface SetupDeclaration {
 
 const fieldsSchema = z.record(z.string().regex(FIELD_NAME_RE, { message: 'setup field names: a letter, then letters, digits or _' }), ConfigFieldSchema);
 
-export const SetupDeclarationSchema: z.ZodType<SetupDeclaration, z.ZodTypeDef, unknown> = z.object({
+export const SetupDeclarationSchema: z.ZodType<SetupDeclaration, unknown> = z.object({
   version: z.number().int().min(1).default(1),
   fields: fieldsSchema.default({}),
   requirements: z.array(SetupRequirementSchema).default([]),
@@ -199,7 +199,7 @@ export const ServiceOverlaySchema: z.ZodType<ServiceOverlay> = z.object({
   readiness: z.object({ path: z.string().optional(), timeoutMs: z.number().int().min(1000).optional() }).strict().optional(),
 }).strict();
 
-export const ProfileOverlaySchema: z.ZodType<ProfileOverlay> = z.object({
+export const ProfileOverlaySchema: z.ZodType<ProfileOverlay> = z.strictObject({
   instanceScope: z.enum(['per-user', 'shared']).optional(),
   environmentScope: z.enum(['global', 'user']).optional(),
   homeEnvironment: z.enum(HOME_ENVIRONMENTS).optional(),
@@ -209,9 +209,12 @@ export const ProfileOverlaySchema: z.ZodType<ProfileOverlay> = z.object({
   tools: z.array(z.string().min(1)).optional(),
   context: z.array(z.string().regex(/^[A-Z_][A-Z0-9_]*$/)).optional(),
   resources: z.object({ memory: z.string().regex(MEMORY_RE).optional(), cpus: z.number().positive().optional() }).strict().optional(),
-}).strict({ message: `a profile overlay may only set ${PROFILE_OVERLAY_KEYS.join(', ')} (D108 decision 4)` });
+}, {
+  // zod 4: the unrecognized-keys message on the object (zod 3's `.strict({ message })`).
+  error: (iss) => (iss.code === 'unrecognized_keys' ? `a profile overlay may only set ${PROFILE_OVERLAY_KEYS.join(', ')} (D108 decision 4)` : undefined),
+});
 
-export const ProfileDeclarationSchema: z.ZodType<ProfileDeclaration, z.ZodTypeDef, unknown> = z.object({
+export const ProfileDeclarationSchema: z.ZodType<ProfileDeclaration, unknown> = z.object({
   id: z.string().regex(PROFILE_ID_RE, { message: 'profiles[].id: kebab-case, starting with a letter' }),
   title: z.string().min(1).max(120),
   description: z.string().max(1000).optional(),
