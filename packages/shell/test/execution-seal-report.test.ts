@@ -24,17 +24,17 @@ const ROWS: core.ExecutionMigrationRow[] = [
 
 test('the report: every installation\'s seal state, whether its start is refused, and the recovery', () => {
   const r = executionSealReport(ROWS);
-  const by = Object.fromEntries(r.rows.map((x) => [x.appId, x]));
+  const by = (appId: string) => { const x = r.rows.find((y) => y.appId === appId); assert.ok(x, appId); return x; };
   assert.deepEqual(r.rows.map((x) => x.appId), [...ROWS.map((x) => x.appId)].sort(), 'sorted by app');
-  assert.deepEqual([by['org.e.sealed'].seal, by['org.e.sealed'].startRefused, by['org.e.sealed'].hint], ['sealed', false, undefined]);
-  assert.deepEqual([by['org.d.toseal'].seal, by['org.d.toseal'].inventory, by['org.d.toseal'].startRefused], ['unsealed', 'to-seal', true],
+  assert.deepEqual([by('org.e.sealed').seal, by('org.e.sealed').startRefused, by('org.e.sealed').hint], ['sealed', false, undefined]);
+  assert.deepEqual([by('org.d.toseal').seal, by('org.d.toseal').inventory, by('org.d.toseal').startRefused], ['unsealed', 'to-seal', true],
     'the dry run\'s "sealed-now" is not reported as sealed');
-  assert.match(by['org.d.toseal'].hint ?? '', /boot migration/);
-  assert.deepEqual([by['org.c.legacy'].seal, by['org.c.legacy'].problem, by['org.c.legacy'].hint], ['unsealed', 'legacy-unsealed', 'aura admin apps run-as org.c.legacy app|root']);
-  assert.deepEqual([by['com.aura.settings'].seal, by['com.aura.settings'].startRefused], ['system-pending', false]);
-  assert.deepEqual([by['org.b.tampered'].seal, by['org.b.tampered'].startRefused], ['tampered', true]);
-  assert.equal(by['org.a.replayed'].seal, 'replayed');
-  assert.deepEqual([by['org.f.ambiguous'].seal, by['org.f.ambiguous'].inventory], ['unsealed', 'ambiguous']);
+  assert.match(by('org.d.toseal').hint ?? '', /boot migration/);
+  assert.deepEqual([by('org.c.legacy').seal, by('org.c.legacy').problem, by('org.c.legacy').hint], ['unsealed', 'legacy-unsealed', 'aura admin apps run-as org.c.legacy app|root']);
+  assert.deepEqual([by('com.aura.settings').seal, by('com.aura.settings').startRefused], ['system-pending', false]);
+  assert.deepEqual([by('org.b.tampered').seal, by('org.b.tampered').startRefused], ['tampered', true]);
+  assert.equal(by('org.a.replayed').seal, 'replayed');
+  assert.deepEqual([by('org.f.ambiguous').seal, by('org.f.ambiguous').inventory], ['unsealed', 'ambiguous']);
   assert.deepEqual(r.summary, { sealed: 1, unsealed: 3, 'system-pending': 1, tampered: 1, replayed: 1, unreadable: 0 });
 });
 
