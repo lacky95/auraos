@@ -40,8 +40,8 @@ presentation-contracts: theme layout keymap adi
 | **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; `AppRegistry.ts`, `appBuild.ts`, `BaseImage.ts` and `tool-provision.ts` sit in `app-manager` (they move in the Phase 8 decomposition) | grants (Identity & Security) |
-| **Platform services** (`notifications`, `asi`) | a system service reached through its contract; not a kernel sector (D97 §4). `asi/asi.ts` is the ASI contract (Aura System Interface: operating-system integration by an external provider, headless, transport-neutral, read-only so far; ASI 2 adds modules, per-operation availability and the operation → permission table `asi.<module>.(read|control)`, ADR 0039/0043; its language-neutral copy is the hand-written fixtures in `test/asi-conformance/fixtures/`, checked against the leaf by `test/asi-conformance.test.mjs`, ADR 0045); the kernel does not consume it | kernel decisions; ASI providers (they live outside AuraOS, e.g. Aura Native) |
-| **Presentation contracts** (`theme`, `layout`, `keymap`, `adi`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; `adi/adi.ts` is the ADI contract (Aura Desktop Interface: native desktop integration for one graphical session, transport-neutral; v1 read-only, v2 adds presentation: `presentation.apply` scenes, `presentation.subscribe` events with a replay of mapped surfaces, `presentation.close`; never execution: starting native applications is ARI (ADR 0024, Aura Native D5); each operation is sent with the version that introduced it); **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs; ADI providers (outside AuraOS) |
+| **Platform services** (`notifications`, `asi`) | a system service reached through its contract; not a kernel sector (D97 §4). `asi/asi.ts`: the ASI contract (OS integration by an external provider; headless, read-only; operation → permission table `asi.<module>.(read\|control)`; ADR 0039/0043), fixtures in `test/asi-conformance/` (ADR 0045); the kernel does not consume it | kernel decisions; ASI providers (outside AuraOS, e.g. Aura Native) |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `adi`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; `adi/adi.ts`: the ADI contract (one graphical session; v2 adds presentation scenes and events; never execution, which is ARI: ADR 0024; each operation sent with its introducing version); **outside the kernel boundary** (relocated after the alpha) | anything the headless kernel needs; ADI providers (outside AuraOS) |
 
 ## Dependency direction
 
@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap adi
 
 ## Public contract
 
-- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (the ADI and ASI contract leaves: no runtime imports, codes with categories, `test/adi-asi-contract.test.mjs`; ADI, ASI and ARI stay independent: no shared types, and no permission in one implies another).
+- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (contract leaves: no runtime imports, codes with categories, `test/adi-asi-contract.test.mjs`; ADI, ASI and ARI share no types, and no permission in one implies another).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, cross-module imports go straight to implementation files today (131 imports, none through an `index.ts`). New code imports another module's leaf contract file or its `index.ts`. Phase 7 adds the `core-deep-import` rule with a baseline.
 
@@ -65,6 +65,7 @@ presentation-contracts: theme layout keymap adi
 |---|---|---|
 | `user:<id>:…`, `user:policy:password`, `usersess:`, `grant:`, `audit:admin` | `auth` | the `user:` prefix has four owners: also `security` (`user:policy:security`), `runtimes` (`user:policy:runtimes`), `capabilities` (`user:capabilities:registry`) |
 | `approval:` | `approvals` | Lua compare-and-set; single use |
+| decision tickets (`auth/DecisionTickets.ts`) | `auth` | in memory only, ~30 s, spent once by the desktop session (ADR 0043) |
 | `context:*` | `context` | never readable through `/api/kv` |
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |

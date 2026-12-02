@@ -14,6 +14,7 @@ import { AdminAudit, IDENTITY_AUDIT_ACTIONS, operatorAttribution } from './Admin
 import { ApiKeyStore } from './ApiKeyStore.js';
 import { ClientSessionStore } from './ClientSessions.js';
 import { Authorizer } from './Authorizer.js';
+import { DecisionTickets } from './DecisionTickets.js';
 import { GrantStore } from './GrantStore.js';
 import { defaultIdentityKeyFile } from './identityKey.js';
 import { LoginSessionStore, loginSessionKey } from './LoginSessionStore.js';
@@ -25,7 +26,7 @@ import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/Securit
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 10;
+export const AUTH_SERVICES_VERSION = 11;
 
 export interface AuthServices {
   version: number;
@@ -45,6 +46,8 @@ export interface AuthServices {
   setupTickets: FileSetupTickets;
   /** Owner approvals (5.10). */
   approvals: ValkeyApprovalStore;
+  /** Kernel decisions an app hands to the desktop session to spend once (ADR 0043, in memory). */
+  decisionTickets: DecisionTickets;
   /** The writable security options (D64, security/options.ts). */
   securityPolicy: SecurityPolicyStore;
   /** Capability definitions the owner added (SF-2, capabilities/CapabilityRegistryStore.ts). */
@@ -121,6 +124,7 @@ export function getAuthServices(): AuthServices {
     clientSessions,
     users, identity, loginSessions, setupTickets,
     approvals: new ValkeyApprovalStore({ redis }),
+    decisionTickets: new DecisionTickets({ authorize: (p, permission) => authorizer.authorize(p, permission) }),
     securityPolicy: new SecurityPolicyStore({
       identityKeyFile: defaultIdentityKeyFile(),
       redis,

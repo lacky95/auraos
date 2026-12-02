@@ -6,7 +6,8 @@
  * Rules:
  *   system     everything (in-process `SYSTEM_PRINCIPAL` only, by identity)
  *   instance   the app's manifest-declared permissions (strict for
- *              ENFORCED ones, MVP auto-grant for the rest, as PermissionManager),
+ *              ENFORCED ones and the asi.<module>.read family, MVP auto-grant
+ *              for the rest, as PermissionManager),
  *              PLUS the owner's grant (GrantStore) for privileged ones
  *              (notifications.locked / .popup / .read / .systemModal). A grant only counts
  *              while the app still resolves to the install scope it was given for,
@@ -43,7 +44,7 @@ function warnLegacy(appId: string, legacy: string, current: string): void {
   console.warn(`[auth] ${appId} requests the deprecated permission '${legacy}' — treated as '${current}'; rename it in app.manifest.json`);
 }
 import {
-  GrantStore, NOTIFICATIONS_READ_PERMISSION, USER_APP_PERMISSION_RE, appGrantCounts, isPrivilegedPermission, canonicalPermission,
+  ASI_PERMISSION_RE, GrantStore, NOTIFICATIONS_READ_PERMISSION, USER_APP_PERMISSION_RE, appGrantCounts, isPrivilegedPermission, canonicalPermission,
 } from './GrantStore.js';
 import { localSystemId } from '../system/systemIdentity.js';
 import type { ReadGrant } from '../notifications/access.js';
@@ -194,7 +195,8 @@ export class Authorizer {
           return allow(`requested by ${appId} and granted by the owner`);
         }
         if (has) return allow(`declared by ${appId}`);
-        if (ENFORCED.has(action)) {
+        // The ASI family (asi.<module>.read) is enforced by pattern; `control` is privileged above.
+        if (ENFORCED.has(action) || ASI_PERMISSION_RE.test(action)) {
           return deny(`${appId} does not declare '${action}' in app.manifest.json permissions[] (aura grant perms ${appId} ${action})`, 'declaration');
         }
         return allow(`'${action}' is not enforced yet (MVP auto-grant)`);

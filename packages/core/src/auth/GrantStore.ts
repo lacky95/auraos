@@ -93,6 +93,17 @@ export const GRANTABLE_PERMISSIONS: readonly string[] = [...PRIVILEGED_PERMISSIO
 export const KV_OS_WRITE_PERMISSION_RE = /^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/;
 
 /**
+ * Operating-system integration through ASI (ADR 0043): one family matched by
+ * pattern, `asi.<module>.read` and `asi.<module>.control`, so a new module
+ * adds no entry here. Which operation needs which one is plain data in the
+ * ASI contract leaf (`@aura/core/asi`, `ASI_PERMISSION_OF_OPERATION`).
+ * `read` is enforced: declaring it in the manifest is enough, an undeclared
+ * one is never auto-granted. `control` is privileged: the owner grants it.
+ */
+export const ASI_PERMISSION_RE = /^asi\.[a-z][a-z0-9-]{0,31}\.(read|control)$/;
+export const ASI_CONTROL_PERMISSION_RE = /^asi\.[a-z][a-z0-9-]{0,31}\.control$/;
+
+/**
  * A user's app permissions (I.2, C7): `app.use:<installationId>` and
  * `app.jump:<installationId>`, granted to a `user` subject only. Same pattern
  * as `credential.read:<NAME>`: one grant per installation.
@@ -161,7 +172,7 @@ export function contextKeyGrantCovers(record: Pick<GrantRecord, 'permission' | '
 }
 
 export function isPrivilegedPermission(p: string): boolean {
-  return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p)
+  return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p) || ASI_CONTROL_PERMISSION_RE.test(p)
     || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p);
 }
 
@@ -292,7 +303,7 @@ export class GrantStore {
       return;
     }
     if (!isPrivilegedPermission(permission)) {
-      throw new GrantError(400, `'${permission}' cannot be granted here — grantable: ${GRANTABLE_PERMISSIONS.join(', ')}, system.kv.os.<topic>.write, credential.read:<NAME>, context.read:<KEY>`);
+      throw new GrantError(400, `'${permission}' cannot be granted here — grantable: ${GRANTABLE_PERMISSIONS.join(', ')}, system.kv.os.<topic>.write, asi.<module>.control, credential.read:<NAME>, context.read:<KEY>`);
     }
     if (CONTEXT_READ_PERMISSION_RE.test(permission) && (subject.kind !== 'app' || scope.kind !== 'os')) {
       throw new GrantError(400, 'a context.read:<KEY> grant is an app\'s, OS-wide');
