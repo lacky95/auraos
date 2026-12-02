@@ -2,8 +2,8 @@
  * `osClient.context`: the Aura Context values (secrets and variables) this
  * app declared, read on its server (D48).
  *
- *   // app.manifest.json: "context": ["OPENAI_API_KEY"]
- *   const key = await osClient.context.get('OPENAI_API_KEY');   // null when the owner hasn't set it
+ *   // app.manifest.json: "context": ["SERVICE_API_KEY"]
+ *   const key = await osClient.context.get('SERVICE_API_KEY');   // null when the owner hasn't set it
  *
  * Server side only, with the instance token: a page never sees a secret.
  * Only the keys in the manifest's `context[]` are handed out; another key is

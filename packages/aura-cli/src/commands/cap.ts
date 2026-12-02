@@ -316,7 +316,7 @@ export function registerCap(program: Command): void {
         );
         if (!res?.ok) fail(`install ${name} failed: ${res?.error ?? 'unknown error'}`);
         // Name the helpers explicitly: they are what makes a multi-file tool
-        // work, and silence here is what hid the codex code-mode breakage.
+        // work, and silence here is what hid a missing-helper breakage.
         const extra = res.sidecars?.length
           ? color.dim(` + ${res.sidecars.length} helper${res.sidecars.length > 1 ? 's' : ''}: ${res.sidecars.join(', ')}`)
           : '';

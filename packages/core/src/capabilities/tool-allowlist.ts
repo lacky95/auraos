@@ -28,8 +28,8 @@
  * tool-provision) normalises a `tools[]` entry to the real binary name, so
  * comparisons and links use one name.
  *
- * SIDECARS. A capability is not always one file. `codex` spawns
- * `codex-code-mode-host` as a sibling of its own executable, so an allowlist
+ * SIDECARS. A capability is not always one file. A CLI may spawn
+ * a helper (`<tool>-<helper>`) as a sibling of its own executable, so an allowlist
  * holding only the main binary leaves the feature permanently broken ("host
  * executable was not found") even though the capability installed cleanly.
  * A `SidecarMap` (built at install time, see tool-provision) records which
@@ -64,7 +64,7 @@ export type SidecarMap = Record<string, string[]>;
 /**
  * Every name that belongs to some owner — i.e. every name that is NOT
  * independently grantable. UIs use this to keep helpers out of tool pickers:
- * `codex-code-mode-host` is an implementation detail of `codex`, not a
+ * a `<tool>-<helper>` executable is an implementation detail of its tool, not a
  * capability a user should reason about.
  */
 export function sidecarNames(sidecars: SidecarMap): Set<string> {

@@ -189,8 +189,8 @@ const TOOLCHAIN_LIB_DIRS = [
  * Install the capability's main binary AND every file that has to travel with
  * it, then record the relationship so `tools[]` can grant them as a unit.
  *
- * This is why it exists: a capability is not always one file. `codex` spawns
- * `codex-code-mode-host` as a sibling of its own executable, so copying only
+ * This is why it exists: a capability is not always one file. A CLI may spawn
+ * a helper (`<tool>-<helper>`) as a sibling of its own executable, so copying only
  * the main binary produced a cap that installed cleanly and then reported
  * "host executable was not found" forever. Detection is automatic, so the next
  * multi-file tool needs no registry change.
@@ -527,8 +527,8 @@ export function liveCapabilityInstaller(run: RunCommand): CapabilityInstaller {
 
 function removeToolchainEntry(name: string, def: CapabilityDefinition, run: RunCommand): void {
   const binaryName = def.binary ?? name;
-  // Take the helpers with it — an orphaned `codex-code-mode-host` in the store
-  // would keep showing up in wildcard grants long after codex was removed.
+  // Take the helpers with it — an orphaned helper in the store would keep
+  // showing up in wildcard grants long after its tool was removed.
   const doomed = [binaryName, ...(readSidecarMap(TOOLCHAIN_BIN)[binaryName] ?? [])];
   for (const bin of doomed) {
     for (const dir of TOOLCHAIN_BIN_DIRS) {

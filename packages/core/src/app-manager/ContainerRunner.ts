@@ -1087,10 +1087,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // HOME on the persistent volume (the App Home), so tools keep their
       // state across container respawns (spawn/homeArgs.ts).
       ...containerHomeEnv(ctx.home),
-      // Terminal-capability env so TUI apps (claude, htop, vim, …) render
+      // Terminal-capability env so TUI apps (htop, vim, agent CLIs, …) render
       // their rich versions. Without these, docker's default TERM=xterm
-      // makes claude downgrade to a one-line greeting instead of the boxed
-      // welcome card. `aura jump`'s docker exec adds them too as a belt-
+      // makes such a TUI downgrade to its plain fallback (a one-line
+      // greeting instead of a boxed card). `aura jump`'s docker exec adds them too as a belt-
       // and-suspenders; setting them here covers anything that bypasses
       // jump (e.g. the terminal app's pty-server spawning bash directly).
       '-e', `TERM=xterm-256color`,
@@ -2132,7 +2132,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
 /**
  * Whether an app's own source is mounted read-only into its container (Track
  * P): a closed install that is an agent workspace — granted every tool (`*`),
- * like the System Terminal, where Claude and Codex run — and that serves its
+ * like the System Terminal, where agent CLIs run — and that serves its
  * build. Other apps keep writing their own dir (`.data/`, astro dev's
  * `.astro/` and vite cache), and so does an agent workspace in dev mode
  * (no matching build), which could not start otherwise.

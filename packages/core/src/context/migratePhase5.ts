@@ -6,8 +6,8 @@
  * Once, in kernel init (D78: no Shell, session or request dependency), after
  * a backup of the stored rows (sealed values only, never plaintext):
  *   1. continuity grants: `context.read:<KEY>` for the installations that
- *      read a key today and keep it (Q7: GEMINI_API_KEY for CallGemini and
- *      its copy; their P1 patch declares it);
+ *      read a key today and keep it (Q7: the one key two installed apps of
+ *      this install read, listed below; their P1 patch declares it);
  *   2. owner keys to the owner's vault (D56): each key is stored in
  *      `context:user:<owner>` for the consumer app (the System Terminal), the
  *      app gets the owner's raw-read grant `credential.read:<KEY>` (audited),

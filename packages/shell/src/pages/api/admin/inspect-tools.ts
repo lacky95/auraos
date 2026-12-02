@@ -37,9 +37,9 @@ export const GET: APIRoute = ({ url }) => {
   });
 
   // `storeEntries` feeds the tool pickers, so it lists only what a user can
-  // meaningfully grant. A sidecar (e.g. `codex-code-mode-host`) is part of its
+  // meaningfully grant. A sidecar (e.g. `<tool>-<helper>`) is part of its
   // owner's grant, never a choice of its own — reported separately so the
-  // picker can say "codex (+1 helper)" instead of offering the helper.
+  // picker can say "<tool> (+1 helper)" instead of offering the helper.
   const sidecars = readSidecarMap(mirrorBin);
   const helpers = sidecarNames(sidecars);
   return new Response(JSON.stringify({

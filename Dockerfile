@@ -99,7 +99,7 @@ FROM ${DOCKER_IO_REGISTRY}/library/debian:bookworm-slim AS base-rootfs
 
 # Base-rootfs essentials — every proot inherits these at /usr/bin via its own
 # rootfs (no cap-system involvement, on PATH by default). Anything more
-# specialised (claude, gh, ripgrep, bun, …) stays in the toolchain store and
+# specialised (gh, ripgrep, bun, agent CLIs, …) stays in the toolchain store and
 # is opt-in per app via `aura cap grant`.
 #
 # Network tooling (ssh*, nslookup), filesystem/process introspection (lsof,
@@ -351,7 +351,7 @@ EXPOSE 4001-4100
 # The toolchain at dev image build time. The host's bash/git/curl are still
 # copied into /os/toolchain/bin/ for opt-in per-app bind-mounts, but the
 # base-rootfs below also has its own copies (apps default to those). Agent
-# CLIs (claude, codex, …) are not baked in: they come through the capability
+# CLIs are not baked in: they come through the capability
 # system (`aura cap install`, the toolchain store on /data; audit #8).
 RUN mkdir -p /os/toolchain/bin /os/toolchain/lib && \
     cp $(which git) /os/toolchain/bin/git && \
@@ -383,7 +383,7 @@ ENV PATH=$PATH:/data/aura/toolchain/bin
 COPY os/toolchain-path.sh /etc/profile.d/aura-toolchain.sh
 
 # Master-container HOME. The master's own filesystem is an image layer, so a
-# $HOME of /root means every tool's state — `claude` logins and session
+# $HOME of /root means every tool's state — CLI logins and session
 # history, `gh auth`, ssh keys, any dotfile any future tool writes — is
 # destroyed by the next rebuild, recreate, or host reboot that recreates the
 # container. Pointing HOME at the app-data volume makes tool state persist for

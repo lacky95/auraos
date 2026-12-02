@@ -15,7 +15,7 @@
  * Why this dir and not the sandbox's own filesystem: a container's writable
  * layer and the PRoot base-rootfs are both IMAGE layers, discarded on every
  * rebuild, recreate, or host reboot that recreates the container. Anything a
- * tool keeps in HOME — `claude` logins and session history, `gh auth`, ssh
+ * tool keeps in HOME — CLI logins and session history, `gh auth`, ssh
  * keys, shell history, per-tool caches and dotfiles — dies with them. The
  * dataDir is the app-data volume, which survives all of that, so backing HOME
  * with it makes tool state persist for EVERY tool at once. That generality is
@@ -68,7 +68,7 @@ export function userHomeDir(dataDir: string, userId: string = ownerUserId()): st
  *
  * `aura-shell` is not a sandbox and not a user: it is the OS process. What
  * lands in its HOME is operator state about running AuraOS itself (an `aura
- * jump --master` shell history, a `claude` login used to work ON the OS), not
+ * jump --master` shell history, a CLI login used to work ON the OS), not
  * the state of the person using the apps. Mixing the two would push
  * OS-maintenance state into every app sandbox and let any app read or clobber
  * it. Same philosophy as a user home — one dir, persistent, on the volume,

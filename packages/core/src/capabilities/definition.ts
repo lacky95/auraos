@@ -17,7 +17,7 @@
  *
  * `package_root` (optional, any source): the directory the binary must run
  * from, copied whole into the toolchain and granted as one unit — for tools
- * that find their resources relative to their own executable (Codex).
+ * that find their resources relative to their own executable.
  * `binary_path`, when given, must lie inside it. Both may hold `*` inside a
  * segment (see below); the install resolves them and refuses a binary found
  * outside the root found.

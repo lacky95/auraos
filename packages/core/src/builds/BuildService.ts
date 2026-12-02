@@ -78,7 +78,7 @@ class BuildsModule implements BuildService, StagedTreeValidation, BuildLifecycle
    *
    * Tools handled today: `aura` (the CLI). Add more entries here if other
    * tools ever ship as `#!/usr/bin/env node` scripts. Plain executables
-   * (bash, node, git, curl, claude) don't need a shim.
+   * (bash, node, git, curl, native CLIs) don't need a shim.
    */
   healToolchainShims(): void {
     const shimSource = '/workspace/os/aura-cli-shim.sh';
