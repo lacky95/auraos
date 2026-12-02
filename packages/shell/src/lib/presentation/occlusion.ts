@@ -95,13 +95,13 @@ const covers = (r: { x: number; y: number; width: number; height: number }, x: n
  * the point, is not a container of the native slot and is not a backdrop;
  * keep the highest ancestor that paints a box of its own.
  */
-function widen(el: Element, owner: Element, x: number, y: number, env: OcclusionEnv): Element {
+function widen(el: Element, body: Element, x: number, y: number, env: OcclusionEnv): Element {
   let best: Element | null = paintsBox(el, env) ? el : null;
   let cur: Element = el;
   for (;;) {
     const p: Element | null = cur.parentElement;
     if (!p || p === p.ownerDocument.body || p === p.ownerDocument.documentElement) break;
-    if (p.contains(owner) || isBackdrop(p, env) || !covers(env.rectOf(p), x, y)) break;
+    if (p.contains(body) || isBackdrop(p, env) || !covers(env.rectOf(p), x, y)) break;
     if (paintsBox(p, env)) best = p;
     cur = p;
   }
@@ -114,32 +114,50 @@ export function sampleStep(width: number, height: number): number {
 }
 
 /**
- * Rects of Shell elements painted above `body` (the empty body of the native
- * slot `owner`), unclipped and possibly overlapping. `body`'s own rect is
+ * Sample points inside `r`: a grid of cell centres plus the perimeter, 1 px
+ * inside every edge and corner, so thin elements along an edge (resize
+ * handles, splitters, borders) are not missed between grid rows.
+ */
+export function samplePoints(r: Rect, step: number): Array<[number, number]> {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let x = r.x + step / 2; x < r.x + r.width; x += step) xs.push(x);
+  for (let y = r.y + step / 2; y < r.y + r.height; y += step) ys.push(y);
+  const left = r.x + 1, right = r.x + r.width - 1, top = r.y + 1, bottom = r.y + r.height - 1;
+  const pts: Array<[number, number]> = [];
+  for (const y of ys) for (const x of xs) pts.push([x, y]);
+  for (const x of [left, ...xs, right]) pts.push([x, top], [x, bottom]);
+  for (const y of ys) pts.push([left, y], [right, y]);
+  return pts;
+}
+
+/**
+ * Rects of Shell elements painted above `body` (the empty body of a native
+ * slot), unclipped and possibly overlapping. The slot's own elements
+ * stacked above its body (resize handles, edge zones) count like any other:
+ * only the body itself, its contents and its ancestors are excluded. `body`'s own rect is
  * `bodyRect`. `isAbove(el)` decides stacking for registry elements that hit
  * testing did not see.
  */
 export function elementsAbove(
-  owner: Element, body: Element, bodyRect: Rect, env: OcclusionEnv,
+  body: Element, bodyRect: Rect, env: OcclusionEnv,
   isAbove: (el: Element) => boolean,
 ): Rect[] {
   const found = new Set<Element>();
   const step = sampleStep(bodyRect.width, bodyRect.height);
-  for (let y = bodyRect.y + step / 2; y < bodyRect.y + bodyRect.height; y += step) {
-    for (let x = bodyRect.x + step / 2; x < bodyRect.x + bodyRect.width; x += step) {
-      const hits = env.hitTest(x, y);
-      const idx = hits.indexOf(body);
-      if (idx <= 0) continue;          // nothing above here (or the body is not hit at all)
-      for (let i = 0; i < idx; i++) {
-        const el = hits[i]!;
-        if (owner.contains(el) || el.contains(owner) || isBackdrop(el, env)) continue;
-        found.add(widen(el, owner, x, y, env));
-      }
+  for (const [x, y] of samplePoints(bodyRect, step)) {
+    const hits = env.hitTest(x, y);
+    const idx = hits.indexOf(body);
+    if (idx <= 0) continue;          // nothing above here (or the body is not hit at all)
+    for (let i = 0; i < idx; i++) {
+      const el = hits[i]!;
+      if (body.contains(el) || el.contains(body) || isBackdrop(el, env)) continue;
+      found.add(widen(el, body, x, y, env));
     }
   }
   for (const sel of PRESENTATION_OVERLAY_SELECTORS) {
     for (const el of env.query(sel)) {
-      if (found.has(el) || owner.contains(el) || el.contains(owner)) continue;
+      if (found.has(el) || body.contains(el) || el.contains(body)) continue;
       if (!isPainted(el, env) || isBackdrop(el, env)) continue;
       const r = env.rectOf(el);
       if (r.width <= 0 || r.height <= 0) continue;

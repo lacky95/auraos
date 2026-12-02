@@ -86,7 +86,7 @@ test('an unregistered overlay above a native slot body becomes a patch (hit test
   ]);
   const styles = new Map([[popup, { backgroundColor: 'rgb(20, 20, 20)' }]]);
   const env = fakeEnv([layout, slot, chrome, body, popup, label], rects, styles);
-  const above = elementsAbove(slot, body, rects.get(body)!, env, () => false);
+  const above = elementsAbove(body, rects.get(body)!, env, () => false);
   assert.deepEqual(above, [{ x: 600, y: 400, width: 300, height: 200 }], 'widened from the label to the painted popup box');
   const scene = buildScene([{ id: 'n#1', body: rects.get(body)!, above }], null, 1, 1);
   assert.deepEqual(scene.patches, [{ rect: { x: 600, y: 400, width: 100, height: 100 }, z: 3 }]);
@@ -103,7 +103,7 @@ test('a dimming backdrop is not a patch; the dialog box above it is', () => {
   const env = fakeEnv([slot, body, backdrop, dialog], rects, styles);
   assert.equal(isBackdrop(backdrop, env), true);
   assert.equal(isBackdrop(dialog, env), false);
-  assert.deepEqual(elementsAbove(slot, body, rects.get(body)!, env, () => false), [{ x: 300, y: 200, width: 400, height: 200 }]);
+  assert.deepEqual(elementsAbove(body, rects.get(body)!, env, () => false), [{ x: 300, y: 200, width: 400, height: 200 }]);
 });
 
 test('an opaque full-viewport element above (full-size window, lock screen) is a patch', () => {
@@ -111,7 +111,7 @@ test('an opaque full-viewport element above (full-size window, lock screen) is a
   const [slot, body, cover] = pick('slot', 'body', 'cover');
   const rects = new Map<Element, R>([[slot, { x: 0, y: 0, width: 800, height: 600 }], [body, { x: 0, y: 28, width: 800, height: 572 }], [cover, { x: 0, y: 0, width: 1280, height: 800 }]]);
   const env = fakeEnv([slot, body, cover], rects, new Map([[cover, { backgroundColor: 'rgb(0, 0, 0)' }]]));
-  assert.deepEqual(elementsAbove(slot, body, rects.get(body)!, env, () => false), [{ x: 0, y: 0, width: 1280, height: 800 }]);
+  assert.deepEqual(elementsAbove(body, rects.get(body)!, env, () => false), [{ x: 0, y: 0, width: 1280, height: 800 }]);
 });
 
 test('registry overlays hit testing cannot see count only when stacked above', () => {
@@ -120,8 +120,8 @@ test('registry overlays hit testing cannot see count only when stacked above', (
   const rects = new Map<Element, R>([[slot, { x: 0, y: 0, width: 800, height: 600 }], [body, { x: 0, y: 28, width: 800, height: 572 }], [kb, { x: 0, y: 500, width: 800, height: 300 }]]);
   // Not in the paint order: pointer-events: none, invisible to hit testing.
   const env = fakeEnv([slot, body], rects, new Map(), ['.aura-vkb']);
-  assert.deepEqual(elementsAbove(slot, body, rects.get(body)!, env, () => true), [{ x: 0, y: 500, width: 800, height: 300 }]);
-  assert.deepEqual(elementsAbove(slot, body, rects.get(body)!, env, () => false), []);
+  assert.deepEqual(elementsAbove(body, rects.get(body)!, env, () => true), [{ x: 0, y: 500, width: 800, height: 300 }]);
+  assert.deepEqual(elementsAbove(body, rects.get(body)!, env, () => false), []);
 });
 
 test('stacking: z-index chain first, then document order', () => {
@@ -133,4 +133,21 @@ test('stacking: z-index chain first, then document order', () => {
   assert.equal(alphaOf('transparent'), 0);
   assert.equal(alphaOf('rgba(0, 0, 0, 0.5)'), 0.5);
   assert.equal(alphaOf('rgb(1, 2, 3)'), 1);
+});
+
+test('the native slot\'s own resize handles above its body become patches (thin edges are sampled)', () => {
+  resetDom(`<div id="slot"><div id="chrome"></div><div id="body"></div><div id="rs" class="fw-resize"></div><div id="rse" class="fw-resize"></div></div>`);
+  const [slot, chrome, body, rs, rse] = pick('slot', 'chrome', 'body', 'rs', 'rse');
+  // Body 201,199 558x370 (as observed live); handles: 6 px bottom edge, 14 px corner, both over the body.
+  const rects = new Map<Element, R>([
+    [slot, { x: 200, y: 170, width: 560, height: 400 }], [chrome, { x: 201, y: 171, width: 558, height: 28 }],
+    [body, { x: 201, y: 199, width: 558, height: 370 }],
+    [rs, { x: 210, y: 564, width: 540, height: 6 }], [rse, { x: 746, y: 556, width: 14, height: 14 }],
+  ]);
+  const env = fakeEnv([slot, chrome, body, rs, rse], rects);
+  const above = elementsAbove(body, rects.get(body)!, env, () => false);
+  assert.deepEqual(above.sort((p, q) => p.width - q.width), [{ x: 746, y: 556, width: 14, height: 14 }, { x: 210, y: 564, width: 540, height: 6 }]);
+  const scene = buildScene([{ id: 'n#1', body: rects.get(body)!, above }], null, 1, 1);
+  assert.deepEqual(scene.patches.map((p) => p.z), [3, 3], 'above the native surface (z 2)');
+  assert.ok(scene.patches.some((p) => p.rect.y + p.rect.height === 569 && p.rect.x + p.rect.width === 759), 'the corner grip, clipped to the body');
 });

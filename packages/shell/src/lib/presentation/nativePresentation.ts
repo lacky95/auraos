@@ -138,7 +138,7 @@ export function startNativePresentation(target: string, host: NativePresentation
     const natives: NativeSlotMeasure[] = placed.map(({ v, body, rect }) => {
       if (!rect || !body || !v.slot) return { id: v.id, body: null, above: [] };
       const bodyRect = roundNear(rect);
-      const above = elementsAbove(v.slot, body, bodyRect, env, (el) => compareStacking(el, v.slot!, env) > 0).map(roundOut);
+      const above = elementsAbove(body, bodyRect, env, (el) => compareStacking(el, v.slot!, env) > 0).map(roundOut);
       return { id: v.id, body: bodyRect, above };
     });
     const b = document.body;
