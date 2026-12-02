@@ -50,7 +50,11 @@ services:
       # gitignored .env (os/developer-env.sh; install.sh --developer writes it). Missing: the start is refused.
       - "${AURA_BIND:?the checkout's .env records no AURA_BIND (D117.6): os/developer-env.sh record|write --dir .}:3000:3000"
     volumes:
-      - .:/workspace
+      # SELinux (labelling Docker, e.g. Fedora's moby-engine): `:z` gives AuraOS's own checkout the shared
+      # container_file_t label, so the shell (and the sibling containers that bind parts of it read-only through
+      # AURA_HOST_WORKSPACE) can read it; without it boot.sh is denied (vm7 AVC, container_t -> var_t read). Only this
+      # source bind is relabelled, never data volumes, homes or sockets. A no-op where Docker does not label.
+      - .:/workspace:z
       - aura-node-modules:/workspace/node_modules
       - aura-app-data:/data
       # Sibling-container model: the AppManager can spawn additional
