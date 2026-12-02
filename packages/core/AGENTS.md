@@ -91,9 +91,6 @@ The composition root constructs them (`system/AGENTS.md`); `auth/services.ts` an
 - **The kernel reports runtime exits** (`app:crashed`, `app:stateChanged`); a runtime never emits on the bus (G1).
 - **No local assumption is added** where D85 keeps multi-system open: `systemId` stays on records, refs are qualified.
 - **Agent-agnostic (D96):** kernel code and contracts never name or special-case an agent product; products integrate from outside the core through generic contracts.
-- **One capability model (D129–D133).** `capabilities` holds the one definition registry; grants and the authorizer stay in Identity & Security. Defined ≠ requested ≠ granted ≠ effective; user, app and system contexts are never implicitly merged; a session selection only restricts; identity, HOME, runtime, root and network never imply a capability. No second registry or authorization engine.
-- **Authentication ≠ authorization; presentation ≠ grant (D112, D137, D138).** A valid instance token or an embed never authorizes a protected interface; an interface grant does. No app-specific exception in kernel code.
-- **Audit names the actual actor and the authority used (D124);** a delegated app, agent or API caller is never recorded as the Owner.
 
 ## Known debt
 
