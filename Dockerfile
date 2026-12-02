@@ -271,9 +271,9 @@ FROM base AS toolchain
 RUN mkdir -p /os/toolchain/bin /os/toolchain/lib
 
 # Copy system tools into toolchain so PRoot apps can bind-mount them selectively.
-# docker is here too so wildcard-cap apps (terminal) can drive sibling-container
-# spawns over the host daemon — paired with a /var/run/docker.sock bind that
-# ProotRunner adds when the manifest tools[] include 'docker' or '*'.
+# docker is here as a client binary only: no app gets the Docker socket (J.7;
+# only the shell and an approved root tab hold it), so for an app that lists
+# 'docker' or '*' in tools[] it has no daemon to talk to.
 RUN cp $(which git) /os/toolchain/bin/git && \
     cp $(which curl) /os/toolchain/bin/curl && \
     cp $(which bash) /os/toolchain/bin/bash && \
