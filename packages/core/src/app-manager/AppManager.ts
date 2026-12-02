@@ -104,6 +104,7 @@ import { seedHomeAs } from './homeSeed.js';
 import { PREVIEW_IDLE_MS, previewTitle } from './preview.js';
 import { MOUNT_DIR_NAME } from './MountManager.js';
 import { ExecBridge } from './ExecBridge.js';
+import { defaultRemoteRuntimeDir, RemoteRuntimeHub } from '../runtimes/remote/index.js';
 import { RootGrants } from './rootTabs.js';
 
 const RECONCILE_INTERVAL_MS = 5_000;
@@ -291,6 +292,12 @@ export class AppManager {
   readonly osSidecars:  SidecarManager;
   /** Phase 5 stream X: jump, exec and logs through the shell (ExecBridge.ts). */
   readonly execBridge: ExecBridge;
+  /**
+   * Remote ARI providers (runtimes/remote): every enrolled remote runtime,
+   * registered here at boot; the server layer hands it each provider
+   * connection (`WS /api/os/runtimes/remote`).
+   */
+  readonly remoteRuntimes: RemoteRuntimeHub;
   /** Stream J.6: the single-use grants behind `aura root` tabs (rootTabs.ts). */
   readonly rootGrants = new RootGrants();
   private dataDir: string;
@@ -436,6 +443,15 @@ export class AppManager {
         runtimeAudit(RUNTIME_AUDIT_ACTIONS.moduleRefused, err.runtime, { code: err.code, reason: err.message });
       }
     }
+    // Remote runtimes: one module per enrolled provider, so an app naming one resolves (unavailable while its provider is away).
+    this.remoteRuntimes = new RemoteRuntimeHub({
+      dir: defaultRemoteRuntimeDir(opts.dataDir),
+      register: (module) => this.runtimes.register(module),
+      audit: (action, runtime, outcome, detail) => {
+        void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${runtime}`, outcome, detail })
+          .catch(() => undefined);
+      },
+    });
     this.runtimeSettings = opts.runtimeSettings ?? new RuntimeSettingsStore({
       identityKeyFile: defaultIdentityKeyFile(opts.dataDir),
       redis: () => defaultRedis(),

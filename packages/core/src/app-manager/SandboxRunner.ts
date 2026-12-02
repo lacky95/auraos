@@ -47,8 +47,13 @@ export interface SandboxRunner {
   /** Tear down the allowlist dir. Called on instance destroy. */
   clearToolsDir(instanceId: string): void;
 
-  /** Launch the app's astro process and wait until it's healthy. */
-  spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number>;
+  /**
+   * Launch the app's astro process and wait until it's healthy. Resolves to
+   * its pid in the kernel's process space, or null for a runtime whose
+   * processes are not there (a remote provider: host pids never enter the
+   * kernel, ADR 0053 of the native host).
+   */
+  spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number | null>;
 
   /** Graceful shutdown (SIGTERM, wait, then SIGKILL on the proot group).
    *  `keep`: a restart stop — sibling containers that opted in keep running

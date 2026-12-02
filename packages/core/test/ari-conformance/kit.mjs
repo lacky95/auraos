@@ -15,6 +15,13 @@
 //     harness.instanceOps  (module, instanceId) => workload env: the runner really runs
 //                       instances in process (the reference mock); enables the
 //                       instance-ops and workload-token rows (5b E)
+//     harness.quietKill  a kill the kernel asked for reports no exit (the built-in
+//                       runners' behaviour: AppManager ends the record itself, an
+//                       intended kill is no crash); the instance-ops row then wants none
+//     harness.endpointless  the runtime's instances have no endpoint the kernel dials
+//                       (a remote provider, ADR 0053 of the native host): the
+//                       instance-ops row then requires endpoint null, pid null and
+//                       no active pids instead of the spawned port
 //
 // Run via: node tools/run-tests.mjs --only=core (ari-conformance.test.mjs)
 
@@ -211,16 +218,23 @@ export function describeRuntime(name, makeModule, harness = {}) {
     const r = m.runner;
     const id = 'org.k.app-9';
     const exits = [];
-    await r.spawn(id, 'org.k.app', 4809, { id: 'org.k.app' }, { appDir: '', instanceDataDir: '', instanceToken: { token: 'tok-9', nonce: 'n-9' } });
+    const pid = await r.spawn(id, 'org.k.app', 4809, { id: 'org.k.app' }, { appDir: '', instanceDataDir: '', instanceToken: { token: 'tok-9', nonce: 'n-9' } });
     r.onExit(id, (code) => exits.push(code));
     assert.equal(r.isRunning(id), true);
     const e = m.endpoint(id);
-    assert.ok(e && typeof e.host === 'string' && e.port === 4809, 'endpoint is an object with the spawned port');
-    assert.deepEqual(Object.keys(e).filter((k) => !['host', 'port', 'address'].includes(k)), [], 'an endpoint is for dialing only (D88)');
+    if (harness.endpointless) {
+      assert.equal(e, null, 'no endpoint: the kernel never dials a remote instance');
+      assert.equal(pid, null, 'no pid: host pids never enter the kernel');
+      assert.deepEqual(r.getActivePids(), [], 'no pids in the kernel process space');
+    } else {
+      assert.ok(e && typeof e.host === 'string' && e.port === 4809, 'endpoint is an object with the spawned port');
+      assert.deepEqual(Object.keys(e).filter((k) => !['host', 'port', 'address'].includes(k)), [], 'an endpoint is for dialing only (D88)');
+    }
     assert.equal(r.forceKill(id), true);
     assert.equal(r.isRunning(id), false);
     await r.kill(id);
-    assert.equal(exits.length, 1, 'exactly one exit report (G1: the kernel turns it into the events)');
+    if (harness.quietKill) assert.equal(exits.length, 0, 'an intended kill is no exit report (the kernel ends the record itself)');
+    else assert.equal(exits.length, 1, 'exactly one exit report (G1: the kernel turns it into the events)');
     assert.equal(r.forceKill(id), false, 'nothing left to kill');
   });
 

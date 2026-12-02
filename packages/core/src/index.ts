@@ -73,6 +73,8 @@ export * from './runtimes/migrateLegacy.js';
 export * from './runtimes/container/index.js';
 export { containerName, sidecarContainerName as sidecarWorkloadName } from './runtimes/container/names.js';
 export * from './runtimes/proot/index.js';
+// The remote provider wire (a leaf: data shapes and constants); the hub is reached through AppManager.remoteRuntimes.
+export * from './runtimes/remote/protocol.js';
 export * from './runtimes/proot/chrootDevices.js';
 export { prootOwnerActions, PROOT_SOURCE, PROOT_REF, PROOT_LOCAL_BIN, type ProotActionHost } from './runtimes/proot/actions.js';
 export * from './runtimes/hostTools.js';

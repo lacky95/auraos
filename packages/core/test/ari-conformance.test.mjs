@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeRuntime } from './ari-conformance/kit.mjs';
 import { mockProvider } from './ari-conformance/mock.mjs';
+import { connectedRemoteModule } from './ari-conformance/remote-mock.mjs';
 import { HEALTHY, moduleFeatures, runnerEndpoint } from '../dist/index.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
@@ -94,6 +95,22 @@ describeRuntime('mock', mockProvider, {
     if (!m.runner.isRunning(s.instanceId)) throw new Error('adopt hands the survivor back to the provider');
     const u = await m.usage({ instanceIds: [s.instanceId], sidecarIds: [] });
     if (!u[s.instanceId]) throw new Error('usage is keyed by instance id');
+  },
+});
+
+// The remote runtime module (runtimes/remote) over the wire to a mock remote provider: instances
+// mirrored, no endpoint, no pid, adoption from the mirror (ADR 0053 of the native host).
+describeRuntime('remote (mock provider over the wire)', connectedRemoteModule, {
+  endpointless: true,
+  quietKill: true,
+  instanceOps: (m, id) => m._workloadEnv(id),
+  groups: async (m) => {
+    await m.runner.spawn('org.k.app-5', 'org.k.app', 0, { id: 'org.k.app' }, { appDir: '', instanceDataDir: '', instanceToken: { token: 't5', nonce: 'n5' } });
+    const [s] = (await m.adoption.list()).filter((x) => x.instanceId === 'org.k.app-5');
+    if (!s || s.tokenNonce !== 'n5' || s.port !== 0) throw new Error('the mirror lists the instance with its nonce and no port');
+    if (m.adoption.adopt(s.instanceId).pid !== null) throw new Error('adopt answers pid null');
+    await m.adoption.removeAllOf('org.k.app');
+    if (m.runner.isRunning('org.k.app-5')) throw new Error('removeAllOf ends every instance of the app');
   },
 });
 

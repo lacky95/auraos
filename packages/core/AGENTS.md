@@ -70,6 +70,7 @@ presentation-contracts: theme layout keymap adi
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |
 | `os:sidecars` | `app-manager` (`SidecarManager`) | editable through `/api/kv/os/sidecars` |
+| `<dataDir>/aura/runtimes/remote/` | `runtimes` (`remote/`) | remote provider enrollments and instance mirrors; deleting a runtime's directory revokes it at the next start |
 | `os:app-enabled` | **unowned (debt):** written by shell routes, hydrated by the middleware | Phase 6 K: AppManager owns it |
 | Events (`OsEvents` in `ipc/OsEventBus.ts`) | the emitting module | `app:*` events come only from the kernel (G1, 5b). Debt: `activity:*` is also emitted by API routes and `app:restart*` by `shell/lib/appRestart.ts`. Phase 7 adds `event-owner` |
 
