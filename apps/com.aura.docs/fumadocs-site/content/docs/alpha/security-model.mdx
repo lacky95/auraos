@@ -60,6 +60,14 @@ These are planned for the beta. Until then, treat them as not provided:
 - **Governed interfaces and MCP.** An interface's `permission` is advisory;
   per-interface authorization and MCP tool governance are beta.
 - **Apps that drive other apps.** `apps.interact` is beta.
+- **Apps can reach each other directly on the app network.** Every app and
+  sidecar container shares the `aura-net` network (PRoot apps share the
+  shell's own network). An app can call another app's server at
+  `http://<app>:<port>/…` directly, without the shell: no App Host session,
+  no `apps.view` grant and no interface grant is checked on that path. The
+  shell's checks apply only to traffic through the shell. An app's own HTTP
+  API must therefore authenticate its callers itself. Per-app network
+  isolation is beta.
 - **Apps providing system services** (replacing the Interface Registry, events,
   the scheduler) are beta; their permission namespace is reserved.
 - **Security policy profiles** (presets over the security options) come after
