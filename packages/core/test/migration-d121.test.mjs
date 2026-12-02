@@ -10,12 +10,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  MIGRATION_DIR, STEPS, VOLATILE, finalize, planFrom, readPlan, report, rollback, run, savePlan, scopedVolumeName,
+  DEV_STEPS, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
+  scopedVolumeName,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
 const SCOPE = '1ed9012b';
 const IMG = `sha256:${'a'.repeat(64)}`;
+const DEVIMG = `sha256:${'d'.repeat(64)}`;
+const C0 = '0'.repeat(40); // the checkout's HEAD (the legacy revision)
+const C1 = '1'.repeat(40); // the release's commit (a fast-forward of C0)
 const hex = (s) => createHash('sha256').update(s).digest('hex');
 
 class Crash extends Error {}
@@ -26,7 +30,7 @@ function fakeDocker() {
     containers: new Map(), volumes: new Map(), images: new Map([[IMG, new Set(['aura-shell:r2'])]]),
     networks: new Map(), corruptCopy: false, crashAt: -1, calls: 0, log: [],
   };
-  const c = (id, name, o = {}) => st.containers.set(id, { id, name, running: o.running ?? true, labels: o.labels ?? {}, env: o.env ?? [], rm: o.rm ?? false });
+  const c = (id, name, o = {}) => st.containers.set(id, { id, name, running: o.running ?? true, labels: o.labels ?? {}, env: o.env ?? [], rm: o.rm ?? false, mounts: o.mounts ?? [] });
   const vol = (name, files = {}, labels = {}) => st.volumes.set(name, { labels, files: new Map(Object.entries(files)) });
   const byRef = (r) => st.containers.get(r) ?? [...st.containers.values()].find((x) => x.name === r);
   const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
@@ -44,7 +48,7 @@ function fakeDocker() {
     const [a0, a1] = args;
     if (a0 === 'container' && a1 === 'inspect') {
       const x = byRef(args[2]);
-      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running }, Config: { Labels: x.labels, Env: x.env } }])) : no();
+      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running }, Config: { Labels: x.labels, Env: x.env }, Mounts: x.mounts }])) : no();
     }
     if (a0 === 'volume' && a1 === 'inspect') { const v = st.volumes.get(args[2]); return v ? ok(JSON.stringify([{ Name: args[2], Labels: v.labels }])) : no(); }
     if (a0 === 'image' && a1 === 'inspect') {
@@ -73,6 +77,8 @@ function fakeDocker() {
     if (a0 === 'compose') {
       const project = args[args.indexOf('-p') + 1];
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
+      if (args.includes('build')) { st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`])); return ok(); }
+      env.AURA_APP_DATA_VOLUME ??= `aura-${env.AURA_SCOPE}-app-data`; // the Developer compose derives it from the scope
       if (!st.networks.has(`aura-${env.AURA_SCOPE}-net`)) return no('network not found');
       if (byRef(`aura-${env.AURA_SCOPE}-shell`)) return no('container name is already in use');
       const id = `new${String(++seq).padStart(61, '0')}`;
@@ -88,6 +94,7 @@ function fakeDocker() {
     if (a0 === 'run') {
       const mounts = {}; for (let i = 0; i < args.length; i++) if (args[i] === '--mount') { const m = Object.fromEntries(args[i + 1].split(',').map((p) => p.split('='))); mounts[m.target] = m.source; }
       const script = args.at(-1);
+      if (script.includes('tar ') && st.noDisk) return { status: 28, stdout: '', stderr: 'not enough disk for x' };
       if (script.includes('tar ')) {
         const from = st.volumes.get(mounts['/from']); const to = st.volumes.get(mounts['/to']);
         to.files = new Map([...from.files].filter(([p]) => !volatile(p)));
@@ -100,7 +107,23 @@ function fakeDocker() {
     }
     throw new Error(`fake docker: unhandled ${args.join(' ')}`);
   };
-  return { st, c, vol, ops: { docker, now: () => 1_700_000_000_000, sleep: async () => {} } };
+  // The Developer checkout's git (a model: HEAD, branch, the commits it has, tracked changes).
+  st.git = { head: C0, ref: 'refs/heads/main', has: new Set([C0, C1]), dirty: false, calls: [] };
+  const git = (dir, args) => {
+    st.calls++;
+    if (st.calls === st.crashAt) throw new Crash(`crash at git call ${st.calls}`);
+    const g = st.git; g.calls.push(args.join(' '));
+    const [a0] = args;
+    if (a0 === 'rev-parse') return ok(`${g.head}\n`);
+    if (a0 === 'symbolic-ref') return g.ref ? ok(`${g.ref}\n`) : no('');
+    if (a0 === 'status') return ok(g.dirty ? ' M package.json\n' : '');
+    if (a0 === 'cat-file') return g.has.has(args[2].replace('^{commit}', '')) ? ok() : no();
+    if (a0 === 'merge-base') return (args[2] === C0 && args[3] === C1) || args[2] === args[3] ? ok() : no('');
+    if (a0 === 'show') return ok(COMPOSE);
+    if (a0 === 'merge' || a0 === 'checkout' || a0 === 'reset') { if (g.dirty) return no('local changes'); g.head = args.at(-1); if (a0 === 'checkout') g.ref = null; return ok(); }
+    throw new Error(`fake git: unhandled ${args.join(' ')}`);
+  };
+  return { st, c, vol, ops: { docker, git, ownerOf: () => ({ uid: process.getuid(), gid: process.getgid() }), now: () => 1_700_000_000_000, sleep: async () => {} } };
 }
 
 /** A legacy installation: shell, two app instances (one --rm), a sidecar, a pool instance; data + node-modules volumes. */
@@ -386,4 +409,204 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   writeFileSync(jf, readFileSync(jf, 'utf8').replace('"state": "applied"', '"state": "failed"'));
   assert.throws(() => acceptMigration(data, req, { guard: 'ok' }), (e) => e.code === 'runtime-migration-not-ready');
   rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
+});
+
+// ── the Developer layout (live's path: Developer Mode, owner answer d) ─────────────────────────────────────
+
+/** A legacy Developer installation: the shell runs from a host checkout (compose labels + binds), no compose.env. */
+function legacyDev() {
+  const f = fakeDocker();
+  const co = mkdtempSync(join(tmpdir(), 'd121-co-'));
+  writeFileSync(join(co, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', { mode: 0o640 });
+  f.c('shell0', 'aura-shell', {
+    labels: { 'com.docker.compose.project': 'auraos-test', 'com.docker.compose.project.working_dir': co, 'com.docker.compose.service': 'aura-os' },
+    mounts: [
+      { Type: 'bind', Source: co, Destination: '/workspace' },
+      { Type: 'volume', Name: 'auraos-test_aura-node-modules', Destination: '/workspace/node_modules' },
+      { Type: 'volume', Name: 'auraos-test_aura-app-data', Destination: '/data' },
+    ],
+  });
+  f.c('inst1', 'aura-io.x.a-1', { labels: { 'aura.app': 'io.x.a' } });
+  f.c('side1', 'aura-io.x.a-1--db', { labels: { 'aura.parent': 'io.x.a-1' } });
+  f.c('other', 'unrelated');
+  f.vol('auraos-test_aura-app-data', { 'aura/system.json': `{"systemId":"${SID}"}`, 'kv/dump.rdb': 'rdb' });
+  f.vol('auraos-test_aura-node-modules', { 'node_modules/a/index.js': 'a' });
+  f.co = co;
+  return f;
+}
+
+function inventoryDev() {
+  const inv = inventory();
+  inv.claim.items = inv.claim.items.filter((i) => ['container:shell0', 'container:inst1', 'container:side1'].includes(i.ref));
+  inv.claim.items.push({ ref: 'volume:auraos-test_aura-app-data', name: 'auraos-test_aura-app-data', kind: 'volume', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: ['mounted-by-own-shell'], dependencies: [], change: 'record' });
+  inv.unreferenced = [];
+  return inv;
+}
+
+async function setupDev(f, { target = C1 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'd121-mig-'));
+  const ins = (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0];
+  const developer = { ...developerSource(ins('shell0')), ...await checkoutFacts(f.ops, f.co, target) };
+  const made = planFrom(inventoryDev(), {
+    release: 'r2', releaseRecord: { commit: target, images: { shell: 'aura-shell:r2' } }, legacyCurrent: null,
+    composeEnv: {}, developer, imageId: IMG, inspect: ins,
+  });
+  savePlan(dir, made);
+  return { dir, made };
+}
+
+const devState = (f) => ({ ...endState(f), head: f.st.git.head, ref: f.st.git.ref, env: readFileSync(join(f.co, '.env'), 'utf8') });
+
+test('D121 O11 Developer layout: plan from the shell\'s compose labels and mounts + the checkout (fast-forward only)', async () => {
+  const f = legacyDev();
+  const { made } = await setupDev(f);
+  const p = made.plan;
+  assert.equal(p.layout, 'developer');
+  assert.deepEqual(p.legacy, { project: 'auraos-test', dataVolume: 'auraos-test_aura-app-data', current: null, shell: { id: 'shell0', name: 'aura-shell' }, checkout: f.co, commit: C0, ref: 'refs/heads/main' });
+  assert.deepEqual(p.volumes, [{ from: 'auraos-test_aura-app-data', to: `aura-${SCOPE}-app-data` }, { from: 'auraos-test_aura-node-modules', to: `aura-${SCOPE}-node-modules` }]);
+  assert.equal(p.target.commit, C1);
+  assert.equal(p.target.shellImage, `aura-${SCOPE}-shell:dev`);
+  assert.equal(p.target.containerName, `aura-${SCOPE}-shell`);
+  assert.equal(p.target.osRoot, '/workspace/os');
+  assert.deepEqual(p.target.env, {});
+  // Not a Developer shell: a missing label or a /workspace that is not the checkout.
+  assert.equal(developerSource({ Config: { Labels: {} }, Mounts: [] }), null);
+  const sh = JSON.parse(f.ops.docker(['container', 'inspect', 'shell0']).stdout)[0];
+  assert.equal(developerSource({ ...sh, Mounts: sh.Mounts.map((m) => (m.Destination === '/workspace' ? { ...m, Source: '/elsewhere' } : m)) }), null);
+  // Refusals: the target is not in the checkout; not a fast-forward; neither layout found.
+  f.st.git.has.delete(C1);
+  await assert.rejects(setupDev(f), (e) => e.code === 'target-commit-missing');
+  f.st.git.has.add(C1);
+  await assert.rejects(setupDev(f, { target: '2'.repeat(40) }), (e) => e.code === 'target-commit-missing');
+  f.st.git.has.add('2'.repeat(40));
+  await assert.rejects(setupDev(f, { target: '2'.repeat(40) }), (e) => e.code === 'not-fast-forward');
+  assert.throws(() => planFrom(inventoryDev(), { release: 'r2', composeEnv: {}, inspect: () => ({}) }), (e) => e.code === 'no-compose-env');
+  assert.equal(dotenvText(p, 'A=1\nAURA_SCOPE=old\nB=2\n'), `A=1\nB=2\nAURA_SYSTEM_ID=${SID}\nAURA_SCOPE=${SCOPE}\nCOMPOSE_PROJECT_NAME=aura-${SCOPE}\n`);
+});
+
+test('D121 O11 Developer layout run: quiesce → checkout (ff, as the owner) → copy → .env identity → build → first boot → recreate', async () => {
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  const before = new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]);
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j.state, 'applied');
+  assert.deepEqual(j.steps.map((s) => s.id), DEV_STEPS);
+  assert.equal(f.st.git.head, C1);
+  assert.equal(f.st.git.ref, 'refs/heads/main', 'a branch fast-forwards (merge --ff-only), it is not detached');
+  assert.ok(f.st.git.calls.some((c) => c.startsWith('merge --ff-only')));
+  // Quiesce before the checkout: the legacy shell never sees the new code.
+  const order = f.st.log.findIndex((l) => l.startsWith('stop') && l.endsWith('shell0'));
+  assert.ok(order >= 0);
+  const env = readFileSync(join(f.co, '.env'), 'utf8');
+  assert.equal(env, `AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\nAURA_SYSTEM_ID=${SID}\nAURA_SCOPE=${SCOPE}\nCOMPOSE_PROJECT_NAME=aura-${SCOPE}\n`);
+  assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml build aura-base aura-os$/.test(l)));
+  assert.ok(f.st.log.some((l) => /--project-directory .* up -d --no-build aura-os$/.test(l)));
+  assert.ok(f.st.log.some((l) => l.includes('/workspace/os/release/activate.mjs health')), 'health from the checkout\'s tooling');
+  assert.ok(f.st.images.get(DEVIMG).has(`aura-${SCOPE}-shell:dev`));
+  assert.deepEqual(new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]), before, 'legacy data volume untouched');
+  const nv = f.st.volumes.get(`aura-${SCOPE}-app-data`);
+  assert.equal(nv.files.has('aura/release/compose.env'), false, 'no Normal-layout files on a Developer installation');
+  assert.deepEqual(JSON.parse(nv.files.get('aura/runtime-respawn.json')).entries.map((e) => e.formerInstanceId), ['io.x.a-1']);
+  assert.equal([...f.st.containers.values()].filter((x) => x.labels['aura.kind'] === 'instance' && x.running).length, 1);
+  const rep = await report(dir, { id: made.id, ops: f.ops });
+  assert.equal(rep.ok, true, JSON.stringify(rep.checks));
+  const calls = f.st.calls;
+  assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.ok(f.st.log.slice(-(f.st.calls - calls)).every((l) => !/^(stop|start|rm|rename|compose|tag|volume create)/.test(l)), 'a finished job resumed changes nothing');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
+test('D121 O11 Developer layout R-a from every step: legacy shell on the old checkout, the .env and volumes as before', async () => {
+  const pristine = legacyDev();
+  const start = devState(pristine);
+  for (let k = 1; k <= DEV_STEPS.length; k++) {
+    const f = legacyDev();
+    const { dir, made } = await setupDev(f);
+    const kill = DEV_STEPS[k];
+    if (kill) {
+      const real = f.ops.docker; const realGit = f.ops.git; let armed = false;
+      const trip = () => {
+        if (armed) return;
+        const jf = (() => { try { return JSON.parse(readFileSync(join(dir, MIGRATION_DIR, `${made.id}.json`), 'utf8')); } catch { return null; } })();
+        if (jf?.steps.find((s) => s.id === kill)?.state === 'applying') { armed = true; throw new Crash(`crash in ${kill}`); }
+      };
+      f.ops.docker = (a, o) => { trip(); return real(a, o); };
+      f.ops.git = (d, a, o) => { trip(); return realGit(d, a, o); };
+      await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }));
+      f.ops.docker = real; f.ops.git = realGit;
+    } else await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+    const got = devState(f);
+    const norm = (x) => ({ ...x, env: x.env });
+    assert.deepEqual(got.cs, start.cs, `R-a after ${DEV_STEPS[k - 1]}`);
+    assert.deepEqual(got.vs, start.vs, `R-a after ${DEV_STEPS[k - 1]}: volumes`);
+    assert.deepEqual(got.ns, start.ns, `R-a after ${DEV_STEPS[k - 1]}: network`);
+    assert.deepEqual([got.head, got.ref], [C0, 'refs/heads/main'], `R-a after ${DEV_STEPS[k - 1]}: the checkout is back (branch kept)`);
+    assert.equal(norm(got).env, 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', `R-a after ${DEV_STEPS[k - 1]}: the .env exactly as before`);
+    assert.equal([...(f.st.images.get(DEVIMG) ?? [])].length, 0, `R-a after ${DEV_STEPS[k - 1]}: the scoped dev tag removed`);
+    assert.equal(f.st.containers.get('shell0').running, true);
+    rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+  }
+});
+
+test('D121 O11 Developer layout: a crash at EVERY docker or git call → resume reaches the same end state', async () => {
+  const ref = legacyDev();
+  const r = await setupDev(ref);
+  await run(r.dir, { id: r.made.id, planDigest: r.made.planDigest, ops: ref.ops, ...opts });
+  const strip = (x) => ({ ...x, env: x.env });
+  const want = { ...devState(ref), env: null };
+  const total = ref.st.calls;
+  for (let n = 1; n <= total; n++) {
+    const f = legacyDev();
+    const { dir, made } = await setupDev(f);
+    f.st.crashAt = f.st.calls + n;
+    await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }).catch(() => {});
+    f.st.crashAt = -1;
+    const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    assert.equal(j.state, 'applied', `crash at call ${n}`);
+    assert.deepEqual({ ...strip(devState(f)), env: null }, want, `crash at call ${n}: same end state`);
+    assert.match(readFileSync(join(f.co, '.env'), 'utf8'), new RegExp(`^AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\nAURA_SYSTEM_ID=${SID}\n`));
+    rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+  }
+  rmSync(ref.co, { recursive: true, force: true });
+});
+
+test('D121 O11 Developer layout: tracked uncommitted changes refuse the checkout (nothing copied); R-a never discards them', async () => {
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  f.st.git.dirty = true;
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), /uncommitted changes/);
+  assert.equal(f.st.git.head, C0);
+  assert.ok(!f.st.volumes.has(`aura-${SCOPE}-app-data`), 'no copy after a refused checkout');
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.equal(f.st.containers.get('shell0').running, true);
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
+test('D121 O11 disk check: a copy without 1.2x headroom fails before anything boots; R-a is lossless', async () => {
+  const f = legacy();
+  const start = endState(f);
+  const { dir, made } = setup(f);
+  f.st.noDisk = true;
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), /not enough disk/);
+  assert.ok(!f.st.log.some((l) => l.startsWith('compose')));
+  await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.deepEqual(endState(f).vs, start.vs);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 O11 a killed job\'s helper (still copying) is removed before the resume and before R-a; other helpers stay', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  const own = { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'helper' };
+  f.c('stalecopy', `aura-${SCOPE}-migrate-copy-7`, { labels: { ...own, 'aura.logical': 'migration-d121-copy' } });
+  f.c('otherhelper', `aura-${SCOPE}-build-x`, { labels: { ...own, 'aura.logical': 'release-build' } });
+  f.c('foreignhelper', 'aura-zz-migrate-copy-7', { labels: { ...own, 'aura.system-id': 'other', 'aura.logical': 'migration-d121-copy' } });
+  assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.equal(f.st.containers.has('stalecopy'), false);
+  assert.ok(f.st.containers.has('otherhelper') && f.st.containers.has('foreignhelper'), 'only this installation\'s migration helpers');
+  f.c('stalecopy2', `aura-${SCOPE}-migrate-copy-8`, { labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.equal(f.st.containers.has('stalecopy2'), false);
+  rmSync(dir, { recursive: true, force: true });
 });

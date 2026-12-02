@@ -23,6 +23,8 @@
 #                              (os/release/migrate-d121.mjs): plan --inventory F --release <id> |
 #                              run --id J --plan-digest P | status | report --id J | rollback --id J |
 #                              finalize --id J. Run it detached (docker run -d), /data = the LEGACY volume.
+#                              A Developer-layout installation (no compose.env): also mount its checkout
+#                              at its HOST path (`-v <dir>:<dir>`; the job reads it from the shell's labels).
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
