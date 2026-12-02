@@ -500,6 +500,12 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         const ref = (await git(['symbolic-ref', '-q', 'HEAD'], owner)).stdout.trim() || null;
         if (ref !== p.ref) throw new Error(`the checkout is on ${ref ?? 'a detached HEAD'}, not ${p.ref ?? 'a detached HEAD'} as before: put it back by hand, then roll back again`);
         must(await git(p.ref ? ['reset', '-q', '--keep', p.head] : ['checkout', '-q', '--detach', p.head], owner), 'moving the checkout back');
+        // The checkout is SHARED: the new kernel's first boot built the target's packages into it (packages/*/dist and
+        // the build stamp). The legacy Developer boot builds only on request (os/boot.sh BUILD_REQUEST), so without
+        // one the legacy kernel ran the target's dist against the legacy sources and crash-looped after R-a (vm2 run
+        // 20261202-065931-vm2, a9fd1bc5 ← r4-int: zod 4 code under zod 3). The same request the project step leaves
+        // for the new kernel, now in the LEGACY data volume.
+        await writeToVolume(ops, plan, plan.legacy.dataVolume, 'aura/boot/build-requested', `d121-migration-rollback ${journal().id} ${new Date(ops.now()).toISOString()}\n`, '644');
       },
     },
     {
