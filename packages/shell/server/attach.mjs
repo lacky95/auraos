@@ -21,6 +21,7 @@ import {
 import { stripShellCredentials } from './shell-credentials.mjs';
 import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { attachExecBridge } from './exec-bridge.mjs';
+import { attachAriRemote } from './ari-remote.mjs';
 
 // Plain-inline mirror of @aura/core/logger's filter spec. These servers are
 // attached before (dev: astro.config.mjs) or beside (prod: server.mjs) the
@@ -539,5 +540,6 @@ export async function attachShellServers(httpServer) {
   attachAppHosts(httpServer);
   attachWsProxy(httpServer);
   attachExecBridge(httpServer);
+  attachAriRemote(httpServer);
   await attachSio(httpServer);
 }

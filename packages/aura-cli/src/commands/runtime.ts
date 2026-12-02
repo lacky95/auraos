@@ -19,10 +19,15 @@
  *   aura runtime migrate [--adopt-default <app> | --keep <app> <runtime>]   the open D75 decisions
  *   aura runtime migrate --report [-o json] the D75 report, read-only: the dry-run classification,
  *                                           the recorded state and what a start does now
+ *   aura runtime enroll-code <runtime>      host command: a one-time operator code that enrolls a remote
+ *                                           runtime provider's key (core runtimes/remote; ADR 0058 of the
+ *                                           native host). The provider presents it once, over its own
+ *                                           connection; afterwards it proves its key on every connect.
  */
 import type { Command } from 'commander';
 import { api, type ShellError } from '../lib/client.js';
 import { color, fail, ok, table } from '../lib/format.js';
+import { issueSetupCode, SetupCodeRefused } from '../lib/setup-ticket.js';
 
 const ROUTE = '/api/admin/runtimes';
 
@@ -287,6 +292,19 @@ export function registerRuntime(program: Command): void {
       '  aura runtime migrate --report',
       '  aura runtime migrate --adopt-default io.example.old',
     ].join('\n'));
+
+  rt.command('enroll-code <runtime>')
+    .description('Host command: a one-time code (10 min) that enrolls a remote runtime provider\'s key for <runtime>. Give it to the provider; it presents it once.')
+    .action(async (runtime: string) => {
+      if (!/^[a-z][a-z0-9-]{1,31}$/.test(runtime)) fail(`not a runtime id: ${runtime}`);
+      try {
+        const t = await issueSetupCode({ purpose: 'operator', subject: `runtime.enroll:${runtime}` });
+        process.stderr.write(`One-time enrollment code for runtime ${runtime}, valid until ${new Date(t.expiresAt).toISOString()}. It is shown only now:\n`);
+        process.stdout.write(`${t.code}\n`);
+      } catch (err) {
+        fail(err instanceof SetupCodeRefused ? err.message : 'could not create the code.');
+      }
+    });
 
   rt.command('ls').description('List the runtimes: enabled, default, health, apps and instances.')
     .option('-o, --output <fmt>', 'table | json', 'table')

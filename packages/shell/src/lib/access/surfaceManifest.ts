@@ -72,6 +72,18 @@ export const SURFACE_MANIFEST: readonly AccessSurface[] = [
     },
   },
   {
+    id: 'ari-remote',
+    kind: 'websocket',
+    source: 'packages/shell/server/ari-remote.mjs',
+    paths: ['/api/os/runtimes/remote (upgrade)'],
+    attach: 'attachAriRemote',
+    rule: {
+      allow: ['public'],
+      target: 'system',
+      note: 'A remote ARI runtime provider dials in (core runtimes/remote; ADR 0053/0058 of the native host). Open at the transport, like the login page: nothing happens before the provider proves its enrolled Ed25519 key with a fresh signed challenge, or enrolls a key once with a one-time host-operator code for exactly `runtime.enroll:<runtime>` (`aura runtime enroll-code`, a host command). No user session or cookie counts; an upgrade with an Origin header (a browser page) is refused. The provider then runs only apps of its enrolled namespace, started by the kernel.',
+    },
+  },
+  {
     id: 'sse-mux',
     kind: 'websocket',
     source: 'packages/shell/server/sse-mux.mjs',

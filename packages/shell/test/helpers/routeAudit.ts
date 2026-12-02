@@ -22,11 +22,14 @@ export const POLICY: AuditPolicy = {
     ...candidateKeys,
   ]),
   publicCandidates: new Set(candidateKeys),
-  publicSurfaces: new Set(['shell-static-assets', 'page-setup', 'page-login']),
+  // ari-remote: the remote ARI provider socket authenticates inside (signed challenge, operator-code enrollment).
+  publicSurfaces: new Set(['shell-static-assets', 'page-setup', 'page-login', 'ari-remote']),
 };
-// Classified in SURFACE_MANIFEST as shell-listener, ws-proxy, exec-bridge and sse-mux.
+// Classified in SURFACE_MANIFEST as shell-listener, ws-proxy, exec-bridge, ari-remote and sse-mux.
 export const KNOWN_LISTENERS = [
   'server.mjs createServer',
+  'server/ari-remote.mjs WebSocketServer',
+  'server/ari-remote.mjs upgrade',
   'server/attach.mjs WebSocketServer',
   'server/attach.mjs upgrade',
   'server/exec-bridge.mjs WebSocketServer',

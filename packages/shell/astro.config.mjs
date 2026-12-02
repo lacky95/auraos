@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { attachAppHosts, attachSio, attachWsProxy } from './server/attach.mjs';
 import { attachExecBridge } from './server/exec-bridge.mjs';
+import { attachAriRemote } from './server/ari-remote.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -38,6 +39,16 @@ function execBridgePlugin() {
     name: 'aura-exec-bridge',
     configureServer(server) {
       if (server.httpServer) attachExecBridge(server.httpServer);
+    },
+  };
+}
+
+/** Remote ARI providers dial in here (server/ari-remote.mjs; core runtimes/remote). */
+function ariRemotePlugin() {
+  return {
+    name: 'aura-ari-remote',
+    configureServer(server) {
+      if (server.httpServer) attachAriRemote(server.httpServer);
     },
   };
 }
@@ -135,6 +146,6 @@ export default defineConfig({
     },
     // tailwindcss() must come before wsProxyPlugin so its content-scanning
     // hooks run on every transformed module.
-    plugins: [tailwindcss(), appHostsPlugin(), wsProxyPlugin(), execBridgePlugin(), sioPlugin()],
+    plugins: [tailwindcss(), appHostsPlugin(), wsProxyPlugin(), execBridgePlugin(), ariRemotePlugin(), sioPlugin()],
   },
 });
