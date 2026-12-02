@@ -299,6 +299,15 @@ export function updaterLabelArgs(systemId: string, own: { kind: 'updater' | 'bui
   return Object.entries(ownershipMetadata({ systemId, ...own } as OwnershipInput)).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
 }
 
+/**
+ * The Docker socket of an updater or release-builder container, which runs unlabelled (`label=disable`, spc_t)
+ * where Docker labels containers (SELinux): a labelled container_t may not write the socket (vm7 AVC
+ * container_t -> container_var_run_t sock_file write: the rebuild failed at once). The socket is host root
+ * already, so the label adds no confinement; Docker ignores the option where it does not label (as the shell's
+ * compose security_opt).
+ */
+export const SOCKET_HOLDER_ARGS: readonly string[] = ['--security-opt', 'label=disable', '-v', '/var/run/docker.sock:/var/run/docker.sock'];
+
 /** A job id: its start time, `new Date().toISOString()` with `:` and `.` as `-`. Never a path. */
 export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A branch to update from. Never an option: it is passed to git. */
@@ -828,7 +837,7 @@ export class SelfUpdater {
       '--name', name,
       ...labels,
       '--network', probed.network,
-      '-v', '/var/run/docker.sock:/var/run/docker.sock',
+      ...SOCKET_HOLDER_ARGS,
       // Mount the checkout at its HOST path, not /workspace. Compose runs in
       // HERE but the daemon runs out THERE: every bind in docker-compose.yml
       // is resolved by the daemon against the host filesystem, so compose has
