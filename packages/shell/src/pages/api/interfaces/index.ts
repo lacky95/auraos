@@ -28,13 +28,14 @@ import { countContractSignal } from '../../../lib/access/contractSignals.ts';
 export const GET: APIRoute = ({ url, locals }) => {
   const mgr = getAppManager();
   const q = url.searchParams;
-  // D48: an app looking up an interface by name declares it in consumes[] (report only).
+  // D48: an app looking up an interface by name declares it in consumes[] (report only; `"*"` declares every one).
+  // Discovery itself is open to every verified app: consumes[] never gates it.
   const caller = locals.access ? actingInstance(locals.access.principal) : null;
   const wanted = q.get('name');
   if (caller && wanted) {
     const m = mgr.getManifest(caller.appId);
     const own = m?.provides.some((p) => p.name === wanted) ?? false;
-    if (m && !own && !m.consumes.some((c) => c.name === wanted)) countContractSignal('interface-undeclared', caller.appId);
+    if (m && !own && !m.consumes.some((c) => c === '*' || c.name === wanted)) countContractSignal('interface-undeclared', caller.appId);
   }
 
   const filter = {

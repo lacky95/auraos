@@ -45,7 +45,7 @@ export const SWEEP_INTERVAL_MS = 30_000;
 
 /** The parts of a manifest this reads. */
 export interface GrantManifest {
-  consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
+  consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string } | '*'>;
   provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; access?: string; delegation?: { never?: readonly string[] } }>;
 }
 

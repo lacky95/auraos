@@ -8,7 +8,7 @@
  * approval is created and where it is consumed, so the hashes can only match
  * for the same request.
  */
-import { EXPIRY_OPTIONS, isCredentialName, normaliseInject, SENSITIVE_APPS } from '@aura/core';
+import { CONSUMES_ALL_REVIEW_TEXT, EXPIRY_OPTIONS, isCredentialName, normaliseInject, SENSITIVE_APPS } from '@aura/core';
 import type {
   ApprovalChoiceItem, ApprovalDisplay, ApprovalLevel, ApprovalRequester, ApprovalRisk, ExpiryOption, InstallBinding,
   InterfaceGrantAsk, PermissionDiff,
@@ -121,6 +121,8 @@ export function installDisplay(binding: InstallBinding, diff: PermissionDiff, re
     ? `Activate patched ${binding.name} ${binding.version}${binding.scope === 'user' && diff.versionFrom === null ? ' (as your own copy)' : ''}`
     : `${update ? 'Update' : 'Install'} ${binding.name} ${diff.versionFrom ? `${diff.versionFrom} → ` : ''}${binding.version}`;
   const details = [
+    // `consumes: ["*"]` first, in the owner's words (2026-12-02): a declaration that grants nothing.
+    ...(diff.consumesAll ? [`Consumes all providers${diff.consumesAllAdded && diff.versionFrom !== null ? ' (new in this version)' : ''}: ${CONSUMES_ALL_REVIEW_TEXT}`] : []),
     `App: ${binding.appId}`,
     `Scope: ${binding.scope}`,
     `Source: ${binding.source} ${binding.address}`,

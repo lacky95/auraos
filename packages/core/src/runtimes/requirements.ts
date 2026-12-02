@@ -43,7 +43,7 @@ export interface RuntimeRequirements {
   ports: { exposes: string[]; hostPublish: number[] };
   /** `context[]`: the Context keys it asks for. */
   contextKeys: string[];
-  /** `consumes[]` as `kind:name`. */
+  /** `consumes[]` as `kind:name`; the wildcard stays `*`. */
   consumes: string[];
   /** A4: features that bind host paths, and which. */
   hostFilesystem: { needed: boolean; because: string[] };
@@ -108,7 +108,7 @@ export function requirementsOf(m: RequirementsManifest, installation?: Requireme
     sidecars: services.map((s) => s.name),
     ports: { exposes: exposes.map((e) => `${e.sourceApp}:${e.sourcePort}`), hostPublish: hostPublish.map((p) => p.port) },
     contextKeys: [...(m.context ?? [])],
-    consumes: (m.consumes ?? []).map((c) => `${c.kind}:${c.name}`),
+    consumes: (m.consumes ?? []).map((c) => (c === '*' ? c : `${c.kind}:${c.name}`)),
     hostFilesystem: { needed: because.length > 0, because },
     ...(installation ? { installation: { runAs: installation.runAs ?? 'root', sourceMode: installation.sourceMode } } : {}),
     notes,

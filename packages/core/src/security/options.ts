@@ -345,6 +345,18 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (SMG track 2 decision 2)',
   },
   {
+    id: 'inv.consumes-declaration-only', class: 'invariant',
+    title: 'consumes[] declares intent; it never authorizes',
+    description: 'consumes[] (an entry, or "*" for every provider) is a declaration: it feeds the resolution report, '
+      + 'the undeclared signal and one precondition of an interface grant (the grant is suspended while undeclared). It '
+      + 'never grants discovery (open to every verified app anyway), a tool, a call or a grant: an access: grant interface '
+      + 'still needs the owner-approved grant of exactly that provider, interface and ticked tools (password, expiry, '
+      + 'revocable, delegation.never, Terminal/Console rules). "*" is shown in the install, update and patch review, and '
+      + 'adding it is an approval-relevant change. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (consumes wildcard)',
+  },
+  {
     id: 'access-profile',
     title: 'Access profile',
     description: 'Open (the alpha) or Zero Trust (every app call needs an explicit grant). Not yet available: '

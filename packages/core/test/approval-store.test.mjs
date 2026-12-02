@@ -152,6 +152,28 @@ test('rate limit per requester and minute', async () => {
   assert.equal((await store.create(request({ payloadHash: payloadHash({ i: 'later' }) }))).ok, true);
 });
 
+// @security-test inv.consumes-declaration-only
+test('a consumes ["*"] app asking for every provider cannot flood: one pending request, six per minute', async () => {
+  const GW = { kind: 'instance', appId: 'io.example.gw', instanceId: 'io.example.gw-1', userId: 'default' };
+  const providers = ['com.aura.aurashelld/shell', 'com.aura.terminal/terminal', 'com.aura.console/logs', 'io.example.a/mcp',
+    'io.example.b/mcp', 'io.example.c/mcp', 'io.example.d/mcp', 'io.example.e/mcp'];
+  const ask = (p) => request({ requester: GW, action: 'interface.grant', level: 'fresh', payloadHash: payloadHash({ p }) });
+  const burst = await Promise.all(providers.map((p) => store.create(ask(p))));
+  assert.equal(burst.filter((r) => r.ok).length, 1, 'one pending request at a time, whatever it declares');
+  assert.ok(burst.filter((r) => !r.ok).every((r) => r.reason === 'too-many-pending' || r.reason === 'rate-limited'));
+  // Each next request only after the owner decided the last; still at most six a minute.
+  await store.deny(burst.find((r) => r.ok).record.id, OWNER);
+  clock += 60_000; // a fresh minute: the burst's attempts counted against the last one
+  let made = 0;
+  for (const p of providers) {
+    const r = await store.create(ask(`${p}#2`));
+    if (!r.ok) { assert.equal(r.reason, 'rate-limited'); break; }
+    made += 1;
+    await store.deny(r.record.id, OWNER);
+  }
+  assert.equal(made, APPROVAL_CREATES_PER_MINUTE);
+});
+
 test('blocked apps are refused until unblocked', async () => {
   assert.equal(requesterAppId(TERMINAL), 'com.aura.terminal');
   assert.equal(requesterAppId(NEXUS_OWNER), 'com.aura.nexus');

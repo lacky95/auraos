@@ -42,7 +42,7 @@ import type { AppLifecycleState } from '../types/lifecycle.js';
 import type {
   AppHost,
   AppManifest,
-  ConsumedInterface,
+  ConsumesEntry,
   CustomInterface,
   InterfaceKind,
   ProvidedInterface,
@@ -119,7 +119,8 @@ export interface InterfaceView {
 
 export interface ConsumerView {
   appId: string;
-  need: ConsumedInterface;
+  /** The declared entry; `"*"` (CONSUMES_ALL): every provider, matched against every other app's interface. A declaration, never a grant. */
+  need: ConsumesEntry;
   /**
    * `live`      — a running provider matches.
    * `installed` — an installed app declares it, but nothing is running.
@@ -201,7 +202,7 @@ function isUp(instance: AppInstance): boolean {
 export class InterfaceRegistry {
   // ── catalog layer — rebuilt wholesale from manifests (cf. IntentResolver) ──
   private provided: Array<{ appId: string; iface: ProvidedInterface }> = [];
-  private consumed: Array<{ appId: string; need: ConsumedInterface }> = [];
+  private consumed: Array<{ appId: string; need: ConsumesEntry }> = [];
   /** App hosts (manifest `hosts[]`), listed as `http/host` entries. */
   private hosts: Array<{ appId: string; host: AppHost }> = [];
 
@@ -472,11 +473,12 @@ export class InterfaceRegistry {
     for (const { appId, need } of this.consumed) {
       if (filter.appId && appId !== filter.appId) continue;
       const matched = all
-        .filter((v) =>
-          v.name === need.name
+        .filter((v) => (need === '*'
+          ? v.appId !== appId
+          : v.name === need.name
           && v.kind === normalizeKind(need.kind)
           && (!need.appId || v.appId === need.appId)
-          && (!need.version || v.version === need.version))
+          && (!need.version || v.version === need.version)))
         .sort((a, b) => rank(a) - rank(b));
       const status = matched.some((v) => v.status === 'live')
         ? 'live'

@@ -382,6 +382,37 @@ export type ProvidedInterface = z.infer<typeof ProvidedInterfaceSchema>;
 export type ConsumedInterface = z.infer<typeof ConsumedInterfaceSchema>;
 
 /**
+ * `consumes: ["*"]` (owner 2026-12-02): the app declares interest in every
+ * provider; it may discover them all and ask for access. A declaration only:
+ * it never authorizes a call (an access: grant interface still needs an
+ * owner-approved grant of the exact provider, interface and tools).
+ */
+export const CONSUMES_ALL = '*';
+export type ConsumesEntry = ConsumedInterface | typeof CONSUMES_ALL;
+
+/**
+ * One `consumes[]` entry: `"*"`, or an interface object parsed exactly as
+ * before (its issues reported as they were, so a bad entry still reads
+ * "Expected object, received string", not a union's "Invalid input").
+ */
+const ConsumesEntrySchema = z.unknown().transform((v, ctx): ConsumesEntry => {
+  if (v === CONSUMES_ALL) return CONSUMES_ALL;
+  const r = ConsumedInterfaceSchema.safeParse(v);
+  if (r.success) return r.data;
+  // Without the message: the outer parse words it with its own error map, exactly as before.
+  for (const { message: _message, ...issue } of r.error.issues) ctx.addIssue(issue as z.IssueData);
+  return z.NEVER;
+});
+
+/** Whether `consumes[]` holds the wildcard `"*"`. */
+export const consumesAll = (consumes: readonly ConsumesEntry[] | undefined): boolean =>
+  (consumes ?? []).includes(CONSUMES_ALL);
+
+/** The interface entries of `consumes[]` (the wildcard left out). */
+export const consumedInterfaces = (consumes: readonly ConsumesEntry[] | undefined): ConsumedInterface[] =>
+  (consumes ?? []).filter((c): c is ConsumedInterface => c !== CONSUMES_ALL);
+
+/**
  * One app host: this app (or one of its sidecars) served at the root of its
  * own host name `{name}--{desktop host}` (app-hosts/appHosts.ts). For UIs
  * that must own an origin root — root-absolute URLs built at runtime, their
@@ -761,9 +792,10 @@ export const AppManifestSchema = z.object({
   /**
    * Interfaces this app NEEDS. Purely declarative — the OS never injects
    * anything. It drives the resolution report (satisfied / unmet), which is
-   * how you find out WHY a composition doesn't work.
+   * how you find out WHY a composition doesn't work. Declaration, never
+   * authorization: `"*"` declares every provider (CONSUMES_ALL).
    */
-  consumes: z.array(ConsumedInterfaceSchema).default([]),
+  consumes: z.array(ConsumesEntrySchema).default([]),
   /**
    * App hosts: the app or a sidecar served at the root of its own host name,
    * `{name}--{desktop host}` (see AppHostSchema). Only declared targets are

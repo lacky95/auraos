@@ -4,6 +4,7 @@
 // transitions and an in-memory grant store; the subset and expiry checks are
 // core's `validateChoice`, run by the approve route against the record.
 // @security-test inv.interface-grant-release
+// @security-test inv.consumes-declaration-only
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '@aura/core';
@@ -580,4 +581,66 @@ test('choiceOf: only offered items, one at least, a known expiry, Custom from lo
   assert.ok('error' in choiceOf(choices, ['a'], 'custom', 'tomorrow'));
   const c = choiceOf(choices, ['b'], 'custom', '2999-01-01T10:00');
   assert.ok('choice' in c && c.choice.expiry?.option === 'custom' && c.choice.expiry.at === new Date('2999-01-01T10:00').getTime());
+});
+
+// ── consumes ["*"] (owner 2026-12-02): it may ask for any grant interface; only the owner grants ──
+
+test('consumes ["*"]: the app may ask without a pinned entry; the owner still approves the exact provider, interface and tools (fresh); nothing before that', async () => {
+  manifests[CONSUMER] = { consumes: ['*'] };
+  const r = await ask({ appId: PROVIDER, name: IFACE });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.level, 'fresh', 'the password, as for a pinned entry');
+  assert.equal(r.body.display.title, 'Allow Chat to use Aura Shell (shell)', 'the exact provider and interface');
+  assert.deepEqual(r.body.display.choices.items.map((i: { id: string }) => i.id), DELEGABLE, 'tool by tool; stop_process never offered');
+  assert.deepEqual(undeclared, [], '"*" is a declaration');
+  assert.equal(held(), null, 'asking grants nothing');
+  assert.equal((await status()).body.state, 'none');
+  // The owner ticks one tool: the grant holds exactly that provider, interface and tool.
+  assert.equal((await approveWith(r.body.id, { items: ['list_windows'], expiry: { option: '1h' } })).status, 200);
+  const g = held()!;
+  assert.deepEqual(g.tools, ['list_windows']);
+  assert.deepEqual(g.interface, { provider: PROVIDER, name: IFACE, kind: 'http/mcp', providerInstallationId: 'inst-shell-1' });
+  assert.equal(g.permission, PERMISSION);
+  assert.equal(grants.m.size, 1, 'no grant for any other provider');
+  // A never-delegable tool stays out, wildcard or not.
+  const never = await ask({ appId: PROVIDER, name: IFACE, tools: ['stop_process'] });
+  assert.equal(never.status, 400);
+  assert.equal(never.body.error, 'tool-not-delegable');
+  // A provider that offers nothing grantable stays not grantable.
+  manifests['io.example.spy'] = { provides: [{ name: 'notes', kind: 'http/mcp' }] };
+  bindings['io.example.spy'] = { scope: 'user', installationId: 'inst-spy-1' };
+  assert.equal((await ask({ appId: 'io.example.spy', name: 'notes' })).body.error, 'not-delegable');
+});
+
+test('consumes ["*"]: the Terminal and the Console still need the password and carry the owner-agent warning', async () => {
+  manifests[CONSUMER] = { consumes: ['*'] };
+  manifests['com.aura.terminal'] = { provides: [{ name: 'terminal', kind: 'http/mcp', access: 'grant' }] };
+  manifests['com.aura.console'] = { provides: [{ name: 'logs', kind: 'http/mcp', access: 'grant' }] };
+  bindings['com.aura.console'] = { scope: 'system', installationId: 'inst-con-1' };
+  grantable = new Set([PROVIDER, 'com.aura.terminal', 'com.aura.console']);
+  for (const [provider, name] of [['com.aura.terminal', 'terminal'], ['com.aura.console', 'logs']] as const) {
+    const r = await ask({ appId: provider, name, tools: ['list_windows'] });
+    assert.equal(r.status, 202, provider);
+    assert.equal(r.body.level, 'fresh', provider);
+    assert.deepEqual(r.body.display.highRisk, [OWNER_AGENT_GRANT_RISK], provider);
+    store.records.clear();
+  }
+  assert.equal(grants.m.size, 0);
+});
+
+test('consumes ["*"]: request flooding is refused by the approval store (one pending request per app)', async () => {
+  manifests[CONSUMER] = { consumes: ['*'] };
+  manifests['com.aura.terminal'] = { provides: [{ name: 'terminal', kind: 'http/mcp', access: 'grant' }] };
+  // The store's one-slot rule (core ValkeyApprovalStore, pinned against a real valkey in core's approval-store test).
+  const create = store.create.bind(store);
+  store.create = async (request) => {
+    const open = [...store.records.values()].find((x) => x.state === 'pending' && JSON.stringify(x.requester) === JSON.stringify(request.requester));
+    if (open && open.payloadHash !== request.payloadHash) return { ok: false, reason: 'too-many-pending' };
+    return create(request);
+  };
+  assert.equal((await ask({ appId: PROVIDER, name: IFACE })).status, 202);
+  const next = await ask({ appId: 'com.aura.terminal', name: 'terminal', tools: ['list_windows'] });
+  assert.equal(next.status, 429);
+  assert.equal(next.body.error, 'too-many-pending');
+  assert.equal(store.records.size, 1);
 });

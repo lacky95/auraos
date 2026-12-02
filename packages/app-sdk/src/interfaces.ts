@@ -59,7 +59,8 @@ export interface InterfaceView {
 
 export interface ConsumerView {
   appId: string;
-  need: { name: string; kind: InterfaceKind; appId?: string; version?: string; required: boolean };
+  /** The declared entry; `'*'` for `consumes: ["*"]` (every provider: a declaration, never a grant). */
+  need: { name: string; kind: InterfaceKind; appId?: string; version?: string; required: boolean } | '*';
   status: 'live' | 'installed' | 'unmet';
   matches: string[];
 }

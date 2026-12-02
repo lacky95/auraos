@@ -75,12 +75,19 @@ export function interfaceGrantState(record: GrantRecord | null, facts: Interface
   return { state: 'active', tools };
 }
 
-/** The `consumes[]` shape this needs (manifest `ConsumedInterface`, structurally). */
+/** The `consumes[]` shape this needs (manifest `ConsumesEntry`, structurally): an interface, or the wildcard `"*"`. */
 export interface ConsumedRef { name: string; kind: string; appId?: string }
 
-/** Whether a consumer's `consumes[]` declares this provider's MCP interface, pinned to the provider. */
-export function consumesInterface(consumes: readonly ConsumedRef[] | undefined, provider: string, name: string): boolean {
-  return (consumes ?? []).some((c) => c.name === name && c.kind === 'http/mcp' && c.appId === provider);
+/**
+ * Whether a consumer's `consumes[]` DECLARES this provider's MCP interface:
+ * pinned to the provider, or the wildcard `"*"` (every provider). Declaration
+ * only, never authorization (owner 2026-12-02): this feeds `declared`, one
+ * precondition of `interfaceGrantState`; a call still needs the owner-approved
+ * grant of exactly this provider, interface and tools.
+ */
+// @security-control inv.consumes-declaration-only
+export function consumesInterface(consumes: readonly (ConsumedRef | '*')[] | undefined, provider: string, name: string): boolean {
+  return (consumes ?? []).some((c) => c === '*' || (c.name === name && c.kind === 'http/mcp' && c.appId === provider));
 }
 
 /**
