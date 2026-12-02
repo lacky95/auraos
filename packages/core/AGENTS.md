@@ -110,7 +110,7 @@ Each module creates its own lazily today. Add no new one; Phase 6 K moves their 
 | What | Where |
 |---|---|
 | Core suites | `node tools/run-tests.mjs --only=core`, or `pnpm --filter @aura/core test`. A test file must be listed in `package.json` `scripts.test` to run |
-| Contract and golden tests | `test/*golden*`; ARI conformance (`test/ari-conformance/**`) from 5b. Reuse that pattern for module contract tests |
+| Contract and golden tests | `test/*golden*`; ARI conformance (`test/ari-conformance/**`) from 5b; ASI and ADI conformance fixtures (`test/asi-conformance/`, `test/adi-conformance/`), replayed by Aura Native. Reuse that pattern for module contract tests |
 | Known failures | the auraos-e2e repo, `docs/known-failures.md` |
 
 ## Extending or replacing a module

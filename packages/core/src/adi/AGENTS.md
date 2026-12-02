@@ -23,10 +23,11 @@ All five are contract leaves (`pnpm arch` rule `contract-leaf`): at runtime they
 ## Changing the contract
 
 - **An operation:** one row in its module's table plus its shapes and checks; bump `ADI_VERSION` (the reserved number) in `core.ts`.
-- **A module:** a new file with its table and capabilities, assembled in `adi.ts`, added to `CONTRACT_LEAVES` in `tools/dep-check.mjs`.
+- **A module:** a new file with its table and capabilities, assembled in `adi.ts`, added to `CONTRACT_LEAVES` in `tools/dep-check.mjs`, and a fixture folder `test/adi-conformance/fixtures/<module>/`.
+- **Fixtures (ADR 0045):** `test/adi-conformance/fixtures/` is the hand-written, language-neutral copy of the contract that Aura Native's host replays (no generator): `contract.json` (operation → module, SINCE, capability; capability keys; code → category), one folder per module with request cases (an answer per operation and version from its SINCE, `unsupported-operation` one version below SINCE, `invalid-request`, `unknown-target`) and `presentation/events.json` (one example per event type). Change them with the contract; `test/adi-conformance.test.mjs` fails when they disagree with the leaf.
 - **The public surface** is pinned by `test/adi-exports.test.mjs` against `adi-exports.snapshot.json`. An intentional change goes into its `CHANGES` list with the reason; per-module subpaths (`@aura/core/adi/<module>`) only when a consumer needs one.
 - **Recorded changes:** `presentation.clip` (ADI 3 capability the native host already declared, Aura Native ADR 0067).
 
 ## Tests
 
-`test/adi-contract.test.mjs` (core, session, the rules shared with ASI in `interface-contract-suite.mjs`), `adi-presentation.test.mjs`, `adi-appearance.test.mjs`, `adi-exports.test.mjs`; run with `node tools/run-tests.mjs --only=core`. The Shell's clients are in `packages/shell/src/lib/nativeConnectors.ts`, `nativeAppearance.ts`, `lib/presentation/`.
+`test/adi-contract.test.mjs` (core, session, the rules shared with ASI in `interface-contract-suite.mjs`), `adi-presentation.test.mjs`, `adi-appearance.test.mjs`, `adi-exports.test.mjs`, `adi-conformance.test.mjs` (the fixtures above); run with `node tools/run-tests.mjs --only=core`. The Shell's clients are in `packages/shell/src/lib/nativeConnectors.ts`, `nativeAppearance.ts`, `lib/presentation/`.
