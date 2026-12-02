@@ -74,11 +74,22 @@ function fakeDocker() {
     if (a0 === 'network' && a1 === 'inspect') { const n = st.networks.get(args.at(-1)); return n ? ok(args.includes('-f') ? (n['aura.system-id'] ?? '') : '[]') : no(); }
     if (a0 === 'network' && a1 === 'create') { const l = {}; for (let i = 2; i < args.length - 1; i++) if (args[i] === '--label') { const [k, v] = args[++i].split('='); l[k] = v; } st.networks.set(args.at(-1), l); return ok(); }
     if (a0 === 'network' && a1 === 'rm') { st.networks.delete(args.at(-1)); return ok(); }
+    if (a0 === 'network' && a1 === 'ls') {
+      const f = args[args.indexOf('--filter') + 1].replace(/^label=/, '').split('=');
+      return ok([...st.networks.entries()].filter(([, l]) => l[f[0]] === f[1]).map(([n]) => n).join('\n'));
+    }
     if (a0 === 'compose') {
       const project = args[args.indexOf('-p') + 1];
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
       if (args.includes('build')) { st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`])); return ok(); }
       env.AURA_APP_DATA_VOLUME ??= `aura-${env.AURA_SCOPE}-app-data`; // the Developer compose derives it from the scope
+      if (args.includes('--project-directory')) {
+        // The Developer compose file owns its networks (and refuses an existing one it did not create).
+        const n = st.networks.get(`aura-${env.AURA_SCOPE}-net`);
+        if (n && n['com.docker.compose.network'] !== 'aura-net') return no('network was found but has incorrect label com.docker.compose.network');
+        st.networks.set(`aura-${env.AURA_SCOPE}-net`, { 'aura.system-id': env.AURA_SYSTEM_ID, 'com.docker.compose.project': project, 'com.docker.compose.network': 'aura-net' });
+        st.networks.set(`${project}_default`, { 'com.docker.compose.project': project, 'com.docker.compose.network': 'default' });
+      }
       if (!st.networks.has(`aura-${env.AURA_SCOPE}-net`)) return no('network not found');
       if (byRef(`aura-${env.AURA_SCOPE}-shell`)) return no('container name is already in use');
       const id = `new${String(++seq).padStart(61, '0')}`;

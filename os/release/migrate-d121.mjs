@@ -564,6 +564,8 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       capture: async () => ({
         legacyName: ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, ''),
         networkExisted: (await ops.docker(['network', 'inspect', plan.target.network])).status === 0,
+        // The compose project's own networks that already existed (Developer: compose also makes `<project>_default`).
+        projectNetworks: dev ? must(await ops.docker(['network', 'ls', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`]), 'listing the project networks').trim().split('\n').filter(Boolean) : [],
       }),
       apply: async (p) => {
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
@@ -576,7 +578,9 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           const c = compose();
           // O3: the installation network, labelled, before `up` (as release-ctl.sh up does); another's fails closed.
           const held = await ops.docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', plan.target.network]);
-          if (held.status !== 0) {
+          // Developer: the checkout's compose file owns the network (name aura-<scope>-net, the ownership labels): compose
+          // creates it and refuses one it did not create (vm2 run 20261202-040123-vm2), so only the collision check here.
+          if (held.status !== 0 && dev) { /* compose creates it */ } else if (held.status !== 0) {
             const l = ownershipLabels(plan.systemId, 'network', 'net');
             must(await ops.docker(['network', 'create', '--driver', 'bridge', ...Object.entries(l).flatMap(([k, x]) => ['--label', `${k}=${x}`]), plan.target.network]), `creating ${plan.target.network}`);
           } else if (held.stdout.trim() !== plan.systemId) throw new Error(`${plan.target.network} exists and is not this installation's network (runtime-ownership-collision)`);
@@ -595,6 +599,13 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         }
         const cur = ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '');
         if (p.legacyName && cur && cur !== p.legacyName) must(await ops.docker(['rename', plan.legacy.shell.id, p.legacyName]), 'giving the legacy shell its name back');
+        if (dev) {
+          // The compose project's networks the job's `up` made (`<project>_default` carries no ownership label).
+          const had = new Set(p.projectNetworks ?? []);
+          for (const n of must(await ops.docker(['network', 'ls', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`]), 'listing the project networks').trim().split('\n').filter(Boolean)) {
+            if (!had.has(n) && n !== plan.target.network) must(await ops.docker(['network', 'rm', n]), `removing the project network ${n.slice(0, 12)}`);
+          }
+        }
         if (!p.networkExisted) {
           const held = await ops.docker(['network', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', plan.target.network]);
           if (held.status === 0 && held.stdout.trim() === plan.systemId) must(await ops.docker(['network', 'rm', plan.target.network]), `removing ${plan.target.network}`);
