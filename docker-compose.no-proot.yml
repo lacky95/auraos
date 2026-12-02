@@ -7,4 +7,6 @@
 services:
   aura-os:
     cap_add: !reset []
-    security_opt: !reset []
+    # Only label=disable stays (the shell holds the Docker socket; docker-compose.yml): no seccomp unconfined.
+    security_opt: !override
+      - label=disable

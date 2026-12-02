@@ -222,7 +222,7 @@ test('D117.6/D117.7: the Normal compose files publish on the recorded address an
   assert.doesNotMatch(c, /AURA_BIND:-|AURA_PROOT_HOST:-/);
   const n = readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8');
   assert.match(n, /cap_add: !reset \[\]/);
-  assert.match(n, /security_opt: !reset \[\]/);
+  assert.match(n, /security_opt: !override\n\s+- label=disable\n/, 'PRoot off: seccomp unconfined gone, only the socket holder\'s SELinux label exception stays');
 });
 
 test('release-ctl rollback: lock, pointer swap, compose.env, a plain restart when the image is unchanged', () => {
