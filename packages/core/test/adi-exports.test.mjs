@@ -20,6 +20,9 @@ const SNAPSHOT = JSON.parse(readFileSync(join(HERE, 'adi-exports.snapshot.json')
 
 /** name -> (snapshot value) -> expected value. */
 const CHANGES = {
+  // ADI 3 capability the native host already declares (Aura Native ADR 0067);
+  // additive: an older provider's describe reads it as `unsupported`.
+  ADI_CAPABILITY_KEYS: (keys) => [...keys.slice(0, 3), 'presentation.clip', ...keys.slice(3)],
 };
 
 test('adi exports: the same names as before the split', () => {

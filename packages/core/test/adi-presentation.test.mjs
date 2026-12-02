@@ -77,6 +77,10 @@ test('adi 3: window operations need version 3, the windows capability and their 
     target: { id: 't', kind: 'desktop-session', label: 'seat0' },
   };
   assert.equal(adi.asAdiDescribe(v3).capabilities['presentation.windows'], 'supported');
+  // `presentation.clip` (Aura Native ADR 0067): declared by a provider that shows the full rect cut to `clip`; absent reads as unsupported.
+  assert.ok(!adi.ADI_REQUIRED_CAPABILITY_KEYS.includes('presentation.clip'));
+  assert.equal(adi.asAdiDescribe(v3).capabilities['presentation.clip'], 'unsupported');
+  assert.equal(adi.asAdiDescribe({ ...v3, capabilities: { ...v3.capabilities, 'presentation.clip': 'supported' } }).capabilities['presentation.clip'], 'supported');
 });
 
 test('adi 3: a surface keeps its full rect and gains an optional clip (version 3 only)', () => {

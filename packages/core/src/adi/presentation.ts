@@ -15,9 +15,12 @@ import type { AdiOperationRow, AdiRequest } from './core.js';
  * Capability keys of this module, in display order. `presentation.scene`
  * covers apply, close and subscribe; `presentation.windows` (ADI 3) covers
  * bindWindow and windowState and says the provider sends the ADI 3 window
- * events.
+ * events; `presentation.clip` (ADI 3, no operation of its own) says the
+ * provider shows a surface's full `rect` cut to its `clip`, so the surface
+ * moves with the rect instead of shrinking. Without it a client sends the
+ * visible part (rect ∩ clip) as the rect (Aura Native ADR 0067).
  */
-export const ADI_PRESENTATION_CAPABILITIES = ['presentation.scene', 'presentation.windows'] as const;
+export const ADI_PRESENTATION_CAPABILITIES = ['presentation.scene', 'presentation.windows', 'presentation.clip'] as const;
 
 /** Operations of this module. */
 export const ADI_PRESENTATION_OPERATIONS = [

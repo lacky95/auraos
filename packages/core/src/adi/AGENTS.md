@@ -25,6 +25,7 @@ All five are contract leaves (`pnpm arch` rule `contract-leaf`): at runtime they
 - **An operation:** one row in its module's table plus its shapes and checks; bump `ADI_VERSION` (the reserved number) in `core.ts`.
 - **A module:** a new file with its table and capabilities, assembled in `adi.ts`, added to `CONTRACT_LEAVES` in `tools/dep-check.mjs`.
 - **The public surface** is pinned by `test/adi-exports.test.mjs` against `adi-exports.snapshot.json`. An intentional change goes into its `CHANGES` list with the reason; per-module subpaths (`@aura/core/adi/<module>`) only when a consumer needs one.
+- **Recorded changes:** `presentation.clip` (ADI 3 capability the native host already declared, Aura Native ADR 0067).
 
 ## Tests
 
