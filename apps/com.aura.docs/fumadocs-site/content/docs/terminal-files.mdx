@@ -42,7 +42,7 @@ The System Terminal itself needs no grant, but it is **never** exempt from appro
 
 **Paths** are absolute, or `~/…` for the session's home. `..` is refused. Changes never
 follow a symbolic link in the path or as the target (`is-symlink`); reads follow ordinary
-links. Pipes, sockets and devices are refused (`not-regular`).
+links. Pipes, sockets and devices are refused (`not-regular`). Kernel pseudo-filesystems (`/proc`, `/sys` and the like) are never reached, also not through a symbolic link or another mount of them (`pseudo-filesystem`).
 
 **Revisions.** `stat` and `read` return `rev`. An `edit` must send the `expectedRev` it
 edits; a file changed meanwhile answers `rev-mismatch`. A revision guards against
@@ -72,10 +72,12 @@ and the gate refuses rather than guess:
 | Situation | Answer |
 |---|---|
 | A plain Terminal session | runs (`context: "terminal"`) |
-| The session is in `aura jump`, a root tab or a sidecar | `context-unsupported` (jumps follow in a later release) |
+| The session is in a user `aura jump` (Private or ephemeral home; also a detachable one you reattached there) | runs **inside the jump** (`context: "jump"`): as the jump's user, in its own home and filesystem view; an approval names the jump and holds only for that jump session |
+| The jump has ended or was replaced since you planned or approved | `context-changed` (approve again) |
+| The session is in a `--home app` jump (the app's own identity and credentials), a root tab, a sidecar or a nested jump, or the app's runtime can't do it (PRoot) | `context-unsupported` |
 | The Terminal has a jump it can't link to a session (an older CLI) | `context-unknown` on every session of that Terminal until the jump ends |
 
-Pin the context you expect with `"expectContext": "terminal"`; any other answers
+Pin the context you expect with `"expectContext": "terminal"` (or `"jump"`); any other answers
 `context-changed`.
 
 ## Not a security boundary

@@ -52,6 +52,15 @@ test('paths: absolute or ~, lexically normalised, never .., NUL or overlong (SR-
   }
 });
 
+test('security review H1: /proc, /sys and /dev are refused at the gate too (aura-fs refuses by fstatfs whatever the path)', () => {
+  for (const path of ['/proc/self/environ', '/proc', '//proc/1/environ', '/sys/kernel', '/dev/shm/x', '/proc/./self/environ']) {
+    assert.equal(parseFsRequest({ op: 'read', path }).error, 'pseudo-filesystem', path);
+  }
+  assert.equal(parseFsRequest({ op: 'move', from: '~/a', to: '/proc/self/x' }).error, 'pseudo-filesystem');
+  for (const path of ['/processes', '/system', '/devices/x', '~/proc/x']) assert.equal(isFsParseError(parseFsRequest({ op: 'read', path })), false, path);
+  assert.ok(FS_HELPER_ERRORS.has('pseudo-filesystem'));
+});
+
 test('requests: closed fields, explicit intents; an edit needs expectedRev and an empty edit is a truncate (Q2)', () => {
   assert.equal(parse({ op: 'read', path: '/x', bogus: 1 }).error, 'bad-request');
   assert.equal(parse({ op: 'nope' }).error, 'bad-request');

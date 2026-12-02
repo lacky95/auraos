@@ -13,9 +13,10 @@
  *   4. the per-caller rate (600 reads / 60 mutations a minute);
  *   5. D69: the instance is the caller's user's Terminal, else "not running";
  *   6. the session is listed by its instance now;
- *   7. the context (`resolveFsContext`, §3.11): `terminal`, or refused
- *      (`context-unsupported`: a jump before Stage B, root, sidecar,
- *      nested; `context-unknown`: an unbound jump of this Terminal), and
+ *   7. the context (`resolveFsContext`, §3.11): `terminal`, `jump` (Stage B:
+ *      the one user/app session bound to this Terminal session), or refused
+ *      (`context-unsupported`: root, sidecar, nested, a runtime without it;
+ *      `context-unknown`: an unbound jump of this Terminal), and
  *      `expectContext` pinned by the caller;
  *   8. a destructive class (§3.2): `aura-fs plan` as the session user →
  *      the bound payload (op, target identity and revision, caller,
@@ -25,7 +26,11 @@
  *      approved payload (4c, `mismatch`), and the helper re-checks the facts
  *      itself right before acting (4d, `stale`). One approval = one op;
  *      no caller is exempt in alpha (`directHumanInitiation`, §3.10);
- *   9. the op runs in the Terminal (`/api/sessions/fs`, shell-only there).
+ *   9. the op runs in the Terminal (`/api/sessions/fs`, shell-only there),
+ *      or, for `jump`, in the jump session itself (core ExecBridge `fsOp`:
+ *      the session broker's `aura-session-enter fs`, as the session's user in
+ *      its own mount namespace; a session gone or replaced since the plan is
+ *      `context-changed`, and the approval is bound to its session id).
  *
  * Audit (§3.8): every mutation and every read per call, list/stat once per
  * (caller, session) an hour; denials too. Paths, sizes and outcomes, never
@@ -36,7 +41,7 @@
  */
 import type { AccessPrincipal, ApprovalDisplay } from '@aura/core';
 import {
-  FS_ERRORS, FS_HELPER_ERRORS, FS_LIMITS, FS_RATES, FS_SAMPLED_AUDIT_WINDOW_MS, TERMINAL_FS_APPROVAL_ACTION, TERMINAL_FS_PREREQUISITE,
+  FS_DENIED_AUDIT_FOLD_MS, FS_ERRORS, FS_HELPER_ERRORS, FS_LIMITS, FS_RATES, FS_SAMPLED_AUDIT_WINDOW_MS, TERMINAL_FS_APPROVAL_ACTION, TERMINAL_FS_PREREQUISITE,
   destructiveClassOf, directHumanInitiation, fsApprovalPayload, fsApprovalSummary, fsAuditAction, fsPathsOf, fsPermissionsFor,
   isFsErrorCode, isFsMutation, isFsParseError, isFsSampled, parseFsRequest, resolveFsContext,
   type FsApprovalPayload, type FsAuditAction, type FsHelperAnswer, type FsJumpSessionView, type FsPlan, type FsRequest,
@@ -61,6 +66,8 @@ export interface FsAudit {
   outcome: 'ok' | 'denied' | 'failed';
   error?: string;
   status: number;
+  /** Denials of the same caller and error folded into this entry (FS_DENIED_AUDIT_FOLD_MS). */
+  folded?: { count: number; firstAt: number; lastAt: number };
 }
 
 /** The approval step (shell lib/approvals/service.ts `approvedOrAsk`), injected for tests. */
@@ -85,6 +92,8 @@ export interface FsRouteDeps {
   jumpSessions(instanceId: string): FsJumpSessionView[];
   /** POST the helper request to the instance's `/api/sessions/fs?id=`; null when it is not running. */
   execute(instanceId: string, sessionId: string, request: Record<string, unknown>): Promise<FsHelperAnswer | null>;
+  /** D115 Stage B: the op in the jump session `jumpSessionId` (core ExecBridge `fsOp`); absent: jumps are refused. */
+  executeJump?(jumpSessionId: string, request: Record<string, unknown>, binding: { terminalInstance: string; terminalSession: string }): Promise<FsHelperAnswer>;
   approve: FsApprove;
   audit(entry: FsAudit): Promise<unknown>;
   now?: () => number;
@@ -101,7 +110,8 @@ function fsError(code: string, message: string, extra: Record<string, unknown> =
 
 /** The helper's error, as a closed code; anything it should not say is `helper-failed` (only its name is logged). */
 function helperError(a: Extract<FsHelperAnswer, { ok: false }>): Response {
-  if (FS_HELPER_ERRORS.has(a.error) || a.error === 'timeout' || a.error === 'unknown-session') {
+  if (FS_HELPER_ERRORS.has(a.error) || a.error === 'timeout' || a.error === 'unknown-session'
+    || a.error === 'context-changed' || a.error === 'context-unsupported') {
     return fsError(a.error, typeof a.message === 'string' ? a.message.slice(0, 500) : a.error);
   }
   console.warn(`[terminal-fs] helper answered ${String(a.error).slice(0, 40)}`);
@@ -113,6 +123,14 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
   const takeRead = perCallerLimit(FS_RATES.readsPerMinute, now);
   const takeMutation = perCallerLimit(FS_RATES.mutationsPerMinute, now);
   const sampled = new Map<string, number>();
+  // M-A: per (caller, error): the window's start, and the denials folded since the one audited at that start.
+  const denied = new Map<string, { at: number; count: number; firstAt: number; lastAt: number; entry: FsAudit | null }>();
+  const flushDenied = (key: string): Promise<unknown> => {
+    const w = denied.get(key);
+    denied.delete(key);
+    if (!w?.count || !w.entry) return Promise.resolve();
+    return deps.audit({ ...w.entry, folded: { count: w.count, firstAt: w.firstAt, lastAt: w.lastAt } }).catch(() => undefined);
+  };
 
   return async (request) => {
     const who = await deps.caller(request);
@@ -142,9 +160,29 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
         if (last !== undefined && now() - last < FS_SAMPLED_AUDIT_WINDOW_MS) return Promise.resolve();
         sampled.set(key, now());
       }
+      if (e.outcome === 'denied') {
+        const key = `${who.key}|${e.error ?? ''}`;
+        const t = now();
+        const w = denied.get(key);
+        if (w && t - w.at < FS_DENIED_AUDIT_FOLD_MS) {
+          if (!w.count) {
+            w.firstAt = t;
+            setTimeout(() => { void flushDenied(key); }, Math.max(0, w.at + FS_DENIED_AUDIT_FOLD_MS - t)).unref?.();
+          }
+          w.count++; w.lastAt = t; w.entry = { ...base, context, ...e };
+          return Promise.resolve();
+        }
+        void flushDenied(key);
+        denied.set(key, { at: t, count: 0, firstAt: t, lastAt: t, entry: null });
+      }
       return deps.audit({ ...base, context, ...e }).catch(() => { /* KV down: the call itself decided */ });
     };
 
+    // M-A: the per-caller rate limit comes first, before anything (a refusal included) is audited.
+    const mutation = isFsMutation(req);
+    if (!(mutation ? takeMutation : takeRead)(who.key)) {
+      return fsError('rate-limited', `at most ${mutation ? FS_RATES.mutationsPerMinute : FS_RATES.readsPerMinute} ${mutation ? 'changes' : 'reads'} a minute`);
+    }
     const perms = fsPermissionsFor(req);
     if (caller && !(await deps.holds(caller.appId, [TERMINAL_FS_PREREQUISITE, ...perms]))) {
       await record({ outcome: 'denied', error: 'not-granted', status: 403 });
@@ -153,10 +191,6 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
       });
     }
     if (!id || !instanceId) return fsError('bad-session-id', 'id must name a Terminal session');
-    const mutation = isFsMutation(req);
-    if (!(mutation ? takeMutation : takeRead)(who.key)) {
-      return fsError('rate-limited', `at most ${mutation ? FS_RATES.mutationsPerMinute : FS_RATES.readsPerMinute} ${mutation ? 'changes' : 'reads'} a minute`);
-    }
     // D69: another user's Terminal answers as if it were not running.
     if (!(await deps.owns(request, instanceId))) {
       await record({ outcome: 'denied', error: 'instance-not-running', status: 404 });
@@ -168,7 +202,7 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
       if (!ids.includes(id)) return fsError('unknown-session', `${id} is not a session of ${instanceId}`);
 
       // §3.11: which environment this session's ops run in. Fail closed; never a fallback.
-      const resolved = resolveFsContext(instanceId, id, deps.jumpSessions(instanceId), { jumpSupported: false });
+      const resolved = resolveFsContext(instanceId, id, deps.jumpSessions(instanceId), { jumpSupported: !!deps.executeJump });
       if ('refused' in resolved) {
         await record({ outcome: 'denied', error: resolved.refused, status: 409 });
         return fsError(resolved.refused, resolved.message);
@@ -179,6 +213,10 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
         return fsError('context-changed', `the session's context is ${resolved.context}, not ${req.expectContext}`, { context: resolved.context });
       }
 
+      const jump = 'session' in resolved ? resolved.session : null;
+      const run = (r: Record<string, unknown>): Promise<FsHelperAnswer | null> =>
+        // A jump: re-checked at each execution (after the plan and approval awaits) to be still bound to this session.
+        jump ? deps.executeJump!(jump.sessionId, r, { terminalInstance: instanceId, terminalSession: id }) : deps.execute(instanceId, id, r);
       const helperReq: Record<string, unknown> = { ...req };
       delete helperReq['expectContext'];
       let approvalId: string | undefined;
@@ -192,7 +230,7 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
           principalKind: principal.kind as 'user', viaLoginCookie: false, appIdentity: who.app !== null,
           shellSameOrigin: false, userActionNonceBindsThisOp: false,
         });
-        const planned = await deps.execute(instanceId, id, { ...helperReq, plan: true });
+        const planned = await run({ ...helperReq, plan: true });
         if (!planned) return fsError('instance-not-running', `${instanceId} is not a running Terminal instance`);
         if (!planned.ok) {
           const res = helperError(planned);
@@ -204,7 +242,11 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
           const payload = fsApprovalPayload(plan, {
             principal: systemTerminal ? `system-terminal:${who.app!.instanceId ?? who.app!.appId}` : caller ? `app:${caller.appId}/${caller.instanceId ?? ''}` : who.key,
             userId: deps.instanceUser(instanceId),
-          }, { terminalInstance: instanceId, terminalSession: id, context: 'terminal' });
+          }, {
+            terminalInstance: instanceId, terminalSession: id, context: resolved.context,
+            // Stage B: bound to the jump session's record (its id is random: a new session never matches).
+            ...(jump ? { jump: { sessionId: jump.sessionId, instanceId: jump.instanceId, uid: jump.uid ?? -1, home: jump.home ?? 'unknown' } } : {}),
+          });
           const summary = fsApprovalSummary(payload);
           const asked = await deps.approve(principal, request, {
             payload,
@@ -226,7 +268,7 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
         helperReq['expect'] = plan;
       }
 
-      const answer = await deps.execute(instanceId, id, helperReq);
+      const answer = await run(helperReq);
       if (!answer) return fsError('instance-not-running', `${instanceId} is not a running Terminal instance`);
       if (!answer.ok) {
         const res = helperError(answer);

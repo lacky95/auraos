@@ -48,7 +48,7 @@ import type { SidecarInfo } from '../types/instance.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { OutputStream } from '../app-manager/outputLog.js';
 import type { RuntimeExecSession, RuntimeLogs, RuntimeWorkloads, SessionNetworkMode, SessionSpec } from '../runtimes/ari.js';
-import type { FsJumpSessionView } from './fsContracts.js';
+import type { FsHelperAnswer, FsJumpSessionView } from './fsContracts.js';
 
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 
@@ -187,7 +187,7 @@ interface InstanceLike { appId: string; instanceId: string; state?: string }
 
 export interface ExecBridgeDeps {
   instance(instanceId: string): InstanceLike | undefined;
-  runner(instanceId: string): Pick<SandboxRunner, 'isRunning' | 'outputLog' | 'openSession' | 'capabilities' | 'openSessions' | 'attachSession' | 'reconcileSessions'>;
+  runner(instanceId: string): Pick<SandboxRunner, 'isRunning' | 'outputLog' | 'openSession' | 'capabilities' | 'openSessions' | 'attachSession' | 'reconcileSessions' | 'fsOp'>;
   /** The instance runtime's `logs` (absent: the runner's output ring, if it keeps one). */
   logs(instanceId: string): RuntimeLogs | undefined;
   /** The instance runtime's associated workloads (absent: the runtime has none). */
@@ -234,6 +234,18 @@ function checkArgv(argv: unknown, what: string): string[] {
 const dimension = (v: unknown, fallback: number): number =>
   Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 1000 ? v as number : fallback;
 
+/** D115 §3.11: the Terminal session claim {id, proof} of an interactive jump or a reattach (validated shape only). */
+function terminalSessionOf(f: Record<string, unknown>): { id: string; proof: string } | undefined {
+  const ts = f['terminalSession'];
+  if (ts === undefined) return undefined;
+  const t = (ts && typeof ts === 'object' ? ts : {}) as Record<string, unknown>;
+  if ((f['kind'] !== 'jump' && f['kind'] !== 'attach') || typeof t['id'] !== 'string' || typeof t['proof'] !== 'string'
+    || !/^[A-Za-z0-9_.:@#-]{1,256}$/.test(t['id']) || !/^[A-Za-z0-9_-]{1,200}$/.test(t['proof'])) {
+    throw bad('terminalSession: {id, proof} of the Terminal session, for an interactive jump or reattach');
+  }
+  return { id: t['id'], proof: t['proof'] };
+}
+
 /** Validate a session's first frame (`{op:'open', …}`). */
 export function parseSessionOpen(frame: unknown): SessionOpen {
   if (!frame || typeof frame !== 'object' || (frame as { op?: unknown }).op !== 'open') throw bad('the first frame must be {op:"open", …}');
@@ -243,7 +255,9 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
     if (typeof f['session'] !== 'string' || !SESSION_ID.test(f['session'])) throw bad('attach needs a session id');
     for (const k of ['argv', 'home', 'cwd', 'sidecar', 'root', 'detach']) if (f[k] !== undefined) throw bad(`attach takes no ${k}`);
     if (f['tty'] !== true) throw bad('attach is a terminal session (tty)');
-    return { kind: 'attach', session: f['session'], tty: true, cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24), env: {} };
+    // ED-2: a reattach names the Terminal session that attaches it, like a jump (attested by the shell).
+    const terminalSession = terminalSessionOf(f);
+    return { kind: 'attach', session: f['session'], tty: true, cols: dimension(f['cols'], 80), rows: dimension(f['rows'], 24), env: {}, ...(terminalSession ? { terminalSession } : {}) };
   }
   if (f['kind'] !== 'jump' && f['kind'] !== 'exec') throw bad('kind must be jump, exec or attach');
   if (f['session'] !== undefined) throw bad('session: attach only');
@@ -265,16 +279,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined)) {
     throw bad('root: a root grant, into the instance itself (or the master), never a sidecar');
   }
-  let terminalSession: { id: string; proof: string } | undefined;
-  const ts = f['terminalSession'];
-  if (ts !== undefined) {
-    const t = (ts && typeof ts === 'object' ? ts : {}) as Record<string, unknown>;
-    if (f['kind'] !== 'jump' || typeof t['id'] !== 'string' || typeof t['proof'] !== 'string'
-      || !/^[A-Za-z0-9_.:@#-]{1,256}$/.test(t['id']) || !/^[A-Za-z0-9_-]{1,200}$/.test(t['proof'])) {
-      throw bad('terminalSession: {id, proof} of the Terminal session, for an interactive jump');
-    }
-    terminalSession = { id: t['id'], proof: t['proof'] };
-  }
+  const terminalSession = terminalSessionOf(f);
   const env: Record<string, string> = {};
   const rawEnv = (f['env'] && typeof f['env'] === 'object' ? f['env'] : {}) as Record<string, unknown>;
   for (const key of SESSION_ENV) {
@@ -340,6 +345,11 @@ export function engineError(err: unknown): ExecBridgeError {
 
 interface SidecarTarget { workload: string; label: string }
 
+/** The view is (still) bound to exactly this Terminal session. */
+function sameBinding(view: FsJumpSessionView, b: { terminalInstance: string; terminalSession: string }): boolean {
+  return view.binding?.terminalInstance === b.terminalInstance && view.binding.terminalSession === b.terminalSession;
+}
+
 export class ExecBridge {
   constructor(private readonly deps: ExecBridgeDeps) {}
 
@@ -364,15 +374,35 @@ export class ExecBridge {
     return n;
   }
 
+  /**
+   * D115 Stage B: one filesystem op in the open jump session `sessionId` (the fs gate resolved it as this
+   * Terminal session's `jump` context). Only a recorded USER session of a runtime that can do it: an app-identity
+   * (`--home app`) session is the owner's own bounded exception (D135/R-A) and never reached through this API (its
+   * App Home holds the app's credentials; the caller would read them as the app); root, sidecar and anything else
+   * are refused too (`context-unsupported`). A session no longer recorded, or no longer bound to the Terminal
+   * session the gate resolved (`expected`), is `context-changed`.
+   */
+  async fsOp(sessionId: string, request: Record<string, unknown>, expected?: { terminalInstance: string; terminalSession: string }): Promise<FsHelperAnswer> {
+    const view = this.interactive.get(sessionId);
+    if (!view) return { ok: false, error: 'context-changed', message: 'the jump session has ended' };
+    if (view.kind !== 'user') return { ok: false, error: 'context-unsupported', message: `the filesystem API does not support ${view.kind === 'app' ? 'app-identity (--home app)' : view.kind} sessions` };
+    if (expected && !sameBinding(view, expected)) return { ok: false, error: 'context-changed', message: 'the jump session is no longer bound to this Terminal session' };
+    const runner = this.deps.runner(view.instanceId);
+    if (!runner.fsOp) return { ok: false, error: 'context-unsupported', message: `the runtime of ${view.instanceId} does not support filesystem ops in a jump session` };
+    return runner.fsOp(sessionId, request);
+  }
+
   private track(session: ExecSession, open: SessionOpen, caller: SessionCaller, facts: Omit<FsJumpSessionView, 'callerInstance' | 'binding'>): ExecSession {
-    if (open.kind !== 'jump' || !caller.via) return session;
+    // ED-2: a reattach is recorded again, bound to the Terminal session that attached it now (attested like a jump).
+    if ((open.kind !== 'jump' && open.kind !== 'attach') || !caller.via) return session;
     const view: FsJumpSessionView = {
       ...facts, callerInstance: caller.via.instanceId,
       // A binding names the instance that opened it, or it binds nothing.
       ...(caller.terminalBinding && caller.terminalBinding.terminalInstance === caller.via.instanceId ? { binding: { ...caller.terminalBinding } } : {}),
     };
     this.interactive.set(view.sessionId, view);
-    const forget = () => { this.interactive.delete(view.sessionId); };
+    // Only this view: a takeover reattach recorded a fresh one under the same id, which the old exit must not remove.
+    const forget = () => { if (this.interactive.get(view.sessionId) === view) this.interactive.delete(view.sessionId); };
     session.exited.then(forget, forget);
     return session;
   }
@@ -521,7 +551,9 @@ export class ExecBridge {
     }
     try {
       const session = await runner.attachSession(open.session!, { cols: open.cols, rows: open.rows }, onOutput);
-      return Object.assign(session, { sessionId: rec.sessionId, detachable: true as const });
+      // ED-2: while this client is attached, the attaching Terminal session hosts it (the FS API's jump context).
+      const tracked = this.track(session, open, caller, { sessionId: rec.sessionId, instanceId, kind: rec.kind, home: rec.home, uid: rec.uid });
+      return Object.assign(tracked, { sessionId: rec.sessionId, detachable: true as const });
     } catch (err) {
       throw engineError(err);
     }

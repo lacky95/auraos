@@ -35,6 +35,7 @@ import {
 import { KEEP_RESTART_LABEL, keptAcrossRestart, type KeepSiblings } from './sidecarParking.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
 import type { ExecSession, SessionSpec } from '../sessions/index.js';
+import type { FsHelperAnswer } from '../sessions/fsContracts.js';
 import { ExecBridgeError } from '../sessions/index.js';
 import { DockerApi, engineExec, engineLogs, engineSession, type EngineClient } from './DockerApi.js';
 import { SessionBroker, stageSessionEnter } from '../sessions/index.js';
@@ -1938,6 +1939,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** D116 WP-S: one client for an open detachable session (the kernel re-authorized the caller). */
   attachSession(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
     return this.sessionBroker().broker.attach(sessionId, size, onOutput);
+  }
+
+  /** D115 Stage B: one filesystem op in an open session (the broker's `aura-session-enter fs`). */
+  fsOp(sessionId: string, request: Record<string, unknown>): Promise<FsHelperAnswer> {
+    return this.sessionBroker().broker.fsOp(sessionId, request);
   }
 
   /** D116 N14: the persisted session records against what still runs (no broker is made for it, D78). */

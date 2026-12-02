@@ -8,8 +8,8 @@ import { liveInstanceOwner } from '../../../../lib/access/decide.ts';
 import { fetchTerminal, holdsAll, isSystemTerminal, terminalSessionInstance } from '../../../../../server/terminal-embed.mjs';
 
 /**
- * The Terminal filesystem API's one gate (D115 Stage A): one filesystem op in
- * a listed Terminal session, as its user, in its environment, for an app
+ * The Terminal filesystem API's one gate (D115 Stage A + B): one filesystem op in
+ * a listed Terminal session, as its user, in its environment (the Terminal, or the jump session it hosts), for an app
  * holding `terminal.sessions.list` and the op's `terminal.fs.*` grant (the
  * System Terminal needs no grant); every destructive op is approved by the
  * owner, once. The rules and the reasons: lib/terminalFs.ts.
@@ -48,6 +48,8 @@ const handle = createFsRoute({
     }
     return body;
   },
+  // D115 Stage B: the op in the jump session itself (the session broker; the runtime refuses what it cannot do).
+  executeJump: (jumpSessionId, request, binding) => core.getAppManager().execBridge.fsOp(jumpSessionId, request, binding),
   approve: (principal, request, ask) => approvedOrAsk(liveApprovalDeps(), principal, request, {
     action: core.TERMINAL_FS_APPROVAL_ACTION, payload: ask.payload, level: 'session', display: ask.display,
   }),
@@ -60,6 +62,7 @@ const handle = createFsRoute({
       caller: e.caller, app: e.app, instance: e.instance, context: e.context, paths: e.paths, status: e.status,
       ...(e.bytes !== undefined ? { bytes: e.bytes } : {}), ...(e.entries !== undefined ? { entries: e.entries } : {}),
       ...(e.recursive ? { recursive: true } : {}), ...(e.approvalId ? { approvalId: e.approvalId } : {}), ...(e.error ? { error: e.error } : {}),
+      ...(e.folded ? { folded: e.folded } : {}),
     },
   }),
 });

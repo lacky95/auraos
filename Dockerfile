@@ -295,6 +295,9 @@ COPY --from=base-rootfs / /os/base-rootfs
 # shell stages for the session broker (core SessionBroker.ts).
 COPY os/session-enter/ /os/session-enter/
 RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -static -o /os/session-enter/aura-session-enter /os/session-enter/session-enter.c
+# D115 Stage B: the filesystem executor the broker stages next to it (`aura-session-enter fs` execs it in a jump session).
+COPY os/fs-op/ /os/fs-op/
+RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -static -o /os/fs-op/aura-fs /os/fs-op/aura-fs.c
 # The atomic app-tree switch of installs (Phase 7a, core nexus/Installer.ts):
 # renameat2(RENAME_EXCHANGE) + fsync. No runtime fallback: without it installs refuse.
 COPY os/rename-exchange/ /os/rename-exchange/
@@ -366,6 +369,9 @@ COPY --from=base-rootfs / /os/base-rootfs
 # Without it (an image from before J) the shell compiles the same source once.
 COPY os/session-enter/ /os/session-enter/
 RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -static -o /os/session-enter/aura-session-enter /os/session-enter/session-enter.c
+# D115 Stage B: the filesystem executor the broker stages next to it (`aura-session-enter fs` execs it in a jump session).
+COPY os/fs-op/ /os/fs-op/
+RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -static -o /os/fs-op/aura-fs /os/fs-op/aura-fs.c
 # The atomic app-tree switch of installs (Phase 7a, core nexus/Installer.ts):
 # renameat2(RENAME_EXCHANGE) + fsync. No runtime fallback: without it installs refuse.
 COPY os/rename-exchange/ /os/rename-exchange/

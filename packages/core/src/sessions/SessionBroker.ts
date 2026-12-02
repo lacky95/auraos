@@ -30,7 +30,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -39,6 +39,7 @@ import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
 import { DOCKER_SOCKET_PATH } from '../runtimes/index.js';
 import type { RuntimeSessionEnded, RuntimeSessionReconcile, SessionDetach, SessionEndReason, SessionEndRequest } from '../runtimes/ari.js';
+import type { FsHelperAnswer } from './fsContracts.js';
 import { goneReason, SessionRecordStore, type PersistedSession, type SessionRunFacts } from './SessionRecords.js';
 
 const execFileAsync = promisify(execFile);
@@ -47,6 +48,12 @@ export const SESSION_BROKER_LABEL = 'aura.helper';
 export const SESSION_BROKER_LABEL_VALUE = 'session-broker';
 /** The helper as the image builds it (Dockerfile `toolchain` and `development` stages). */
 export const SESSION_ENTER_IMAGE_PATH = '/os/session-enter/aura-session-enter';
+/** D115 Stage B: the filesystem executor in the shell image, staged next to the launcher (`aura-session-enter fs`). */
+export const FS_EXECUTOR_IMAGE_PATH = '/os/fs-op/aura-fs';
+/** D115 Stage B: an fs op in a jump session answers within this (the Terminal's own op timeout is longer). */
+export const FS_OP_TIMEOUT_MS = 60_000;
+/** aura-fs answers at most 8 MiB (its own cap) in one JSON line; anything longer is not an answer. */
+const FS_ANSWER_MAX_BYTES = 9 * 1024 * 1024;
 /** Where the helper is staged, relative to the data dir (root 0700; the broker sees the same path). */
 export const SESSION_BROKER_SUBPATH = 'aura/runtime/session-broker';
 /** The helper's exit status when the session could not be set up (nothing ran). */
@@ -187,6 +194,28 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
   };
 }
 
+/**
+ * D115 Stage B: the helper's `fs` input, from the session's OWN enter spec only (never from the request): its
+ * target, identity and home, HOME from its environment, plus its launcher and the staged executor. No terminal, no
+ * command, no detach; a root or master session has none.
+ */
+export function fsSpec(enter: Record<string, unknown>, launcherPid: number, fsExecutor: string): Record<string, unknown> {
+  if (enter['kind'] === 'root' || enter['master']) throw new ExecBridgeError(409, 'context-unsupported', 'the filesystem API does not act as root');
+  if (enter['kind'] !== 'user') throw new ExecBridgeError(409, 'context-unsupported', 'the filesystem API acts in a user session only (never with an app identity)');
+  if (!Number.isInteger(launcherPid) || launcherPid < 2) throw new ExecBridgeError(409, 'context-changed', 'the jump session has no launcher');
+  const home = (enter['env'] as string[] | undefined ?? []).find((e) => e.startsWith('HOME='));
+  // `master` stays in, so the helper's own refusal of a master session is not dead code (defense in depth).
+  const keep = ['v', 'sid', 'container', 'pid', 'sessionHostUid', 'master', 'kind', 'home', 'homePath', 'homeTarget', 'uid', 'gid', 'groups'];
+  return {
+    ...Object.fromEntries(keep.filter((k) => enter[k] !== undefined).map((k) => [k, enter[k]])),
+    env: home ? [home] : [],
+    argv: ['aura-fs'],
+    tty: false,
+    launcherPid,
+    fsExecutor,
+  };
+}
+
 /** D116 WP-S (S3): only a terminal session of a user or the app detaches; a root session never. */
 export function assertDetachable(spec: SessionSpec): SessionDetach | null {
   if (!spec.detach) return null;
@@ -212,6 +241,8 @@ export interface SessionBrokerDeps {
   docker?: (args: string[]) => Promise<string>;
   /** The compiled helper to stage (tests); default: the image's, else built from the checkout. */
   helperBinary?: () => Promise<string>;
+  /** D115 Stage B: the compiled aura-fs to stage next to it (tests); default: the image's, else built from the checkout. */
+  fsExecutorBinary?: () => Promise<string>;
   /** The docker CLI binary for root tabs (the toolchain mirror's), or null. */
   dockerCli?: () => string | null;
   /** The host's boot id (tests); default /proc/sys/kernel/random/boot_id ('' when unreadable). */
@@ -249,6 +280,12 @@ export class SessionBroker {
   private readonly pendingDetach = new Map<string, number>();
   /** D116 §8: the sessions being opened (between the shared-instance check and their record). */
   private readonly opening = new Map<string, { instanceId: string; kind: SessionSpec['kind']; userId?: string }>();
+  /**
+   * D115 Stage B: what an fs op in a session is built from: the session's own enter spec (the kernel's decision at
+   * open) and its launcher. In memory only: a session adopted after a kernel restart has none (its fs ops are
+   * refused until it is opened again; never rebuilt from a guess).
+   */
+  private readonly fsBasis = new Map<string, { input: Record<string, unknown>; launcherPid: number }>();
   private watcher: NodeJS.Timeout | null = null;
   private clientSeq = 0;
   private readonly now: () => number;
@@ -467,10 +504,66 @@ export class SessionBroker {
     this.clientGone.delete(sessionId);
     if (!this.open.has(sessionId)) return;
     this.open.delete(sessionId);
+    this.fsBasis.delete(sessionId);
     const st = this.detached.get(sessionId);
     this.detached.delete(sessionId);
     if (st?.client) { const c = st.client; st.client = null; try { c.session.close(); } catch { /* gone */ } }
     if (launcherPid) this.persist(() => this.records.ended(sessionId, reason));
+  }
+
+  /**
+   * D115 Stage B: one filesystem op (core fsContracts `FsHelperRequest`) in the open session `sessionId`, as its user,
+   * in its own mount namespace: `aura-session-enter fs` (setns into the launcher's namespace, the session's drop,
+   * then aura-fs). The request goes on stdin; the answer is aura-fs's one JSON line. A session that is gone or
+   * changed (another launcher, adopted without a basis) is `context-changed`; never another session's namespace.
+   */
+  async fsOp(sessionId: string, request: Record<string, unknown>, timeoutMs = FS_OP_TIMEOUT_MS): Promise<FsHelperAnswer> {
+    const rec = this.open.get(sessionId);
+    const basis = this.fsBasis.get(sessionId);
+    if (!rec) return { ok: false, error: 'context-changed', message: 'the jump session has ended' };
+    if (rec.kind !== 'user') return { ok: false, error: 'context-unsupported', message: rec.kind === 'root' ? 'the filesystem API does not act as root' : 'the filesystem API does not act with an app identity' };
+    if (!basis || basis.launcherPid !== rec.launcherPid) {
+      return { ok: false, error: 'context-unsupported', message: 'this jump session was opened before the shell restarted; the filesystem API reaches it once it is opened again' };
+    }
+    const [helper, executor] = await Promise.all([this.ensure(), this.stageFsExecutor()]);
+    const input = fsSpec(basis.input, rec.launcherPid, executor);
+    const { engine } = this.deps;
+    const id = await engine.execCreate(this.name(), { Cmd: [helper, 'fs', JSON.stringify(input)], Tty: false, AttachStdin: true, User: '0' });
+    const sock: Duplex = await engine.execStart(id, false);
+    const out: Buffer[] = [];
+    let outBytes = 0;
+    let errText = '';
+    const session = this.deps.engineSession(engine, id, sock, { tty: false, cols: 80, rows: 24 }, (channel, data) => {
+      if (channel === 1) { if (outBytes <= FS_ANSWER_MAX_BYTES) { out.push(data); outBytes += data.length; } }
+      else if (errText.length < 2000) errText += data.toString('utf-8');
+    });
+    session.input(Buffer.from(JSON.stringify(request)));
+    session.endInput();
+    let timer: NodeJS.Timeout | undefined;
+    const code = await Promise.race([
+      session.exited,
+      new Promise<'timeout'>((res) => { timer = setTimeout(() => res('timeout'), timeoutMs); }),
+    ]).finally(() => clearTimeout(timer));
+    if (code === 'timeout') {
+      // The op must end, not only its stream: `end` the helper (its child, aura-fs, dies with it: PDEATHSIG). The
+      // helper's own alarm is the backstop if this does not get through.
+      const pid = (await engine.execInspect(id).catch(() => null))?.Pid ?? 0;
+      if (pid > 1) await this.brokerCommand([helper, 'end', String(pid)]).catch(() => undefined);
+      session.close();
+      return { ok: false, error: 'timeout', message: `the filesystem op did not answer within ${timeoutMs / 1000} s` }; }
+    const line = outBytes > FS_ANSWER_MAX_BYTES ? '' : Buffer.concat(out).toString('utf-8').trim().split('\n').pop() ?? '';
+    try {
+      const answer = JSON.parse(line) as { ok?: unknown };
+      if (answer && typeof answer === 'object' && typeof answer.ok === 'boolean') return answer as FsHelperAnswer;
+    } catch { /* not an answer */ }
+    // Setup failed (exit 125) or no answer: only the helper's first line is logged, never returned (D105).
+    console.warn(`[sessions] fs op in ${sessionId} failed (exit ${code ?? '?'}): ${errText.split('\n')[0]?.slice(0, 200) ?? ''}`);
+    return { ok: false, error: 'helper-failed' };
+  }
+
+  /** aura-fs staged next to the launcher (D115 Stage B). */
+  private stageFsExecutor(): Promise<string> {
+    return stageFsExecutor(this.deps.dataDir, this.deps.fsExecutorBinary);
   }
 
   /** The open detachable sessions of one user (attached or not) plus their opens in flight (S5). */
@@ -659,6 +752,8 @@ export class SessionBroker {
     };
     if (launcherPid) {
       this.open.set(spec.sessionId, record);
+      // A root or master session never gets one: the filesystem API does not act as root (the helper refuses too).
+      if (spec.kind !== 'root' && !target.master) this.fsBasis.set(spec.sessionId, { input, launcherPid });
       if (detach) this.detached.set(spec.sessionId, { execId: id, client: { token, session } });
       this.persist(() => this.records.opened(record, {
         brokerId: this.broker.id, brokerStartedAt: this.broker.startedAt, bootId: this.bootId(), containerId: target.containerId,
@@ -687,35 +782,53 @@ export class SessionBroker {
  * runs its idmap subcommands (D80, 5b G). Returns the shell-side path.
  */
 export async function stageSessionEnter(dataDir: string, helperBinary?: () => Promise<string>): Promise<string> {
-  const src = await (helperBinary ?? defaultHelperBinary.bind(null, dataDir))();
+  return stageBinary(dataDir, await (helperBinary ?? defaultHelperBinary.bind(null, dataDir, SESSION_ENTER_BUILD))(), 'aura-session-enter');
+}
+
+/** D115 Stage B: aura-fs staged the same way, next to the launcher (the launcher only execs one there). */
+export async function stageFsExecutor(dataDir: string, binary?: () => Promise<string>): Promise<string> {
+  // 0711: execute-only for the session user, so the kernel makes the exec non-dumpable (no same-uid /proc/<pid>/fd
+  // access to the request or the answer); aura-fs also sets PR_SET_DUMPABLE 0 itself.
+  return stageBinary(dataDir, await (binary ?? defaultHelperBinary.bind(null, dataDir, FS_EXECUTOR_BUILD))(), 'aura-fs', 0o711);
+}
+
+async function stageBinary(dataDir: string, src: string, name: string, mode = 0o755): Promise<string> {
   const bytes = readFileSync(src);
   const sha = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
   const dir = join(dataDir, SESSION_BROKER_SUBPATH);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
-  const dest = join(dir, `aura-session-enter-${sha}`);
+  const dest = join(dir, `${name}-${sha}`);
   const current = existsSync(dest) ? createHash('sha256').update(readFileSync(dest)).digest('hex').slice(0, 16) : null;
   if (current !== sha) {
     const tmp = `${dest}.tmp-${process.pid}`;
     copyFileSync(src, tmp);
-    chmodSync(tmp, 0o755);
+    chmodSync(tmp, mode);
     renameSync(tmp, dest);
-  }
+  } else if ((statSync(dest).mode & 0o7777) !== mode) chmodSync(dest, mode); // staged by an earlier version
   return dest;
 }
 
-/** The image's helper, or one compiled from the checkout when the image predates stream J. */
-async function defaultHelperBinary(dataDir: string): Promise<string> {
-  const fromImage = process.env['AURA_SESSION_ENTER'] ?? SESSION_ENTER_IMAGE_PATH;
+interface HelperBuild { env: string; image: string; source: string; name: string; missing: string }
+const SESSION_ENTER_BUILD: HelperBuild = {
+  env: 'AURA_SESSION_ENTER', image: SESSION_ENTER_IMAGE_PATH, source: '../../../../os/session-enter/session-enter.c', name: 'aura-session-enter',
+  missing: 'capability-missing: sessionExec (the session launcher aura-session-enter is not installed)',
+};
+const FS_EXECUTOR_BUILD: HelperBuild = {
+  env: 'AURA_FS_EXECUTOR', image: FS_EXECUTOR_IMAGE_PATH, source: '../../../../os/fs-op/aura-fs.c', name: 'aura-fs',
+  missing: 'capability-missing: the filesystem executor aura-fs is not installed',
+};
+
+/** The image's helper, or one compiled from the checkout when the image predates it (stream J; D115 Stage B). */
+async function defaultHelperBinary(dataDir: string, b: HelperBuild): Promise<string> {
+  const fromImage = process.env[b.env] ?? b.image;
   if (existsSync(fromImage)) return fromImage;
-  const source = fileURLToPath(new URL('../../../../os/session-enter/session-enter.c', import.meta.url));
-  if (!existsSync(source)) {
-    throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: sessionExec (the session launcher aura-session-enter is not installed)');
-  }
+  const source = fileURLToPath(new URL(b.source, import.meta.url));
+  if (!existsSync(source)) throw new ExecBridgeError(409, 'capability-missing', b.missing);
   const sha = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 16);
   const dir = join(dataDir, SESSION_BROKER_SUBPATH, 'build');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const out = join(dir, `aura-session-enter-${sha}`);
+  const out = join(dir, `${b.name}-${sha}`);
   if (!existsSync(out)) {
     await execFileAsync('cc', ['-std=gnu11', '-O2', '-Wall', '-static', '-o', `${out}.tmp`, source], { timeout: 120_000 });
     renameSync(`${out}.tmp`, out);

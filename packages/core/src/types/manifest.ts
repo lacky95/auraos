@@ -78,7 +78,10 @@ export const BUILTIN_PERMISSIONS = [
    * list, stat and read files in a listed Terminal session, together with
    * `terminal.sessions.list` (the write, move and delete grants follow).
    * Ops run as the session's user in the session's own
-   * environment. Privileged like `terminal.embed`; every destructive op also
+   * environment. A read needs no approval and reaches everything that user
+   * can read in their home, including their agents' and tools' credential
+   * files; kernel pseudo-filesystems (/proc, /sys, …) are never reached
+   * (`pseudo-filesystem`). Privileged like `terminal.embed`; every destructive op also
    * needs the owner's approval, once per op. Independent of input, screen
    * and embed. Not a filesystem boundary: an app that also holds
    * `terminal.sessions.input`, or any program in the session, can do the

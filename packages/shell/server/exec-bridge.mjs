@@ -105,7 +105,8 @@ export const liveExecDeps = {
 async function bindTerminalSession(deps, principal, caller, req, detail) {
   const claim = req.terminalSession;
   delete req.terminalSession;
-  if (req.kind !== 'jump' || principal?.kind !== 'instance' || principal.sidecar || !SESSION_HOST_APPS.has(principal.appId)) return;
+  // ED-2: a reattach (D116 WP-S) is linked again like a jump: the Terminal session attaching it now hosts it.
+  if ((req.kind !== 'jump' && req.kind !== 'attach') || principal?.kind !== 'instance' || principal.sidecar || !SESSION_HOST_APPS.has(principal.appId)) return;
   if (!deps.isSystemTerminal || !deps.instanceOwner || !deps.attest) return;
   if (!(await Promise.resolve().then(() => deps.isSystemTerminal(principal.appId)).catch(() => false))) return;
   caller.via = { instanceId: principal.instanceId };
