@@ -112,6 +112,8 @@ export interface BootStatus {
   hooks: Record<string, { layer: BootHookLayer; ok: boolean; at: string; error?: string }>;
   /** D94 IC-5: what boot step 0 applied of the infrastructure config (null before step 0). */
   infra: InfraBootStatus | null;
+  /** 8.SR L-B: this kernel keeps sealed-record generations (a later boot that finds it absent starts a new mark epoch). */
+  sealGenerations?: 1;
   error?: string;
   stoppingAt?: string;
   stoppedAt?: string;

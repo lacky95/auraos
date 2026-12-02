@@ -614,7 +614,11 @@ const S = {
         b.addEventListener('click', async () => {
           if (!(await showConfirm(`Activate AuraOS ${r.version || r.id}?\n\n${relLabel(r)}\n\nAuraOS restarts on it. Changes are held until it is healthy; if it does not come up, it rolls back automatically, data included. Terminal sessions keep running and switch on their next start.`))) return;
           b.disabled = true;
-          const res = await relSend('/api/admin/release/activate', { releaseId: r.id });
+          let res = await relSend('/api/admin/release/activate', { releaseId: r.id });
+          if (res.status === 409 && res.body.error === 'downgrade-insecure') {
+            if (!(await showConfirm(`${res.body.message}\n\nActivate anyway and bring back: ${res.body.advisories.join(', ')}?`))) { b.disabled = false; return; }
+            res = await relSend('/api/admin/release/activate', { releaseId: r.id, confirmInsecure: res.body.advisories.join(',') });
+          }
           if (!res.ok) { relSay(res.body.message || res.body.error || `Could not activate (HTTP ${res.status}).`); b.disabled = false; return; }
           relSay(`Activating ${r.version || r.id}…`);
           poll();

@@ -28,10 +28,12 @@
 # name is aura-<scope>-<logical> and labelled with the full systemId (D-3/D-9);
 # `aura-shell` stays the shell's DNS alias on the installation network.
 # Deployment decisions AURA_BIND and AURA_PROOT_HOST (D117.6, D117.7: written by
-# install.sh, recorded by release-ctl.sh). The defaults below are only what an
-# install from before D117.6 ran with (all interfaces, PRoot on), until
-# release-ctl.sh records them as its explicit decision at its next env write;
-# a fresh install always names both (unattended: 127.0.0.1, no PRoot).
+# install.sh, recorded by release-ctl.sh). Required, like the Developer layout
+# (8.SR L-C): an unset value never means all interfaces or PRoot on. release-ctl.sh
+# writes both into compose.env before every up (an install from before D117.6
+# gets what it ran with, all interfaces and PRoot on, recorded as its explicit
+# decision); a fresh install always names both (unattended: 127.0.0.1, no PRoot).
+# A hand-run compose with an older compose.env refuses: run release-ctl.sh env.
 services:
   aura-os:
     image: ${AURA_SHELL_IMAGE:?compose.env names the release's shell image}
@@ -49,7 +51,7 @@ services:
     command: ["/os/release-entry.sh"]
     ports:
       # D117.6 (owner Q12, RQ4): the bind address is a deployment decision (compose.env AURA_BIND).
-      - "${AURA_BIND:-0.0.0.0}:${AURA_PORT:-3000}:3000"
+      - "${AURA_BIND:?compose.env records no AURA_BIND (D117.6): os/release-ctl.sh env records it}:${AURA_PORT:-3000}:3000"
     volumes:
       - aura-app-data:/data
       - type: volume
@@ -72,7 +74,7 @@ services:
       AURA_APP_PORT_END: "4999"
       # D117.7 (RQ3): the proot-host deployment setting (compose.env AURA_PROOT_HOST). Off, release-ctl.sh adds
       # docker-compose.no-proot.yml, which drops SYS_PTRACE and seccomp unconfined below.
-      AURA_USE_PROOT: "${AURA_PROOT_HOST:-true}"
+      AURA_USE_PROOT: "${AURA_PROOT_HOST:?compose.env records no AURA_PROOT_HOST (D117.7): os/release-ctl.sh env records it}"
       AURA_DOCKER_NETWORK: aura-${AURA_SCOPE}-net
       # D121 D-9: the declared identity (a derived reference; system.json is authoritative, a mismatch fails closed).
       AURA_SYSTEM_ID: ${AURA_SYSTEM_ID}

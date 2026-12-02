@@ -170,6 +170,41 @@ test('rollback-insecure: a signed security update is not rolled back without nam
   }
 });
 
+test('activate an older release (8.SR M-B): past a signed security update only with its advisories named, fresh and audited; a critical one never', async () => {
+  for (const severity of ['high', 'critical']) {
+    const f = fake(owner, { pointer: { current: BID, previous: null } });
+    putRelease(f.data, BID, { version: '0.3.0', channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: 'sha256:x', securityUpdate: true, severity, advisories: ['AURA-2026-007'] } });
+    putRelease(f.data, AID, { version: '0.2.0' });
+    const r = await postActivate(ctx, f.deps, { releaseId: AID });
+    assert.equal(r.status, 409);
+    const body = await r.json() as { error: string; advisories: string[] };
+    assert.equal(body.error, severity === 'critical' ? 'downgrade-past-critical-fix' : 'downgrade-insecure');
+    assert.deepEqual(body.advisories, ['AURA-2026-007']);
+    assert.equal(f.asked.length, 0, 'nobody is asked before the advisories are named');
+    const confirmed = await postActivate(ctx, f.deps, { releaseId: AID, confirmInsecure: 'AURA-2026-007' });
+    if (severity === 'critical') {
+      assert.equal(confirmed.status, 409);
+      assert.equal(f.restarts.length, 0);
+      continue;
+    }
+    assert.equal(confirmed.status, 202);
+    assert.equal(f.asked[0]!.level, 'fresh');
+    assert.equal((f.asked[0]!.payload as Record<string, unknown>)['confirmInsecure'], 'AURA-2026-007', 'the approval binds the override');
+    assert.ok(f.asked[0]!.highRisk?.some((h) => /Brings back fixed vulnerabilities: AURA-2026-007/.test(h.item)));
+    assert.deepEqual(f.restarts, [{ mode: 'release', releaseId: AID, when: 'next-start', confirmInsecure: 'AURA-2026-007' }]);
+    assert.equal(f.audits.at(-1)!.action, 'release.activate-insecure');
+    assert.deepEqual(f.audits.at(-1)!.detail?.['advisories'], ['AURA-2026-007']);
+  }
+  // the system-patch activator has no override: an insecure downgrade is refused
+  const g = fake(owner, { pointer: { current: BID, previous: null } });
+  putRelease(g.data, BID, { version: '0.3.0', channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: 'sha256:x', securityUpdate: true, severity: 'high', advisories: ['AURA-2026-007'] } });
+  putRelease(g.data, AID, { version: '0.2.0' });
+  const res = await releaseActivator(g.deps).activate({ releaseId: AID, endsSessions: [], when: 'next-start' });
+  assert.equal(res.ok, false);
+  assert.match(res.reason ?? '', /AURA-2026-007/);
+  assert.equal(g.restarts.length, 0);
+});
+
 test('accept-writes: the operator accepts and the marker goes; the owner only an abandoned hold, at fresh', async () => {
   const op = fake(operator);
   A.holdWrites(op.data, { jobId: JOB, from: AID, to: BID });

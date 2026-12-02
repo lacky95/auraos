@@ -206,6 +206,16 @@ a per-user install, or `--channel beta` to pin a channel. First install of an
 app prompts to approve the tools/permissions it declares — pass `-y` to
 auto-approve (right for CI, not for user-driven installs).
 
+AuraOS installs the app's dependencies in a throwaway builder, from the
+lockfile you published: `pnpm install --frozen-lockfile` for a
+`pnpm-lock.yaml`, `npm ci` for a `package-lock.json`. A lockfile that does not
+match `package.json` fails the install (`dependency-lockfile`); AuraOS never
+re-resolves the tree. pnpm runs at the exact version your `packageManager`
+names, else the version AuraOS itself pins (never `pnpm@latest`); a range such
+as `pnpm@10` is refused (`dependency-package-manager`). An app without a
+lockfile still installs, resolved at install time, and the install log says so:
+publish a lockfile to get the tree you tested.
+
 If an installed app already shares the id or `originId`, the store asks first
 and never replaces it silently; see
 [Nexus → Same id, same app?](./nexus#same-id-same-app).

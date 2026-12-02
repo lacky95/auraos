@@ -555,7 +555,7 @@
     "aura-base",
     "bash",
     "-c",
-    "<sha256:4efdf15016505a36146d9822947aed471ebbb6fc34705eb77711c8741382833c>"
+    "<sha256:52238ab5f6a9372e3f8aa8fb716a77b17f46b763205691c3e191201c1761f69c>"
   ],
   "sidecarRuntime.systemTree": {
     "kind": "release",

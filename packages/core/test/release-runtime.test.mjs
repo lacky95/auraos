@@ -216,8 +216,10 @@ test('D117.6/D117.7: a fresh install names its binding (never a fallback to all 
 
 test('D117.6/D117.7: the Normal compose files publish on the recorded address and drop ptrace without PRoot', () => {
   const c = readFileSync(join(ROOT, 'docker-compose.release.yml'), 'utf8');
-  assert.match(c, /- "\$\{AURA_BIND:-0\.0\.0\.0\}:\$\{AURA_PORT:-3000\}:3000"/);
-  assert.match(c, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:-true\}"/);
+  // 8.SR L-C: unset never means all interfaces or PRoot on: compose refuses (release-ctl.sh records both before every up).
+  assert.match(c, /- "\$\{AURA_BIND:\?[^}]+\}:\$\{AURA_PORT:-3000\}:3000"/);
+  assert.match(c, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:\?[^}]+\}"/);
+  assert.doesNotMatch(c, /AURA_BIND:-|AURA_PROOT_HOST:-/);
   const n = readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8');
   assert.match(n, /cap_add: !reset \[\]/);
   assert.match(n, /security_opt: !reset \[\]/);
@@ -266,6 +268,7 @@ test('release-ctl refuses: a held lock, an incomplete or unknown release, a bad 
   r = s.run('release-ctl.sh', ['rollback', '--force-insecure']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(s.pointer().current, A);
+  assert.match(r.stderr, /--force-insecure: going back past a signed security update, bringing back security update 0\.2\.0/, 'the break-glass names what comes back (8.SR M-B)');
 });
 
 test('release-ctl status lists the pointer, the lock and the releases', () => {

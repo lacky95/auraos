@@ -17,7 +17,7 @@
 //                     long-lived process for the whole job, heartbeat 30 s
 //   verify            the target is complete, its treeDigest recomputes, its
 //                     signed metadata verifies with the CURRENT trust (D71)
-//   snapshot          kv/ + every path a declared migration touches →
+//   snapshot          kv/ + the sealed-record marks + every path a declared migration touches →
 //                     aura/release/snapshots/<fromId>-<ts>/ (cp -a --reflink=auto)
 //   switch            pointer.json {current:new, previous:old}, then
 //                     aura/boot/writes-held (the new kernel starts held)
@@ -33,7 +33,8 @@
 //   activate.mjs status   --data D
 //   activate.mjs hold-lock --data D --job J [--by B]   prints {"ok":true} once held, then holds until SIGTERM
 //   activate.mjs verify   --data D --id R [--trusted T] [--mirror-check]
-//   activate.mjs preflight --data D --id R [--trusted T] [--channel signed|main]
+//   activate.mjs preflight --data D --id R [--trusted T] [--channel signed|main] [--confirm-insecure ADVISORIES]
+//   activate.mjs activation-check --data D --to R [--confirm-insecure ADVISORIES]
 //   activate.mjs rollback-check --data D [--confirm-insecure ADVISORIES]
 //   activate.mjs snapshot --data D --to R --job J
 //   activate.mjs switch   --data D --to R --job J [--snapshot S]
@@ -63,6 +64,11 @@ import {
 export const WRITES_HELD_VERSION = 1;
 /** The kernel's KV directory under the data root (kvServer `${dataDir}/kv`): always snapshotted. */
 export const KV_DIR = 'kv';
+/**
+ * The sealed records' generation marks (core SealedPolicyRecord.ts `sealedGenerationsDir`, 8.SR L-B):
+ * always snapshotted with the kv, so a data restore puts back marks that match the restored records.
+ */
+export const SEALED_MARKS_DIR = 'aura/secrets/sealed-generations';
 /** The boot status the kernel writes (core system/status.ts `bootStatusFile`). */
 export const BOOT_STATUS = 'aura/boot/status.json';
 /** The accept-writes route the updater calls with an operator ticket. */
@@ -203,7 +209,7 @@ function freeBytes(dir) {
  * ≥ 2× the current release (the snapshot and the next build), `minFrom`.
  * Returns `{ blockers, warnings, record, meta, binding }`.
  */
-export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust, measureDisk = true, now = Date.now() } = {}) {
+export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust, measureDisk = true, now = Date.now(), confirmInsecure } = {}) {
   const blockers = [];
   const warnings = [];
   const L = layout(dataRoot);
@@ -216,6 +222,7 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
   if (held) blockers.push({ code: 'writes-held', message: `the last activation (${held.jobId ?? 'unknown job'}) never accepted writes: roll back or accept it first` });
   let record = null;
   let meta = null;
+  let security = null;
   try {
     ({ record, meta } = verifyRelease(dataRoot, id, { trustedTree, trust }));
   } catch (e) {
@@ -231,6 +238,10 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
     if (meta?.minFrom && cur?.version && compareSemver(cur.version, meta.minFrom) < 0) {
       blockers.push({ code: 'min-from', message: `release ${record.version} updates only from ${meta.minFrom} or later (running ${cur.version}); update to an intermediate release first` });
     }
+    // D71 on every activation path (8.SR M-B): an older release is a rollback for the security rule.
+    security = activationSecurity(dataRoot, { to: id, confirmInsecure });
+    if (security.critical) blockers.push({ code: 'downgrade-past-critical-fix', message: security.reason, advisories: security.advisories });
+    else if (!security.allowed) blockers.push({ code: 'downgrade-insecure', message: security.reason, advisories: security.advisories });
     if (cur && record.composition !== cur.composition) warnings.push({ code: 'composition', message: `the composition changes: ${cur.composition} → ${record.composition}` });
     if (measureDisk && cur) {
       const need = 2 * treeBytes(L.release(cur.id));
@@ -238,7 +249,7 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
       if (free !== null && need > 0 && free < need) blockers.push({ code: 'disk', message: `not enough free disk on the data volume: ${Math.round(free / 2 ** 20)} MiB free, ${Math.round(need / 2 ** 20)} MiB needed (2× the current release)` });
     }
   }
-  return { blockers, warnings, record, meta, binding: record ? bindingOf(record) : null };
+  return { blockers, warnings, record, meta, security, binding: record ? bindingOf(record) : null };
 }
 
 /** The payload of the approval `system.release.activate` (core release/types.ts ReleaseActivationBinding). */
@@ -295,6 +306,27 @@ export function rollbackSecurity(dataRoot, { from, to, confirmInsecure } = {}) {
   };
 }
 
+/**
+ * The rollback security rule for an ACTIVATION (D71, 8.SR M-B): activating a
+ * release that is not provably newer than the current one (an older version, or
+ * an unversioned side) is a rollback for the rule, whatever path started it
+ * (a build from an older tag, a release left on disk): `rollbackSecurity` from
+ * the current release to the target. Critical: never; otherwise only with the
+ * advisories named (the owner's approval binds them, the audit records them).
+ * The same version (a system-patch release of the running base) or a newer one
+ * is not checked. Returns rollbackSecurity's result plus `downgrade`.
+ */
+export function activationSecurity(dataRoot, { to, confirmInsecure } = {}) {
+  const ptr = readPointer(dataRoot);
+  const cur = ptr?.current ? readRelease(dataRoot, ptr.current) : null;
+  const target = readRelease(dataRoot, to);
+  const forward = Boolean(cur?.version && target?.version && compareSemver(target.version, cur.version) >= 0);
+  if (!cur || !target || forward) return { allowed: true, needsConfirmation: false, critical: false, advisories: [], reason: null, downgrade: false };
+  const s = rollbackSecurity(dataRoot, { from: cur.id, to, confirmInsecure });
+  const reason = s.reason && `activating ${target.version ?? to} goes back from ${cur.version ?? cur.id}, so the rollback rule applies: ${s.reason}`;
+  return { ...s, reason, downgrade: true };
+}
+
 /** The pointer rule for a manual rollback: there must be a complete previous release. */
 export function rollbackTarget(dataRoot) {
   const ptr = readPointer(dataRoot);
@@ -334,7 +366,8 @@ function assertDataPath(rel) {
 
 /**
  * The data snapshot before the switch (the kernel is stopped: Valkey wrote
- * its dump/AOF on shutdown). `kv/` plus every path the target's declared
+ * its dump/AOF on shutdown). `kv/`, the sealed-record generation marks
+ * (SEALED_MARKS_DIR), plus every path the target's declared
  * migrations touch. Written into `<fromId>-<ts>.tmp`, then renamed: a
  * snapshot is complete or absent.
  */
@@ -344,7 +377,7 @@ export function snapshot(dataRoot, { from, to, jobId, paths, now = new Date() })
   assertReleaseId(to);
   const L = layout(dataRoot);
   const target = readRelease(dataRoot, to);
-  const roots = [...new Set([KV_DIR, ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
+  const roots = [...new Set([KV_DIR, SEALED_MARKS_DIR, ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
   roots.forEach(assertDataPath);
   const id = `${from}-${compactTs(now)}`;
   const dir = join(L.snapshots, id);
@@ -597,9 +630,15 @@ export async function main(argv = process.argv.slice(2)) {
         return 0;
       }
       case 'preflight': {
-        const r = preflight(data, { id: str(a.id), trustedTree: str(a.trusted), channel: str(a.channel) ?? 'signed' });
+        const r = preflight(data, { id: str(a.id), trustedTree: str(a.trusted), channel: str(a.channel) ?? 'signed', confirmInsecure: str(a['confirm-insecure']) });
         out({ ok: r.blockers.length === 0, blockers: r.blockers, warnings: r.warnings, binding: r.binding, securityUpdate: r.record?.meta?.securityUpdate === true });
         return r.blockers.length ? 3 : 0;
+      }
+      case 'activation-check': {
+        // The detached updater's release mode re-checks D71 on the trusted side (8.SR M-B).
+        const s = activationSecurity(data, { to: str(a.to), confirmInsecure: str(a['confirm-insecure']) });
+        out({ ok: s.allowed, to: str(a.to), ...s });
+        return s.allowed ? 0 : 3;
       }
       case 'rollback-check': {
         const t = rollbackTarget(data);

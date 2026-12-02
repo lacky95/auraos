@@ -16,7 +16,7 @@ import {
   SecurityPolicyStore, SECURITY_POLICY_KEY, failClosedPolicy, resolveSecurityOptions, securityPolicyValue,
   isPolicyFailedClosed, FRESH_AUTH_REQUIRE_HTTPS, untrustedPolicyHints, SECURITY_POLICY_EXT_KEY, SECURITY_POLICY_MAIN_IDS,
 } from '../dist/index.js';
-import { SealedPolicyRecord } from '../dist/security/SealedPolicyRecord.js';
+import { SEALED_GENERATIONS_DIR, SealGenerations, SealedPolicyRecord, noteSealEpoch, sealedMac } from '../dist/security/SealedPolicyRecord.js';
 import { SECURITY_OPTIONS, parseOptionValue, securityOption } from '../dist/security/options.js';
 
 function memoryRedis() {
@@ -334,4 +334,63 @@ test('rollback compatibility: the extension record keeps a later release\'s ids 
   const gone = await store.state();
   assert.deepEqual([gone.state, gone.policy], ['missing', failClosedPolicy()]);
   await assert.rejects(store.set('lifecycle-strict', 'warn'), (e) => e.code === 'policy-failed-closed');
+});
+
+// ── 8.SR L-B: replay protection (generation + high-water mark), R3-compatible ──
+const r3Canonical = (p) => JSON.stringify([SECURITY_POLICY_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]);
+/** What the R3 release's unseal checks (0.0.71): v 1, the values, the MAC over the values alone. Extra fields are ignored. */
+const r3Verifies = (dir, stored) => {
+  const o = JSON.parse(stored);
+  return o.v === 1 && o.mac === sealedMac(join(dir, 'secrets', 'identity.key'), 'security-policy', r3Canonical(o.values)).toString('base64url');
+};
+
+test('replay (8.SR L-B): an older valid record, or one stripped of its generation, is refused like a tampered one; R3 still reads every record', async () => {
+  const { kv, store, dir } = fixture();
+  await store.initialize('migration');
+  await store.set('aura-root', 'enabled');
+  const older = kv.data.get(SECURITY_POLICY_KEY);
+  assert.ok(r3Verifies(dir, older), 'the R3 shape is kept: an older release reads it after a rollback');
+  await store.set('aura-root', 'disabled');
+  const current = kv.data.get(SECURITY_POLICY_KEY);
+  assert.ok(JSON.parse(current).generation > JSON.parse(older).generation);
+  assert.ok(existsSync(join(dir, 'secrets', SEALED_GENERATIONS_DIR)), 'the mark lives on the data volume beside identity.key');
+  // A Valkey writer puts the older, once valid record back: refused, the policy fails closed.
+  kv.data.set(SECURITY_POLICY_KEY, older);
+  assert.equal((await store.state()).state, 'tampered');
+  // ... or strips the generation (the R3 MAC alone still verifies): refused too.
+  const { generation: _g, gmac: _m, ...stripped } = JSON.parse(current);
+  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify(stripped));
+  assert.equal((await store.state()).state, 'tampered');
+  // ... or keeps the generation with another value: the generation MAC fails.
+  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify({ ...JSON.parse(older), generation: JSON.parse(current).generation }));
+  assert.equal((await store.state()).state, 'tampered');
+  kv.data.set(SECURITY_POLICY_KEY, current);
+  assert.equal((await store.state()).state, 'ok');
+});
+
+test('replay (8.SR L-B): a record an older release wrote during a rollback is adopted once a newer kernel boots after it (new mark epoch), never before', async () => {
+  const { kv, store, dir } = fixture();
+  const keyFile = join(dir, 'secrets', 'identity.key');
+  await store.initialize('migration');
+  await store.set('aura-root', 'disabled');
+  // Rollback: R3 writes the main record in its own shape (no generation).
+  const values = { ...JSON.parse(kv.data.get(SECURITY_POLICY_KEY)).values, 'update-channel': 'main' };
+  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify({ v: 1, values, mac: sealedMac(keyFile, 'security-policy', r3Canonical(values)).toString('base64url') }));
+  assert.equal((await store.state()).state, 'tampered', 'without a boot of an older kernel it is a replay');
+  // The boot after the rollback: the last status.json came from a kernel without generations.
+  assert.equal(noteSealEpoch(keyFile, { v: 1, startedAt: 'x', sealGenerations: 1 }), false, 'the last boot kept generations: nothing changes');
+  assert.equal(noteSealEpoch(keyFile, null), false, 'no last boot: nothing to adopt');
+  assert.equal(noteSealEpoch(keyFile, { v: 1, startedAt: 'x' }), true);
+  assert.equal((await store.state()).state, 'ok');
+  assert.equal((await store.get())['update-channel'], 'main');
+  // The next write seals it again in the new epoch: the R3 record is a replay from then on.
+  const r3Record = kv.data.get(SECURITY_POLICY_KEY);
+  await store.set('aura-root', 'enabled');
+  kv.data.set(SECURITY_POLICY_KEY, r3Record);
+  assert.equal((await store.state()).state, 'tampered');
+  // An unreadable mark never means "no mark": the record is not trusted (fail closed).
+  const marks = new SealGenerations(join(dir, 'secrets', SEALED_GENERATIONS_DIR));
+  assert.ok(marks.read(SECURITY_POLICY_KEY).generation >= 1);
+  writeFileSync(join(dir, 'secrets', SEALED_GENERATIONS_DIR, 'epoch'), 'garbled\n');
+  assert.notEqual((await store.state()).state, 'ok');
 });

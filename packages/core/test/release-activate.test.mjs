@@ -130,6 +130,16 @@ test('snapshot and restore: complete or absent, hashed, the replaced data kept a
   assert.equal(err(() => A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2, paths: ['../etc'] })).code, 'bad-path');
 });
 
+test('the sealed-record generation marks are snapshotted and restored with the kv (8.SR L-B)', () => {
+  const { data, a, b } = install();
+  write(data, `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`, '{"g":3,"e":0}\n');
+  const s = A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2 });
+  assert.ok(s.files.some((f) => f.path === `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`));
+  write(data, `${A.SEALED_MARKS_DIR}/user+3apolicy+3asecurity.gen`, '{"g":9,"e":0}\n');
+  A.restore(data, { snapshot: s.id });
+  assert.equal(readFileSync(join(data, A.SEALED_MARKS_DIR, 'user+3apolicy+3asecurity.gen'), 'utf8'), '{"g":3,"e":0}\n', 'the marks match the restored records');
+});
+
 test('a path a migration creates is removed again by the restore (kept aside)', () => {
   const { data, a, b } = install({ b: { record: { migrations: [{ id: 'm1', paths: ['apps/new'] }] } } });
   const s = A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2 });
@@ -241,6 +251,42 @@ test('rollback security: never past a resolved critical fix; a non-critical one 
   const { data, a, b } = install({ b: { record: { meta: { signed: false, metaDigest: null, securityUpdate: true, severity: 'critical' } } } });
   writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: b.id, previous: a.id, switchedAt: 'x', jobId: JOB2 }));
   assert.equal(A.rollbackSecurity(data, A.rollbackTarget(data)).allowed, true);
+});
+
+test('activation security (8.SR M-B): an older release is a rollback for the D71 rule on every activation path', () => {
+  // Only the security update's record needs its signed flag (the rule reads records); the targets verify unsigned.
+  const signed = (version, extra = {}) => ({ record: { version, meta: { signed: false, metaDigest: null, securityUpdate: false }, ...(extra.securityUpdate ? { channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: `sha256:${version}`, ...extra } } : {}) } });
+  for (const severity of ['critical', 'high']) {
+    const data = tmp('aura-act-down-');
+    const old = putRelease(data, '0.2.0-aaaaaaaaaaaa-11111111', signed('0.2.0'));
+    const fix = putRelease(data, '0.3.0-bbbbbbbbbbbb-22222222', signed('0.3.0', { securityUpdate: true, severity, advisories: ['AURA-2026-007'] }));
+    const next = putRelease(data, '0.4.0-cccccccccccc-33333333', signed('0.4.0'));
+    mkdirSync(join(data, 'aura/release'), { recursive: true });
+    // the current release is AFTER the fix; the older one is still on disk (or rebuilt from an older tag)
+    writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: next.id, previous: fix.id, switchedAt: 'x', jobId: JOB2 }));
+    const pre = (o = {}) => A.preflight(data, { id: old.id, channel: 'main', measureDisk: false, ...o });
+    const cli = (...extra) => spawnSync(process.execPath, [join(ROOT, 'os/release/activate.mjs'), 'activation-check', '--data', data, '--to', old.id, ...extra], { encoding: 'utf8' });
+    if (severity === 'critical') {
+      assert.deepEqual(pre().blockers.map((b) => b.code), ['downgrade-past-critical-fix']);
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-007' }).blockers.map((b) => b.code), ['downgrade-past-critical-fix'], 'no confirmation unlocks it');
+      assert.equal(cli('--confirm-insecure', 'AURA-2026-007').status, 3, 'the trusted-side check refuses too');
+    } else {
+      const p = pre();
+      assert.deepEqual(p.blockers.map((b) => b.code), ['downgrade-insecure']);
+      assert.deepEqual(p.blockers[0].advisories, ['AURA-2026-007']);
+      assert.equal(p.security.downgrade, true);
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-001' }).blockers.map((b) => b.code), ['downgrade-insecure'], 'the advisory must be named');
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-007' }).blockers, []);
+      assert.equal(cli().status, 3);
+      assert.equal(cli('--confirm-insecure', 'AURA-2026-007').status, 0);
+    }
+    // forward, or the same version (a system-patch release of the running base): not checked
+    writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: old.id, previous: null, switchedAt: 'x', jobId: JOB2 }));
+    assert.deepEqual(A.preflight(data, { id: next.id, channel: 'main', measureDisk: false }).blockers, []);
+    assert.equal(A.activationSecurity(data, { to: next.id }).downgrade, false);
+    const same = putRelease(data, '0.2.0-dddddddddddd-44444444', signed('0.2.0'));
+    assert.equal(A.activationSecurity(data, { to: same.id }).downgrade, false);
+  }
 });
 
 test('health: a boot after the switch, kernel ready, every service resumed; a boot error fails at once', () => {

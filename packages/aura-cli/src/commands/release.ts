@@ -13,6 +13,7 @@ import { color, fail, ok } from '../lib/format.js';
  *   aura release build [ref]         build a release from the update channel (one click)
  *   aura release activate <id>       switch to a built release (the owner approves the exact release)
  *        [--now]                     end Terminal sessions now instead of on their next start (D35)
+ *        [--confirm-insecure <ids>]  an older release past a (non-critical) security update, naming its advisories
  *   aura release rollback            back to the previous release; data kept
  *        [--restore-data]            also restore the data snapshot of the switch (changes since are lost)
  *        [--confirm-insecure <ids>]  roll back past a (non-critical) security update, naming its advisories
@@ -109,9 +110,10 @@ export function registerRelease(program: Command): void {
     });
   release.command('activate <id>').description('Switch to a built release (the owner approves the exact release).')
     .option('--now', 'end active Terminal sessions now instead of on their next start (D35)')
-    .action(async (id: string, o: { now?: boolean }) => {
+    .option('--confirm-insecure <advisories>', 'activate an older release past a (non-critical) security update, naming its advisories (comma-separated)')
+    .action(async (id: string, o: { now?: boolean; confirmInsecure?: string }) => {
       try {
-        const r = await api.post<{ job?: { id?: string } }>('/api/admin/release/activate', { releaseId: id, when: o.now ? 'now' : 'next-start' });
+        const r = await api.post<{ job?: { id?: string } }>('/api/admin/release/activate', { releaseId: id, when: o.now ? 'now' : 'next-start', ...(o.confirmInsecure ? { confirmInsecure: o.confirmInsecure } : {}) });
         ok(`Activating ${id} (job ${r.job?.id ?? '?'}): AuraOS restarts on it; changes are held until it is healthy, a failure rolls back automatically.`);
         console.log(color.dim('  This shell connection drops for a moment; `aura release status` shows the result.'));
       } catch (err) { fail(`release activate: ${errText(err)}`); }
