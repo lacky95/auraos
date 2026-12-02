@@ -5,8 +5,9 @@
  * Aura Native (a native C++/CEF host) can expose an Aura Desktop Interface
  * (ADI, one graphical session) and an Aura System Interface (ASI, one
  * operating-system instance) provider. The host injects one query function,
- * `window.auraNativeQuery`, into the top-level Shell document only, and only
- * when it trusts that origin; it checks every request itself. In an ordinary
+ * `window.auraNativeQuery`, into top-level documents (never into frames). Its
+ * presence says nothing about trust: the host checks every request itself
+ * (caller browser, main frame, exact trusted origin). In an ordinary
  * browser the function does not exist: `isSupported()` is false and nothing
  * here sends a request or renders anything.
  *
