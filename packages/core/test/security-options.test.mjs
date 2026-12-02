@@ -175,7 +175,8 @@ test('D117.9: failClosed is defined for every control and deployment entry that 
     const cls = securityEntryClass(o);
     if ((cls !== 'control' && cls !== 'deployment') || o.source === 'reserved') continue;
     assert.ok(o.failClosed !== undefined || o.failClosedFrom !== undefined, `${o.id}: declare failClosed (or failClosedFrom)`);
-    assert.ok(o.secure !== undefined, `${o.id}: declare secure (the baseline the weakened view compares with)`);
+    // OD3: infra-proxy has no secure value in the alpha; its fail-closed value is derived (failClosedFrom).
+    if (!o.failClosedFrom) assert.ok(o.secure !== undefined, `${o.id}: declare secure (the baseline the weakened view compares with)`);
   }
 });
 

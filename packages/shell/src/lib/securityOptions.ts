@@ -223,6 +223,11 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
     return json({ error: 'unknown-option', category: 'invalid-input', message: `There is no security option ${JSON.stringify(id)}.`,
       hint: 'aura admin security lists every option and its id.' }, 404);
   }
+  if (option.source === 'deployment') {
+    // D117.9: decided by the host operator at install or deploy time (install.sh, the checkout .env); shown, never set here.
+    return json({ error: 'set-on-host', category: 'unsupported-operation', policy: option.id,
+      message: `${option.title} is a deployment decision: chosen at install or deploy time on the host, shown here.` }, 409);
+  }
   if (option.source === 'env') {
     return json({ error: 'set-on-host', message: `Set on the host: ${option.env} in compose/.env, then restart.` }, 409);
   }

@@ -138,7 +138,7 @@ test('registry: every option has a title, a description, a source and the fresh 
     assert.ok(!ids.has(o.id), `unique id ${o.id}`);
     ids.add(o.id);
     assert.ok(o.title.length > 3 && o.description.length > 20, `${o.id} explains itself`);
-    assert.ok(['policy', 'env', 'record', 'file', 'reserved', 'fixed'].includes(o.source), o.id);
+    assert.ok(['policy', 'env', 'record', 'file', 'reserved', 'fixed', 'deployment'].includes(o.source), o.id);
     // D117/D120: an invariant is `fixed` (never writable), and only an invariant is.
     assert.equal(o.source === 'fixed', o.class === 'invariant', `${o.id}: fixed <=> invariant`);
     // Every security option needs the password; the shell mode's switch is one click (D57).
@@ -527,4 +527,6 @@ test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the
   assert.deepEqual([normal['deploy.port-binding'], normal['deploy.shell-hardening'], normal['deploy.compose-files']], ['loopback', 'hardened', []]);
   const shown = core.resolveSecurityOptions({}, {}, () => null, { probes: dev });
   assert.equal(shown.find((o) => o.id === 'deploy.port-binding')!.weakened, true);
+  const put = await read(await putSecurityOption(req('PUT', { id: 'deploy.port-binding', value: 'loopback' }), deps()));
+  assert.deepEqual([put.status, put.body.error], [409, 'set-on-host'], 'a deployment decision is never set here');
 });
