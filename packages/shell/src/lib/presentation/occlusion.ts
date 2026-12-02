@@ -131,18 +131,26 @@ export function samplePoints(r: Rect, step: number): Array<[number, number]> {
   return pts;
 }
 
+/** What is painted above a native slot body, split by owner. */
+export interface AboveBody {
+  /** Elements of other windows and overlays. */
+  others: Rect[];
+  /** The native slot's own elements over its body (resize zones, grips). */
+  own: Rect[];
+}
+
 /**
- * Rects of Shell elements painted above `body` (the empty body of a native
- * slot), unclipped and possibly overlapping. The slot's own elements
- * stacked above its body (resize handles, edge zones) count like any other:
- * only the body itself, its contents and its ancestors are excluded. `body`'s own rect is
- * `bodyRect`. `isAbove(el)` decides stacking for registry elements that hit
- * testing did not see.
+ * Rects of Shell elements painted above `body` (the empty body of the native
+ * slot `owner`), unclipped and possibly overlapping. Only the body itself,
+ * its contents and its ancestors are excluded; the slot's own elements over
+ * the body (resize handles, edge zones) are reported separately in `own`.
+ * `body`'s own rect is `bodyRect`. `isAbove(el)` decides stacking for
+ * registry elements that hit testing did not see.
  */
 export function elementsAbove(
-  body: Element, bodyRect: Rect, env: OcclusionEnv,
+  owner: Element, body: Element, bodyRect: Rect, env: OcclusionEnv,
   isAbove: (el: Element) => boolean,
-): Rect[] {
+): AboveBody {
   const found = new Set<Element>();
   const step = sampleStep(bodyRect.width, bodyRect.height);
   for (const [x, y] of samplePoints(bodyRect, step)) {
@@ -165,8 +173,13 @@ export function elementsAbove(
       if (isAbove(el)) found.add(el);
     }
   }
-  return [...found].map((el) => env.rectOf(el)).filter((r) => r.width > 0 && r.height > 0)
-    .map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
+  const out: AboveBody = { others: [], own: [] };
+  for (const el of found) {
+    const r = env.rectOf(el);
+    if (r.width <= 0 || r.height <= 0) continue;
+    (owner.contains(el) ? out.own : out.others).push({ x: r.x, y: r.y, width: r.width, height: r.height });
+  }
+  return out;
 }
 
 /** Numeric z-index chain from the root down to `el` (positioned elements with a z-index only). */

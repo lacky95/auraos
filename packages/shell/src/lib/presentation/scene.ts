@@ -56,6 +56,33 @@ export function roundNear(r: { x: number; y: number; width: number; height: numb
   return { x, y, width: Math.max(0, Math.round(r.x + r.width) - x), height: Math.max(0, Math.round(r.y + r.height) - y) };
 }
 
+/**
+ * Keep a native surface clear of its own slot's chrome: an element of the
+ * slot that runs along an edge of the body (at least half that edge long,
+ * touching it: an edge resize zone, a border strip) shrinks the body by its
+ * depth instead of covering native content. Whatever else of the slot lies
+ * over the body (a corner grip) stays, returned as patches.
+ */
+export function insetForOwnChrome(body: Rect, own: Rect[]): { body: Rect; patches: Rect[] } {
+  const right = body.x + body.width;
+  const bottom = body.y + body.height;
+  let l = 0, r = 0, t = 0, b = 0;
+  const patches: Rect[] = [];
+  for (const o of own) {
+    const c = intersect(o, body);
+    if (!c) continue;
+    const tall = c.height >= body.height / 2;
+    const wide = c.width >= body.width / 2;
+    if (tall && c.x <= body.x) l = Math.max(l, c.x + c.width - body.x);
+    else if (tall && c.x + c.width >= right) r = Math.max(r, right - c.x);
+    else if (wide && c.y <= body.y) t = Math.max(t, c.y + c.height - body.y);
+    else if (wide && c.y + c.height >= bottom) b = Math.max(b, bottom - c.y);
+    else patches.push(c);
+  }
+  const inset = { x: body.x + l, y: body.y + t, width: Math.max(0, body.width - l - r), height: Math.max(0, body.height - t - b) };
+  return { body: inset, patches };
+}
+
 /** Clip `rects` to `body`; drop empty and duplicate pieces and pieces inside another piece. */
 export function clipAll(rects: Rect[], body: Rect): Rect[] {
   const clipped = rects.map((r) => intersect(r, body)).filter((r): r is Rect => r !== null);

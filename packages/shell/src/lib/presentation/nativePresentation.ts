@@ -23,7 +23,7 @@
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
 import { presentationApply, presentationClose, presentationLaunch, presentationSubscribe } from '../nativeConnectors.ts';
 import { browserEnv, compareStacking, elementsAbove, type OcclusionEnv } from './occlusion.ts';
-import { buildScene, roundNear, roundOut, sameScene, type NativeSlotMeasure } from './scene.ts';
+import { buildScene, insetForOwnChrome, roundNear, roundOut, sameScene, type NativeSlotMeasure } from './scene.ts';
 
 /** One native activity as the desktop currently has it. */
 export interface NativeViewRef {
@@ -138,8 +138,10 @@ export function startNativePresentation(target: string, host: NativePresentation
     const natives: NativeSlotMeasure[] = placed.map(({ v, body, rect }) => {
       if (!rect || !body || !v.slot) return { id: v.id, body: null, above: [] };
       const bodyRect = roundNear(rect);
-      const above = elementsAbove(body, bodyRect, env, (el) => compareStacking(el, v.slot!, env) > 0).map(roundOut);
-      return { id: v.id, body: bodyRect, above };
+      const found = elementsAbove(v.slot, body, bodyRect, env, (el) => compareStacking(el, v.slot!, env) > 0);
+      // The slot's own edge zones shrink the surface; other windows and overlays become patches.
+      const own = insetForOwnChrome(bodyRect, found.own.map(roundOut));
+      return { id: v.id, body: own.body, above: [...found.others.map(roundOut), ...own.patches] };
     });
     const b = document.body;
     const scale = b && b.offsetWidth > 0 ? Math.round((b.getBoundingClientRect().width / b.offsetWidth) * 1000) / 1000 : 1;
