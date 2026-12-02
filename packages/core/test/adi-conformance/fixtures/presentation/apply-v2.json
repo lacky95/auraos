@@ -1,0 +1,58 @@
+{
+  "$comment": "Replay: send `request` to the provider; the string \"$target\" anywhere in it stands for the target id the provider's own describe reports. `expect.refusal`: the provider refuses with exactly this code and category. `expect.answer`: an example answer (for the persistent presentation.subscribe: one example streamed message); the provider's answer has every key of the example with the same JSON type (recursively for objects; arrays and maps compare their element types), may add keys, and equals the example at every dotted path in `expect.exact` (\"$target\" again the described target id), and has none of the keys in `expect.absent`. The folder names the module of the operation (core: describe and requests no module accepts).",
+  "name": "presentation.apply at version 2: a scene without clip",
+  "request": {
+    "interface": "adi",
+    "version": 2,
+    "operation": "presentation.apply",
+    "target": "$target",
+    "scene": {
+      "serial": 7,
+      "scale": 1,
+      "surfaces": [
+        {
+          "id": "act-1",
+          "rect": {
+            "x": 0,
+            "y": 40,
+            "width": 800,
+            "height": 600
+          },
+          "z": 1,
+          "visible": true
+        },
+        {
+          "id": "act-2",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 0,
+            "height": 0
+          },
+          "z": 2,
+          "visible": false
+        }
+      ],
+      "patches": [
+        {
+          "rect": {
+            "x": 600,
+            "y": 40,
+            "width": 200,
+            "height": 300
+          },
+          "z": 3
+        }
+      ],
+      "focus": "act-1"
+    }
+  },
+  "expect": {
+    "answer": {
+      "serial": 7
+    },
+    "exact": [
+      "serial"
+    ]
+  }
+}
