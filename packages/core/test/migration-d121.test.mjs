@@ -556,7 +556,7 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     const moved = k > DEV_STEPS.indexOf('checkout');
     const legacyFiles = [...f.st.volumes.get('auraos-test_aura-app-data').files.keys()];
     assert.equal(legacyFiles.includes('aura/boot/build-requested'), moved, `R-a after ${DEV_STEPS[k - 1]}: the legacy boot rebuilds the shared checkout's packages iff the checkout had moved`);
-    const noReq = (vs) => vs.map((v) => v.replace(/(^|,)aura\/boot\/build-requested(?=,|$)/, '').replace(/:,/, ':'));
+    const noReq = (vs) => vs.map((v) => { const i = v.indexOf(':'); return `${v.slice(0, i)}:${v.slice(i + 1).split(',').filter((x) => x !== 'aura/boot/build-requested').join(',')}`; });
     assert.deepEqual(noReq(got.vs), noReq(start.vs), `R-a after ${DEV_STEPS[k - 1]}: volumes`);
     assert.deepEqual(got.ns, start.ns, `R-a after ${DEV_STEPS[k - 1]}: network`);
     assert.deepEqual([got.head, got.ref], [C0, 'refs/heads/main'], `R-a after ${DEV_STEPS[k - 1]}: the checkout is back (branch kept)`);
