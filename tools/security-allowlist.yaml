@@ -127,10 +127,6 @@
   reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
 
 - check: patterns/container-privilege
-  file: packages/core/src/sessions/ExecutionContexts.ts
-  match: Cannot create the session with --network host
-  reason: Text of the refusal (owner 2026-12-01 §1, D105 network-unavailable) - a master session's `--network host` is refused, never spawned; no container gets the host network from here.
-- check: patterns/container-privilege
   file: packages/core/src/setup/approval.ts
   match: sidecars.privileged
   reason: Approval text describing the sidecars.privileged permission to the owner, not a spawn.
