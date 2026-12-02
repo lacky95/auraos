@@ -27,8 +27,8 @@ AuraOS runs on a host with SELinux **enforcing**; nothing has to be relaxed
 Docker labels containers: Fedora's `moby-engine` does (`docker info` lists
 `name=selinux` under Security Options), Docker CE's default does not.
 
-Where Docker labels, AuraOS makes exactly two exceptions, both in its compose
-files and both ignored on every other host:
+Where Docker labels, AuraOS makes these exceptions, all ignored on every other
+host:
 
 - **The checkout bind is relabelled** (`.:/workspace:z`, Developer layout
   only): Docker gives AuraOS's own source tree the shared `container_file_t`
@@ -38,6 +38,12 @@ files and both ignored on every other host:
   which already makes it root on the host, and a labelled container may not
   use that socket. Every app, sidecar, Terminal and helper container the shell
   starts keeps its own SELinux label (`container_t` with its own MCS pair).
+  The same holds for the other containers that hold the socket: the updater
+  and release builder, and `install.sh`'s release builder and `release-ctl`
+  (also in the host recovery command the installer prints).
+- **The installer's own scratch directory is relabelled** (`install.sh`, the
+  `mktemp` directory it removes when it exits), so its helper containers can
+  read the files it prepared there. The state directory (`/etc/auraos`) is not.
 
 Podman's Docker emulation (`podman-docker`) is not supported.
 
