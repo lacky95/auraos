@@ -88,3 +88,12 @@ test('toNormalSource (D80): one check for the convert route and startToNormal; e
     assert.equal(toNormalSource(ws).ok, true);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
+
+// SELinux (vm7): the updater / release-builder hold the Docker socket and run unlabelled; nothing else changes.
+test('SELinux: the socket-holding updater and release builder run with label=disable, through the one launch path', async () => {
+  const { SOCKET_HOLDER_ARGS } = await import('../dist/updater/SelfUpdater.js');
+  assert.deepEqual([...SOCKET_HOLDER_ARGS], ['--security-opt', 'label=disable', '-v', '/var/run/docker.sock:/var/run/docker.sock']);
+  const src = readFileSync(new URL('../src/updater/SelfUpdater.ts', import.meta.url), 'utf8');
+  assert.equal((src.match(/\.\.\.SOCKET_HOLDER_ARGS/g) ?? []).length, 1, 'launch() uses it once');
+  assert.doesNotMatch(src.replace(/SOCKET_HOLDER_ARGS[^\n]*\n/, ''), /'-v', '\/var\/run\/docker\.sock:\/var\/run\/docker\.sock'/, 'no other socket bind without it');
+});
