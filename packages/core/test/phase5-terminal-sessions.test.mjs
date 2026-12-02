@@ -323,6 +323,7 @@ test('T: the privilege review records the Terminal as a session host: non-root, 
   assert.deepEqual(rv.rows[0].mismatched, []);
 });
 
+// @security-test inv.private-home-no-root-writes
 test('root cause 2026-12-02: a session host whose ordinary sessions run as uid 0 is flagged, never silently accepted', () => {
   const rv = buildPrivilegeReview([{
     appId: TERMINAL, scope: 'system', installationId: 'i', runAs: 'root', identity: null, needs: [],

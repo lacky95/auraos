@@ -167,6 +167,7 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
       // A session host runs its sessions as its user's uid (any user's) through the session launcher, never 0.
       // uid 0 is a legacy instance (from before the launcher, or started inside the deploy window): its ordinary
       // sessions run as root and write root-owned files into the Private Home (root cause 2026-12-02).
+      // @security-control inv.private-home-no-root-writes
       if (sessionHost) return x.uid === 0;
       return i.runAs === 'app' ? x.uid !== i.identity?.uid : x.uid !== 0;
     }).map((x) => x.instanceId);

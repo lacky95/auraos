@@ -329,6 +329,7 @@ test('the instance itself: the app identity only; never a Private Home', async (
   await assert.rejects(m.ctx('private', {}), (e) => e.reason === 'not-authorized');
 });
 
+// @security-test inv.private-home-no-root-writes
 test('J.6 + D116 D-2 A: a master root session only in the user\'s own Terminal instance, with the socket and the master home at /root, never a Private Home', async () => {
   await assert.rejects(manager().ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'not a Terminal');
   await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');

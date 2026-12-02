@@ -716,6 +716,17 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D116 R-A, D117)',
   },
   {
+    id: 'inv.private-home-no-root-writes', class: 'invariant', decisions: ['D116 D-2 A', 'D116 §5.2', 'owner 2026-12-02 §4'],
+    title: 'No root session writes root-owned files into a Private Home',
+    description: 'An approved root tab (`aura master`, alias `aura root`) has HOME /root and no Private Home: /home is an '
+      + 'empty read-only tmpfs in it, so it can neither read nor write your home. Root with your Private Home is only '
+      + '`aura jump … --root` with an idmapped mount (files stay yours on disk; refused without idmapping, never a chown). '
+      + 'A Terminal whose ordinary sessions run as uid 0 (a legacy instance without the session launcher) is listed by the '
+      + 'privilege review and warned at adoption: restart it. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (owner 2026-12-02 §4, D116)',
+  },
+  {
     id: 'test-fault-points',
     class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],
     title: 'Test crash points',
