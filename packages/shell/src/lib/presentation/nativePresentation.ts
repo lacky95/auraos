@@ -26,8 +26,8 @@
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
 import { presentationApply, presentationClose, presentationSubscribe } from '../nativeConnectors.ts';
 import type { DevLaunch } from './devLauncher.ts';
-import { browserEnv, compareStacking, discoverAbove, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
-import { measureFrame, type NativeFrameInput } from './frame.ts';
+import { browserEnv, clipAncestors, compareStacking, discoverAbove, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
+import { measureFrame, visibleRect, type NativeFrameInput } from './frame.ts';
 import { planSync } from './reattach.ts';
 import { buildScene, roundNear, sameScene } from './scene.ts';
 
@@ -157,7 +157,7 @@ export function startNativePresentation(
   // Discovery (hit testing, expensive) is cached per native body and redone
   // only after structural DOM changes, debounced and outside gestures; every
   // frame only reads bounding rects (frame.ts).
-  const candidates = new Map<string, { body: Element; found: AboveCandidates }>();
+  const candidates = new Map<string, { body: Element; found: AboveCandidates; clips: Element[] }>();
   let discoveryTimer = 0;
 
   function slots(): Element[] {
@@ -165,10 +165,12 @@ export function startNativePresentation(
   }
 
   function discover(v: NativeViewRef, body: Element, all: Element[]): void {
-    const r = env.rectOf(body);
-    if (!(r.width > 0 && r.height > 0)) { candidates.delete(v.id); return; }
+    const clips = clipAncestors(body, env);
+    const r = visibleRect(body, clips, env.rectOf);
+    // Not painted now: remember the clips, discover again when it shows.
+    if (!r) { candidates.set(v.id, { body, clips, found: { others: [], own: [] } }); return; }
     const found = discoverAbove(v.slot!, body, roundNear(r), env, (el) => compareStacking(el, v.slot!, env) > 0, all);
-    candidates.set(v.id, { body, found });
+    candidates.set(v.id, { body, found, clips });
   }
 
   function runDiscovery(): void {
@@ -205,7 +207,7 @@ export function startNativePresentation(
       let c = candidates.get(v.id);
       // A native body not discovered yet (just opened or shown): once, now.
       if (!c || c.body !== body) { discover(v, body, all); c = candidates.get(v.id); }
-      inputs.push({ id: v.id, slot: v.slot, body, others: c?.found.others ?? [], own: c?.found.own ?? [] });
+      inputs.push({ id: v.id, slot: v.slot, body, others: c?.found.others ?? [], own: c?.found.own ?? [], clips: c?.clips ?? [] });
     }
     const natives = [...hidden.map((id) => ({ id, body: null, above: [] })), ...measureFrame(inputs, all, env.rectOf)];
     const b = document.body;

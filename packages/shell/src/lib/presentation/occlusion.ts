@@ -45,7 +45,7 @@ export const PRESENTATION_OVERLAY_SELECTORS: readonly string[] = [
 export interface OcclusionEnv {
   hitTest(x: number, y: number): Element[];
   rectOf(el: Element): { x: number; y: number; width: number; height: number };
-  styleOf(el: Element): Pick<CSSStyleDeclaration, 'backgroundColor' | 'backgroundImage' | 'borderTopWidth' | 'display' | 'visibility' | 'opacity' | 'zIndex'>;
+  styleOf(el: Element): Pick<CSSStyleDeclaration, 'backgroundColor' | 'backgroundImage' | 'borderTopWidth' | 'display' | 'visibility' | 'opacity' | 'zIndex' | 'overflowX' | 'overflowY'>;
   viewport(): { width: number; height: number };
   query(selector: string): Element[];
 }
@@ -212,6 +212,23 @@ export function elementsAbove(
       && r.x < bodyRect.x + bodyRect.width && bodyRect.x < r.x + r.width && r.y < bodyRect.y + bodyRect.height && bodyRect.y < r.y + r.height)
     .map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
   return { others: rects(c.others), own: rects(c.own) };
+}
+
+/**
+ * Ancestors of `body` that clip it (overflow other than visible), nearest
+ * first. The body's bounding rect ignores them, but what is painted (and hit
+ * by hit testing) is only the part inside all of them: a window hanging off
+ * the desktop area must not be shown over the dock below it. Discovery
+ * caches this list; the per-frame pass intersects their rects (frame.ts).
+ */
+export function clipAncestors(body: Element, env: OcclusionEnv): Element[] {
+  const out: Element[] = [];
+  const root = body.ownerDocument.documentElement;
+  for (let p = body.parentElement; p && p !== root; p = p.parentElement) {
+    const s = env.styleOf(p);
+    if ((s.overflowX && s.overflowX !== 'visible') || (s.overflowY && s.overflowY !== 'visible')) out.push(p);
+  }
+  return out;
 }
 
 /** Numeric z-index chain from the root down to `el` (positioned elements with a z-index only). */
