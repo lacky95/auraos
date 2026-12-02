@@ -1,26 +1,180 @@
 ---
 title: Installation
-description: Run AuraOS on a host machine in a single docker compose command.
+description: Install AuraOS with install.sh (Normal or Developer layout), the installer's options, host requirements and the supported Linux hosts.
 ---
 
-AuraOS ships as one Docker image — `aura-shell` — that hosts the
-desktop + AppManager + reverse proxy. Sibling app containers come up
-on demand. You don't install per-app dependencies on the host.
+AuraOS ships as one Docker image, the shell, that hosts the desktop, the
+kernel (AppManager) and the reverse proxy. Sibling app containers come up on
+demand. You don't install per-app dependencies on the host.
 
-## Prerequisites
+## Normal or Developer
 
-- **Docker** + **docker compose** (Compose v2 syntax).
-- A modern browser (anything with WebGL2 + ES2022 support; we test
-  Firefox + Chromium).
-- About 10 GB free disk space for the first build. Once it is running,
-  AuraOS uses about 5.5 GB: the shell image (~2.5 GB), `aura-base`
-  (~1.7 GB) and its volumes (~1.1 GB). The rest is Docker's build cache;
-  `docker builder prune` frees it.
-- (Optional, host-side dev) `pnpm` ≥ 9, Node ≥ 22 — only needed if
-  you want to edit OS internals from the host instead of from inside
-  an app sandbox.
+AuraOS installs in one of two **layouts**. Pick one before you install;
+moving from Developer to Normal later is a supported migration
+([Developer → Normal](/docs/migrate-developer-to-normal)).
 
-## Run AuraOS
+| | **Normal** (default) | **Developer** |
+|---|---|---|
+| What runs | a locked, verified release (`/data/releases/<id>`, read-only, no `.git`) | a git checkout of AuraOS (`--dir`, default `/opt/auraos`) |
+| Installed by | `sh install.sh` | `sh install.sh --developer`, or `git clone` + `docker compose up` |
+| Updates | signed releases through Settings → About or `aura release` (build, activate, health check, rollback) | fast-forward of the checkout and a rebuild (`ff-only-update`) |
+| Changing AuraOS itself | [system patches](/docs/system-patches) (`aura system patch`, `install.sh --patches`) | edit the checkout ([Developer Mode](/docs/developer-mode)) |
+| System mode | `normal`, enforced (the release is read-only) | `developer`; `normal` is recorded but not enforced |
+| Rollback | `aura release rollback`, or `os/release-ctl.sh rollback` on the host | git |
+
+For everyday use, a server or an install you hand to someone else, choose
+**Normal**. Choose **Developer** when you work on AuraOS itself. Developer
+Mode relaxes only the documented development restrictions; identity, access
+enforcement, approvals and home isolation hold in both
+([What Developer Mode relaxes](/docs/developer-mode#what-developer-mode-relaxes)).
+
+## Host requirements
+
+`sh install.sh --check-only` runs the preflight below and changes nothing.
+
+- **Linux** with Docker. AuraOS is validated on the hosts in
+  [Supported hosts](#supported-hosts).
+- **Docker Engine ≥ 26.0.0** (volume-subpath mounts), the **Compose plugin
+  ≥ 2.24.4** and **buildx** (BuildKit secret mounts keep credentials out of
+  image layers). Docker from download.docker.com meets all three on every
+  supported distribution.
+- **15 GB free** in Docker's root directory for the images and the first
+  build (`AURA_INSTALL_MIN_DISK_GB`). Once running, AuraOS uses about 5.5 GB.
+- **Root**, or `--state-dir`/`--dir` under paths you can write. The installer
+  keeps its state in `/etc/auraos` (outside any checkout).
+- **Node ≥ 20** on the host is optional: without it the installer's helpers
+  run in a `--network none` container of `--node-image`.
+- **cgroup v2** (the default on every supported distribution).
+- **Kernel settings** the session model relies on (defence in depth, checked by
+  `diagnose/jump-isolation` after the install):
+
+  ```
+  kernel.yama.ptrace_scope >= 1
+  fs.protected_symlinks = 1
+  fs.protected_hardlinks = 1
+  fs.protected_fifos >= 1
+  fs.protected_regular >= 1
+  fs.suid_dumpable = 0 or 2
+  ```
+
+- A modern browser (WebGL2 and ES2022; tested with Chromium, Firefox and
+  WebKit).
+
+## Supported hosts
+
+AuraOS keeps a host matrix: each row is validated on its own test VM. A row
+with **release** gates every release; **planned** rows run on demand and are
+not a release gate yet.
+
+| Host | Security module | Status | Notes |
+|---|---|---|---|
+| NixOS (and other hosts without a MAC module) | none | release | the baseline every release is tested on |
+| Fedora | SELinux enforcing | release cell; see the SELinux note | Docker CE without SELinux labelling works. With labelling (Fedora's `moby-engine`, or `selinux-enabled: true`) this release is **not supported yet**: the shell cannot use the Docker socket. The fix is a separate change and lands with its own release notes |
+| Ubuntu 24.04 LTS | AppArmor enforcing | planned (validated: no AppArmor denial) | use Docker from download.docker.com, not the snap |
+| Debian 13 | AppArmor | planned | set `kernel.yama.ptrace_scope=1` (below); Debian 12's `docker.io` is too old |
+
+**SELinux (Fedora, RHEL).** Check whether Docker labels containers:
+`docker info -f '{{.SecurityOptions}}'` lists `name=selinux` when it does.
+Never set SELinux to permissive or disable it for AuraOS, and never add policy
+modules for it.
+
+**AppArmor (Ubuntu, Debian).** Docker confines every container with its
+`docker-default` profile; AuraOS needs no change to it. On Ubuntu, Docker
+installed as a **snap** runs in the snap's own mount namespace and profile:
+cross-app mounts and host paths behave differently there, so install
+`docker-ce` from Docker's apt repository instead. Ubuntu's
+`kernel.apparmor_restrict_unprivileged_userns=1` default is fine: AuraOS
+creates user namespaces only from privileged helpers.
+
+**Debian.** Debian leaves `kernel.yama.ptrace_scope` at 0, below what AuraOS
+requires. The cross-user barriers still hold (separate uids, no
+`CAP_SYS_PTRACE`, `no-new-privileges`), but one process could attach to
+another of the same user. Set it before you install:
+
+```bash
+echo 'kernel.yama.ptrace_scope = 1' | sudo tee /etc/sysctl.d/60-auraos.conf
+sudo sysctl --system
+```
+
+On Debian 12 the distribution's `docker.io` (20.10) fails the preflight; install
+`docker-ce` from Docker's apt repository. Debian 13's `docker.io` meets the
+engine floor; check that the Compose plugin and buildx are installed too.
+
+## Install with install.sh (Normal)
+
+```bash
+git clone https://github.com/lacky95/auraos.git && cd auraos
+sh install.sh --check-only            # the preflight only, nothing written
+sudo sh install.sh                    # the newest signed release, Normal layout
+```
+
+The installer verifies the release's Ed25519 signature before anything from
+it runs. The **trust anchor** is explicit: it prints the key id and full
+fingerprint of every key it trusts, and asks you to confirm them (compare them
+with the ones the maintainer publishes). Unattended (no terminal, or `--yes`)
+it needs `--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`.
+
+Then it builds the release with the release builder, starts the shell from the
+release's own compose file (`os/release-ctl.sh up`, the same command host
+recovery uses) and waits until the kernel is ready. It ends with the command
+for the owner's setup code:
+
+```bash
+docker exec aura-<scope>-shell aura setup-code
+```
+
+Each installation gets its own `systemId` and scope: its shell is
+`aura-<scope>-shell`, its data volume `aura-<scope>-app-data` (the installer
+prints both; `docker ps --filter label=aura.kind=shell` finds the shell). The
+examples on this page that say `aura-shell` mean that container. The install
+log is in `/etc/auraos/logs/`.
+
+### install.sh options
+
+`sh install.sh --help` prints the same list.
+
+| Option | What it does |
+|---|---|
+| `--check-only` | run the preflight and stop; writes nothing |
+| `--developer` | the Developer layout: a git checkout at `--dir` (must be empty) |
+| `--dir DIR` | where the Developer checkout goes (default `/opt/auraos`) |
+| `--state-dir DIR` | the installer's state on the host (default `/etc/auraos`) |
+| `--source URL` | the AuraOS git repository (default the public one) |
+| `--channel signed\|main` | `signed` (default): signed release tags only; `main`: the unsigned development head (opt-in, shown as unsigned everywhere) |
+| `--maturity alpha\|beta\|stable` | the lowest release maturity to install (default `alpha`); every maturity is signed |
+| `--ref REF` | a specific release tag (signed) or ref/commit (`main`) |
+| `--trusted-key FILE\|ID` | pin the release key: a public key file, a key id or a fingerprint; repeatable |
+| `--accept-shipped-key` | trust the key(s) this installer ships without asking (unattended installs) |
+| `--config FILE` | the infrastructure config (YAML): proxy, CA, registries and mirrors, DNS, mTLS ([Corporate network](/docs/install-corporate-network)); applied **before** anything is downloaded |
+| `--credentials-dir DIR` | the bootstrap credential files the config references (`bootstrap:<name>` = `DIR/<name>`, mode 0600) |
+| `--keep-bootstrap-credentials` | keep `<state-dir>/credentials` after the install (default: deleted once AuraOS imported them) |
+| `--print-requirements` | list what a restricted network must mirror, then stop |
+| `--patches DIR\|GIT-URL` | install-time [system patches](/docs/system-patches) (Normal only): the series is validated, shown and authorized **before** anything is built; the first release is built with it (`locally-modified`) |
+| `--patches-ref COMMIT` | the pinned series commit (a full 40-hex hash; required for a git URL, never a branch) |
+| `--accept-patches DIGEST` | unattended: the series digest you authorized (else the install aborts) |
+| `--bind ADDR` | where port 3000 is published: `loopback` (127.0.0.1, this host only; the unattended default), `all` (0.0.0.0, other devices) or an IPv4 address |
+| `--proot` | allow the PRoot runtime on this host (the shell then runs with `SYS_PTRACE` and seccomp unconfined); default off, apps run in containers |
+| `--node-image IMAGE` | the Node image the helpers run in when the host has no Node ≥ 20 |
+| `--yes`, `--unattended` | never ask; refuse instead of prompting |
+
+Exit codes: `0` installed · `1` the install failed · `2` the preflight failed ·
+`3` refused (verification or policy) · `64` usage.
+
+Typical installs:
+
+```bash
+sudo sh install.sh --accept-shipped-key --bind all                          # unattended, reachable from the LAN
+sudo sh install.sh --config corp.yaml --credentials-dir ./creds            # behind a corporate proxy (D94)
+sudo sh install.sh --patches ./my-patches --accept-patches <digest>        # with your system patches
+sudo sh install.sh --patches https://git.example/patches.git --patches-ref <40-hex commit>
+sudo sh install.sh --developer --dir /opt/auraos                           # the Developer layout
+```
+
+An install never runs over an existing one: the installer refuses when an
+AuraOS shell already runs on this Docker daemon (update an existing install
+from Settings → About or `aura release`).
+
+## Developer layout from a checkout
 
 ```bash
 git clone https://github.com/lacky95/auraos.git
@@ -28,8 +182,9 @@ cd auraos
 docker compose up
 ```
 
-That one command is the whole installation. The first run builds two
-images and takes a few minutes; later boots take seconds:
+This is the Developer layout without the installer (`install.sh --developer`
+does the same, and records the bind address and the PRoot setting). The first
+run builds two images and takes a few minutes; later boots take seconds:
 
 - **`aura-shell`** — the desktop, AppManager and reverse proxy.
 - **`aura-base`** — the image every `sandbox: "container"` app (and the

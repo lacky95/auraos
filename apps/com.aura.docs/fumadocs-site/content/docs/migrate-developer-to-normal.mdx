@@ -1,0 +1,115 @@
+---
+title: Developer → Normal
+description: Convert a Developer-layout AuraOS (a git checkout) to the Normal layout (a locked, verified release) in place, keeping data, users, apps and grants; what to prepare, the steps, how to verify, and the way back.
+---
+
+A Developer-layout AuraOS runs from a git checkout of AuraOS (`/workspace`).
+The **Normal layout** runs a locked release instead: no `.git`, read-only
+system code, updates through releases, and changes to AuraOS itself as
+[system patches](/docs/system-patches). See
+[Installation → Normal or Developer](/docs/installation#normal-or-developer) for
+the difference.
+
+You convert an existing installation **in place**: the clean `HEAD` of its
+checkout becomes the first release, and AuraOS restarts from it. A fresh
+Normal install is `sh install.sh` instead.
+
+## What changes, what stays
+
+| Stays | Changes |
+|---|---|
+| your data volume: users, apps and their App Homes, Private Homes, grants, Context, approvals history, audit | AuraOS runs from `/data/releases/<id>`, read-only; `/workspace` is the release, not your checkout |
+| the `systemId`, the owner account and its password | Developer Mode ends: `aura dev rebuild`, `aura mount workspace` and writable source mounts are refused |
+| installed apps and their runtime choices | updates come as releases (Settings → About, `aura release`); a release you activate can be rolled back |
+| the checkout on the host (it is no longer what runs) | changes to AuraOS itself are system patches (`aura system patch`) |
+
+Every Terminal session and every running app restarts once, at the switch.
+
+## Before you start
+
+1. **Back up the data volume** (the shell's `/data`). The conversion keeps it
+   and falls back to the Developer layout if the new release does not come
+   up, but a backup is your own rollback point.
+2. **Make the checkout clean.** The first release is built only from a clean
+   tree. `aura mode` lists what differs (uncommitted changes, untracked
+   files, local commits). Then, in this order:
+   - commit and push your work, or discard it;
+   - or save it as patch files: `aura mode export-patches`
+     (`/data/aura/dev-patches/<date>/`);
+   - or let AuraOS move it to a branch: `aura mode normal --move-to-branch`
+     (a `dev/<date>` branch, a backup kept 30 days), then run
+     `aura dev rebuild` so the running shell has the code it will convert.
+3. **Know what you will run.** The release is built from the commit the
+   checkout is on. If it is not a signed release tag, Settings → About and
+   `aura status` show it as **not** a signed release (`locally-modified` or
+   `upstream-unsigned`), never as signed.
+4. **Finish open work:** no system patch flow, app activation or release
+   build in progress.
+
+## Convert
+
+From the owner's System Terminal:
+
+```bash
+aura mode                        # check: the tree is clean
+aura mode normal --convert       # asks for your password (a fresh confirmation, every time)
+```
+
+Settings → System offers the same. The approval dialog names the commit and
+what changes. Then:
+
+1. The shell builds the commit as the first release (this takes a while; the
+   release builder runs in its own container).
+2. AuraOS restarts from the release's own compose file. Writes are held until
+   the release is healthy.
+3. If the release does not become healthy, AuraOS goes back to the Developer
+   layout, with its data.
+
+Your Terminal connection drops at the restart. Afterwards:
+
+```bash
+aura release status              # the job, the current release
+```
+
+## Verify
+
+- `aura status` and `aura mode` show **Normal**, with the release id, its
+  commit and its provenance; Settings → About shows the same.
+- The release's commit is the checkout's `HEAD` you converted.
+- Every app starts (`aura get apps`, `aura ps`); your Private Home and the
+  App Homes have their files, owners and modes (the owner's files are still
+  uid 1000).
+- `aura jump <app>` and `aura exec` work.
+- A write to AuraOS's own code is refused: `/workspace` is read-only (`EROFS`),
+  and the shell's write routes answer `409 release-read-only`.
+- Users, grants and Context are unchanged (`aura get perms`, Settings).
+
+## Updates afterwards
+
+Updates are releases: Settings → About, or `aura release build` and
+`aura release activate`. Each activation is checked (build, health) and
+can be undone with `aura release rollback`; with the shell down, the host
+recovery is `os/release-ctl.sh rollback`
+([Release policy](/docs/release-policy)). A change you made to AuraOS itself
+is kept across updates as a [system patch](/docs/system-patches).
+
+## Going back to Developer
+
+There is no checkout inside a release, so the way back is a host command:
+recreate the shell from your checkout with Compose, under the installation's
+Compose project (the shell container's `com.docker.compose.project` label):
+
+```bash
+cd /opt/auraos                                   # your checkout
+AURA_HOST_WORKSPACE=$PWD docker compose -p <project> up -d --force-recreate aura-os
+```
+
+The data volume is the same, so everything you did in Normal mode stays.
+Switch Developer Mode on again with `aura mode developer`.
+
+<Callout type="info">
+**Alpha status.** The conversion and the way back are covered by the e2e
+mode-switch checks on test systems. Rehearsing it on a copy of a long-running
+installation is part of the alpha release gate; until that report exists,
+back up first and keep the Developer checkout.
+</Callout>

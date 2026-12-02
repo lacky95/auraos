@@ -3,6 +3,7 @@
   "pages": [
     "introduction",
     "installation",
+    "migrate-developer-to-normal",
     "install-corporate-network",
     "release-policy",
     "infrastructure-configuration",
