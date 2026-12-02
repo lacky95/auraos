@@ -288,7 +288,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { beginWindowDrag, handOffActivityDrag, registerDropTarget, setLayoutDragPolicy, getLayoutDragPolicy } from '../lib/windowDrag.ts';
   import { dragPolicyFor } from '../lib/layoutDragPolicies.ts';
   import { shellLayoutFor } from '../lib/layout/registry.ts';
-  import type { LayoutHost, LayoutRenderContext, LayoutViewInfo, RegionSide, ShellLayoutStrategy } from '../lib/layout/types.ts';
+  import type { ActivityEdge, ActivitySizeLimits, LayoutHost, LayoutRenderContext, LayoutViewInfo, RegionSide, ShellLayoutStrategy } from '../lib/layout/types.ts';
   import {
     queueViewportBroadcast,
     observeIframe,
@@ -315,7 +315,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { openExternalTab } from '../lib/externalTab.ts';
   import { afterUserClose } from '../lib/lastWindowDialog.ts';
   import * as nativeConnectors from '../lib/nativeConnectors.ts';
-  import { startNativePresentation, type NativePresentation } from '../lib/presentation/nativePresentation.ts';
+  import { startNativePresentation, type NativePresentation, type NativeSizeHints, type NativeWindowRequest } from '../lib/presentation/nativePresentation.ts';
   import { devLauncher } from '../lib/presentation/devLauncher.ts';
 
   const layoutLog = createLogger('shell:layout');
@@ -1424,6 +1424,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       userLabel: windowNames.get(v.viewId),
       minimized: v.state === 'minimized' || parkedViewIds().includes(v.viewId),
       isFocused: v.isFocused,
+      sizeLimits: sizeLimitsOf(v),
     };
   }
 
@@ -1518,6 +1519,63 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       body.appendChild(status);
     }
   }
+  // ADI 3 (native windows): the window's own size hints and requests, handed
+  // to the Layout Manager, which stays authoritative.
+  /** activityId → the native window's size hints (surface px, 0 = none). */
+  const nativeSizeHints = new Map<string, NativeSizeHints>();
+  /** activityId → ends the move/resize its window started (pointer-drag-ended). */
+  const nativeGestures = new Map<string, () => void>();
+  /** Activities made fullscreen by their window while they were maximized (leaving fullscreen keeps them maximized). */
+  const nativeFullscreenFromMax = new Set<string>();
+  /** Slot chrome around a native surface before the first scene measured it (title bar, borders, edge zones). */
+  const NATIVE_CHROME_FALLBACK = { w: 12, h: 40 };
+  /** The whole activity's size limits in activities-area px, from its native window's size hints. */
+  function sizeLimitsOf(v: AppView): ActivitySizeLimits | undefined {
+    const h = v.activityId ? nativeSizeHints.get(v.activityId) : undefined;
+    if (!h || !nativePresentation || !(h.minWidth || h.minHeight || h.maxWidth || h.maxHeight)) return undefined;
+    const chrome = nativePresentation.chromeOf(v.activityId!) ?? NATIVE_CHROME_FALLBACK;
+    const scale = layoutHost.toLocal(0, 0).scale || 1;
+    const px = (n: number, extra: number) => (n > 0 ? Math.ceil((n + extra) / scale) : 0);
+    return { minW: px(h.minWidth, chrome.w), minH: px(h.minHeight, chrome.h), maxW: px(h.maxWidth, chrome.w), maxH: px(h.maxHeight, chrome.h) };
+  }
+  const ADI_EDGE: Record<string, ActivityEdge> = {
+    'top': 'n', 'bottom': 's', 'left': 'w', 'right': 'e', 'top-left': 'nw', 'top-right': 'ne', 'bottom-left': 'sw', 'bottom-right': 'se',
+  };
+  /** A native window's own request: the same Layout Manager actions as the activity's Shell chrome. */
+  function nativeWindowRequest(activityId: string, req: NativeWindowRequest): void {
+    const v = viewOfActivity(activityId);
+    if (!v) return;
+    switch (req.type) {
+      case 'move-requested': case 'resize-requested': {
+        // Like a press on the activity's own title bar / resize grip (Free
+        // Window); a layout without free geometry (tiling) ignores it.
+        nativeGestures.get(activityId)?.();
+        if (maximizedViewId === v.viewId) return;
+        const kind = req.type === 'move-requested' ? 'move' as const : ADI_EDGE[req.edges]!;
+        const end = currentStrategy?.beginPointerGesture?.(v.viewId, kind, req.x, req.y, layoutHost) ?? null;
+        if (end) nativeGestures.set(activityId, () => { nativeGestures.delete(activityId); end(); });
+        return;
+      }
+      case 'pointer-drag-ended': nativeGestures.get(activityId)?.(); return;
+      case 'minimize-requested': minimizeView_(v.viewId); return;
+      case 'maximize-requested':
+        nativeFullscreenFromMax.delete(activityId);
+        if (req.maximized && (maximizedViewId !== v.viewId || maximizedFull)) maximizeView_(v.viewId);
+        else if (!req.maximized && maximizedViewId === v.viewId) unmaximizeView_();
+        return;
+      case 'fullscreen-requested':
+        if (req.fullscreen) {
+          if (maximizedViewId === v.viewId && maximizedFull) return;
+          if (maximizedViewId === v.viewId) nativeFullscreenFromMax.add(activityId);
+          else { nativeFullscreenFromMax.delete(activityId); maximizeView_(v.viewId); }
+          if (!maximizedFull) toggleMaximizeFull_();
+        } else if (maximizedViewId === v.viewId && maximizedFull) {
+          if (nativeFullscreenFromMax.delete(activityId)) toggleMaximizeFull_();
+          else unmaximizeView_();
+        }
+        return;
+    }
+  }
   function setNativeStatus(activityId: string, text: string): void {
     const slot = dynamicLayout.querySelector<HTMLElement>(`:scope > .app-slot[data-activity-id="${CSS.escape(activityId)}"]`);
     const status = slot?.querySelector<HTMLElement>('[data-native-status]');
@@ -1563,8 +1621,28 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         if (v) closeView_(v.viewId, { user: reason === 'closed' });
       },
       notRunning: (id, message) => setNativeStatus(id, message.toUpperCase()),
+      // ---- ADI 3 (only called when the provider declares presentation.windows) ----
+      sizeHints: (id, hints) => {
+        if (hints.minWidth || hints.minHeight || hints.maxWidth || hints.maxHeight) nativeSizeHints.set(id, hints);
+        else nativeSizeHints.delete(id);
+        renderLayout();
+      },
+      windowRequest: nativeWindowRequest,
+      windowState: (id) => {
+        const v = viewOfActivity(id);
+        if (!v) return null;
+        const max = maximizedViewId === v.viewId;
+        return { maximized: max, fullscreen: max && maximizedFull };
+      },
+      // An independent window of a native app becomes a new activity of the
+      // same app instance (the kernel opens it), bound to that window.
+      openWindowActivity: async (ownerId, title) => {
+        const owner = viewOfActivity(ownerId);
+        if (!owner?.instanceId) return null;
+        return openActivityOnInstance(owner.instanceId, owner.appId, title || owner.title, owner.lifecycleState || 'resumed');
+      },
     // TEMPORARY development launcher (not ADI; ARI decision D5 pending): null when the host offers none.
-    }, await devLauncher());
+    }, await devLauncher(), undefined, { windows: support.windows });
     renderLayout();
   }
   function setNativeTitle(activityId: string, title: string): void {
@@ -2043,8 +2121,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     else        pendingActivityOpens.set(appId, n);
   }
 
-  /** Open an explicit activity on an existing instance. Honors the path the app returns from onActivityCreate. */
-  async function openActivityOnInstance(instanceId: string, appId: string, name: string, lifecycleState: string, data?: Record<string, unknown>) {
+  /** Open an explicit activity on an existing instance. Honors the path the app returns from onActivityCreate. Resolves to the new activity id, or null. */
+  async function openActivityOnInstance(instanceId: string, appId: string, name: string, lifecycleState: string, data?: Record<string, unknown>): Promise<string | null> {
     const pending = pushPendingView(appId, name);
     markActivityOpenStart(appId);
     try {
@@ -2053,7 +2131,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         headers: data ? { 'Content-Type': 'application/json' } : undefined,
         body:    data ? JSON.stringify(data) : undefined,
       });
-      if (!res.ok) { console.error(`Failed to open activity on ${instanceId}`, await res.text()); pending.drop(); return; }
+      if (!res.ok) { console.error(`Failed to open activity on ${instanceId}`, await res.text()); pending.drop(); return null; }
       const { activityId, activity } = await res.json() as { activityId: string; activity: { path: string; title?: string; minimizable?: boolean } };
       // Same gating as launchApp's activity branch — see comment there.
       const manifest = await getManifest(appId).catch(() => null);
@@ -2062,9 +2140,11 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       pendingAutoFocusViewIds.add(real.viewId);
       markLaunchedHere(real.viewId);
       pending.replaceWith(real);
+      return activityId;
     } catch (err) {
       console.error('[shell] openActivityOnInstance failed', err);
       pending.drop();
+      return null;
     } finally {
       markActivityOpenEnd(appId);
     }
@@ -2574,6 +2654,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const toLayoutView = (v: AppView, isMin: boolean): LayoutViewInfo => ({
       viewId: v.viewId, appId: v.appId, title: v.title,
       userLabel: windowNames.get(v.viewId), minimized: isMin, isFocused: v.isFocused,
+      sizeLimits: sizeLimitsOf(v),
     });
     const visibleInfo = visible.map((v) => toLayoutView(v, false));
     restoreMaximized(new Set(visible.map((v) => v.viewId)));
