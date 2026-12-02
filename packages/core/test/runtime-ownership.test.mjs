@@ -18,6 +18,10 @@ import {
 } from '../dist/runtimes/container/ownership.js';
 import { OWN, OTHER, SELF, daemon, recordingDocker } from './ari-conformance/ownership-fixture.mjs';
 import * as names from '../dist/runtimes/container/names.js';
+import { readRespawnRecord, writeRespawnRecord } from '../dist/runtimes/respawn.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const resolverOn = (d, opts = {}) => {
   const r = recordingDocker(d);
@@ -293,11 +297,34 @@ test('D121 inventory: owned and foreign are listed, untouched; the GC dry run is
   assert.deepEqual(inv.gc.items.map((i) => i.name).sort(), ['aura-1a2b3c4d-inst-io.x.app-2', 'aura-io.x.app-2', 'aura-io.x.app-2--db']);
 });
 
+/** The respawn record's bytes as the kernel's own writer produces them (no hand-made shape: the field names are the contract). */
+function respawnRecordAsWritten(entries, junk = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'd121-respawn-'));
+  try {
+    assert.equal(writeRespawnRecord(dir, { v: 1, entries }), true);
+    const r = JSON.parse(readFileSync(join(dir, 'aura', 'runtime-respawn.json'), 'utf8'));
+    assert.deepEqual(readRespawnRecord(dir).entries, entries, 'the kernel reads back what it wrote');
+    return JSON.stringify({ ...r, entries: [...r.entries, ...junk] });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('D121 persisted evidence: the restart record names instances by formerInstanceId (the kernel\'s field); the old instanceId read found nothing', () => {
+  const rec = respawnRecordAsWritten([{ installationId: null, appId: 'io.r', formerInstanceId: 'io.r.app-9', state: 'started', owner: 'u-2' }]);
+  const only = (text) => persistedEvidence('/d', { readdir: () => [], read: (f) => { if (f === '/d/aura/runtime-respawn.json') return text; throw new Error('ENOENT'); } });
+  const ev = only(rec);
+  assert.deepEqual(ev.instanceIds, ['io.r.app-9'], 'an instance known only from the restart record is evidenced');
+  assert.deepEqual(ev.instanceSources['io.r.app-9'], ['respawn-record']);
+  // A field the kernel never writes is no evidence (fail closed: never guessed from another shape).
+  assert.deepEqual(only(JSON.stringify({ v: 1, entries: [{ instanceId: 'io.r.app-9', appId: 'io.r' }] })).instanceIds, []);
+  assert.deepEqual(only(JSON.stringify({ v: 1, entries: 'x' })).instanceIds, []);
+});
+
 test('D121 persisted evidence: runtime dirs, warm pool, respawn record, homes; system dirs and junk ignored; read only', () => {
   const files = {
     '/d/aura/warm-pool.json': JSON.stringify(['io.x.app-2', '../etc']),
     '/d/aura/warm-pool-homes.json': JSON.stringify({ 'io.x.app-2': 'default', 'io.x.app-3': '' }),
-    '/d/aura/runtime-respawn.json': JSON.stringify({ v: 1, entries: [{ instanceId: 'io.p.app-1', appId: 'io.p' }, { instanceId: 7 }] }),
+    // The record exactly as the kernel writes it (runtimes/respawn.ts writeRespawnRecord), plus junk entries.
+    '/d/aura/runtime-respawn.json': respawnRecordAsWritten([{ installationId: null, appId: 'io.p', formerInstanceId: 'io.p.app-1', state: 'started' }], [{ formerInstanceId: 7 }, null]),
   };
   const dirs = { '/d/aura/runtime': ['io.x.app-1', 'io.x.app-1--db', 'session-broker', 'migration-d121'], '/d/aura/home': ['default', 'u-2', '.hidden'] };
   const ev = persistedEvidence('/d/', { readdir: (d) => dirs[d] ?? [], read: (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; } });
