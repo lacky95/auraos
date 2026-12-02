@@ -8,5 +8,11 @@
  */
 export const AUTH_KV_PREFIXES = ['usersess:', 'grant:', 'apikey:', 'audit:admin', 'user:policy:password'] as const;
 
+/** A grant record's key shape (GrantStore), as the D64 options registry names it. */
+export const GRANT_KEY_DOC = 'grant:<subjectKind>:<subjectId>';
+
+/** The audit target of one grant (`grant:<subjectId>:<permission>`), for whoever audits a grant's lifecycle. */
+export const grantAuditTarget = (subjectId: string, permission: string): string => `grant:${subjectId}:${permission}`;
+
 /** The password policy record (`passwordPolicy.ts`); named by the D64 options registry. */
 export const PASSWORD_POLICY_KEY = 'user:policy:password';

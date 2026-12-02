@@ -31,6 +31,7 @@ import {
   MAX_APP_HOST_SLOT, appHostNameForSlot, isValidHostName, proposeAppHostName,
 } from '../types/hostRules.js';
 import { OPERATIONAL_STATES, SETUP_STEPS, type InstallationSetupSummary } from '../setup/contracts.js';
+import { APP_MANIFEST_HOSTS_KEY } from './keys.js';
 
 export const APP_HOST_PREFIX = 'apphost:';
 /** The alpha's one user (D19). */
@@ -41,7 +42,7 @@ const bindKey = (appId: string, scope: string, userId: string) => `apphost:bind:
 const appKey = (appId: string) => `apphost:app:${appId}`;
 const hostsKey = (id: string) => `apphost:hosts:${id}`;
 const labelKey = (label: string) => `apphost:label:${label}`;
-const MANIFEST_HOSTS_KEY = 'apphost:manifest-hosts';
+const MANIFEST_HOSTS_KEY = APP_MANIFEST_HOSTS_KEY;
 const embedKey = (target: string, consumer: string) => `apphost:embed:${target}:${consumer}`;
 const embedsKey = (id: string) => `apphost:embeds:${id}`;
 

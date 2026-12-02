@@ -436,7 +436,7 @@ export async function writeInterfaceGrant(
     tools, expiresAt, approval: record.id,
   });
   await audit(deps, {
-    by, action: 'interface.grant.granted', target: `grant:${ask.consumer}:${permission}`, outcome: 'ok',
+    by, action: 'interface.grant.granted', target: core.grantAuditTarget(ask.consumer, permission), outcome: 'ok',
     detail: {
       consumer: ask.consumer, consumerInstallation: ask.consumerInstallationId,
       provider: ask.provider, providerInstallation: ask.providerInstallationId, interface: ask.interface,
@@ -465,14 +465,14 @@ export async function sweepInterfaceGrants(deps: SweeperDeps): Promise<{ expired
   const expired = await deps.grants.expireDue();
   for (const g of expired) {
     await audit(deps, {
-      by: { kind: 'system' }, action: 'interface.grant.expired', target: `grant:${g.subject.id}:${g.permission}`, outcome: 'ok',
+      by: { kind: 'system' }, action: 'interface.grant.expired', target: core.grantAuditTarget(g.subject.id, g.permission), outcome: 'ok',
       detail: { consumer: g.subject.id, permission: g.permission, expiresAt: expiryText(g.expiresAt), ...(g.scope.kind === 'user' ? { user: g.scope.id } : {}) },
     });
   }
   const revoked = await deps.grants.revokeMatching((g) => !!g.interface && !!core.parseInterfaceUsePermission(g.permission) && !deps.installed(g.interface.provider));
   for (const g of revoked) {
     await audit(deps, {
-      by: { kind: 'system' }, action: 'interface.grant.revoked', target: `grant:${g.subject.id}:${g.permission}`, outcome: 'ok',
+      by: { kind: 'system' }, action: 'interface.grant.revoked', target: core.grantAuditTarget(g.subject.id, g.permission), outcome: 'ok',
       detail: { consumer: g.subject.id, permission: g.permission, reason: 'provider-removed' },
     });
   }

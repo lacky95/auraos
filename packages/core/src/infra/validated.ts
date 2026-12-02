@@ -17,7 +17,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { SealedPolicyRecord } from '../security/SealedPolicyRecord.js';
+import { SealedPolicyRecord } from '../security/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { dataRootOf } from './propagate.js';
 import { INFRA_DIR } from './types.js';

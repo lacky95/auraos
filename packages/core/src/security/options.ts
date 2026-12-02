@@ -43,8 +43,10 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PASSWORD_POLICY_KEY } from '../auth/keys.js';
-import { APP_INSTALLATION_KEY_DOC } from '../app-hosts/keys.js';
+import { GRANT_KEY_DOC, PASSWORD_POLICY_KEY } from '../auth/keys.js';
+import { APP_INSTALLATION_KEY_DOC, APP_MANIFEST_HOSTS_KEY } from '../app-hosts/keys.js';
+import { ENABLED_KEY } from '../catalog/keys.js';
+import { CONTEXT_PROTECTED_KEYS_INVARIANT, CONTEXT_PROTECTED_KEYS } from './contracts.js';
 
 export type SecurityOptionSource = 'policy' | 'env' | 'record' | 'file' | 'reserved' | 'fixed'
   /** D117: host-decided, read-only here; the value comes from `probe` (R4, D117.9). */
@@ -141,25 +143,7 @@ export const INTERFACE_GRANTS_OPTION = 'interface-grants';
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
 
-/**
- * D120 invariant: the Context key names a per-installation Context key grant
- * (`context.key:<KEY|PREFIX_*>`) never reaches. A wildcard never matches one,
- * and neither an exact grant nor a wildcard selector may name one: the
- * kernel's own env (`AURA_*`, `APP_*`, `OS_API_BASE`, the identity and the
- * process env a spawn sets) and loader/runtime hooks (`LD_*`, `NODE_OPTIONS`,
- * …). An entry ending in `_` is a prefix, every other entry one exact name.
- */
-export const CONTEXT_PROTECTED_KEYS_INVARIANT = 'inv.context-protected-keys';
-export const CONTEXT_PROTECTED_KEYS: readonly string[] = Object.freeze([
-  'AURA_', 'APP_', 'LD_', 'DOCKER_',
-  'OS_API_BASE', 'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'HOSTNAME', 'PWD', 'TERM', 'COLORTERM', 'LANG', 'LC_ALL',
-  'NODE_OPTIONS', 'NODE_PATH', 'NODE_ENV', 'PORT', 'TMPDIR',
-]);
-
-/** Whether a Context key name is protected (D120, `inv.context-protected-keys`). */
-export function isProtectedContextKey(key: string): boolean {
-  return CONTEXT_PROTECTED_KEYS.some((p) => (p.endsWith('_') ? key.startsWith(p) : key === p));
-}
+export { CONTEXT_PROTECTED_KEYS_INVARIANT, CONTEXT_PROTECTED_KEYS, isProtectedContextKey } from './contracts.js';
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
@@ -608,7 +592,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     id: 'grants.app', class: 'domain-policy', decisions: ['D117'], index: { service: 'GrantStore (auth)' },
     title: 'App permission grants',
     description: 'The permissions each app installation holds. A missing grant denies. Changed with `aura grant|revoke perms` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
-    type: 'record', default: null, source: 'record', record: 'grant:<subjectKind>:<subjectId>', restartRequired: false, change: 'fresh',
+    type: 'record', default: null, source: 'record', record: GRANT_KEY_DOC, restartRequired: false, change: 'fresh',
     since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
   },
   {
@@ -636,7 +620,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'set-type-review <app> on|off` (future permission app.type-review.set, D124). The kernel hands it to the start '
       + '(AURA_TERM_TYPE_REVIEW=1) after every value the app or its user controls; an invalid stored value means on. Off by '
       + 'default. Listed here; the installation record owns it (D117: indexed, never copied). Applies at the next start.',
-    type: 'record', default: null, source: 'record', record: 'apphost:install:<installationId> typeReview', restartRequired: true, change: 'fresh',
+    type: 'record', default: null, source: 'record', record: `${APP_INSTALLATION_KEY_DOC} typeReview`, restartRequired: true, change: 'fresh',
     since: '2026-11-30', phase: 'alpha (D117.8)',
   },
   {
@@ -664,14 +648,14 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     id: 'apphost.manifest-hosts', class: 'domain-policy', decisions: ['D117'], index: { service: 'AppHostRegistry (app-hosts)' },
     title: 'Manifest App Host names',
     description: 'The App Host names apps declare in their manifest and the owner accepted. Changed by the app\'s install or update approval. Listed here; the domain service owns the records (D117: indexed, never copied).',
-    type: 'record', default: null, source: 'record', record: 'apphost:manifest-hosts', restartRequired: false, change: 'fresh',
+    type: 'record', default: null, source: 'record', record: APP_MANIFEST_HOSTS_KEY, restartRequired: false, change: 'fresh',
     since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
   },
   {
     id: 'apps.enabled', class: 'domain-policy', decisions: ['D117'], index: { service: 'AppManager (app-manager)' },
     title: 'Enabled apps',
     description: 'Which installed apps are enabled. Changed with `aura enable|disable app` or in Settings. Listed here; the domain service owns the records (D117: indexed, never copied).',
-    type: 'record', default: null, source: 'record', record: 'os:app-enabled', restartRequired: false, change: 'fresh',
+    type: 'record', default: null, source: 'record', record: `${ENABLED_KEY.ns}:${ENABLED_KEY.key}`, restartRequired: false, change: 'fresh',
     since: '2026-11-30', phase: 'alpha (D117.1); index provider beta.1',
   },
 ].map((o) => Object.freeze(o as SecurityOption)));

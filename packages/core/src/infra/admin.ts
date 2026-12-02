@@ -19,7 +19,7 @@ import { dataRootOf, renderDigest } from './propagate.js';
 import { credentialResolver, systemKeyFor, type InfraCredential } from './credentials.js';
 import { reloadInfrastructure } from './kernel.js';
 import { noteValidatedInfra } from './validated.js';
-import { getAuthServices } from '../auth/services.js';
+import { getAuthServices } from '../auth/index.js';
 
 export class InfraAdminError extends Error {
   constructor(readonly code: 'invalid-config' | 'invalid-request' | 'no-such-ref' | 'policy-in-config', message: string, readonly errors: Array<{ path: string; message: string }> = []) {
