@@ -101,7 +101,8 @@ function fakeDocker() {
       }
       return ok();
     }
-    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running ? ok(JSON.stringify({ ok: true, waiting: [], systemId: SID })) : no(); }
+    // The new kernel's boot status (aura/boot/status.json), read with cat: a boot after the switch, ready, no services waiting.
+    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running && args[2] === 'cat' ? ok(JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', kernelReadyAt: '2100-01-01T00:00:01.000Z', services: {}, systemId: SID })) : no(); }
     if (a0 === 'run') {
       const mounts = {}; for (let i = 0; i < args.length; i++) if (args[i] === '--mount') { const m = Object.fromEntries(args[i + 1].split(',').map((p) => p.split('='))); mounts[m.target] = m.source; }
       const script = args.at(-1);
@@ -480,7 +481,6 @@ test('D121 O11 Developer layout: plan from the shell\'s compose labels and mount
   assert.equal(p.target.commit, C1);
   assert.equal(p.target.shellImage, `aura-${SCOPE}-shell:dev`);
   assert.equal(p.target.containerName, `aura-${SCOPE}-shell`);
-  assert.equal(p.target.osRoot, '/workspace/os');
   assert.deepEqual(p.target.env, {});
   // Not a Developer shell: a missing label or a /workspace that is not the checkout.
   assert.equal(developerSource({ Config: { Labels: {} }, Mounts: [] }), null);
@@ -514,7 +514,7 @@ test('D121 O11 Developer layout run: quiesce → checkout (ff, as the owner) →
   assert.equal(env, `AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\nAURA_SYSTEM_ID=${SID}\nAURA_SCOPE=${SCOPE}\nCOMPOSE_PROJECT_NAME=aura-${SCOPE}\n`);
   assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml build aura-base aura-os$/.test(l)));
   assert.ok(f.st.log.some((l) => /--project-directory .* up -d --no-build aura-os$/.test(l)));
-  assert.ok(f.st.log.some((l) => l.includes('/workspace/os/release/activate.mjs health')), 'health from the checkout\'s tooling');
+  assert.ok(f.st.log.some((l) => /^exec new\S* cat \/data\/aura\/boot\/status\.json$/.test(l)), 'health from the new kernel\'s boot status');
   assert.ok(f.st.images.get(DEVIMG).has(`aura-${SCOPE}-shell:dev`));
   assert.deepEqual(new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]), before, 'legacy data volume untouched');
   const nv = f.st.volumes.get(`aura-${SCOPE}-app-data`);
@@ -727,4 +727,25 @@ test('D121 O11 the real ops run docker and sh from / (release-ctl.sh removed the
   assert.equal(r.status, 0, out.stderr);
   assert.equal(r.stdout.trim(), '/');
   assert.equal(typeof dockerOps().sh, 'function');
+});
+
+test('D121 O11 R-a after a failed first boot: workloads the new kernel already started go first, then the networks; R-a finishes', async () => {
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  // The new kernel starts a workload during its boot, then its health never turns ok.
+  const real = f.ops.docker;
+  f.ops.docker = (a, o) => {
+    if (a[0] === 'exec') {
+      if (![...f.st.containers.values()].some((x) => x.labels['aura.kind'] === 'instance' && x.id.startsWith('early'))) f.c('early1', `aura-${SCOPE}-early`, { labels: { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': 'io.x.a' } });
+      return { status: 0, stdout: JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', error: 'boot refused' }), stderr: '' };
+    }
+    return real(a, o);
+  };
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), /boot refused/);
+  f.ops.docker = real;
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.equal(f.st.containers.has('early1'), false, 'the early workload removed');
+  assert.equal(f.st.containers.get('shell0').running, true);
+  assert.deepEqual([...f.st.networks.keys()].filter((n) => n.startsWith(`aura-${SCOPE}`)), [], 'no network of the new project left');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
 });
