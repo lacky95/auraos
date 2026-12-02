@@ -269,6 +269,23 @@ test('protected targets and non-delegable rules: refused for the consumer, whate
   await no(`/api/proxy/${SHELL}/api/mcp/shell`, '/api/proxy/[id]/[...path]', { id: SHELL, path: 'api/mcp/shell' });
 });
 
+test('a protected provider (the Webviewer, manifest-derived) is a protected target too; a user-scope copy is not', async () => {
+  const env = live();
+  const WV = 'com.aura.webviewer';
+  env.w.manifests[WV] = { id: WV, provides: [{ name: 'mcp', kind: 'http/mcp', address: '/api/mcp', delegation: { never: [] } }], consumes: [] };
+  env.w.scopes[WV] = 'system';
+  env.w.instances[`${WV}-1`] = { appId: WV, instanceId: `${WV}-1`, owner: 'default', sandbox: 'container' };
+  const base = env.w.mgr.getActivity;
+  env.w.mgr.getActivity = (id: string) => (id === 'act-wv' ? { appId: WV, parentInstanceId: `${WV}-1` } : base(id));
+  const who = await delegated(env);
+  const status = (path: string, route: string, params: Record<string, string>) => refusedAs(env.w, who, path, route, params);
+  assert.equal(await status(`/api/apps/${WV}/start`, '/api/apps/[id]/start', { id: WV }), 403, 'start the Webviewer');
+  assert.equal(await status('/api/activities/act-wv/close', '/api/activities/[activityId]/close', { activityId: 'act-wv' }), 403, 'close its window');
+  assert.equal(await status('/api/activities/act-other/close', '/api/activities/[activityId]/close', { activityId: 'act-other' }), null, 'an ordinary window still');
+  env.w.scopes[WV] = 'user';
+  assert.equal(await status(`/api/apps/${WV}/start`, '/api/apps/[id]/start', { id: WV }), null, 'a user copy is an ordinary app');
+});
+
 test('the delegable set is exactly the reviewed list (adding one is a reviewed change)', () => {
   const found: string[] = [];
   for (const [route, entry] of Object.entries(ROUTE_ACCESS_MANIFEST.routes)) {

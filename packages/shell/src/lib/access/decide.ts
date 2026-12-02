@@ -372,9 +372,10 @@ const NOT_DELEGABLE_TARGETS: ReadonlySet<AccessTarget> = new Set([...OWNER_AGENT
  * the activity's or the app id's app), never the request's words. A named
  * instance or activity the kernel can't place is refused too.
  */
-function protectedTarget(rule: AccessRule, resource: PolicyResource): boolean {
-  // OWNER_UPSTREAM_APPS: the owner agents and (IR-3) the Console, whose collected logs are the owner's.
-  if (resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId)) return true;
+function protectedTarget(rule: AccessRule, resource: PolicyResource, deps: DecideDeps): boolean {
+  // OWNER_UPSTREAM_APPS: the owner agents and (IR-3) the Console, whose collected logs are the owner's;
+  // a protected provider (owner 2026-12-02 §2, the same rule as its upstream): its windows and instances too.
+  if (resource.appId && (OWNER_UPSTREAM_APPS.has(resource.appId) || deps.protectedProvider?.(resource.appId) === true)) return true;
   if (resource.instanceId !== undefined && !resource.appId) return true;
   return (rule.target === 'instance' || rule.target === 'activity' || rule.target === 'sidecar') && !resource.instanceId;
 }
@@ -390,12 +391,12 @@ async function matchDelegated(
   const refused = { granted: null, failure: 'not-delegable' as AccessReason };
   if (input.auth.via !== 'relay-delegation' || p.sidecar || !p.delegation) return refused;
   if (rule.allow.includes('owner') && rule.delegable === true && !NOT_DELEGABLE_TARGETS.has(rule.target)
-    && !protectedTarget(rule, input.resource) && deps.trustedProvider?.(p.delegation.provider) === true) {
+    && !protectedTarget(rule, input.resource, deps) && deps.trustedProvider?.(p.delegation.provider) === true) {
     return { granted: 'delegated', failure: 'not-delegable' };
   }
   // The consumer's own declared and granted permissions, strict: what it could do directly anyway
   // (a rule without permissions: any verified app, the consumer included; its handler acts on the caller's own).
-  if (rule.allow.includes('app-permission') && !protectedTarget(rule, input.resource)) {
+  if (rule.allow.includes('app-permission') && !protectedTarget(rule, input.resource, deps)) {
     const held = await checkPermissions(deps, p, rule.permissions ?? [], true);
     if (held.ok) return { granted: 'app-permission', failure: 'not-delegable' };
     return { granted: null, failure: 'missing-permission', ...(held.refused ? { facts: { ...held.refused, holder: 'caller' as const } } : {}) };
