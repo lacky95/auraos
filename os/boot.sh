@@ -131,7 +131,21 @@ else
   infra_links off
   rm -f /etc/aura/infra
 fi
-run sh -c '[ -z "$1" ] || export NPM_CONFIG_USERCONFIG="$1"; exec pnpm install' boot-install "$INFRA_NPMRC" \
+# D121: the install uses the installation's ONE pnpm store on the data volume, the one the release builder fills
+# (os/release/layout.mjs aura/pnpm-store, with pnpm's metadata cache in it), and prefers it over the registry: a
+# switch's first boot (a new, copied node_modules volume) or any boot installs a staged release's dependencies
+# without the network, and only what the store lacks is fetched. A node_modules installed from another store is
+# reinstalled from this one once: its contents go first (it is a volume mount point, which pnpm's own purge cannot
+# remove), the workspace packages' links pnpm replaces itself (confirmModulesPurge=false: no prompt at boot).
+BOOT_PNPM_STORE=/data/aura/pnpm-store
+mkdir -p "$BOOT_PNPM_STORE"
+if [ -f /workspace/node_modules/.modules.yaml ] && ! grep -Eq "storeDir\"?: \"?$BOOT_PNPM_STORE/" /workspace/node_modules/.modules.yaml; then
+  echo "[aura] boot: node_modules came from another pnpm store: reinstalling it from $BOOT_PNPM_STORE" | tee -a "$LOG"
+  find /workspace/node_modules -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+fi
+run env pnpm_config_store_dir="$BOOT_PNPM_STORE" pnpm_config_cache_dir="$BOOT_PNPM_STORE/metadata-cache" \
+  pnpm_config_prefer_offline=true pnpm_config_confirm_modules_purge=false \
+  sh -c '[ -z "$1" ] || export NPM_CONFIG_USERCONFIG="$1"; exec pnpm install' boot-install "$INFRA_NPMRC" \
   || echo '[aura] pnpm install exited non-zero (likely ERR_PNPM_IGNORED_BUILDS) — continuing' | tee -a "$LOG"
 
 phase building

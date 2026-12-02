@@ -6,12 +6,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEV_STEPS, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName,
+  holderContainerGone,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
@@ -774,4 +776,44 @@ test('D121 O11 R-a after a failed first boot: workloads the new kernel already s
   assert.equal(f.st.containers.get('shell0').running, true);
   assert.deepEqual([...f.st.networks.keys()].filter((n) => n.startsWith(`aura-${SCOPE}`)), [], 'no network of the new project left');
   rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
+test('os/boot.sh: the install uses the data volume\'s store and metadata cache, prefers it offline; a node_modules of another store is emptied first', () => {
+  const boot = readFileSync(join(import.meta.dirname, '..', '..', '..', 'os', 'boot.sh'), 'utf8');
+  const start = boot.indexOf('BOOT_PNPM_STORE=/data/aura/pnpm-store');
+  const end = boot.indexOf("  || echo '[aura] pnpm install exited non-zero", start);
+  assert.ok(start > 0 && end > start, 'the install block');
+  const dir = mkdtempSync(join(tmpdir(), 'boot-store-'));
+  const block = boot.slice(start, end).replaceAll('/data/aura/pnpm-store', `${dir}/data/aura/pnpm-store`).replaceAll('/workspace/node_modules', `${dir}/nm`);
+  // `run` records the command it was given instead of installing
+  const script = `LOG=${dir}/log; INFRA_NPMRC=; run() { printf '%s\\n' "$@" > ${dir}/run; }\n${block}\n`;
+  const sh = (files) => {
+    rmSync(join(dir, 'nm'), { recursive: true, force: true }); mkdirSync(join(dir, 'nm', 'pkg'), { recursive: true });
+    for (const [f, c] of Object.entries(files)) writeFileSync(join(dir, 'nm', f), c);
+    execFileSync('sh', ['-c', script]);
+    return { left: readdirSync(join(dir, 'nm')).sort(), run: readFileSync(join(dir, 'run'), 'utf8').split('\n') };
+  };
+  const foreign = sh({ '.modules.yaml': '{\n  "storeDir": "/workspace/.pnpm-store/v11"\n}\n' });
+  assert.deepEqual(foreign.left, [], 'another store: the mount point is emptied (never removed)');
+  const own = sh({ '.modules.yaml': `{\n  "storeDir": "${dir}/data/aura/pnpm-store/v11"\n}\n` });
+  assert.deepEqual(own.left, ['.modules.yaml', 'pkg'], 'its own store: kept');
+  assert.deepEqual(sh({}).left, ['pkg'], 'no install record: nothing removed');
+  for (const e of [`pnpm_config_store_dir=${dir}/data/aura/pnpm-store`, `pnpm_config_cache_dir=${dir}/data/aura/pnpm-store/metadata-cache`,
+    'pnpm_config_prefer_offline=true', 'pnpm_config_confirm_modules_purge=false']) assert.ok(own.run.includes(e), e);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 resume after a kill: the killed job\'s lock holder is proved gone by Docker (absent or stopped container), never a live one', async () => {
+  const C = 'c'.repeat(64);
+  const ops = (r) => ({ docker: async (args) => { assert.deepEqual(args.slice(0, 4), ['container', 'inspect', '-f', '{{.State.Running}}']); return r; } });
+  const self = { bootId: 'b', container: 'd'.repeat(64) };
+  const h = { jobId: 'j', at: 1, container: C };
+  assert.equal(await holderContainerGone(ops({ status: 1, stdout: '', stderr: 'Error: No such container: ' + C }), h, self), true, 'removed');
+  assert.equal(await holderContainerGone(ops({ status: 0, stdout: 'false\n', stderr: '' }), h, self), true, 'stopped (docker kill)');
+  assert.equal(await holderContainerGone(ops({ status: 0, stdout: 'true\n', stderr: '' }), h, self), false, 'running: never released');
+  assert.equal(await holderContainerGone(ops({ status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }), h, self), false, 'unknown: not proved');
+  const never = { docker: async () => { throw new Error('not asked'); } };
+  assert.equal(await holderContainerGone(never, { ...h, container: self.container }, self), false, 'its own container: the pid rule decides');
+  assert.equal(await holderContainerGone(never, { jobId: 'j', at: 1 }, self), false, 'an older holder without a container');
+  assert.equal(await holderContainerGone(never, { ...h, container: 'x' }, self), false, 'not a container id');
 });
