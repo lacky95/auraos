@@ -15,4 +15,5 @@ OS settings — themes, workspaces, general preferences. UI over the OS KV (no l
 
 - An Astro app on the default app path (`auraAppIntegration()`, SDK lifecycle factories).
 - Built-in apps are read-only on an installed AuraOS; they change only in the AuraOS repo, on a branch.
+- **About** (`src/pages/about.astro`): the **Host system** block reads the machine through `osClient.asi` (ASI, ADR 0043; manifest permission `asi.os.read`) and says "not available" without a native host; the **AuraOS container** block is `/api/os/about` (the container, not the host).
 - No test suite of its own yet; add one as `scripts.test` in `package.json` and name it here.
