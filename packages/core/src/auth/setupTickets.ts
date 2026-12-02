@@ -16,6 +16,18 @@
  * `aura approve <id>`): the CLI creates it and presents it at once over HTTP,
  * which only a process that can write this directory can do. The host CLI
  * also identifies each of its API requests this way (`operatorRequestSubject`).
+ *
+ * The audit trail gets one `auth.ticket-created` entry per ticket, except for
+ * the host CLI's plain read requests (`access: 'read'`: an HTTP GET or HEAD,
+ * no upgrade): those change nothing, carry no operation in the trail anyway
+ * (the subject is a hash), and under load were most of the trail. They are
+ * folded into one entry per window with a count and the first and last time
+ * (`drainCreatedEvents` with `fold`); their event files stay on disk until
+ * that entry is written, so a restart loses none. Every other ticket (setup,
+ * reset, `approve:`, `nexus.install:`, a request that writes, an exec session,
+ * an event without `access`) keeps its own entry, and every privileged change
+ * an operator request makes is audited by its own route with the operator as
+ * actor (D124).
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -52,6 +64,24 @@ export interface SetupTicketEvent {
   username?: string;
   userId?: string;
   subject?: string;
+  /** `read`: a host CLI request ticket for a plain GET or HEAD (folded in the audit, see above). */
+  access?: 'read';
+}
+
+/** One audit window of folded read-request tickets. */
+export interface FoldedTicketEvents {
+  count: number;
+  firstAt: number;
+  lastAt: number;
+}
+
+/** How long read-request tickets are folded into one audit entry, and the most one entry folds. */
+export const TICKET_READ_FOLD_WINDOW_MS = 60_000;
+export const TICKET_READ_FOLD_MAX = 1000;
+
+/** A host CLI read-request ticket: folded in the audit. Anything else is audited on its own. */
+export function isFoldedTicketEvent(e: SetupTicketEvent): boolean {
+  return e.purpose === 'operator' && e.access === 'read' && typeof e.subject === 'string' && e.subject.startsWith('request:');
 }
 
 export function defaultSetupTicketDir(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): string {
@@ -121,13 +151,14 @@ export function removeSetupTickets(dataDir: string): number {
  */
 export function createSetupTicket(
   dataDir: string,
-  input: { purpose: SetupTicketPurpose; username?: string; userId?: string; subject?: string },
+  input: { purpose: SetupTicketPurpose; username?: string; userId?: string; subject?: string; access?: 'read' },
   now: () => number = Date.now,
 ): { code: string; expiresAt: number } {
   if (!PURPOSES.has(input.purpose)) throw new Error('invalid ticket purpose');
   if ((input.purpose === 'operator') !== (input.subject !== undefined)) throw new Error('an operator ticket, and only one, names a subject');
   if (input.subject !== undefined && !SUBJECT_RE.test(input.subject)) throw new Error('invalid ticket subject');
   if (input.userId !== undefined && (input.purpose !== 'reset' || !USER_ID_RE.test(input.userId))) throw new Error('only a reset ticket is bound to a user id');
+  if (input.access !== undefined && (input.access !== 'read' || !input.subject?.startsWith('request:'))) throw new Error('only a request ticket is marked read');
   const dir = defaultSetupTicketDir(dataDir);
   mkdirSync(join(dir, 'events'), { recursive: true, mode: 0o700 });
 
@@ -146,7 +177,7 @@ export function createSetupTicket(
   const userId = input.userId !== undefined ? { userId: input.userId } : {};
   const ticket: SetupTicket = { sha256: hashCode(code), purpose: input.purpose, expiresAt, ...username, ...userId, ...subject };
   writePrivate(join(dir, `${ticket.sha256}.json`), ticket);
-  const event: SetupTicketEvent = { at, purpose: input.purpose, ...username, ...userId, ...subject };
+  const event: SetupTicketEvent = { at, purpose: input.purpose, ...username, ...userId, ...subject, ...(input.access ? { access: input.access } : {}) };
   writePrivate(join(dir, 'events', `${at}-${randomBytes(4).toString('hex')}.json`), event);
   return { code: code.replace(/(.{5})(?=.)/g, '$1-'), expiresAt };
 }
@@ -210,8 +241,17 @@ export class FileSetupTickets implements SetupTickets {
   /**
    * Pass each pending creation event to `record`, oldest first. An event is
    * removed only after `record` succeeds, so a failed audit write is retried.
+   *
+   * With `fold`, read-request events (`isFoldedTicketEvent`) are not passed
+   * one by one: `fold.record` gets one summary per window of `windowMs` from
+   * the oldest pending one (at most `max` events each), once that window is
+   * over; only then are its files removed, so an unwritten window stays on
+   * disk for the next drain. Returns how many events were audited.
    */
-  async drainCreatedEvents(record: (e: SetupTicketEvent) => Promise<void>): Promise<number> {
+  async drainCreatedEvents(
+    record: (e: SetupTicketEvent) => Promise<void>,
+    fold?: { record: (f: FoldedTicketEvents) => Promise<void>; windowMs?: number; max?: number },
+  ): Promise<number> {
     if (this.draining) return 0;
     this.draining = true;
     let done = 0;
@@ -220,14 +260,35 @@ export class FileSetupTickets implements SetupTickets {
       let names: string[];
       try { names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); }
       catch { return 0; }
+      const folded: Array<{ file: string; at: number }> = [];
       for (const name of names) {
         const file = join(dir, name);
         let event: SetupTicketEvent;
         try { event = JSON.parse(readFileSync(file, 'utf-8')) as SetupTicketEvent; }
         catch { rmSync(file, { force: true }); continue; }
+        if (fold && isFoldedTicketEvent(event) && Number.isFinite(event.at)) { folded.push({ file, at: event.at }); continue; }
         await record(event);
         rmSync(file, { force: true });
         done++;
+      }
+      if (fold) {
+        // Windows from the oldest pending event on; a window is written once it is
+        // over (a later event lies beyond it, or `windowMs` has passed) or full.
+        const windowMs = fold.windowMs ?? TICKET_READ_FOLD_WINDOW_MS;
+        const max = fold.max ?? TICKET_READ_FOLD_MAX;
+        folded.sort((a, b) => a.at - b.at);
+        let i = 0;
+        while (i < folded.length) {
+          const firstAt = folded[i]!.at;
+          let j = i;
+          while (j < folded.length && j - i < max && folded[j]!.at < firstAt + windowMs) j++;
+          const over = j < folded.length || this.now() - firstAt >= windowMs || j - i >= max;
+          if (!over) break;
+          await fold.record({ count: j - i, firstAt, lastAt: folded[j - 1]!.at });
+          for (let k = i; k < j; k++) rmSync(folded[k]!.file, { force: true });
+          done += j - i;
+          i = j;
+        }
       }
       return done;
     } finally {

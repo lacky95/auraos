@@ -19,7 +19,7 @@ import { Authorizer } from '../auth/Authorizer.js';
 import { GrantStore } from '../auth/GrantStore.js';
 import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { LoginSessionStore, loginSessionKey } from '../auth/LoginSessionStore.js';
-import { defaultSetupTicketDir, FileSetupTickets } from '../auth/setupTickets.js';
+import { defaultSetupTicketDir, FileSetupTickets, TICKET_READ_FOLD_WINDOW_MS } from '../auth/setupTickets.js';
 import { ValkeyUserStore } from '../auth/ValkeyUserStore.js';
 import {
   AUTH_SERVICES_VERSION, getAuthServices, installAuthServicesFactory, isCurrentAuthServices, migrateIdentityRecords, pinAuthServices,
@@ -137,6 +137,8 @@ export function createAuthServices(): AuthServices {
     },
   });
   // The CLI creates tickets without Valkey, so the shell audits them from their event files.
+  // The host CLI's plain read requests are folded: one entry per window with a count
+  // (setupTickets.ts); every other ticket keeps its own entry.
   const auditCreatedTickets = async () => {
     await setupTickets.drainCreatedEvents(async (e) => {
       // By id (C6): the CLI names a reset's account by username, resolved here; the name stays in detail.
@@ -146,6 +148,13 @@ export function createAuthServices(): AuthServices {
         ...(userId ? { target: `user:${userId}` } : {}),
         detail: { purpose: e.purpose, createdAt: e.at, ...(e.username ? { username: e.username } : {}) },
       });
+    }, {
+      record: async (f) => {
+        await audit.record({
+          by: operatorAttribution(), action: IDENTITY_AUDIT_ACTIONS.ticketCreated,
+          detail: { purpose: 'operator', access: 'read', aggregated: 'read-requests', count: f.count, firstAt: f.firstAt, lastAt: f.lastAt },
+        });
+      },
     });
   };
   const setupTickets: FileSetupTickets = new FileSetupTickets({ dir: defaultSetupTicketDir(), beforeClaim: auditCreatedTickets });
@@ -195,6 +204,12 @@ export function createAuthServices(): AuthServices {
       .catch((err) => console.warn(`[auth] ending revoked screens failed: ${(err as Error).message}`));
   });
   void auditCreatedTickets().catch((err) => console.warn(`[auth] ticket audit failed: ${(err as Error).message}`));
+  // A folded window is also written when no further ticket is claimed (unref'd; ends with a replaced singleton).
+  const ticketAuditTimer = setInterval(() => {
+    if (!isCurrentAuthServices(svc)) { clearInterval(ticketAuditTimer); return; }
+    void auditCreatedTickets().catch((err) => console.warn(`[auth] ticket audit failed: ${(err as Error).message}`));
+  }, TICKET_READ_FOLD_WINDOW_MS);
+  (ticketAuditTimer as { unref?: () => void }).unref?.();
   // I.2 / stream I: v1 → v2 owner record, the username index, the accounts' Linux identities (once, idempotent).
   void migrateIdentityRecords(svc);
   // D117.5 (RQ1): an existing installation (an owner, no initialization marker) gets its initial sealed security

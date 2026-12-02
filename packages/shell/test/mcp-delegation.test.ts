@@ -798,6 +798,13 @@ test('the owner read API: GET /api/admin/audit takes stream admin (default) or i
   const r = await GET({ url, request: new Request(url) } as unknown as Parameters<typeof GET>[0]) as Response;
   assert.equal(r.status, 400);
   assert.equal(((await r.json()) as any).error, 'unknown-stream');
+  // The server-side filters (action, actor) take only names as the trail writes them.
+  for (const q of ['action=vault.read%20x', 'action=' + Array.from({ length: 21 }, (_, i) => `a${i}`).join(','), 'actor=user:%2Fdefault', 'action=a{b}']) {
+    const u = new URL(`http://shell/api/admin/audit?${q}`);
+    const f = await GET({ url: u, request: new Request(u) } as unknown as Parameters<typeof GET>[0]) as Response;
+    assert.equal(f.status, 400, q);
+    assert.equal(((await f.json()) as any).error, 'invalid-filter', q);
+  }
   // Who may read it is ownerAction's (an owner view), unchanged and covered by its own tests.
 });
 

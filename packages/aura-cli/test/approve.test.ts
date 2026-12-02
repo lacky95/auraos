@@ -14,7 +14,7 @@ import { Command } from 'commander';
 import { defaultSetupTicketDir, FileSetupTickets, operatorRequestSubject } from '@aura/core/setup-tickets';
 import { installWithChoices } from '../src/commands/nexus.js';
 import { choiceOf, registerApprove } from '../src/commands/approve.js';
-import { shellFetch } from '../src/lib/identity.js';
+import { shellFetch, shellIdentity } from '../src/lib/identity.js';
 
 const ENV = ['AURA_SHELL_URL', 'OS_API_BASE', 'AURA_OS_URL', 'AURA_INSTANCE_TOKEN', 'APP_INSTANCE_ID', 'AURA_INSTANCE_ID', 'AURA_ADMIN_SESSION', 'AURA_ADMIN_CREDENTIAL'];
 const ID = 'apr_AAAAAAAAAAAAAAAAAAAAAA';
@@ -188,6 +188,13 @@ test('on the host: each call to its own shell carries a one-time operator ticket
   assert.equal((await tickets.claim(get!.operator!, 'operator'))?.subject, operatorRequestSubject('GET', '/api/apps'));
   assert.equal((await tickets.claim(post!.operator!, 'operator'))?.subject, operatorRequestSubject('POST', '/api/nexus/install'));
   assert.equal(await tickets.claim(get!.operator!, 'operator'), null, 'used up');
+  // The audit folds only plain reads (GET/HEAD over HTTP); the exec session's GET upgrade and every write keep their own entry.
+  shellIdentity('/api/instances/i-1/session', 'GET', 'self');
+  const access = new Map<string | undefined, string>();
+  await tickets.drainCreatedEvents(async (e) => { access.set(e.subject, e.access ?? '-'); });
+  assert.equal(access.get(operatorRequestSubject('GET', '/api/apps')), 'read');
+  assert.equal(access.get(operatorRequestSubject('POST', '/api/nexus/install')), '-');
+  assert.equal(access.get(operatorRequestSubject('GET', '/api/instances/i-1/session')), '-');
 });
 
 test('in a sandbox, or to another shell, no operator ticket is made', async () => {

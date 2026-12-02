@@ -300,6 +300,8 @@ export function registerAdmin(program: Command): void {
     .option('--consumer <app>', 'interface: only calls of this app')
     .option('--provider <app>', 'interface: only calls to this provider (<app> or <app>/<interface>)')
     .option('--tool <name>', 'interface: only calls of this tool')
+    .option('--action <names>', 'only entries with this action (comma list), searched through the whole trail')
+    .option('--actor <who>', 'only entries of this actor (user:<id>, operator, system), searched through the whole trail')
     .option('--before <id>', 'older entries: start before this entry id')
     .action(auditCmd);
 
@@ -315,7 +317,7 @@ export function registerAdmin(program: Command): void {
 interface AuditEntryDto { id?: string; at: number; actor: string; action: string; target?: string; outcome: string; detail?: Record<string, unknown> }
 interface AuditRetentionDto { key: string; cap: number; written: number; retained: number; trimmed: number; oldest: string | null }
 
-export interface AuditOpts { limit: string; stream?: string; consumer?: string; provider?: string; tool?: string; before?: string }
+export interface AuditOpts { limit: string; stream?: string; consumer?: string; provider?: string; tool?: string; action?: string; actor?: string; before?: string }
 
 /** Whether an interface-call entry matches the filters (consumer, provider or provider/interface, tool). */
 export function auditMatches(e: AuditEntryDto, o: Pick<AuditOpts, 'consumer' | 'provider' | 'tool'>): boolean {
@@ -330,7 +332,8 @@ export function auditMatches(e: AuditEntryDto, o: Pick<AuditOpts, 'consumer' | '
  * `interface`: every call and refusal through an interface grant, never its
  * arguments or results; the filters apply to the entries read (`-n`, up to
  * 1000; `--before` pages back), and the retention line says how many the cap
- * trimmed. Same API and view as Settings → Notifications & access → Audit.
+ * trimmed. `--action` / `--actor` (any stream) are searched by the shell
+ * through everything the stream holds. Same API and view as Settings → Notifications & access → Audit.
  */
 async function auditCmd(opts: AuditOpts): Promise<void> {
   const stream = opts.stream ?? 'admin';
@@ -339,6 +342,9 @@ async function auditCmd(opts: AuditOpts): Promise<void> {
   const q = new URLSearchParams({ limit: opts.limit });
   if (stream !== 'admin') q.set('stream', stream);
   if (opts.before) q.set('before', opts.before);
+  // Server-side: matches from the whole trail, not only the newest -n entries.
+  if (opts.action) q.set('action', opts.action);
+  if (opts.actor) q.set('actor', opts.actor);
   const r = await api.get<{ entries: AuditEntryDto[]; retention?: AuditRetentionDto; unwritten?: number }>(`/api/admin/audit?${q}`);
   const entries = stream === 'admin' ? r.entries : r.entries.filter((e) => auditMatches(e, opts));
   if (entries.length === 0) info(r.entries.length ? `none of the ${r.entries.length} entries read matches` : 'no audit entries');

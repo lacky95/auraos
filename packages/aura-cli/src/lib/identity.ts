@@ -168,11 +168,15 @@ export interface ShellFetchInit extends Omit<RequestInit, 'redirect'> {
  * and path and is used up by the shell; only a process that can write the
  * master's secrets directory can create one. Null when that fails.
  */
-function operatorIdentity(target: string, method: string): ResolvedIdentity | null {
+function operatorIdentity(target: string, method: string, plainHttp: boolean): ResolvedIdentity | null {
   if (inSandbox() || !isTrustedShellUrl(target)) return null;
+  // A plain HTTP GET or HEAD reads: its ticket is folded in the audit trail (setupTickets.ts).
+  // Anything else, the exec session's WebSocket upgrade included, keeps its own entry.
+  const read = plainHttp && (method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD');
   try {
     const { code } = createSetupTicket(process.env['AURA_DATA_DIR'] ?? '/data', {
       purpose: 'operator', subject: operatorRequestSubject(method, new URL(target).pathname),
+      ...(read ? { access: 'read' as const } : {}),
     });
     return { kind: 'operator', source: 'operator-ticket', headers: { 'X-Aura-Operator': code }, credentialed: true, trusted: true };
   } catch {
@@ -185,12 +189,14 @@ function operatorIdentity(target: string, method: string): ResolvedIdentity | nu
  * token if it may go there, else (on the host) a one-time operator ticket.
  * shellFetch and the exec bridge's WebSocket (lib/exec-client.ts) use it.
  */
-export function shellIdentity(path: string, method = 'GET', intent: IdentityIntent = 'self', instanceId?: string): ResolvedIdentity {
+export function shellIdentity(
+  path: string, method = 'GET', intent: IdentityIntent = 'self', instanceId?: string, opts: { plainHttp?: boolean } = {},
+): ResolvedIdentity {
   const url = shellUrl();
   const identity = resolveIdentity({ url, path, intent, ...(instanceId !== undefined ? { instanceId } : {}) });
   // Nothing else to send, and a call that may carry an identity: the host operator, if this is the host.
   if (identity.kind === 'none' && !identity.credentialed && intent !== 'anonymous' && !isProxyPath(`${url}${path}`)) {
-    return operatorIdentity(`${url}${path}`, method) ?? identity;
+    return operatorIdentity(`${url}${path}`, method, opts.plainHttp === true) ?? identity;
   }
   return identity;
 }
@@ -199,7 +205,7 @@ export function shellIdentity(path: string, method = 'GET', intent: IdentityInte
 export function shellFetch(path: string, init: ShellFetchInit = {}): Promise<Response> {
   const { intent = 'self', instanceId, headers, ...rest } = init;
   const url = shellUrl();
-  const identity = shellIdentity(path, rest.method ?? 'GET', intent, instanceId);
+  const identity = shellIdentity(path, rest.method ?? 'GET', intent, instanceId, { plainHttp: true });
   return fetch(`${url}${path}`, {
     ...rest,
     headers: { ...(headers as Record<string, string> | undefined), ...identity.headers },
