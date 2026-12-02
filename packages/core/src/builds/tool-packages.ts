@@ -1,15 +1,14 @@
 /**
  * Package trees — keeping a tool whole when it is a directory, not a file.
  *
- * The bug this exists to fix: Codex 0.172 locates itself through
+ * The bug this exists to fix: a CLI that locates itself through
  * `/proc/self/exe` and expects the rest of its npm platform package beside it
- * (`<exe>/../codex-package.json`, `codex-resources/bwrap`, `codex-path/rg`).
- * The capability store held only `bin/codex` and its `codex-code-mode-host`
- * sidecar, flat, so every sandbox ran a lone executable: the TUI refused to
- * start ("this CLI has no complete local package") and the sandbox panicked
- * ("no bundled codex-resources/bwrap binary was found next to the Codex
- * executable"). `CODEX_MANAGED_PACKAGE_ROOT` does not help — only the
- * exe-relative layout does.
+ * (`<exe>/../<tool>-package.json`, bundled resources and helper binaries).
+ * The capability store held only `bin/<tool>` and its helper sidecar, flat,
+ * so every sandbox ran a lone executable: the TUI refused to start ("no
+ * complete local package") and its nested sandbox found no bundled helper
+ * next to the executable. A tool-specific env override does not help — only
+ * the exe-relative layout does.
  *
  * The third twin of the sidecar map (`.sidecars.json`) and the lib map
  * (`.libs.json`): a registry `package_root` makes `cap install` copy that
@@ -34,7 +33,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 /**
  * Package map filename inside a toolchain bin dir: `{ owner: entry }`, where
  * `entry` is the executable's path relative to the package root
- * (`bin/codex`). Dotfile, so `listToolchainBinaries` never offers it.
+ * (`bin/<tool>`). Dotfile, so `listToolchainBinaries` never offers it.
  */
 export const PACKAGE_MANIFEST = '.packages.json';
 
@@ -118,7 +117,7 @@ export function stagePackage(root: string, binDirs: readonly string[], owner: st
 /**
  * Copy a tree as plain dirs and files, so `linkTree` has only those to
  * mirror. A link to a file is copied as that file; a link to a directory is
- * skipped with a warning — Codex itself refuses those ("package contains a
+ * skipped with a warning — such a CLI itself refuses those ("package contains a
  * directory link"), and following one could loop.
  */
 function copyTree(src: string, dst: string): void {

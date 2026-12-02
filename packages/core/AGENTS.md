@@ -51,7 +51,7 @@ presentation-contracts: theme layout keymap flight
 - **Platform services** may use kernel contracts; kernel sectors reach them only through a contract that is handed in.
 - **Core never imports** `@aura/shell`, `@aura/ui`, `@aura/app-sdk`, `@aura/cli`, Astro, React or socket.io.
 
-**`pnpm arch` enforces** `core-cycle`, `core-module-cycle`, `core-forbidden`, `foundation-leaf`, `kernel-presentation`, `contract-leaf`, `runtime-no-bus`, `agent-agnostic`, `core-deep-import`, `event-owner`, `kv-owner`, `no-install-data`, `interface-registry-readonly`, `contract-data-only`, `facade-thin`.
+**`pnpm arch` enforces** these rules (`RULES` in `tools/dep-check.mjs`, with their reasons).
 
 ## Public contract
 
@@ -76,12 +76,7 @@ presentation-contracts: theme layout keymap flight
 | Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`: app-manager (`app:installed`/`removed`/`enabledChanged`: catalog); `activity:*`: activities; shell: baselined |
 | Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner`: auth, approvals, app-hosts, nexus (Phase 7); the rest in Phase 8 |
 
-**Singletons pinned on `globalThis`** (two copies of core exist: the Astro SSR bundle and the Node `dist`):
-- `AppManager`, `AuthServices`, `OsEventBus`, Nexus, `AppHostServices`;
-- `LayoutStrategyRegistry`, `KeymapRegistry`, registry logins, the system identity cache;
-- `NotificationService` (plus its hooks and cache).
-
-The composition root constructs them (`system/AGENTS.md`); `auth/services.ts` and `app-hosts/services.ts` are accessors. Add no new pin.
+**Singletons pinned on `globalThis`** (core exists twice: the Astro SSR bundle and the Node `dist`): `AppManager`, `AuthServices`, `OsEventBus`, Nexus, `AppHostServices`, `LayoutStrategyRegistry`, `KeymapRegistry`, registry logins, the system identity cache, `NotificationService` (hooks, cache). The composition root constructs them (`system/AGENTS.md`). Add no new pin.
 
 ## Kernel-wide invariants
 
@@ -100,19 +95,9 @@ The composition root constructs them (`system/AGENTS.md`); `auth/services.ts` an
 
 ## Tests
 
-| What | Where |
-|---|---|
-| Core suites | `node tools/run-tests.mjs --only=core`, or `pnpm --filter @aura/core test`. A test file must be listed in `package.json` `scripts.test` to run |
-| Contract and golden tests | `test/*golden*`; ARI conformance (`test/ari-conformance/**`) from 5b. Reuse that pattern for module contract tests |
-| Known failures | the auraos-e2e repo, `docs/known-failures.md` |
+`node tools/run-tests.mjs --only=core` (a test file runs only if listed in `package.json` `scripts.test`). Contract tests: `test/contracts/`, `test/*golden*`, ARI conformance (`test/ari-conformance/**`): reuse that pattern. Known failures: auraos-e2e `docs/known-failures.md`.
 
 ## Extending or replacing a module
 
-- **A new module:**
-  - put it in a sector, in the block above;
-  - give it a leaf contract file;
-  - declare the keys and events it owns;
-  - add contract tests;
-  - add an `AGENTS.md` when other agents will work in it.
-- **A replacement implementation** (TS or another language) keeps the module's contract, its error codes, the state it owns and its security tests, and passes the same contract and conformance suite.
-- **At provider boundaries** (ARI first), pass plain data only.
+- **A new module:** a sector in the block above, a leaf contract file, its declared keys and events, contract tests, an `AGENTS.md` when other agents work in it.
+- **A replacement** (TS or another language) keeps the contract, error codes, owned state and security tests, and passes the same contract and conformance suite; provider boundaries (ARI first) take plain data only.

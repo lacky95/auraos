@@ -343,7 +343,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'Shell mode',
     description: 'dev (default): the shell runs `astro dev` from source (Vite, HMR). prod: the shell\'s production build '
       + '(packages/shell/server.mjs), no dev server. Takes effect on the next `aura restart os`. `aura shell mode`; '
-      + 'one approval click (D57).',
+      + 'one approval click (D57). The env wins over the file; dev only from a valid value or when neither exists. '
+      + 'An unknown env or file value, or an empty or unreadable switch file, fails closed to prod (logged by os/boot.sh).',
     type: 'enum', values: ['dev', 'prod'], default: 'dev', source: 'file', file: 'aura/shell-mode',
     env: 'AURA_SHELL_MODE', restartRequired: true, change: 'session', since: '2026-10-30', phase: 'early',
   },
@@ -727,6 +728,48 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'privilege review and warned at adoption: restart it. An invariant: listed here, never toggled.',
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (owner 2026-12-02 §4, D116)',
+  },
+  // D131 (owner OD-2): the transitional alpha system delegations. Explicit, narrow to their existing purpose,
+  // visible here and in the docs ("System delegations (alpha)"), audited with the real caller, revocable;
+  // never widened, never a model for a new one. Mandatory beta work: replace each with explicitly scoped
+  // authorization in the central permission architecture (D129/D130), keeping the legitimate workflows.
+  {
+    id: 'inv.delegation.owner-ui', class: 'invariant', decisions: ['D131', 'D45'],
+    title: 'System delegation (alpha): the owner acts through the trusted system UIs',
+    description: 'The owner\'s desktop session acts through the active system copy of Settings, Nexus and the System '
+      + 'Terminal only, and only for the API groups and routes fixed per app (gateway-identity OWNER_UI_APPS; never the '
+      + 'auth group, never configurable). A same-id copy in global or user scope never qualifies. The caller stays the '
+      + 'owner\'s session with the app named beside it (audit detail `through`); an owner management change (D50) through '
+      + 'an app still needs the owner\'s approval. Revoked with the owner\'s session (sign out). Transitional (D131): beta replaces it with '
+      + 'explicitly scoped grants. A delegation: listed here, never widened.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D131); beta replacement mandatory',
+  },
+  {
+    id: 'inv.delegation.owner-agent', class: 'invariant', decisions: ['D131', 'D29'],
+    title: 'System delegation (alpha): the owner\'s System Terminal is the owner\'s agent',
+    description: 'The owner\'s own instance of the active system copy of the System Terminal (and the shell-control MCP '
+      + 'only on a call the shell relays for the owner, D112 P2) gets the owner level with its own instance token '
+      + '(identify isTrustedOwnerAgent): never a sidecar, a pool member, a member\'s Terminal, a clone or another app. '
+      + 'Its shells inherit that token (AURA_INSTANCE_TOKEN, for the aura CLI and agents) and the Context keys granted '
+      + 'to the Terminal; an ordinary jump never does (inv.ordinary-session-no-app-credential). The caller stays the '
+      + 'Terminal instance (access report, audit requester); owner management routes still need the owner\'s approval. '
+      + 'Revoked by stopping the instance (its token dies with it). Transitional (D131): beta replaces it with a scoped '
+      + 'agent identity and session-bound credentials. A delegation: listed here, never widened.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D131); beta replacement mandatory',
+  },
+  {
+    id: 'inv.delegation.owner-api-key', class: 'invariant', decisions: ['D131', 'D50'],
+    title: 'System delegation (alpha): an API key acts for the owner',
+    description: 'An owner-issued API key (aura_k1_…) acts for the owner\'s user (decide actingUser): user-scoped data and '
+      + 'attribution are the owner\'s. Its authority is only its scopes (the notification scopes) and the privileged '
+      + 'permissions the owner granted to that key; never the owner level, never admin.*. The caller stays the key '
+      + '(principal apiKey with its id; records name the owner who created it). Revoked in Settings or with DELETE '
+      + '/api/admin/api-keys (refused at once, its grants dropped). Transitional (D131): beta gives keys their own '
+      + 'scoped subject. A delegation: listed here, never widened.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D131); beta replacement mandatory',
   },
   {
     id: 'test-fault-points',

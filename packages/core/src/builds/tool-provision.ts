@@ -212,7 +212,7 @@ export interface DetectedSidecar {
  *
  * Automatic rule: any OTHER executable in the tool's own directory whose name
  * starts with `<binary>-`. That is the convention helper executables follow
- * (`codex` → `codex-code-mode-host`), so a new capability that ships one is
+ * (`tool` → `tool-helper-host`), so a new capability that ships one is
  * handled with no registry change at all. Restricted to package-owned dirs —
  * see SYSTEM_BIN_DIRS for why.
  *
@@ -493,8 +493,8 @@ export function provisionAllowlist(opts: {
 
   // Package trees, also before the names that exec them. A granted owner whose
   // package the store lacks (installed before packages were tracked) keeps the
-  // flat binary it always had — a lone codex still logs in and runs the app
-  // server, which beats no codex at all.
+  // flat binary it always had — a lone executable still logs in and runs,
+  // which beats no tool at all.
   const packageMap = readPackageMap(storeBin);
   const { linked: packaged } = materialisePackages({
     toolsDir: dir,

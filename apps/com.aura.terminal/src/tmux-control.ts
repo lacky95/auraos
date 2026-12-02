@@ -110,8 +110,10 @@ const SERVER_ONLY_PREFIXES = ['npm_', 'ASTRO_', 'VITE_', 'PNPM_'];
  * all three from the session account: this server is not it. Legacy root mode
  * keeps the `HOME` the kernel gave the container. A denylist on purpose: the
  * container env also carries the user's context keys (stream C), which a
- * fixed allowlist would drop.
+ * fixed allowlist would drop. Inheriting the token is part of the owner-agent
+ * system delegation (D131), transitional: beta gives sessions their own credentials.
  */
+// @security-control inv.delegation.owner-agent
 export function sessionEnv(
   base: NodeJS.ProcessEnv = process.env,
   account: () => { username: string; homedir: string } = () => userInfo(),

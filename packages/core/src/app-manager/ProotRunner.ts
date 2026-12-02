@@ -168,7 +168,7 @@ export function prootBinds(spec: ProotBindSpec): string[] {
   ];
 
   // Toolchain tools override the base-rootfs versions if a matching binary
-  // is present (e.g. host's `claude` cli). Tools the manifest doesn't declare
+  // is present (e.g. a CLI installed as a capability). Tools the manifest doesn't declare
   // stay invisible inside the sandbox.
   //
   // Resolve symlinks before constructing the bind argument: PRoot's bind

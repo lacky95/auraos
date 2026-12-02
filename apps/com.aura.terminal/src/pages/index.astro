@@ -1137,8 +1137,8 @@ const sessionHost = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
     //  • SEND ONLY ON CHANGE. `sendResizeIfChanged` forwards cols/rows to the
     //    PTY only when they differ from the last value we sent, so a broadcast
     //    whose reflow doesn't change OUR size produces NO PTY traffic — and
-    //    therefore no SIGWINCH storm repainting a full-screen TUI (htop, Claude
-    //    Code).
+    //    therefore no SIGWINCH storm repainting a full-screen TUI (htop, vim,
+    //    an agent CLI).
     let lastSentCols = -1, lastSentRows = -1;
 
     function sendResizeIfChanged() {

@@ -69,6 +69,7 @@ test('the signature is bound to the exact commit and tree', () => {
   assert.equal(code(() => V.verifyTag(dir, 'v0.2.0', trustOf(k))), 'version-mismatch');
 });
 
+// @security-test update-channel
 test('the signed channel never installs unsigned: no silent fallback to an older release, no bare commits', () => {
   const k = throwawayKey();
   const dir = makeRepo();

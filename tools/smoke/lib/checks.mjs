@@ -16,7 +16,7 @@ export const TEST_INSTANCE_WORKFLOWS = Object.freeze([
   ['mcp-handshake', 'MCP handshake is a stateful POST'],
   ['activities', 'opening or closing an Activity changes desktop state'],
   ['flights', 'creating a Flight changes desktop state'],
-  ['terminalx-embed', 'opening the embed creates a Terminal session'],
+  ['terminal-embed', 'opening an embedded Terminal creates a Terminal session'],
   ['nexus-install-update', 'install and update change installed apps'],
   ['jump', 'jump starts a shell inside a sandbox'],
   ['sidecar-mount-port-changes', 'these change running containers'],
@@ -37,9 +37,6 @@ export const ALLOWED_CLI_COMMANDS = Object.freeze([
  */
 const EXPECTED_CLI_REFUSALS = new Set(['GET /api/apps/serve']);
 
-const CLAUDE_CREDENTIALS = '/home/aura/.claude/.credentials.json';
-const EXCALIDRAW_APP_ID = 'io.lakner.excalidraw';
-const TERMINALX_APP_ID = 'io.lakner.terminalx';
 const SAFE_REPORT_ID = /^[\w.#:-]{1,128}$/;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -47,8 +44,9 @@ const safeId = (v) => (typeof v === 'string' && SAFE_REPORT_ID.test(v) ? v : '<u
 const hasPermission = (manifest, name) => Array.isArray(manifest?.permissions)
   && manifest.permissions.some((p) => p === name || p?.name === name);
 
-const isRunning = (apps, appId) => Array.isArray(apps) && apps.some((a) => a?.manifest?.id === appId
-  && (a.instances ?? []).some((i) => i?.state === 'resumed' && !i.inPool));
+/** System apps ship with AuraOS; every other app is optional and never required here (D96). */
+const isSystemApp = (apps, appId) => Array.isArray(apps)
+  && apps.some((a) => a?.manifest?.id === appId && a.manifest.category === 'system');
 
 function findOnPath(name, env) {
   for (const dir of (env.PATH ?? '').split(delimiter)) {
@@ -141,10 +139,7 @@ export function diffSnapshots(before, after) {
   return changes;
 }
 
-async function checkHttp(r, client, guard, apps, tier) {
-  // A test instance need not have the owner's optional apps. Live stays strict.
-  const absent = (appId) => tier === 'test-instance' && !isRunning(apps, appId);
-
+async function checkHttp(r, client, guard, apps) {
   const about = await client.getJson('/api/os/about');
   if (typeof about.json?.version === 'string' && typeof about.json?.git?.commit === 'string') {
     r.pass('about', 'live', `version=${safeId(about.json.version)} commit=${safeId(about.json.git.commit)}`);
@@ -179,25 +174,21 @@ async function checkHttp(r, client, guard, apps, tier) {
   if (!Array.isArray(list)) r.fail('interfaces', 'live', ifaces.error ?? 'no interfaces[]');
   else {
     const live = (appId, name) => list.some((i) => i?.appId === appId && i?.name === name && i?.kind === 'http/mcp' && i?.status === 'live');
-    const skipExcalidraw = absent(EXCALIDRAW_APP_ID);
-    const required = [[TERMINAL_APP_ID, 'terminal'], ...(skipExcalidraw ? [] : [[EXCALIDRAW_APP_ID, 'mcp']])];
-    const missing = required.filter(([a, n]) => !live(a, n)).map(([a, n]) => `${a}/${n}`);
-    if (missing.length) r.fail('interfaces', 'live', `MCP not live: ${missing.join(', ')}`);
-    else r.pass('interfaces', 'live', skipExcalidraw ? 'Terminal MCP is live' : 'Terminal and Excalidraw MCP are live');
-    if (skipExcalidraw) r.skip('interfaces-excalidraw', 'test-instance', 'Excalidraw is not installed or running');
+    if (live(TERMINAL_APP_ID, 'terminal')) r.pass('interfaces', 'live', 'Terminal MCP is live');
+    else r.fail('interfaces', 'live', `MCP not live: ${TERMINAL_APP_ID}/terminal`);
+    // Optional apps (anything not shipped as a system app): recorded when
+    // present, never required. A release must not depend on them (D96 RC3).
+    const optional = list.filter((i) => typeof i?.appId === 'string' && !isSystemApp(apps, i.appId));
+    if (!optional.length) r.skip('interfaces-optional', 'live', 'no optional app provides an interface');
+    else {
+      const up = optional.filter((i) => i.status === 'live').length;
+      r.pass('interfaces-optional', 'live', `${optional.length} interface(s) of optional apps, ${up} live (recorded, not asserted)`);
+    }
   }
 
   const flights = await client.getJson('/api/flights');
   if (Array.isArray(flights.json)) r.pass('flights', 'live', 'array');
   else r.fail('flights', 'live', flights.error ?? 'not an array');
-
-  if (absent(TERMINALX_APP_ID)) r.skip('terminalx-status', 'test-instance', 'TerminalX is not installed or running');
-  else {
-    const tx = await client.getJson(`/api/instances/${TERMINALX_APP_ID}/status`);
-    if (tx.json?.instance?.instanceId === TERMINALX_APP_ID) {
-      r.pass('terminalx-status', 'live', `present, sandbox=${safeId(tx.json.instance.sandbox)} (recorded, not asserted)`);
-    } else r.fail('terminalx-status', 'live', tx.error ?? 'instance missing from response');
-  }
 
   const nexus = await client.getJson('/api/nexus/installed');
   if (Array.isArray(nexus.json) && nexus.json.every((e) => typeof e?.manifest?.id === 'string')) {
@@ -280,26 +271,11 @@ async function checkCli(r, client, deps) {
   }
 }
 
-async function checkLocal(r, env, exists, findClaude) {
-  if (env.APP_ID !== TERMINAL_APP_ID) {
-    const why = 'runner is not inside a Terminal';
-    r.skip('local-claude-binary', 'live', why);
-    r.skip('local-claude-credentials', 'live', why);
-    return;
-  }
-  if (await findClaude()) r.pass('local-claude-binary', 'live', 'present');
-  else r.fail('local-claude-binary', 'live', 'claude not found on PATH');
-  if (await exists(CLAUDE_CREDENTIALS)) r.pass('local-claude-credentials', 'live', 'file present (contents not read)');
-  else r.fail('local-claude-credentials', 'live', 'file missing');
-}
-
 /** Run everything. Returns the secret-safe report. */
 export async function runSmoke({ client, guard, tier = 'live', env = process.env, deps = {} }) {
   const d = {
     findCli: () => findOnPath('aura', env),
     runCli: (binary, args, url) => defaultRunCli(binary, args, url, env),
-    findClaude: () => findOnPath('claude', env),
-    exists: existsSync,
     ...deps,
   };
   const r = recorder();
@@ -310,9 +286,8 @@ export async function runSmoke({ client, guard, tier = 'live', env = process.env
   if (!Array.isArray(apps)) r.fail('discovery', 'live', appsRes.error ?? '/api/apps is not an array');
 
   const before = await snapshot(client, guard);
-  await checkHttp(r, client, guard, apps, tier);
+  await checkHttp(r, client, guard, apps);
   await checkCli(r, client, d);
-  await checkLocal(r, env, d.exists, d.findClaude);
 
   for (const [id, why] of TEST_INSTANCE_WORKFLOWS) {
     r.skip(`workflow:${id}`, 'test-instance', tier === 'live'

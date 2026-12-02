@@ -151,6 +151,7 @@ export class Authorizer {
         return deny(`'${action}' needs a verified caller (Authorization: Bearer $AURA_INSTANCE_TOKEN or an API key) and the owner's grant`, 'verified-caller');
 
       case 'apiKey': {
+        // @security-control inv.delegation.owner-api-key (D131: only its scopes and its own grants)
         if (principal.scopes.includes(action)) return allow(`API key '${principal.name}' has scope '${action}'`);
         if (isPrivilegedPermission(action) && await this.deps.grants.get({ kind: 'apiKey', id: principal.keyId }, action)) {
           return allow(`granted to API key '${principal.name}' by the owner`);

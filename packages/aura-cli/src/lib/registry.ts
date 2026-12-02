@@ -112,7 +112,7 @@ export async function fetchState(): Promise<State> {
  * Whether a capability counts as installed: its install record, or a
  * `builtin` (part of the image, never recorded). The one rule of `aura get
  * caps`, `aura cap ls`, `aura cap update` and `aura cap info` (Open WebUI gap 7:
- * `cap info claude` said installed:false while `get caps` showed it).
+ * `cap info <tool>` said installed:false while `get caps` showed it).
  */
 export function isCapInstalled(state: State, name: string, entry?: { source?: string }): boolean {
   return state.capabilities[name]?.installed === true || entry?.source === 'builtin';

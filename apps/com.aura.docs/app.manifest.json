@@ -33,7 +33,6 @@
   "tools": [
     "bash",
     "git",
-    "claude",
     "node"
   ]
 }

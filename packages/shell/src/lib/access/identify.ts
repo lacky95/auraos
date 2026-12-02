@@ -508,7 +508,10 @@ export { SESSION_HOST_APPS };
  * owner agent: only a call carrying a verified owner-level relay note
  * (`relayedForOwner`, identify.ts `resolveNoted`) is. Its own lifecycle and
  * service calls run as an ordinary app, on the permissions it declares.
+ *
+ * A transitional alpha system delegation (D131): listed in the registry, never widened.
  */
+// @security-control inv.delegation.owner-agent
 export function isTrustedOwnerAgent(
   p: InstancePrincipal,
   mgr: (Pick<AppManager, 'isTrustedSystemCopy' | 'getInstance'> & { getManifest?: AppManager['getManifest'] }) | null,

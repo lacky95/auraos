@@ -135,6 +135,7 @@ test('binding: recomputed from the store; a validated build of another revision 
   assert.notDeepEqual(other.series, b.series, 'the composition is part of the binding (D73)');
 });
 
+// @security-test security-update-policy
 test('U/D71: the update plan for every case', () => {
   const ok = S.planUpdate({ failed: false, securityUpdate: true, signed: true, policy: 'follow-signed' });
   assert.equal(ok.action, 'update-with-series');

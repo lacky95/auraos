@@ -59,8 +59,8 @@ export interface RuntimeCapabilities {
   /** Reserved: `false` everywhere until a runtime offers it. */
   gpu: boolean;
   /**
-   * Workloads may create user namespaces (a nested sandbox: bwrap, the
-   * Codex Linux sandbox) under the runtime's own confinement. D107: never
+   * Workloads may create user namespaces (a nested sandbox: bwrap, an
+   * agent CLI's own Linux sandbox) under the runtime's own confinement. D107: never
    * by weakening it (no automatic --privileged, seccomp=unconfined or a
    * disabled AppArmor profile); a runtime that can't offer it that way
    * declares `false`, and a workload that needs it is refused.
