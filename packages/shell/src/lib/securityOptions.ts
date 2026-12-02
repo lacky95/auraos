@@ -223,6 +223,8 @@ const usable = () => json({ error: 'policy-usable', category: 'conflict', messag
  * written. Refused while the configuration is failed closed (`reconfirm` is the recovery, never a
  * reset). Each changed option is audited like a `set` (`security.option-changed`, `via: reset`).
  */
+const RESET_TARGETS: readonly string[] = ['default', 'secure'];
+
 export async function resetSecurityOptions(
   ctx: Ctx, target: { id: string } | { all: 'default' | 'secure' }, deps: SecurityOptionsDeps = liveSecurityOptionsDeps(),
 ): Promise<Response> {
@@ -240,7 +242,7 @@ export async function resetSecurityOptions(
     }
     ids = [option.id];
   } else {
-    if (target.all !== 'default' && target.all !== 'secure') {
+    if (!RESET_TARGETS.includes(target.all)) {
       return json({ error: 'invalid-request', category: 'invalid-input', message: 'to must be default or secure.',
         hint: 'aura admin security reset <id> | --all | --secure' }, 400);
     }
