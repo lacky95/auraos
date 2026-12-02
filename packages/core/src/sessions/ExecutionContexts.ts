@@ -30,7 +30,7 @@ import { SESSION_DETACH_MAX, SESSION_DETACH_RING, SESSION_DETACH_TTL, securityPo
 import { BASE_GROUP, BASE_PASSWD, identityAccountName } from '../runtimes/index.js';
 import { DOCKER_SOCKET_PATH, infraEnvFor } from '../runtimes/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
-import { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS } from '../security/index.js';
+import { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS, declaredSystemIdentity, isVerifiedSystemInstallation } from '../security/index.js';
 import { ExecBridgeError, MASTER_TARGET, type SessionCaller, type SessionContext } from './ExecBridge.js';
 import { AURA_ROOT_OPTION, type RootBinding } from './rootTabs.js';
 import { seedHomeAs } from './homeSeed.js';
@@ -467,17 +467,19 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
   /**
    * D117 R4 (owner: runAs sealing): the one read point checks the record's execution seal; a
    * missing, tampered, replayed or unverifiable one refuses (`app-identity-unsealed`, D105), never
-   * a root fallback, audited once per stored record. Not checked yet (owner decision pending,
-   * HANDS-OFF-STATE "System runAs option A"): an UNSEALED verified system installation (scope and
-   * source `system`), which keeps today's behaviour and is listed by the inventory as system-pending.
+   * a root fallback, audited once per stored record. Built-in system apps too (owner 2026-12-02 §1):
+   * the boot migration seals their shipped declaration; an unsealed one whose release declares
+   * nothing is refused as `undeclared` (no exemption, no root default).
    */
   // @security-control app-run-as
   // @security-control inv.runas-sealed
   private verifyExecutionSeal(appId: string, inst: AppInstallation): void {
     if (!this.executionSeal) return;
-    if (inst.executionSeal === undefined && inst.scope === 'system' && inst.source?.kind === 'system') return;
-    const v = this.executionSeal.verify(inst);
-    if (v.ok) return;
+    const checked = this.executionSeal.verify(inst);
+    if (checked.ok) return;
+    const undeclared = inst.executionSeal === undefined && isVerifiedSystemInstallation(inst)
+      && declaredSystemIdentity(this.catalog.getManifest(appId), inst) === null;
+    const v = undeclared ? { ok: false as const, problem: 'undeclared' as const } : checked;
     const stored = JSON.stringify(inst);
     if (!this.sealRefusalsAudited.has(stored)) {
       this.sealRefusalsAudited.add(stored);

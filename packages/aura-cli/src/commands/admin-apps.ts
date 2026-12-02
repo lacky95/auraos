@@ -14,9 +14,11 @@
  *
  *   aura admin apps execution-seal report [-o json]
  *                                             D117 R4: read-only, per installation its execution seal
- *                                             (sealed, unsealed, system-pending, tampered, replayed,
- *                                             unreadable) and whether its start is refused; owner-only,
- *                                             the operation app.execution-seal.report (D124)
+ *                                             (sealed, unsealed, tampered, replayed, unreadable), a
+ *                                             built-in app's shipped declaration (identity-transition-
+ *                                             required when it differs; the sealed identity stays) and
+ *                                             whether its start is refused; owner-only, the operation
+ *                                             app.execution-seal.report (D124)
  *
  * A failed `app` start is never retried as root: it fails, visibly.
  *
@@ -40,10 +42,10 @@ interface ReviewRow {
   lastAppStart?: { at: string; ok: boolean; error?: string };
 }
 interface Review { rows: ReviewRow[]; summary: Record<string, number> }
-interface SealRow { appId: string; installationId: string; runAs: string | null; seal: string; inventory: string; problem?: string; startRefused: boolean; hint?: string }
+interface SealRow { appId: string; installationId: string; runAs: string | null; seal: string; inventory: string; problem?: string; startRefused: boolean; hint?: string; declared?: string | null; transition?: string }
 interface SealReport { rows: SealRow[]; summary: Record<string, number> }
 const SEAL: Record<string, (s: string) => string> = {
-  sealed: color.green, unsealed: color.yellow, 'system-pending': color.dim, tampered: color.red, replayed: color.red, unreadable: color.red,
+  sealed: color.green, unsealed: color.yellow, tampered: color.red, replayed: color.red, unreadable: color.red,
 };
 
 function refusal(err: unknown): string {
@@ -96,7 +98,7 @@ export function registerAdminApps(admin: Command): void {
     .command('execution-seal')
     .description('D117 R4: the installations\' execution seals (read-only).')
     .command('report')
-    .description('Read-only: per installation its execution seal (sealed, unsealed, system-pending, tampered, replayed, unreadable) and whether its start is refused.')
+    .description('Read-only: per installation its execution seal (sealed, unsealed, tampered, replayed, unreadable), a built-in app\'s declared identity (identity-transition-required when it differs) and whether its start is refused.')
     .option('-o, --output <format>', 'json')
     .action(async (opts: { output?: string }) => {
       let r: SealReport;
@@ -109,10 +111,11 @@ export function registerAdminApps(admin: Command): void {
       console.log(table(r.rows.map((x) => ({
         APP: x.appId, INSTALLATION: x.installationId, 'RUN AS': x.runAs ?? '-',
         SEAL: (SEAL[x.seal] ?? ((s: string) => s))(x.seal),
-        DETAIL: x.problem ?? x.inventory,
+        DECLARED: x.declared === undefined ? '-' : x.declared ?? color.red('none'),
+        DETAIL: x.transition ? color.yellow(x.transition) : x.problem ?? x.inventory,
         START: x.startRefused ? color.red('refused') : 'ok',
       }))));
-      for (const x of r.rows) if (x.startRefused && x.hint) console.log(`  ${x.appId}: ${x.hint}`);
+      for (const x of r.rows) if (x.hint) console.log(`  ${x.appId}: ${x.hint}`);
       info(Object.entries(r.summary).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(', ') || 'no installations');
     });
 

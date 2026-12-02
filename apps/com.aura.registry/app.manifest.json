@@ -4,6 +4,7 @@
   "name":           "Registry",
   "version":        "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 1, convert expected last (zot storage /data/oci must become app-owned; push and pull validated first)." },
   "description":    "Local OCI registry (Zot) — system infrastructure. Nexus pushes/pulls @aura/* packages and AuraOS apps through here.",
   "icon":           "REG",
   "category":       "system",

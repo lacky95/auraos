@@ -15,7 +15,7 @@
  */
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { contractFindings, prodCapability, runtimeDataIgnoreLines, scanContractSources, trackedRuntimeData, type AppManifest, type SetupRequirement } from '@aura/core';
+import { contractFindings, prodCapability, systemIdentityRefusal, runtimeDataIgnoreLines, scanContractSources, trackedRuntimeData, type AppManifest, type SetupRequirement } from '@aura/core';
 
 export type Severity = 'error' | 'warn' | 'info';
 
@@ -529,6 +529,18 @@ export function lintAppSources(appDir: string, opts: LintOptions = {}): Finding[
  * says so: a wrong condition hides a security requirement, so it is a warning.
  * Whether a profile is feasible needs the live system: not checked here.
  */
+/**
+ * D117 R4 (owner 2026-12-02 §1): `systemIdentity` is system-only. A manifest outside the shipped
+ * system tree (`scope` is where the file lies) that declares it is an error (`system-identity-not-allowed`).
+ */
+export function lintSystemIdentity(manifestFile: string, text: string, parsed: AppManifest, scope: string, systemAppsDir: string): Finding[] {
+  const r = systemIdentityRefusal(parsed, scope);
+  if (!r) return [];
+  const line = Math.max(1, text.split('\n').findIndex((l) => l.includes('"systemIdentity"')) + 1);
+  return [{ file: manifestFile, line, severity: 'error', rule: 'manifest-key',
+    message: `${r.error}: ${r.message} ${r.hint} (The system apps dir is ${systemAppsDir}; AURA_APPS_DIR names it.)` }];
+}
+
 export function lintSetup(manifestFile: string, text: string, parsed: AppManifest): Finding[] {
   const lines = text.split('\n');
   const out: Finding[] = [];

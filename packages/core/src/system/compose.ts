@@ -34,7 +34,7 @@ import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { getAppHostServices, installAppHostServicesFactory, type AppHostServices } from '../app-hosts/services.js';
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
-import { AppHostLifecycle } from '../app-hosts/lifecycle.js';
+import { AppHostLifecycle, systemIdentityAt } from '../app-hosts/lifecycle.js';
 import { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
 import { existsSync } from 'node:fs';
@@ -682,20 +682,24 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
       const keyFile = defaultIdentityKeyFile();
       const rows = await migrateExecutionSeals({
         identityKeyFile: keyFile, generationsDir: join(dirname(keyFile), 'installation-seals'), port: installationSealPort(), dryRun: dryRun === true,
+        // Owner 2026-12-02 §1: a built-in app's identity comes from its trusted shipped manifest (the release's system tree) only.
+        declared: (appId) => systemIdentityAt(join(scopeRegistry.getById('system').appsDir, appId, 'app.manifest.json')),
         records: {
           list: async () => (await Promise.all([...new Set(appIds)].map((id) => registry.listInstallations(id)))).flat(),
           sealExecution: (id, expect) => registry.sealExecution(id, expect),
         },
         audit: async (row) => { await audit.record({
           by: { kind: 'system' }, action: EXECUTION_SEAL_AUDIT_ACTIONS.sealed, target: `installation:${row.installationId}`,
-          detail: { appId: row.appId, installationId: row.installationId, runAs: row.runAs, source: 'migration' },
+          detail: { appId: row.appId, installationId: row.installationId, runAs: row.adopt ?? row.runAs, source: row.declared !== undefined ? 'system-declaration' : 'migration' },
         }); },
       });
       if (dryRun) return rows; // the owner's report: no log, no audit
       const count = (o: string) => rows.filter((r) => r.outcome === o).length;
-      if (count('sealed-now') || count('refused') || count('system-pending')) {
-        console.log(`[AppManager] execution seals: ${count('sealed-now')} sealed now, ${count('kept')} kept, ${count('system-pending')} system (owner decision pending), ${count('refused')} refused until \`aura admin apps run-as\``);
+      if (count('sealed-now') || count('refused')) {
+        console.log(`[AppManager] execution seals: ${count('sealed-now')} sealed now, ${count('kept')} kept, ${count('refused')} refused until \`aura admin apps run-as\``);
       }
+      // A later release's different declaration never changes a seal (owner 2026-12-02 §1): reported, the sealed identity stays.
+      for (const r of rows.filter((x) => x.transition)) console.warn(`[AppManager] ${r.appId}: identity-transition-required: recorded ${r.runAs}, the release declares ${r.declared ?? 'nothing'}; the recorded identity stays (the owner changes it with aura admin apps run-as ${r.appId} app|root)`);
       for (const r of rows.filter((x) => x.outcome === 'refused')) console.warn(`[AppManager] ${r.appId}: execution identity ${r.problem ?? r.state}: refused until the owner confirms it (aura admin apps run-as ${r.appId} app|root)`);
       return rows;
     },

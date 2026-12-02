@@ -16,7 +16,8 @@ const ROWS: core.ExecutionMigrationRow[] = [
   row('org.e.sealed', 'sealed', 'kept'),
   row('org.d.toseal', 'to-seal', 'sealed-now'),
   row('org.c.legacy', 'legacy', 'refused', 'legacy-unsealed', null),
-  row('com.aura.settings', 'legacy', 'system-pending', 'legacy-unsealed', null),
+  { ...row('com.aura.settings', 'legacy', 'refused', 'undeclared', null), declared: null },
+  { ...row('com.aura.console', 'sealed', 'kept', undefined, 'root'), declared: 'app', transition: 'identity-transition-required' },
   row('org.b.tampered', 'refused', 'refused', 'tampered'),
   row('org.a.replayed', 'refused', 'refused', 'replayed'),
   row('org.f.ambiguous', 'ambiguous', 'refused', 'missing', 'root'),
@@ -31,11 +32,16 @@ test('the report: every installation\'s seal state, whether its start is refused
     'the dry run\'s "sealed-now" is not reported as sealed');
   assert.match(by('org.d.toseal').hint ?? '', /boot migration/);
   assert.deepEqual([by('org.c.legacy').seal, by('org.c.legacy').problem, by('org.c.legacy').hint], ['unsealed', 'legacy-unsealed', 'aura admin apps run-as org.c.legacy app|root']);
-  assert.deepEqual([by('com.aura.settings').seal, by('com.aura.settings').startRefused], ['system-pending', false]);
+  // D117 R4 (owner 2026-12-02 §1): no system-pending any more; an undeclared built-in app is refused like any unsealed one.
+  assert.deepEqual([by('com.aura.settings').seal, by('com.aura.settings').problem, by('com.aura.settings').startRefused, by('com.aura.settings').declared],
+    ['unsealed', 'undeclared', true, null]);
+  const t = by('com.aura.console');
+  assert.deepEqual([t.seal, t.startRefused, t.declared, t.transition], ['sealed', false, 'app', 'identity-transition-required'], 'a differing declaration: the seal stays');
+  assert.match(t.hint ?? '', /root stays sealed .*aura admin apps run-as com\.aura\.console/);
   assert.deepEqual([by('org.b.tampered').seal, by('org.b.tampered').startRefused], ['tampered', true]);
   assert.equal(by('org.a.replayed').seal, 'replayed');
   assert.deepEqual([by('org.f.ambiguous').seal, by('org.f.ambiguous').inventory], ['unsealed', 'ambiguous']);
-  assert.deepEqual(r.summary, { sealed: 1, unsealed: 3, 'system-pending': 1, tampered: 1, replayed: 1, unreadable: 0 });
+  assert.deepEqual(r.summary, { sealed: 2, unsealed: 4, tampered: 1, replayed: 1, unreadable: 0, 'identity-transition-required': 1 });
 });
 
 const ctx = {} as Parameters<typeof getExecutionSealReport>[0];

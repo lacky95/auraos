@@ -412,6 +412,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/config/schema.ts', 'core/src/types/setupManifest.ts', 'core/src/setup/contracts.ts',
   // D121: the runtime ownership contract (vocabulary, classification, the ownership group's shapes).
   'core/src/runtimes/ownership.ts',
+  // D117 R4 (owner 2026-12-02 §1): the system-only execution identity declaration (catalog, nexus, app-manager read it).
+  'core/src/security/systemIdentity.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);

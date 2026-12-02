@@ -22,7 +22,8 @@ import type { AppHostRecord, AppInstallation, AppInstanceScope, AppSourceFingerp
 import { sameAppSource, type AppHostStore } from './AppHostRegistry.js';
 import { manifestHostClaim, type ManifestHostGuard } from './manifestHostGuard.js';
 import { isProtectedHostName } from '../types/hostRules.js';
-import { newInstallationRunAs } from '../identity/types.js';
+import { newInstallationRunAs, type AppRunAs } from '../identity/types.js';
+import { SystemIdentitySchema } from '../types/manifest.js';
 import { ownerUserId } from '../auth/owner.js';
 import { appSourceFingerprint } from './sourceFingerprint.js';
 export { appSourceFingerprint };
@@ -33,6 +34,23 @@ export interface AppIdentityFacts {
   originId: string | null;
   scope: ScopeId;
   source: AppSourceFingerprint;
+  /**
+   * D117 R4 (owner 2026-12-02 §1): a system-scope app's shipped `systemIdentity.runAs`
+   * (`systemIdentityAt`); a new system installation is recorded with it. Ignored in every other scope.
+   */
+  systemIdentity?: AppRunAs | null;
+}
+
+/**
+ * The execution identity a manifest file in the system apps dir declares (`systemIdentity`,
+ * schema-checked), or null: none, invalid or unreadable (never a default).
+ */
+export function systemIdentityAt(manifestPath: string): AppRunAs | null {
+  try {
+    const m = JSON.parse(readFileSync(manifestPath, 'utf-8')) as { systemIdentity?: unknown };
+    const r = SystemIdentitySchema.safeParse(m.systemIdentity);
+    return r.success ? r.data.runAs : null;
+  } catch { return null; }
 }
 
 /** May an install take over what a previous installation left behind? */
@@ -125,18 +143,18 @@ export class AppHostLifecycle {
       if ((await this.registry.listInstallations(app.appId)).some((i) => i.scope === app.scope)) {
         await this.revokeGrants(app.appId, app.scope);
       }
-      return this.registry.createInstallation({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope) });
+      return this.registry.createInstallation({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     if (bound.state === 'reserved') {
       if (bound.originId === app.originId && sameAppSource(bound.source, app.source)) return this.reactivated(bound, app);
       await this.revokeGrants(app.appId, app.scope);
-      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope) });
+      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     // Active. Two different known origins are two different apps.
     if (bound.originId && app.originId && bound.originId !== app.originId) {
       await this.revokeGrants(app.appId, app.scope);
       await this.registry.reserve(bound.installationId);
-      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope) });
+      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     const originId = app.originId ?? bound.originId;
     const sourceChanged = bound.source.kind !== app.source.kind || bound.source.ref !== app.source.ref
@@ -281,7 +299,10 @@ export class AppHostLifecycle {
     for (const scope of scopes) {
       for (const a of scanInstalledIdentities(scope.appsDir, scope.id)) {
         try {
-          await this.sync({ appId: a.appId, originId: a.originId, scope: scope.id, source: appSourceFingerprint(scope, a.appId) });
+          await this.sync({
+            appId: a.appId, originId: a.originId, scope: scope.id, source: appSourceFingerprint(scope, a.appId),
+            ...(scope.id === 'system' ? { systemIdentity: systemIdentityAt(join(scope.appsDir, a.appId, 'app.manifest.json')) } : {}),
+          });
           apps++;
         } catch (err) {
           failed.push(`${scope.id}/${a.appId}: ${(err as Error).message}`);

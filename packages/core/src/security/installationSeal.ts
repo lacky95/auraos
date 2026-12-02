@@ -15,11 +15,18 @@
  * until the owner re-confirms the identity (`aura admin apps run-as <app> app|root`, fresh), which
  * writes a new seal at the next generation. This file holds the rules only; AppManager (start) and
  * the run-as route (recovery) call them (R4 integration, d117-r4-integration-plan.md).
+ *
+ * Built-in system apps (owner decision 2026-12-02 §1, `systemIdentity.ts`): a verified system
+ * installation is sealed once with the identity its trusted shipped manifest declares
+ * (`systemIdentity`), by the migration below (journal + audit). A missing declaration refuses its
+ * start (`undeclared`); a later release's different declaration never changes a seal (reported
+ * `identity-transition-required`); the owner's run-as is the one authorized transition.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IdentityKeyError } from '../auth/identityKey.js';
 import { sealedMac, sealedMacMatches } from './SealedPolicyRecord.js';
+import { isVerifiedSystemInstallation, type SystemIdentityRunAs } from './systemIdentity.js';
 
 /** The seal stored on the installation record (field `executionSeal`). */
 export interface InstallationExecutionSeal {
@@ -50,7 +57,11 @@ export type ExecutionSealProblem =
   /** An older generation than this installation's high-water mark (a replayed record). */
   | 'replayed'
   /** identity.key is unusable: nothing can be verified. */
-  | 'unreadable';
+  | 'unreadable'
+  /** An unsealed built-in system app whose shipped manifest declares no (valid) `systemIdentity` (owner 2026-12-02 §1: no root default). */
+  | 'undeclared'
+  /** An unsealed built-in system app recorded `root` whose shipped manifest declares `app`: a change of identity, never made silently. */
+  | 'conflicting';
 
 export type ExecutionSealCheck =
   | { ok: true; runAs: 'app' | 'root'; typeReview: boolean; generation: number }
@@ -151,17 +162,46 @@ export interface ExecutionInventoryRow {
    */
   state: 'sealed' | 'to-seal' | 'ambiguous' | 'legacy' | 'refused';
   problem?: ExecutionSealProblem;
+  /**
+   * A verified system installation (scope and source `system`): what the running release's shipped
+   * manifest declares (`systemIdentity.runAs`; null: nothing valid). Absent for every other installation.
+   */
+  declared?: SystemIdentityRunAs | null;
+  /** to-seal of a system record without `runAs` (from before 5-apps): the declared identity is written with the seal. */
+  adopt?: SystemIdentityRunAs;
+  /**
+   * The record's (sealed or to-seal) identity differs from the release's declaration. The recorded
+   * identity stays; the one authorized change is the owner's `aura admin apps run-as` (fresh password).
+   */
+  transition?: 'identity-transition-required';
 }
 
 /** The inventory the migration shows before it writes anything (pure: no write). */
 export function inventoryExecution(
-  identityKeyFile: string, records: readonly SealableInstallation[], highWater: (installationId: string) => number | null,
+  identityKeyFile: string, records: readonly (SealableInstallation & { scope?: string; source?: { kind?: string } | null })[],
+  highWater: (installationId: string) => number | null,
+  /** D117 R4 (owner 2026-12-02 §1): a verified system installation's shipped declaration (null: none). */
+  declared: (appId: string) => SystemIdentityRunAs | null = () => null,
 ): ExecutionInventoryRow[] {
-  return records.map((rec) => {
-    const base = { installationId: rec.installationId, appId: rec.appId, runAs: typeof rec.runAs === 'string' ? rec.runAs : null };
+  return records.map((rec): ExecutionInventoryRow => {
+    const system = isVerifiedSystemInstallation(rec);
+    const decl = system ? declared(rec.appId) : null;
+    const base = {
+      installationId: rec.installationId, appId: rec.appId, runAs: typeof rec.runAs === 'string' ? rec.runAs : null,
+      ...(system ? { declared: decl } : {}),
+    };
+    // Only ever reported: a declaration never changes a recorded identity.
+    const differs = system && rec.runAs !== decl && rec.runAs !== undefined ? { transition: 'identity-transition-required' as const } : {};
     if (rec.executionSeal !== undefined && rec.executionSeal !== null) {
       const v = verifyExecution(identityKeyFile, rec, highWater(rec.installationId));
-      return v.ok ? { ...base, state: 'sealed' as const } : { ...base, state: 'refused' as const, problem: v.problem };
+      return v.ok ? { ...base, ...differs, state: 'sealed' } : { ...base, state: 'refused', problem: v.problem };
+    }
+    if (system) {
+      // The trusted shipped declaration of a built-in app: never a default, never a silent elevation.
+      if (decl === null) return { ...base, state: rec.runAs === undefined ? 'legacy' : 'ambiguous', problem: 'undeclared' };
+      if (rec.runAs === undefined) return { ...base, state: 'to-seal', adopt: decl };
+      if (rec.runAs === decl || rec.runAs === 'app') return { ...base, ...differs, state: 'to-seal' };
+      return { ...base, ...differs, state: 'ambiguous', problem: rec.runAs === 'root' ? 'conflicting' : 'missing' };
     }
     if (rec.runAs === undefined) return { ...base, state: 'legacy' as const, problem: 'legacy-unsealed' as const };
     if (rec.runAs === 'app') return { ...base, state: 'to-seal' as const };
@@ -180,6 +220,8 @@ export function executionSealRefusal(appId: string, problem: ExecutionSealProble
     tampered: 'its execution identity was changed outside AuraOS (the seal does not match)',
     replayed: 'its installation record is an older copy than the one last confirmed',
     unreadable: 'the system identity key is unusable, so its execution identity cannot be verified',
+    undeclared: 'it is a built-in system app whose shipped manifest declares no execution identity (systemIdentity)',
+    conflicting: 'it is recorded as root but its shipped manifest declares app; an identity change is never made silently',
   };
   return {
     error: 'app-identity-unsealed', category: 'enforcement-failed',
@@ -248,19 +290,19 @@ export const EXECUTION_SEAL_AUDIT_ACTIONS = {
 /** One row of the R4 seal migration's report (`inventoryExecution` plus what was done). */
 export interface ExecutionMigrationRow extends ExecutionInventoryRow {
   /**
-   * sealed-now     to-seal, and sealed by this run (generation 1, audited)
-   * kept           already sealed and valid
-   * system-pending an unsealed verified system installation: owner decision on option A pending; not refused yet
+   * sealed-now     to-seal, and sealed by this run (generation 1, audited; a built-in app: its shipped declaration)
+   * kept           already sealed and valid (a different declaration of a later release: `transition`, kept)
    * refused        stays unsealed or bad; its start is refused until the owner's run-as
    */
-  outcome: 'sealed-now' | 'kept' | 'system-pending' | 'refused';
+  outcome: 'sealed-now' | 'kept' | 'refused';
 }
 
 /** What the migration needs from the installation records' owner (AppHostRegistry), structurally. */
 export interface ExecutionSealRecords {
   /** Every active installation (the catalog's apps), as stored. */
   list(): Promise<Array<SealableInstallation & { scope?: string; source?: { kind?: string }; state?: string }>>;
-  sealExecution(installationId: string, expect: { runAs: 'root' | 'app'; executionDigest: string | null }): Promise<{ ok: boolean; installation: SealableInstallation | null }>;
+  /** `adopt`: the record has no runAs and gets `expect.runAs` with the seal (verified system installations only). */
+  sealExecution(installationId: string, expect: { runAs: 'root' | 'app'; executionDigest: string | null; adopt?: boolean }): Promise<{ ok: boolean; installation: SealableInstallation | null }>;
 }
 
 /**
@@ -270,15 +312,20 @@ export interface ExecutionSealRecords {
  * journal beside the high-water marks before writing, and audits each seal. Nothing else is
  * written: a legacy, ambiguous or refused record stays as it is, refused at start (D105) until
  * the owner confirms it with `aura admin apps run-as`. `dryRun`: the read-only inventory.
+ * A verified system installation without a seal is sealed with its shipped declaration (`declared`;
+ * a record from before 5-apps gets the declared runAs written with the seal, `adopt`); without a
+ * declaration, or when it would turn a recorded `root` into `app`, it is refused like the others.
  */
 export async function migrateExecutionSeals(deps: {
   identityKeyFile: string; generationsDir: string; records: ExecutionSealRecords; port: ExecutionSealPort;
+  /** D117 R4 (owner 2026-12-02 §1): the running release's shipped `systemIdentity.runAs` of a system app (null: none). */
+  declared?: (appId: string) => SystemIdentityRunAs | null;
   audit?: (row: ExecutionMigrationRow) => Promise<void>; now?: () => number; dryRun?: boolean;
 }): Promise<ExecutionMigrationRow[]> {
   const all = (await deps.records.list()).filter((r) => r.state === undefined || r.state === 'active');
   const generations = new ExecutionSealGenerations(deps.generationsDir);
   const highWater = (id: string): number | null => { try { return generations.read(id); } catch { return Number.MAX_SAFE_INTEGER; } };
-  const inv = inventoryExecution(deps.identityKeyFile, all, highWater);
+  const inv = inventoryExecution(deps.identityKeyFile, all, highWater, deps.declared);
   const rows: ExecutionMigrationRow[] = [];
   const toSeal = inv.filter((r) => r.state === 'to-seal');
   if (!deps.dryRun && toSeal.length) {
@@ -289,18 +336,18 @@ export async function migrateExecutionSeals(deps: {
   }
   for (const row of inv) {
     const rec = all.find((r) => r.installationId === row.installationId)!;
-    const system = rec.scope === 'system' && rec.source?.kind === 'system';
     let outcome: ExecutionMigrationRow['outcome'];
     if (row.state === 'sealed') outcome = 'kept';
     else if (row.state === 'to-seal') {
       if (deps.dryRun) outcome = 'sealed-now';
       else {
         const r = await deps.records.sealExecution(rec.installationId, {
-          runAs: rec.runAs as 'app' | 'root', executionDigest: typeof rec.execution?.digest === 'string' ? rec.execution.digest : null,
+          runAs: row.adopt ?? rec.runAs as 'app' | 'root', executionDigest: typeof rec.execution?.digest === 'string' ? rec.execution.digest : null,
+          ...(row.adopt ? { adopt: true } : {}),
         });
         outcome = r.ok ? 'sealed-now' : 'refused';
       }
-    } else outcome = system && rec.executionSeal === undefined ? 'system-pending' : 'refused';
+    } else outcome = 'refused';
     const out = { ...row, outcome };
     rows.push(out);
     if (!deps.dryRun && outcome === 'sealed-now') await deps.audit?.(out).catch(() => undefined);

@@ -444,6 +444,12 @@ export const CompositionSchema = z.object({
   embed: z.enum(['allow', 'deny']).optional(),
 });
 
+/** The system-only execution identity declaration of a built-in system app (`AppManifest.systemIdentity`, D117 R4). */
+export const SystemIdentitySchema = z.strictObject({
+  runAs: z.enum(['root', 'app'], { error: () => "systemIdentity.runAs: 'root' or 'app'" }),
+  reason: z.string().trim().min(1, { message: 'systemIdentity.reason: say why the app runs as this identity' }).max(300),
+});
+
 export const AppManifestSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/, {
     message: 'App ID must be reverse-domain notation: com.example.app',
@@ -714,6 +720,16 @@ export const AppManifestSchema = z.object({
     runAs: z.literal('root', { error: () => "execution.runAs: only 'root' can be requested (no request runs the app as its own app identity)" }),
     reason: z.string().trim().min(1, { message: 'execution.reason: say why the app needs root' }).max(300),
   }, { error: (iss) => (iss.code === 'unrecognized_keys' ? 'execution: only runAs and reason. Root never implies privileged mode, capabilities, devices, the Docker socket or host access; those have their own mechanisms (services[] templates with sidecars.privileged)' : undefined) }).optional(),
+  /**
+   * SYSTEM-ONLY (owner decision 2026-12-02 §1, D117 R4; `security/systemIdentity.ts`): the execution
+   * identity a built-in system app shipped with AuraOS runs as, declared explicitly (`root` only where
+   * it is required today). Honoured only for a verified system installation (scope and source
+   * `system`) and sealed once by the R4 migration; a later release's different value never changes a
+   * seal (reported `identity-transition-required`; the owner's `aura admin apps run-as` is the
+   * transition). Any other app declaring it is refused (`system-identity-not-allowed`): ordinary apps
+   * ask for root with `execution` instead. A built-in app without it does not start (no root default).
+   */
+  systemIdentity: SystemIdentitySchema.optional(),
   /**
    * What happens when the user clicks the app icon while at least one instance is already running.
    * Only meaningful for apps where BOTH instanceMode='multi' AND activityMode='multi'.

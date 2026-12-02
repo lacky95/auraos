@@ -4,6 +4,7 @@
   "name": "Aura Docs",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 2, needs review first (serve.mjs builds Next.js into its own source tree and npm-installs at start)." },
   "description": "Aura Documentation",
   "icon": "DOC",
   "instanceMode": "single",

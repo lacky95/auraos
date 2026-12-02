@@ -5,6 +5,7 @@
   "icon": "SET",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 1, convert expected (runs no granted tool itself)." },
   "description": "OS settings \u2014 themes, workspaces, general preferences. UI over the OS KV (no longer a content provider). Also serves the Interface Registry as an MCP server.",
   "category": "system",
   "permissions": [

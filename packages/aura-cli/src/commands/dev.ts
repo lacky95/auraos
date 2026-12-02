@@ -1,10 +1,10 @@
 import type { Command } from 'commander';
-import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, statSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, statSync, chmodSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { AppManifestSchema, safeParse3, AURA_CONTRACT, AURA_NPMRC, initRepo, needsNpmrc, newOriginId, portPackageJsonForScope, portToolsForScope, requirementsOf, type AppManifest, type RuntimeRequirements } from '@aura/core';
 import { color, error, fail, info, ok, warn } from '../lib/format.js';
-import { CONTRACT_DOCS_HINT, DOCS_HINT, lintAppSources, lintContract, issueText, lintManifestKeys, lintReleaseBuild, lintSetup, lintTrackedRuntimeData, type Finding } from '../lib/apphost-lint.js';
+import { CONTRACT_DOCS_HINT, DOCS_HINT, lintAppSources, lintContract, issueText, lintManifestKeys, lintReleaseBuild, lintSetup, lintSystemIdentity, lintTrackedRuntimeData, type Finding } from '../lib/apphost-lint.js';
 import { promptText, promptChoice, promptConfirm, promptMultiSelect, PromptCancelled, BACK, type MultiSelectMode } from '../lib/prompts.js';
 import { fetchCapabilities, loadState } from '../lib/registry.js';
 import { api } from '../lib/client.js';
@@ -46,6 +46,17 @@ function allManifestPaths(): string[] {
     }
   }
   return [...byId.values()];
+}
+
+/**
+ * The scope a manifest file lies in, by its location (the app dir's parent against each scope's apps
+ * dir, symlinks resolved). Anything outside every scope dir is treated as an ordinary app (`user`):
+ * only the system apps dir is the shipped system tree (D117 R4, `systemIdentity`).
+ */
+function manifestScopeOf(manifestPath: string): string {
+  const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const parent = real(dirname(dirname(manifestPath)));
+  return ALL_SCOPES.find((s) => real(scopeAppsDir(s)) === parent) ?? 'user';
 }
 
 /** Resolve an app's source dir across all scopes (highest priority wins). */
@@ -853,6 +864,7 @@ export function registerDev(program: Command): void {
     .addHelpText('after', `
 Besides the schema, the App Host checks (warnings unless noted) report with file:line:
   - removed or unknown manifest keys (e.g. proxy.rewriteHtml), which the schema drops silently
+  - systemIdentity outside the system apps dir (an error: only built-in system apps declare it, D117)
   - @aura/app-sdk imports the installed SDK doesn't export (an error: the app crashes)
   - reads of the AURA_APP_BASE_PATH / AURA_APP_ID / AURA_INSTANCE_ID globals or aura-* meta tags
   - /api/proxy/ URLs in browser-served files (pages are served from / on their App Host)
@@ -916,6 +928,8 @@ Skips node_modules, dist, .astro and .next. ${DOCS_HINT}; ${CONTRACT_DOCS_HINT}.
               noOrigin++;
               warn(`  no originId — run ${color.cyan(`aura dev origin --assign ${result.data.id}`)}`);
             }
+            // D117 R4 (owner 2026-12-02 §1): a system identity declaration outside the shipped system tree is an error.
+            findings.push(...lintSystemIdentity(m, text, result.data, manifestScopeOf(m), scopeAppsDir('system')));
             findings.push(...lintManifestKeys(m, text, data, result.data, REMOVED_MANIFEST_KEYS));
             findings.push(...lintContract(m, text, result.data, { source: opts.source !== false }));
             findings.push(...lintReleaseBuild(m, text, result.data));

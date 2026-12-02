@@ -8,6 +8,7 @@ import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { operationalBlock, type OperationalBlock } from '../contract/types.js';
 import { applyManifestOverlay, readManifestOverlay } from './manifestOverlay.js';
+import { systemIdentityRefusal } from '../security/systemIdentity.js';
 
 export interface AppRegistryOptions {
   /**
@@ -91,6 +92,11 @@ export class AppRegistry {
     if (!existsSync(manifestPath)) return;
     try {
       const base = this.parseManifest(manifestPath);
+      // D117 R4 (owner 2026-12-02 §1): only the shipped system tree may declare a system identity. Any
+      // other copy (a user/global install, a clone, a shadow of a system app) is refused, not loaded:
+      // a lower scope's system copy stays the one that counts.
+      const refused = systemIdentityRefusal(base, scope.id);
+      if (refused) throw new Error(`${refused.error}: ${refused.message}`);
       const candidate = this.guarded({
         ...base,
         scopeId: scope.id,

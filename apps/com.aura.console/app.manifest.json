@@ -5,6 +5,7 @@
   "icon": "C",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 2, convert expected (astro dev caches; its log in /data)." },
   "serve": "auto",
   "description": "Log collector + viewer. Captures console.log/info/warn/error/debug + uncaught errors from the shell and every app iframe over a WebSocket. Backend stays running headless; opens a tab for the live log viewer on launch.",
   "category": "developer",

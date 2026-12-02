@@ -5,6 +5,7 @@
   "icon": "NP",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 3, convert expected (notes in /data, $HOME is its App Home)." },
   "description": "Shared note buffer — multiple activities edit the same text live (single backend, multi activities). Also serves an MCP server over open tabs and saved notes.",
   "category": "productivity",
   "permissions": [

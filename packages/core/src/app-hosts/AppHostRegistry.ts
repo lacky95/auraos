@@ -189,7 +189,7 @@ export interface NewInstallationInput {
   source: AppSourceFingerprint;
   /** The installation this one takes the app's binding from. */
   replaces?: string;
-  /** How its app processes run (P5-3); see `newInstallationRunAs`. Absent: not recorded (`root`). */
+  /** How its app processes run (P5-3); see `newInstallationRunAs`. Absent: not recorded (never root: its start is refused until sealed, D117 R4). */
   runAs?: 'root' | 'app';
 }
 
@@ -236,7 +236,11 @@ export interface AppHostStore extends AppHostRegistry {
    * when it still is exactly `expect` (the inventory's to-seal row). Never re-seals a record that
    * holds a seal (a tampered or replayed one stays refused until the owner's run-as).
    */
-  sealExecution(installationId: string, expect: { runAs: 'root' | 'app'; executionDigest: string | null }): Promise<{ ok: boolean; installation: AppInstallation | null }>;
+  /**
+   * `adopt` (D117 R4, a verified system installation from before 5-apps): the record has no runAs and
+   * gets `expect.runAs` (its shipped declaration) with the seal, in the same compare-and-set.
+   */
+  sealExecution(installationId: string, expect: { runAs: 'root' | 'app'; executionDigest: string | null; adopt?: boolean }): Promise<{ ok: boolean; installation: AppInstallation | null }>;
   /**
    * D117.13 (reidentify): re-seal every sealed installation record with `next` (compare-and-set per
    * record): `next` answers the new seal, or why none is written. Counts only.
@@ -470,10 +474,13 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       if (!cur) return { ok: false, installation: null };
       const v = cur.value;
       // Only exactly the identity the inventory decided on, and only an unsealed record (never re-seals a bad one).
-      if (v.executionSeal !== undefined || v.runAs !== expect.runAs || (v.execution?.digest ?? null) !== expect.executionDigest) {
+      // An adoption writes a runAs only into a record without one, and only for a verified system installation.
+      const adopt = expect.adopt === true;
+      if (v.executionSeal !== undefined || (v.execution?.digest ?? null) !== expect.executionDigest
+        || (adopt ? v.runAs !== undefined || v.scope !== 'system' || v.source?.kind !== 'system' : v.runAs !== expect.runAs)) {
         return { ok: false, installation: v };
       }
-      const next = sealed({ ...v, updatedAt: now() });
+      const next = sealed({ ...v, ...(adopt ? { runAs: expect.runAs } : {}), updatedAt: now() });
       const ok = await commit(
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],

@@ -4,6 +4,7 @@
   "name": "Webviewer",
   "version": "0.3.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 3, convert expected ($HOME is its App Home; runs no granted tool itself)." },
   "description": "viewer for local web pages, cached content and Aura apps, with an MCP server",
   "icon": "WV",
   "instanceMode": "single",

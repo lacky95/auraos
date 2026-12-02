@@ -5,6 +5,7 @@
   "icon": "T",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as recorded since 5-apps, kept for the alpha (owner 2026-12-02). A session host: each instance runs as its user's uid, root only in an approved root tab (stream T, D69)." },
   "description": "System terminal with AI toolchain access",
   "category": "system",
   "permissions": [

@@ -697,8 +697,10 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'on its record with the system identity key, at a generation only moving up. A missing, tampered (e.g. a Valkey write '
       + 'app -> root), replayed or unverifiable seal refuses the start (app-identity-unsealed), never runs it as root, and is '
       + 'audited; the owner confirms the identity with `aura admin apps run-as <app> app|root` (password), which re-seals it. '
-      + 'The R4 migration seals only explicit, valid identities. Built-in system apps: sealed by the owner\'s run-as, or by '
-      + 'the release once the owner decision on their shipped declaration is in (until then they keep today\'s identity). '
+      + 'The R4 migration seals only explicit, valid identities. Built-in system apps: their trusted shipped manifest declares '
+      + 'the identity (systemIdentity, system-only), sealed once for a verified system installation; none declared refuses the '
+      + 'start; a later release\'s different declaration never changes a seal (identity-transition-required; the owner\'s run-as '
+      + 'is the transition). '
       + 'An invariant: listed here, never toggled.',
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117, owner runAs sealing)',

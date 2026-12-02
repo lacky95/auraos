@@ -200,12 +200,14 @@ export const APP_RUN_AS_VALUES: readonly AppRunAs[] = ['root', 'app'];
 
 /**
  * The runAs of a NEW installation (5-apps): every installed app starts as
- * `app`; the built-in apps a fresh system records at first boot start as
- * `root` and are flipped by the owner per wave, until 5-main makes `app` the
- * default for all.
+ * `app`. A built-in system app gets what its shipped manifest declares
+ * (`systemIdentity`, owner decision 2026-12-02 §1, D117 R4), never an
+ * implicit `root`: without a declaration it is recorded without a runAs and
+ * its start is refused (`app-identity-unsealed`), fail closed.
  */
-export function newInstallationRunAs(scope: string): AppRunAs {
-  return scope === 'system' ? 'root' : 'app';
+export function newInstallationRunAs(scope: string, declared?: AppRunAs | null): AppRunAs | undefined {
+  if (scope !== 'system') return 'app';
+  return declared === 'root' || declared === 'app' ? declared : undefined;
 }
 
 /** Today's behaviour: every app process is root. */

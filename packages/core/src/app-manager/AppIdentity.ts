@@ -188,6 +188,9 @@ export function rewriteAppIdentity(dir: string, o: RewriteIdentityOpts): Rewrite
   // Critical apps cannot be disabled, and apps a user installs themselves
   // should never set it — a user-scope copy of one would be undisablable.
   if (m['critical'] !== undefined) { delete m['critical']; strippedFields.push('critical'); }
+  // D117 R4 (owner 2026-12-02 §1): a copy is never the shipped system tree; its system identity
+  // declaration would get it refused (system-identity-not-allowed). It runs as `app` like any install.
+  if (m['systemIdentity'] !== undefined) { delete m['systemIdentity']; strippedFields.push('systemIdentity'); }
 
   if (o.stripPublish) {
     if (m['publish'] !== undefined) { delete m['publish']; strippedFields.push('publish'); }

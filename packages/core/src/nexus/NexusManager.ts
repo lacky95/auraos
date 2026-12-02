@@ -26,6 +26,7 @@ import { CatalogAggregator } from './CatalogAggregator.js';
 import { Installer, removeContained } from './Installer.js';
 import { InstallRefusedError, NexusValidationError, validateStagedDir } from './Validator.js';
 import { operationalBlock, OperationalBlockError } from '../contract/types.js';
+import { systemIdentityRefusal } from '../security/systemIdentity.js';
 import { AuraError } from '../errors/auraError.js';
 import { hostConflicts, type HostClaim } from '../app-hosts/index.js';
 import { isProtectedHostName } from '../types/hostRules.js';
@@ -555,6 +556,10 @@ export class NexusManager {
           details: { refused },
         });
       }
+      // D117 R4 (owner 2026-12-02 §1): a store install (or patch activation) is never the shipped system
+      // tree, so a system identity declaration is refused before anyone is asked and before anything is written.
+      const sysIdentity = systemIdentityRefusal(manifest, targetScope);
+      if (sysIdentity) throw new InstallRefusedError({ ...sysIdentity, message: `${sysIdentity.message} Nothing was installed.` });
       yield { type: 'validate.done', manifest };
       // The start gate (D48, D108 A1): an app this AuraOS would never start (a newer Aura contract,
       // setup/profiles before the setup engine) is refused before anyone is asked (install, update, patch activation).

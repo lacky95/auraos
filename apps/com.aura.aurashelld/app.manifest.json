@@ -4,6 +4,7 @@
   "name": "Aura Shell Daemon",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 1, convert expected (a service with no writes and no subprocesses)." },
   "description": "Headless service hosting the `shell` MCP — an agent's remote control for the AuraOS shell UI: overview, apps, workspaces, layouts, windows, zoom, viewports, light/dark mode, fullscreen, lock, launcher, processes, notifications (markdown reports too).",
   "icon": "SHD",
   "category": "system",

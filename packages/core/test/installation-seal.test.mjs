@@ -135,7 +135,7 @@ test('migration inventory: seals only explicit valid identities; missing and amb
 });
 
 // @security-test inv.runas-sealed
-test('D117 R4 migration: seals only explicit valid identities, keeps the originals, reports legacy/ambiguous; system ones wait for the owner decision', async () => {
+test('D117 R4 migration: seals only explicit valid identities, keeps the originals, reports legacy/ambiguous; a system one without a shipped declaration is refused (no root default)', async () => {
   const { migrateExecutionSeals, createExecutionSealPort } = await import('../dist/security/installationSeal.js');
   const d = dir();
   const key = join(d, 'identity.key');
@@ -165,7 +165,9 @@ test('D117 R4 migration: seals only explicit valid identities, keeps the origina
   const rows = await migrateExecutionSeals({ identityKeyFile: key, generationsDir: gens, records, port, audit: async (r) => { audited.push(r.installationId); }, now: () => 7 });
   assert.deepEqual(dry.map((r) => [r.installationId, r.outcome]), rows.map((r) => [r.installationId, r.outcome]));
   assert.deepEqual(rows.map((r) => [r.installationId, r.outcome]),
-    [['a', 'sealed-now'], ['b', 'sealed-now'], ['c', 'refused'], ['d', 'refused'], ['e', 'system-pending']], 'retired ones are left out');
+    [['a', 'sealed-now'], ['b', 'sealed-now'], ['c', 'refused'], ['d', 'refused'], ['e', 'refused']], 'retired ones are left out');
+  assert.equal(rows.find((r) => r.installationId === 'e').problem, 'undeclared', 'owner 2026-12-02 §1: a built-in app that declares nothing never starts as root');
+  assert.equal(rows.find((r) => r.installationId === 'e').declared, null);
   assert.deepEqual(audited, ['a', 'b']);
   assert.equal(port.verify(store.get('a')).ok, true);
   assert.equal(port.verify(store.get('c')).ok, false, 'legacy stays refused: never a trusted root');

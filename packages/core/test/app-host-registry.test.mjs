@@ -1265,3 +1265,32 @@ test('D117 R4: every write of the execution identity is sealed; a Valkey flip ap
   assert.equal((await reg.sealExecution(legacy.installationId, { runAs: 'root', executionDigest: null })).ok, false);
   assert.equal((await reg.sealExecution(created.installationId, { runAs: 'app', executionDigest: null })).ok, false, 'never re-seals a sealed record');
 });
+
+// @security-test inv.runas-sealed
+test('D117 R4 (owner 2026-12-02 §1): a built-in app is created with its shipped declaration, sealed; an adoption writes runAs only into a system record without one', async () => {
+  const { createExecutionSealPort } = await import('../dist/security/installationSeal.js');
+  const secrets = mkdtempSync(join(tmpdir(), 'aura-sysid-reg-'));
+  const port = createExecutionSealPort(join(secrets, 'identity.key'), join(secrets, 'installation-seals'));
+  const reg = createAppHostRegistry(() => redis, { executionSeal: port });
+  const { AppHostLifecycle } = await import('../dist/app-hosts/lifecycle.js');
+  const life = new AppHostLifecycle(reg);
+  const sysSrc = (id) => ({ kind: 'system', ref: id });
+  const declared = (await life.sync({ appId: 'com.aura.sealsys', originId: null, scope: 'system', source: sysSrc('com.aura.sealsys'), systemIdentity: 'root' })).installation;
+  assert.equal(declared.runAs, 'root');
+  assert.equal(port.verify(declared).ok, true, 'sealed at creation from the trusted declaration');
+  const none = (await life.sync({ appId: 'com.aura.nodecl', originId: null, scope: 'system', source: sysSrc('com.aura.nodecl') })).installation;
+  assert.equal(none.runAs, undefined);
+  assert.equal(none.executionSeal, undefined);
+  assert.equal(port.verify(none).ok, false, 'no declaration: refused, never root');
+  // The migration's adoption (a legacy system record): only into a record without runAs, only for scope+source system.
+  const legacy = await reg.createInstallation({ appId: 'com.aura.legacysys', originId: null, scope: 'system', source: sysSrc('com.aura.legacysys') });
+  const adopted = await reg.sealExecution(legacy.installationId, { runAs: 'root', executionDigest: null, adopt: true });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.installation.runAs, 'root');
+  assert.equal(port.verify(adopted.installation).ok, true);
+  assert.equal((await reg.sealExecution(legacy.installationId, { runAs: 'app', executionDigest: null, adopt: true })).ok, false, 'never re-seals a sealed record');
+  const userLegacy = await reg.createInstallation({ appId: 'org.legacy.user', originId: null, scope: 'user', source: SRC });
+  assert.equal((await reg.sealExecution(userLegacy.installationId, { runAs: 'root', executionDigest: null, adopt: true })).ok, false, 'an ordinary app never adopts');
+  const shadow = await reg.createInstallation({ appId: 'com.aura.shadowed', originId: null, scope: 'system', source: SRC });
+  assert.equal((await reg.sealExecution(shadow.installationId, { runAs: 'root', executionDigest: null, adopt: true })).ok, false, 'a system-scope record from another source never adopts');
+});

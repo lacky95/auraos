@@ -20,6 +20,7 @@ import type { AuthServices } from '../auth/services.js';
 import type { ExecutionMigrationRow } from '../security/installationSeal.js';
 import type { AppInstallation, AppSourceFingerprint } from '../app-hosts/contracts.js';
 import type { AppHostServices } from '../app-hosts/services.js';
+import { systemIdentityAt } from '../app-hosts/index.js';
 import type { InstallOrigin } from '../nexus/RegistryAuth.js';
 import type { SourceModeInfo } from '../nexus/AppSource.js';
 import type { PullCredential } from '../nexus/types.js';
@@ -164,7 +165,11 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
       const manifestPath = join(def.appsDir, appId, 'app.manifest.json');
       if (m?.scopeId !== at && !existsSync(manifestPath)) return null;
       const originId = m?.scopeId === at ? m.originId ?? null : this.opts.sources.readOriginId(manifestPath);
-      await lifecycle.syncDiscovered({ appId, originId, scope: at, source: this.opts.sources.appSourceFingerprint(def, appId) });
+      await lifecycle.syncDiscovered({
+        appId, originId, scope: at, source: this.opts.sources.appSourceFingerprint(def, appId),
+        // D117 R4: a new system installation is recorded with its shipped declaration (none: no runAs, refused at start).
+        ...(at === 'system' ? { systemIdentity: systemIdentityAt(manifestPath) } : {}),
+      });
       if (m?.scopeId === at) await this.blockForeignHosts(appId);
       return null;
     } catch (err) {

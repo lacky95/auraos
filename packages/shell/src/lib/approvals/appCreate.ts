@@ -116,6 +116,8 @@ function checkManifest(parsed: unknown, appId: string): { manifest: AppManifest 
       r.issues.map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`));
   }
   if (r.data.id !== appId) return invalidManifest(`app.manifest.json names the id ${r.data.id}, not ${appId}.`);
+  // D117 R4 (owner 2026-12-02 §1): a created app is never the shipped system tree.
+  if (core.declaresSystemIdentity(r.data)) return invalidManifest(core.systemIdentityRefusal(r.data, 'user')!.message);
   return { manifest: r.data };
 }
 

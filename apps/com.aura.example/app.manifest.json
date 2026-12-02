@@ -4,6 +4,7 @@
   "name": "Example",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 1, convert expected (no writes outside /data)." },
   "description": "Simple example",
   "icon": "EXP",
   "instanceMode": "single",

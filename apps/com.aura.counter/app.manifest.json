@@ -5,6 +5,7 @@
   "icon": "CT",
   "version": "0.1.0",
   "auraContract": 1,
+  "systemIdentity": { "runAs": "root", "reason": "Root as today (recorded since 5-apps), kept for the alpha (owner 2026-12-02). Beta review: wave 1, convert expected (writes only /data/counter.json; the e2e canary)." },
   "description": "Per-instance counter. Demonstrates multi×multi: each instance has its own counter; activities on the same instance share it.",
   "category": "utility",
   "permissions": [],

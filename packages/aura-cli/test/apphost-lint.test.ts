@@ -13,6 +13,7 @@ import { AppManifestSchema } from '@aura/core';
 import {
   browserLineRange, collectExports, findAppSdkDir, lintAppSources, lintManifestKeys, lintProxyPaths,
   lintRemovedGlobals, lintSdkImports, lintTrackedRuntimeData, lintUpgradeAndHmr, readSdkExports, strippedKeyPaths, type Finding,
+  lintSystemIdentity,
 } from '../src/lib/apphost-lint.js';
 import { REMOVED_MANIFEST_KEYS } from '../src/commands/dev.js';
 
@@ -179,4 +180,20 @@ test('validate warns about runtime data and secrets the app\'s git repo tracks',
   assert.match(f[0]!.message, /git rm --cached/);
   git('rm', '-rq', '--cached', 'io.x.app', '.sidecars');
   assert.deepEqual(lintTrackedRuntimeData(app, 'io.x.app'), [], 'untracked: quiet');
+});
+
+// D117 R4 (owner 2026-12-02 §1): systemIdentity is system-only.
+test('dev validate: systemIdentity is an error outside the system apps dir, accepted in it', () => {
+  const m = AppManifestSchema.parse({ id: 'com.aura.settings', name: 'S', version: '1.0.0', systemIdentity: { runAs: 'root', reason: 'kept for the alpha' } });
+  const text = JSON.stringify(m, null, 2);
+  assert.deepEqual(lintSystemIdentity('app.manifest.json', text, m, 'system', '/workspace/apps'), []);
+  for (const scope of ['user', 'global']) {
+    const f = lintSystemIdentity('app.manifest.json', text, m, scope, '/workspace/apps');
+    assert.equal(f.length, 1);
+    assert.equal(f[0]!.severity, 'error');
+    assert.match(f[0]!.message, /^system-identity-not-allowed: .*only a built-in system app/);
+    assert.ok(f[0]!.line > 1, 'points at the key');
+  }
+  const plain = AppManifestSchema.parse({ id: 'com.example.x', name: 'X', version: '1.0.0' });
+  assert.deepEqual(lintSystemIdentity('app.manifest.json', '{}', plain, 'user', '/workspace/apps'), []);
 });

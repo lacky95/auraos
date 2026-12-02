@@ -58,16 +58,19 @@ const APP = { uid: 200_007, gid: 200_007, range: 'app' };
 
 // ── the installation record ─────────────────────────────────────────────────
 
-test('runAs: new installations start as app, built-in ones as root; old records have none (root)', async () => {
+test('runAs: new installations start as app, built-in ones as their shipped declaration (none: no runAs, never root); old records have none', async () => {
   assert.equal(newInstallationRunAs('global'), 'app');
   assert.equal(newInstallationRunAs('user'), 'app');
-  assert.equal(newInstallationRunAs('system'), 'root');
+  assert.equal(newInstallationRunAs('system'), undefined, 'D117 R4 (owner 2026-12-02 §1): no implicit root');
+  assert.equal(newInstallationRunAs('system', 'root'), 'root');
   const reg = createAppHostRegistry(r);
   const life = new AppHostLifecycle(reg);
-  const g = (await life.sync({ appId: 'org.a.notes', originId: null, scope: 'global', source: SRC })).installation;
-  const s = (await life.sync({ appId: 'com.aura.counter', originId: null, scope: 'system', source: { kind: 'system', ref: 'com.aura.counter' } })).installation;
-  assert.equal(g.runAs, 'app');
+  const g = (await life.sync({ appId: 'org.a.notes', originId: null, scope: 'global', source: SRC, systemIdentity: 'root' })).installation;
+  const s = (await life.sync({ appId: 'com.aura.counter', originId: null, scope: 'system', source: { kind: 'system', ref: 'com.aura.counter' }, systemIdentity: 'root' })).installation;
+  const u = (await life.sync({ appId: 'com.aura.undeclared', originId: null, scope: 'system', source: { kind: 'system', ref: 'com.aura.undeclared' } })).installation;
+  assert.equal(g.runAs, 'app', 'a declaration never reaches another scope');
   assert.equal(s.runAs, 'root');
+  assert.equal(u.runAs, undefined, 'an undeclared built-in app is recorded without a runAs (its start is refused)');
   const old = await reg.createInstallation({ appId: 'org.a.old', originId: null, scope: 'global', source: SRC });
   assert.equal(old.runAs, undefined, 'a record written without it (before 5-apps) stays without it');
   // An update of the same installation keeps its runAs.

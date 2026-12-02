@@ -607,7 +607,7 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/admin/apps/execution-seal': {
     methods: {
-      GET: { ...ownerManages('D117 R4: the read-only seal report of every installation (sealed, unsealed, system-pending, tampered/replayed/unreadable) and which starts are refused; an owner view.'), permission: 'app.execution-seal.report' },
+      GET: { ...ownerManages('D117 R4: the read-only seal report of every installation (sealed, unsealed, tampered/replayed/unreadable), the declared identity of built-in apps and identity-transition-required, and which starts are refused; an owner view.'), permission: 'app.execution-seal.report' },
     },
   },
   '/api/admin/apps/type-review': {

@@ -379,6 +379,7 @@ every field `aura dev validate` notes is environment-bound here.
 | `sandbox` | requirement | the runtime id; an unknown or disabled one is refused at start, never replaced |
 | `environmentScope` | requirement | one App Home for the installation, or one per user |
 | `execution` | requirement | a request to run as root; only the owner's fresh approval grants it |
+| `systemIdentity` | requirement | built-in system apps only: the execution identity (`root` or `app`) the shipped manifest declares, sealed once; any other app declaring it is refused (`system-identity-not-allowed`) |
 | `defaultLaunch` | presentation | what a click on a running app's icon opens |
 | `backgroundService` | requirement | the backend keeps running after its last window closes |
 | `keepRunningOnBuild` | requirement | a new build does not restart the running instances |
