@@ -735,7 +735,14 @@ const LINKED_CLASSES = new Set(['control', 'deployment', 'invariant']);
 function readRegistry(root) {
   const file = join(root, REGISTRY_FILE);
   if (!existsSync(file)) return { error: `${REGISTRY_FILE} not found` };
+  // The registry imports its owners' key constants the way the compiled kernel does ('../auth/keys.js'):
+  // from source, a relative `.js` that does not exist resolves to its `.ts` (strip-types runs it as is).
+  const tsFallback = `export async function resolve(s, c, next) {
+    try { return await next(s, c); } catch (e) { if (/^\\.\\.?\\//.test(s) && s.endsWith('.js')) return next(s.slice(0, -3) + '.ts', c); throw e; }
+  }`;
   const code = `
+    const { register } = await import('node:module');
+    register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(tsFallback)}));
     const m = await import(${JSON.stringify(file)});
     process.stdout.write(JSON.stringify(m.SECURITY_OPTIONS.map((o) => ({ id: o.id, class: o.class ?? 'control', source: o.source, aliases: o.aliases ?? [] }))));`;
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code], {
