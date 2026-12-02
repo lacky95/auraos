@@ -171,6 +171,7 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
         ...(at === 'system' ? { systemIdentity: systemIdentityAt(manifestPath) } : {}),
       });
       if (m?.scopeId === at) await this.blockForeignHosts(appId);
+      await this.sealAppExecution(appId);
       return null;
     } catch (err) {
       console.warn(`[AppManager] app host sync for ${appId} failed: ${(err as Error).message}`);
@@ -267,6 +268,23 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
       });
     } catch (err) {
       console.warn(`[AppManager] execution seal migration failed (unsealed installations stay refused; retried at the next start): ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * D117 R4: the boot seal migration's rules for one app, after its installation was synced (an install,
+   * a reinstall, a clone). A reinstall can bring back a reserved installation record from before R4
+   * (`reactivated`): the boot migration lists only the catalog's apps, so that record was never sealed and
+   * its start would be refused (`app-identity-unsealed`, missing). Same rules as at boot: only an explicit,
+   * valid identity is sealed (audited, journaled); legacy, ambiguous and tampered records stay refused.
+   * A failure is logged, never fatal: the record stays unsealed, so its start stays refused (fail closed).
+   */
+  private async sealAppExecution(appId: string): Promise<void> {
+    if (!this.opts.executionSealMigration) return;
+    try {
+      await this.opts.executionSealMigration({ appIds: [appId], registry: this.ports.appHosts().registry, audit: this.opts.auth().audit });
+    } catch (err) {
+      console.warn(`[AppManager] execution seal of ${appId} failed (its start stays refused until the next boot or the owner's run-as): ${(err as Error).message}`);
     }
   }
 
