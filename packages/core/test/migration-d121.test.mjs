@@ -387,3 +387,33 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   assert.throws(() => acceptMigration(data, req, { guard: 'ok' }), (e) => e.code === 'runtime-migration-not-ready');
   rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
 });
+
+// Exceptions audit F3: the Redis→Valkey recovery container (os/migrate-redis-to-valkey.mjs recover)
+// gets only the quarantine dir, never `--volumes-from` the shell (its socket, /workspace), from a
+// digest-pinned image, with no capabilities and no-new-privileges.
+test('Redis→Valkey recovery container: only the quarantine dir, pinned image, no caps (audit F3)', async () => {
+  const { recoverRunArgs, quarantineMount, RECOVER_IMAGE, RECOVER_DIR } = await import('../../../os/kv-recover-args.mjs');
+  const mounts = [
+    { Type: 'bind', Source: '/var/run/docker.sock', Destination: '/var/run/docker.sock' },
+    { Type: 'bind', Source: '/srv/auraos', Destination: '/workspace' },
+    { Type: 'volume', Name: 'aura-s1-app-data', Source: '/var/lib/docker/volumes/aura-s1-app-data/_data', Destination: '/data' },
+  ];
+  const args = recoverRunArgs({ name: 'aura-kv-recover', shell: 'aura-s1-shell', mounts, quarantineDir: '/data/kv.redis-20261202T000000Z', port: 41855 });
+  const flat = args.join(' ');
+  assert.ok(!flat.includes('--volumes-from') && !flat.includes('docker.sock') && !flat.includes('/workspace'), flat);
+  assert.deepEqual(args.filter((a, i) => args[i - 1] === '--mount'),
+    [`type=volume,source=aura-s1-app-data,target=${RECOVER_DIR},volume-subpath=kv.redis-20261202T000000Z`]);
+  assert.match(RECOVER_IMAGE, /^redis:8\.\d+\.\d+-bookworm@sha256:[0-9a-f]{64}$/);
+  assert.ok(flat.includes(`--cap-drop ALL --security-opt no-new-privileges`));
+  assert.ok(flat.includes(`--network container:aura-s1-shell ${RECOVER_IMAGE}`));
+  assert.ok(flat.endsWith(`--dir ${RECOVER_DIR} --appendonly yes`));
+  // The AURA_APP_DATA_VOLUME override names the /data volume; a bind-mounted /data lends a subdir bind.
+  assert.deepEqual(quarantineMount(mounts, '/data/kv.redis-x', 'override-vol'), ['--mount', `type=volume,source=override-vol,target=${RECOVER_DIR},volume-subpath=kv.redis-x`]);
+  assert.deepEqual(quarantineMount([{ Type: 'bind', Source: '/host/data', Destination: '/data' }], '/data/kv.redis-x'),
+    ['--mount', `type=bind,source=/host/data/kv.redis-x,target=${RECOVER_DIR}`]);
+  // Refused: outside every mount, the mount root itself, traversal, a comma (mount option injection).
+  assert.throws(() => quarantineMount(mounts, '/tmp/kv.redis-x'), /on no mount/);
+  assert.throws(() => quarantineMount(mounts, '/data'), /not below/);
+  assert.throws(() => quarantineMount(mounts, '/data/../workspace/x'), /not below|on no mount/);
+  assert.throws(() => quarantineMount(mounts, '/data/kv.redis-x,readonly=false'), /comma/);
+});
