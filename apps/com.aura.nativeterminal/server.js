@@ -1,5 +1,5 @@
 /**
- * com.aura.native-terminal: the web side of a native app (Aura Native).
+ * com.aura.nativeterminal: the web side of a native app (Aura Native).
  *
  * The app's manifest names `nativeApp: "foot"`. A Web Shell running in a
  * native host with ADI presentation shows each activity of this app as that
@@ -12,7 +12,7 @@
 const http = require('node:http');
 const { createHash, timingSafeEqual } = require('node:crypto');
 
-const APP_ID      = process.env.APP_ID          || 'com.aura.native-terminal';
+const APP_ID      = process.env.APP_ID          || 'com.aura.nativeterminal';
 const INSTANCE_ID = process.env.APP_INSTANCE_ID || APP_ID;
 const APP_PORT    = Number(process.env.APP_PORT || 4091);
 const startedAt   = Date.now();

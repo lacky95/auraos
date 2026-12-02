@@ -1,6 +1,6 @@
 # Terminal (native) — AuraOS system app
 
-> Identity: `com.aura.native-terminal` · a built-in system app of the AuraOS repo.
+> Identity: `com.aura.nativeterminal` · a built-in system app of the AuraOS repo.
 
 This file primes any coding agent working on this app (`CLAUDE.md` is only a
 pointer to it). The general app primer is the app template's `AGENTS.md`
