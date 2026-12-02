@@ -14,8 +14,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SecurityPolicyStore, SECURITY_POLICY_KEY, failClosedPolicy, resolveSecurityOptions, securityPolicyValue,
-  isPolicyFailedClosed, FRESH_AUTH_REQUIRE_HTTPS, untrustedPolicyHints,
+  isPolicyFailedClosed, FRESH_AUTH_REQUIRE_HTTPS, untrustedPolicyHints, SECURITY_POLICY_EXT_KEY, SECURITY_POLICY_MAIN_IDS,
 } from '../dist/index.js';
+import { SealedPolicyRecord } from '../dist/security/SealedPolicyRecord.js';
+import { SECURITY_OPTIONS, parseOptionValue, securityOption } from '../dist/security/options.js';
 
 function memoryRedis() {
   const data = new Map();
@@ -248,4 +250,88 @@ test('D117.11 (Q14, RQ8): a new install runs lifecycle-strict at strict; an exis
   assert.deepEqual(await bad.store.decideLifecycleStrict({ ready: null }), { decided: false, why: 'failed-closed' });
   assert.equal(bad.store.lifecycleStrictDecided(), false, 'decided after the recovery');
   assert.equal(securityPolicyValue(await bad.store.get(), 'lifecycle-strict', {}), 'strict');
+});
+
+// The R3 release's reader (0.0.71): the same record, seal and canonical bytes, but it knows only its
+// own policy ids (SECURITY_POLICY_MAIN_IDS) and reads any other id as tampering.
+function r3Reader(kv, dir) {
+  const parse = (input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const out = {};
+    for (const [id, raw] of Object.entries(input)) {
+      const o = SECURITY_POLICY_MAIN_IDS.has(id) ? securityOption(id) : undefined;
+      const v = o ? parseOptionValue(o, raw) : undefined;
+      if (v === undefined) return null;
+      out[id] = v;
+    }
+    return out;
+  };
+  const canonical = (p) => JSON.stringify([SECURITY_POLICY_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]);
+  return new SealedPolicyRecord({ key: SECURITY_POLICY_KEY, purpose: 'security-policy', identityKeyFile: join(dir, 'secrets', 'identity.key'), redis: () => kv.redis, parse, canonical });
+}
+
+test('rollback compatibility (D117 R4): the main record only ever holds the ids the R3 reader verifies; newer options live in the extension record', async () => {
+  // Frozen set = the R3 release's policy ids, all still policy options here.
+  for (const id of SECURITY_POLICY_MAIN_IDS) assert.equal(securityOption(id)?.source, 'policy', id);
+  const newer = SECURITY_OPTIONS.filter((o) => o.source === 'policy' && !SECURITY_POLICY_MAIN_IDS.has(o.id)).map((o) => o.id);
+  assert.ok(newer.includes('lifecycle-strict') && newer.includes('app-private-home'), newer.join());
+
+  const { kv, store, dir } = fixture();
+  await store.initialize('migration');
+  // The first R4 boot records lifecycle-strict; the owner sets a newer and an R3 option.
+  assert.equal((await store.decideLifecycleStrict({ ready: null })).value, 'warn');
+  await store.set('app-private-home', 'off');
+  await store.set('aura-root', 'disabled');
+  const main = JSON.parse(kv.data.get(SECURITY_POLICY_KEY)).values;
+  assert.deepEqual(Object.keys(main).filter((id) => !SECURITY_POLICY_MAIN_IDS.has(id)), [], 'nothing an R3 reader does not know');
+  assert.deepEqual(JSON.parse(kv.data.get(SECURITY_POLICY_EXT_KEY)).values, { 'app-private-home': 'off', 'lifecycle-strict': 'warn' });
+  assert.deepEqual(await store.get(), { 'app-private-home': 'off', 'aura-root': 'disabled', 'lifecycle-strict': 'warn' });
+
+  // Rollback: the R3 reader verifies the main record (not tampered: no fail-closed, no reconfirm).
+  const r3 = r3Reader(kv, dir);
+  assert.deepEqual((await r3.read()).value, { 'aura-root': 'disabled' });
+  // R3 writes the main record on its own; the extension record is untouched.
+  const read = await r3.read();
+  assert.ok(await r3.compareAndSet(read.stored, { ...read.value, 'update-channel': 'main' }));
+  // Roll forward: both records apply again.
+  assert.deepEqual((await store.state()).state, 'ok');
+  assert.deepEqual(await store.get(), { 'app-private-home': 'off', 'aura-root': 'disabled', 'lifecycle-strict': 'warn', 'update-channel': 'main' });
+
+  // A reconfirm writes the fail-closed values the same way: the R3 reader still verifies them.
+  kv.data.set(SECURITY_POLICY_EXT_KEY, 'tampered');
+  assert.equal((await store.state()).state, 'tampered', 'a damaged extension record fails the policy closed');
+  await store.reconfirm();
+  assert.ok((await r3.read()).value, 'the reconfirmed main record verifies for R3');
+  assert.deepEqual(await store.get(), failClosedPolicy());
+});
+
+test('rollback compatibility: the extension record keeps a later release\'s ids sealed and unchanged, runs an unknown value fail closed, and its deletion fails closed', async () => {
+  const { kv, store, dir } = fixture();
+  await store.initialize('migration');
+  await store.set('lifecycle-strict', 'warn');
+  // A later release (R5) wrote an id this one does not know and a value of a known id it does not know.
+  const later = new SealedPolicyRecord({
+    key: SECURITY_POLICY_EXT_KEY, purpose: 'security-policy', identityKeyFile: join(dir, 'secrets', 'identity.key'), redis: () => kv.redis,
+    parse: (v) => v, canonical: (p) => JSON.stringify([SECURITY_POLICY_EXT_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]),
+  });
+  const r = await later.read();
+  assert.ok(await later.compareAndSet(r.stored, { ...r.value, 'r5-option': 'on', 'app-private-home': 'later-value' }));
+  assert.equal((await store.state()).state, 'ok', 'an unknown id is not tampering');
+  const policy = await store.get();
+  assert.equal(policy['r5-option'], undefined, 'never applied');
+  assert.equal(policy['app-private-home'], failClosedPolicy()['app-private-home'] ?? undefined, 'an unknown value runs fail closed');
+  // This release writes another option: the later release's entries survive unchanged.
+  await store.set('lifecycle-strict', 'strict');
+  assert.deepEqual(JSON.parse(kv.data.get(SECURITY_POLICY_EXT_KEY)).values, { 'app-private-home': 'later-value', 'lifecycle-strict': 'strict', 'r5-option': 'on' });
+  // Setting the option replaces the value it did not know.
+  await store.set('app-private-home', 'grant');
+  assert.equal(JSON.parse(kv.data.get(SECURITY_POLICY_EXT_KEY)).values['app-private-home'], 'grant');
+  // A forged entry fails the MAC; a deleted record (after its first write) fails closed, never looks fresh.
+  const sealed = JSON.parse(kv.data.get(SECURITY_POLICY_EXT_KEY));
+  kv.data.set(SECURITY_POLICY_EXT_KEY, JSON.stringify({ ...sealed, values: { ...sealed.values, 'lifecycle-strict': 'warn' } }));
+  assert.equal((await store.state()).state, 'tampered');
+  kv.data.delete(SECURITY_POLICY_EXT_KEY);
+  const gone = await store.state();
+  assert.deepEqual([gone.state, gone.policy], ['missing', failClosedPolicy()]);
+  await assert.rejects(store.set('lifecycle-strict', 'warn'), (e) => e.code === 'policy-failed-closed');
 });

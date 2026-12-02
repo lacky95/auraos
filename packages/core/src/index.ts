@@ -73,7 +73,7 @@ export * from './security/options.js';
 // D117.9: the deploy.* entries' probes (plain data in, values out).
 export { parseEnvFile, bindClass, deploymentProbeValues, type DeploymentFacts } from './security/deployment.js';
 export {
-  SECURITY_POLICY_KEY, SECURITY_AUDIT_ACTIONS, SecurityOptionError, type SecurityOptionChangeResult, type SecurityPolicyResetResult, type SecurityPolicyResetChange, SecurityPolicyStore,
+  SECURITY_POLICY_KEY, SECURITY_POLICY_EXT_KEY, SECURITY_POLICY_MAIN_IDS, SECURITY_AUDIT_ACTIONS, SecurityOptionError, type SecurityOptionChangeResult, type SecurityPolicyResetResult, type SecurityPolicyResetChange, SecurityPolicyStore,
   LIFECYCLE_STRICT_OPTION, type LifecycleStrictDecision,
   // D117.5 (R3): the fail-closed policy state the shell shows and recovers.
   type SecurityPolicyState, type SecurityPolicyRead, isPolicyFailedClosed, failClosedPolicy,

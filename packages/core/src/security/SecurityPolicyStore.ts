@@ -21,18 +21,43 @@
  *     owner (fresh) or the host operator runs `reconfirm`, which keeps the bad
  *     bytes for forensics and writes the fail-closed values explicitly; the
  *     owner then sets any permissive value again on purpose.
+ * Rollback compatibility (D117 R4): a release reads the record with the
+ * options IT knows and treats an unknown id as tampering, so an option added
+ * by a later release must never enter a record an earlier release reads. The
+ * main record holds only the ids the R3 release (0.0.71) verifies
+ * (`SECURITY_POLICY_MAIN_IDS`, frozen); every option added since lives in the
+ * extension record `user:policy:security-ext` (same seal), which a reader of
+ * that release ignores and which itself tolerates ids it does not know: they
+ * stay sealed and are written back unchanged, an unknown value of a known id
+ * runs at that option's fail-closed value. After a rollback the earlier release
+ * runs the main record as it is and the newer options at its own defaults; on
+ * roll-forward both records apply again. The extension record has its own
+ * initialization marker (`security-policy-ext.initialized`, written with its
+ * first write): after it exists a missing extension record fails the policy
+ * closed like a missing main record.
  * Who may change it, and the audit entry naming them, are the caller's: the
  * shell's `/api/admin/security-options`, at the `fresh` level.
  */
 import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { initMarker, SealedPolicyRecord } from './SealedPolicyRecord.js';
+import { initMarker, SealedPolicyRecord, type SealedRead } from './SealedPolicyRecord.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import {
   failClosedValue, parseOptionValue, parseSecurityPolicy, SECURITY_OPTIONS, securityOption, type SecurityPolicy,
 } from './options.js';
 
 export const SECURITY_POLICY_KEY = 'user:policy:security';
+/** D117 R4 (rollback compatibility): the sealed record of every `policy` option outside SECURITY_POLICY_MAIN_IDS. */
+export const SECURITY_POLICY_EXT_KEY = 'user:policy:security-ext';
+/**
+ * The ids the main record may hold: exactly the `policy` options the R3 release's reader (0.0.71,
+ * trains/r3c) verifies with the same values. FROZEN: an option added later goes to the extension
+ * record, never here, or a rollback reads the main record as tampered (every option fails closed).
+ */
+export const SECURITY_POLICY_MAIN_IDS: ReadonlySet<string> = new Set([
+  'access-enforce', 'app-root-execution', 'aura-root', 'fresh-auth-require-https', 'infra-inherit', 'infra-proxy',
+  'infra-public-fallback', 'infra-public-roots', 'interface-grants', 'security-update-policy', 'update-channel',
+]);
 /** The audit actions of a change (written by the route), of a bad record, of the initialization and of a recovery. */
 export const SECURITY_AUDIT_ACTIONS = {
   optionChanged: 'security.option-changed',
@@ -97,6 +122,8 @@ export interface SecurityPolicyStoreOptions {
   initializedFile?: string;
   /** Where `reconfirm` keeps a bad record's bytes; default `<dir of identity.key>/security-policy.quarantine`. */
   quarantineDir?: string;
+  /** The extension record's initialization marker; default `<dir of identity.key>/security-policy-ext.initialized`. */
+  extInitializedFile?: string;
   /** D117.11: the lifecycle-strict decision marker; default `<dir of identity.key>/lifecycle-strict.decided`. */
   lifecycleDecidedFile?: string;
   now?: () => number;
@@ -104,6 +131,59 @@ export interface SecurityPolicyStoreOptions {
 
 /** Sorted, so the MAC never depends on key order. */
 const canonical = (p: SecurityPolicy) => JSON.stringify([SECURITY_POLICY_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]);
+
+/** The extension record's entries as stored: a later release's ids and values included (scalars or string lists). */
+type ExtEntries = Record<string, boolean | string | number | string[]>;
+const isExtValue = (v: unknown): v is ExtEntries[string] =>
+  typeof v === 'boolean' || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))
+  || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
+function parseExtEntries(input: unknown): ExtEntries | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const out: ExtEntries = {};
+  for (const [id, v] of Object.entries(input as Record<string, unknown>)) {
+    if (!isExtValue(v)) return null;
+    out[id] = v;
+  }
+  return out;
+}
+const canonicalExt = (p: ExtEntries) => JSON.stringify([SECURITY_POLICY_EXT_KEY, 1, Object.entries(p).sort(([a], [b]) => a.localeCompare(b))]);
+
+/** A `policy` option of this release that the extension record holds (exact id, not an alias). */
+const extKnows = (id: string): boolean => {
+  const o = securityOption(id);
+  return !!o && o.source === 'policy' && o.id === id && !SECURITY_POLICY_MAIN_IDS.has(id);
+};
+
+/**
+ * What this release applies from the extension record: its known `policy` ids outside the main
+ * set; a value it does not know runs at the option's fail-closed value. `opaque`: the entries it
+ * could not apply as stored (unknown ids, unknown values), written back unchanged.
+ */
+function readExtEntries(entries: ExtEntries): { policy: SecurityPolicy; opaque: ExtEntries } {
+  const policy: SecurityPolicy = {};
+  const opaque: ExtEntries = {};
+  for (const [id, raw] of Object.entries(entries)) {
+    if (SECURITY_POLICY_MAIN_IDS.has(id)) continue; // the main record is authoritative for its ids
+    const o = extKnows(id) ? securityOption(id) : undefined;
+    if (!o) { opaque[id] = raw; continue; }
+    const v = parseOptionValue(o, raw);
+    if (v !== undefined) { policy[id] = v; continue; }
+    opaque[id] = raw;
+    const closed = failClosedValue(o);
+    if (typeof closed === 'boolean' || typeof closed === 'string') policy[id] = closed;
+  }
+  return { policy, opaque };
+}
+
+/** Both records as read: the merged policy this release applies, and what a write needs. */
+interface PolicyReads {
+  main: SealedRead<SecurityPolicy>;
+  ext: SealedRead<ExtEntries>;
+  /** Why the policy is failed closed (either record), if it is. */
+  problem: 'tampered' | 'unreadable' | 'missing' | null;
+  current: SecurityPolicy;
+  opaque: ExtEntries;
+}
 
 /**
  * D117.5 (RQ2): the policy a missing-after-setup, tampered or unreadable
@@ -132,17 +212,19 @@ export interface UntrustedPolicyHint { id: string; value: boolean | string }
  * parsed for display only: unknown ids and invalid values are dropped, and the MAC is NOT
  * checked (it failed: that is why the record is quarantined). Never applied (D117 Q3/Q7).
  */
-export function untrustedPolicyHints(stored: string | null): UntrustedPolicyHint[] {
-  if (!stored) return [];
-  let values: unknown;
-  try { values = (JSON.parse(stored) as { values?: unknown } | null)?.values; } catch { return []; }
-  if (!values || typeof values !== 'object' || Array.isArray(values)) return [];
+export function untrustedPolicyHints(...records: (string | null)[]): UntrustedPolicyHint[] {
   const closed = failClosedPolicy();
   const out: UntrustedPolicyHint[] = [];
-  for (const [id, raw] of Object.entries(values as Record<string, unknown>)) {
-    const o = SECURITY_OPTIONS.find((x) => x.id === id && x.source === 'policy');
-    const v = o ? parseOptionValue(o, raw) : undefined;
-    if (v !== undefined && v !== closed[id]) out.push({ id, value: v });
+  for (const stored of records) {
+    if (!stored) continue;
+    let values: unknown;
+    try { values = (JSON.parse(stored) as { values?: unknown } | null)?.values; } catch { continue; }
+    if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
+    for (const [id, raw] of Object.entries(values as Record<string, unknown>)) {
+      const o = SECURITY_OPTIONS.find((x) => x.id === id && x.source === 'policy');
+      const v = o ? parseOptionValue(o, raw) : undefined;
+      if (v !== undefined && v !== closed[id] && !out.some((h) => h.id === id)) out.push({ id, value: v });
+    }
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -166,7 +248,10 @@ export interface SecurityPolicyRead {
 
 export class SecurityPolicyStore {
   private readonly record: SealedPolicyRecord<SecurityPolicy>;
+  /** Rollback compatibility: the options outside SECURITY_POLICY_MAIN_IDS (see the file comment). */
+  private readonly ext: SealedPolicyRecord<ExtEntries>;
   private readonly initializedFile: string;
+  private readonly extInitializedFile: string;
   private readonly quarantineDir: string;
   private readonly lifecycleDecidedFile: string;
   private readonly now: () => number;
@@ -178,15 +263,61 @@ export class SecurityPolicyStore {
       parse: parseSecurityPolicy, canonical,
       ...(opts.onTampered ? { onTampered: opts.onTampered } : {}),
     });
+    this.ext = new SealedPolicyRecord<ExtEntries>({
+      key: SECURITY_POLICY_EXT_KEY, purpose: 'security-policy', // the canonical bytes name the key: a MAC of one never passes for the other
+      identityKeyFile: opts.identityKeyFile, redis: opts.redis,
+      parse: parseExtEntries, canonical: canonicalExt,
+      ...(opts.onTampered ? { onTampered: opts.onTampered } : {}),
+    });
     this.initializedFile = opts.initializedFile ?? join(dirname(opts.identityKeyFile), 'security-policy.initialized');
+    this.extInitializedFile = opts.extInitializedFile ?? join(dirname(opts.identityKeyFile), 'security-policy-ext.initialized');
     this.quarantineDir = opts.quarantineDir ?? join(dirname(opts.identityKeyFile), 'security-policy.quarantine');
     this.lifecycleDecidedFile = opts.lifecycleDecidedFile ?? join(dirname(opts.identityKeyFile), 'lifecycle-strict.decided');
     this.now = opts.now ?? Date.now;
   }
 
   /** D47 reidentify: the record re-sealed under the next identity.key (SealedPolicyRecord.rekey). */
-  rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
-    return this.record.rekey(nextIdentityKeyFile);
+  /** Both records; the worse outcome counts (an extension record that was never written is not one). */
+  async rekey(nextIdentityKeyFile: string): Promise<'rekeyed' | 'unverified' | 'missing'> {
+    const main = await this.record.rekey(nextIdentityKeyFile);
+    const ext = await this.ext.rekey(nextIdentityKeyFile);
+    if (main === 'unverified' || ext === 'unverified') return 'unverified';
+    return main === 'rekeyed' || ext === 'rekeyed' ? 'rekeyed' : 'missing';
+  }
+
+  /** Both records, merged: the main record's ids, then the extension record's (rollback compatibility). */
+  private async readAll(): Promise<PolicyReads> {
+    const main = await this.record.read();
+    const ext = await this.ext.read();
+    const fromExt = ext.value ? readExtEntries(ext.value) : { policy: {}, opaque: {} };
+    const problem = main.problem ?? ext.problem
+      ?? (!main.value && main.stored === null && this.initialized() ? 'missing' : null)
+      ?? (!ext.value && ext.stored === null && initMarker.exists(this.extInitializedFile) ? 'missing' : null);
+    return { main, ext, problem, current: { ...(main.value ?? {}), ...fromExt.policy }, opaque: fromExt.opaque };
+  }
+
+  /**
+   * Write `next` (the whole policy) by compare-and-set: the main ids to the main record, the
+   * others (and the extension record's opaque entries a write leaves alone) to the extension
+   * record; a record whose content does not change is not written. False on a conflict (the
+   * main record may then already hold its part: each record stays valid on its own).
+   */
+  private async writeAll(read: PolicyReads, next: SecurityPolicy): Promise<boolean> {
+    const main: SecurityPolicy = {};
+    const ext: ExtEntries = {};
+    for (const [id, v] of Object.entries(next)) (SECURITY_POLICY_MAIN_IDS.has(id) ? main : ext)[id] = v;
+    for (const [id, raw] of Object.entries(read.opaque)) {
+      // Kept unless this write decided the id: an unknown id always, an unknown value while it still runs at its substitute.
+      if (!extKnows(id) || next[id] === read.current[id]) ext[id] = raw;
+    }
+    if (read.main.stored === null || canonical(main) !== canonical(read.main.value ?? {})) {
+      if (!(await this.record.compareAndSet(read.main.stored, main))) return false;
+    }
+    if (canonicalExt(ext) !== canonicalExt(read.ext.value ?? {})) {
+      if (!(await this.ext.compareAndSet(read.ext.stored, ext))) return false;
+      initMarker.write(this.extInitializedFile, SECURITY_POLICY_EXT_KEY, 'write', this.now());
+    }
+    return true;
   }
 
   /** Whether owner setup (or the one-time migration) initialized the policy: a file on the data volume. */
@@ -203,10 +334,9 @@ export class SecurityPolicyStore {
   // @security-control fresh-auth-require-https
   async state(): Promise<SecurityPolicyRead> {
     const initialized = this.initialized();
-    const r = await this.record.read();
-    if (r.value) return { state: 'ok', policy: r.value, initialized };
+    const r = await this.readAll();
     if (r.problem) return { state: r.problem, policy: failClosedPolicy(), initialized };
-    return initialized ? { state: 'missing', policy: failClosedPolicy(), initialized } : { state: 'uninitialized', policy: {}, initialized };
+    return { state: r.main.value ? 'ok' : 'uninitialized', policy: r.current, initialized };
   }
 
   /** The policy that runs: stored values, the defaults before setup, or the fail-closed values. */
@@ -228,16 +358,16 @@ export class SecurityPolicyStore {
     if (value === undefined) throw new SecurityOptionError('invalid-value', `invalid value for ${id}`);
     this.record.assertKey(); // Fail before writing on a bad key.
 
-    const read = await this.record.read();
-    if (read.problem || (!read.value && this.initialized())) {
+    const read = await this.readAll();
+    if (read.problem) {
       throw new SecurityOptionError('policy-failed-closed',
-        `the security configuration is ${read.problem ?? 'missing'}: reconfirm it first (aura admin security reconfirm)`);
+        `the security configuration is ${read.problem}: reconfirm it first (aura admin security reconfirm)`);
     }
-    const current = read.value ?? {};
+    const current = read.current;
     const previous = current[id] ?? (option.default as boolean | string);
     if (previous === value) return { ok: true, changed: false, previous, value };
     const next = { ...current, [id]: value };
-    if (!(await this.record.compareAndSet(read.stored, next))) return { ok: false, reason: 'conflict' };
+    if (!(await this.writeAll(read, next))) return { ok: false, reason: 'conflict' };
     // D112 P5: decisions that depend on an option (open delegated streams) check it again at once.
     try { OsEventBus.emit('security:optionChanged', { id, value }); } catch { /* the bus must never break a change */ }
     return { ok: true, changed: true, previous, value };
@@ -259,12 +389,12 @@ export class SecurityPolicyStore {
       return option;
     });
     this.record.assertKey();
-    const read = await this.record.read();
-    if (read.problem || (!read.value && this.initialized())) {
+    const read = await this.readAll();
+    if (read.problem) {
       throw new SecurityOptionError('policy-failed-closed',
-        `the security configuration is ${read.problem ?? 'missing'}: reconfirm it first (aura admin security reconfirm)`);
+        `the security configuration is ${read.problem}: reconfirm it first (aura admin security reconfirm)`);
     }
-    const current = read.value ?? {};
+    const current = read.current;
     const next: SecurityPolicy = { ...current };
     const changes: SecurityPolicyResetChange[] = [];
     for (const o of targets) {
@@ -277,7 +407,7 @@ export class SecurityPolicyStore {
     }
     const recordChanged = JSON.stringify(Object.entries(next).sort()) !== JSON.stringify(Object.entries(current).sort());
     if (!recordChanged) return { ok: true, changes: [] };
-    if (!(await this.record.compareAndSet(read.stored, next))) return { ok: false, reason: 'conflict' };
+    if (!(await this.writeAll(read, next))) return { ok: false, reason: 'conflict' };
     for (const c of changes) {
       try { OsEventBus.emit('security:optionChanged', { id: c.id, value: c.value }); } catch { /* the bus must never break a change */ }
     }
@@ -301,9 +431,9 @@ export class SecurityPolicyStore {
   async decideLifecycleStrict(input: { hostValue?: string | undefined; ready: boolean | null }): Promise<LifecycleStrictDecision> {
     if (this.lifecycleStrictDecided()) return { decided: false, why: 'already-decided' };
     this.record.assertKey();
-    const read = await this.record.read();
-    if (read.problem || (!read.value && this.initialized())) return { decided: false, why: 'failed-closed' };
-    const current = read.value ?? {};
+    const read = await this.readAll();
+    if (read.problem) return { decided: false, why: 'failed-closed' };
+    const current = read.current;
     const stored = current[LIFECYCLE_STRICT_OPTION];
     let decision: LifecycleStrictDecision & { decided: true };
     if (stored === 'strict' || stored === 'warn') decision = { decided: true, value: stored, reason: 'kept' };
@@ -311,7 +441,7 @@ export class SecurityPolicyStore {
       const host = (input.hostValue ?? '').trim().toLowerCase() === 'strict';
       const value = host || input.ready === true ? 'strict' : 'warn';
       decision = { decided: true, value, reason: host ? 'host-strict' : input.ready === true ? 'readiness-green' : 'readiness-not-green' };
-      if (!(await this.record.compareAndSet(read.stored, { ...current, [LIFECYCLE_STRICT_OPTION]: value }))) {
+      if (!(await this.writeAll(read, { ...current, [LIFECYCLE_STRICT_OPTION]: value }))) {
         return { decided: false, why: 'conflict' };
       }
       try { OsEventBus.emit('security:optionChanged', { id: LIFECYCLE_STRICT_OPTION, value }); } catch { /* never breaks the decision */ }
@@ -358,10 +488,17 @@ export class SecurityPolicyStore {
     if (!isPolicyFailedClosed(before.state)) {
       throw new SecurityOptionError('policy-usable', 'the security configuration is valid: there is nothing to reconfirm');
     }
-    const read = await this.record.read();
+    const main = await this.record.read();
+    const ext = await this.ext.read();
     const policy = failClosedPolicy();
-    const { written, quarantined } = await this.record.quarantineAndReplace(read.stored, policy, this.quarantineDir, this.now());
-    if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    const split: [SecurityPolicy, ExtEntries] = [{}, {}];
+    for (const [id, v] of Object.entries(policy)) split[SECURITY_POLICY_MAIN_IDS.has(id) ? 0 : 1][id] = v;
+    const m = await this.record.quarantineAndReplace(main.stored, split[0], this.quarantineDir, this.now());
+    if (!m.written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    const e = await this.ext.quarantineAndReplace(ext.stored, split[1], this.quarantineDir, this.now());
+    if (!e.written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    initMarker.write(this.extInitializedFile, SECURITY_POLICY_EXT_KEY, 'reconfirm', this.now());
+    const quarantined = m.quarantined ?? e.quarantined;
     // Decisions that cache an option (lifecycle-strict, interface grants) read the explicit fail-closed values at once.
     for (const [id, value] of Object.entries(policy)) {
       try { OsEventBus.emit('security:optionChanged', { id, value }); } catch { /* the bus must never break a recovery */ }
@@ -369,6 +506,6 @@ export class SecurityPolicyStore {
     // A bad record found before initialization: the recovery completes it.
     if (!this.initialized()) initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, 'reconfirm', this.now());
     // The damaged record's values, for display only: the owner decides each one again (never restored here).
-    return { previous: before.state, quarantined, policy, untrustedHints: untrustedPolicyHints(read.stored) };
+    return { previous: before.state, quarantined, policy, untrustedHints: untrustedPolicyHints(main.stored, ext.stored) };
   }
 }
