@@ -38,6 +38,14 @@
  *                      the gesture to that same ghost drag mid-way (e.g. when
  *                      the pointer reaches the shell bar with its workspace
  *                      pills) and get it back.
+ *   • `sizeLimits`   — an activity's own minimum/maximum size (a native
+ *                      window's size hints). Layouts that size activities
+ *                      freely honour it; grid layouts may ignore it (the
+ *                      content is then clipped).
+ *   • `beginPointerGesture` — a move or resize the user started inside the
+ *                      activity's content (a native window's own title bar or
+ *                      border), run like the layout's own title-bar drag or
+ *                      resize grip. Optional: without it the request is ignored.
  */
 import type { HandOffOptions, LayoutDragPolicy } from '../windowDrag.ts';
 
@@ -51,7 +59,18 @@ export interface LayoutViewInfo {
   /** Hidden by a `minimize: 'hide'` layout (app still alive). */
   minimized:   boolean;
   isFocused:   boolean;
+  /** The activity's own size limits (whole activity, chrome included), if it has any. */
+  sizeLimits?: ActivitySizeLimits;
 }
+
+/**
+ * Minimum and maximum size of a whole activity (its chrome included) in
+ * activities-area CSS pixels; 0 = unconstrained.
+ */
+export interface ActivitySizeLimits { minW: number; minH: number; maxW: number; maxH: number }
+
+/** An edge or corner of an activity a resize moves. */
+export type ActivityEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 export type RegionSide = 'top' | 'bottom' | 'left' | 'right';
 
@@ -123,6 +142,16 @@ export interface ShellLayoutStrategy {
   onRestored?(host: LayoutHost, idMap: Record<string, string>): void;
   chromeButtons?(view: LayoutViewInfo, host: LayoutHost): ChromeButton[];
   onChromeAction?(action: string, viewId: string, host: LayoutHost): void;
+  /**
+   * A move (`'move'`) or a resize from `edge` the user started inside the
+   * activity's content, with the pointer at (clientX, clientY) and the button
+   * still held. The pressing happened outside this document, so there is no
+   * pointerdown and no pointer capture: follow document-level pointer motion
+   * and end on the first button release, or when the returned function is
+   * called. Returns null when this layout does not move or resize that
+   * activity (then nothing happens).
+   */
+  beginPointerGesture?(viewId: string, kind: 'move' | ActivityEdge, clientX: number, clientY: number, host: LayoutHost): (() => void) | null;
 }
 
 /** What the shell hands to a strategy. Narrow on purpose: a strategy never

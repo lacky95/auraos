@@ -97,7 +97,7 @@ test('restoreOnDragOut keeps the grab point under the pointer', () => {
   assert.equal(r.y, 0);
 });
 
-test('resizeRect: opposite edge stays, min size wins, stays inside area', () => {
+test('resizeRect: opposite edge stays, min size wins, the area never limits it (except the top edge)', () => {
   const start = { x: 100, y: 100, w: 400, h: 300 };
   assert.deepEqual(resizeRect(start, 'se', 50, 20, AREA), { x: 100, y: 100, w: 450, h: 320 });
   assert.deepEqual(resizeRect(start, 'nw', -50, -20, AREA), { x: 50, y: 80, w: 450, h: 320 });
@@ -105,12 +105,27 @@ test('resizeRect: opposite edge stays, min size wins, stays inside area', () => 
   assert.equal(w.w, MIN_W);
   assert.equal(w.x + w.w, 500, 'right edge fixed');
   assert.equal(resizeRect(start, 'n', 0, -500, AREA).y, 0, 'top edge cannot leave the area');
-  assert.equal(resizeRect(start, 'e', 5000, 0, AREA).w, AREA.w - 100);
+  assert.equal(resizeRect(start, 'e', 5000, 0, AREA).w, 5400, 'the right edge may leave the desktop');
+  assert.equal(resizeRect(start, 's', 0, 5000, AREA).h, 5300, 'so may the bottom edge');
+  assert.deepEqual(resizeRect({ x: 10, y: 100, w: 400, h: 300 }, 'w', -500, 0, AREA), { x: -490, y: 100, w: 900, h: 300 }, 'and the left edge');
+});
+
+test('resizeRect and clampRect honour an activity\'s own size limits (0 = none)', () => {
+  const start = { x: 100, y: 100, w: 400, h: 700 };
+  const limits = { minW: 380, minH: 650, maxW: 600, maxH: 0 };
+  assert.deepEqual(resizeRect(start, 'se', -300, -300, AREA, limits), { x: 100, y: 100, w: 380, h: 650 }, 'min hint beats the pointer');
+  assert.deepEqual(resizeRect(start, 'e', 500, 0, AREA, limits).w, 600, 'max hint beats the pointer');
+  assert.equal(resizeRect(start, 's', 0, 3000, AREA, limits).h, 3700, 'maxH 0 = unconstrained');
+  const w = resizeRect(start, 'w', 300, 0, AREA, limits);
+  assert.deepEqual([w.x + w.w, w.w], [500, 380], 'right edge fixed at the min');
+  assert.deepEqual(clampRect({ x: 0, y: 0, w: 300, h: 200 }, AREA, limits), { x: 0, y: 0, w: 380, h: 650 }, 'a too small activity is enlarged');
+  assert.equal(clampRect({ x: 0, y: 0, w: 900, h: 700 }, AREA, limits).w, 600, 'a too large one is capped');
+  assert.equal(clampRect({ x: 0, y: 0, w: 300, h: 200 }, AREA, { minW: 100, minH: 100, maxW: 200, maxH: 0 }).w, MIN_W, 'MIN_W still applies');
 });
 
 test('clampRect keeps an activity reachable', () => {
-  const r = clampRect({ x: -2000, y: -50, w: 5000, h: 100 }, AREA);
-  assert.equal(r.w, AREA.w);
+  const r = clampRect({ x: -8000, y: -50, w: 5000, h: 100 }, AREA);
+  assert.equal(r.w, 5000, 'never shrunk to the area');
   assert.equal(r.h, MIN_H);
   assert.equal(r.y, 0);
   assert.equal(r.x, 32 - r.w);

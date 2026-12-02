@@ -14,13 +14,23 @@
  *   • dragging an activity up onto the shell bar hands the drag to the generic
  *     ghost drag (host.handOffActivityDrag): drop it on a workspace pill to
  *     move it there; back down over the desktop it is a normal move again
+ *   • the desktop edge never stops or shrinks an activity: it can be moved
+ *     and resized partly out of the area (EDGE_MARGIN keeps it reachable)
+ *   • an activity's own size limits (`sizeLimits`, a native window's size
+ *     hints) are honoured when it is placed and resized; docked activities
+ *     follow the snap grid and ignore them (their content is clipped)
+ *   • `beginPointerGesture`: a move or resize started inside the activity's
+ *     content (a native window's own title bar or border) runs exactly like
+ *     the title-bar drag / the resize grip of that edge, following
+ *     document-level pointer motion until the button is released (no top
+ *     grip here: a top edge resizes from the matching side, or not at all)
  *
  * Persisted per workspace in layoutState:
  *   rects[viewId] = { x, y, w, h, z, snap?: { zone, restore: { w, h } } }
  *   snapGrid      = { x, yl, yr }
  */
 import type { LayoutHost, LayoutRegion, LayoutViewInfo, ShellLayoutStrategy } from '../../types.ts';
-import { clampRect, defaultRect, resizeRect, type Handle, type Rect, type Size } from './geometry.ts';
+import { clampRect, defaultRect, resizeRect, type Handle, type Rect, type Size, type SizeLimits } from './geometry.ts';
 import {
   dragSplitter, gridForNewSnap, normalizeGrid, rectForZone, restoreOnDragOut, splittersFor,
   splittersForHandle, zoneAt, ZONES, type SnapGrid, type SplitterKey, type Zone,
@@ -39,6 +49,9 @@ const Z_RENORMALIZE_AT = 500;
 /** Resize handles an activity gets. No top edge / top corners: height only
  *  changes from the bottom, so the title bar is always a drag handle. */
 const RESIZE_HANDLES: readonly Handle[] = ['s', 'e', 'w', 'se', 'sw'];
+/** The grip an edge named by a content-started resize maps to: the Shell's
+ *  own grips (no top edge: the top corners resize sideways only). */
+const EXTERNAL_HANDLE: Record<Handle, Handle | null> = { n: null, s: 's', e: 'e', w: 'w', ne: 'e', nw: 'w', se: 'se', sw: 'sw' };
 /** Pointer travel before a docked activity lets go of its dock. */
 const UNDOCK_THRESHOLD = 6;
 
@@ -60,6 +73,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
   const grid = (): SnapGrid => liveGrid ?? normalizeGrid(H().layoutState()['snapGrid'] as Partial<SnapGrid> | undefined);
   const zoneOf = (r: SavedRect | undefined): Zone | null =>
     r?.snap && ZONES.includes(r.snap.zone) ? r.snap.zone : null;
+  const limitsOf = (viewId: string): SizeLimits | undefined => H().views().find((v) => v.viewId === viewId)?.sizeLimits;
 
   function readRect(el: HTMLElement): Rect {
     return {
@@ -118,34 +132,44 @@ export function createFreeWindow(): ShellLayoutStrategy {
   }
 
   // ---- gestures --------------------------------------------------------------
+  /** Where a gesture's pointer comes from: a pointerdown in this document
+   *  (captured), or a press outside it (a native window's own title bar or
+   *  border): then the pointer only reports motion and the release here. */
+  type GestureSource =
+    | { captureEl: HTMLElement; ev: PointerEvent }
+    | { clientX: number; clientY: number };
+
   /**
    * One pointer gesture (move / resize / splitter). Pointer capture keeps
    * events flowing over app iframes; `body.aura-stack-dragging` disables
    * iframe hit-testing as a fallback. Moves are coalesced per frame. The
    * gesture always ends — on pointerup/cancel, lost capture, a pointerup
    * anywhere, or the activity losing focus — so it can never stay stuck.
+   * An external source has no pointerdown here: document-level pointer and
+   * mouse motion drive it and the first release (or the returned function)
+   * ends it. Returns the function that ends it.
    */
   function runGesture(
     el: HTMLElement | null,
-    captureEl: HTMLElement,
-    ev: PointerEvent,
-    onMove: (p: { x: number; y: number }, e: PointerEvent) => void,
+    src: GestureSource,
+    onMove: (p: { x: number; y: number }, e: MouseEvent | null) => void,
     onEnd: (p: { x: number; y: number }) => void,
-  ): void {
-    ev.preventDefault();
+  ): () => void {
+    const captured = 'ev' in src ? src : null;
+    captured?.ev.preventDefault();
     endGesture?.();
-    try { captureEl.setPointerCapture(ev.pointerId); } catch { /* unsupported */ }
+    if (captured) { try { captured.captureEl.setPointerCapture(captured.ev.pointerId); } catch { /* unsupported */ } }
     document.body.classList.add('aura-stack-dragging');
     H().setGestureActive(true);
     gestureEl = el;
 
-    let last = H().toLocal(ev.clientX, ev.clientY);
-    let lastEv = ev;
+    let last = captured ? H().toLocal(captured.ev.clientX, captured.ev.clientY) : H().toLocal((src as { clientX: number }).clientX, (src as { clientY: number }).clientY);
+    let lastEv: MouseEvent | null = captured?.ev ?? null;
     let pending = false;
     let raf = 0;
     const flush = () => { raf = 0; if (pending) { pending = false; onMove(last, lastEv); } };
-    const move = (mv: PointerEvent) => {
-      if (mv.pointerId !== ev.pointerId) return;
+    const move = (mv: MouseEvent) => {
+      if (captured && (mv as PointerEvent).pointerId !== captured.ev.pointerId) return;
       last = H().toLocal(mv.clientX, mv.clientY);
       lastEv = mv;
       pending = true;
@@ -157,14 +181,21 @@ export function createFreeWindow(): ShellLayoutStrategy {
       ended = true;
       if (raf) cancelAnimationFrame(raf);
       flush();
-      captureEl.removeEventListener('pointermove', move);
-      captureEl.removeEventListener('pointerup', up);
-      captureEl.removeEventListener('pointercancel', up);
-      captureEl.removeEventListener('lostpointercapture', up);
+      if (captured) {
+        const c = captured.captureEl;
+        c.removeEventListener('pointermove', move);
+        c.removeEventListener('pointerup', up);
+        c.removeEventListener('pointercancel', up);
+        c.removeEventListener('lostpointercapture', up);
+        try { if (c.hasPointerCapture(captured.ev.pointerId)) c.releasePointerCapture(captured.ev.pointerId); } catch { /* gone */ }
+      } else {
+        window.removeEventListener('pointermove', move, true);
+        window.removeEventListener('mousemove', move, true);
+        window.removeEventListener('mouseup', end, true);
+      }
       window.removeEventListener('pointerup', up, true);
       window.removeEventListener('pointercancel', up, true);
       window.removeEventListener('blur', end);
-      try { if (captureEl.hasPointerCapture(ev.pointerId)) captureEl.releasePointerCapture(ev.pointerId); } catch { /* gone */ }
       if (endGesture === end) endGesture = null;
       gestureEl = null;
       document.body.classList.remove('aura-stack-dragging');
@@ -173,21 +204,33 @@ export function createFreeWindow(): ShellLayoutStrategy {
         H().broadcastViewport();
       }
     };
-    function up(e: PointerEvent) { if (e.pointerId === ev.pointerId) end(); }
+    function up(e: PointerEvent) { if (!captured || e.pointerId === captured.ev.pointerId) end(); }
     endGesture = end;
-    captureEl.addEventListener('pointermove', move);
-    captureEl.addEventListener('pointerup', up);
-    captureEl.addEventListener('pointercancel', up);
-    captureEl.addEventListener('lostpointercapture', up);
+    if (captured) {
+      const c = captured.captureEl;
+      c.addEventListener('pointermove', move);
+      c.addEventListener('pointerup', up);
+      c.addEventListener('pointercancel', up);
+      c.addEventListener('lostpointercapture', up);
+    } else {
+      // The press was never seen here: no capture, no click synthesis. Any
+      // motion moves, the first release (pointer or mouse) ends it.
+      window.addEventListener('pointermove', move, true);
+      window.addEventListener('mousemove', move, true);
+      window.addEventListener('mouseup', end, true);
+    }
     window.addEventListener('pointerup', up, true);
     window.addEventListener('pointercancel', up, true);
     window.addEventListener('blur', end);
+    return end;
   }
 
-  function startMove(el: HTMLElement, viewId: string, chrome: HTMLElement, ev: PointerEvent): void {
+  function startMove(el: HTMLElement, viewId: string, src: GestureSource): () => void {
     const saved = rects()[viewId];
     const docked = zoneOf(saved) ? saved!.snap! : null;
-    const startP = H().toLocal(ev.clientX, ev.clientY);
+    const captured = 'ev' in src ? src : null;
+    const startP = captured ? H().toLocal(captured.ev.clientX, captured.ev.clientY) : H().toLocal((src as { clientX: number }).clientX, (src as { clientY: number }).clientY);
+    const limits = limitsOf(viewId);
     let base = readRect(el);
     let baseP: { x: number; y: number } = startP;
     let free = !docked;
@@ -197,10 +240,11 @@ export function createFreeWindow(): ShellLayoutStrategy {
     // once that ended — the rest of this gesture is ignored.
     let mode: 'move' | 'ghost' | 'done' = 'move';
 
-    runGesture(el, chrome, ev, (p, e) => {
+    return runGesture(el, src, (p, e) => {
       if (mode !== 'move') return;
-      if (H().isOverShellBar(e.clientX, e.clientY)) {
-        const ok = H().handOffActivityDrag(e, viewId, chrome, {
+      // The ghost drag needs a pointer this document pressed (capture): only then.
+      if (captured && e instanceof PointerEvent && H().isOverShellBar(e.clientX, e.clientY)) {
+        const ok = H().handOffActivityDrag(e, viewId, captured.captureEl, {
           shouldReturn: (m) => !H().isOverShellBar(m.clientX, m.clientY),
           onReturn: () => { mode = 'move'; },
           onEnd: () => {
@@ -223,7 +267,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
         el.style.width = base.w + 'px';
         el.style.height = base.h + 'px';
       }
-      const r = clampRect({ ...base, x: base.x + p.x - baseP.x, y: base.y + p.y - baseP.y }, A);
+      const r = clampRect({ ...base, x: base.x + p.x - baseP.x, y: base.y + p.y - baseP.y }, A, limits);
       el.style.left = r.x + 'px';
       el.style.top = r.y + 'px';
       zone = zoneAt(p.x, p.y, A);
@@ -237,7 +281,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
       if (mode !== 'move') return;
       if (!free) return; // a click on a docked activity's title: nothing moved
       const z = zOf(el);
-      const cur = clampRect(readRect(el), area());
+      const cur = clampRect(readRect(el), area(), limits);
       if (zone) {
         const g = gridForNewSnap(zone, dockedZones(viewId), grid());
         const r = rectForZone(zone, g, area());
@@ -251,32 +295,33 @@ export function createFreeWindow(): ShellLayoutStrategy {
     });
   }
 
-  function startResize(el: HTMLElement, viewId: string, handleEl: HTMLElement, handle: Handle, ev: PointerEvent): void {
-    ev.stopPropagation();
+  function startResize(el: HTMLElement, viewId: string, handle: Handle, src: GestureSource): () => void {
+    const captured = 'ev' in src ? src : null;
+    captured?.ev.stopPropagation();
     const saved = rects()[viewId];
     const zone = zoneOf(saved);
     const keys = zone ? splittersForHandle(zone, handle) : [];
     if (zone && keys.length) {
       // Shared edge of a docked activity: move the grid → all neighbours follow.
-      startSplitterDrag(keys, handleEl, ev);
-      return;
+      return startSplitterDrag(keys, src);
     }
     // Free window, or an outer edge of a docked one (which undocks it).
     if (zone) delete el.dataset['fwZone'];
+    const limits = limitsOf(viewId);
     const start = readRect(el);
-    const startP = H().toLocal(ev.clientX, ev.clientY);
-    runGesture(el, handleEl, ev, (p) => {
-      writeRect(el, resizeRect(start, handle, p.x - startP.x, p.y - startP.y, area()));
+    const startP = captured ? H().toLocal(captured.ev.clientX, captured.ev.clientY) : H().toLocal((src as { clientX: number }).clientX, (src as { clientY: number }).clientY);
+    return runGesture(el, src, (p) => {
+      writeRect(el, resizeRect(start, handle, p.x - startP.x, p.y - startP.y, area(), limits));
     }, () => {
-      const cur = clampRect(readRect(el), area());
+      const cur = clampRect(readRect(el), area(), limits);
       writeRect(el, cur);
       persist({ [viewId]: { ...cur, z: zOf(el) } });
     });
   }
 
-  function startSplitterDrag(keys: SplitterKey[], captureEl: HTMLElement, ev: PointerEvent): void {
+  function startSplitterDrag(keys: SplitterKey[], src: GestureSource): () => void {
     liveGrid = grid();
-    runGesture(null, captureEl, ev, (p) => {
+    return runGesture(null, src, (p) => {
       let g = liveGrid!;
       for (const k of keys) g = dragSplitter(g, k, k === 'x' ? p.x : p.y, area());
       liveGrid = g;
@@ -306,7 +351,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
       if ((ev.target as HTMLElement | null)?.closest('button, input, textarea, select')) return;
       if (ev.button !== 0) return;
       bringToFront(el, viewId);
-      startMove(el, viewId, chrome!, ev);
+      startMove(el, viewId, { captureEl: chrome!, ev });
     };
     if (chrome) {
       chrome.style.touchAction = 'none';
@@ -320,7 +365,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
       d.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
         bringToFront(el, viewId);
-        startResize(el, viewId, d, h, ev);
+        startResize(el, viewId, h, { captureEl: d, ev });
       });
       el.appendChild(d);
       handles.push(d);
@@ -366,7 +411,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
         node.className = 'fw-splitter';
         node.dataset['axis'] = s.key === 'x' ? 'v' : 'h';
         const key = s.key;
-        node.addEventListener('pointerdown', (ev) => { if (ev.button === 0) startSplitterDrag([key], node!, ev); });
+        node.addEventListener('pointerdown', (ev) => { if (ev.button === 0) startSplitterDrag([key], { captureEl: node!, ev }); });
         H().overlay().appendChild(node);
         splitterEls.set(s.key, node);
       }
@@ -396,7 +441,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
     for (const el of placedSlots()) {
       if (el === gestureEl || el.dataset['fwZone']) continue;
       const before = readRect(el);
-      const after = clampRect(before, A);
+      const after = clampRect(before, A, limitsOf(el.dataset['viewId']!));
       if (after.x !== before.x || after.y !== before.y || after.w !== before.w || after.h !== before.h) {
         writeRect(el, after);
         const id = el.dataset['viewId']!;
@@ -474,7 +519,9 @@ export function createFreeWindow(): ShellLayoutStrategy {
         writeRect(el, rectForZone(zone, grid(), A));
       } else {
         delete el.dataset['fwZone'];
-        writeRect(el, clampRect(saved ?? defaultRect(index, A), A));
+        // The activity's own minimum (size hints) enlarges it as it opens or
+        // when the limits change; the stored rect is only rewritten by a gesture.
+        writeRect(el, clampRect(saved ?? defaultRect(index, A), A, v.sizeLimits));
       }
       el.style.zIndex = String(saved?.z ?? 10 + index);
     },
@@ -497,6 +544,17 @@ export function createFreeWindow(): ShellLayoutStrategy {
     onActivate(viewId) {
       const el = H().slotOf(viewId);
       if (el && el.dataset['fwPlaced'] === '1') bringToFront(el, viewId);
+    },
+
+    beginPointerGesture(viewId, kind, clientX, clientY) {
+      if (!host) return null;
+      const el = H().slotOf(viewId);
+      if (!el || el.dataset['fwPlaced'] !== '1' || el.style.display === 'none') return null;
+      const handle = kind === 'move' ? null : EXTERNAL_HANDLE[kind];
+      if (kind !== 'move' && !handle) return null;
+      bringToFront(el, viewId);
+      const src = { clientX, clientY };
+      return handle ? startResize(el, viewId, handle, src) : startMove(el, viewId, src);
     },
   };
 }

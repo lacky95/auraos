@@ -11,6 +11,19 @@ export interface Size { w: number; h: number }
 export const EDGE_MARGIN = 32;
 export const MIN_W = 240;
 export const MIN_H = 140;
+/** An activity's own size limits (0 = none), combined with MIN_W / MIN_H. */
+export interface SizeLimits { minW: number; minH: number; maxW: number; maxH: number }
+
+function bounds(l?: SizeLimits): { minW: number; minH: number; maxW: number; maxH: number } {
+  const minW = Math.max(MIN_W, l?.minW ?? 0);
+  const minH = Math.max(MIN_H, l?.minH ?? 0);
+  return {
+    minW, minH,
+    maxW: l?.maxW ? Math.max(minW, l.maxW) : Infinity,
+    maxH: l?.maxH ? Math.max(minH, l.maxH) : Infinity,
+  };
+}
+
 /** Below this width the layout behaves as "mobile": new activities fill the
  *  area and only the full-area dock zone exists. */
 export const MOBILE_BP = 640;
@@ -22,11 +35,15 @@ export function defaultRect(index: number, area: Size): Rect {
   return { x: 24 + index * 40, y: 24 + index * 40, w: 560, h: 400 };
 }
 
-/** Keep an activity reachable: size within [min, area], at least EDGE_MARGIN of
- *  it inside horizontally, title bar never above the top edge. */
-export function clampRect(r: Rect, area: Size): Rect {
-  const w = Math.max(MIN_W, Math.min(r.w, area.w));
-  const h = Math.max(MIN_H, Math.min(r.h, area.h));
+/** Keep an activity reachable: at least EDGE_MARGIN of it inside
+ *  horizontally and its title bar inside vertically, never above the top
+ *  edge. The size stays within [min, max] (its own limits included) and is
+ *  never limited by the area: an activity may be larger than the desktop
+ *  and hang out of it. */
+export function clampRect(r: Rect, area: Size, limits?: SizeLimits): Rect {
+  const b = bounds(limits);
+  const w = Math.max(b.minW, Math.min(r.w, b.maxW));
+  const h = Math.max(b.minH, Math.min(r.h, b.maxH));
   const x = Math.max(EDGE_MARGIN - w, Math.min(r.x, area.w - EDGE_MARGIN));
   const y = Math.max(0, Math.min(r.y, area.h - EDGE_MARGIN));
   return { x, y, w, h };
@@ -37,26 +54,30 @@ export const HANDLES: readonly Handle[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se',
 
 /**
  * Resize `start` by dragging `handle` by (dx, dy). The opposite edge stays
- * put; min size wins over the pointer; the moving edge stays inside the area.
+ * put; the min and max size (its own limits included) win over the pointer.
+ * The area never limits a resize (an edge may leave the desktop), except
+ * that the top edge never goes above it (the title bar stays reachable).
  */
-export function resizeRect(start: Rect, handle: Handle, dx: number, dy: number, area: Size): Rect {
+export function resizeRect(start: Rect, handle: Handle, dx: number, dy: number, _area: Size, limits?: SizeLimits): Rect {
+  const b = bounds(limits);
   let { x, y, w, h } = start;
   const right = start.x + start.w;
   const bottom = start.y + start.h;
+  const clampW = (v: number) => Math.max(b.minW, Math.min(v, b.maxW));
+  const clampH = (v: number) => Math.max(b.minH, Math.min(v, b.maxH));
   if (handle.includes('e')) {
-    w = Math.max(MIN_W, Math.min(start.w + dx, area.w - start.x));
+    w = clampW(start.w + dx);
   }
   if (handle.includes('w')) {
-    // An activity already hanging off the left edge keeps that offset as its limit.
-    const nx = Math.min(Math.max(start.x + dx, Math.min(0, start.x)), right - MIN_W);
-    x = nx; w = right - nx;
+    w = clampW(start.w - dx);
+    x = right - w;
   }
   if (handle.includes('s')) {
-    h = Math.max(MIN_H, Math.min(start.h + dy, area.h - start.y));
+    h = clampH(start.h + dy);
   }
   if (handle.includes('n')) {
-    const ny = Math.min(Math.max(start.y + dy, 0), bottom - MIN_H);
-    y = ny; h = bottom - ny;
+    h = clampH(bottom - Math.max(start.y + dy, 0));
+    y = Math.max(0, bottom - h);
   }
   return { x, y, w, h };
 }
