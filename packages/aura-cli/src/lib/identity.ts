@@ -23,7 +23,7 @@
  * remote CLI comes later.
  */
 // The file-only entry: the package root would bundle Valkey and the server runtime.
-import { createSetupTicket, operatorRequestSubject } from '@aura/core/setup-tickets';
+import { createSetupTicket, isReadRequest, operatorRequestSubject } from '@aura/core/setup-tickets';
 import { DEFAULT_SHELL_URL, shellUrl } from './shell-url.js';
 
 export type IdentityIntent =
@@ -171,11 +171,13 @@ export interface ShellFetchInit extends Omit<RequestInit, 'redirect'> {
 function operatorIdentity(target: string, method: string, plainHttp: boolean): ResolvedIdentity | null {
   if (inSandbox() || !isTrustedShellUrl(target)) return null;
   // A plain HTTP GET or HEAD reads: its ticket is folded in the audit trail (setupTickets.ts).
-  // Anything else, the exec session's WebSocket upgrade included, keeps its own entry.
-  const read = plainHttp && (method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD');
+  // Anything else keeps its own entry: the exec session's WebSocket upgrade, and a GET that
+  // changes state (STATEFUL_GET_ROUTES).
+  const pathname = new URL(target).pathname;
+  const read = plainHttp && isReadRequest(method, pathname);
   try {
     const { code } = createSetupTicket(process.env['AURA_DATA_DIR'] ?? '/data', {
-      purpose: 'operator', subject: operatorRequestSubject(method, new URL(target).pathname),
+      purpose: 'operator', subject: operatorRequestSubject(method, pathname),
       ...(read ? { access: 'read' as const } : {}),
     });
     return { kind: 'operator', source: 'operator-ticket', headers: { 'X-Aura-Operator': code }, credentialed: true, trusted: true };

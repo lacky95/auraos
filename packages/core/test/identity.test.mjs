@@ -662,3 +662,16 @@ test('revokeByUser keeps the excepted session', async () => {
   assert.equal(await sessions.verify(b.token), null);
   assert.equal(await sessions.revokeByUser('user-x'), 1);
 });
+
+test('ticket audit: a GET that changes state (STATEFUL_GET_ROUTES) is no read request; other GET/HEAD are', async () => {
+  const { STATEFUL_GET_ROUTES, isReadRequest } = await import('../dist/auth/setupTickets.js');
+  assert.deepEqual([...STATEFUL_GET_ROUTES].sort(), ['/api/admin/cap-doctor', '/api/admin/self-update']);
+  for (const p of ['/api/admin/self-update', '/api/admin/self-update/', '/api/admin/self-update?job=x', '/api/admin/cap-doctor?probe=1']) {
+    assert.equal(isReadRequest('GET', p), false, p);
+    assert.equal(isReadRequest('head', p), false, p);
+  }
+  assert.equal(isReadRequest('GET', '/api/apps'), true);
+  assert.equal(isReadRequest('HEAD', '/api/admin/release'), true);
+  assert.equal(isReadRequest('POST', '/api/apps'), false);
+  assert.equal(isReadRequest('GET', '/api/admin/self-update-x'), true, 'only the exact route');
+});

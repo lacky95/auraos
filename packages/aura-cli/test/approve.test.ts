@@ -195,6 +195,14 @@ test('on the host: each call to its own shell carries a one-time operator ticket
   assert.equal(access.get(operatorRequestSubject('GET', '/api/apps')), 'read');
   assert.equal(access.get(operatorRequestSubject('POST', '/api/nexus/install')), '-');
   assert.equal(access.get(operatorRequestSubject('GET', '/api/instances/i-1/session')), '-');
+  // A GET that changes state (STATEFUL_GET_ROUTES) is no read: its ticket keeps its own entry.
+  for (const path of ['/api/admin/self-update?job=x', '/api/admin/cap-doctor']) shellIdentity(path, 'GET', 'self', undefined, { plainHttp: true });
+  shellIdentity('/api/admin/release', 'GET', 'self', undefined, { plainHttp: true });
+  access.clear();
+  await tickets.drainCreatedEvents(async (e) => { access.set(e.subject, e.access ?? '-'); });
+  assert.equal(access.get(operatorRequestSubject('GET', '/api/admin/self-update')), '-');
+  assert.equal(access.get(operatorRequestSubject('GET', '/api/admin/cap-doctor')), '-');
+  assert.equal(access.get(operatorRequestSubject('GET', '/api/admin/release')), 'read');
 });
 
 test('in a sandbox, or to another shell, no operator ticket is made', async () => {

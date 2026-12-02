@@ -79,6 +79,22 @@ export interface FoldedTicketEvents {
 export const TICKET_READ_FOLD_WINDOW_MS = 60_000;
 export const TICKET_READ_FOLD_MAX = 1000;
 
+/**
+ * GET routes that change state although they are GETs (Phase 0): `GET /api/admin/self-update`
+ * rewrites the update job file, `GET /api/admin/cap-doctor` starts a probe sandbox. A host CLI
+ * ticket for one of them is no read: it keeps its own audit entry. The shell's route manifest
+ * names the same routes (test/route-access-manifest.test.ts pins both lists together).
+ */
+export const STATEFUL_GET_ROUTES: readonly string[] = Object.freeze(['/api/admin/self-update', '/api/admin/cap-doctor']);
+
+/** A request that only reads: GET or HEAD on a path that is not a `STATEFUL_GET_ROUTES` route (query ignored). */
+export function isReadRequest(method: string, path: string): boolean {
+  const m = method.toUpperCase();
+  if (m !== 'GET' && m !== 'HEAD') return false;
+  const pathname = (path.split(/[?#]/)[0] ?? '').replace(/\/+$/, '') || '/';
+  return !STATEFUL_GET_ROUTES.includes(pathname);
+}
+
 /** A host CLI read-request ticket: folded in the audit. Anything else is audited on its own. */
 export function isFoldedTicketEvent(e: SetupTicketEvent): boolean {
   return e.purpose === 'operator' && e.access === 'read' && typeof e.subject === 'string' && e.subject.startsWith('request:');
