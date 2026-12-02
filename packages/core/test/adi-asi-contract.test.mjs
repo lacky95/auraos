@@ -21,7 +21,7 @@ const CONTRACTS = [
   {
     name: 'adi', m: adi, VERSION: adi.ADI_VERSION, IFACE: adi.ADI_INTERFACE, OPS: adi.ADI_OPERATIONS, CAPS: adi.ADI_CAPABILITY_KEYS,
     CAT: adi.ADI_CATEGORY_OF_CODE, refusal: adi.adiRequestRefusal, describe: adi.asAdiDescribe, asRefusal: adi.asAdiRefusal,
-    info: 'session.info', kind: 'desktop-session', src: 'src/adi/adi.ts', MAX: 2,
+    info: 'session.info', kind: 'desktop-session', src: 'src/adi/adi.ts', MAX: 3,
   },
   {
     name: 'asi', m: asi, VERSION: asi.ASI_VERSION, IFACE: asi.ASI_INTERFACE, OPS: asi.ASI_OPERATIONS, CAPS: asi.ASI_CAPABILITY_KEYS,
@@ -113,8 +113,8 @@ for (const c of CONTRACTS) {
 // ---- ADI 2: presentation ----------------------------------------------------
 
 test('adi 1 compatibility: a version-1 request and a version-1 describe stay valid', () => {
-  assert.deepEqual([...adi.ADI_OPERATIONS], ['describe', 'session.info', 'presentation.apply', 'presentation.close', 'presentation.subscribe']);
-  assert.deepEqual([...adi.ADI_CAPABILITY_KEYS], ['session.info', 'presentation.scene']);
+  assert.deepEqual([...adi.ADI_OPERATIONS].slice(0, 5), ['describe', 'session.info', 'presentation.apply', 'presentation.close', 'presentation.subscribe']);
+  assert.deepEqual([...adi.ADI_CAPABILITY_KEYS].slice(0, 2), ['session.info', 'presentation.scene']);
   assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 1, operation: 'session.info', target: 't' }), null);
   assert.equal(adi.adiRequestRefusal({ interface: 'adi', version: 2, operation: 'session.info', target: 't' }), null);
   const v1 = {
@@ -122,7 +122,7 @@ test('adi 1 compatibility: a version-1 request and a version-1 describe stay val
     capabilities: { 'session.info': 'supported' }, target: { id: 't', kind: 'desktop-session', label: 'seat0' },
   };
   const d = adi.asAdiDescribe(v1);
-  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported' });
+  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported', 'presentation.windows': 'unsupported' });
   for (const op of adi.ADI_OPERATIONS) assert.ok(op === 'describe' || adi.ADI_CAPABILITY_OF_OPERATION[op], `${op} names its capability`);
   assert.ok(Object.isFrozen(adi.ADI_OPERATION_SINCE));
 });
@@ -162,6 +162,79 @@ test('adi 2: presentation events are checked for shape', () => {
   assert.equal(ev({ type: 'mapped', id: 'a', title: 'x' }), null);
   assert.equal(ev({ type: 'unknown', id: 'a' }), null);
   assert.equal(ev(null), null);
+});
+
+// ---- ADI 3: native windows ----------------------------------------------------
+
+test('adi 3: window operations need version 3, the windows capability and their fields', () => {
+  assert.deepEqual([...adi.ADI_OPERATIONS].slice(5), ['presentation.bindWindow', 'presentation.windowState']);
+  assert.equal(adi.ADI_OPERATION_SINCE['presentation.bindWindow'], 3);
+  assert.equal(adi.ADI_OPERATION_SINCE['presentation.windowState'], 3);
+  assert.equal(adi.ADI_OPERATION_SINCE['presentation.subscribe'], 2, 'subscribe stays at 2: an ADI 2 client ignores the new event types');
+  assert.equal(adi.ADI_CAPABILITY_OF_OPERATION['presentation.bindWindow'], 'presentation.windows');
+  assert.equal(adi.ADI_CAPABILITY_OF_OPERATION['presentation.windowState'], 'presentation.windows');
+  assert.ok(!adi.ADI_REQUIRED_CAPABILITY_KEYS.includes('presentation.windows'));
+  const code = (v) => adi.adiRequestRefusal(v)?.code ?? null;
+  const base = { interface: 'adi', version: 3, target: 't' };
+  assert.equal(code({ ...base, operation: 'presentation.bindWindow', window: 'w1', id: 'a#2' }), null);
+  assert.equal(code({ ...base, version: 2, operation: 'presentation.bindWindow', window: 'w1', id: 'a#2' }), 'unsupported-operation');
+  assert.equal(code({ ...base, operation: 'presentation.bindWindow', window: '', id: 'a#2' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.bindWindow', window: 'w1' }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.bindWindow', window: 'w1', id: 'x'.repeat(257) }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.windowState', id: 'a', maximized: true, fullscreen: false }), null);
+  assert.equal(code({ ...base, version: 2, operation: 'presentation.windowState', id: 'a', maximized: true, fullscreen: false }), 'unsupported-operation');
+  assert.equal(code({ ...base, operation: 'presentation.windowState', id: 'a', maximized: 1, fullscreen: false }), 'invalid-request');
+  assert.equal(code({ ...base, operation: 'presentation.windowState', id: 'a', maximized: true }), 'invalid-request');
+  assert.equal(code({ ...base, target: undefined, operation: 'presentation.windowState', id: 'a', maximized: true, fullscreen: false }), 'invalid-request');
+  const v3 = {
+    interface: 'adi', version: 3, provider: { id: 'p', version: '0.3.0', title: 'P' },
+    capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported' },
+    target: { id: 't', kind: 'desktop-session', label: 'seat0' },
+  };
+  assert.equal(adi.asAdiDescribe(v3).capabilities['presentation.windows'], 'supported');
+});
+
+test('adi 3: a surface keeps its full rect and gains an optional clip (version 3 only)', () => {
+  const code = (v) => adi.adiRequestRefusal(v)?.code ?? null;
+  const surface = { id: 'a#1', rect: { x: -200, y: 28, width: 640, height: 400 }, clip: { x: 0, y: 28, width: 440, height: 400 }, z: 2, visible: true };
+  const scene = { serial: 1, scale: 1, surfaces: [surface], patches: [], focus: null };
+  const base = { interface: 'adi', target: 't', operation: 'presentation.apply' };
+  assert.equal(code({ ...base, version: 3, scene }), null);
+  assert.equal(code({ ...base, version: 2, scene }), 'invalid-request', 'clip needs ADI 3');
+  assert.equal(code({ ...base, version: 3, scene: { ...scene, surfaces: [{ ...surface, clip: { x: 0, y: 0, width: -1, height: 1 } }] } }), 'invalid-request');
+  assert.equal(code({ ...base, version: 3, scene: { ...scene, surfaces: [{ ...surface, clip: 'all' }] } }), 'invalid-request');
+  const { clip: _c, ...plain } = surface;
+  const v2 = { ...scene, surfaces: [plain] };
+  assert.equal(code({ ...base, version: 2, scene: v2 }), null, 'negative rect coordinates are valid');
+  assert.equal(adi.adiSceneNeedsVersion3(scene), true);
+  assert.equal(adi.adiSceneNeedsVersion3(v2), false);
+});
+
+test('adi 3: window events are checked for shape', () => {
+  const ev = adi.asAdiPresentationEvent;
+  assert.deepEqual(ev({ type: 'window-opened', id: 'a', window: 'w7', title: 'Prefs', appHint: '' }), { type: 'window-opened', id: 'a', window: 'w7', title: 'Prefs', appHint: '' });
+  assert.equal(ev({ type: 'window-opened', id: 'a', window: '', title: 'x', appHint: '' }), null);
+  assert.equal(ev({ type: 'window-opened', id: 'a', window: 'w', title: 'x' }), null);
+  assert.deepEqual(ev({ type: 'window-closed', window: 'w7', id: 'ignored' }), { type: 'window-closed', window: 'w7' });
+  assert.equal(ev({ type: 'window-closed' }), null);
+  assert.deepEqual(ev({ type: 'size-hints', id: 'a', minWidth: 360, minHeight: 616, maxWidth: 0, maxHeight: 0 }),
+    { type: 'size-hints', id: 'a', minWidth: 360, minHeight: 616, maxWidth: 0, maxHeight: 0 });
+  assert.equal(ev({ type: 'size-hints', id: 'a', minWidth: -1, minHeight: 0, maxWidth: 0, maxHeight: 0 }), null);
+  assert.equal(ev({ type: 'size-hints', id: 'a', minWidth: 1.5, minHeight: 0, maxWidth: 0, maxHeight: 0 }), null);
+  assert.deepEqual(ev({ type: 'move-requested', id: 'a', x: -4, y: 12 }), { type: 'move-requested', id: 'a', x: -4, y: 12 });
+  assert.equal(ev({ type: 'move-requested', id: 'a', x: 1 }), null);
+  for (const edges of adi.ADI_RESIZE_EDGES) {
+    assert.deepEqual(ev({ type: 'resize-requested', id: 'a', edges, x: 1, y: 2 }), { type: 'resize-requested', id: 'a', edges, x: 1, y: 2 });
+  }
+  assert.equal(ev({ type: 'resize-requested', id: 'a', edges: 'middle', x: 1, y: 2 }), null);
+  assert.deepEqual(ev({ type: 'pointer-drag-ended', id: 'a' }), { type: 'pointer-drag-ended', id: 'a' });
+  assert.deepEqual(ev({ type: 'maximize-requested', id: 'a', maximized: false }), { type: 'maximize-requested', id: 'a', maximized: false });
+  assert.equal(ev({ type: 'maximize-requested', id: 'a', maximized: 0 }), null);
+  assert.deepEqual(ev({ type: 'minimize-requested', id: 'a' }), { type: 'minimize-requested', id: 'a' });
+  assert.deepEqual(ev({ type: 'fullscreen-requested', id: 'a', fullscreen: true }), { type: 'fullscreen-requested', id: 'a', fullscreen: true });
+  assert.equal(ev({ type: 'fullscreen-requested', id: 'a' }), null);
+  assert.deepEqual(ev({ type: 'window-menu-requested', id: 'a', x: 3, y: 4 }), { type: 'window-menu-requested', id: 'a', x: 3, y: 4 });
+  assert.equal(ev({ type: 'window-menu-requested', id: '', x: 3, y: 4 }), null);
 });
 
 test('adi: the presentation contract names no platform or toolkit', () => {

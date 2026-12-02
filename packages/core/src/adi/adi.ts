@@ -18,9 +18,15 @@
  * transport a provider is reached by. Version 1 is read-only: `describe` and
  * `session.info`. Version 2 adds presentation: the client publishes the
  * desired scene of its native surfaces (`presentation.apply`) and receives
- * the provider's events (`presentation.subscribe`). Every operation is sent
- * with the version that introduced it (`ADI_OPERATION_SINCE`), so a client
- * keeps working against a version-1 provider for the version-1 operations.
+ * the provider's events (`presentation.subscribe`). Version 3 adds native
+ * windows: a surface's full rect with a separate `clip`, the provider's
+ * independent windows (`window-opened`, `presentation.bindWindow`), size
+ * hints, the window's own move/resize/state requests (advisory) and the
+ * client's answer to them (`presentation.windowState`). Every operation is
+ * sent with the version that introduced it (`ADI_OPERATION_SINCE`), so a
+ * client keeps working against an older provider for the older operations;
+ * the one exception is `presentation.apply` with a scene that uses a
+ * version-3 field (`clip`), which is sent with version 3.
  *
  * Authorization is not the provider's job alone and is never implied by
  * capability support: a provider answering `supported` says what it can do,
@@ -29,21 +35,23 @@
  */
 
 /** The contract major. A provider accepts every version from 1 up to this one. */
-export const ADI_VERSION = 2;
+export const ADI_VERSION = 3;
 
 /** The interface name carried by every request and response. */
 export const ADI_INTERFACE = 'adi';
 
-/** Operations of ADI 2 (ADI 1 had `describe` and `session.info`). */
+/** Operations of ADI 3 (ADI 1 had `describe` and `session.info`; ADI 2 added apply, close and subscribe). */
 export const ADI_OPERATIONS = [
   'describe', 'session.info',
   'presentation.apply', 'presentation.close', 'presentation.subscribe',
+  'presentation.bindWindow', 'presentation.windowState',
 ] as const;
 export type AdiOperation = (typeof ADI_OPERATIONS)[number];
 
 /**
  * The version that introduced each operation; a request names exactly this
- * version. A provider refuses an operation newer than the request's version
+ * version (except `presentation.apply` whose scene uses `clip`: version 3).
+ * A provider refuses an operation newer than the request's version
  * with `unsupported-operation`.
  */
 export const ADI_OPERATION_SINCE: Readonly<Record<AdiOperation, number>> = Object.freeze({
@@ -52,10 +60,12 @@ export const ADI_OPERATION_SINCE: Readonly<Record<AdiOperation, number>> = Objec
   'presentation.apply': 2,
   'presentation.close': 2,
   'presentation.subscribe': 2,
+  'presentation.bindWindow': 3,
+  'presentation.windowState': 3,
 });
 
 /** Capability keys, in display order. Keys introduced after version 1 may be missing from an older provider's `describe` (read as `unsupported`). */
-export const ADI_CAPABILITY_KEYS = ['session.info', 'presentation.scene'] as const;
+export const ADI_CAPABILITY_KEYS = ['session.info', 'presentation.scene', 'presentation.windows'] as const;
 export type AdiCapability = (typeof ADI_CAPABILITY_KEYS)[number];
 
 /** Capability keys every provider declares (those of ADI 1). */
@@ -63,7 +73,8 @@ export const ADI_REQUIRED_CAPABILITY_KEYS: readonly AdiCapability[] = ['session.
 
 /**
  * The capability an operation needs. `presentation.scene` covers apply,
- * close and subscribe.
+ * close and subscribe; `presentation.windows` (ADI 3) covers bindWindow and
+ * windowState and says the provider sends the ADI 3 window events.
  */
 export const ADI_CAPABILITY_OF_OPERATION: Readonly<Record<AdiOperation, AdiCapability | null>> = Object.freeze({
   'describe': null,
@@ -71,6 +82,8 @@ export const ADI_CAPABILITY_OF_OPERATION: Readonly<Record<AdiOperation, AdiCapab
   'presentation.apply': 'presentation.scene',
   'presentation.close': 'presentation.scene',
   'presentation.subscribe': 'presentation.scene',
+  'presentation.bindWindow': 'presentation.windows',
+  'presentation.windowState': 'presentation.windows',
 });
 
 export type AdiSupport = 'supported' | 'unsupported';
@@ -87,6 +100,9 @@ export interface AdiRequest {
   target?: string;
   scene?: AdiScene;
   id?: string;
+  window?: string;
+  maximized?: boolean;
+  fullscreen?: boolean;
 }
 
 /** What a provider declares about itself. */
@@ -157,8 +173,18 @@ export interface AdiRect {
 export interface AdiSceneSurface {
   /** The client's id for the surface (an AuraOS activity id). */
   id: string;
-  /** Where the surface's content goes. Ignored while `visible` is false. */
+  /**
+   * Where the surface's content goes. Ignored while `visible` is false. With
+   * `clip` (ADI 3) this is the full, unclipped rect: it may extend beyond the
+   * client's page (negative coordinates allowed) and the surface moves with
+   * it instead of shrinking.
+   */
   rect: AdiRect;
+  /**
+   * ADI 3, optional: the part of `rect` that is shown (same coordinates);
+   * absent = all of `rect`. A scene that uses it is sent with version 3.
+   */
+  clip?: AdiRect;
   /** Stacking order shared by surfaces and patches; higher is closer to the viewer. */
   z: number;
   visible: boolean;
@@ -209,6 +235,38 @@ export interface AdiCloseRequest extends AdiRequest {
 }
 
 /**
+ * `presentation.bindWindow` (ADI 3): makes the independent window announced
+ * by `window-opened` the main window of the surface id `id` (a new AuraOS
+ * activity). Answered `{}`; `mapped` (and `size-hints`) follow for `id`. The
+ * window reference is used up: no `window-closed` follows for it.
+ */
+export interface AdiBindWindowRequest extends AdiRequest {
+  operation: 'presentation.bindWindow';
+  target: string;
+  window: string;
+  id: string;
+}
+
+/**
+ * `presentation.windowState` (ADI 3): tells the window bound to `id` how the
+ * client shows it, so its own controls match (restore instead of maximize).
+ * Geometry still comes only from the scene. Answered `{}`. A client sends it
+ * after acting on (or refusing) a request event, and again for every
+ * adopted surface after a reload.
+ */
+export interface AdiWindowStateRequest extends AdiRequest {
+  operation: 'presentation.windowState';
+  target: string;
+  id: string;
+  maximized: boolean;
+  fullscreen: boolean;
+}
+
+/** The edges a `resize-requested` names. */
+export const ADI_RESIZE_EDGES = ['top', 'bottom', 'left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right'] as const;
+export type AdiResizeEdges = (typeof ADI_RESIZE_EDGES)[number];
+
+/**
  * `presentation.subscribe`: a persistent answer stream, one event per
  * message, until the client cancels it or the provider ends it with a
  * refusal. At most one subscription per client is expected.
@@ -221,6 +279,24 @@ export interface AdiCloseRequest extends AdiRequest {
  *
  * ADI never starts applications (execution is ARI, ADR 0024): a surface
  * appears as `mapped` for an id bound by whatever started it.
+ *
+ * ADI 3 events (all advisory; the client decides, and ignoring one is safe):
+ *   - `window-opened`: a further window of the surface `id`'s application
+ *     that is not a dialog. `window` is an opaque reference, `appHint` an
+ *     opaque matching hint (may be empty). The client may bind it to a new
+ *     id (`presentation.bindWindow`); until then it stays with `id`.
+ *     `window-closed` (no `id`) when it goes away unbound.
+ *   - `size-hints`: the surface's minimum and maximum content size in
+ *     surface pixels, 0 = unconstrained.
+ *   - `move-requested`, `resize-requested`: the user started moving or
+ *     resizing the window from its own content; `x`, `y` are the pointer in
+ *     client coordinates (may be negative). The pointer then reports to the
+ *     client until the button is released; `pointer-drag-ended` follows.
+ *   - `maximize-requested`, `minimize-requested`, `fullscreen-requested`,
+ *     `window-menu-requested`: the window's own controls.
+ * Replay on subscribe additionally sends `size-hints` for mapped surfaces
+ * with a constraint and `window-opened` for every unbound window; requests
+ * and drags are never replayed.
  */
 export type AdiPresentationEvent =
   | { type: 'applied'; serial: number }
@@ -229,7 +305,17 @@ export type AdiPresentationEvent =
   /** `reason`: `closed` (the surface closed itself or was closed), `exited` or `crashed` (its application ended). */
   | { type: 'unmapped'; id: string; reason: string }
   /** The user interacted with the surface (pointer); the client decides whether it gets focus. */
-  | { type: 'focus-requested'; id: string };
+  | { type: 'focus-requested'; id: string }
+  | { type: 'window-opened'; id: string; window: string; title: string; appHint: string }
+  | { type: 'window-closed'; window: string }
+  | { type: 'size-hints'; id: string; minWidth: number; minHeight: number; maxWidth: number; maxHeight: number }
+  | { type: 'move-requested'; id: string; x: number; y: number }
+  | { type: 'resize-requested'; id: string; edges: AdiResizeEdges; x: number; y: number }
+  | { type: 'pointer-drag-ended'; id: string }
+  | { type: 'maximize-requested'; id: string; maximized: boolean }
+  | { type: 'minimize-requested'; id: string }
+  | { type: 'fullscreen-requested'; id: string; fullscreen: boolean }
+  | { type: 'window-menu-requested'; id: string; x: number; y: number };
 
 export type AdiPresentationEventType = AdiPresentationEvent['type'];
 
@@ -264,14 +350,25 @@ export function adiRefusal(code: AdiRefusalCode, message: string): AdiRefusal {
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= ADI_SCENE_LIMITS.idLength;
+/** An opaque provider reference (an independent window). */
+const isRef = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isSize = (v: unknown): v is number => isInt(v) && v >= 0;
 function isRect(v: unknown): v is AdiRect {
   if (!v || typeof v !== 'object') return false;
   const r = v as Record<string, unknown>;
   return isInt(r.x) && isInt(r.y) && isInt(r.width) && isInt(r.height) && (r.width as number) >= 0 && (r.height as number) >= 0;
 }
 
-/** Why `value` is not a valid `AdiScene`, or null when it is one. */
-export function adiSceneProblem(value: unknown): string | null {
+/** True when a scene uses a field introduced by ADI 3 (`clip`). */
+export function adiSceneNeedsVersion3(scene: AdiScene): boolean {
+  return scene.surfaces.some((s) => s.clip !== undefined);
+}
+
+/**
+ * Why `value` is not a valid `AdiScene`, or null when it is one. `version`
+ * is the request's version: `clip` needs 3.
+ */
+export function adiSceneProblem(value: unknown, version: number = ADI_VERSION): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'scene must be an object';
   const s = value as Record<string, unknown>;
   if (!isInt(s.serial) || (s.serial as number) < 0) return 'scene.serial must be a non-negative integer';
@@ -282,6 +379,10 @@ export function adiSceneProblem(value: unknown): string | null {
   for (const x of s.surfaces as unknown[]) {
     const f = (x ?? {}) as Record<string, unknown>;
     if (!isId(f.id) || !isRect(f.rect) || !isInt(f.z) || typeof f.visible !== 'boolean') return 'scene.surfaces[] needs id, rect, z and visible';
+    if (f.clip !== undefined) {
+      if (version < 3) return 'scene.surfaces[].clip needs ADI 3';
+      if (!isRect(f.clip)) return 'scene.surfaces[].clip must be a rect';
+    }
     if (ids.has(f.id)) return 'scene.surfaces[] ids must be unique';
     ids.add(f.id);
   }
@@ -311,10 +412,14 @@ export function adiRequestRefusal(value: unknown): AdiRefusal | null {
   if (r.target !== undefined && typeof r.target !== 'string') return adiRefusal('invalid-request', 'target must be a string');
   if (op !== 'describe' && !r.target) return adiRefusal('invalid-request', `${op} needs a target`);
   if (op === 'presentation.apply') {
-    const problem = adiSceneProblem(r.scene);
+    const problem = adiSceneProblem(r.scene, r.version as number);
     if (problem) return adiRefusal('invalid-request', problem);
   }
   if (op === 'presentation.close' && !isId(r.id)) return adiRefusal('invalid-request', `${op} needs an id`);
+  if (op === 'presentation.bindWindow' && !(isId(r.id) && isRef(r.window))) return adiRefusal('invalid-request', `${op} needs an id and a window`);
+  if (op === 'presentation.windowState' && !(isId(r.id) && typeof r.maximized === 'boolean' && typeof r.fullscreen === 'boolean')) {
+    return adiRefusal('invalid-request', `${op} needs an id, maximized and fullscreen`);
+  }
   return null;
 }
 
@@ -330,6 +435,20 @@ export function asAdiPresentationEvent(value: unknown): AdiPresentationEvent | n
     case 'title': return isId(e.id) && str('title') ? { type: 'title', id: e.id, title: e.title as string } : null;
     case 'unmapped': return isId(e.id) && str('reason') ? { type: 'unmapped', id: e.id, reason: e.reason as string } : null;
     case 'focus-requested': return isId(e.id) ? { type: 'focus-requested', id: e.id } : null;
+    // ADI 3
+    case 'window-opened': return isId(e.id) && isRef(e.window) && str('title') && str('appHint')
+      ? { type: 'window-opened', id: e.id, window: e.window, title: e.title as string, appHint: e.appHint as string } : null;
+    case 'window-closed': return isRef(e.window) ? { type: 'window-closed', window: e.window } : null;
+    case 'size-hints': return isId(e.id) && isSize(e.minWidth) && isSize(e.minHeight) && isSize(e.maxWidth) && isSize(e.maxHeight)
+      ? { type: 'size-hints', id: e.id, minWidth: e.minWidth, minHeight: e.minHeight, maxWidth: e.maxWidth, maxHeight: e.maxHeight } : null;
+    case 'move-requested': return isId(e.id) && isInt(e.x) && isInt(e.y) ? { type: 'move-requested', id: e.id, x: e.x, y: e.y } : null;
+    case 'resize-requested': return isId(e.id) && (ADI_RESIZE_EDGES as readonly unknown[]).includes(e.edges) && isInt(e.x) && isInt(e.y)
+      ? { type: 'resize-requested', id: e.id, edges: e.edges as AdiResizeEdges, x: e.x, y: e.y } : null;
+    case 'pointer-drag-ended': return isId(e.id) ? { type: 'pointer-drag-ended', id: e.id } : null;
+    case 'maximize-requested': return isId(e.id) && typeof e.maximized === 'boolean' ? { type: 'maximize-requested', id: e.id, maximized: e.maximized } : null;
+    case 'minimize-requested': return isId(e.id) ? { type: 'minimize-requested', id: e.id } : null;
+    case 'fullscreen-requested': return isId(e.id) && typeof e.fullscreen === 'boolean' ? { type: 'fullscreen-requested', id: e.id, fullscreen: e.fullscreen } : null;
+    case 'window-menu-requested': return isId(e.id) && isInt(e.x) && isInt(e.y) ? { type: 'window-menu-requested', id: e.id, x: e.x, y: e.y } : null;
     default: return null;
   }
 }
