@@ -49,14 +49,15 @@ test('every option is declared with its default, source and the fresh change lev
 });
 
 test('values: parsed strictly; a record with an unknown or env id is refused whole', () => {
-  // access-enforce is a policy option since the 2026-11-30 hotfix; lifecycle-strict stays an env option.
+  // access-enforce is a policy option since the 2026-11-30 hotfix, lifecycle-strict since R4 (D117.11); relay-strict stays an env option.
   const fresh = securityOption(FRESH_AUTH_REQUIRE_HTTPS);
   assert.equal(parseOptionValue(fresh, 'on'), true);
   assert.equal(parseOptionValue(fresh, 'OFF'), false);
   assert.equal(parseOptionValue(fresh, 'maybe'), undefined);
   assert.equal(parseOptionValue(fresh, 1), undefined);
   assert.deepEqual(parseSecurityPolicy({ [FRESH_AUTH_REQUIRE_HTTPS]: true }), { [FRESH_AUTH_REQUIRE_HTTPS]: true });
-  assert.equal(parseSecurityPolicy({ 'lifecycle-strict': 'warn' }), null);
+  assert.equal(parseSecurityPolicy({ 'relay-strict': 'warn' }), null);
+  assert.deepEqual(parseSecurityPolicy({ 'lifecycle-strict': 'warn' }), { 'lifecycle-strict': 'warn' });
   assert.deepEqual(parseSecurityPolicy({ 'access-enforce': 'report' }), { 'access-enforce': 'report' });
   assert.equal(parseSecurityPolicy({ 'access-enforce': 'nope' }), null);
   const ae = securityOption('access-enforce');
@@ -69,18 +70,22 @@ test('values: parsed strictly; a record with an unknown or env id is refused who
 test('effective values: env, then policy, then default', () => {
   assert.equal(securityPolicyValue({}, FRESH_AUTH_REQUIRE_HTTPS, {}), false);
   assert.equal(securityPolicyValue({ [FRESH_AUTH_REQUIRE_HTTPS]: true }, FRESH_AUTH_REQUIRE_HTTPS, {}), true);
-  const list = resolveSecurityOptions({}, { AURA_LIFECYCLE_STRICT: 'strict', AURA_TRUSTED_PROXIES: '10.0.0.1, 10.0.0.2' });
+  const list = resolveSecurityOptions({ 'lifecycle-strict': 'warn' }, { AURA_LIFECYCLE_STRICT: 'strict', AURA_TRUSTED_PROXIES: '10.0.0.1, 10.0.0.2' });
   const by = Object.fromEntries(list.map((o) => [o.id, o]));
-  assert.equal(by['lifecycle-strict'].value, 'strict');
+  assert.equal(by['lifecycle-strict'].value, 'strict', 'D117.11: the host value tightens a recorded warn');
   assert.equal(by['lifecycle-strict'].effectiveSource, 'env AURA_LIFECYCLE_STRICT');
   assert.deepEqual(by['trusted-proxies'].value, ['10.0.0.1', '10.0.0.2']);
   assert.deepEqual([by['access-enforce'].value, by['access-enforce'].effectiveSource], ['enforce', 'default'], 'fail-closed default');
 });
 
-test('lifecycle strict mode is read through the registry', () => {
+test('lifecycle strict mode is read through the registry (D117.11: a policy option, strict by default, the host only tightens)', () => {
   const saved = process.env.AURA_LIFECYCLE_STRICT;
+  for (const [policy, raw, want] of [[{}, '', 'strict'], [{}, 'warn', 'strict'], [{ 'lifecycle-strict': 'warn' }, '', 'warn'],
+    [{ 'lifecycle-strict': 'warn' }, ' Strict ', 'strict'], [{ 'lifecycle-strict': 'warn' }, 'bogus', 'warn'], [{ 'lifecycle-strict': 'strict' }, 'warn', 'strict']]) {
+    assert.equal(securityPolicyValue(policy, 'lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), want, `${JSON.stringify(policy)} ${raw}`);
+  }
   try {
-    for (const [raw, want] of [['strict', 'strict'], [' Strict ', 'strict'], ['warn', 'warn'], ['bogus', 'warn'], ['', 'warn']]) {
+    for (const [raw, want] of [['strict', 'strict'], [' Strict ', 'strict'], ['warn', 'strict'], ['bogus', 'strict'], ['', 'strict']]) {
       process.env.AURA_LIFECYCLE_STRICT = raw;
       resetLifecycleStrictModeForTests();
       assert.equal(lifecycleStrictMode(), want, raw);
@@ -189,14 +194,15 @@ test('D117.9 weakened view (RQ11): weaker than secure, except open-by-decision d
     if (o.openByDecision) assert.equal(o.weakened, undefined, `${o.id}: open by decision ${o.openByDecision.decision}, listed, not weakened`);
     if (['invariant', 'domain-policy'].includes(securityEntryClass(o)) || o.source === 'reserved') assert.equal(o.weakened, undefined, o.id);
   }
-  assert.ok(weak.includes('lifecycle-strict'), 'warn (the default until RQ8) is shown as weakened');
+  assert.ok(!weak.includes('lifecycle-strict'), 'D117.11: strict by default');
+  assert.equal(isWeakened(by('lifecycle-strict'), 'warn'), true, 'a recorded warn (RQ8) is shown as weakened');
   assert.equal(isWeakened(by('lifecycle-strict'), 'strict'), false);
   assert.equal(isWeakened(by('app-root-execution'), 'approve'), false, 'approval-gated = secure (RQ11)');
   assert.equal(isWeakened(by('app-root-execution'), 'refuse'), false, 'stricter than secure');
   assert.equal(isWeakened(by('access-enforce'), 'report'), true);
   assert.equal(isWeakened(by('aura-root'), 'enabled'), false, 'the D55 open default');
   assert.equal(isWeakened(by('fresh-auth-require-https'), false), false, 'the D63 open default');
-  const env = resolveSecurityOptions({}, { AURA_LIFECYCLE_STRICT: 'bogus' }, () => null).find((o) => o.id === 'lifecycle-strict');
+  const env = resolveSecurityOptions({ 'lifecycle-strict': 'warn' }, { AURA_LIFECYCLE_STRICT: 'bogus' }, () => null).find((o) => o.id === 'lifecycle-strict');
   assert.deepEqual([env.invalidEnv, env.configured, env.value, env.weakened], [true, 'bogus', 'warn', true], 'what the host holds but does not run');
   const tight = resolveSecurityOptions({ 'access-enforce': 'enforce' }, { AURA_ACCESS_ENFORCE: 'off' }, () => null).find((o) => o.id === 'access-enforce');
   assert.deepEqual([tight.value, tight.envIgnored, tight.configured, tight.weakened], ['enforce', true, 'off', undefined]);

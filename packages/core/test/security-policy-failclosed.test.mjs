@@ -6,6 +6,7 @@
 // @security-test access-enforce
 // @security-test aura-root
 // @security-test fresh-auth-require-https
+// @security-test lifecycle-strict
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,6 +44,7 @@ test('fail-closed values are the strictest per control (RQ2), never permissive r
   assert.equal(fc['update-channel'], 'signed');
   assert.equal(fc['infra-public-fallback'], 'deny');
   assert.equal(fc['app-root-execution'], 'refuse');
+  assert.equal(fc['lifecycle-strict'], 'strict');
   assert.equal(fc['infra-proxy'], undefined, 'no fail-closed value defined (OD3): keeps its default');
 });
 
@@ -173,7 +175,9 @@ test('the effective view marks every policy option failed closed, with its sourc
   assert.deepEqual([root.value, root.effectiveSource, root.failedClosed], ['disabled', 'failed-closed (tampered)', 'tampered']);
   const ae = opts.find((o) => o.id === 'access-enforce');
   assert.equal(ae.value, 'enforce');
-  assert.equal(opts.find((o) => o.id === 'lifecycle-strict').failedClosed, undefined, 'env options are not policy options');
+  const lc = opts.find((o) => o.id === 'lifecycle-strict');
+  assert.deepEqual([lc.value, lc.failedClosed], ['strict', 'tampered'], 'D117.11: a policy option since R4');
+  assert.equal(opts.find((o) => o.id === 'relay-strict').failedClosed, undefined, 'env options are not policy options');
 });
 
 test('D117.9 reset: default removes the ids from the sealed record, secure writes every baseline; refused while failed closed', async () => {
@@ -203,4 +207,45 @@ test('D117.9 reset: default removes the ids from the sealed record, secure write
   assert.equal(kv.data.get(SECURITY_POLICY_KEY), 'tampered', 'never replaced by a reset');
   kv.data.delete(SECURITY_POLICY_KEY);
   await assert.rejects(store.reset('all', 'secure'), (e) => e.code === 'policy-failed-closed', 'missing after setup: reconfirm, not reset');
+});
+
+test('D117.11 (Q14, RQ8): a new install runs lifecycle-strict at strict; an existing one is recorded once: strict only with readiness or the host\'s strict, else an audited warn', async () => {
+  // New installation: owner setup marks the decision; the default (strict) runs, nothing is written.
+  const fresh = fixture();
+  await fresh.store.initialize('setup');
+  assert.equal(fresh.store.lifecycleStrictDecided(), true);
+  assert.equal(securityPolicyValue(await fresh.store.get(), 'lifecycle-strict', {}), 'strict');
+  assert.deepEqual(await fresh.store.decideLifecycleStrict({ ready: null }), { decided: false, why: 'already-decided' });
+  assert.deepEqual(await fresh.store.get(), {}, 'nothing written for a new install');
+
+  // Existing installation (initialized by the migration, no decision yet), readiness unknown: a recorded warn.
+  const old = fixture();
+  await old.store.initialize('migration');
+  assert.equal(old.store.lifecycleStrictDecided(), false);
+  const warn = await old.store.decideLifecycleStrict({ ready: null });
+  assert.deepEqual(warn, { decided: true, value: 'warn', reason: 'readiness-not-green' });
+  assert.equal((await old.store.get())['lifecycle-strict'], 'warn', 'recorded explicitly in the sealed record');
+  assert.ok(resolveSecurityOptions(await old.store.get(), {}, () => null).find((o) => o.id === 'lifecycle-strict').weakened, 'visible as weakened');
+  assert.deepEqual(await old.store.decideLifecycleStrict({ ready: true }), { decided: false, why: 'already-decided' }, 'once');
+
+  // Readiness green, or the host had chosen strict: strict is written.
+  const green = fixture();
+  await green.store.initialize('migration');
+  assert.deepEqual(await green.store.decideLifecycleStrict({ ready: true }), { decided: true, value: 'strict', reason: 'readiness-green' });
+  const host = fixture();
+  await host.store.initialize('migration');
+  assert.deepEqual(await host.store.decideLifecycleStrict({ hostValue: ' Strict ', ready: false }), { decided: true, value: 'strict', reason: 'host-strict' });
+  assert.equal((await host.store.get())['lifecycle-strict'], 'strict', 'survives the host env being dropped (F-R7)');
+
+  // The owner's recorded value is kept; a failed-closed policy is never decided (strict runs).
+  const kept = fixture();
+  await kept.store.initialize('migration');
+  await kept.store.set('lifecycle-strict', 'warn');
+  assert.deepEqual(await kept.store.decideLifecycleStrict({ ready: true }), { decided: true, value: 'warn', reason: 'kept' });
+  const bad = fixture();
+  await bad.store.initialize('migration');
+  bad.kv.data.set(SECURITY_POLICY_KEY, 'tampered');
+  assert.deepEqual(await bad.store.decideLifecycleStrict({ ready: null }), { decided: false, why: 'failed-closed' });
+  assert.equal(bad.store.lifecycleStrictDecided(), false, 'decided after the recovery');
+  assert.equal(securityPolicyValue(await bad.store.get(), 'lifecycle-strict', {}), 'strict');
 });

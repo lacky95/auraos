@@ -39,7 +39,24 @@ export const SECURITY_AUDIT_ACTIONS = {
   policyTampered: 'security.policy-tampered',
   policyInitialized: 'security.policy-initialized',
   policyReconfirmed: 'security.policy-reconfirmed',
+  /** D117.11 (RQ8): the one-time lifecycle-strict decision of an installation (new: strict; existing: by readiness). */
+  lifecycleStrictDecided: 'security.lifecycle-strict-decided',
 } as const;
+
+/** D117.11: the registry id whose value an installation gets recorded once (RQ8). */
+export const LIFECYCLE_STRICT_OPTION = 'lifecycle-strict';
+
+/**
+ * D117.11 (owner Q14, RQ8): the outcome of the one-time lifecycle-strict decision.
+ *   new-install          owner setup: the default (strict) runs, nothing written
+ *   kept                 the record already names a value (the owner's choice): kept
+ *   host-strict          the host had AURA_LIFECYCLE_STRICT=strict: strict is written (it survives the host env)
+ *   readiness-green      every app passed the lifecycle checks: strict is written
+ *   readiness-not-green  readiness failed or is unknown: warn is written, recorded and shown as weakened
+ */
+export type LifecycleStrictDecision =
+  | { decided: false; why: 'already-decided' | 'failed-closed' | 'conflict' }
+  | { decided: true; value: 'strict' | 'warn'; reason: 'new-install' | 'kept' | 'host-strict' | 'readiness-green' | 'readiness-not-green' };
 
 /**
  * D117.5: where the security policy stands.
@@ -80,6 +97,8 @@ export interface SecurityPolicyStoreOptions {
   initializedFile?: string;
   /** Where `reconfirm` keeps a bad record's bytes; default `<dir of identity.key>/security-policy.quarantine`. */
   quarantineDir?: string;
+  /** D117.11: the lifecycle-strict decision marker; default `<dir of identity.key>/lifecycle-strict.decided`. */
+  lifecycleDecidedFile?: string;
   now?: () => number;
 }
 
@@ -149,6 +168,7 @@ export class SecurityPolicyStore {
   private readonly record: SealedPolicyRecord<SecurityPolicy>;
   private readonly initializedFile: string;
   private readonly quarantineDir: string;
+  private readonly lifecycleDecidedFile: string;
   private readonly now: () => number;
 
   constructor(opts: SecurityPolicyStoreOptions) {
@@ -160,6 +180,7 @@ export class SecurityPolicyStore {
     });
     this.initializedFile = opts.initializedFile ?? join(dirname(opts.identityKeyFile), 'security-policy.initialized');
     this.quarantineDir = opts.quarantineDir ?? join(dirname(opts.identityKeyFile), 'security-policy.quarantine');
+    this.lifecycleDecidedFile = opts.lifecycleDecidedFile ?? join(dirname(opts.identityKeyFile), 'lifecycle-strict.decided');
     this.now = opts.now ?? Date.now;
   }
 
@@ -263,6 +284,42 @@ export class SecurityPolicyStore {
     return { ok: true, changes };
   }
 
+  /** D117.11: whether this installation's lifecycle-strict value was decided (a file beside identity.key, never Valkey). */
+  lifecycleStrictDecided(): boolean {
+    return initMarker.exists(this.lifecycleDecidedFile);
+  }
+
+  /**
+   * D117.11 (owner Q14, RQ8), once per existing installation (the boot migration; owner setup
+   * marks a new one in `initialize('setup')`): a value the record already names is kept; else
+   * `strict` is written when the host had chosen it (`hostValue`, AURA_LIFECYCLE_STRICT) or
+   * `ready` is true (every app passed the lifecycle checks), and `warn` otherwise, readiness
+   * unknown included: strict is never reported as active unless readiness is green, and the
+   * recorded `warn` is visible (weakened view) and audited by the caller. Never decided while the
+   * policy is failed closed (strict runs then); compare-and-set; the marker last.
+   */
+  async decideLifecycleStrict(input: { hostValue?: string | undefined; ready: boolean | null }): Promise<LifecycleStrictDecision> {
+    if (this.lifecycleStrictDecided()) return { decided: false, why: 'already-decided' };
+    this.record.assertKey();
+    const read = await this.record.read();
+    if (read.problem || (!read.value && this.initialized())) return { decided: false, why: 'failed-closed' };
+    const current = read.value ?? {};
+    const stored = current[LIFECYCLE_STRICT_OPTION];
+    let decision: LifecycleStrictDecision & { decided: true };
+    if (stored === 'strict' || stored === 'warn') decision = { decided: true, value: stored, reason: 'kept' };
+    else {
+      const host = (input.hostValue ?? '').trim().toLowerCase() === 'strict';
+      const value = host || input.ready === true ? 'strict' : 'warn';
+      decision = { decided: true, value, reason: host ? 'host-strict' : input.ready === true ? 'readiness-green' : 'readiness-not-green' };
+      if (!(await this.record.compareAndSet(read.stored, { ...current, [LIFECYCLE_STRICT_OPTION]: value }))) {
+        return { decided: false, why: 'conflict' };
+      }
+      try { OsEventBus.emit('security:optionChanged', { id: LIFECYCLE_STRICT_OPTION, value }); } catch { /* never breaks the decision */ }
+    }
+    initMarker.write(this.lifecycleDecidedFile, LIFECYCLE_STRICT_OPTION, decision.reason, this.now());
+    return decision;
+  }
+
   /**
    * RQ1: owner setup, or the one-time migration of an existing install
    * (owner D117.5 migration decision, 2026-11-30). Validates first: a valid
@@ -284,6 +341,8 @@ export class SecurityPolicyStore {
       return { initialized: false, state: (await this.state()).state };
     }
     if (!initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, source, this.now())) return { initialized: false, state: (await this.state()).state };
+    // D117.11: a new installation runs lifecycle-strict at its default (strict); only an existing one is decided by readiness.
+    if (source === 'setup') initMarker.write(this.lifecycleDecidedFile, LIFECYCLE_STRICT_OPTION, 'new-install', this.now());
     return { initialized: true, state: (await this.state()).state, values };
   }
 
@@ -303,6 +362,10 @@ export class SecurityPolicyStore {
     const policy = failClosedPolicy();
     const { written, quarantined } = await this.record.quarantineAndReplace(read.stored, policy, this.quarantineDir, this.now());
     if (!written) throw new SecurityOptionError('policy-failed-closed', 'the security configuration changed meanwhile: try again');
+    // Decisions that cache an option (lifecycle-strict, interface grants) read the explicit fail-closed values at once.
+    for (const [id, value] of Object.entries(policy)) {
+      try { OsEventBus.emit('security:optionChanged', { id, value }); } catch { /* the bus must never break a recovery */ }
+    }
     // A bad record found before initialization: the recovery completes it.
     if (!this.initialized()) initMarker.write(this.initializedFile, SECURITY_POLICY_KEY, 'reconfirm', this.now());
     // The damaged record's values, for display only: the owner decides each one again (never restored here).

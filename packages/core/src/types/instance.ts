@@ -59,7 +59,7 @@ export interface AppInstance {
    */
   owner?: string;
   /**
-   * How this start passed the lifecycle checks (`AURA_LIFECYCLE_STRICT`): the
+   * How this start passed the lifecycle checks (the `lifecycle-strict` security option): the
    * health identity class and the runtime check of the health guard. Absent
    * when not measured (an instance adopted from a previous shell).
    */

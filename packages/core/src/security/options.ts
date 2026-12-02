@@ -21,7 +21,7 @@
  *             never toggled; no value is stored anywhere and nothing writes it.
  *
  * An `envOverride` wins over the policy record, except for an option with
- * `envStricterOnly` (access-enforce, system-mode): there the host variable may only make
+ * `envStricterOnly` (access-enforce, lifecycle-strict, system-mode): there the host variable may only make
  * the value stricter (later in `order`), never weaker.
  *
  * D117, the Central Security Registry: this list is it (the evolution of the
@@ -241,13 +241,19 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'lifecycle-strict',
-    class: 'control', decisions: ['D117'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
+    // D117.11 (owner Q14, RQ8): a policy option since R4; strict is the default for new installs. An existing install
+    // gets its value recorded once (SecurityPolicyStore.decideLifecycleStrict): strict only when readiness is green
+    // (or the host had chosen strict), else a recorded, audited warn that the weakened view shows.
+    class: 'control', decisions: ['D117', 'Q14', 'RQ8'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
     weakens: 'An app whose lifecycle checks fail still starts.',
     title: 'Lifecycle checks',
-    description: 'How an app start treats a failed lifecycle check (health endpoint guard, declared hooks). '
-      + 'warn (default): the app starts and the finding is reported. strict: the start is refused.',
-    type: 'enum', values: ['warn', 'strict'], default: 'warn', source: 'env', env: 'AURA_LIFECYCLE_STRICT',
-    restartRequired: true, change: 'fresh', since: '2026-11-25', phase: '3b',
+    description: 'How an app start treats a failed lifecycle check (the health answer\'s identity, the lifecycle token guard). '
+      + 'strict (default): the start is refused. warn: the app starts and the finding is reported. An installation from '
+      + 'before R4 keeps warn, recorded and shown as weakened, until its apps pass (diagnose lifecycle-strict-ready); '
+      + 'then `aura admin security set lifecycle-strict strict`. The host variable AURA_LIFECYCLE_STRICT may only make '
+      + 'it stricter. Applies to the next start of an app.',
+    type: 'enum', values: ['warn', 'strict'], default: 'strict', source: 'policy', env: 'AURA_LIFECYCLE_STRICT',
+    envStricterOnly: true, restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '3b; policy, strict by default since R4 (D117.11)',
   },
   {
     id: 'relay-strict',

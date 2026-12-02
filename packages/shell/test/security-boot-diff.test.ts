@@ -13,19 +13,19 @@ test('RQ7: the first boot records a baseline; an unchanged boot audits nothing; 
   const audits: Array<{ action: string; detail: Record<string, any> }> = [];
   const run = (env: Record<string, string>, probes: Record<string, unknown> = { 'deploy.port-binding': 'loopback' }, read = ok()) =>
     auditEffectiveSecurityState({ dataDir, env, read, probes: async () => probes as never, audit: async (e) => { audits.push(e); } });
-  assert.deepEqual(await run({ AURA_LIFECYCLE_STRICT: 'strict' }), []);
+  assert.deepEqual(await run({ AURA_RELAY_STRICT: 'strict' }), []);
   assert.equal(audits[0]?.action, 'security.effective-recorded');
   assert.ok(existsSync(join(dataDir, EFFECTIVE_STATE_FILE)));
   assert.ok(!readFileSync(join(dataDir, EFFECTIVE_STATE_FILE), 'utf8').includes('TOKEN'), 'values only');
-  assert.deepEqual(await run({ AURA_LIFECYCLE_STRICT: 'strict' }), []);
+  assert.deepEqual(await run({ AURA_RELAY_STRICT: 'strict' }), []);
   assert.equal(audits.length, 1, 'nothing changed: no audit row');
   // A host-side change (an override file sets an env value; the port gets published on every interface).
-  const changes = await run({ AURA_LIFECYCLE_STRICT: 'warn' }, { 'deploy.port-binding': 'all-interfaces' });
-  assert.deepEqual(changes!.map((c) => [c.id, c.from, c.to]), [['deploy.port-binding', 'loopback', 'all-interfaces'], ['lifecycle-strict', 'strict', 'warn']]);
+  const changes = await run({ AURA_RELAY_STRICT: 'warn' }, { 'deploy.port-binding': 'all-interfaces' });
+  assert.deepEqual(changes!.map((c) => [c.id, c.from, c.to]), [['deploy.port-binding', 'loopback', 'all-interfaces'], ['relay-strict', 'strict', 'warn']]);
   assert.equal(audits.at(-1)!.action, 'security.effective-changed');
-  assert.deepEqual(audits.at(-1)!.detail.weakened, ['deploy.port-binding', 'lifecycle-strict']);
+  assert.deepEqual(audits.at(-1)!.detail.weakened, ['deploy.port-binding', 'relay-strict']);
   // A policy change made through the API shows too (the next boot).
-  const policy = await run({ AURA_LIFECYCLE_STRICT: 'warn' }, { 'deploy.port-binding': 'all-interfaces' }, ok({ 'aura-root': 'disabled' }));
+  const policy = await run({ AURA_RELAY_STRICT: 'warn' }, { 'deploy.port-binding': 'all-interfaces' }, ok({ 'aura-root': 'disabled' }));
   assert.deepEqual(policy!.map((c) => c.id), ['aura-root']);
 });
 

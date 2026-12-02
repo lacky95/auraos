@@ -189,8 +189,10 @@ test('registry: access-enforce resolves exactly as its read point (access-mode.m
   }
   const hosts = 'Box.Example.com, other.example.org';
   assert.deepEqual(core.securityEnvValue('desktop-hosts', { AURA_DESKTOP_HOSTS: hosts }), [...desktopHosts({ AURA_DESKTOP_HOSTS: hosts })]);
+  // D117.11: lifecycle-strict is a policy option; the host value only tightens a recorded warn.
   for (const raw of [undefined, 'warn', 'strict', 'STRICT', 'bogus']) {
-    assert.equal(core.securityEnvValue('lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), raw?.toLowerCase() === 'strict' ? 'strict' : 'warn');
+    assert.equal(core.securityPolicyValue({ 'lifecycle-strict': 'warn' }, 'lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), raw?.toLowerCase() === 'strict' ? 'strict' : 'warn');
+    assert.equal(core.securityPolicyValue({}, 'lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), 'strict');
   }
 });
 
@@ -279,6 +281,8 @@ test('route: GET lists every option with its effective value, for Settings direc
   assert.ok(!r.body.weakened.includes('lifecycle-strict'), 'strict from the host is not weakened');
   assert.ok(!r.body.weakened.includes('fresh-auth-require-https') && r.body.openByDecision.includes('fresh-auth-require-https'));
   env = { AURA_LIFECYCLE_STRICT: 'warn' };
+  assert.ok(!(await read(await getSecurityOptions(req('GET'), deps()))).body.weakened.includes('lifecycle-strict'), 'D117.11: a host warn never weakens it');
+  await store.set('lifecycle-strict', 'warn');
   const w = await read(await getSecurityOptions(req('GET'), deps()));
   assert.ok(w.body.weakened.includes('lifecycle-strict'));
   assert.equal(option(w.body.options, 'lifecycle-strict').weakened, true);
@@ -317,9 +321,9 @@ test('route: the System Terminal asks too; the host operator acts directly', asy
 
 test('route: env, record and reserved options are not written here; bad input is refused before asking', async () => {
   caller = OPERATOR;
-  const env409 = await read(await putSecurityOption(req('PUT', { id: 'lifecycle-strict', value: 'strict' }), deps()));
+  const env409 = await read(await putSecurityOption(req('PUT', { id: 'relay-strict', value: 'strict' }), deps()));
   assert.deepEqual([env409.status, env409.body.error], [409, 'set-on-host']);
-  assert.match(env409.body.message, /AURA_LIFECYCLE_STRICT in compose\/\.env, then restart/);
+  assert.match(env409.body.message, /AURA_RELAY_STRICT in compose\/\.env, then restart/);
   assert.equal((await putSecurityOption(req('PUT', { id: 'password-policy', value: true }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'access-profile', value: 'zero-trust' }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'nope', value: true }), deps())).status, 404);

@@ -26,7 +26,8 @@ import {
   type AuthServices,
 } from '../auth/services.js';
 import { LinuxIdentityStore, defaultHighWaterMarkFile } from '../identity/LinuxIdentityStore.js';
-import { isPolicyFailedClosed, SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { isPolicyFailedClosed, LIFECYCLE_STRICT_OPTION, SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
+import { setLifecycleStrictMode } from '../app-manager/lifecycleGate.js';
 import { infraValidatedRecord, noteValidatedInfra } from '../infra/validated.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
@@ -70,7 +71,7 @@ import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
 import { OS_SCOPE } from '../auth/types.js';
 import { toolBinaryName, toolsGrant } from '../capabilities/tool-allowlist.js';
 import { CredentialVault } from '../context/CredentialVault.js';
-import { securityPolicyValue } from '../security/options.js';
+import { resolveSecurityOptions, securityPolicyValue } from '../security/options.js';
 import { createExecutionSealPort, migrateExecutionSeals, EXECUTION_SEAL_AUDIT_ACTIONS, type ExecutionSealPort } from '../security/installationSeal.js';
 import type { ApprovalRequester } from '../approvals/types.js';
 import type { ResolverPorts, SetupActor } from '../setup/contracts.js';
@@ -200,7 +201,12 @@ export function createAuthServices(): AuthServices {
   void migrateIdentityRecords(svc);
   // D117.5 (RQ1): an existing installation (an owner, no initialization marker) gets its initial sealed security
   // policy once; a valid record (the owner's authorized choices) is kept, a bad one stays failed closed.
-  void initializeSecurityPolicyOnce(svc);
+  // D117.11 (Q14, RQ8): then an existing installation's lifecycle-strict value is recorded once, and the value that runs
+  // is handed to the lifecycle gate (again after every change of the option).
+  void initializeSecurityPolicyOnce(svc).then(() => decideLifecycleStrictOnce(svc)).then(() => refreshLifecycleStrict(svc));
+  OsEventBus.on('security:optionChanged', ({ id }) => {
+    if (id === LIFECYCLE_STRICT_OPTION && isCurrentAuthServices(svc)) void refreshLifecycleStrict(svc);
+  });
   // D117 OD3: the current D94 render, if intact, becomes the sealed last known valid config.
   void noteValidatedInfra(svc.infraValidated).catch((err) => console.warn(`[infra] last valid config not recorded: ${(err as Error).message}`));
   // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
@@ -235,6 +241,40 @@ async function initializeSecurityPolicyOnce(svc: AuthServices): Promise<void> {
     });
   } catch (err) {
     console.warn(`[auth] security policy initialization failed, retried at the next start: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * D117.11 (owner Q14, RQ8): an existing installation (an owner, no decision marker) gets its
+ * lifecycle-strict value recorded once: strict when the host had chosen it or readiness is green,
+ * else a recorded `warn` (shown as weakened; `diagnose/lifecycle-strict-ready` lists the apps that
+ * would fail, then the owner sets strict). Readiness needs started apps, so at boot it is unknown
+ * (`null`): never reported as strict without it. A new installation is marked by owner setup.
+ */
+async function decideLifecycleStrictOnce(svc: AuthServices): Promise<void> {
+  try {
+    if (svc.securityPolicy.lifecycleStrictDecided() || !(await svc.users.hasOwner())) return;
+    const r = await svc.securityPolicy.decideLifecycleStrict({ hostValue: process.env['AURA_LIFECYCLE_STRICT'], ready: null });
+    if (!r.decided) return;
+    console.log(`[auth] lifecycle-strict recorded for this existing installation: ${r.value} (${r.reason})`);
+    await svc.audit.record({
+      by: { kind: 'system' }, action: SECURITY_AUDIT_ACTIONS.lifecycleStrictDecided, target: `security:${LIFECYCLE_STRICT_OPTION}`,
+      outcome: 'ok', detail: { value: r.value, reason: r.reason, ...(r.value === 'warn' ? { weakened: true, next: 'diagnose lifecycle-strict-ready, then aura admin security set lifecycle-strict strict' } : {}) },
+    });
+  } catch (err) {
+    console.warn(`[auth] lifecycle-strict decision failed, retried at the next start: ${(err as Error).message}`);
+  }
+}
+
+/** D117.11: the lifecycle gate's mode from the sealed policy (host value only stricter); unreadable = strict. */
+async function refreshLifecycleStrict(svc: AuthServices): Promise<void> {
+  try {
+    const read = await svc.securityPolicy.state();
+    const failedClosed = isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {};
+    const v = resolveSecurityOptions(read.policy, process.env, undefined, failedClosed).find((o) => o.id === LIFECYCLE_STRICT_OPTION)?.value;
+    setLifecycleStrictMode(v === 'warn' ? 'warn' : 'strict');
+  } catch {
+    setLifecycleStrictMode('strict');
   }
 }
 
