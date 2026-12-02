@@ -12,7 +12,8 @@
  * user or the CLI.
  *
  *   aura-session-enter enter '<spec>'   open one session (stdio = the exec's)
- *   aura-session-enter end <pid>        end the session whose launcher is <pid>
+ *   aura-session-enter end <pid>        end the session whose launcher is <pid> (a root session's every
+ *                                       process: everything in its mount namespace)
  *   aura-session-enter reap [<pid>...]  end every launcher except the listed ones
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
@@ -851,6 +852,52 @@ out:;
   return status_code(st);
 }
 
+/* ─── session teardown ──────────────────────────────────────────────────── */
+
+/*
+ * `end` (SIGTERM) closes the liveness pipe: the relay hangs the session up
+ * (its process group). Once the session's first process is gone, the launcher
+ * sweeps every process still in the session's mount namespace: always for a
+ * root session (owner: an authorized session's privileges, uid 0, the Docker
+ * socket in that namespace and on SELinux the broker's context, end with it;
+ * a new one needs a fresh approval), and for every session on its own exit. A
+ * process that left the process group (setsid, nohup, a daemon) would
+ * otherwise keep them. Processes of the app and of other sessions are in other
+ * mount namespaces and are never touched. Each process is signalled through
+ * its /proc directory fd (a pidfd, no PID reuse race).
+ */
+static volatile sig_atomic_t ending = 0;
+static int alive_w = -1;
+static void on_term(int sig) {
+  (void)sig;
+  ending = 1;
+  if (alive_w >= 0) { close(alive_w); alive_w = -1; }
+}
+
+static int sweeps_always(int kind) { return kind == KIND_ROOT; }
+
+static int sweep_once(dev_t dev, ino_t ino) {
+  DIR *d = opendir("/proc");
+  if (!d) return 0;
+  int found = 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (!isdigit((unsigned char)e->d_name[0])) continue;
+    int pfd = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) continue;
+    struct stat st;
+    if (fstatat(pfd, "ns/mnt", &st, 0) == 0 && st.st_ino == ino && st.st_dev == dev
+        && syscall(SYS_pidfd_send_signal, pfd, SIGKILL, NULL, 0) == 0) found++;
+    close(pfd);
+  }
+  closedir(d);
+  return found;
+}
+
+static void sweep_session(dev_t dev, ino_t ino) {
+  for (int round = 0; round < 50 && sweep_once(dev, ino) > 0; round++) usleep(100000);
+}
+
 /* ─── enter ───────────────────────────────────────────────────────────────── */
 
 static int cmd_enter(const char *json) {
@@ -861,22 +908,46 @@ static int cmd_enter(const char *json) {
   enter_and_isolate(&sp, &pn);
 
   /* The launcher's liveness, for the session side: EOF on this pipe = the launcher was ended. */
-  int alive[2];
-  if (pipe2(alive, O_CLOEXEC) < 0) die("pipe");
+  int alive[2], nsid[2];
+  if (pipe2(alive, O_CLOEXEC) < 0 || pipe2(nsid, O_CLOEXEC) < 0) die("pipe");
   pid_t child = fork(); /* the child is in the app's PID namespace */
   if (child < 0) die("fork");
   if (child > 0) {
     close(alive[0]);
+    close(nsid[1]);
     close(pn.pidfd);
     close(pn.cgroup_procs);
     signal(SIGHUP, SIG_IGN);
+    alive_w = alive[1];
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_term;
+    sigaction(SIGTERM, &sa, NULL);
+    /* The session's mount namespace, as the child sees it in the app's procfs (none: the child failed early). */
+    struct { dev_t dev; ino_t ino; } ns;
+    ssize_t got;
+    do got = read(nsid[0], &ns, sizeof ns); while (got < 0 && errno == EINTR);
+    close(nsid[0]);
     int st;
-    while (waitpid(child, &st, 0) < 0) if (errno != EINTR) return SETUP_FAILED;
+    for (int waited = 0; waitpid(child, &st, 0) < 0; ) {
+      if (errno != EINTR) return SETUP_FAILED;
+      /* A command without a terminal has no relay to hang up: it ends with the launcher's request. */
+      if (ending && (!sp.tty || ++waited > 1)) kill(child, SIGKILL);
+    }
+    if (got == (ssize_t)sizeof ns && (!ending || sweeps_always(sp.kind))) sweep_session(ns.dev, ns.ino);
     return status_code(st);
   }
   close(alive[1]);
+  close(nsid[0]);
   close(pn.pidfd);
   own_procfs(procfs_hidden(sp.kind));
+  {
+    struct stat st;
+    if (stat("/proc/self/ns/mnt", &st) < 0) die("the session's mount namespace");
+    struct { dev_t dev; ino_t ino; } ns = { st.st_dev, st.st_ino };
+    if (write(nsid[1], &ns, sizeof ns) != (ssize_t)sizeof ns) die("report the session's mount namespace");
+    close(nsid[1]);
+  }
   if (write(pn.cgroup_procs, "0", 1) != 1) die("join the app's cgroup");
   close(pn.cgroup_procs);
 
@@ -1086,6 +1157,7 @@ int main(int argc, char **argv) {
       sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
       procfs_hidden(sp.kind) ? "invisible" : "full", keeps_broker_label(&sp) ? "broker" : "app");
+    printf("sweep=%s\n", sweeps_always(sp.kind) ? "always" : "exit");
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);

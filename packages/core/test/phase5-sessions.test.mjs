@@ -81,6 +81,12 @@ const helper = (() => {
 })();
 const check = (input) => spawnSync(helper, ['check', typeof input === 'string' ? input : JSON.stringify(input)], { encoding: 'utf-8' });
 
+test('M1: the launcher sweeps the session\'s mount namespace on its own exit and on every end of a root session', () => {
+  const src = readFileSync(join(REPO, 'os', 'session-enter', 'session-enter.c'), 'utf-8');
+  assert.match(src, /static int sweeps_always\(int kind\) \{ return kind == KIND_ROOT; \}/);
+  assert.match(src, /\(!ending \|\| sweeps_always\(sp\.kind\)\)\) sweep_session\(ns\.dev, ns\.ino\)/);
+});
+
 test('the launcher compiles warning-free and accepts what enterSpec builds', () => {
   assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '1');
   const ok = check(enterSpec(spec(), { containerId: CID, pid: 4321 }));
@@ -90,6 +96,10 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }));
   assert.equal(root.status, 0, root.stderr);
   assert.match(root.stdout, /kind=root .* socket=1 procfs=full selinux=broker$/m, 'a root tab sees its own Terminal');
+  // M1: every end of a root session ends every process in its mount namespace (nothing it started keeps uid 0,
+  // the socket or the broker's context); other sessions are swept when they exit on their own.
+  assert.match(root.stdout, /^sweep=always$/m);
+  assert.match(ok.stdout, /^sweep=exit$/m);
   // F5 (owner 2026-12-02 §2, ADR-selinux): only the root tab that holds the socket keeps the broker's SELinux context;
   // a root session without the socket (an ordinary root jump), a user session (private/ephemeral) and an app session
   // (--home app) take the app's context, whatever else their spec says.

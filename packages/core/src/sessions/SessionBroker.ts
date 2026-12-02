@@ -228,7 +228,10 @@ export class SessionBroker {
     await this.brokerCommand([helper, 'reap', ...[...this.open.values()].map((r) => String(r.launcherPid))]);
   }
 
-  /** Ends one open session (its launcher hangs it up). False when it is not open here. */
+  /**
+   * Ends one open session (its launcher hangs it up; a root session's launcher also ends every process in its
+   * mount namespace: nothing it started keeps uid 0 or the socket). False when it is not open here.
+   */
   async end(sessionId: string): Promise<boolean> {
     const r = this.open.get(sessionId);
     if (!r || !this.ready) return false;
