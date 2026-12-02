@@ -208,14 +208,20 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);
 });
 
-test('registry: a file option reads its switch file; the host variable wins; garbage is the default', () => {
+test('registry: a file option reads its switch file; the host variable wins (system-mode: only stricter, D117.10); garbage is the default', () => {
   const files: Record<string, string> = { 'aura/system-mode': 'normal\n', 'aura/shell-mode': 'bogus' };
   const read = (f: string) => files[f] ?? null;
   const list = core.resolveSecurityOptions({}, {}, read);
   assert.deepEqual([option(list, 'system-mode').value, option(list, 'system-mode').effectiveSource], ['normal', 'file /data/aura/system-mode']);
   assert.deepEqual([option(list, 'shell-mode').value, option(list, 'shell-mode').effectiveSource], ['dev', 'default']);
   const env = core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'developer', AURA_SHELL_MODE: 'prod' }, read);
-  assert.deepEqual([option(env, 'system-mode').value, option(env, 'system-mode').effectiveSource], ['developer', 'env AURA_SYSTEM_MODE']);
+  // D117.10: AURA_SYSTEM_MODE may only tighten: developer over a normal file is ignored (shown as configured), normal over developer applies.
+  assert.deepEqual([option(env, 'system-mode').value, option(env, 'system-mode').effectiveSource, option(env, 'system-mode').envIgnored, option(env, 'system-mode').configured],
+    ['normal', 'file /data/aura/system-mode', true, 'developer']);
+  const dev = (f: string) => (f === 'aura/system-mode' ? 'developer\n' : null);
+  assert.deepEqual([option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'normal' }, dev), 'system-mode').value,
+    option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'normal' }, dev), 'system-mode').effectiveSource], ['normal', 'env AURA_SYSTEM_MODE']);
+  assert.equal(option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'developer' }, () => null), 'system-mode').value, 'normal', 'no file: the default, never the host');
   assert.deepEqual([option(env, 'shell-mode').value, option(env, 'shell-mode').effectiveSource], ['prod', 'env AURA_SHELL_MODE']);
   assert.deepEqual([option(core.resolveSecurityOptions({}, {}, () => null), 'system-mode').value], ['normal']);
   assert.equal(option(list, 'system-mode').writable, false);
@@ -600,4 +606,14 @@ test('D117.9: the reset routes are owner routes in the access manifest', () => {
     const rule = (routes[route]?.methods as Record<string, any>)?.[m];
     assert.deepEqual(rule?.allow, ['own-instance', 'owner'], `${m} ${route}`);
   }
+});
+
+test('D117.10 docs: the Developer Mode page lists exactly the registry\'s relaxations; the system-mode entry may only be tightened by the host', async () => {
+  const { readFileSync } = await import('node:fs');
+  const page = readFileSync(new URL('../../../apps/com.aura.docs/fumadocs-site/content/docs/developer-mode.mdx', import.meta.url), 'utf8');
+  const section = page.split('## What Developer Mode relaxes')[1]!.split('\n## ')[0]!;
+  const listed = [...section.matchAll(/^- `([a-z-]+)`:/gm)].map((m) => m[1]);
+  assert.deepEqual(listed, core.DEVELOPER_MODE_RELAXATIONS.map((r) => r.id));
+  const sm = core.securityOption('system-mode')!;
+  assert.deepEqual([sm.envStricterOnly, sm.default, sm.secure, [...sm.order!]], [true, 'normal', 'normal', ['developer', 'normal']]);
 });

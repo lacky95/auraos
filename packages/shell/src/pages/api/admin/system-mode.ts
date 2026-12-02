@@ -14,7 +14,7 @@ import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem, securityPolicyState, weakened }
+ *   GET             → { mode, configured, env, envIgnored?, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem, securityPolicyState, weakened, relaxations, keeps }
  *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
  *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
@@ -102,6 +102,8 @@ export const GET: APIRoute = async ({ url }) => json({
   securityPolicyState: currentSecurityPolicyState() ?? null,
   // D117.9: the ids of the security options weaker than their secure baseline (`aura status` counts them).
   weakened: await weakenedSecurityOptions(),
+  // D117.10 (Q13): the only restrictions Developer Mode relaxes, and the boundaries it never touches.
+  relaxations: core.DEVELOPER_MODE_RELAXATIONS, keeps: core.DEVELOPER_MODE_KEEPS,
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 
@@ -126,8 +128,10 @@ export const PUT: APIRoute = async (ctx) => {
       action: 'admin.change', level: 'fresh', payload: { op: 'system-mode', mode: 'developer' },
       title: 'Turn on Developer Mode',
       details: [
-        'AuraOS runs from its /workspace checkout, and the System Terminal can mount it writable (aura mount workspace).',
-        'aura dev rebuild and aura dev restart become available.',
+        // D117.10 (Q13): the documented relaxations, from the registry; nothing else changes.
+        'Developer Mode relaxes only:',
+        ...core.DEVELOPER_MODE_RELAXATIONS.map((r) => `- ${r.what}`),
+        `Unchanged: ${core.DEVELOPER_MODE_KEEPS.join('; ')}.`,
         'The desktop shows a Developer mode indicator until you turn it off.',
       ],
       confirmed: { where: 'Turn Developer Mode on in Settings → System (your password confirms it), or on the host: docker exec -it aura-shell aura mode developer' },

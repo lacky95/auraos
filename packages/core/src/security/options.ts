@@ -21,7 +21,7 @@
  *             never toggled; no value is stored anywhere and nothing writes it.
  *
  * An `envOverride` wins over the policy record, except for an option with
- * `envStricterOnly` (access-enforce): there the host variable may only make
+ * `envStricterOnly` (access-enforce, system-mode): there the host variable may only make
  * the value stricter (later in `order`), never weaker.
  *
  * D117, the Central Security Registry: this list is it (the evolution of the
@@ -77,7 +77,7 @@ export interface SecurityOption {
   /** `file` options: the switch file, relative to the data dir (`AURA_DATA_DIR`, /data). */
   file?: string;
   /**
-   * `policy` enums whose `values` run weakest to strictest: the host variable
+   * `policy` enums (and, D117.10, the `file` option system-mode) whose `order` runs weakest to strictest: the host variable
    * (`env`) applies only when it is stricter than the stored value; a weaker
    * or unknown one is ignored (`envIgnored`). The sealed record is the
    * authority, so nothing on the host can quietly weaken it.
@@ -139,6 +139,30 @@ export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
  * that are still valid (approved, unexpired, not revoked, bindings current).
  */
 export const INTERFACE_GRANTS_OPTION = 'interface-grants';
+
+/**
+ * D117.10 (owner Q13, RQ12): the ONLY restrictions Developer Mode relaxes, documented here once
+ * (the system-mode route's approval, `aura mode`, the docs page "Developer Mode" and diagnose read
+ * this list). Every other boundary holds in Developer Mode exactly as in Normal mode
+ * (`DEVELOPER_MODE_KEEPS`); a new relaxation is a registry change with its owner decision, never a
+ * `systemMode` check added at an enforcement point.
+ */
+export const DEVELOPER_MODE_RELAXATIONS: readonly { id: string; what: string }[] = Object.freeze([
+  { id: 'source-from-checkout', what: 'AuraOS runs from its /workspace git checkout, which the owner may change (Normal: the read-only release).' },
+  { id: 'workspace-mount', what: '`aura mount workspace`: the owner\'s System Terminal can mount the checkout writable.' },
+  { id: 'cross-uid-source-mounts', what: 'An app\'s source may be mounted writable into another app\'s uid (idmapped; RQ12). Leaving Developer Mode makes those mounts read-only again.' },
+  { id: 'dev-rebuild-restart', what: '`aura dev rebuild` and `aura dev restart` rebuild and restart AuraOS from the checkout.' },
+  { id: 'ff-only-update', what: 'Updates fast-forward the checkout (git fetch + fast-forward merge) instead of switching to a signed release.' },
+]);
+/** D117.10: the boundaries Developer Mode never touches (shown beside the relaxations; tested in dev-mode-boundaries). */
+export const DEVELOPER_MODE_KEEPS: readonly string[] = Object.freeze([
+  'access enforcement (the route access manifest) and authentication',
+  'approvals and password (fresh) confirmations',
+  'grants (permissions, tools, interfaces, Context keys)',
+  'Private Home and jump isolation',
+  'app identities (each app\'s own uid, run-as, the installation seal)',
+  'the security options and their sealed record',
+]);
 
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
@@ -283,15 +307,19 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
     id: 'system-mode',
     class: 'control', decisions: ['D60', 'D117'], order: ['developer', 'normal'], secure: 'normal', failClosed: 'normal',
-    weakens: 'Developer Mode: source from the /workspace checkout, `aura mount workspace`, `aura dev rebuild|restart` (Q13: only its documented relaxations).',
+    weakens: 'Developer Mode relaxes only its documented development restrictions (DEVELOPER_MODE_RELAXATIONS, Q13): source from the /workspace checkout, `aura mount workspace`, writable cross-uid source mounts, `aura dev rebuild|restart`, the fast-forward update.',
     title: 'System mode',
     description: 'developer: AuraOS runs from its /workspace checkout, `aura mount workspace` and '
       + '`aura dev rebuild|restart` work, and the desktop shows the "Developer mode" badge. normal: those are refused '
       + '(the locked release comes with Phase 6). Turning it on needs the password; turning it off '
       + 'lists what differs from the release first. Settings → System, or `aura mode`. Default normal (Phase 6): '
-      + 'an install whose /workspace is a git checkout gets developer written at boot, so existing installs keep it (D60).',
+      + 'an install whose /workspace is a git checkout gets developer written at boot, so existing installs keep it (D60). '
+      + 'AURA_SYSTEM_MODE on the host may only make it stricter (normal), never turn Developer Mode on (D117.10). '
+      + 'Developer Mode relaxes only its documented development restrictions; access enforcement, approvals, grants, '
+      + 'Private Home and jump isolation and app identities hold in both modes (Q13).',
     type: 'enum', values: ['normal', 'developer'], default: 'normal', source: 'file', file: 'aura/system-mode',
-    env: 'AURA_SYSTEM_MODE', restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '4 (D60)',
+    // D117.10 (Q4, Q13): the host variable may only tighten it (normal over a developer file), never turn Developer Mode on.
+    env: 'AURA_SYSTEM_MODE', envStricterOnly: true, restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '4 (D60)',
   },
   {
     id: 'shell-mode',
@@ -923,7 +951,7 @@ function resolveRaw(
         : { ...o, value: v, effectiveSource: `probe ${o.probe ?? o.id}`, writable: false };
     }
     const writable = o.source === 'policy';
-    if (o.envStricterOnly) return stricterOnly(o, policy, env, writable);
+    if (o.envStricterOnly) return stricterOnly(o, policy, env, writable, readFile);
     if (o.env && (env[o.env] ?? '').trim() !== '') {
       const { value, valid } = envOptionValue(o, env[o.env]);
       return { ...o, value, effectiveSource: `env ${o.env}`, writable, ...(valid ? {} : { invalidEnv: true as const }) };
@@ -945,11 +973,14 @@ function resolveRaw(
 /** A policy option whose host variable may only tighten it (`envStricterOnly`). */
 function stricterOnly(
   o: SecurityOption, policy: SecurityPolicy, env: Record<string, string | undefined>, writable: boolean,
+  readFile: SecurityOptionFileReader,
 ): EffectiveSecurityOption {
   const values = securityOrder(o);
-  const stored = policy[o.id];
+  // The stored value: the sealed policy record, or (D117.10, system-mode) the switch file.
+  const fileValue = o.source === 'file' && o.file ? (readFile(o.file) ?? '').trim() : undefined;
+  const stored = o.source === 'file' ? fileValue : policy[o.id];
   const base = stored !== undefined && values.includes(stored as string)
-    ? { ...o, value: stored as string, effectiveSource: 'policy', writable }
+    ? { ...o, value: stored as string, effectiveSource: o.source === 'file' ? `file /data/${o.file}` : 'policy', writable }
     : { ...o, value: o.default, effectiveSource: 'default', writable };
   const raw = (o.env ? env[o.env] ?? '' : '').trim();
   if (raw === '') return base;

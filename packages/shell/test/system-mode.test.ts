@@ -57,7 +57,7 @@ function dirty(): void {
   writeFileSync(join(ws, 'node_modules', 'x.js'), 'ignored\n');    // ignored: never listed, never touched
 }
 
-test('the mode: normal by default (Phase 6), the switch file, AURA_SYSTEM_MODE wins', () => {
+test('the mode: normal by default (Phase 6), the switch file, AURA_SYSTEM_MODE may only tighten (D117.10)', () => {
   assert.equal(DEFAULT_SYSTEM_MODE, 'normal');
   assert.deepEqual(systemModeState(), { mode: 'normal', configured: null, env: null, default: 'normal', normalEnforced: false, release: null });
   writeSystemMode('normal');
@@ -65,7 +65,14 @@ test('the mode: normal by default (Phase 6), the switch file, AURA_SYSTEM_MODE w
   assert.equal(systemModeState().mode, 'normal');
   assert.equal(systemMode(), 'normal', 'a write drops the cache');
   process.env['AURA_SYSTEM_MODE'] = 'developer';
-  assert.deepEqual([systemModeState().mode, systemModeState().env, systemModeState().configured], ['developer', 'developer', 'normal']);
+  assert.deepEqual([systemModeState().mode, systemModeState().env, systemModeState().configured, systemModeState().envIgnored], ['normal', 'developer', 'normal', true],
+    'D117.10: the host variable never turns Developer Mode on');
+  assert.equal(systemMode(Date.now() + 10_000), 'normal');
+  writeSystemMode('developer');
+  assert.deepEqual([systemModeState().mode, systemModeState().envIgnored], ['developer', undefined], 'the owner\'s switch decides');
+  process.env['AURA_SYSTEM_MODE'] = 'normal';
+  assert.deepEqual([systemModeState().mode, systemMode(Date.now() + 20_000)], ['normal', 'normal'], 'normal on the host tightens a developer file');
+  writeSystemMode('normal');
   process.env['AURA_SYSTEM_MODE'] = 'bogus';
   assert.equal(systemModeState().mode, 'normal', 'an invalid override is ignored');
   writeFileSync(systemModeFile(), 'root\n');
