@@ -288,12 +288,12 @@ test('a spawn while the survivors are unknown retries the adoption before it tak
 
 test('adopting a survivor on a port another instance holds says so (and keeps both)', async () => {
   const { fake, adopt } = fakeManager([rec('io.ex.board', 'io.ex.board', { port: 4002 })]);
-  fake.instances.set('com.aura.browser', { instanceId: 'com.aura.browser', appId: 'com.aura.browser', state: 'resumed', port: 4002 });
+  fake.instances.set('com.aura.webviewer', { instanceId: 'com.aura.webviewer', appId: 'com.aura.webviewer', state: 'resumed', port: 4002 });
   const warned = [];
   const warn = console.warn; console.warn = (m) => warned.push(String(m));
   try { assert.equal(await adopt(), true); } finally { console.warn = warn; }
   assert.ok(fake.instances.has('io.ex.board') && fake.ports.isInUse(4002));
-  assert.ok(warned.some((m) => /io\.ex\.board on port 4002, which com\.aura\.browser holds too/.test(m)), warned.join('\n'));
+  assert.ok(warned.some((m) => /io\.ex\.board on port 4002, which com\.aura\.webviewer holds too/.test(m)), warned.join('\n'));
 });
 
 // Build isolation (owner decision 2A, R2): each production start runs from its own copy of the build

@@ -32,6 +32,14 @@ export function clampRect(r: Rect, area: Size): Rect {
   return { x, y, w, h };
 }
 
+/** Where an activity goes back to from maximized: where it was, else centred (an
+ *  older dock only remembered its size). Clamped like any other rect. */
+export function restoredRect(restore: { w: number; h: number; x?: number; y?: number }, area: Size): Rect {
+  const x = restore.x ?? Math.round((area.w - restore.w) / 2);
+  const y = restore.y ?? Math.round((area.h - restore.h) / 2);
+  return clampRect({ x, y, w: restore.w, h: restore.h }, area);
+}
+
 export type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export const HANDLES: readonly Handle[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 

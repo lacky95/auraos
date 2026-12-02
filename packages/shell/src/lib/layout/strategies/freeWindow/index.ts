@@ -10,17 +10,22 @@
  *   • docked activities share one snap grid per workspace: the border between
  *     neighbours is a splitter that resizes all of them together
  *   • `minimize: 'hide'` (every activity, app stays alive) + a taskbar in the
- *     content space's top region
+ *     content space's top region; right-click / long-press on an item opens
+ *     its menu (minimize/restore, maximize/restore down, close)
+ *   • maximize the desktop way (isMaximized/setMaximized): the activity is
+ *     docked to the whole area but stays in the stack, so another one brought
+ *     up from the taskbar comes over it; restore down returns it to where it
+ *     was. Double-click on the title bar toggles it.
  *   • dragging an activity up onto the shell bar hands the drag to the generic
  *     ghost drag (host.handOffActivityDrag): drop it on a workspace pill to
  *     move it there; back down over the desktop it is a normal move again
  *
  * Persisted per workspace in layoutState:
- *   rects[viewId] = { x, y, w, h, z, snap?: { zone, restore: { w, h } } }
+ *   rects[viewId] = { x, y, w, h, z, snap?: { zone, restore: { w, h, x?, y? } } }
  *   snapGrid      = { x, yl, yr }
  */
 import type { LayoutHost, LayoutRegion, LayoutViewInfo, ShellLayoutStrategy } from '../../types.ts';
-import { clampRect, defaultRect, resizeRect, type Handle, type Rect, type Size } from './geometry.ts';
+import { clampRect, defaultRect, resizeRect, restoredRect, type Handle, type Rect, type Size } from './geometry.ts';
 import {
   dragSplitter, gridForNewSnap, normalizeGrid, rectForZone, restoreOnDragOut, splittersFor,
   splittersForHandle, zoneAt, ZONES, type SnapGrid, type SplitterKey, type Zone,
@@ -30,7 +35,8 @@ import { ensureFreeWindowStyles } from './styles.ts';
 
 interface SavedRect extends Rect {
   z: number;
-  snap?: { zone: Zone; restore: { w: number; h: number } };
+  /** `restore`: the free rect to go back to (`x`/`y` only when maximized from the menu or button). */
+  snap?: { zone: Zone; restore: { w: number; h: number; x?: number; y?: number } };
 }
 
 /** Restack once z-indices pass this, so they never climb into the overlay
@@ -115,6 +121,34 @@ export function createFreeWindow(): ShellLayoutStrategy {
     }
     el.style.zIndex = String(maxZ + 1);
     persist({ [viewId]: { ...(saved[viewId] ?? readRect(el)), z: maxZ + 1 } as SavedRect });
+  }
+
+  // ---- maximize (desktop style) ------------------------------------------------
+  /** Maximized = docked to the whole area. It keeps its z, so it stays in the stack. */
+  function isMaximized(viewId: string): boolean {
+    return zoneOf(rects()[viewId]) === 'full';
+  }
+  function setMaximized(viewId: string, on: boolean): void {
+    if (!host || isMaximized(viewId) === on) return;
+    const saved = rects()[viewId];
+    const el = H().slotOf(viewId);
+    const shown = el && el.dataset['fwPlaced'] === '1' && el.style.display !== 'none' ? el : null;
+    const A = area();
+    const z = saved?.z ?? (shown ? zOf(shown) : 10);
+    if (on) {
+      // Remember the free rect to come back to; an activity already docked
+      // elsewhere keeps the size it had before that dock.
+      const free = zoneOf(saved) ? null : (shown ? readRect(shown) : saved ?? defaultRect(0, A));
+      const restore = free ? { w: free.w, h: free.h, x: free.x, y: free.y } : saved!.snap!.restore;
+      const r = rectForZone('full', grid(), A);
+      if (shown) { writeRect(shown, r); shown.dataset['fwZone'] = 'full'; }
+      persist({ [viewId]: { ...r, z, snap: { zone: 'full', restore } } });
+    } else {
+      const r = restoredRect(saved!.snap!.restore, A);
+      if (shown) { writeRect(shown, r); delete shown.dataset['fwZone']; }
+      persist({ [viewId]: { ...r, z } });
+    }
+    H().broadcastViewport();
   }
 
   // ---- gestures --------------------------------------------------------------
@@ -308,9 +342,19 @@ export function createFreeWindow(): ShellLayoutStrategy {
       bringToFront(el, viewId);
       startMove(el, viewId, chrome!, ev);
     };
+    // Double-click on the title bar: maximize / restore down, like a desktop.
+    // Stops here, so the shell's double-click-to-rename doesn't also start
+    // (rename stays on the title bar's ✎ button).
+    const onChromeDblClick = (ev: MouseEvent) => {
+      if ((ev.target as HTMLElement | null)?.closest('button, input, textarea, select')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      H().toggleMaximize(viewId);
+    };
     if (chrome) {
       chrome.style.touchAction = 'none';
       chrome.addEventListener('pointerdown', onChromeDown);
+      chrome.addEventListener('dblclick', onChromeDblClick);
     }
     const handles: HTMLElement[] = [];
     for (const h of RESIZE_HANDLES) {
@@ -331,6 +375,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
       off: () => {
         if (chrome) {
           chrome.removeEventListener('pointerdown', onChromeDown);
+          chrome.removeEventListener('dblclick', onChromeDblClick);
           chrome.style.removeProperty('touch-action');
         }
         el.removeEventListener('pointerdown', onAnyDown);
@@ -419,6 +464,20 @@ export function createFreeWindow(): ShellLayoutStrategy {
       if (el) bringToFront(el, viewId);
       H().focus(viewId);
     },
+    isMaximized: (viewId) => isMaximized(viewId),
+    // Through the generic host controls (the shell routes maximize back to
+    // setMaximized), so the title bar, keyboard and menu behave the same.
+    run: (viewId, action) => {
+      const v = H().views().find((x) => x.viewId === viewId);
+      if (!v) return;
+      switch (action) {
+        case 'restore':    H().restore(viewId); break;
+        case 'minimize':   H().minimize(viewId); break;
+        case 'maximize':   if (v.minimized) H().restore(viewId); H().toggleMaximize(viewId); break;
+        case 'unmaximize': H().toggleMaximize(viewId); break;
+        case 'close':      H().close(viewId); break;
+      }
+    },
   });
 
   return {
@@ -493,6 +552,9 @@ export function createFreeWindow(): ShellLayoutStrategy {
     // A drag or resize in flight is not persisted until it ends — end it now
     // (its release writes the rect). Everything else is already in layoutState.
     saveState() { endGesture?.(); },
+
+    isMaximized: (viewId) => isMaximized(viewId),
+    setMaximized: (viewId, on) => setMaximized(viewId, on),
 
     onActivate(viewId) {
       const el = H().slotOf(viewId);

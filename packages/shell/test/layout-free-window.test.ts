@@ -3,7 +3,8 @@
 //   cd packages/shell && npx tsx --test test/layout-free-window.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampRect, MIN_H, MIN_W, resizeRect } from '../src/lib/layout/strategies/freeWindow/geometry.ts';
+import { clampRect, MIN_H, MIN_W, resizeRect, restoredRect } from '../src/lib/layout/strategies/freeWindow/geometry.ts';
+import { taskMenuItems } from '../src/lib/layout/strategies/freeWindow/taskbar.ts';
 import {
   DEFAULT_GRID, dragSplitter, gridForNewSnap, rectForZone, restoreOnDragOut, splittersFor,
   splittersForHandle, zoneAt,
@@ -114,4 +115,18 @@ test('clampRect keeps an activity reachable', () => {
   assert.equal(r.h, MIN_H);
   assert.equal(r.y, 0);
   assert.equal(r.x, 32 - r.w);
+});
+
+test('restoredRect: back to where it was, else centred, always reachable', () => {
+  assert.deepEqual(restoredRect({ x: 100, y: 80, w: 600, h: 400 }, AREA), { x: 100, y: 80, w: 600, h: 400 });
+  assert.deepEqual(restoredRect({ w: 600, h: 400 }, AREA), { x: 500, y: 250, w: 600, h: 400 }, 'no position: centred');
+  const r = restoredRect({ x: 5000, y: 5000, w: 600, h: 400 }, AREA);
+  assert.deepEqual(r, clampRect({ x: 5000, y: 5000, w: 600, h: 400 }, AREA), 'clamped like any rect (stays reachable)');
+});
+
+test('taskMenuItems: minimize/restore, maximize/restore down, close', () => {
+  const acts = (s: { minimized: boolean; maximized: boolean }) => taskMenuItems(s).map((i) => i.action);
+  assert.deepEqual(acts({ minimized: false, maximized: false }), ['minimize', 'maximize', 'close']);
+  assert.deepEqual(acts({ minimized: false, maximized: true }), ['minimize', 'unmaximize', 'close']);
+  assert.deepEqual(acts({ minimized: true, maximized: true }), ['restore', 'maximize', 'close'], 'minimized: maximize brings it back maximized');
 });

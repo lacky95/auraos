@@ -289,6 +289,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { dragPolicyFor } from '../lib/layoutDragPolicies.ts';
   import { shellLayoutFor } from '../lib/layout/registry.ts';
   import type { LayoutHost, LayoutRenderContext, LayoutViewInfo, RegionSide, ShellLayoutStrategy } from '../lib/layout/types.ts';
+  import { remapWorkspaceIds } from '../lib/workspaceRemap.ts';
   import {
     queueViewportBroadcast,
     observeIframe,
@@ -2074,7 +2075,15 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       const members = owner.members
         .map((m) => (m === viewId ? next.viewId : m))
         .filter((m) => (seen.has(m) ? false : (seen.add(m), true)));
-      await workspaceClient.patchWorkspace(owner.id, { members }).catch(() => undefined);
+      // And what the layout keeps under the id (Free Window: position, size,
+      // z-order, dock), renamed the same generic way as after a restart
+      // (lib/workspaceRemap.ts). Without it the window came back at a default
+      // spot, behind every other window.
+      const layoutState = owner.layoutState
+        ? remapWorkspaceIds({ workspaces: [{ id: owner.id, members: [], layoutState: owner.layoutState }], activeWorkspaceId: owner.id },
+            { [viewId]: next.viewId }).state.workspaces[0]!.layoutState
+        : undefined;
+      await workspaceClient.patchWorkspace(owner.id, { members, ...(layoutState ? { layoutState } : {}) }).catch(() => undefined);
       // A view belongs to exactly one workspace; the id we just claimed may
       // have been left in another one by an earlier switch.
       for (const w of state?.workspaces ?? []) {
@@ -2140,7 +2149,13 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   // restyles it to span the whole canvas, on top of its siblings, with a
   // focused glow. This is the no-reload counterpart of the old #focus-frame
   // overlay. Toggling the same window restores it. Maximizing also focuses it.
+  /** The active layout keeps its own maximized state (ShellLayoutStrategy.isMaximized/setMaximized). */
+  function layoutOwnsMaximize(): ShellLayoutStrategy | null {
+    return currentStrategy?.isMaximized && currentStrategy.setMaximized ? currentStrategy : null;
+  }
   function maximizeView_(viewId: string) {
+    const own = layoutOwnsMaximize();
+    if (own) { own.setMaximized!(viewId, true, layoutHost); focusView_(viewId); return; }
     maximizedViewId = viewId;
     maximizedFull = false; // each focus session starts windowed (desktop area)
     focusView_(viewId); // sets isFocused + persists focus; calls renderLayout()
@@ -2152,6 +2167,13 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     renderLayout();
   }
   function toggleMaximizeView_(viewId: string) {
+    const own = layoutOwnsMaximize();
+    if (own && maximizedViewId !== viewId) {
+      if (!own.isMaximized!(viewId, layoutHost)) { maximizeView_(viewId); return; }
+      own.setMaximized!(viewId, false, layoutHost);
+      renderLayout();
+      return;
+    }
     if (maximizedViewId === viewId) unmaximizeView_();
     else                            maximizeView_(viewId);
   }
@@ -2821,10 +2843,11 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     // "exit focus" affordance and the full-size toggle appears beside it; both
     // are hidden / reset otherwise.
     const isMax = v.viewId === maximizedViewId;
+    const layoutMax = !isMax && !!layoutOwnsMaximize()?.isMaximized!(v.viewId, layoutHost);
     const maxBtn = slot.querySelector('.slot-maximize-btn') as HTMLButtonElement | null;
     if (maxBtn) {
-      maxBtn.textContent = isMax ? '⊟' : '[ ]';
-      maxBtn.title = isMax ? 'Exit focus (Esc)' : 'Focus this window (maximize)';
+      maxBtn.textContent = isMax || layoutMax ? '⊟' : '[ ]';
+      maxBtn.title = isMax ? 'Exit focus (Esc)' : layoutMax ? 'Restore down' : layoutOwnsMaximize() ? 'Maximize' : 'Focus this window (maximize)';
     }
     const fullBtn = slot.querySelector('.slot-fullsize-btn') as HTMLButtonElement | null;
     if (fullBtn) {

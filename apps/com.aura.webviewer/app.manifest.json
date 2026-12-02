@@ -1,0 +1,54 @@
+{
+  "id": "com.aura.webviewer",
+  "originId": "730eba84-8c1e-4c1d-92bd-8198d78c1ccc",
+  "name": "Webviewer",
+  "version": "0.3.0",
+  "auraContract": 1,
+  "description": "viewer for local web pages, cached content and Aura apps, with an MCP server",
+  "icon": "WV",
+  "instanceMode": "single",
+  "activityMode": "multi",
+  "backgroundService": true,
+  "sandbox": "container",
+  "permissions": [
+    "system.overlay"
+  ],
+  "tools": [
+    "bash",
+    "git",
+    "claude",
+    "code-server"
+  ],
+  "intentFilters": [
+    {
+      "action": "aura.intent.action.VIEW",
+      "category": [
+        "aura.intent.category.DEFAULT"
+      ],
+      "dataScheme": [
+        "http",
+        "https"
+      ]
+    }
+  ],
+  "flight": {
+    "maxPerApp": 4,
+    "defaultMode": "free",
+    "defaultSize": {
+      "w": 560,
+      "h": 640
+    },
+    "minSize": {
+      "w": 320,
+      "h": 240
+    }
+  },
+  "provides": [
+    {
+      "name": "mcp",
+      "kind": "http/mcp",
+      "address": "/api/mcp",
+      "description": "Webviewer: open web addresses, cached files and Aura app refs in the Webviewer window used last, a new window or a flight; cache content with a content type (markdown, JSON, YAML, XML, HTML, code get special views with a RAW switch). Tools: open, set_content, get_content, list_content, remove_content, list_windows. Stateless Streamable HTTP."
+    }
+  ]
+}

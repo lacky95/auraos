@@ -50,6 +50,18 @@ export function sessionLauncher(env: NodeJS.ProcessEnv = process.env, uid: numbe
   return launch && Number.isInteger(sessionUid) && sessionUid !== uid ? launch : null;
 }
 
+/**
+ * The directory a PTY process starts in. node-pty changes into it as THIS
+ * server before exec, and under the launcher this server is the service uid,
+ * which can't enter the user's private home ("chdir(2) failed: Permission
+ * denied", the window then closes and retries forever). There it starts in
+ * `/`, and the session's directory goes to the session-user side instead
+ * (tmux `-c`, or a `cd` before the shell; see spawnPty).
+ */
+export function ptyCwd(cwd: string, env: NodeJS.ProcessEnv = process.env, uid: number = process.getuid?.() ?? 0): string {
+  return sessionLauncher(env, uid) ? '/' : cwd;
+}
+
 /** argv to run `file args` as the session user: through the launcher, or directly when this server is that user. */
 export function asSessionUser(file: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
   const launch = sessionLauncher(env);
