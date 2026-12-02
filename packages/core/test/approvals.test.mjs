@@ -1,3 +1,4 @@
+// @security-test inv.approval-integrity
 // Approvals contract (5.10): the payload hash, ids, requester and decider
 // projections, and every allowed and refused state transition.
 //

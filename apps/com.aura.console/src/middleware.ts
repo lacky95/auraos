@@ -15,6 +15,7 @@ import { RELAY_CLAIM_HEADER, checkShellRelay, shellOnlyResponse } from '@aura/ap
  */
 const LIFECYCLE_PREFIX = '/api/lifecycle/';
 
+// @security-control inv.console-logs-owner-only
 export const onRequest: MiddlewareHandler = async (ctx, next) => {
   if (ctx.url.pathname.startsWith(LIFECYCLE_PREFIX)) return next();
   let peer: string | undefined;

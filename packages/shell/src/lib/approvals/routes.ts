@@ -274,6 +274,7 @@ export async function getApproval(ctx: RouteCtx, id: string | undefined, deps: A
 
 // ── POST /api/approvals/<id>/<decision> ─────────────────────────────────────
 
+// @security-control inv.approval-integrity (only the owner in the shell document, or the operator, decides)
 export async function decideApproval(
   ctx: RouteCtx, id: string | undefined, decision: string | undefined, deps: ApprovalRouteDeps,
 ): Promise<Response> {

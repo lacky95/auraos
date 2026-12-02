@@ -1,3 +1,4 @@
+// @security-test inv.identity-by-token
 // D88 S1: every container the OS creates drops NET_RAW, so no container on a
 // shell network can forge (ARP-spoof) another's address and be named by D28.
 //

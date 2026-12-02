@@ -1,3 +1,4 @@
+// @security-test inv.secrets-not-exported
 // Publishing to and listing from OCI stores on any registry. Run via:
 //   pnpm --filter @aura/core build
 //   node --test packages/core/test/nexus-oci-store.test.mjs

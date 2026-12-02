@@ -1983,6 +1983,7 @@ export class LifecycleEngine {
     return poolMemberIdentityMatches(inst, effective);
   }
 
+  // @security-control inv.terminal-per-identity (a pool member only for a claimer of its identity)
   private claimFromPool(appId: string, userId: string | undefined, want: SpawnIdentity | null): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
@@ -2039,6 +2040,7 @@ export class LifecycleEngine {
    * D108: the start gate of one app: a newer contract major, then (only for an app that declares
    * setup or profiles) the setup engine's gate, or `setupEngineMissing` without an engine.
    */
+  // @security-control inv.setup-fail-closed
   async startGate(appId: string, manifest: AppManifest, opts: { installationId: string | null; maintenance?: MaintenanceReason }): Promise<SetupGateDecision> {
     const blocked = operationalBlock(manifest);
     if (blocked) return { ok: false, block: blocked };

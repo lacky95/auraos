@@ -263,6 +263,7 @@ const OUTCOME_CODE: Readonly<Record<Exclude<PolicyOutcome, 'allow' | 'deny'>, st
 
 
 /** The status and body of a decision that is not `allow`. */
+// @security-control inv.refusal-no-leak
 export function refusalBody(result: DecideResult, view: RefusalView): RefusalAnswer {
   const text = REASON_TEXT[result.reason](result.facts ?? {}, view);
   const { message, ...rest } = text;

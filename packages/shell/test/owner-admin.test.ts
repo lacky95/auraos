@@ -1,3 +1,4 @@
+// @security-test inv.privileged-change-approved
 // D50: the owner's management routes (lib/approvals/admin.ts `ownerAction`).
 // The owner in the desktop and the host operator act directly; Settings reads
 // directly; a change through Settings and every app request (the CLI in the

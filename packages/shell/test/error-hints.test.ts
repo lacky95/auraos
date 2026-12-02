@@ -1,3 +1,4 @@
+// @security-test inv.refusal-no-leak
 // Error-messages review Pass A: structured access refusals (refusalText.ts).
 // The decision never changes; the answer names the reason, what is missing
 // and the fix, as far as its reader may know it (review §4.4), and leaks

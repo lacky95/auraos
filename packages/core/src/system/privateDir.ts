@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
  * `mode` would make every directory it creates, `/data/aura` included, 0700.
  * A leaf: Node built-ins only.
  */
+// @security-control inv.shell-private-state (the secrets dir 0700)
 export function ensurePrivateDir(dir: string): void {
   mkdirSync(dirname(dir), { recursive: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -1,3 +1,4 @@
+// @security-test inv.approval-integrity
 // ValkeyApprovalStore (5.10) against a REAL valkey-server: atomic
 // transitions, single use under races, expiry, one pending request per
 // requester, the rate limit and blocked apps. Plus operator setup tickets.

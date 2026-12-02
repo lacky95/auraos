@@ -235,6 +235,7 @@ export function browserDocumentRequest(method, header) {
  * the WebSocket upgrade in attach.mjs) answer 400 to anything else.
  * @param {string} path
  */
+// @security-control inv.proxy-path-plain
 export function plainProxyPath(path) {
   if (/%(?:2e|2f|5c)|\\/i.test(path)) return false;
   return !path.split('/').some((s) => s === '.' || s === '..');

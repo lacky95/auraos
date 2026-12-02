@@ -82,6 +82,7 @@ export function liveOwnerActionDeps(): OwnerActionDeps {
  * The gate of one owner-management request: who acts (the request may go
  * ahead, any approval it presented is used up), or the answer to send.
  */
+// @security-control inv.privileged-change-approved
 export async function ownerAction(
   ctx: RouteCtx, req: AdminRequest, deps: OwnerActionDeps = liveOwnerActionDeps(),
 ): Promise<OwnerActor | Response> {

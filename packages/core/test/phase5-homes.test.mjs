@@ -1,3 +1,4 @@
+// @security-test inv.shell-private-state
 // Phase 5 stream H: the kernel Home Resolver (D65, D67, D72, D74, D79), lazy
 // creation, Private Home seeding as its owner, the import, reset and delete
 // operations, the ownership apply with its journal (P5-2, D70), the App Home

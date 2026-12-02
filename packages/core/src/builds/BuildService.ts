@@ -37,6 +37,7 @@ import type { BuildLifecycleSteps, BuildPorts, BuildService, StagedTreeValidatio
  * mandatory; refused with `feature-unsupported` naming the missing limits,
  * never run without them). The `builder` port of `BuildPorts`.
  */
+// @security-control inv.payload-code-isolated (the throwaway builder, every limit or refused)
 export function runtimeBuilder(runtimes: () => readonly RuntimeModule[]): (limits?: ResourceLimits) => RuntimeBuild {
   return (limits: ResourceLimits = DEFAULT_BUILD_LIMITS): RuntimeBuild => {
     const m = runtimes().find((x) => x.build);

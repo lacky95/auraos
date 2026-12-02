@@ -1,3 +1,4 @@
+// @security-test inv.terminal-network-private
 // The private Terminal network (D58, Phase 5 stream N): one internal Docker
 // network per user, the System Terminal on it and on the shared network (the
 // shared one carrying its default route), its servers listening only on its

@@ -1,3 +1,4 @@
+// @security-test inv.setup-requests-never-grant
 // D108 P3: the setup engine (SetupService) against a REAL valkey-server: P2's sealed
 // store and state machine, the App Host registry, D102 approvals (ValkeyApprovalStore),
 // the vault on an in-memory Context KV; resolver ports, grants, home and the

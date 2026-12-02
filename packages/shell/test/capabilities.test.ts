@@ -1,3 +1,4 @@
+// @security-test inv.privileged-change-approved
 // SF-2: `/api/admin/cap` and `/api/admin/cap-registry` (lib/capabilities.ts,
 // lib/capabilityInstall.ts). A request names a capability, never a definition;
 // definitions come from the release registry or the owner's sealed additions;

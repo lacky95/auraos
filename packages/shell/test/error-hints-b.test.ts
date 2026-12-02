@@ -1,3 +1,4 @@
+// @security-test inv.refusal-no-leak
 // D105 Pass B (error-messages review rows 15, 19–33): the shared failure
 // builder, the redaction for readers who are not the owner, and the coded
 // answers of approvals, security options and Nexus. Ends with the hint-leak

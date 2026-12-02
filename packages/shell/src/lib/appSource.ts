@@ -254,6 +254,7 @@ export async function appSourceStatus(request: Request, instanceId: string | und
     if ('error' in r) return json({ error: r.error, message: r.message }, 422);
     await auditPatch(deps.audit, auditActor(principal), core.PATCH_AUDIT_ACTIONS.saved, app.id, 'ok', { installationId: key, ...r });
   }
+  // @security-control inv.shell-private-state (closed and built-in source is bound read-only)
   const writable = mode.mode === 'open' && mayWrite(principal, deps);
   let view = deps.mounts.list(inst).find((m) => m.id === app.id);
   if (bind) {

@@ -1,3 +1,4 @@
+// @security-test inv.identity-by-token
 /**
  * Phase 3 Stage 0: one principal resolver (access/identify.ts `resolvePrincipal`)
  * behind `authenticate()`, the access gate and the access report. Since Phase 3

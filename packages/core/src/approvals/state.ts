@@ -146,6 +146,7 @@ function satisfiesLevel(record: ApprovalRecord, by: ApprovalDecider): boolean {
  * Everything else is refused, including any event on a final state. Holding
  * never approves and can't be repeated, so it can't push the deadline.
  */
+// @security-control inv.approval-integrity (bound, single use, expiring; hold never approves)
 export function transitionApproval(record: ApprovalRecord, event: ApprovalEvent, now: number): ApprovalTransition {
   const state = effectiveApprovalState(record, now);
 

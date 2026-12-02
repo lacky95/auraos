@@ -541,6 +541,7 @@ export class NexusManager {
       let manifest = validateStagedDir(stagingDir);
       // App host names are global: `{name}--{host}` must route to ONE app.
       keys.add(manifest.id); this.installing.add(manifest.id);
+      // @security-control inv.payload-code-isolated
       // The OS installs the app's dependencies (the throwaway builder) from
       // its package.json, package-lock.json and .npmrc: none of them may steer
       // that install to another source. Refused before the owner's

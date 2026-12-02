@@ -1,3 +1,4 @@
+// @security-test inv.privileged-change-approved
 // D109 AF2: creating an app is the owner's decision (`app.create`, forced).
 // The facts come from the manifest the server writes, privileged declarations
 // need the password, and the approval binds the files, summary and plan

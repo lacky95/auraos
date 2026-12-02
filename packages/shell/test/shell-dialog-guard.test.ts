@@ -1,3 +1,4 @@
+// @security-test inv.approval-integrity
 /**
  * D17 hotfix (sendKey self-approval): while an approval or password dialog is
  * open, no UI command that moves focus or injects input runs (lib/uiCommands.ts

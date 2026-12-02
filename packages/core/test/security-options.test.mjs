@@ -139,6 +139,10 @@ const GOLDEN_IDS = [
   'app-private-home', 'test-fault-points', // phase8 line (R3 -> phase8 merge)
   'session-detach-ttl', 'session-detach-max', 'session-detach-ring', // D116 WP-S (R4 merge)
   'inv.delegation.owner-ui', 'inv.delegation.owner-agent', 'inv.delegation.owner-api-key', // D131 (R4)
+  'inv.approval-integrity', 'inv.privileged-change-approved', 'inv.identity-by-token', 'inv.credentials-stay-in-shell', // D117.9 controls coverage (R4)
+  'inv.proxy-path-plain', 'inv.refusal-no-leak', 'inv.payload-code-isolated', 'inv.secrets-not-exported',
+  'inv.shell-private-state', 'inv.setup-fail-closed', 'inv.setup-requests-never-grant', 'inv.terminal-network-private',
+  'inv.console-logs-owner-only', 'inv.terminal-per-identity', 'inv.terminal-session-hooks',
 ];
 
 test('D117 golden ids: no id is removed or renamed without an alias', () => {

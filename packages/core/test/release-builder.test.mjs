@@ -1,3 +1,4 @@
+// @security-test inv.payload-code-isolated
 // Phase 6 stream B: the release builder (os/release/*.mjs), driven with a fake
 // `docker` and real git: verification before anything runs, the staged-tree
 // check, the activation lock, a failed build leaving the current release, the

@@ -30,6 +30,7 @@ export const POST: APIRoute = async ({ request }) => {
   if (!ev.session.startsWith(`${localInstanceId()}#`)) {
     return Response.json({ error: 'wrong-instance', message: `${ev.session} does not live on ${localInstanceId()}` }, { status: 409 });
   }
+  // @security-control inv.terminal-session-hooks
   if (!hookTokenValid(ev.session, request.headers.get(HOOK_TOKEN_HEADER))) {
     return Response.json({ error: 'hook-token', message: 'a session event needs its session\'s hook token (AURA_TERM_HOOK_TOKEN)' }, { status: 403 });
   }

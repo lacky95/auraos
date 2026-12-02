@@ -1,3 +1,5 @@
+// @security-test inv.approval-integrity
+// @security-test inv.privileged-change-approved
 // Owner approvals (5.10): the /api/approvals handlers, the install gate and
 // the shell dialog's sender check and answers, against an in-memory store
 // that applies core's own transitions.

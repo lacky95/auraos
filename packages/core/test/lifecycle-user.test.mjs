@@ -1,3 +1,4 @@
+// @security-test inv.terminal-per-identity
 // D46: lifecycle hooks carry the user; a warm-pool member is owned by the
 // user it is claimed for and told so with `onAssign`.
 // Like app-preview.test.mjs, AppManager's prototype methods run against a

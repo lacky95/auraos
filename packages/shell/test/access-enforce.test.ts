@@ -1,3 +1,5 @@
+// @security-test inv.proxy-path-plain
+// @security-test inv.console-logs-owner-only
 // Phase 3 stream A: the middleware's access gate (lib/access/enforce.ts), the
 // surface gate (server/access-bridge.mjs `surfaceGate`), and the guards that
 // moved from the routes into the manifest (D36), per access mode.

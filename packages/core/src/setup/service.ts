@@ -166,6 +166,7 @@ function keysOf(missing: string[]): { permissions: string[]; tools: string[] } {
   return { permissions, tools };
 }
 
+// @security-control inv.setup-requests-never-grant
 export class SetupService implements SetupEngine {
   private readonly now: () => Date;
   /** One operation at a time per installation (CAS protects the records; this keeps a run's steps in order). */
