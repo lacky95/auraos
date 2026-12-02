@@ -86,7 +86,7 @@ const { createExecutionSealPort } = await import('../dist/security/installationS
 const { createAppHostRegistry } = await import('../dist/app-hosts/AppHostRegistry.js');
 const {
   reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
-  POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim,
+  POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim, failClosedPolicy,
   seal, open, createSetupTicket, defaultSetupTicketDir, defaultIdentityKeyFile, payloadHash, userRecordKey,
   CapabilityRegistryStore, SetupConfigStore,
 } = core;
@@ -267,7 +267,10 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
     assert.deepEqual(await B.policy.get(), { [orig.policy.id]: orig.policy.value });
     const withOrigKey = storesOf(copy, b, defaultIdentityKeyFile(orig.dir));
     assert.equal(await withOrigKey.users.getUser('default'), null);
-    assert.deepEqual(await withOrigKey.policy.get(), {});
+    // D117.5 (Q3): a record that fails its MAC under the original's key is tampered: the fail-closed values, never the defaults.
+    assert.deepEqual(await withOrigKey.policy.get(), failClosedPolicy());
+    assert.equal((await withOrigKey.policy.state()).state, 'tampered');
+    assert.equal((await B.policy.state()).state, 'ok', 'D117.13: re-sealed for the copy, no revert to defaults or fail-closed');
     assert.deepEqual(Object.keys(await B.caps.list()), ['mynano']);
     assert.deepEqual(Object.keys(await withOrigKey.caps.list()), []);
     for (const ref of [SETUP_REF, SETUP_USER_REF]) {
