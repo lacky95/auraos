@@ -1,11 +1,12 @@
 // os/boot.sh reads two registry entries itself (D117.9 controls): `shell-mode` and `composition`
 // (packages/core/src/security/options.ts). This runs the boot's own selection lines, cut from the
-// script, with the switch files in a temporary data dir: the env wins over the file, a value
-// outside the entry's values falls back to its default, and the composition is exported.
+// script, with the switch files in a temporary data dir: the env wins over the file; shell-mode
+// fails closed to prod on an unknown, empty or unreadable value (dev only from a valid value or
+// with neither); a composition outside its values is the default, and it is exported.
 //   node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,31 +24,54 @@ function selection(dataDir) {
   return boot.slice(start, end + 'export AURA_COMPOSITION="$COMPOSITION"'.length).replaceAll('/data/aura/', `${dataDir}/aura/`);
 }
 
-function run({ env = {}, files = {} } = {}) {
+/** `files` values are written as switch files; `unreadable` names files created with mode 000. */
+function run({ env = {}, files = {}, unreadable = [] } = {}) {
   const data = mkdtempSync(join(tmpdir(), 'aura-boot-modes-'));
   try {
     execFileSync('mkdir', ['-p', join(data, 'aura')]);
     for (const [name, value] of Object.entries(files)) writeFileSync(join(data, 'aura', name), value);
+    for (const name of unreadable) writeFileSync(join(data, 'aura', name), 'dev\n', { mode: 0o000 });
     const script = `set -u\n${selection(data)}\nprintf '%s %s %s' "$SHELL_MODE" "$COMPOSITION" "$(printenv AURA_COMPOSITION)"`;
-    const out = execFileSync('sh', ['-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
-    const [mode, composition, exported] = out.split(' ');
-    return { mode, composition, exported };
+    const r = spawnSync('sh', ['-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const [mode, composition, exported] = r.stdout.split(' ');
+    return { mode, composition, exported, log: r.stderr };
   } finally { rmSync(data, { recursive: true, force: true }); }
 }
 
 const entry = (id) => SECURITY_OPTIONS.find((o) => o.id === id);
 
 // @security-test shell-mode
-test('shell-mode: AURA_SHELL_MODE wins over aura/shell-mode; the file alone counts; anything else is the default', () => {
+test('shell-mode: AURA_SHELL_MODE wins over aura/shell-mode; dev only from a valid value or with neither; anything else fails closed to prod', () => {
   const o = entry('shell-mode');
   assert.equal(o.env, 'AURA_SHELL_MODE');
   assert.equal(o.file, 'aura/shell-mode');
-  assert.equal(run().mode, o.default);
-  assert.equal(run({ files: { 'shell-mode': 'prod\n' } }).mode, 'prod');
+  assert.equal(o.failClosed, 'prod');
+  // Neither env nor switch file: the registry default, nothing logged.
+  const none = run();
+  assert.equal(none.mode, o.default);
+  assert.equal(none.log, '');
+  // Valid values, from the file or the env; the env wins.
+  for (const v of o.values) {
+    assert.equal(run({ files: { 'shell-mode': `${v}\n` } }).mode, v);
+    assert.equal(run({ env: { AURA_SHELL_MODE: v } }).mode, v);
+  }
   assert.equal(run({ env: { AURA_SHELL_MODE: 'dev' }, files: { 'shell-mode': 'prod' } }).mode, 'dev');
   assert.equal(run({ env: { AURA_SHELL_MODE: 'prod' }, files: { 'shell-mode': 'dev' } }).mode, 'prod');
-  assert.equal(run({ files: { 'shell-mode': 'production' } }).mode, o.default);
-  for (const v of o.values) assert.equal(run({ files: { 'shell-mode': v } }).mode, v);
+  // Fail-closed: each case selects prod and says so on stderr.
+  const failed = [
+    ['unknown file value', { files: { 'shell-mode': 'production' } }],
+    ['empty switch file', { files: { 'shell-mode': '' } }],
+    ['whitespace-only switch file', { files: { 'shell-mode': ' \n' } }],
+    ['AURA_SHELL_MODE=development', { env: { AURA_SHELL_MODE: 'development' } }],
+    ['invalid env over a dev file', { env: { AURA_SHELL_MODE: 'Dev' }, files: { 'shell-mode': 'dev' } }],
+  ];
+  if (process.getuid?.() !== 0) failed.push(['unreadable switch file', { unreadable: ['shell-mode'] }]);
+  for (const [name, opts] of failed) {
+    const r = run(opts);
+    assert.equal(r.mode, o.failClosed, name);
+    assert.match(r.log, /failing closed to prod/, name);
+  }
 });
 
 // @security-test composition
@@ -55,7 +79,7 @@ test('composition: AURA_COMPOSITION wins over aura/composition; anything else is
   const o = entry('composition');
   assert.equal(o.env, 'AURA_COMPOSITION');
   assert.equal(o.file, 'aura/composition');
-  assert.deepEqual(run(), { mode: 'dev', composition: o.default, exported: o.default });
+  assert.deepEqual(run(), { mode: 'dev', composition: o.default, exported: o.default, log: '' });
   assert.equal(run({ files: { composition: 'server\n' } }).exported, 'server');
   assert.equal(run({ env: { AURA_COMPOSITION: 'desktop' }, files: { composition: 'server' } }).exported, 'desktop');
   assert.equal(run({ files: { composition: 'headless' } }).exported, o.default);

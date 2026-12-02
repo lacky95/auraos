@@ -343,7 +343,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'Shell mode',
     description: 'dev (default): the shell runs `astro dev` from source (Vite, HMR). prod: the shell\'s production build '
       + '(packages/shell/server.mjs), no dev server. Takes effect on the next `aura restart os`. `aura shell mode`; '
-      + 'one approval click (D57).',
+      + 'one approval click (D57). The env wins over the file; dev only from a valid value or when neither exists. '
+      + 'An unknown env or file value, or an empty or unreadable switch file, fails closed to prod (logged by os/boot.sh).',
     type: 'enum', values: ['dev', 'prod'], default: 'dev', source: 'file', file: 'aura/shell-mode',
     env: 'AURA_SHELL_MODE', restartRequired: true, change: 'session', since: '2026-10-30', phase: 'early',
   },

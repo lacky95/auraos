@@ -22,11 +22,24 @@
 #                  rebuild on save).
 set -u
 # Mode: the env var wins; else the persistent switch file (written by
-# `aura shell mode prod|dev`, survives restarts and image rebuilds); else dev.
+# `aura shell mode prod|dev`, survives restarts and image rebuilds); else, with
+# neither, the registry default dev. Fail-closed (D117.9): an unknown env value or
+# an unknown, empty or unreadable switch file selects prod, never the dev server.
 # @security-control shell-mode
 SHELL_MODE_FILE=/data/aura/shell-mode
-SHELL_MODE="${AURA_SHELL_MODE:-$(tr -d '[:space:]' < "$SHELL_MODE_FILE" 2>/dev/null)}"
-case "$SHELL_MODE" in prod|dev) ;; *) SHELL_MODE=dev ;; esac
+if [ -n "${AURA_SHELL_MODE:-}" ]; then
+  SHELL_MODE=$AURA_SHELL_MODE; SHELL_MODE_FROM=AURA_SHELL_MODE
+elif [ -e "$SHELL_MODE_FILE" ] || [ -L "$SHELL_MODE_FILE" ]; then
+  SHELL_MODE=$(tr -d '[:space:]' 2>/dev/null < "$SHELL_MODE_FILE") || SHELL_MODE=
+  SHELL_MODE_FROM=$SHELL_MODE_FILE
+else
+  SHELL_MODE=dev; SHELL_MODE_FROM=default
+fi
+case "$SHELL_MODE" in
+  prod|dev) ;;
+  *) echo "[boot] shell mode '$SHELL_MODE' from $SHELL_MODE_FROM is not dev or prod (empty or unreadable?): failing closed to prod" >&2
+     SHELL_MODE=prod ;;
+esac
 # Composition (D76, Phase 6 W): AURA_COMPOSITION, else /data/aura/composition, else
 # desktop. `server` builds and serves the shell with no Web Shell (Headless); the
 # kernel, API, App Hosts and WS proxy are the same. Exported for the build and the shell.
