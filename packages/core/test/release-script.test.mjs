@@ -204,6 +204,22 @@ test('a tampered target is refused at verify, before the kernel stops', () => {
   assert.equal(pointer(data).current, AID);
 });
 
+test('release (8.SR M-B): activating an older release past a signed critical fix is refused at verify, before the kernel stops', () => {
+  const data = setup();
+  const mark = (id, record) => {
+    const f = join(LAYOUT.layout(data).release(id), 'release.json');
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...record }));
+  };
+  mark(AID, { version: '0.3.0', channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: 'sha256:a', securityUpdate: true, severity: 'critical', advisories: ['AURA-2026-007'] } });
+  mark(BID, { version: '0.2.0' });
+  const r = run(data, { extra: { confirmInsecure: 'AURA-2026-007' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('verify').status, 'failed');
+  assert.match(r.job.error ?? r.log, /critical/);
+  assert.equal(r.step('stop').status, 'pending', 'the kernel was never stopped');
+  assert.equal(pointer(data).current, AID);
+});
+
 test('interrupted-switch: an abandoned hold (pointer switched, never accepted) is rolled back with its data and the hold ends', () => {
   const data = setup();
   const snap = A.snapshot(data, { from: AID, to: BID, jobId: JOB });

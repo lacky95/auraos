@@ -1667,6 +1667,10 @@ if [ "$MODE" = "rollback" ]; then
   # 5b owner answer 1: never back past a resolved critical fix; others only when confirmed.
   CHECK=$(act rollback-check --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
+if [ "$MODE" = "release" ]; then
+  # D71 on every activation (8.SR M-B): an older release is a rollback for the same rule, re-checked on the trusted side.
+  CHECK=$(act activation-check --to "$TO" --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
+fi
 V=$(act verify --id "$TO" --trusted "$TRUSTED") || { step verify failed "$(printf '%s' "$V" | field error)"; fail "release $TO refused: $(printf '%s' "$V" | field error)"; }
 step verify done "$TO: $(printf '%s' "$V" | field provenance)"
 

@@ -8,7 +8,7 @@
  *   GET    /api/admin/release                 current / previous release, channel, provenance, the
  *                                             held state (abandoned or verifying), snapshots, last jobs
  *   POST   /api/admin/release/build           build a release from the update channel (one click)
- *   POST   /api/admin/release/activate        { releaseId, when? } preflight, the approval
+ *   POST   /api/admin/release/activate        { releaseId, when?, confirmInsecure? } preflight, the approval
  *                                             `system.release.activate` on the release binding (forced),
  *                                             then drain → updater `release`
  *   POST   /api/admin/release/rollback        { restoreData?, confirmInsecure? } `fresh`; the data
@@ -43,6 +43,7 @@ export const RELEASE_AUDIT = {
   rolledBack: 'release.rolled-back',
   rollback: 'release.rollback',
   rollbackInsecure: 'release.rollback-insecure',
+  activateInsecure: 'release.activate-insecure',
   activationFailed: 'release.activation-failed',
   acceptedByOwner: 'release.accepted-by-owner',
 } as const;
@@ -53,12 +54,14 @@ export const DEVELOPER_MODE_RELEASE = 'Developer Mode runs /workspace, not a rel
 /** The parts of os/release/activate.mjs the shell uses (one implementation, D36). */
 export interface ActivationModule {
   status(dataRoot: string): ReleaseStatusView;
-  preflight(dataRoot: string, o: { id: string; trustedTree: string; channel: string }): {
-    blockers: Array<{ code: string; message: string }>;
+  preflight(dataRoot: string, o: { id: string; trustedTree: string; channel: string; confirmInsecure?: string }): {
+    blockers: Array<{ code: string; message: string; advisories?: string[] }>;
     warnings: Array<{ code: string; message: string }>;
     record: ReleaseRecordView | null;
     meta: { advisories?: string[]; severity?: string; securityUpdate?: boolean; notes?: string } | null;
     binding: core.ReleaseActivationBinding | null;
+    /** D71 on activation (8.SR M-B): an older release is a rollback for the security rule. */
+    security: { allowed: boolean; critical: boolean; advisories: string[]; reason: string | null; downgrade: boolean } | null;
   };
   sameBinding(a: unknown, b: unknown): boolean;
   rollbackTarget(dataRoot: string): { from: string; to: string };
@@ -210,7 +213,7 @@ export async function postBuild(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { r
 
 // ── activate ────────────────────────────────────────────────────────────────
 
-export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { releaseId?: unknown; when?: unknown }): Promise<Response> {
+export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { releaseId?: unknown; when?: unknown; confirmInsecure?: unknown }): Promise<Response> {
   const dev = developer(deps); if (dev) return dev;
   const t = trusted(deps); if (t instanceof Response) return t;
   if (typeof body.releaseId !== 'string' || !core.releasePaths.RELEASE_ID_RE.test(body.releaseId)) return json({ error: 'invalid-release-id' }, 400);
@@ -218,7 +221,16 @@ export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: 
   const when = body.when === 'now' ? 'now' : 'next-start';
   const act = await deps.activation();
   const channel = await deps.channel();
-  const pre = act.preflight(deps.dataDir, { id: releaseId, trustedTree: t, channel });
+  // D71 (8.SR M-B): activating an older release is a rollback for the security rule: critical never,
+  // otherwise only with the advisories named; the approval binds them and the audit records them.
+  const confirmInsecure = typeof body.confirmInsecure === 'string' && body.confirmInsecure ? body.confirmInsecure : undefined;
+  const pre = act.preflight(deps.dataDir, { id: releaseId, trustedTree: t, channel, ...(confirmInsecure ? { confirmInsecure } : {}) });
+  const insecure = pre.blockers.find((b) => b.code === 'downgrade-past-critical-fix' || b.code === 'downgrade-insecure');
+  if (insecure) {
+    return json({ ok: false, error: insecure.code, message: insecure.message, advisories: insecure.advisories ?? [], blockers: pre.blockers,
+      ...(insecure.code === 'downgrade-insecure' ? { confirm: 'send confirmInsecure with the advisories, comma-separated' } : {}) }, 409);
+  }
+  const brings = pre.security?.downgrade && pre.security.advisories.length ? pre.security.advisories : [];
   if (pre.blockers.length || !pre.record || !pre.binding) {
     return json({ ok: false, error: pre.blockers[0]?.code ?? 'refused', message: pre.blockers.map((b) => b.message).join('; '), blockers: pre.blockers }, 409);
   }
@@ -235,26 +247,31 @@ export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: 
   ];
   const actor = await deps.ownerAction(ctx, {
     action: 'system.release.activate' as AdminRequest['action'],
-    payload: { ...pre.binding, when },
-    // Phase 4 level for upstream releases (one click); anything locally modified needs the password (Phase 7 raises patches).
-    level: rec.provenance === 'locally-modified' ? 'fresh' : 'session',
+    payload: { ...pre.binding, when, ...(brings.length ? { confirmInsecure: confirmInsecure ?? null } : {}) },
+    // Phase 4 level for upstream releases (one click); anything locally modified needs the password (Phase 7 raises patches),
+    // and so does bringing back a fixed vulnerability (like a rollback past one).
+    level: rec.provenance === 'locally-modified' || brings.length ? 'fresh' : 'session',
     title: `Activate AuraOS ${rec.version ?? rec.id}`,
     details,
     highRisk: [
       ...(when === 'now' ? [{ item: `Active Terminal sessions end (${terminal})`, why: 'you chose to switch them now (D35)', added: true }] : []),
       ...(incompatible.length ? [{ item: `Apps that will not start on this release: ${incompatible.join(', ')}`, why: 'their auraContract major is newer than the release supports', added: true }] : []),
+      ...(brings.length ? [{ item: `Brings back fixed vulnerabilities: ${brings.join(', ')}`, why: 'an older release than the current one, which a newer signed security update fixed', added: true }] : []),
       ...(rec.provenance !== 'upstream-signed' ? [{ item: 'Not a maintainer-signed release', why: rec.provenance === 'upstream-unsigned' ? 'the main channel is unsigned' : 'it contains local modifications', added: true }] : []),
     ],
   });
   if (actor instanceof Response) return actor;
   // Recomputed after the approval: the approved release is the one switched to (any difference refuses).
-  const again = act.preflight(deps.dataDir, { id: releaseId, trustedTree: t, channel });
+  const again = act.preflight(deps.dataDir, { id: releaseId, trustedTree: t, channel, ...(confirmInsecure ? { confirmInsecure } : {}) });
   if (again.blockers.length || !act.sameBinding(again.binding, pre.binding)) {
     await deps.audit(actor, RELEASE_AUDIT.activationFailed, { target: 'system', outcome: 'failed', detail: { releaseId, step: 'binding', reason: again.blockers[0]?.message ?? 'the release changed after the approval' } });
     return json({ ok: false, error: 'binding-moved', message: again.blockers[0]?.message ?? 'The release changed after the approval: approve it again.' }, 409);
   }
-  const res = await deps.plannedRestart({ mode: 'release', releaseId, when });
-  await deps.audit(actor, RELEASE_AUDIT.activate, { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { releaseId, when, binding: pre.binding, securityUpdate: security, ...(res.ok ? {} : { reason: res.error }) } });
+  const res = await deps.plannedRestart({ mode: 'release', releaseId, when, ...(brings.length && confirmInsecure ? { confirmInsecure } : {}) });
+  await deps.audit(actor, brings.length ? RELEASE_AUDIT.activateInsecure : RELEASE_AUDIT.activate, {
+    target: 'system', outcome: res.ok ? 'ok' : 'failed',
+    detail: { releaseId, when, binding: pre.binding, securityUpdate: security, ...(brings.length ? { advisories: brings } : {}), ...(res.ok ? {} : { reason: res.error }) },
+  });
   return res.ok ? json({ ok: true, job: res.job, releaseId, when }, 202) : json({ ok: false, error: 'activation-refused', message: res.error }, 409);
 }
 

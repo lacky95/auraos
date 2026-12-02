@@ -243,6 +243,42 @@ test('rollback security: never past a resolved critical fix; a non-critical one 
   assert.equal(A.rollbackSecurity(data, A.rollbackTarget(data)).allowed, true);
 });
 
+test('activation security (8.SR M-B): an older release is a rollback for the D71 rule on every activation path', () => {
+  // Only the security update's record needs its signed flag (the rule reads records); the targets verify unsigned.
+  const signed = (version, extra = {}) => ({ record: { version, meta: { signed: false, metaDigest: null, securityUpdate: false }, ...(extra.securityUpdate ? { channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: `sha256:${version}`, ...extra } } : {}) } });
+  for (const severity of ['critical', 'high']) {
+    const data = tmp('aura-act-down-');
+    const old = putRelease(data, '0.2.0-aaaaaaaaaaaa-11111111', signed('0.2.0'));
+    const fix = putRelease(data, '0.3.0-bbbbbbbbbbbb-22222222', signed('0.3.0', { securityUpdate: true, severity, advisories: ['AURA-2026-007'] }));
+    const next = putRelease(data, '0.4.0-cccccccccccc-33333333', signed('0.4.0'));
+    mkdirSync(join(data, 'aura/release'), { recursive: true });
+    // the current release is AFTER the fix; the older one is still on disk (or rebuilt from an older tag)
+    writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: next.id, previous: fix.id, switchedAt: 'x', jobId: JOB2 }));
+    const pre = (o = {}) => A.preflight(data, { id: old.id, channel: 'main', measureDisk: false, ...o });
+    const cli = (...extra) => spawnSync(process.execPath, [join(ROOT, 'os/release/activate.mjs'), 'activation-check', '--data', data, '--to', old.id, ...extra], { encoding: 'utf8' });
+    if (severity === 'critical') {
+      assert.deepEqual(pre().blockers.map((b) => b.code), ['downgrade-past-critical-fix']);
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-007' }).blockers.map((b) => b.code), ['downgrade-past-critical-fix'], 'no confirmation unlocks it');
+      assert.equal(cli('--confirm-insecure', 'AURA-2026-007').status, 3, 'the trusted-side check refuses too');
+    } else {
+      const p = pre();
+      assert.deepEqual(p.blockers.map((b) => b.code), ['downgrade-insecure']);
+      assert.deepEqual(p.blockers[0].advisories, ['AURA-2026-007']);
+      assert.equal(p.security.downgrade, true);
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-001' }).blockers.map((b) => b.code), ['downgrade-insecure'], 'the advisory must be named');
+      assert.deepEqual(pre({ confirmInsecure: 'AURA-2026-007' }).blockers, []);
+      assert.equal(cli().status, 3);
+      assert.equal(cli('--confirm-insecure', 'AURA-2026-007').status, 0);
+    }
+    // forward, or the same version (a system-patch release of the running base): not checked
+    writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: old.id, previous: null, switchedAt: 'x', jobId: JOB2 }));
+    assert.deepEqual(A.preflight(data, { id: next.id, channel: 'main', measureDisk: false }).blockers, []);
+    assert.equal(A.activationSecurity(data, { to: next.id }).downgrade, false);
+    const same = putRelease(data, '0.2.0-dddddddddddd-44444444', signed('0.2.0'));
+    assert.equal(A.activationSecurity(data, { to: same.id }).downgrade, false);
+  }
+});
+
 test('health: a boot after the switch, kernel ready, every service resumed; a boot error fails at once', () => {
   const { data } = install();
   const since = '2026-11-27T12:00:00.000Z';
