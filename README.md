@@ -187,3 +187,5 @@ landing/            aura.lakner.io
 ## License
 
 [Apache License 2.0](LICENSE) — Copyright 2026 Lukas Lakner.
+
+<!-- e2e owner-WIP fixture (D121 switch rehearsal only; never merged) -->
