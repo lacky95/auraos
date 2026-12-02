@@ -626,3 +626,10 @@ test('D121 O11 CLI: run through a symlinked tree (release-ctl.sh: /workspace -> 
   assert.equal(u.status, 64, 'usage through the symlink too');
   rmSync(tmp, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
 });
+
+test('D121 O11 the image the switch job\'s helpers run carries getfattr (attr): the copy manifest needs it', async () => {
+  const { fileURLToPath } = await import('node:url');
+  const df = readFileSync(join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..', 'Dockerfile'), 'utf8');
+  const base = /\nFROM [^\n]* AS base\n[\s\S]*?\n(?=FROM )/.exec(df)?.[0] ?? '';
+  assert.match(base, /apt-get install[^&]*\n\s+attr \\\n/, 'the base stage (development and release images build on it) installs attr');
+});

@@ -142,6 +142,7 @@ RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-
     ca-certificates \
     git \
     procps \
+    attr \
     python3 \
     make \
     g++ \

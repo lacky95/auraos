@@ -273,7 +273,8 @@ const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
 /**
  * The verification manifest of a mounted volume (node in the helper): one line per entry (path, type, mode,
  * uid, gid, size, mtime ms, link target, hardlink group, sha256) plus the xattr/ACL dump (`getfattr`); the
- * digest of both. Missing `getfattr` fails: an unverified copy is a failed verification, never a pass.
+ * digest of both. Missing `getfattr` fails: an unverified copy is a failed verification, never a pass (the image's
+ * `attr` package provides it; vm2 2026-12-02: without it every real copy failed here).
  */
 export const MANIFEST_SCRIPT = String.raw`
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
