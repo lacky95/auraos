@@ -76,6 +76,17 @@ Read the `AGENTS.md` files from here down to the directory you work in.
 - **Keep the docs true:** when you change a contract, a dependency rule or an ownership boundary, update the `AGENTS.md` that states it in the same commit. The docs explain why; the checks prevent violations.
 - **Decisions are binding.** The D-numbers named in these files are owner decisions; don't reopen them in code.
 
+## Capabilities, authorization and composition (owner decisions, binding)
+
+- **One capability definition registry** in code (D129), shared by manifest validation, the GrantStore, central authorization, discovery/docs and future permission interfaces. It defines capabilities; it never grants them. Keep **defined ≠ requested ≠ granted ≠ effective** apart (effective = after grants, context, system policy and runtime support). No second registry, permission service or authorization engine.
+- **User, application and system contexts** (D125, D130) share that model and are never implicitly merged. User capabilities follow the user into personal sessions and never transfer to an app. A manifest declares requirements; it does not authorize them. Entering an app neither gives the user the app's grants nor the app the user's. System capabilities and delegations are explicit, narrow, visible and auditable; system policy is authoritative.
+- **Sessions** (D132, D135): `aura jump <target> --caps <ids|none>` only restricts existing grants, never expands them; unknown, unauthorized or unsupported ids fail with an actionable error. Capability selection is independent of Linux identity, HOME, runtime, root and network; root adds no Aura capabilities. An ordinary jump never acquires the target app's capabilities or credentials; `--home app` acting as the app (D79) is a bounded alpha limitation with mandatory beta credential isolation; don't extend it.
+- **No new implicit privilege** (D131). The D29 owner agent, Terminal shells inheriting the app token and the owner-equivalent API key are transitional alpha delegations: explicit, narrow, visible, auditable, revocable, with mandatory beta replacement. Never widen them; never add an Owner-equivalent delegation.
+- **Network access** (D133) becomes capability families in the same model: the kernel authorizes, ARI communicates, the runtime enforces. Root or a runtime never implies network access.
+- **Audit provenance** (D124): record the actual actor, app/system identity, session, requested capability, effective authorization, grant or delegation reference, target, operation and result. Never record a delegated app, agent or API caller as the Owner. No hardcoded Owner assumptions inside operations; authorization stays separate from business logic.
+- **Authentication does not imply authorization** (D112, D137): an app's own instance token never authorizes another app's protected interfaces; D112 interface grants do. No app-specific permission mechanisms.
+- **Presentation is not a grant** (D138): embed mode is a presentation property; embedding never authorizes MCP tools, internal APIs, credentials or protected interfaces. Keep presentation, identity, lifecycle, permissions and runtime independent; no app-specific exceptions in the shell or kernel where generic composition suffices.
+
 ## Validation
 
 ```sh
