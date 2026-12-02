@@ -19,6 +19,7 @@ import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
 import { refreshAccessPolicy } from './access/policyMode.ts';
+import { deploymentProbes } from './deploymentProbes.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
 
@@ -29,6 +30,8 @@ export interface SecurityOptionsDeps {
   env: Record<string, string | undefined>;
   /** After a change: apply it to the next request (access-enforce, lib/access/policyMode.ts). */
   applied?(): Promise<void>;
+  /** D117.9: the `deploy.*` entries' values (lib/deploymentProbes.ts); absent: shown as unknown. */
+  probes?(): Promise<Record<string, core.SecurityOptionValue>>;
   /** D117.5: the Runtime Settings record, recovered by the same reconfirm (container only while failed closed). */
   runtimes?: Pick<core.RuntimeSettingsStore, 'read' | 'reconfirm'>;
 }
@@ -41,6 +44,7 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
     env: process.env,
     applied: () => refreshAccessPolicy({ force: true }),
     runtimes: core.getAppManager().runtimeSettings,
+    probes: () => deploymentProbes(),
   };
 }
 
@@ -75,7 +79,8 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
   if (actor instanceof Response) return actor;
   const read = await deps.store.state();
   const rt = await runtimesState(deps);
-  const options = resolved(read, deps.env);
+  const probes = await deps.probes?.().catch(() => ({})) ?? {};
+  const options = resolved(read, deps.env, probes);
   return json({
     options,
     // D117.9: the weakened view (weaker than `secure`), and the defaults kept open by an owner decision (listed, not weakened).
@@ -88,9 +93,9 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
   });
 }
 
-const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>) =>
+const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>, probes: Record<string, core.SecurityOptionValue> = {}) =>
   core.resolveSecurityOptions(read.policy, env, undefined,
-    core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {});
+    { probes, ...(core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {}) });
 
 /** D117.5 (RQ2): what to do while the security configuration is failed closed. */
 export const POLICY_RECOVERY = (state: string) =>

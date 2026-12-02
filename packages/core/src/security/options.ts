@@ -528,6 +528,57 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
   },
   {
+    id: 'deploy.port-binding', class: 'deployment', decisions: ['D117 Q12', 'RQ4'],
+    order: ['unknown', 'all-interfaces', 'address', 'loopback'], secure: 'loopback', failClosed: 'loopback',
+    weakens: 'The shell\'s port answers on every interface (or the binding was never recorded).',
+    title: 'Port binding of the shell',
+    description: 'Where the shell\'s port 3000 is published, as the install recorded it (AURA_BIND: Normal layout '
+      + 'aura/release/compose.env, Developer layout the checkout\'s .env; D117.6). loopback: this host only; address: one '
+      + 'interface; all-interfaces: every network the host is on (pre-D117.6 installs, recorded as such); unknown: nothing '
+      + 'recorded. Chosen at install (install.sh --bind); an unparsable bind refuses the install or update.',
+    type: 'enum', values: ['unknown', 'all-interfaces', 'address', 'loopback'], default: 'unknown', source: 'deployment',
+    probe: 'recorded AURA_BIND', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.shell-hardening', class: 'deployment', decisions: ['D75', 'D117 RQ3'],
+    order: ['proot-relaxed', 'hardened'], secure: 'hardened', failClosed: 'hardened',
+    weakens: 'The shell container runs with SYS_PTRACE and seccomp unconfined (needed by PRoot).',
+    title: 'Shell container hardening',
+    description: 'hardened: the shell runs with Docker\'s default seccomp profile and no SYS_PTRACE (PRoot off, '
+      + 'docker-compose.no-proot.yml). proot-relaxed: PRoot is on for this host (proot-host), so the shell runs with '
+      + 'SYS_PTRACE and seccomp unconfined; also shown when nothing was recorded. Chosen at install (install.sh --proot).',
+    type: 'enum', values: ['proot-relaxed', 'hardened'], default: 'proot-relaxed', source: 'deployment',
+    probe: 'recorded AURA_PROOT_HOST (else the shell\'s AURA_USE_PROOT)', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.compose-files', class: 'deployment', decisions: ['D117 X1'], secure: [], failClosed: [],
+    weakens: 'A compose file AuraOS does not ship takes part in the deploy and may change any setting of the shell.',
+    title: 'Extra compose files',
+    description: 'The compose files of this deploy that AuraOS does not ship (an override file, the path of the '
+      + '2026-11-30 access-enforcement incident). Normal layout: none (release-ctl picks the files). Developer layout: '
+      + 'COMPOSE_FILE in the checkout\'s .env, or docker-compose.override.yml, which compose loads by itself. Empty: none.',
+    type: 'list', default: [], source: 'deployment',
+    probe: 'recorded COMPOSE_FILE / override file', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.context-key-origin', class: 'deployment', decisions: ['D117 Q8'],
+    order: ['env', 'file', 'none'], secure: 'file', failClosed: 'file',
+    weakens: 'env: the Context master key is in the shell\'s environment (visible to docker inspect and the shell\'s processes).',
+    title: 'Context master key origin',
+    description: 'Where the Context master key comes from (never the key): file (default: <data>/context/.masterkey, '
+      + 'mode 600), env (AURA_CONTEXT_KEY on the host), none (no Context sealed yet). `aura admin context-key` shows its custody.',
+    type: 'enum', values: ['env', 'file', 'none'], default: 'file', source: 'deployment',
+    probe: 'context key custody', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'system-connections-require-https', class: 'control', decisions: ['D117 Q9'], secure: true,
+    title: 'HTTPS for connections between AuraOS systems',
+    description: 'A connection to another AuraOS system (multi-system, D85) only over verified HTTPS. Not yet '
+      + 'available: there are no system connections in the alpha; reserved so the id is stable.',
+    type: 'boolean', default: true, source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'later (D85)',
+  },
+  {
     id: 'inv.context-key-never-regenerated', class: 'invariant', decisions: ['D117 Q8'],
     title: 'Context master key: never regenerated over existing data',
     description: 'A new Context master key is made only on a fresh install with no sealed Context. A missing, corrupt or '
@@ -799,9 +850,9 @@ export function resolveSecurityOptions(
   policy: SecurityPolicy,
   env: Record<string, string | undefined> = process.env,
   readFile: SecurityOptionFileReader = readDataFile,
-  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable' } = {},
+  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable'; probes?: Readonly<Record<string, SecurityOptionValue>> } = {},
 ): EffectiveSecurityOption[] {
-  const resolved = resolveEach(policy, env, readFile);
+  const resolved = resolveEach(policy, env, readFile, opts.probes ?? {});
   if (!opts.failedClosed) return resolved;
   // D117.5: the policy record is missing after setup, tampered or unreadable; `policy` holds the fail-closed values.
   const why = opts.failedClosed;
@@ -822,6 +873,7 @@ const sameValue = (a: SecurityOptionValue | undefined, b: SecurityOptionValue | 
 export function isWeakened(o: SecurityOption, value: SecurityOptionValue): boolean {
   const cls = securityEntryClass(o);
   if ((cls !== 'control' && cls !== 'deployment') || o.secure === undefined || o.source === 'reserved' || o.source === 'fixed') return false;
+  if (value === null && o.source === 'deployment') return false;
   if (sameValue(value, o.secure)) return false;
   if (o.openByDecision && sameValue(value, o.default)) return false;
   // An ordered enum stricter than `secure` is not weaker.
@@ -840,14 +892,22 @@ function withView(o: EffectiveSecurityOption, env: Record<string, string | undef
 
 function resolveEach(
   policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
+  probes: Readonly<Record<string, SecurityOptionValue>>,
 ): EffectiveSecurityOption[] {
-  return resolveRaw(policy, env, readFile).map((o) => withView(o, env));
+  return resolveRaw(policy, env, readFile, probes).map((o) => withView(o, env));
 }
 
 function resolveRaw(
   policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
+  probes: Readonly<Record<string, SecurityOptionValue>>,
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {
+    // D117.9: a deployment entry's value is what its probe read (security/deployment.ts); none given: unknown (null).
+    if (o.source === 'deployment') {
+      const v = probes[o.id];
+      return v === undefined ? { ...o, value: null, effectiveSource: 'probe unavailable', writable: false }
+        : { ...o, value: v, effectiveSource: `probe ${o.probe ?? o.id}`, writable: false };
+    }
     const writable = o.source === 'policy';
     if (o.envStricterOnly) return stricterOnly(o, policy, env, writable);
     if (o.env && (env[o.env] ?? '').trim() !== '') {

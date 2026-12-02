@@ -5,6 +5,10 @@
 // @security-test access-enforce
 // @security-test lifecycle-strict
 // @security-test fresh-auth-require-https
+// @security-test deploy.port-binding
+// @security-test deploy.shell-hardening
+// @security-test deploy.compose-files
+// @security-test deploy.context-key-origin
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -14,6 +18,7 @@ import {
   FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue,
   parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue, SECURITY_CONTROL_ID,
   securityEntryClass, securityOrder, failClosedValue, knownSecurityControlId, isWeakened,
+  parseEnvFile, bindClass, deploymentProbeValues,
 } from '../dist/index.js';
 import { lifecycleStrictMode, resetLifecycleStrictModeForTests } from '../dist/app-manager/lifecycleGate.js';
 import { failClosedPolicy } from '../dist/security/SecurityPolicyStore.js';
@@ -123,6 +128,7 @@ const GOLDEN_IDS = [
   'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
   'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
+  'deploy.port-binding', 'deploy.shell-hardening', 'deploy.compose-files', 'deploy.context-key-origin', 'system-connections-require-https',
   'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'inv.ordinary-session-no-app-credential', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
 ];
@@ -235,4 +241,24 @@ test('test-fault-points: armed only under NODE_ENV=test or by a root-owned file 
     chmodSync(join(dir, 'aura', 'test-faults'), 0o644);
     assert.deepEqual([...armedFaults(dir, {})], [], 'a file not owned by root never arms');
   }
+});
+
+test('D117.9 deployment entries: probed from what the install recorded, shown (never set), weakened when open', () => {
+  assert.deepEqual(parseEnvFile('# c\nAURA_BIND=0.0.0.0\nexport AURA_PROOT_HOST="false"\n\nCOMPOSE_FILE=docker-compose.yml:docker-compose.override.yml\n'),
+    { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'false', COMPOSE_FILE: 'docker-compose.yml:docker-compose.override.yml' });
+  assert.deepEqual(['127.0.0.1', '::1', '0.0.0.0', '::', '192.168.1.5', '', undefined].map(bindClass),
+    ['loopback', 'loopback', 'all-interfaces', 'all-interfaces', 'address', 'unknown', 'unknown']);
+  const live = deploymentProbeValues({ layout: 'developer', recorded: parseEnvFile('AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nCOMPOSE_FILE=docker-compose.yml:docker-compose.no-proot.yml:docker-compose.override.yml'), contextKeyOrigin: 'file' });
+  assert.deepEqual(live, { 'deploy.port-binding': 'all-interfaces', 'deploy.shell-hardening': 'proot-relaxed', 'deploy.compose-files': ['docker-compose.override.yml'], 'deploy.context-key-origin': 'file' });
+  const fresh = deploymentProbeValues({ layout: 'normal', recorded: { AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'false' }, contextKeyOrigin: 'none' });
+  assert.deepEqual(fresh, { 'deploy.port-binding': 'loopback', 'deploy.shell-hardening': 'hardened', 'deploy.compose-files': [], 'deploy.context-key-origin': 'none' });
+  assert.equal(deploymentProbeValues({ layout: 'developer', recorded: {}, overrideFilePresent: true, contextKeyOrigin: null })['deploy.compose-files'][0], 'docker-compose.override.yml', 'compose loads the override by itself');
+  assert.equal(deploymentProbeValues({ layout: 'unknown', recorded: null, contextKeyOrigin: null })['deploy.shell-hardening'], 'proot-relaxed', 'unknown is never shown as hardened');
+  const shown = resolveSecurityOptions({}, {}, () => null, { probes: live });
+  const by = (id) => shown.find((o) => o.id === id);
+  assert.deepEqual(['deploy.port-binding', 'deploy.shell-hardening', 'deploy.compose-files', 'deploy.context-key-origin'].map((id) => [by(id).weakened ?? false, by(id).writable]),
+    [[true, false], [true, false], [true, false], [false, false]]);
+  const none = resolveSecurityOptions({}, {}, () => null).find((o) => o.id === 'deploy.port-binding');
+  assert.deepEqual([none.value, none.effectiveSource, none.weakened], [null, 'probe unavailable', undefined]);
+  assert.equal(securityOption('system-connections-require-https').source, 'reserved');
 });

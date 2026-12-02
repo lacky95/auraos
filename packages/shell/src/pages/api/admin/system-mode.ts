@@ -9,6 +9,7 @@ import {
 } from '../../../lib/systemMode.ts';
 import { accessMode } from '../../../../server/access-mode.mjs';
 import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
+import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
 
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
@@ -85,7 +86,8 @@ const differs = (t: WorkspaceTree): string[] => [
 async function weakenedSecurityOptions(): Promise<string[] | null> {
   try {
     const read = await core.getAuthServices().securityPolicy.state();
-    return core.resolveSecurityOptions(read.policy, process.env, undefined, core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {})
+    const probes = await deploymentProbes().catch(() => ({}));
+    return core.resolveSecurityOptions(read.policy, process.env, undefined, { probes, ...(core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {}) })
       .filter((o) => o.weakened).map((o) => o.id);
   } catch { return null; }
 }

@@ -7,7 +7,7 @@
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as core from '@aura/core';
@@ -16,6 +16,7 @@ import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
+import { deploymentProbes } from '../src/lib/deploymentProbes.ts';
 import { resolveAccessMode } from '../server/access-mode.mjs';
 import { hostPolicy, desktopHosts } from '../server/host-policy.mjs';
 
@@ -509,4 +510,21 @@ test('D117.5 route: tampered Runtime Settings (security policy valid) show with 
     context: 'host-operator', reason: 'runtimes damaged', previous: 'tampered', quarantined: true, result: 'container-only-written' } } });
   const again = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'again' }), d));
   assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
+});
+
+test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the checkout .env; nothing recorded shows unknown', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'probe-data-'));
+  const ws = mkdtempSync(join(tmpdir(), 'probe-ws-'));
+  const none = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([none['deploy.port-binding'], none['deploy.shell-hardening'], none['deploy.compose-files']], ['unknown', 'proot-relaxed', undefined]);
+  writeFileSync(join(ws, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n');
+  writeFileSync(join(ws, 'docker-compose.override.yml'), 'services: {}\n');
+  const dev = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([dev['deploy.port-binding'], dev['deploy.shell-hardening'], dev['deploy.compose-files']], ['all-interfaces', 'proot-relaxed', ['docker-compose.override.yml']]);
+  mkdirSync(join(data, 'aura', 'release'), { recursive: true });
+  writeFileSync(join(data, 'aura', 'release', 'compose.env'), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\n');
+  const normal = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([normal['deploy.port-binding'], normal['deploy.shell-hardening'], normal['deploy.compose-files']], ['loopback', 'hardened', []]);
+  const shown = core.resolveSecurityOptions({}, {}, () => null, { probes: dev });
+  assert.equal(shown.find((o) => o.id === 'deploy.port-binding')!.weakened, true);
 });
