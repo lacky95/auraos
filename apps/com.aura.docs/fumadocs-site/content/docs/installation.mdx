@@ -33,17 +33,34 @@ host:
 - **The checkout bind is relabelled** (`.:/workspace:z`, Developer layout
   only): Docker gives AuraOS's own source tree the shared `container_file_t`
   label so the shell and the containers that read parts of it can open it.
-  No data volume, home directory, socket or other host path is relabelled.
-- **The shell runs unlabelled** (`label=disable`): it holds the Docker socket,
-  which already makes it root on the host, and a labelled container may not
-  use that socket. Every app, sidecar, Terminal and helper container the shell
-  starts keeps its own SELinux label (`container_t` with its own MCS pair).
-  The same holds for the other containers that hold the socket: the updater
-  and release builder, and `install.sh`'s release builder and `release-ctl`
-  (also in the host recovery command the installer prints).
-- **The installer's own scratch directory is relabelled** (`install.sh`, the
-  `mktemp` directory it removes when it exits), so its helper containers can
-  read the files it prepared there. The state directory (`/etc/auraos`) is not.
+  The relabel is recursive, persistent and repeated on every `compose up`, so
+  it covers everything under the checkout, gitignored content included (`.env`,
+  `.claude/`, a host `node_modules`, a legacy `./data` runtime directory): keep
+  app data and secrets out of the checkout. A checkout `install.sh --developer`
+  makes is empty to begin with. No data volume, home directory, socket or other
+  host path is relabelled.
+- **The shell runs unlabelled** (`label=disable`, `spc_t`): it holds the Docker
+  socket, which already makes it root on the host, and a labelled container may
+  not use that socket. Every container app, sidecar, Terminal and helper
+  container the shell starts keeps its own SELinux label (`container_t` with its
+  own MCS pair). **PRoot apps are the exception:** with PRoot on (`--proot`),
+  PRoot apps run as processes inside the shell, so they are unlabelled like it,
+  with no SELinux confinement. A sidecar the owner approved as `privileged`
+  is unlabelled too (Docker's `--privileged` disables the label).
+- **The other socket holders run unlabelled as well:** the updater and release
+  builder, `install.sh`'s release builder and `release-ctl` (also in the host
+  recovery command the installer prints), and the session broker (privileged,
+  with the socket: it starts every Terminal and jump session inside its app's
+  container). A session takes its app's label, with one exception: an approved
+  `aura root` tab, which holds the socket, keeps the broker's context
+  (unconfined) while it lasts. It needs the owner's fresh approval every time
+  and ends whole: closing it, `exit` or `aura root end` ends every process it
+  started (`setsid`, `nohup … & disown` included).
+- **The installer's handoff directory is relabelled** (`handoff/` in the
+  `mktemp` directory `install.sh` removes when it exits), so its helper
+  containers can read the release record and the patch series it prepared
+  there. The rest of that directory (network settings and client keys, pinned
+  keys, the log) and the state directory (`/etc/auraos`) are not.
 
 Podman's Docker emulation (`podman-docker`) is not supported.
 
