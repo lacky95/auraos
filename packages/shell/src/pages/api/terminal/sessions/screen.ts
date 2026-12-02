@@ -32,11 +32,11 @@ const handle = createScreenStateRoute({
     return r ? (r.sessions ?? []).map((s) => s.id).filter((id): id is string => typeof id === 'string') : null;
   },
   facts: async (instanceId, sessionId) => {
-    const r = await terminalJson<{ busy?: unknown; agent?: unknown }>(instanceId, `/api/sessions/screen?id=${encodeURIComponent(sessionId)}&facts=1`);
+    const r = await terminalJson<{ busy?: unknown }>(instanceId, `/api/sessions/screen?id=${encodeURIComponent(sessionId)}&facts=1`);
     if (!r) throw new Error('not running');
     // A Terminal from before `?facts=1` answers with the rows: never forward those.
     if (typeof r.busy !== 'boolean') throw new Error('the Terminal instance does not report screen facts; restart it');
-    return { busy: r.busy, agent: typeof r.agent === 'string' ? r.agent : null };
+    return { busy: r.busy };
   },
 });
 

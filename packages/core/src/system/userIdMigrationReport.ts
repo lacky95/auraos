@@ -138,10 +138,14 @@ export interface UserIdMigrationReport {
   digest: string;
 }
 
-/** The storage paths keyed by a user id (plan §11 "Storage dirs"), relative to the data dir. */
-export function legacyStoragePaths(userId: string, appHomeInstallations: readonly string[] = []): string[] {
+/**
+ * The storage paths keyed by a user id (plan §11 "Storage dirs"), relative to the data dir. The user's home comes from
+ * the Home Resolver's layout (`homeSubpath` = scopes `userHomeSubpath`, handed in by the caller: this Foundation leaf
+ * computes no home path of its own, D96 P4).
+ */
+export function legacyStoragePaths(userId: string, homeSubpath: (userId: string) => string, appHomeInstallations: readonly string[] = []): string[] {
   return [
-    `aura/home/${userId}`,
+    homeSubpath(userId),
     `scopes/users/${userId}`,
     `aura/workspaces/${userId}`,
     ...appHomeInstallations.map((i) => `aura/apphomes/${i}/users/${userId}`),

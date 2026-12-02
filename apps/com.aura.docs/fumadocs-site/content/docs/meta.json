@@ -18,6 +18,7 @@
     "interfaces",
     "notifications",
     "approvals",
+    "terminal-files",
     "flights",
     "onboard-existing-apps",
     "runtimes",

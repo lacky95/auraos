@@ -68,7 +68,7 @@ export default function HomePage() {
           />
           <Card
             title="Develop in the Sandbox"
-            description="Use the Terminal app + aura jump + Claude Code from inside the running app."
+            description="Use the Terminal app + aura jump + your own tools from inside the running app."
             href="/docs/develop-in-sandbox"
           />
           <Card

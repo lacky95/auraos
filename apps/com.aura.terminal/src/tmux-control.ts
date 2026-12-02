@@ -137,7 +137,7 @@ export function sessionEnv(
 }
 
 /**
- * The `-e` flags of a new tmux session: its label, its id (agent hooks name
+ * The `-e` flags of a new tmux session: its label, its id (session events name
  * their session) and its own hook token. The session environment, so it
  * holds when the tmux server is already running.
  */

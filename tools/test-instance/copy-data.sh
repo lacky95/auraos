@@ -18,7 +18,13 @@ Usage: copy-data.sh --source DIR --dest DIR [options]
                                running Valkey or container on the source.
   --include-kv                 Also copy kv/. The master key is never copied,
                                so sealed Context values stay undecryptable.
-  --include-homes              Also copy aura/home/*, minus credential paths.
+  --include-home PATH          Also copy this tree of a home (repeatable), e.g.
+                               aura/home/default/work. Private Homes
+                               (aura/home) and App Homes (aura/apphomes) are
+                               personal: nothing of them is copied unless named
+                               here (D96 RC6), and inside a named tree no
+                               hidden entry (dotfile, dot-dir; .git excepted)
+                               and no credential path is copied.
   -h, --help                   Show this help.
 
 Exit codes: 0 success, 1 refused or failed, 2 usage error.
@@ -28,7 +34,8 @@ USAGE
 die() { printf 'REFUSED: %s\n' "$*" >&2; exit 1; }
 usage_err() { printf 'error: %s\n' "$*" >&2; usage >&2; exit 2; }
 
-SRC_ARG="" DEST_ARG="" APPLY=0 CONFIRMED=0 INCLUDE_KV=0 INCLUDE_HOMES=0
+SRC_ARG="" DEST_ARG="" APPLY=0 CONFIRMED=0 INCLUDE_KV=0
+HOME_INCLUDES=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) [ $# -ge 2 ] || usage_err "--source needs a value"; SRC_ARG=$2; shift 2 ;;
@@ -36,13 +43,22 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1; shift ;;
     --confirm-stopped-snapshot) CONFIRMED=1; shift ;;
     --include-kv) INCLUDE_KV=1; shift ;;
-    --include-homes) INCLUDE_HOMES=1; shift ;;
+    --include-home) [ $# -ge 2 ] || usage_err "--include-home needs a value"; HOME_INCLUDES+=("$2"); shift 2 ;;
+    --include-homes) usage_err "--include-homes is gone: name each home tree to copy with --include-home PATH (D96 RC6)" ;;
     -h|--help) usage; exit 0 ;;
     *) usage_err "unknown argument: $1" ;;
   esac
 done
 [ -n "$SRC_ARG" ] || usage_err "--source is required"
 [ -n "$DEST_ARG" ] || usage_err "--dest is required"
+# The home trees: Private Homes and App Homes. Personal by default (D96 RC6):
+# never copied unless a tree inside one is named with --include-home.
+HOME_TREES=(aura/home aura/apphomes)
+for inc in ${HOME_INCLUDES[@]+"${HOME_INCLUDES[@]}"}; do
+  [[ $inc =~ ^aura/(home|apphomes)/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._@+-]+)*$ ]] \
+    || usage_err "--include-home must name a tree inside aura/home/<user> or aura/apphomes/<installation>: $inc"
+  case "/$inc" in */.*) usage_err "--include-home never names a hidden entry of a home (dotfiles hold settings and logins): $inc" ;; esac
+done
 for tool in find tar realpath readlink timeout; do
   command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
@@ -90,6 +106,8 @@ CRED_FIND=()
 for pat in "${CRED_PATHS[@]}"; do CRED_FIND+=(-ipath "$pat" -o); done
 for pat in "${CRED_NAMES[@]}"; do CRED_FIND+=(-iname "$pat" -o); done
 unset 'CRED_FIND[-1]'
+# Hidden entries inside a home tree (the walk only enters named trees).
+HOME_HIDDEN_FIND=( \( -path 'aura/home/*' -o -path 'aura/apphomes/*' \) -name '.*' ! -name .git )
 
 is_credential() {
   local rest=${1,,} comp pat
@@ -113,7 +131,33 @@ in_excluded_list() {
   done
   return 1
 }
-is_excluded() { in_excluded_list "$1" || is_credential "$1"; }
+# Inside a home tree: only what --include-home named, and no hidden entry
+# below the home's own directory (.git excepted: its config is a credential path).
+in_home_tree() {
+  local t
+  for t in "${HOME_TREES[@]}"; do
+    if [[ $1 == "$t" || $1 == "$t"/* ]]; then return 0; fi
+  done
+  return 1
+}
+home_excluded() {
+  local rel=$1 inc ok=1 rest comp
+  in_home_tree "$rel" || return 1
+  for inc in ${HOME_INCLUDES[@]+"${HOME_INCLUDES[@]}"}; do
+    if [[ $rel == "$inc" || $rel == "$inc"/* ]]; then ok=0; break; fi
+    # An ancestor directory of a named tree (tar creates it, empty of anything else).
+    if [[ $inc == "$rel"/* ]]; then return 1; fi
+  done
+  [ "$ok" = 0 ] || return 0
+  rest=${rel#aura/*/}
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}
+    if [[ $comp == .* && $comp != .git ]]; then return 0; fi
+    if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=""; fi
+  done
+  return 1
+}
+is_excluded() { in_excluded_list "$1" || is_credential "$1" || home_excluded "$1"; }
 
 ROOTS=()
 SKIPPED_ROOTS=()
@@ -128,7 +172,7 @@ add_root() {
 }
 for r in scopes apps nexus; do add_root "$r"; done
 [ "$INCLUDE_KV" = 0 ] || add_root kv
-[ "$INCLUDE_HOMES" = 0 ] || add_root aura/home
+for inc in ${HOME_INCLUDES[@]+"${HOME_INCLUDES[@]}"}; do add_root "$inc"; done
 
 in_roots() {
   local r
@@ -142,7 +186,7 @@ is_copied() { in_roots "$1" && ! is_excluded "$1"; }
 # Walk ROOTS from inside SRC, pruning credential paths. Args: find actions.
 walk() {
   [ ${#ROOTS[@]} -gt 0 ] || return 0
-  (cd "$SRC" && find "${ROOTS[@]}" \( "${CRED_FIND[@]}" \) -prune -o "$@")
+  (cd "$SRC" && find "${ROOTS[@]}" \( "${CRED_FIND[@]}" -o "${HOME_HIDDEN_FIND[@]}" \) -prune -o "$@")
 }
 list_credentials() {
   [ ${#ROOTS[@]} -gt 0 ] || return 0
@@ -271,9 +315,11 @@ print_summary() {
   for item in "${EXCLUDED[@]}"; do
     if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then echo "  $item"; fi
   done
-  if [ "$INCLUDE_HOMES" != 1 ] && [ -d "$SRC/aura/home" ] && [ ! -L "$SRC/aura/home" ]; then
-    echo "  aura/home (not requested)"
-  fi
+  for item in "${HOME_TREES[@]}"; do
+    if { [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; } && [ ${#HOME_INCLUDES[@]} -eq 0 ]; then
+      echo "  $item (personal: not copied unless a tree is named with --include-home)"
+    fi
+  done
   while IFS= read -r -d '' entry; do
     count=$((count + 1))
     if [ "$shown" -lt 50 ]; then printf '  credential name: %q\n' "$entry"; shown=$((shown + 1)); fi
@@ -285,7 +331,7 @@ print_summary() {
     item=${entry#"$SRC"/}
     [ "$item" != aura ] || continue
     if in_excluded_list "$item" || in_roots "$item"; then continue; fi
-    [ "$item" != aura/home ] || continue
+    if in_home_tree "$item"; then continue; fi
     printf '  %q\n' "$item"
   done
   echo "Symlinks kept: ${#KEPT_LINKS[@]}, dropped as unsafe: ${#DROPPED_LINKS[@]}"

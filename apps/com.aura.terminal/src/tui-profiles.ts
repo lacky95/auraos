@@ -14,7 +14,7 @@
  */
 
 /** What a program is for, when its screen alone does not say: drives the `pager` / `editor` states. */
-export type ProgramRole = 'editor' | 'pager' | 'repl' | 'prompt-tui';
+export type ProgramRole = 'editor' | 'pager' | 'repl';
 
 export interface ProgramProfile {
   /** Label reported as `program`; omitted = the foreground command's own name. */
@@ -22,54 +22,27 @@ export interface ProgramProfile {
   role?: ProgramRole;
   /** Foreground command names (lower-cased) that are this program. */
   commands: RegExp;
-  /** A pane title that names this program, for any non-shell command. */
-  title?: RegExp;
-  /**
-   * Runtimes this program often runs under (e.g. a CLI shipped as a `node`
-   * script): the foreground command then only says "node", so one of
-   * `screen` / `screenPairs` must ALSO match before the label applies.
-   */
-  hosts?: RegExp;
-  /** Any visible row matching one of these identifies the program (only with `hosts`). */
-  screen?: RegExp[];
-  /** Two adjacent rows (`above`, then `row`) that identify the program (only with `hosts`). */
-  screenPairs?: Array<{ above: RegExp; row: RegExp }>;
 }
 
-/** First match wins. Shells are recognised before this table (screen-summary.ts `isShellCommand`). */
+/**
+ * First match wins. Shells are recognised before this table (screen-summary.ts
+ * `isShellCommand`). Generic program classes only (D96): no row recognises a
+ * particular product; an app that wants to know which product runs in a
+ * session asks the program itself (session events, session-events.ts).
+ */
 export const PROGRAM_PROFILES: readonly ProgramProfile[] = [
-  {
-    // Claude Code: often runs as plain `node`; recognised by its footer hints
-    // or its input row (`❯ …` directly under a horizontal rule).
-    program: 'claude', role: 'prompt-tui', commands: /^claude$/, title: /claude/i, hosts: /^node$/,
-    screen: [/Claude Code|claude\.ai|\? for shortcuts|esc to interrupt|bypass permissions|⏵⏵/],
-    screenPairs: [{ above: /^\s*─{10,}/, row: /^\s*❯\s/ }],
-  },
-  {
-    // Codex CLI: a native `codex` binary, or the npm launcher under `node`,
-    // which is recognised by the header box its TUI draws.
-    program: 'codex', role: 'prompt-tui', commands: /^codex$/, title: /codex/i, hosts: /^node$/,
-    screen: [/OpenAI Codex/],
-  },
   { role: 'editor', commands: /^(n?vim?|vi|nano|emacs|micro|hx)$/ },
   { role: 'pager', commands: /^(less|more|man|most)$/ },
   { program: 'python', role: 'repl', commands: /^python\d*(\.\d+)?$/ },
 ];
 
-/** The profile for a foreground command / title / screen, or null. */
-export function profileFor(cmd: string, title: string, screen: string[]): ProgramProfile | null {
-  for (const p of PROGRAM_PROFILES) {
-    if (p.commands.test(cmd)) return p;
-    if (p.title && title && p.title.test(title)) return p;
-    if (p.hosts && p.hosts.test(cmd) && screen.some((l, i) =>
-      (p.screen ?? []).some((re) => re.test(l))
-      || (p.screenPairs ?? []).some((pair) => pair.above.test(l) && pair.row.test(screen[i + 1] ?? '')))) return p;
-  }
-  return null;
+/** The profile for a foreground command, or null. */
+export function profileFor(cmd: string): ProgramProfile | null {
+  return PROGRAM_PROFILES.find((p) => p.commands.test(cmd)) ?? null;
 }
 
 /** The `program` label for a non-shell command. */
-export function programLabel(cmd: string, title: string, screen: string[]): { program: string; role: ProgramRole | null } {
-  const p = profileFor(cmd, title, screen);
+export function programLabel(cmd: string): { program: string; role: ProgramRole | null } {
+  const p = profileFor(cmd);
   return { program: p?.program ?? (cmd || 'unknown'), role: p?.role ?? null };
 }

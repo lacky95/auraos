@@ -25,6 +25,7 @@ import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
 import { AUTH_SERVICES_GLOBAL_KEY } from '../dist/auth/owner.js';
 import { candidateWhy, scanValkeyKeys } from '../dist/system/userIdMigrationReport.js';
+import { userHomeSubpath } from '../dist/scopes/index.js';
 
 const ROOT = mkdtempSync(join(tmpdir(), 'aura-d116-m2-'));
 const PASSWORD = 'correct horse battery';
@@ -64,7 +65,7 @@ async function legacySystem() {
   const identity = new LinuxIdentityStore({ redis: r, hwmFile: join(dataDir, 'aura', 'identity', 'hwm.json') });
   const users = new ValkeyUserStore({ identityKeyFile, redis: r, audit, identity });
   const deps = {
-    dataDir, redis: r, users, audit,
+    dataDir, homeSubpath: userHomeSubpath, redis: r, users, audit,
     loginSessions: new LoginSessionStore({ identityKeyFile, redis: r }),
     clientSessions: new ClientSessionStore({ redis: r }),
     approvals: new ValkeyApprovalStore({ redis: r }),

@@ -130,31 +130,19 @@ test('ghost text after any prompt glyph', () => {
   assert.equal(ghostText([`» ${E}[90mtype a command${E}[39m`], { x: 2, y: 0 }), 'type a command');
 });
 
-test('program profiles are data: label + role only; unknown programs keep their command name', () => {
+test('program profiles are data: label + role only, generic classes; unknown programs keep their command name', () => {
   assert.ok(PROGRAM_PROFILES.every((p) => p.commands instanceof RegExp));
-  assert.equal(profileFor('less', '', [])?.role, 'pager');
-  assert.equal(profileFor('mytool', '', []), null);
+  assert.equal(profileFor('less')?.role, 'pager');
+  assert.equal(profileFor('mytool'), null);
   assert.equal(summarizeScreen({ command: 'nano', title: '', mode: 'alternate', screen: ['x'], cursor: { x: 0, y: 0 } }).state, 'editor');
   assert.equal(summarizeScreen({ command: 'python3.12', title: '', mode: 'normal', screen: ['>>> '], cursor: { x: 4, y: 0 } }).program, 'python');
-  // A node-hosted CLI needs a screen signature too; plain node stays "node".
-  assert.equal(summarizeScreen({ command: 'node', title: '', mode: 'normal', screen: ['> '], cursor: { x: 2, y: 0 } }).program, 'node');
+  // A program is its command: nothing is recognised from the screen or the title (D96).
+  assert.equal(summarizeScreen({ command: 'node', title: 'any title', mode: 'normal', screen: ['> '], cursor: { x: 2, y: 0 } }).program, 'node');
 });
 
-test('codex profile: by command, and under node by its header', () => {
-  assert.equal(profileFor('codex', '', []).program, 'codex');
-  assert.equal(profileFor('node', '', ['╭───╮', '│ >_ OpenAI Codex (v0.1) │']).program, 'codex');
-  assert.equal(profileFor('node', '', ['plain node output']), null);
-});
-
-test('screenFacts: the two facts the shell forwards ({busy, agent}), from the profile table', () => {
-  // A busy agent CLI under `node`, recognised by its screen.
-  assert.deepEqual(screenFacts({ command: 'node', title: '', screen: ['✻ Thinking… (esc to interrupt)', 'secret: hunter2'] }),
-    { busy: true, agent: 'claude' });
-  // The other agent: its banner under `node`, or its own command; idle.
-  assert.deepEqual(screenFacts({ command: 'node', title: '', screen: ['>_ OpenAI Codex', '> '] }), { busy: false, agent: 'codex' });
-  assert.deepEqual(screenFacts({ command: 'codex', title: '', screen: ['Working (esc to interrupt)'] }), { busy: true, agent: 'codex' });
-  // Not an agent: a shell, an editor, a plain tool that says it is busy.
-  assert.deepEqual(screenFacts({ command: 'bash', title: '', screen: ['>_ OpenAI Codex', '$ '] }), { busy: false, agent: null });
-  assert.deepEqual(screenFacts({ command: 'vim', title: '', screen: ['x'] }), { busy: false, agent: null });
-  assert.deepEqual(screenFacts({ command: 'mytool', title: '', screen: ['ctrl+c to interrupt'] }), { busy: true, agent: null });
+test('screenFacts: the one fact the shell forwards ({busy}), never a program or product', () => {
+  assert.deepEqual(screenFacts({ screen: ['✻ Thinking… (esc to interrupt)', 'secret: hunter2'] }), { busy: true });
+  assert.deepEqual(screenFacts({ screen: ['Working (Ctrl+C to interrupt)'] }), { busy: true });
+  assert.deepEqual(screenFacts({ screen: ['$ '] }), { busy: false });
+  assert.deepEqual(Object.keys(screenFacts({ screen: ['x'] })), ['busy']);
 });

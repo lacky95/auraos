@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { StepJournal, StepJournalError } from '../dist/system/stepJournal.js';
 import { candidateWhy, legacyStoragePaths, redactKey, scanValkeyKeys, userIdMigrationReport } from '../dist/system/userIdMigrationReport.js';
 import { rekeyAppHostUser } from '../dist/app-hosts/keys.js';
+import { userHomeSubpath } from '../dist/scopes/index.js';
 
 function tmp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'd116-mig-'));
@@ -128,9 +129,10 @@ test('report: families with owner and action, unclassified keys block, members c
   ];
   const input = {
     keys, userIds: ['default', '0190a0b0-0000-7000-8000-000000000001', 'u12ab'],
-    paths: legacyStoragePaths('default', ['inst-1']).map((path) => ({ path, exists: path.startsWith('aura/home') })),
+    paths: legacyStoragePaths('default', userHomeSubpath, ['inst-1']).map((path) => ({ path, exists: path.startsWith('aura/home') })),
     open: { approvals: 0, tickets: 0 },
   };
+  assert.equal(legacyStoragePaths('u-9', userHomeSubpath)[0], userHomeSubpath('u-9'), 'the home path is the Home Resolver layout, handed in');
   const r = await userIdMigrationReport(input);
   const fam = Object.fromEntries(r.families.map((f) => [f.family, [f.owner, f.action, f.keys]]));
   assert.deepEqual(fam, {

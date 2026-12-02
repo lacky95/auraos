@@ -65,7 +65,11 @@ export const APP_COMPOSITION_DOCS = '/docs/app-composition';
  * app that requests one is never a target (it would pass the owner's
  * sessions on).
  */
-const TERMINAL_PERMISSIONS = new Set(['terminal.embed', 'terminal.sessions.list', 'terminal.screen.read']);
+const TERMINAL_PERMISSIONS = new Set([
+  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input',
+  // D115: the session filesystem (they also require the list grant; listed explicitly, defence in depth).
+  'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
+]);
 
 /** Lifetime of a delegation credential (the view cookie); re-minted by the SDK. */
 export const APP_VIEW_CREDENTIAL_TTL_MS = 10 * 60 * 1000;

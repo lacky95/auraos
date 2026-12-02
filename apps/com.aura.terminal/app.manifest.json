@@ -39,7 +39,7 @@
       "kind": "http/rest",
       "address": "/api/sessions",
       "version": "1",
-      "description": "Terminal sessions of this instance as REST: GET list (each row has `agent`: what a Claude Code / Codex session reports — running, needs_approval, waiting_input, idle, exited), POST mint an id, DELETE ?id= kill; /screen?id=, /input?id=. Agent events: GET /api/sessions/events (snapshot) or ?stream=1 (SSE `agent` events); hooks POST there. Hook installer: GET/POST/DELETE /api/agent-hooks."
+      "description": "Terminal sessions of this instance as REST: GET list, POST mint an id, DELETE ?id= kill; /screen?id=, /input?id=. Session events (an opaque relay): a program in a session POSTs {session, source label, payload} to /api/sessions/events with its session's hook token (AURA_TERM_HOOK_TOKEN); GET there (latest per source) or ?stream=1 (SSE `event` / `ended`)."
     },
     {
       "name": "embed",

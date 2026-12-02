@@ -1,0 +1,100 @@
+---
+title: Terminal files
+description: The Terminal filesystem API — list, read and change files in a Terminal session as its user, through one gate, with the owner's approval for every destructive change.
+---
+
+Apps and agents can work with the files of a **System Terminal session**: list a folder,
+read a file, create or edit one, make folders, move, and delete. Every operation runs **as
+that session's user, in that session's own environment** (its home, its mounts, its
+read-only sources), exactly as the user's own shell would. AuraOS adds no privilege.
+
+There is **one gate** for every caller (apps, the Terminal's MCP tools, scripts):
+
+```http
+POST /api/terminal/sessions/fs?id=<session id>
+Content-Type: application/json
+
+{ "op": "read", "path": "~/notes/todo.md" }
+```
+
+The answer names the environment the operation ran in (`"context": "terminal"`).
+
+## Operations
+
+| `op` | Fields | Permission |
+|---|---|---|
+| `list` | `path`, `limit` (≤ 1000), `cursor` | `terminal.fs.read` |
+| `stat` | `path`, `follow` | `terminal.fs.read` |
+| `read` | `path`, `offset`, `length` (≤ 4 MiB), `encoding` (`utf8` or `base64`) | `terminal.fs.read` |
+| `write` `intent: "create"` | `path`, `data`, `encoding`, `fileMode` | `terminal.fs.write` |
+| `write` `intent: "edit"` | `path`, `data`, **`expectedRev`**, `mode` (`atomic` or `in-place`) | `terminal.fs.write` |
+| `write` `intent: "replace"` | `path`, `data`, `expectedRev`, `mode` | `terminal.fs.write` + `terminal.fs.delete`, **approval** |
+| `write` `intent: "truncate"` | `path`, `length`, `expectedRev` | `terminal.fs.write` + `terminal.fs.delete`, **approval** |
+| `mkdir` | `path`, `parents`, `fileMode` | `terminal.fs.write` |
+| `move` | `from`, `to`, `expectedRev` | `terminal.fs.move` |
+| `move` `replace: true` | the same | `terminal.fs.move` + `terminal.fs.delete`, **approval** |
+| `delete` | `path`, `recursive` | `terminal.fs.delete`, **approval** |
+
+Every operation also needs `terminal.sessions.list`. All of them are privileged: the owner
+grants them (`aura grant notif-perms <app> terminal.sessions.list terminal.fs.read`). They
+are independent of `terminal.sessions.input`, `terminal.screen.read` and `terminal.embed`.
+The System Terminal itself needs no grant, but it is **never** exempt from approvals.
+
+**Paths** are absolute, or `~/…` for the session's home. `..` is refused. Changes never
+follow a symbolic link in the path or as the target (`is-symlink`); reads follow ordinary
+links. Pipes, sockets and devices are refused (`not-regular`).
+
+**Revisions.** `stat` and `read` return `rev`. An `edit` must send the `expectedRev` it
+edits; a file changed meanwhile answers `rev-mismatch`. A revision guards against
+concurrent changes; it is **never** an authorization.
+
+## Destructive changes need the owner, every time
+
+`delete`, a recursive `delete`, `replace`, `truncate` (an `edit` that empties a file is a
+truncate) and a replacing `move` always ask the owner, even with a matching revision. The
+first request answers **202** with an `approvalId`; the owner sees exactly what will happen
+("Delete 312 files and folders (41 MB) under …", in which session and as whom) and approves
+it in the desktop. The caller then sends **the same request** again with
+`X-Aura-Approval: <approvalId>`.
+
+One approval allows **one** operation, once. It is bound to the operation, the exact target
+(its path and file identity, its revision or, for a folder, the digest of the whole tree),
+the caller and the session. Right before the operation runs, AuraOS checks the caller's
+grants and the session again, and the helper re-checks the target: a file or tree changed
+since the approval answers `stale` (409) and nothing is touched; ask again.
+
+## Where the operation runs
+
+A Terminal session that is inside `aura jump` is in another environment. The CLI links the
+jump to its Terminal session (with the session's own token, which the Terminal confirms),
+and the gate refuses rather than guess:
+
+| Situation | Answer |
+|---|---|
+| A plain Terminal session | runs (`context: "terminal"`) |
+| The session is in `aura jump`, a root tab or a sidecar | `context-unsupported` (jumps follow in a later release) |
+| The Terminal has a jump it can't link to a session (an older CLI) | `context-unknown` on every session of that Terminal until the jump ends |
+
+Pin the context you expect with `"expectContext": "terminal"`; any other answers
+`context-changed`.
+
+## Not a security boundary
+
+These permissions authorize the filesystem API only. An app that also holds
+`terminal.sessions.input`, or any program running in the session, can do the same through
+the shell. Approvals here are not a filesystem security boundary; the boundary is the
+session's user and environment.
+
+## Audit
+
+Every change and every read is recorded in the admin audit trail (`terminal.fs.*`): who
+called, which session and paths, sizes and the outcome, **never contents**. Listing and
+stat are recorded once per caller and session an hour.
+
+## Errors
+
+Answers use the [error body](/docs/reference/errors): `not-granted` (403), `needs-approval`
+(202), `stale` / `mismatch` / `rev-mismatch` / `exists` / `not-empty` (409),
+`context-unsupported` / `context-unknown` (409), `read-only` (a closed source, 409),
+`cross-device` (no copy across filesystems, 409), `not-found` (404), `too-large` (413),
+`timeout` (504).

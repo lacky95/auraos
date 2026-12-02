@@ -101,7 +101,7 @@ const RISKY_TOOL: Record<string, [string, string]> = {
 function permissionRisk(p: string): string | undefined {
   if (p === 'sidecars.privileged') return 'It may start sidecars with --privileged, added capabilities, devices or host ports.';
   if (p === 'sidecars.anyImage') return 'It may start sidecars from any image, not only its declared templates.';
-  if (p.startsWith('terminal.')) return 'Access to your System Terminal: its sessions or what their screens show.';
+  if (p.startsWith('terminal.')) return 'Access to your System Terminal: its sessions, what their screens show, or its files.';
   if (p.startsWith('notifications.')) return 'Notifications beyond its own: locked, pop-up, blocking system modals or reading other apps\' notifications (once you grant it).';
   if (p.startsWith('system.kv.os.')) return 'Writes OS-wide shared state that other apps and AuraOS read.';
   if (p === 'apps.mount') return 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).';
