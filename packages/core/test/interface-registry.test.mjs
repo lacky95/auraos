@@ -1,6 +1,7 @@
 // Tests for the Interface Registry — the catalog/live projection, the
 // leak-proofing, and the manifest schema that feeds it.
 // @security-test inv.interface-access-grant
+// @security-test inv.consumes-declaration-only
 //
 // Run via:
 //   pnpm --filter @aura/core build
@@ -11,6 +12,9 @@ import assert from 'node:assert/strict';
 
 import { InterfaceRegistry, interfaceUrl } from '../dist/interfaces/InterfaceRegistry.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
+import {
+  CONSUMES_ALL_REVIEW_TEXT, computePermissionDiff, consumesInterface, diffRequiresApproval, interfaceGrantState, renderDiffPlainText, safeParse3,
+} from '../dist/index.js';
 
 /** Minimal valid manifest; `over` patches whatever the test cares about. */
 function manifest(over = {}) {
@@ -485,4 +489,101 @@ test('runtime: never less strict than the declaration (open at a grant address: 
   assert.deepEqual(reg.register('com.acme.api', { name: 'feed', kind: 'ws', address: '/ws', version: '1' }), { ok: true });
   assert.equal(reg.list({ name: 'agg' })[0].access, 'grant');
   assert.equal(reg.list({ name: 'feed' })[0].access, 'open');
+});
+
+// ─────────────────── consumes[] wildcard (owner 2026-12-02) ───────────────────
+// Declaration is not authorization: `"*"` declares every provider and is shown
+// in the reviews; a grant is still exact, approved, expiring and revocable.
+
+test('consumes ["*"]: accepted next to entries; selective manifests parse exactly as before', () => {
+  const sel = [{ name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld', required: false }, { name: 'transcribe', kind: 'rest' }];
+  assert.deepEqual(manifest({ consumes: sel }).consumes, [
+    { name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld', required: false },
+    { name: 'transcribe', kind: 'http/rest', required: true },
+  ], 'the selective form is unchanged (defaults, kind normalization)');
+  assert.deepEqual(manifest({ consumes: ['*'] }).consumes, ['*']);
+  assert.deepEqual(manifest({ consumes: ['*', sel[0]] }).consumes, ['*', sel[0]]);
+  // A bad entry is reported as it was, never as a vague union error; other strings are not wildcards.
+  // The boundary parse (safeParse3): zod 3's messages, as every manifest is validated.
+  const bad = (entry) => safeParse3(AppManifestSchema, { id: 'com.acme.api', name: 'API', version: '1.0.0', entrypoint: 'index.js', consumes: [entry] });
+  for (const [entry, path, message] of [
+    ['x', ['consumes', 0], 'Expected object, received string'],
+    ['**', ['consumes', 0], 'Expected object, received string'],
+    [0, ['consumes', 0], 'Expected object, received number'],
+    [{ kind: 'http/mcp' }, ['consumes', 0, 'name'], 'Required'],
+    [{ name: 'Bad Name', kind: 'http/mcp' }, ['consumes', 0, 'name'], 'Invalid'],
+  ]) {
+    const r = bad(entry);
+    assert.equal(r.success, false, JSON.stringify(entry));
+    assert.deepEqual(r.issues[0].path, path, JSON.stringify(entry));
+    assert.equal(r.issues[0].message, message, JSON.stringify(entry));
+  }
+});
+
+test('consumesInterface: "*" declares every provider; a pinned entry only its own; an unpinned one none (as before)', () => {
+  assert.equal(consumesInterface(['*'], 'com.aura.aurashelld', 'shell'), true);
+  assert.equal(consumesInterface(['*'], 'com.aura.terminal', 'terminal'), true);
+  const pinned = [{ name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld' }];
+  assert.equal(consumesInterface(pinned, 'com.aura.aurashelld', 'shell'), true);
+  assert.equal(consumesInterface(pinned, 'com.aura.terminal', 'terminal'), false);
+  assert.equal(consumesInterface([{ name: 'shell', kind: 'http/mcp' }], 'com.aura.aurashelld', 'shell'), false);
+  assert.equal(consumesInterface([], 'com.aura.aurashelld', 'shell'), false);
+  assert.equal(consumesInterface(undefined, 'com.aura.aurashelld', 'shell'), false);
+});
+
+test('"*" never authorizes: no grant, an expired, another provider\'s or a revoked grant counts for nothing; never-delegable tools stay out', () => {
+  const facts = (over = {}) => ({
+    now: 1_000, enabled: true, consumer: { scope: 'user', installationId: 'inst-c1' },
+    declared: consumesInterface(['*'], 'com.aura.aurashelld', 'shell'),
+    provider: { installationId: 'inst-p1', delegable: true, never: ['stop_process'] }, ...over,
+  });
+  const record = (over = {}) => ({
+    subject: { kind: 'app', id: 'io.example.gw' }, permission: 'interface.use:com.aura.aurashelld/shell', scope: { kind: 'user', id: 'default' },
+    appScope: 'user', installationId: 'inst-c1', tools: ['list_windows', 'stop_process'], expiresAt: null,
+    interface: { provider: 'com.aura.aurashelld', name: 'shell', kind: 'http/mcp', providerInstallationId: 'inst-p1' }, ...over,
+  });
+  assert.deepEqual(interfaceGrantState(null, facts()), { state: 'none', tools: [] }, 'declared, no grant: nothing');
+  assert.deepEqual(interfaceGrantState(record(), facts()), { state: 'active', tools: ['list_windows'] }, 'only the approved tools, minus delegation.never');
+  assert.equal(interfaceGrantState(record({ expiresAt: 999 }), facts()).state, 'expired');
+  assert.equal(interfaceGrantState(record(), facts({ provider: { installationId: 'inst-t1', delegable: true, never: [] } })).state, 'provider-changed',
+    'a grant bound to one provider installation never counts for another');
+  assert.equal(interfaceGrantState(record({ installationId: 'inst-c0' }), facts()).state, 'consumer-changed');
+  assert.equal(interfaceGrantState(record({ tools: ['stop_process'] }), facts()).state, 'no-tools');
+  assert.equal(interfaceGrantState(record(), facts({ enabled: false })).state, 'suspended');
+  assert.equal(interfaceGrantState(record(), facts({ declared: consumesInterface([], 'com.aura.aurashelld', 'shell') })).state, 'undeclared',
+    'dropping "*" suspends its grants like dropping an entry');
+});
+
+test('registry consumers report: "*" is one row matching every other app\'s interface', () => {
+  const reg = new InterfaceRegistry();
+  reg.reload([
+    manifest({ id: 'com.acme.api', provides: [REST] }),
+    manifest({ id: 'io.example.gw', consumes: ['*'], provides: [{ name: 'gw', kind: 'mcp', address: '/mcp' }] }),
+  ]);
+  const rows = reg.consumers({ appId: 'io.example.gw' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].need, '*');
+  assert.equal(rows[0].status, 'installed');
+  assert.deepEqual(rows[0].matches, ['com.acme.api/transcribe'], 'its own interfaces are not "consumed"');
+});
+
+test('install, update and patch review: "*" is shown in the owner\'s words, and adding it in an update needs approval', () => {
+  const base = { id: 'io.example.gw', name: 'GW', version: '1.0.0', entrypoint: 'index.js' };
+  const v1 = AppManifestSchema.parse({ ...base, consumes: [{ name: 'shell', kind: 'http/mcp', appId: 'com.aura.aurashelld' }] });
+  const v2 = AppManifestSchema.parse({ ...base, version: '1.1.0', consumes: ['*'] });
+  const fresh = computePermissionDiff(null, v2);
+  assert.equal(fresh.consumesAll, true);
+  assert.equal(fresh.consumesAllAdded, true);
+  assert.equal(diffRequiresApproval(fresh), true);
+  assert.ok(renderDiffPlainText(fresh).includes(CONSUMES_ALL_REVIEW_TEXT));
+  assert.equal(CONSUMES_ALL_REVIEW_TEXT,
+    'This application wants to discover all available providers and may request access to them. No access is granted automatically.');
+  const upd = computePermissionDiff(v1, v2);
+  assert.equal(upd.consumesAllAdded, true);
+  assert.equal(diffRequiresApproval(upd), true, 'no silent expansion');
+  const same = computePermissionDiff(v2, { ...v2, version: '1.2.0' });
+  assert.equal(same.consumesAll, true);
+  assert.equal(same.consumesAllAdded, undefined);
+  const selective = computePermissionDiff(null, v1);
+  assert.equal('consumesAll' in selective || 'consumesAllAdded' in selective, false, 'a selective manifest\'s diff is unchanged');
 });

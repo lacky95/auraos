@@ -987,6 +987,18 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 RC3 candidate (D113)',
   },
   {
+    id: 'inv.consumes-declaration-only', class: 'invariant', decisions: ['owner 2026-12-02 consumes semantics', 'D112'],
+    title: 'consumes[] declares intent; it never authorizes',
+    description: 'consumes[] (an entry, or "*" for every provider) is a declaration: it feeds the resolution report, '
+      + 'the undeclared signal and one precondition of an interface grant (the grant is suspended while undeclared). It '
+      + 'never grants discovery (open to every verified app anyway), a tool, a call or a grant: an access: grant interface '
+      + 'still needs the owner-approved grant of exactly that provider, interface and ticked tools (password, expiry, '
+      + 'revocable, delegation.never, Terminal/Console rules). "*" is shown in the install, update and patch review, and '
+      + 'adding it is an approval-relevant change. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 RC3 candidate (consumes wildcard)',
+  },
+  {
     id: 'test-fault-points',
     class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],
     title: 'Test crash points',

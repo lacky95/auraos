@@ -208,7 +208,9 @@ keys it reads (`context[]`), its sidecars (`services[]`), what it offers
 (`provides[]`) and other apps' interfaces it uses (`consumes[]`). A
 declaration only **requests**: privileged access is granted by the owner,
 never by the manifest alone. No app gets the Docker socket, whatever it
-declares; use OS sidecars (below).
+declares; use OS sidecars (below). `"consumes": ["*"]` declares every
+provider (an aggregator may then ask for any grant interface), but grants
+nothing; prefer pinned entries (Docs: Interfaces, "What `consumes[]` means").
 
 - **Data** goes in `getAppContext().dataDir` (`/data`), never in `~` or the
   app folder. In the user and global scopes that data is stored inside this

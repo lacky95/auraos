@@ -2,6 +2,7 @@
 // (lib/access/interfaceGrants.ts `interfaceGrantCheck`), through the real
 // route manifest and access gate. A grant reaches exactly one protected
 // interface's address, by the consumer's own instance token, and nothing else.
+// @security-test inv.consumes-declaration-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccessPrincipal, GrantRecord } from '@aura/core';
@@ -190,4 +191,87 @@ test('report mode never hands the proxy a grant (it would have none to filter by
   const deps = { ...gateDeps(w, { principal: consumer(), via: 'instance-token' }), mode: () => 'report' };
   const r = await accessGate(proxyCtx(SHELL, 'api/mcp/shell'), deps, ROUTE_ACCESS_MANIFEST);
   assert.equal(r.identity?.grant, undefined);
+});
+
+// ── consumes ["*"] (owner 2026-12-02): declaration, never authorization ─────
+// The gate's answer for a wildcard consumer equals its answer for the same app
+// declaring the exact entries: "*" changes only the declaration precondition.
+
+const TERM = 'com.aura.terminal';
+const termGrant = { permission: 'interface.use:com.aura.terminal/terminal', interface: { provider: TERM, name: 'terminal', kind: 'http/mcp', providerInstallationId: 'inst-t1' } } as Partial<GrantRecord>;
+const PROBES: Array<[string, string, string]> = [
+  [SHELL, 'api/mcp/shell', 'POST'], [SHELL, 'api/mcp/shell/x', 'POST'], [SHELL, 'api/other', 'GET'], [SHELL, 'api/lifecycle/stop', 'POST'],
+  [TERM, 'mcp/terminal', 'POST'], [TERM, 'api/sessions', 'GET'], [TERM, 'api/sessions/input', 'POST'], [TERM, 'pty', 'GET'], [TERM, '', 'GET'],
+  ['com.aura.console', 'mcp/logs', 'POST'],
+];
+async function answers(w: World) {
+  const out: Record<string, number | null> = {};
+  for (const [id, rest, method] of PROBES) out[`${method} ${id}/${rest}`] = (await gate(w, consumer(), proxyCtx(id, rest, method))).refused?.status ?? null;
+  return out;
+}
+function wildcardWorld(): World {
+  const w = world();
+  w.manifests['com.aura.terminal']!['provides'] = [{ name: 'terminal', kind: 'http/mcp', address: '/mcp/terminal', access: 'grant' }];
+  w.manifests[CONSUMER]!['consumes'] = ['*'];
+  return w;
+}
+
+test('consumes ["*"] without a grant: every protected call refused, exactly as a selective consumer without one', async () => {
+  const wild = wildcardWorld();
+  const sel = wildcardWorld();
+  sel.manifests[CONSUMER]!['consumes'] = [{ name: 'shell', kind: 'http/mcp', appId: SHELL }, { name: 'terminal', kind: 'http/mcp', appId: TERM }];
+  const a = await answers(wild);
+  assert.deepEqual(a, await answers(sel));
+  for (const k of ['POST com.aura.aurashelld/api/mcp/shell', 'POST com.aura.terminal/mcp/terminal', 'GET com.aura.terminal/api/sessions', 'GET com.aura.terminal/pty']) {
+    assert.equal(a[k], 403, k);
+  }
+  assert.deepEqual(await interfaceGrantCheck(consumer(), 'instance-token', SHELL, ADDRESS, wild.grantDeps), { ref: null, state: 'none' });
+});
+
+test('consumes ["*"]: a grant for one provider authorizes only that provider\'s exact address and tools, never another', async () => {
+  const w = wildcardWorld();
+  w.grant();
+  const a = await answers(w);
+  assert.equal(a['POST com.aura.aurashelld/api/mcp/shell'], null, 'the granted address');
+  const g = (await gate(w, consumer(), proxyCtx(SHELL, 'api/mcp/shell'))).identity?.grant;
+  assert.deepEqual([...(g?.tools ?? [])], ['focus_window', 'list_windows'], 'the approved tools minus delegation.never (stop_process)');
+  for (const [k, v] of Object.entries(a)) if (k !== 'POST com.aura.aurashelld/api/mcp/shell') assert.notEqual(v, null, `${k}: no grant for it`);
+  // The same with the selective declaration (compatibility: identical answers).
+  const sel = wildcardWorld();
+  sel.manifests[CONSUMER]!['consumes'] = [{ name: 'shell', kind: 'http/mcp', appId: SHELL }];
+  sel.grant();
+  assert.deepEqual(a, await answers(sel));
+});
+
+test('consumes ["*"]: expired and revoked grants are refused; dropping "*" suspends them', async () => {
+  const w = wildcardWorld();
+  const check = () => interfaceGrantCheck(consumer(), 'instance-token', SHELL, ADDRESS, w.grantDeps);
+  w.grant({ expiresAt: w.state.now + 1 } as Partial<GrantRecord>);
+  assert.ok((await check()).ref);
+  w.state.now += 2;
+  assert.deepEqual(await check(), { ref: null, state: 'expired' });
+  assert.equal((await gate(w, consumer(), proxyCtx(SHELL, 'api/mcp/shell'))).refused?.status, 403);
+  w.grant();
+  w.records.clear();
+  assert.deepEqual(await check(), { ref: null, state: 'none' }, 'revoked');
+  w.grant();
+  w.manifests[CONSUMER]!['consumes'] = [];
+  assert.deepEqual(await check(), { ref: null, state: 'undeclared' });
+});
+
+test('consumes ["*"]: the Terminal keeps its protections: only its access: grant MCP with a grant, never sessions, PTY or a user copy', async () => {
+  const w = wildcardWorld();
+  w.grant(termGrant);
+  const check = (path: string) => interfaceGrantCheck(consumer(), 'instance-token', TERM, path, w.grantDeps);
+  assert.equal((await check('/mcp/terminal')).ref?.provider, TERM);
+  assert.deepEqual(await check('/api/sessions'), { ref: null, state: 'not-applicable' });
+  for (const [rest, method] of [['api/sessions', 'GET'], ['api/sessions/input', 'POST'], ['pty', 'GET'], ['', 'GET']] as const) {
+    assert.equal((await gate(w, consumer(), proxyCtx(TERM, rest, method))).refused?.status, 403, `${method} ${rest}`);
+  }
+  w.scopes[TERM] = 'user';
+  assert.deepEqual(await check('/mcp/terminal'), { ref: null, state: 'not-applicable' }, 'never a user copy');
+  w.scopes[TERM] = 'system';
+  // Without access: grant on the Terminal's entry, "*" makes nothing grantable.
+  w.manifests[TERM]!['provides'] = [{ name: 'terminal', kind: 'http/mcp', address: '/mcp/terminal' }];
+  assert.deepEqual(await check('/mcp/terminal'), { ref: null, state: 'not-delegable' });
 });

@@ -129,6 +129,10 @@ export interface PermissionDiff {
    *  (stream C: an approved install or update grants them). */
   contextAdded:        string[];
   contextRemoved:      string[];
+  /** The incoming manifest declares `consumes: ["*"]` (every provider). Set only when true. Declaration, never a grant. */
+  consumesAll?:        true;
+  /** ...and the previous version did not (an update must not add it silently). Set only when true. */
+  consumesAllAdded?:   true;
 }
 
 /**

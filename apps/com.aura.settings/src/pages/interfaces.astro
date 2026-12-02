@@ -27,15 +27,19 @@ interface ConsumerView {
   matches: string[];
 }
 
+const WILDCARD_TEXT = 'This application wants to discover all available providers and may request access to them. No access is granted automatically.';
 let interfaces: InterfaceView[] = [];
 let consumers:  ConsumerView[]  = [];
 let reachable = true;
 try {
   const r = await shellFetch(Astro.request, `/api/interfaces`, 2000);
   if (r.ok) {
-    const body = await r.json() as { interfaces?: InterfaceView[]; consumers?: ConsumerView[] };
+    const body = await r.json() as { interfaces?: InterfaceView[]; consumers?: Array<Omit<ConsumerView, 'need'> & { need: ConsumerView['need'] | '*' }> };
     interfaces = body.interfaces ?? [];
-    consumers  = body.consumers  ?? [];
+    // `consumes: ["*"]`: one row for every provider. A declaration only: it grants nothing.
+    consumers  = (body.consumers ?? []).map((c) => (c.need === '*'
+      ? { ...c, need: { name: '*', kind: 'all providers', required: false, description: WILDCARD_TEXT } }
+      : { ...c, need: c.need }));
   } else { reachable = false; }
 } catch { reachable = false; }   // shell may be booting — render empty, not broken
 
