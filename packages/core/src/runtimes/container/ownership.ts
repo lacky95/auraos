@@ -32,6 +32,7 @@ import {
 // D121 O6: the pre-O6 (legacy) names are today's network aliases: the claim mapping and the evidence match them.
 import { instanceAlias as containerName, sidecarAlias as sidecarContainerName } from './names.js';
 import { RuntimeOwnershipError } from '../types.js';
+import type { RespawnEntry } from '../respawn.js';
 import { containerGc, type GcDockerCli } from './gc.js';
 import { acceptMigration, migrationStatus } from './migration.js';
 
@@ -839,8 +840,9 @@ export function persistedEvidence(dataDir: string, fs: PersistedEvidenceFs = nod
   if (Array.isArray(pool)) for (const id of pool) add(id, 'warm-pool');
   const poolHomes = json('aura/warm-pool-homes.json');
   if (poolHomes && typeof poolHomes === 'object' && !Array.isArray(poolHomes)) for (const id of Object.keys(poolHomes)) add(id, 'warm-pool');
-  const respawn = json('aura/runtime-respawn.json') as { entries?: Array<{ instanceId?: unknown }> } | null;
-  for (const e of respawn?.entries ?? []) add(e?.instanceId, 'respawn-record');
+  // The kernel's restart record (runtimes/respawn.ts RespawnEntry) names the instance `formerInstanceId`.
+  const respawn = json('aura/runtime-respawn.json') as { entries?: Array<Partial<Record<keyof RespawnEntry, unknown>>> } | null;
+  for (const e of Array.isArray(respawn?.entries) ? respawn.entries : []) add(e?.formerInstanceId, 'respawn-record');
   const userIds = fs.readdir(`${root}/aura/home`).filter((u) => PERSISTED_ID.test(u)).sort();
   const instanceIds = [...sources.keys()].sort();
   return { instanceIds, userIds, instanceSources: Object.fromEntries(instanceIds.map((id) => [id, [...sources.get(id)!].sort()])) };

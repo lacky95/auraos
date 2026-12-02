@@ -488,7 +488,11 @@ export function releaseHold(dataRoot) {
  * `resumed` with a `readyAt`. `{ ok, waiting: [...], failed?: reason }`.
  */
 export function health(dataRoot, { since }) {
-  const st = readJson(join(dataRoot, BOOT_STATUS));
+  return healthFromStatus(readJson(join(dataRoot, BOOT_STATUS)), { since });
+}
+
+/** The verdict from the kernel's boot status (aura/boot/status.json) itself: also for a caller that reads it another way. */
+export function healthFromStatus(st, { since } = {}) {
   if (!st) return { ok: false, waiting: ['status.json'] };
   if (since && (!st.startedAt || st.startedAt < since)) return { ok: false, waiting: ['a boot after the switch'] };
   if (st.error) return { ok: false, waiting: [], failed: `the kernel boot failed: ${String(st.error).slice(0, 300)}` };
