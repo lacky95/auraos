@@ -114,7 +114,7 @@ test('live layout (ADI 3 provider): the hanging window keeps its full rect and i
 // ---- ADI 3: native window events ----------------------------------------------------------
 
 type Launch = import('../src/lib/presentation/devLauncher.ts').DevLaunch;
-function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch }) {
+function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch; startedBy?: 'runtime' }) {
   resetDom(`<div id="dynamic-layout"><div id="slot" class="app-slot" data-view-id="v1" style="z-index: 11">
     <div id="chrome"></div><div id="body" class="slot-body" data-native-body="1"></div></div></div>`);
   const slot = dom.document.getElementById('slot') as unknown as HTMLElement;
@@ -127,7 +127,7 @@ function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string 
   };
   const host = fakeHost(opts.answer);
   const log: unknown[][] = [];
-  const views = [{ id: 'a#1', app: 'calc', slot }];
+  const views: Array<{ id: string; app: string; slot: HTMLElement; startedBy?: 'runtime' }> = [{ id: 'a#1', app: 'calc', slot, ...(opts.startedBy ? { startedBy: opts.startedBy } : {}) }];
   const existing = new Set(['a#1', ...(opts.existing ?? [])]);
   const state = new Map<string, { maximized: boolean; fullscreen: boolean }>();
   let nextId = 2;
@@ -258,5 +258,20 @@ test('dev launcher: a failed launch still shows its error', async () => {
   await tick(); await tick();
   assert.deepEqual(f.log.filter((e) => e[0] === 'notRunning'), [['notRunning', 'a#1', 'no such app']]);
   assert.deepEqual(f.log.filter((e) => e[0] === 'ended'), []);
+  delete w.auraNativeQuery;
+});
+
+// ---- remote ARI runtime: the kernel started the window ---------------------------------
+
+test('runtime-started activity (remote ARI runtime): never dev-launched; its window is taken when it maps', async () => {
+  const f = windowsFixture({ windows: true, startedBy: 'runtime' });
+  await settle();
+  await tick(); await tick();
+  assert.deepEqual(f.launches, [], 'the kernel started it: no development launch');
+  assert.deepEqual(f.log.filter((e) => e[0] === 'notRunning'), [], 'no error while it starts');
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  await tick();
+  assert.ok(f.log.some((e) => e[0] === 'mapped' && e[1] === 'a#1'));
+  assert.deepEqual(f.launches, []);
   delete w.auraNativeQuery;
 });

@@ -60,6 +60,14 @@ export interface NativeViewRef {
   id: string;
   /** The manifest's `nativeApp`. */
   app: string;
+  /**
+   * `runtime`: the app runs on a remote ARI runtime, so the kernel started
+   * its window for this activity (ADR 0053 of the native host; the provider
+   * launches it under the activity id). The Shell never dev-launches it; it
+   * waits for the window and says so when none comes. Absent: the TEMPORARY
+   * development launcher starts it, as before.
+   */
+  startedBy?: 'runtime';
   /** The slot element, when it exists. */
   slot: HTMLElement | null;
 }
@@ -126,6 +134,9 @@ export const DISCOVERY_DEBOUNCE_MS = 100;
 
 /** The window slots of the activities area (other windows are tracked whole). */
 export const SLOT_SELECTOR = '#dynamic-layout > .app-slot[data-view-id]';
+
+/** How long a runtime-started activity may wait for its window (the provider's own budget is 20 s). */
+export const RUNTIME_START_MS = 25_000;
 
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
@@ -259,7 +270,19 @@ export function startNativePresentation(
     // start nothing while one is being opened (sync runs again afterwards).
     if (opening > 0) plan.launch = [];
     for (const id of plan.launch) {
-      const app = views.find((v) => v.id === id)!.app;
+      const view = views.find((v) => v.id === id)!;
+      if (view.startedBy === 'runtime') {
+        // The kernel's runtime started it: only wait for its window.
+        launched.add(id);
+        setTimeout(() => {
+          if (mapped.has(id) || !launched.has(id) || !host.activityExists(id)) return;
+          launched.delete(id);
+          failed.add(id);
+          host.notRunning(id, 'native application did not start');
+        }, RUNTIME_START_MS);
+        continue;
+      }
+      const app = view.app;
       if (!launch) { failed.add(id); host.notRunning(id, 'native application not running'); continue; }
       launched.add(id);
       void launch(id, app).then((outcome) => {

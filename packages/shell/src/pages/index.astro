@@ -1481,6 +1481,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   let nativePresentation: NativePresentation | null = null;
   /** appId → the manifest's nativeApp (null: a web app). Only filled while presentation is active. */
   const nativeAppOfApp = new Map<string, string | null | 'pending'>();
+  /** appId → the manifest's `sandbox` (runtime id), and the runtimes that start native windows themselves (remote ARI). */
+  const sandboxOfApp = new Map<string, string>();
+  const remoteRuntimeIds = new Set<string>();
   function nativeAppOf(v: AppView): string | null {
     if (!nativePresentation || !v.activityId) return null;
     const known = nativeAppOfApp.get(v.appId);
@@ -1488,8 +1491,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       nativeAppOfApp.set(v.appId, 'pending');
       fetch(`/api/apps/${encodeURIComponent(v.appId)}/status`)
         .then((r) => r.json())
-        .then((d: { manifest?: { nativeApp?: unknown } }) => {
+        .then((d: { manifest?: { nativeApp?: unknown; sandbox?: unknown } }) => {
           const app = typeof d.manifest?.nativeApp === 'string' ? d.manifest.nativeApp : null;
+          if (typeof d.manifest?.sandbox === 'string') sandboxOfApp.set(v.appId, d.manifest.sandbox);
           nativeAppOfApp.set(v.appId, app);
           if (app) renderLayout();
         })
@@ -1587,18 +1591,27 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const support = nativeConnectors.presentationSupport(found.adi);
     if (found.adi.status !== 'available' || !support.scene) return;
     const target = found.adi.describe.target.id;
+    // Native apps on a remote ARI runtime are started by the kernel (the runtime
+    // launches the window under the activity id): never through the dev launcher.
+    // Unknown runtimes (no owner view, an error): the dev launcher as before.
+    try {
+      const rt = await (await fetch('/api/admin/runtimes')).json() as { runtimes?: Array<{ id?: unknown; capabilities?: { network?: unknown } }> };
+      for (const r of rt.runtimes ?? []) if (typeof r.id === 'string' && r.capabilities?.network === 'remote') remoteRuntimeIds.add(r.id);
+    } catch { /* none known */ }
     // Learn which installed apps are native before the first native render.
     try {
-      const apps = await (await fetch('/api/apps')).json() as Array<{ manifest?: { id?: string; nativeApp?: unknown } }>;
+      const apps = await (await fetch('/api/apps')).json() as Array<{ manifest?: { id?: string; nativeApp?: unknown; sandbox?: unknown } }>;
       for (const a of apps) {
         if (a.manifest?.id) nativeAppOfApp.set(a.manifest.id, typeof a.manifest.nativeApp === 'string' ? a.manifest.nativeApp : null);
+        if (a.manifest?.id && typeof a.manifest.sandbox === 'string') sandboxOfApp.set(a.manifest.id, a.manifest.sandbox);
       }
     } catch { /* looked up per app on first render instead */ }
     nativePresentation = startNativePresentation(target, {
       nativeViews: () => views.flatMap((v) => {
         const app = nativeAppOf(v);
         if (!app || !v.activityId) return [];
-        return [{ id: v.activityId, app, slot: layoutHost.slotOf(v.viewId) }];
+        const startedBy = remoteRuntimeIds.has(sandboxOfApp.get(v.appId) ?? '') ? { startedBy: 'runtime' as const } : {};
+        return [{ id: v.activityId, app, slot: layoutHost.slotOf(v.viewId), ...startedBy }];
       }),
       activityExists: (id) => views.some((v) => v.activityId === id),
       mapped: (id, title) => {
