@@ -260,7 +260,7 @@ export class AppManager {
   async init(): Promise<void> {
     this.lifecycle.ensureAppsDir();
     await this.catalog.hydrateEnabledState();
-    // 5b RS: what ran on a non-surviving runtime when the previous kernel ended, read before anything changes it.
+    // 5b RS: what ran when the previous kernel ended, read before anything changes it.
     const respawn = this.lifecycle.readRespawn();
     this.builds.healToolchainShims();
     // D80: probe idmapped binds in the background (never holds boot); false until it passes.

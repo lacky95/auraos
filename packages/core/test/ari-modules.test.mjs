@@ -1,7 +1,7 @@
 // Phase 5b CR, PR, RS: the built-in runtime modules and the kernel parts that
 // now go through them. Adoption, sessions, workloads, usage and tools reach a
 // runtime through its capability groups (never the container runner); the
-// PRoot module's actions; the kernel PRoot respawn record.
+// PRoot module's actions; the kernel respawn record.
 // Run via: node tools/run-tests.mjs --only=core
 
 import { test } from 'node:test';
@@ -144,14 +144,15 @@ test('PR: baseInstall runs argv on the host it is handed: chroot, verified apt, 
 
 // ── RS: the kernel respawn ─────────────────────────────────────────────────
 
-test('RS: the record keeps running non-surviving instances only (no pool, preview, service/autoStart, crashed or stopped)', () => {
+test('RS: the record keeps every running instance, container ones marked adoptable (no pool, preview, service/autoStart, crashed or stopped)', () => {
   const c = (id, extra = {}) => ({ instanceId: id, appId: id.replace(/-\d+$/, ''), state: 'resumed', survives: false, startedByKernel: false, ...extra });
   const entries = respawnEntries([
     c('io.p.a-1', { owner: 'u2' }), c('io.p.a-2', { state: 'paused' }), c('io.c.b-1', { survives: true }), c('io.p.pool-1', { inPool: true }),
     c('io.p.prev-1', { preview: { workspace: 'w' } }), c('io.p.svc-1', { startedByKernel: true }), c('io.p.err-1', { state: 'error' }),
-    c('io.p.stop-1', { state: 'destroyed' }),
+    c('io.p.stop-1', { state: 'destroyed' }), c('io.c.pool-1', { survives: true, inPool: true }), c('io.c.auto-1', { survives: true, startedByKernel: true }),
   ], (appId) => `inst-${appId}`);
   assert.deepEqual(entries, [
+    { installationId: 'inst-io.c.b', appId: 'io.c.b', formerInstanceId: 'io.c.b-1', state: 'resumed', adoptable: true },
     { installationId: 'inst-io.p.a', appId: 'io.p.a', formerInstanceId: 'io.p.a-1', state: 'resumed', owner: 'u2' },
     { installationId: 'inst-io.p.a', appId: 'io.p.a', formerInstanceId: 'io.p.a-2', state: 'paused' },
   ]);
@@ -160,10 +161,11 @@ test('RS: the record keeps running non-surviving instances only (no pool, previe
 test('RS: the record round-trips; a missing or malformed one means nothing to respawn', () => {
   const dir = mkdtempSync(join(TMP, 'rec-'));
   assert.deepEqual(readRespawnRecord(dir), { v: 1, entries: [] });
-  const rec = { v: 1, entries: [{ installationId: 'i', appId: 'a', formerInstanceId: 'a-1', state: 'resumed' }] };
+  const rec = { v: 1, entries: [{ installationId: 'i', appId: 'a', formerInstanceId: 'a-1', state: 'resumed' },
+    { installationId: 'j', appId: 'c', formerInstanceId: 'c', state: 'resumed', adoptable: true }] };
   assert.equal(writeRespawnRecord(dir, rec), true);
   assert.deepEqual(readRespawnRecord(dir), rec);
-  writeFileSync(respawnFile(dir), '{"v":1,"entries":[{"appId":1}]}');
+  writeFileSync(respawnFile(dir), '{"v":1,"entries":[{"appId":1},{"installationId":null,"appId":"c","formerInstanceId":"c","state":"resumed","adoptable":"yes"}]}');
   assert.deepEqual(readRespawnRecord(dir).entries, []);
 });
 
@@ -191,6 +193,93 @@ test('RS: init respawns through the normal start, emits app:respawned once, maps
   } finally { OsEventBus.off?.('app:respawned', on); }
   assert.deepEqual(starts, [['io.p.a', { userId: 'u2' }]], 'only the plain app, as its owner (C8)');
   assert.deepEqual(events, [{ from: 'io.p.a-1', to: 'io.p.a-7', appId: 'io.p.a' }]);
+});
+
+const respawnMgr = (manifests) => {
+  const mgr = mgrOf();
+  mgr.registry.getById = (id) => manifests[id];
+  mgr.isEnabled = mgr.lifecycle.isEnabled = () => true;
+  mgr.installationIdOf = mgr.lifecycle.installationIdOf = async (appId) => `inst-${appId}`;
+  return mgr;
+};
+const adoptedInst = (instanceId, appId) => ({ instanceId, appId, sandbox: 'container', state: 'resumed' });
+
+test('RS: after a host or Docker restart (the container is gone) a container instance is started again, once', async () => {
+  const mgr = respawnMgr({ 'io.c.proj': { id: 'io.c.proj', sandbox: 'container' }, 'io.c.term': { id: 'io.c.term', sandbox: 'container', instanceMode: 'multi' } });
+  const starts = [];
+  let n = 0;
+  // A fresh boot allocates from 1 again: the second entry's former id is the first one's new id (no re-adoption).
+  mgr.start = mgr.lifecycle.start = async (appId, as) => {
+    starts.push([appId, as]);
+    const id = appId === 'io.c.term' ? `${appId}-${++n}` : appId;
+    mgr.lifecycle.instances.set(id, adoptedInst(id, appId));
+    return id;
+  };
+  const events = [];
+  const on = (e) => events.push(e);
+  OsEventBus.on('app:respawned', on);
+  try {
+    mgr.lifecycle['respawnFromRecord']([
+      { installationId: 'inst-io.c.proj', appId: 'io.c.proj', formerInstanceId: 'io.c.proj', state: 'resumed', adoptable: true },
+      { installationId: 'inst-io.c.term', appId: 'io.c.term', formerInstanceId: 'io.c.term-2', state: 'resumed', adoptable: true },
+      { installationId: 'inst-io.c.term', appId: 'io.c.term', formerInstanceId: 'io.c.term-1', state: 'resumed', owner: 'u2', adoptable: true },
+    ]);
+    assert.equal(await mgr.respawnedInstance('io.c.proj'), 'io.c.proj');
+    assert.equal(await mgr.respawnedInstance('io.c.term-2'), 'io.c.term-1');
+    assert.equal(await mgr.respawnedInstance('io.c.term-1'), 'io.c.term-2', 'its former id was taken by this respawn, not re-adopted');
+  } finally { OsEventBus.off?.('app:respawned', on); }
+  assert.deepEqual(starts, [['io.c.proj', {}], ['io.c.term', {}], ['io.c.term', { userId: 'u2' }]], 'one start each, as its owner (C8)');
+  assert.equal(events.length, 3);
+});
+
+test('RS (D77): after a kernel restart a re-adopted container instance is not started again (no duplicate, no app:respawned)', async () => {
+  const mgr = respawnMgr({ 'io.c.term': { id: 'io.c.term', sandbox: 'container', instanceMode: 'multi' } });
+  mgr.lifecycle.instances.set('io.c.term-3', adoptedInst('io.c.term-3', 'io.c.term'));
+  const starts = [];
+  mgr.start = mgr.lifecycle.start = async (appId) => { starts.push(appId); return `${appId}-9`; };
+  const events = [];
+  const on = (e) => events.push(e);
+  OsEventBus.on('app:respawned', on);
+  try {
+    mgr.lifecycle['respawnFromRecord']([
+      { installationId: 'inst-io.c.term', appId: 'io.c.term', formerInstanceId: 'io.c.term-3', state: 'resumed', adoptable: true },
+    ]);
+    assert.equal(await mgr.respawnedInstance('io.c.term-3'), null, 'the window keeps its adopted instance');
+  } finally { OsEventBus.off?.('app:respawned', on); }
+  assert.deepEqual([starts, events], [[], []]);
+});
+
+test('RS: a container entry waits for the survivors: adoption retried first; still unknown, it is skipped (never run twice)', async () => {
+  const mgr = respawnMgr({ 'io.c.a': { id: 'io.c.a', sandbox: 'container' }, 'io.c.b': { id: 'io.c.b', sandbox: 'container' }, 'io.p.c': { id: 'io.p.c' } });
+  const starts = [];
+  mgr.start = mgr.lifecycle.start = async (appId) => { starts.push(appId); return appId; };
+  // The retry finds io.c.a still running (adopted): nothing to start for it.
+  mgr.lifecycle.adoptionPending = true;
+  mgr.lifecycle['retryAdoption'] = async () => { mgr.lifecycle.instances.set('io.c.a', adoptedInst('io.c.a', 'io.c.a')); mgr.lifecycle.adoptionPending = false; };
+  mgr.lifecycle['respawnFromRecord']([{ installationId: 'inst-io.c.a', appId: 'io.c.a', formerInstanceId: 'io.c.a', state: 'resumed', adoptable: true }]);
+  assert.equal(await mgr.respawnedInstance('io.c.a'), null);
+  // The retry fails: the container entry is skipped, a PRoot entry is not held up.
+  mgr.lifecycle.adoptionPending = true;
+  mgr.lifecycle['retryAdoption'] = async () => {};
+  mgr.lifecycle['respawnFromRecord']([
+    { installationId: 'inst-io.c.b', appId: 'io.c.b', formerInstanceId: 'io.c.b', state: 'resumed', adoptable: true },
+    { installationId: 'inst-io.p.c', appId: 'io.p.c', formerInstanceId: 'io.p.c', state: 'resumed' },
+  ]);
+  assert.equal(await mgr.respawnedInstance('io.c.b'), null);
+  assert.equal(await mgr.respawnedInstance('io.p.c'), 'io.p.c');
+  assert.deepEqual(starts, ['io.p.c']);
+});
+
+test('RS: an instance the user stopped leaves the record (stays stopped); a running container instance is in it', async () => {
+  const mgr = respawnMgr({ 'io.c.proj': { id: 'io.c.proj', sandbox: 'container' }, 'io.c.exc': { id: 'io.c.exc', sandbox: 'container' } });
+  mgr.lifecycle['respawnFromRecord']([]);
+  mgr.lifecycle.instances.set('io.c.proj', adoptedInst('io.c.proj', 'io.c.proj'));
+  mgr.lifecycle.instances.set('io.c.exc', adoptedInst('io.c.exc', 'io.c.exc'));
+  await mgr.lifecycle['writeRespawn']();
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries.map((e) => [e.formerInstanceId, e.adoptable]), [['io.c.exc', true], ['io.c.proj', true]]);
+  mgr.lifecycle.instances.delete('io.c.exc'); // stopped: its record is dropped (dropRecord), then the respawn record is rewritten
+  await mgr.lifecycle['writeRespawn']();
+  assert.deepEqual(readRespawnRecord(mgr.getDataDir()).entries.map((e) => e.formerInstanceId), ['io.c.proj']);
 });
 
 test('RS (M5): a shutdown announced without restoring empties the record; one with restoring keeps it', async () => {

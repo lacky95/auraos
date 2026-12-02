@@ -595,7 +595,7 @@ export class LifecycleEngine {
     mkdirSync(join(this.dataDir, 'apps'), { recursive: true });
   }
 
-  /** 5b RS: what ran on a non-surviving runtime when the previous kernel ended, read before anything changes it. */
+  /** 5b RS: what ran when the previous kernel ended, read before anything changes it. */
   readRespawn(): readonly RespawnEntry[] {
     return readRespawnRecord(this.dataDir).entries;
   }
@@ -702,10 +702,12 @@ export class LifecycleEngine {
       await this.claimHostSlot(inst.appId, inst.instanceId);
     }
   }
-  // ─── 5b RS: the kernel respawn of non-surviving runtimes (runtimes/respawn.ts) ──
+  // ─── 5b RS: the kernel respawn of what ran (runtimes/respawn.ts) ──
 
   /** Former instance id → the respawn of it (resolves to the new id, or null when it failed or was not one). */
   private readonly respawns = new Map<string, Promise<string | null>>();
+  /** The instances this boot's respawn started: a later entry's former id may be one of them, which is no re-adoption. */
+  private readonly respawnStarted = new Set<string>();
   /** Writes start once init has read the previous record and started the respawns. */
   private respawnArmed = false;
   private respawnFrozenUntil = 0;
@@ -743,6 +745,7 @@ export class LifecycleEngine {
         try {
           to = await this.respawnOne(e);
           if (to) {
+            this.respawnStarted.add(to);
             console.log(`[AppManager] respawned ${e.formerInstanceId} as ${to} (${e.appId})`);
             OsEventBus.emit('app:respawned', { from: e.formerInstanceId, to, appId: e.appId });
           }
@@ -760,6 +763,16 @@ export class LifecycleEngine {
     if (!manifest || !this.isEnabled(e.appId) || this.skipBlocked(manifest, 'respawn')) return null;
     if (manifest.componentType === 'service' || manifest.autoStart) return null; // started by init anyway
     if (e.installationId && (await this.installationIdOf(e.appId)) !== e.installationId) return null; // reinstalled
+    if (e.adoptable) {
+      // D77: a kernel restart leaves it running and adoption took it back; a host or Docker restart removed it.
+      // Only once the survivors are known: a start while they are not could run it twice.
+      if (this.adoptionPending) await this.retryAdoption();
+      if (this.adoptionPending) {
+        console.warn(`[AppManager] respawn of ${e.formerInstanceId} (${e.appId}) skipped: the survivors of the last shell are unknown (adoption scan failed)`);
+        return null;
+      }
+      if (this.instances.has(e.formerInstanceId) && !this.respawnStarted.has(e.formerInstanceId)) return null; // re-adopted
+    }
     return this.start(e.appId, e.owner ? { userId: e.owner } : {});
   }
 
@@ -786,7 +799,8 @@ export class LifecycleEngine {
       };
     });
     for (const c of cands) {
-      if (c.survives === false && !this.respawnInstallations.has(c.appId)) this.respawnInstallations.set(c.appId, await this.installationIdOf(c.appId));
+      if (c.inPool || c.preview || c.startedByKernel) continue;
+      if (!this.respawnInstallations.has(c.appId)) this.respawnInstallations.set(c.appId, await this.installationIdOf(c.appId));
     }
     const record = { v: 1 as const, entries: respawnEntries(cands, (appId) => this.respawnInstallations.get(appId) ?? null) };
     const text = JSON.stringify(record);
