@@ -75,6 +75,7 @@ import { assertReleaseId, layout, newJobId } from './layout.mjs';
 import { LockError, acquireLock } from './lock.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { run as runProc } from './proc.mjs';
+import { BOOT_STATUS, healthFromStatus } from './activate.mjs';
 
 export const MIGRATION_KIND = 'd121-switch';
 /** Relative to a data root (legacy: the journal; new: its mirror, the report, the kernel's acceptance record). */
@@ -208,8 +209,6 @@ export function planFrom(inventory, ctx) {
       containerName, renameLegacyShell: containerName !== null && containerName === shell.name,
       // Developer: the checkout's .env keeps its other keys (D117.6/7 AURA_BIND, …); only the identity is written.
       env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
-      // Where the new shell's release tooling is (activate.mjs health): the image's /os, or the checkout's.
-      osRoot: dev ? '/workspace/os' : '/os',
       ...(dev ? { commit: ctx.releaseRecord.commit } : {}),
     },
     volumes, workloads,
@@ -345,9 +344,15 @@ const running = (ins) => ins?.State?.Running === true;
 const findNewShell = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`, '--filter', 'label=com.docker.compose.service=aura-os']), 'listing the new shell').trim().split('\n').filter(Boolean)[0] ?? null;
 const ownedContainers = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos']), 'listing owned containers').trim().split('\n').filter(Boolean);
 
+// The new kernel's health: its boot status read with `cat` (any image has it), judged by the updater's own rule
+// (activate.mjs healthFromStatus). Executing the target's activate.mjs inside the new shell never answered on a
+// Developer shell (vm2 run 20261202-054926-vm2: the kernel was ready, the probe timed out).
 async function healthOf(ops, plan, shellId, since) {
-  const r = await ops.docker(['exec', shellId, 'node', `${plan.target.osRoot ?? '/os'}/release/activate.mjs`, 'health', '--data', '/data', ...(since ? ['--since', since] : [])], { timeoutMs: 60_000 });
-  try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return { ok: false, waiting: ['the new kernel'] }; }
+  const r = await ops.docker(['exec', shellId, 'cat', `/data/${BOOT_STATUS}`], { timeoutMs: 60_000 });
+  if (r.status !== 0) return { ok: false, waiting: ['status.json'] };
+  let st = null;
+  try { st = JSON.parse(r.stdout); } catch { return { ok: false, waiting: ['status.json (unreadable)'] }; }
+  return healthFromStatus(st, { since });
 }
 
 // ── the steps (StepDef: capture once, idempotent apply/revert) ───────────────
@@ -379,6 +384,19 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
   const git = async (args, owner) => ops.git(plan.legacy.checkout, args, owner);
   const gitOut = async (args, owner) => must(await git(args, owner), `git ${args[0]}`).trim();
   const tracked = async (owner) => gitOut(['status', '--porcelain', '--untracked-files=no'], owner);
+  // R-a: the new shell is stopped first (it would recreate them), then every workload this installation created since
+  // the job began is removed by id (the legacy code would otherwise adopt them by prefix). Also first-boot's revert: a
+  // new kernel that failed its health wait may already have started workloads (vm2 run 20261202-062612-vm2).
+  const removeNewWorkloads = async () => {
+    const before = new Set(pre('quiesce')?.ownedBefore ?? []);
+    const shell = await findNewShell(ops, plan);
+    if (shell && shell !== plan.legacy.shell.id) await ops.docker(['stop', '-t', '60', shell], { timeoutMs: 120_000 });
+    for (const id of await ownedContainers(ops, plan)) {
+      if (before.has(id) || id === shell || id === plan.legacy.shell.id) continue;
+      const kind = (await inspect(ops, 'container', id))?.Config?.Labels?.['aura.kind'];
+      if (WORKLOAD_KINDS.has(kind)) must(await ops.docker(['rm', '-f', id]), `removing ${id.slice(0, 12)}`);
+    }
+  };
   const defs = [
     {
       id: 'quiesce',
@@ -596,6 +614,7 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         return { shellId: id, legacyAside: plan.target.renameLegacyShell ? legacyAside : null };
       },
       revert: async (p, post) => {
+        await removeNewWorkloads();
         const id = post?.shellId ?? await findNewShell(ops, plan);
         if (id && id !== plan.legacy.shell.id) {
           await ops.docker(['stop', '-t', '60', id], { timeoutMs: 120_000 });
@@ -607,7 +626,9 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           // The compose project's networks the job's `up` made (`<project>_default` carries no ownership label).
           const had = new Set(p.projectNetworks ?? []);
           for (const n of must(await ops.docker(['network', 'ls', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`]), 'listing the project networks').trim().split('\n').filter(Boolean)) {
-            if (!had.has(n) && n !== plan.target.network) must(await ops.docker(['network', 'rm', n]), `removing the project network ${n.slice(0, 12)}`);
+            // Best effort: a leftover network never blocks the legacy installation's return (R-a must finish); the
+            // e2e check lists any that stays.
+            if (!had.has(n) && n !== plan.target.network) { const r = await ops.docker(['network', 'rm', n]); if (r.status !== 0) console.error(`migrate-d121: R-a left the project network ${n.slice(0, 12)}: ${(r.stderr || r.stdout).trim().slice(0, 200)}`); }
           }
         }
         if (!p.networkExisted) {
@@ -643,18 +664,7 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         if (legacyRunning.length) throw new Error(`legacy workloads run again: ${legacyRunning.map((x) => x.slice(0, 12)).join(', ')}`);
         return { recreated: Object.fromEntries(Object.keys(p.expected).map((k) => [k, got.have[k] ?? []])) };
       },
-      revert: async () => {
-        // R-a: the new shell is stopped first (it would recreate them), then every workload this installation
-        // created since the job began is removed by id; the legacy code would otherwise adopt them by prefix.
-        const before = new Set(pre('quiesce')?.ownedBefore ?? []);
-        const shell = await findNewShell(ops, plan);
-        if (shell && shell !== plan.legacy.shell.id) await ops.docker(['stop', '-t', '60', shell], { timeoutMs: 120_000 });
-        for (const id of await ownedContainers(ops, plan)) {
-          if (before.has(id) || id === shell || id === plan.legacy.shell.id) continue;
-          const kind = (await inspect(ops, 'container', id))?.Config?.Labels?.['aura.kind'];
-          if (WORKLOAD_KINDS.has(kind)) must(await ops.docker(['rm', '-f', id]), `removing ${id.slice(0, 12)}`);
-        }
-      },
+      revert: async () => { await removeNewWorkloads(); },
     },
   ];
   return stepsOf(plan).map((sid) => defs.find((d) => d.id === sid));
