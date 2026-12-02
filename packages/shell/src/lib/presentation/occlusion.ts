@@ -199,6 +199,39 @@ export function discoverAbove(
 }
 
 /**
+ * DISCOVERY for a native activity's children drawn outside its body (ADI 4
+ * window hierarchy: dialogs and popups, `rects` in client px): the elements
+ * painted above the owner slot there. There is no body under those points,
+ * so an element is a candidate when it is stacked above the owner slot
+ * (`isAbove`, i.e. compareStacking), is not part of the owner slot or one
+ * of its ancestors, not inside another window slot (slots are tracked
+ * whole) and not a backdrop. Widened like body hits.
+ */
+export function discoverAboveRects(
+  owner: Element, rects: readonly Rect[], env: OcclusionEnv,
+  isAbove: (el: Element) => boolean, slots: readonly Element[] = [],
+): Element[] {
+  const found = new Set<Element>();
+  const inSlot = (el: Element) => slots.some((s) => s.contains(el));
+  const vp = env.viewport();
+  for (const r of rects) {
+    // Only what the page can paint: the part inside the viewport.
+    const x0 = Math.max(0, r.x), y0 = Math.max(0, r.y);
+    const x1 = Math.min(vp.width, r.x + r.width), y1 = Math.min(vp.height, r.y + r.height);
+    if (x1 <= x0 || y1 <= y0) continue;
+    const box = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+    for (const [x, y] of samplePoints(box, sampleStep(box.width, box.height))) {
+      for (const el of env.hitTest(x, y)) {
+        if (owner.contains(el) || el.contains(owner) || inSlot(el) || isBackdrop(el, env)) continue;
+        if (!isAbove(el)) continue;
+        found.add(widen(el, owner, x, y, env));
+      }
+    }
+  }
+  return [...found];
+}
+
+/**
  * Discovery plus the current geometry, in one call (tests, one-off use):
  * rects of the candidates that currently intersect `bodyRect`, unclipped.
  */

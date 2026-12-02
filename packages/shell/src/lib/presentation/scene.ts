@@ -20,6 +20,18 @@
  * native content moves out with its window; an ADI 2 provider gets the shown
  * part as the rect (its content shrinks to it). Patches are always clipped
  * to the shown part.
+ *
+ * Window hierarchy (ADI 4 `presentation.hierarchy`, Aura Native ADR 0076):
+ * a native activity's dialogs and popups (`child-surfaces`) may be drawn
+ * outside its body. Dialogs belong to the activity's z band: whatever the
+ * Shell paints above the activity (other slots stacked above it, overlays)
+ * is patched over them as over the body. Popups (menus, tooltips) are drawn
+ * by the provider above every native surface, cut only by patches stacked
+ * above their own activity: overlays (dock, top bar, Shell menus) stay above
+ * them, but the parts of window slots (and of an activity's own grips) under
+ * any popup are not patched, so a menu crossing a neighbouring activity is
+ * not holed by that activity's frame. Own chrome is never patched over the
+ * activity's own children.
  */
 import type { AdiRect, AdiScene, AdiScenePatch, AdiSceneSurface } from '@aura/core/adi';
 
@@ -33,8 +45,17 @@ export interface NativeSlotMeasure {
   body: Rect | null;
   /** The full, unclipped body when it differs from `body` (partly clipped). */
   full?: Rect;
-  /** Rects of Shell elements painted above this body (unclipped). */
+  /** Rects of Shell elements painted above this body (unclipped). With children: overlays only. */
   above: Rect[];
+  // ---- window hierarchy (ADI 4), set only when the provider reports children ----
+  /** Other window slots stacked above this one (never patched under a popup). */
+  slotsAbove?: Rect[];
+  /** The slot's own elements over its body that stay (grips; never over children or popups). */
+  ownAbove?: Rect[];
+  /** Where this activity's dialogs are drawn (part of its native area). */
+  dialogs?: Rect[];
+  /** Where this activity's popups are drawn (above every native surface). */
+  popups?: Rect[];
 }
 
 export function intersect(a: Rect, b: Rect): Rect | null {
@@ -102,6 +123,58 @@ export function clipAll(rects: Rect[], body: Rect): Rect[] {
   return out;
 }
 
+/** `r` minus the union of `holes`, as disjoint non-empty rects. */
+export function subtractRects(r: Rect, holes: readonly Rect[]): Rect[] {
+  let parts: Rect[] = r.width > 0 && r.height > 0 ? [r] : [];
+  for (const h of holes) {
+    const next: Rect[] = [];
+    for (const p of parts) {
+      const i = intersect(p, h);
+      if (!i) { next.push(p); continue; }
+      const pr = p.x + p.width, pb = p.y + p.height, ir = i.x + i.width, ib = i.y + i.height;
+      for (const q of [
+        { x: p.x, y: p.y, width: p.width, height: i.y - p.y },            // above
+        { x: p.x, y: ib, width: p.width, height: pb - ib },                // below
+        { x: p.x, y: i.y, width: i.x - p.x, height: i.height },            // left
+        { x: ir, y: i.y, width: pr - ir, height: i.height },               // right
+      ]) if (q.width > 0 && q.height > 0) next.push(q);
+    }
+    parts = next;
+  }
+  return parts;
+}
+
+/** Every piece of `rects` inside one of `areas` (deduplicated like `clipAll`). */
+export function clipToAreas(rects: readonly Rect[], areas: readonly Rect[]): Rect[] {
+  const pieces: Rect[] = [];
+  for (const a of areas) pieces.push(...clipAll([...rects], a));
+  return dedupe(pieces);
+}
+
+function dedupe(rects: Rect[]): Rect[] {
+  const sorted = [...rects].sort((a, b) => b.width * b.height - a.width * a.height);
+  const out: Rect[] = [];
+  for (const r of sorted) if (!out.some((k) => contains(k, r))) out.push(r);
+  return out;
+}
+
+/** True when a measure carries window-hierarchy data (ADI 4). */
+function hasHierarchy(n: NativeSlotMeasure): boolean {
+  return n.slotsAbove !== undefined || n.ownAbove !== undefined || n.dialogs !== undefined || n.popups !== undefined;
+}
+
+/** The patch rects of one visible native with hierarchy data (see the module comment). */
+function hierarchyPatches(n: NativeSlotMeasure, body: Rect, allPopups: readonly Rect[]): Rect[] {
+  const dialogs = n.dialogs ?? [];
+  const native = [body, ...dialogs];
+  const out = [
+    ...clipToAreas(n.above, [...native, ...(n.popups ?? [])]),
+    ...clipToAreas(n.slotsAbove ?? [], native).flatMap((r) => subtractRects(r, allPopups)),
+    ...clipToAreas(n.ownAbove ?? [], [body]).flatMap((r) => subtractRects(r, [...dialogs, ...allPopups])),
+  ];
+  return dedupe(out);
+}
+
 export interface SceneOptions {
   /** ADI 3: full rects plus `clip` instead of clipped rects. */
   clip?: boolean;
@@ -114,13 +187,17 @@ export interface SceneOptions {
 export function buildScene(natives: NativeSlotMeasure[], focus: string | null, serial: number, scale: number, opts: SceneOptions = {}): AdiScene {
   const surfaces: AdiSceneSurface[] = [];
   const patches: AdiScenePatch[] = [];
+  const shown = (n: NativeSlotMeasure) => !!n.body && n.body.width > 0 && n.body.height > 0;
+  const allPopups = natives.filter(shown).flatMap((n) => n.popups ?? []);
   natives.forEach((n, i) => {
     const z = 2 * (i + 1);
     const visible = !!n.body && n.body.width > 0 && n.body.height > 0;
     if (!visible) surfaces.push({ id: n.id, rect: { x: 0, y: 0, width: 0, height: 0 }, z: 0, visible });
     else if (opts.clip && n.full) surfaces.push({ id: n.id, rect: n.full, clip: n.body!, z, visible });
     else surfaces.push({ id: n.id, rect: n.body!, z, visible });
-    if (visible) for (const rect of clipAll(n.above, n.body!)) patches.push({ rect, z: z + 1 });
+    if (!visible) return;
+    const rects = hasHierarchy(n) ? hierarchyPatches(n, n.body!, allPopups) : clipAll(n.above, n.body!);
+    for (const rect of rects) patches.push({ rect, z: z + 1 });
   });
   const focused = focus !== null && surfaces.some((s) => s.id === focus && s.visible) ? focus : null;
   return { serial, scale, surfaces, patches, focus: focused };

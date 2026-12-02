@@ -30,7 +30,7 @@
  *   snapGrid      = { x, yl, yr }
  */
 import type { LayoutHost, LayoutRegion, LayoutViewInfo, ShellLayoutStrategy } from '../../types.ts';
-import { clampRect, defaultRect, resizeRect, type Handle, type Rect, type Size, type SizeLimits } from './geometry.ts';
+import { clampRect, defaultRect, nearRect, resizeRect, type Handle, type Rect, type Size, type SizeLimits } from './geometry.ts';
 import {
   dragSplitter, gridForNewSnap, normalizeGrid, rectForZone, restoreOnDragOut, splittersFor,
   splittersForHandle, zoneAt, ZONES, type SnapGrid, type SplitterKey, type Zone,
@@ -521,6 +521,16 @@ export function createFreeWindow(): ShellLayoutStrategy {
         delete el.dataset['fwZone'];
         // The activity's own minimum (size hints) enlarges it as it opens or
         // when the limits change; the stored rect is only rewritten by a gesture.
+        // An activity opened from another one (a native window's opener,
+        // ADI 4) starts next to it, once: the place is stored like a moved one.
+        const opener = !saved && v.openerViewId ? H().slotOf(v.openerViewId) : null;
+        if (opener && opener.dataset['fwPlaced'] === '1' && opener.style.display !== 'none') {
+          const r = clampRect(nearRect(readRect(opener), A), A, v.sizeLimits);
+          writeRect(el, r);
+          el.style.zIndex = String(Math.max(10 + index, zOf(opener) + 1));
+          persist({ [v.viewId]: { ...r, z: zOf(el) } });
+          return;
+        }
         writeRect(el, clampRect(saved ?? defaultRect(index, A), A, v.sizeLimits));
       }
       el.style.zIndex = String(saved?.z ?? 10 + index);

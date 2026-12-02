@@ -35,6 +35,26 @@ export function defaultRect(index: number, area: Size): Rect {
   return { x: 24 + index * 40, y: 24 + index * 40, w: 560, h: 400 };
 }
 
+/** Offset of an activity opened from another one (its opener), so both stay distinguishable. */
+export const OPENER_STEP = 32;
+
+/**
+ * Where an activity opened from another activity (`opener`, e.g. a native
+ * application's new window) goes: one cascade step right and down from the
+ * opener at the opener's size (the default size when the opener is a docked
+ * or tiny box), shifted back up-left when that would push it past the
+ * area's right or bottom edge. Callers clamp the result (clampRect).
+ */
+export function nearRect(opener: Rect, area: Size): Rect {
+  const w = opener.w >= MIN_W ? opener.w : 560;
+  const h = opener.h >= MIN_H ? opener.h : 400;
+  let x = opener.x + OPENER_STEP;
+  let y = opener.y + OPENER_STEP;
+  if (x + w > area.w) x = Math.max(0, opener.x - OPENER_STEP);
+  if (y + h > area.h) y = Math.max(0, opener.y - OPENER_STEP);
+  return { x, y, w, h };
+}
+
 /** Keep an activity reachable: at least EDGE_MARGIN of it inside
  *  horizontally and its title bar inside vertically, never above the top
  *  edge. The size stays within [min, max] (its own limits included) and is

@@ -12,8 +12,8 @@ import assert from 'node:assert/strict';
 import { adiSceneProblem } from '@aura/core/adi';
 import { dom, resetDom } from './dom.ts';
 
-const { buildScene, clipAll, insetForOwnChrome, roundOut, roundNear, sameScene } = await import('../src/lib/presentation/scene.ts');
-const { elementsAbove, isBackdrop, alphaOf, compareStacking, sampleStep } = await import('../src/lib/presentation/occlusion.ts');
+const { buildScene, clipAll, insetForOwnChrome, roundOut, roundNear, sameScene, subtractRects } = await import('../src/lib/presentation/scene.ts');
+const { elementsAbove, isBackdrop, alphaOf, compareStacking, sampleStep, discoverAboveRects } = await import('../src/lib/presentation/occlusion.ts');
 type Env = import('../src/lib/presentation/occlusion.ts').OcclusionEnv;
 type R = { x: number; y: number; width: number; height: number };
 
@@ -188,4 +188,83 @@ test('limitation: an unregistered element smaller than the grid step, between sa
   // The same element on a sample point is found.
   rects.set(dot, { x: step * 3 + step / 2 - 2, y: step * 3 + step / 2 - 2, width: 4, height: 4 });
   assert.equal(elementsAbove(slot, body, bodyRect, env, () => true).others.length, 1);
+});
+
+// ---- ADI 4 window hierarchy: child extents in the scene ----
+
+const area = (rs: R[]) => rs.reduce((s, r) => s + r.width * r.height, 0);
+const covered = (patches: { rect: R }[], x: number, y: number) =>
+  patches.some(({ rect: r }) => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height);
+
+test('subtractRects: disjoint pieces of a rect minus holes', () => {
+  const r = { x: 0, y: 0, width: 100, height: 100 };
+  assert.deepEqual(subtractRects(r, []), [r]);
+  assert.deepEqual(subtractRects(r, [{ x: -10, y: -10, width: 200, height: 200 }]), []);
+  const pieces = subtractRects(r, [{ x: 20, y: 20, width: 10, height: 10 }]);
+  assert.equal(area(pieces), 100 * 100 - 100);
+  assert.deepEqual(subtractRects(r, [{ x: 200, y: 0, width: 5, height: 5 }]), [r]);
+});
+
+test('hierarchy: Shell UI above an activity is patched over its dialog beyond the body (slot above and overlay)', () => {
+  const body = { x: 100, y: 100, width: 600, height: 400 };
+  const dialog = { x: 400, y: 50, width: 500, height: 600 };      // extends right, above and below the body
+  const slotAbove = { x: 800, y: 100, width: 400, height: 300 };  // a window stacked above the activity
+  const dock = { x: 0, y: 620, width: 1280, height: 60 };          // overlay
+  const scene = buildScene([{ id: 'a', body, above: [dock], slotsAbove: [slotAbove], ownAbove: [], dialogs: [dialog], popups: [] }], null, 1, 1);
+  assert.ok(covered(scene.patches, 850, 200), 'the slot above covers the dialog outside the body');
+  assert.ok(covered(scene.patches, 500, 630), 'the dock covers the dialog');
+  assert.ok(!covered(scene.patches, 50, 630), 'nothing patched outside the native area');
+  assert.ok(scene.patches.every((p) => p.z === 3));
+  // Without hierarchy data (older provider): only the body counts.
+  const old = buildScene([{ id: 'a', body, above: [dock, slotAbove] }], null, 1, 1);
+  assert.ok(!covered(old.patches, 850, 200) && !covered(old.patches, 500, 630));
+});
+
+test('hierarchy: popups are not holed by window slots or own grips, but overlays stay above them', () => {
+  const a = { x: 0, y: 0, width: 640, height: 700 };
+  const b = { x: 640, y: 0, width: 640, height: 700 };
+  const menu = { x: 560, y: 40, width: 200, height: 300 };        // a's menu crossing into b
+  const bFrame = { x: 620, y: 0, width: 680, height: 30 };        // b's slot (title bar) over a's area
+  const toast = { x: 700, y: 300, width: 200, height: 80 };       // overlay over the menu
+  const grip = { x: 620, y: 300, width: 20, height: 20 };         // a's own corner grip, under the menu
+  const scene = buildScene([
+    { id: 'a', body: a, above: [], slotsAbove: [bFrame], ownAbove: [grip], dialogs: [], popups: [menu] },
+    { id: 'b', body: b, above: [toast], slotsAbove: [], ownAbove: [], dialogs: [], popups: [] },
+  ], null, 1, 1);
+  const forA = scene.patches.filter((p) => p.z === 3);
+  assert.ok(!covered(forA, 600, 41), 'b\'s frame is not patched over a\'s menu');
+  assert.ok(covered(forA, 630, 10), 'b\'s frame still covers a where there is no menu');
+  assert.ok(!covered(forA, 630, 310), 'a\'s own grip is not patched over its menu');
+  assert.ok(covered(scene.patches.filter((p) => p.z === 5), 750, 320), 'the toast (overlay) stays above the menu');
+});
+
+test('hierarchy: own chrome is never patched over the activity\'s own dialog', () => {
+  const body = { x: 100, y: 100, width: 600, height: 400 };
+  const dialog = { x: 300, y: 200, width: 200, height: 150 };
+  const grip = { x: 680, y: 480, width: 20, height: 20 };
+  const inside = { x: 350, y: 250, width: 20, height: 20 };      // an own element over the dialog
+  const scene = buildScene([{ id: 'a', body, above: [], slotsAbove: [], ownAbove: [grip, inside], dialogs: [dialog], popups: [] }], null, 1, 1);
+  assert.ok(covered(scene.patches, 690, 490), 'grip outside the dialog stays');
+  assert.ok(!covered(scene.patches, 355, 255), 'nothing of its own over the dialog');
+});
+
+test('hierarchy discovery: elements stacked above the slot where a child lies outside the body', () => {
+  resetDom(`<div id="wall"></div><div id="layout"><div id="slot" style="z-index:10"><div id="body"></div></div><div id="other" style="z-index:11"></div></div>
+    <div id="dock" style="z-index:50"><span id="icon"></span></div>`);
+  const [wall, layout, slot, body, other, dock, icon] = pick('wall', 'layout', 'slot', 'body', 'other', 'dock', 'icon');
+  const rects = new Map<Element, R>([
+    [wall, { x: 0, y: 0, width: 1280, height: 800 }], [layout, { x: 0, y: 0, width: 1280, height: 740 }],
+    [slot, { x: 100, y: 100, width: 600, height: 400 }], [body, { x: 100, y: 128, width: 600, height: 372 }],
+    [other, { x: 650, y: 300, width: 300, height: 300 }],
+    [dock, { x: 0, y: 740, width: 1280, height: 60 }], [icon, { x: 300, y: 750, width: 40, height: 40 }],
+  ]);
+  const styles = new Map<Element, Partial<CSSStyleDeclaration>>([
+    [wall, { backgroundColor: 'rgb(1, 1, 1)' }], [dock, { backgroundColor: 'rgb(9, 9, 9)', zIndex: '50' }],
+    [slot, { zIndex: '10' }], [other, { zIndex: '11', backgroundColor: 'rgb(2, 2, 2)' }],
+  ]);
+  const env = fakeEnv([wall, layout, slot, body, other, dock, icon], rects, styles);
+  const isAbove = (el: Element) => compareStacking(el, slot, env) > 0;
+  const dialog = { x: 250, y: 450, width: 500, height: 330 };   // reaches over the dock and the other slot
+  const found = discoverAboveRects(slot, [dialog], env, isAbove, [slot, other]);
+  assert.deepEqual(found, [dock], 'the dock (widened from its icon); not the wallpaper, the layout or another slot');
 });

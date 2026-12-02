@@ -131,3 +131,24 @@ test('budget: a resize gesture (body and own chrome change every frame) stays re
   assert.equal(lastBody!.width, 558 + N - 1 - 5, 'body and edge inset follow the size of this very frame');
   assert.equal(calls / N, 1 + 1 + 2, 'body, the web window above, 2 own elements: rect reads only');
 });
+
+test('per frame with hierarchy (ADI 4): slots, overlays and own grips stay apart; children pass through', () => {
+  const l = layout();
+  const rects = new Map<Element, R>([
+    [l.native, { x: 200, y: 170, width: 560, height: 400 }], [l.body, { x: 201, y: 199, width: 558, height: 370 }],
+    [l.edge, { x: 754, y: 180, width: 6, height: 380 }], [l.grip, { x: 746, y: 555, width: 14, height: 15 }],
+    [l.web, { x: 600, y: 100, width: 400, height: 200 }], [l.slots[2]!, { x: 0, y: 0, width: 800, height: 600 }],
+    [l.overlay, { x: 0, y: 500, width: 300, height: 100 }],
+  ]);
+  const rectOf = (el: Element) => rects.get(el) ?? { x: 0, y: 0, width: 0, height: 0 };
+  const dialog = { x: 300, y: 100, width: 500, height: 600 };
+  const m = measureFrame([{ id: 'n#1', slot: l.native, body: l.body, others: [l.overlay], own: [l.edge, l.grip],
+    children: { dialogs: [dialog], popups: [] } }], l.slots, rectOf);
+  assert.deepEqual(m[0]!.above, [{ x: 0, y: 500, width: 300, height: 100 }]);
+  assert.deepEqual(m[0]!.slotsAbove, [{ x: 600, y: 100, width: 400, height: 200 }]);
+  assert.deepEqual(m[0]!.ownAbove, [{ x: 746, y: 555, width: 13, height: 14 }]);
+  assert.deepEqual(m[0]!.dialogs, [dialog]);
+  const scene = buildScene(m, null, 1, 1);
+  // the web window above also covers the dialog above the body
+  assert.ok(scene.patches.some((p) => p.rect.y < 199 && p.rect.x >= 600));
+});

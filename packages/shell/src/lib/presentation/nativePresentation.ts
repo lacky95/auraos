@@ -42,6 +42,20 @@
  *     window that closes before it is bound closes the new activity again.
  *     Without ADI 3 none of this is sent and old providers behave as before.
  *
+ * ADI 4 window hierarchy (only when the provider declares
+ * `presentation.hierarchy`, additive; Aura Native ADR 0076):
+ *   - `child-surfaces`: where a native activity's dialogs and popups are
+ *     drawn and whether a modal dialog blocks it. The extents become part of
+ *     the activity's native area for occlusion (scene.ts: Shell UI above the
+ *     activity is patched over its dialogs; overlays stay above popups, slot
+ *     chrome does not cut them); discovery also samples them. The modal
+ *     state goes to `host.modalChanged` (frame hint);
+ *   - `requestClose(id)`: a user close of a native activity asks the app
+ *     (`presentation.close`) and keeps the activity until `unmapped`, so a
+ *     confirmation the app shows stays visible in it;
+ *   - `window-opened` carries `opener`, handed to `host.openWindowActivity`
+ *     so the Layout Manager can place the new activity near it.
+ *
  * Coordinates are top-level Shell CSS pixels (after page zoom).
  */
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
@@ -49,10 +63,10 @@ import {
   presentationApply, presentationBindWindow, presentationClose, presentationSubscribe, presentationWindowState,
 } from '../nativeConnectors.ts';
 import type { DevLaunch } from './devLauncher.ts';
-import { browserEnv, clipAncestors, compareStacking, discoverAbove, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
+import { browserEnv, clipAncestors, compareStacking, discoverAbove, discoverAboveRects, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
 import { measureFrame, visibleRect, type NativeFrameInput } from './frame.ts';
 import { planSync } from './reattach.ts';
-import { buildScene, roundNear, sameScene } from './scene.ts';
+import { buildScene, roundNear, sameScene, type Rect } from './scene.ts';
 
 /** One native activity as the desktop currently has it. */
 export interface NativeViewRef {
@@ -96,7 +110,11 @@ export interface NativePresentationHost {
    * independent window; resolves to its activity id, or null when none was
    * opened (the window then stays with its owner).
    */
-  openWindowActivity?(ownerId: string, title: string): Promise<string | null>;
+  openWindowActivity?(ownerId: string, title: string, opener?: string): Promise<string | null>;
+
+  // ---- ADI 4 hierarchy (optional) ----
+  /** A modal dialog started (true) or stopped (false) blocking the activity. */
+  modalChanged?(id: string, modal: boolean): void;
 }
 
 export interface NativeSizeHints { minWidth: number; minHeight: number; maxWidth: number; maxHeight: number }
@@ -108,6 +126,8 @@ export type NativeWindowRequest = Extract<AdiPresentationEvent, {
 export interface NativePresentationOptions {
   /** The provider declared ADI 3 `presentation.windows`. */
   windows?: boolean;
+  /** The provider declared ADI 4 `presentation.hierarchy` (child extents, modal state, opener). */
+  hierarchy?: boolean;
 }
 
 export interface NativePresentation {
@@ -123,11 +143,25 @@ export interface NativePresentation {
    * null when the surface was not shown yet.
    */
   chromeOf(id: string): { w: number; h: number } | null;
+  /**
+   * A user close of a native activity: ask the application
+   * (`presentation.close`) and keep the activity until it is `unmapped`
+   * (the app may show a confirmation first). False when the window is not
+   * mapped (the caller closes the activity itself).
+   */
+  requestClose(id: string): boolean;
+  /** A close request for `id` is waiting for the application. */
+  closeRequested(id: string): boolean;
+  /** The activity is blocked by a modal dialog (ADI 4 hierarchy). */
+  isModal(id: string): boolean;
 }
 
 /** The selector of a native slot's body (set by the desktop on the empty body). */
 /** How long to wait for the provider's replay of mapped surfaces after subscribing. */
 export const REPLAY_SETTLE_MS = 300;
+
+/** How long a user close request counts as pending when the app neither closes nor asks (`requestClose`). */
+export const CLOSE_REQUEST_MS = 10_000;
 
 /** Quiet time after the last structural DOM change before discovery runs. */
 export const DISCOVERY_DEBOUNCE_MS = 100;
@@ -145,6 +179,13 @@ export function startNativePresentation(
   opts: NativePresentationOptions = {},
 ): NativePresentation {
   const windows = !!opts.windows;
+  const hierarchy = windows && !!opts.hierarchy;
+  /** ADI 4: the latest child extents and modal state per mapped id. */
+  const children = new Map<string, { modal: boolean; dialogs: Rect[]; popups: Rect[]; key: string }>();
+  /** User close requests waiting for the application (`requestClose`). */
+  const asked = new Set<string>();
+  const askedAt = new Map<string, number>();
+  let askSeq = 0;
   const launched = new Set<string>();
   const failed = new Set<string>();
   /** Surfaces the provider reports mapped (its replay on subscribe, then live). */
@@ -166,7 +207,7 @@ export function startNativePresentation(
   // owner activity and title), those waiting for the replay to settle, the
   // number of activities being opened for them, and the activity ids bound
   // (or being bound) to one, until their `mapped` arrives.
-  const unbound = new Map<string, { owner: string; title: string }>();
+  const unbound = new Map<string, { owner: string; title: string; opener?: string }>();
   const queued: string[] = [];
   let opening = 0;
   const binding = new Set<string>();
@@ -194,6 +235,9 @@ export function startNativePresentation(
         launched.delete(ev.id);
         binding.delete(ev.id);
         stateSent.delete(ev.id);
+        asked.delete(ev.id);
+        askedAt.delete(ev.id);
+        if (children.delete(ev.id)) scheduleDiscovery();
         if (focus === ev.id) focus = null;
         host.ended(ev.id, ev.reason);
         request();
@@ -215,10 +259,29 @@ export function startNativePresentation(
       case 'window-menu-requested': return;   // no Shell window menu yet
       case 'window-opened':
         if (!windows || !host.openWindowActivity) return;
-        unbound.set(ev.window, { owner: ev.id, title: ev.title });
+        unbound.set(ev.window, { owner: ev.id, title: ev.title, ...(hierarchy && ev.opener ? { opener: ev.opener } : {}) });
         if (settled) void openForWindow(ev.window); else queued.push(ev.window);
         return;
       case 'window-closed': unbound.delete(ev.window); return;
+      // ---- ADI 4 hierarchy ----
+      case 'child-surfaces': {
+        if (!hierarchy) return;
+        const dialogs = ev.surfaces.filter((c) => c.kind === 'dialog').map((c) => c.rect);
+        const popups = ev.surfaces.filter((c) => c.kind === 'popup').map((c) => c.rect);
+        const key = JSON.stringify([dialogs, popups]);
+        const before = children.get(ev.id);
+        if (dialogs.length || popups.length || ev.modal) children.set(ev.id, { modal: ev.modal, dialogs, popups, key });
+        else children.delete(ev.id);
+        if ((before?.modal ?? false) !== ev.modal) {
+          // A confirmation that went away without the window: the close request was answered (cancelled).
+          if (!ev.modal) { asked.delete(ev.id); askedAt.delete(ev.id); }
+          host.modalChanged?.(ev.id, ev.modal);
+        }
+        // New places to sample (and the frame to re-measure).
+        if ((before?.key ?? '[[],[]]') !== key) scheduleDiscovery();
+        request();
+        return;
+      }
     }
   };
   const settle = (): void => {
@@ -234,7 +297,7 @@ export function startNativePresentation(
     if (!entry || !host.activityExists(entry.owner)) return;   // gone, or its owner is closing: it stays where it is
     opening++;
     let id: string | null = null;
-    try { id = await host.openWindowActivity!(entry.owner, entry.title); } catch { id = null; } finally { opening--; }
+    try { id = await host.openWindowActivity!(entry.owner, entry.title, entry.opener); } catch { id = null; } finally { opening--; }
     if (!id) { sync(); return; }
     if (!unbound.has(window)) {
       // Closed while the activity was being opened: nothing to bind, close it again.
@@ -339,7 +402,13 @@ export function startNativePresentation(
     const r = visibleRect(body, clips, env.rectOf);
     // Not painted now: remember the clips, discover again when it shows.
     if (!r) { candidates.set(v.id, { body, clips, found: { others: [], own: [] } }); return; }
-    const found = discoverAbove(v.slot!, body, roundNear(r), env, (el) => compareStacking(el, v.slot!, env) > 0, all);
+    const isAbove = (el: Element) => compareStacking(el, v.slot!, env) > 0;
+    const found = discoverAbove(v.slot!, body, roundNear(r), env, isAbove, all);
+    const c = children.get(v.id);
+    if (c && (c.dialogs.length || c.popups.length)) {
+      const more = discoverAboveRects(v.slot!, [...c.dialogs, ...c.popups], env, isAbove, all);
+      for (const el of more) if (!found.others.includes(el)) found.others.push(el);
+    }
     candidates.set(v.id, { body, found, clips });
   }
 
@@ -377,7 +446,11 @@ export function startNativePresentation(
       let c = candidates.get(v.id);
       // A native body not discovered yet (just opened or shown): once, now.
       if (!c || c.body !== body) { discover(v, body, all); c = candidates.get(v.id); }
-      inputs.push({ id: v.id, slot: v.slot, body, others: c?.found.others ?? [], own: c?.found.own ?? [], clips: c?.clips ?? [] });
+      const kids = hierarchy ? children.get(v.id) : undefined;
+      inputs.push({
+        id: v.id, slot: v.slot, body, others: c?.found.others ?? [], own: c?.found.own ?? [], clips: c?.clips ?? [],
+        ...(hierarchy ? { children: { dialogs: kids?.dialogs ?? [], popups: kids?.popups ?? [] } } : {}),
+      });
     }
     const natives = [...hidden.map((id) => ({ id, body: null, above: [] })), ...measureFrame(inputs, all, env.rectOf)];
     const b = document.body;
@@ -470,5 +543,23 @@ export function startNativePresentation(
     return { w: Math.max(0, Math.round(r.width) - surface.rect.width), h: Math.max(0, Math.round(r.height) - surface.rect.height) };
   }
 
-  return { sync, setFocus, request, chromeOf };
+  function requestClose(id: string): boolean {
+    if (!mapped.has(id)) return false;
+    asked.add(id);
+    // A request is answered by `unmapped`, or by a confirmation the user
+    // dismissed (modal ended). One the app ignored expires.
+    const at = ++askSeq;
+    askedAt.set(id, at);
+    setTimeout(() => { if (askedAt.get(id) === at) { asked.delete(id); askedAt.delete(id); } }, CLOSE_REQUEST_MS);
+    void presentationClose(target, id).then((r) => {
+      if (!r.ok) { log('close refused:', r.refusal.code, r.refusal.message); asked.delete(id); }
+    });
+    return true;
+  }
+
+  return {
+    sync, setFocus, request, chromeOf, requestClose,
+    closeRequested: (id) => asked.has(id),
+    isModal: (id) => children.get(id)?.modal ?? false,
+  };
 }

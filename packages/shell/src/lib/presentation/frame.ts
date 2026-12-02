@@ -18,6 +18,13 @@ export interface NativeFrameInput {
   own: readonly Element[];
   /** Ancestors that clip the body (discovery, occlusion.ts clipAncestors). */
   clips?: readonly Element[];
+  /**
+   * ADI 4 window hierarchy: where the activity's dialogs and popups are drawn
+   * (provider `child-surfaces`, client px). When set, the measure keeps
+   * slots, overlays and own grips apart (scene.ts decides what is patched
+   * over children).
+   */
+  children?: { dialogs: readonly Rect[]; popups: readonly Rect[] };
 }
 
 type RectOf = (el: Element) => { x: number; y: number; width: number; height: number };
@@ -74,10 +81,11 @@ export function measureFrame(natives: readonly NativeFrameInput[], slots: readon
     const whole = roundNear(box);
     if (!nonEmpty(shown) || !nonEmpty(whole)) return { id: n.id, body: null, above: [] };
     const above: Rect[] = [];
+    const slotsAbove: Rect[] = [];
     for (const s of slots) {
       if (s === n.slot || compareSlots(s, n.slot) <= 0) continue;
       const sr = rectOf(s);
-      if (nonEmpty(sr)) above.push(roundOut(sr));
+      if (nonEmpty(sr)) (n.children ? slotsAbove : above).push(roundOut(sr));
     }
     for (const el of n.others) {
       const er = rectOf(el);
@@ -86,7 +94,9 @@ export function measureFrame(natives: readonly NativeFrameInput[], slots: readon
     const own = insetForOwnChrome(whole, n.own.map((el) => rectOf(el)).filter(nonEmpty).map(plain).map(roundOut));
     const body = intersect(own.body, shown);
     if (!body) return { id: n.id, body: null, above: [] };
-    const out: NativeSlotMeasure = { id: n.id, body, above: [...above, ...own.patches] };
+    const out: NativeSlotMeasure = n.children
+      ? { id: n.id, body, above, slotsAbove, ownAbove: own.patches, dialogs: [...n.children.dialogs], popups: [...n.children.popups] }
+      : { id: n.id, body, above: [...above, ...own.patches] };
     if (!same(body, own.body)) out.full = own.body;
     return out;
   });

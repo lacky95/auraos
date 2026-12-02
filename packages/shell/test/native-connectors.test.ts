@@ -79,16 +79,23 @@ test('no answer within the timeout counts as provider-unavailable and is cancell
 test('presentation: support read from describe; a version-1 provider has none', async () => {
   fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
   const r = await nc.discover();
-  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, windows: false });
+  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, windows: false, hierarchy: false });
   fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
     ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false });
-  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, windows: false });
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false, hierarchy: false });
+  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, windows: false, hierarchy: false });
   fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
     ? { ...DESCRIBE.adi, version: 3, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true });
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true, hierarchy: false });
+  // ADI 4 hierarchy (additive): only with windows and the capability.
+  const v4 = { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported', 'presentation.hierarchy': 'supported' };
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi' ? { ...DESCRIBE.adi, version: 4, capabilities: v4 } : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true, hierarchy: true });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
+    ? { ...DESCRIBE.adi, version: 4, capabilities: { ...v4, 'presentation.windows': 'unsupported' } } : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false, hierarchy: false });
 });
 
 test('presentation (ADI 3): bindWindow and windowState send version 3; a scene with clip is applied at version 3', async () => {

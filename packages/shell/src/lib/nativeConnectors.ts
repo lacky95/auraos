@@ -208,13 +208,22 @@ export interface PresentationSupport {
    * `clip`. False for an ADI 2 provider, which keeps getting clipped rects.
    */
   windows: boolean;
+  /**
+   * ADI 4 window hierarchy (additive, `presentation.hierarchy`, Aura Native
+   * ADR 0076): the provider sends `child-surfaces` (dialog and popup extents,
+   * modal state) and the optional `opener` of `window-opened`. Only together
+   * with `windows`.
+   */
+  hierarchy: boolean;
 }
 
 export function presentationSupport(adi: NativeConnectors['adi']): PresentationSupport {
-  if (adi.status !== 'available') return { scene: false, windows: false };
-  const scene = adi.describe.capabilities['presentation.scene'] === 'supported';
-  const windows = scene && adi.describe.version >= 3 && adi.describe.capabilities['presentation.windows'] === 'supported';
-  return { scene, windows };
+  if (adi.status !== 'available') return { scene: false, windows: false, hierarchy: false };
+  const caps = adi.describe.capabilities;
+  const scene = caps['presentation.scene'] === 'supported';
+  const windows = scene && adi.describe.version >= 3 && caps['presentation.windows'] === 'supported';
+  const hierarchy = windows && adi.describe.version >= 4 && caps['presentation.hierarchy'] === 'supported';
+  return { scene, windows, hierarchy };
 }
 
 export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AdiRefusal };

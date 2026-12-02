@@ -61,6 +61,13 @@ export interface LayoutViewInfo {
   isFocused:   boolean;
   /** The activity's own size limits (whole activity, chrome included), if it has any. */
   sizeLimits?: ActivitySizeLimits;
+  /**
+   * The activity this one was opened from (a native application's new
+   * window: the provider's `opener`, ADI 4), if it is still shown. A
+   * placement hint: a layout that places activities freely may put a new
+   * one next to it (Free Window does); others ignore it.
+   */
+  openerViewId?: string;
 }
 
 /**

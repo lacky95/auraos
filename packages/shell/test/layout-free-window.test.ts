@@ -3,7 +3,7 @@
 //   cd packages/shell && npx tsx --test test/layout-free-window.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampRect, MIN_H, MIN_W, resizeRect } from '../src/lib/layout/strategies/freeWindow/geometry.ts';
+import { clampRect, MIN_H, MIN_W, nearRect, OPENER_STEP, resizeRect } from '../src/lib/layout/strategies/freeWindow/geometry.ts';
 import {
   DEFAULT_GRID, dragSplitter, gridForNewSnap, rectForZone, restoreOnDragOut, splittersFor,
   splittersForHandle, zoneAt,
@@ -129,4 +129,18 @@ test('clampRect keeps an activity reachable', () => {
   assert.equal(r.h, MIN_H);
   assert.equal(r.y, 0);
   assert.equal(r.x, 32 - r.w);
+});
+
+test('nearRect: an activity opened from another one starts one cascade step from its opener (ADI 4 opener)', () => {
+  const opener = { x: 100, y: 80, w: 700, h: 500 };
+  assert.deepEqual(nearRect(opener, AREA), { x: 100 + OPENER_STEP, y: 80 + OPENER_STEP, w: 700, h: 500 });
+  // near the right/bottom edge it goes up-left instead
+  assert.deepEqual(nearRect({ x: 1000, y: 500, w: 600, h: 400 }, AREA), { x: 1000 - OPENER_STEP, y: 500 - OPENER_STEP, w: 600, h: 400 });
+  // a tiny opener box: default size
+  const r = nearRect({ x: 10, y: 10, w: 100, h: 50 }, AREA);
+  assert.deepEqual([r.w, r.h], [560, 400]);
+  // never above/left of the area origin
+  const s = nearRect({ x: 0, y: 0, w: 1600, h: 900 }, AREA);
+  assert.deepEqual([s.x, s.y], [0, 0]);
+  assert.deepEqual(clampRect(s, AREA), s);
 });

@@ -114,7 +114,7 @@ test('live layout (ADI 3 provider): the hanging window keeps its full rect and i
 // ---- ADI 3: native window events ----------------------------------------------------------
 
 type Launch = import('../src/lib/presentation/devLauncher.ts').DevLaunch;
-function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch; startedBy?: 'runtime' }) {
+function windowsFixture(opts: { windows: boolean; hierarchy?: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch; startedBy?: 'runtime' }) {
   resetDom(`<div id="dynamic-layout"><div id="slot" class="app-slot" data-view-id="v1" style="z-index: 11">
     <div id="chrome"></div><div id="body" class="slot-body" data-native-body="1"></div></div></div>`);
   const slot = dom.document.getElementById('slot') as unknown as HTMLElement;
@@ -141,8 +141,8 @@ function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string 
     sizeHints: (id, h) => log.push(['sizeHints', id, h]),
     windowRequest: (id, r) => log.push(['request', id, r.type]),
     windowState: (id) => state.get(id) ?? { maximized: false, fullscreen: false },
-    openWindowActivity: async (owner, title) => {
-      log.push(['open', owner, title]);
+    openWindowActivity: async (owner, title, opener) => {
+      log.push(opener === undefined ? ['open', owner, title] : ['open', owner, title, opener]);
       await tick();
       const id = `a#${nextId++}`;
       existing.add(id);
@@ -150,7 +150,8 @@ function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string 
       document.dispatchEvent(new (dom as unknown as { Event: typeof Event }).Event('aura:views.changed'));
       return id;
     },
-  }, async (id, app) => { launches.push(id); return opts.launch ? opts.launch(id, app) : null; }, env, { windows: opts.windows });
+    modalChanged: (id, modal) => log.push(['modal', id, modal]),
+  }, async (id, app) => { launches.push(id); return opts.launch ? opts.launch(id, app) : null; }, env, { windows: opts.windows, hierarchy: opts.hierarchy });
   return { host, log, state, launches, p, views };
 }
 
@@ -273,5 +274,49 @@ test('runtime-started activity (remote ARI runtime): never dev-launched; its win
   await tick();
   assert.ok(f.log.some((e) => e[0] === 'mapped' && e[1] === 'a#1'));
   assert.deepEqual(f.launches, []);
+  delete w.auraNativeQuery;
+});
+
+test('ADI 4 hierarchy: child-surfaces drive the modal hint and the native area; close asks the app; the opener reaches the host', async () => {
+  const f = windowsFixture({ windows: true, hierarchy: true });
+  await settle();
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  const dialog = { ref: 'w2', kind: 'dialog', modal: true, rect: { x: 300, y: 80, width: 500, height: 400 } };
+  f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [dialog] });
+  f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [dialog] });   // unchanged: no second hint
+  assert.deepEqual(f.log.filter((e) => e[0] === 'modal'), [['modal', 'a#1', true]]);
+  assert.equal(f.p.isModal('a#1'), true);
+  // A user close asks the app and keeps the activity (no `ended` until unmapped).
+  assert.equal(f.p.requestClose('a#1'), true);
+  await tick();
+  assert.deepEqual(f.host.requests.filter((r) => r.operation === 'presentation.close').map((r) => r.id), ['a#1']);
+  assert.equal(f.p.closeRequested('a#1'), true);
+  assert.deepEqual(f.log.filter((e) => e[0] === 'ended'), []);
+  // The user cancelled the confirmation: modal ends, the request is answered.
+  f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: false, surfaces: [] });
+  assert.deepEqual(f.log.filter((e) => e[0] === 'modal').at(-1), ['modal', 'a#1', false]);
+  assert.equal(f.p.closeRequested('a#1'), false);
+  assert.equal(f.p.requestClose('a#9'), false, 'not mapped: the caller closes it itself');
+  // opener on window-opened
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w5', title: 'New', appHint: '', opener: 'a#1' });
+  await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'open'), [['open', 'a#1', 'New', 'a#1']]);
+  // unmapped clears the state
+  f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [dialog] });
+  f.host.emit({ type: 'unmapped', id: 'a#1', reason: 'closed' });
+  assert.equal(f.p.isModal('a#1'), false);
+  delete w.auraNativeQuery;
+});
+
+test('ADI 3 provider without hierarchy: child-surfaces and opener are ignored', async () => {
+  const f = windowsFixture({ windows: true });
+  await settle();
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [] });
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w5', title: 'New', appHint: '', opener: 'a#1' });
+  await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'modal'), []);
+  assert.deepEqual(f.log.filter((e) => e[0] === 'open'), [['open', 'a#1', 'New']]);
+  assert.equal(f.p.isModal('a#1'), false);
   delete w.auraNativeQuery;
 });

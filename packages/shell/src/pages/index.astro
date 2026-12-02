@@ -1426,6 +1426,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       minimized: v.state === 'minimized' || parkedViewIds().includes(v.viewId),
       isFocused: v.isFocused,
       sizeLimits: sizeLimitsOf(v),
+      openerViewId: openerViewOf(v),
     };
   }
 
@@ -1445,7 +1446,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     focus: (viewId) => focusView_(viewId),
     minimize: (viewId) => minimizeView_(viewId),
     restore: (viewId) => restoreView_(viewId),
-    close: (viewId) => closeView_(viewId, { user: true }),
+    close: (viewId) => userCloseView_(viewId),
     toggleMaximize: (viewId) => toggleMaximizeView_(viewId),
     requestRender: () => renderLayout(),
     broadcastViewport: () => queueViewportBroadcast('layout'),
@@ -1479,6 +1480,50 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   // else (any ordinary browser) the app's own web page loads as usual.
   // Nothing native is persisted: the activity is an ordinary kernel activity.
   let nativePresentation: NativePresentation | null = null;
+  /** The provider declared ADI 3 native windows (close asks the app, see userCloseView_). */
+  let nativeWindows = false;
+  /** ADI 4 hierarchy: activity ids a modal dialog blocks (frame hint, data-native-modal). */
+  const nativeModal = new Set<string>();
+  /** ADI 4 hierarchy: activity id of a window's own activity → the activity it was opened from (placement hint). */
+  const nativeOpener = new Map<string, string>();
+  function openerViewOf(v: AppView): string | undefined {
+    const opener = v.activityId ? nativeOpener.get(v.activityId) : undefined;
+    return opener ? viewOfActivity(opener)?.viewId : undefined;
+  }
+  /** The modal hint on a native activity's frame: dimmed title bar, close asks the app. */
+  function applyNativeModal(slot: HTMLElement, activityId: string): void {
+    const modal = nativeModal.has(activityId);
+    slot.toggleAttribute('data-native-modal', modal);
+    const close = slot.querySelector<HTMLButtonElement>('.slot-close-btn');
+    if (!close) return;
+    if (modal) {
+      if (close.dataset['titleBeforeModal'] === undefined) close.dataset['titleBeforeModal'] = close.title;
+      close.title = 'The application is asking something: close asks the application';
+    } else if (close.dataset['titleBeforeModal'] !== undefined) {
+      close.title = close.dataset['titleBeforeModal']!;
+      delete close.dataset['titleBeforeModal'];
+    }
+  }
+  /**
+   * A USER close (title bar, a layout's close control). A native window
+   * (ADI 3) is asked to close and its activity stays until the window is
+   * gone (`unmapped` → closeView_), so a confirmation the application shows
+   * stays visible; while a modal dialog blocks it, the activity is brought
+   * to the front too. A second close while the request is still pending and
+   * nothing asks the user closes the activity as before (an application that
+   * ignores close requests stays closable). Everything else: closeView_.
+   */
+  function userCloseView_(viewId: string): void {
+    const id = nativeWindows ? nativeIdOfView(viewId) : null;
+    if (id && nativePresentation) {
+      const modal = nativePresentation.isModal(id);
+      if ((modal || !nativePresentation.closeRequested(id)) && nativePresentation.requestClose(id)) {
+        if (modal) { currentStrategy?.onActivate?.(viewId, layoutHost); focusView_(viewId); }
+        return;
+      }
+    }
+    closeView_(viewId, { user: true });
+  }
   /** appId → the manifest's nativeApp (null: a web app). Only filled while presentation is active. */
   const nativeAppOfApp = new Map<string, string | null | 'pending'>();
   /** appId → the manifest's `sandbox` (runtime id), and the runtimes that start native windows themselves (remote ARI). */
@@ -1631,6 +1676,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       // path (kernel closeActivity, D101). A window the user closed natively
       // counts as a user close.
       ended: (id, reason) => {
+        nativeModal.delete(id);
+        nativeOpener.delete(id);
         const v = viewOfActivity(id);
         if (v) closeView_(v.viewId, { user: reason === 'closed' });
       },
@@ -1650,13 +1697,24 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       },
       // An independent window of a native app becomes a new activity of the
       // same app instance (the kernel opens it), bound to that window.
-      openWindowActivity: async (ownerId, title) => {
+      // ADI 4: `opener` (the activity the user worked in) is a placement hint
+      // for the Layout Manager (LayoutViewInfo.openerViewId).
+      openWindowActivity: async (ownerId, title, opener) => {
         const owner = viewOfActivity(ownerId);
         if (!owner?.instanceId) return null;
-        return openActivityOnInstance(owner.instanceId, owner.appId, title || owner.title, owner.lifecycleState || 'resumed');
+        const id = await openActivityOnInstance(owner.instanceId, owner.appId, title || owner.title, owner.lifecycleState || 'resumed');
+        if (id) { nativeOpener.set(id, opener && viewOfActivity(opener) ? opener : ownerId); renderLayout(); }
+        return id;
+      },
+      // ---- ADI 4 hierarchy (only called when the provider declares presentation.hierarchy) ----
+      modalChanged: (id, modal) => {
+        if (modal) nativeModal.add(id); else nativeModal.delete(id);
+        const slot = dynamicLayout.querySelector<HTMLElement>(`:scope > .app-slot[data-activity-id="${CSS.escape(id)}"]`);
+        if (slot) applyNativeModal(slot, id);
       },
     // TEMPORARY development launcher (not ADI; ARI decision D5 pending): null when the host offers none.
-    }, await devLauncher(), undefined, { windows: support.windows });
+    }, await devLauncher(), undefined, { windows: support.windows, hierarchy: support.hierarchy });
+    nativeWindows = support.windows;
     renderLayout();
   }
   function setNativeTitle(activityId: string, title: string): void {
@@ -2686,7 +2744,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const toLayoutView = (v: AppView, isMin: boolean): LayoutViewInfo => ({
       viewId: v.viewId, appId: v.appId, title: v.title,
       userLabel: windowNames.get(v.viewId), minimized: isMin, isFocused: v.isFocused,
-      sizeLimits: sizeLimitsOf(v),
+      sizeLimits: sizeLimitsOf(v), openerViewId: openerViewOf(v),
     });
     const visibleInfo = visible.map((v) => toLayoutView(v, false));
     restoreMaximized(new Set(visible.map((v) => v.viewId)));
@@ -3079,7 +3137,11 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     if (!body) return;
     // A native activity: chrome + empty body, the native window goes there.
     const nativeApp = nativeAppOf(v);
-    if (nativeApp) { renderNativeBody(body, nativeApp); return; }
+    if (nativeApp) {
+      renderNativeBody(body, nativeApp);
+      if (v.activityId) applyNativeModal(slot, v.activityId);
+      return;
+    }
     const hasIframe   = !!body.querySelector('iframe');
     const hasSkeleton = !!body.querySelector('[data-aura-skeleton]');
 
@@ -3341,7 +3403,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       currentStrategy?.onChromeAction?.(action.slice('layout:'.length), viewId, layoutHost);
       return;
     }
-    if (action === 'close')    { e.preventDefault(); closeView_(viewId, { user: true }); }
+    if (action === 'close')    { e.preventDefault(); userCloseView_(viewId); }
     if (action === 'minimize') { e.preventDefault(); minimizeView_(viewId); }
     if (action === 'refresh')  { e.preventDefault(); refreshView_(viewId); }
     if (action === 'takeoff')  { e.preventDefault(); takeOffView_(viewId, slot); }
@@ -4358,6 +4420,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
        trails would force the slot wider than its grid cell. */
     min-width: 0;
   }
+  /* ADI 4: a native activity blocked by a modal dialog (its frame actions
+     stay; close asks the application). */
+  .app-slot[data-native-modal] .slot-chrome { opacity: 0.6; }
+  .app-slot[data-native-modal] .slot-close-btn { opacity: 0.5; }
   .app-slot .slot-title {
     flex: 1;
     min-width: 0;
