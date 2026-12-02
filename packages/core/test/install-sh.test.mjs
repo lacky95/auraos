@@ -279,6 +279,11 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(r.out, /ok +release builder runner aura-release-runner:[0-9a-f]{16} built/);
   assert.match(r.calls, /docker buildx build --load -t aura-release-runner:[0-9a-f]{16} --build-arg NODE_IMAGE=node:22\.23\.5-bookworm --build-arg DOCKER_CLI_IMAGE=docker:29\.3\.1-cli -f \S+os\/release\/runner\/Dockerfile \S+\/os$/m);
   const runner = r.calls.split('\n').find((l) => / aura-release-runner:\S+ node \S+os\/release\/builder\.mjs build /.test(l));
+  // Every key file the builder is told to read lies under one of its own binds (the operator's --trusted-key path is not one).
+  const binds = [...runner.matchAll(/ -v ([^:\s]+):/g)].map((m) => m[1]);
+  const keys = [...runner.matchAll(/ --key (\S+)/g)].map((m) => m[1]);
+  assert.ok(keys.length > 0, runner);
+  for (const k of keys) assert.ok(binds.some((b) => b.startsWith('/') && k.startsWith(`${b}/`)), `${k} not under ${binds.join(' ')}`);
   // D121 O3: the identity exists before any resource; every installation-owned name is aura-<scope>-<logical>.
   const id = readFileSync(join(r.state, 'identity.env'), 'utf8');
   const sid = /^AURA_SYSTEM_ID=([0-9a-f-]{36})$/m.exec(id)?.[1];
