@@ -1,9 +1,7 @@
 import type { MiddlewareHandler } from 'astro';
 import { LIFECYCLE_TOKEN_HEADER } from '@aura/app-sdk/runtime/lifecycle-guard';
 import { RELAY_CLAIM_HEADER, checkShellRelay, relayIsShellItself, relayServesSessionUser, shellOnlyResponse } from '@aura/app-sdk/shell-peer';
-
-/** Routes only the shell's own gate calls (D115: pages/api/sessions/fs.ts, attest.ts). */
-const SHELL_GATE_ONLY: ReadonlySet<string> = new Set(['/api/sessions/fs', '/api/sessions/attest']);
+import { SHELL_ITSELF, isShellGateOnly } from './shell-gate.ts';
 
 /**
  * The Terminal's server is the owner's shell: its MCP runs commands and its
@@ -34,6 +32,9 @@ export const onRequest: MiddlewareHandler = async (ctx, next) => {
   if (!relayServesSessionUser(relay)) return shellOnlyResponse(ctx.url.pathname);
   // D115: the filesystem executor and the session attestation answer only the shell's OWN call (its gate
   // and its exec bridge sign `c: system`), never a call it relayed for someone (its proxy, App Hosts).
-  if (SHELL_GATE_ONLY.has(url.pathname) && !relayIsShellItself(relay)) return shellOnlyResponse(ctx.url.pathname);
+  // The path as the router decodes it (F1: `/fs/`, `/f%73`, `//fs`); the handlers re-check `locals` (shell-gate.ts).
+  const shellItself = relayIsShellItself(relay);
+  if (ctx.locals && typeof ctx.locals === 'object') (ctx.locals as Record<string, unknown>)[SHELL_ITSELF] = shellItself;
+  if (isShellGateOnly(url.pathname) && !shellItself) return shellOnlyResponse(ctx.url.pathname);
   return next();
 };

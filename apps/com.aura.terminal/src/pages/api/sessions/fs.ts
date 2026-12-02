@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { listLocal } from '../../../session-service';
 import { runFs } from '../../../session-fs';
+import { shellGateRefusal } from '../../../shell-gate';
 
 /**
  * One filesystem operation as this Terminal's session user (D115 Stage A,
@@ -15,7 +16,9 @@ const MAX_BODY = 8 * 1024 * 1024;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, locals }) => {
+  const refused = shellGateRefusal(locals, new URL(request.url).pathname);
+  if (refused) return refused;
   const id = new URL(request.url).searchParams.get('id');
   if (!id) return json({ ok: false, error: 'bad-request', message: 'id required' }, 400);
   const text = await request.text().catch(() => '');

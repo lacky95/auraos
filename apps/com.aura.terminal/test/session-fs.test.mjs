@@ -42,3 +42,30 @@ test('garbage, a non-zero exit, a timeout or no helper are closed errors without
   const m = await withBin(join(dir, 'missing'), () => runFs({ op: 'stat', path: '/x' }));
   assert.equal(m.error, 'kernel-feature');
 });
+
+test('review F6: the helper gets HOME/USER/LOGNAME/PATH only, never AURA_INSTANCE_TOKEN or context keys', async () => {
+  const { fsHelperEnv } = await import('../src/session-fs.ts');
+  assert.deepEqual(Object.keys(fsHelperEnv({ HOME: '/h', USER: 'u', LOGNAME: 'u', PATH: '/bin', AURA_INSTANCE_TOKEN: 't', MY_KEY: 'k' })).sort(),
+    ['HOME', 'LOGNAME', 'PATH', 'USER']);
+  process.env.AURA_INSTANCE_TOKEN = 'must-not-reach-the-helper';
+  try {
+    const a = await withBin(fake('env', 'cat >/dev/null; if env | grep -q AURA_INSTANCE_TOKEN; then v=leaked; else v=clean; fi; printf \'{"ok":true,"value":"%s"}\\n\' "$v"'),
+      () => runFs({ op: 'stat', path: '/x' }));
+    assert.deepEqual(a, { ok: true, value: 'clean' });
+  } finally { delete process.env.AURA_INSTANCE_TOKEN; }
+});
+
+test('review F10/F5: a session host without the launcher refuses; at most FS_MAX_IN_FLIGHT helpers run at a time', async () => {
+  const { FS_MAX_IN_FLIGHT } = await import('../src/session-fs.ts');
+  const ok = fake('ok', 'cat >/dev/null; echo \'{"ok":true,"value":1}\'');
+  process.env.AURA_SESSION_HOST = '1';
+  try {
+    const r = await withBin(ok, () => runFs({ op: 'stat', path: '/x' }));
+    assert.equal(r.error, 'kernel-feature', 'never as the server\'s own uid');
+  } finally { delete process.env.AURA_SESSION_HOST; }
+  const slow = fake('slow2', 'cat >/dev/null; sleep 1; echo \'{"ok":true,"value":1}\'');
+  const all = await withBin(slow, () => Promise.all(Array.from({ length: FS_MAX_IN_FLIGHT + 2 }, () => runFs({ op: 'stat', path: '/x' }))));
+  assert.equal(all.filter((a) => a.ok).length, FS_MAX_IN_FLIGHT);
+  assert.equal(all.filter((a) => a.error === 'rate-limited').length, 2);
+  assert.deepEqual(await withBin(ok, () => runFs({ op: 'stat', path: '/x' })), { ok: true, value: 1 }, 'the slots are free again');
+});
