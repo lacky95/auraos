@@ -556,6 +556,18 @@ export const AppManifestSchema = z.object({
     reason: z.string().trim().min(1, { message: 'execution.reason: say why the app needs root' }).max(300),
   }).strict({ message: 'execution: only runAs and reason. Root never implies privileged mode, capabilities, devices, the Docker socket or host access; those have their own mechanisms (services[] templates with sidecars.privileged)' }).optional(),
   /**
+   * A DECLARATION that the app accepts running as its runtime's host account
+   * (ADR 0078 of the native host; identity/hostAccount.ts): on a runtime with
+   * `identity: host-account` every workload runs as the one account the
+   * runtime runs as on its host, with no app identity. Never a grant: the app
+   * starts there only with the owner's approval for its installation (`aura
+   * admin apps host-account <app>`). On any other runtime it changes nothing.
+   * `reason` is the author's own words, shown labelled as such.
+   */
+  hostAccount: z.object({
+    reason: z.string().trim().min(1, { message: 'hostAccount.reason: say why the app runs as the host account' }).max(300),
+  }).strict({ message: 'hostAccount: only reason' }).optional(),
+  /**
    * What happens when the user clicks the app icon while at least one instance is already running.
    * Only meaningful for apps where BOTH instanceMode='multi' AND activityMode='multi'.
    * 'new-instance' → always spawn a new backend process (activities opened explicitly via "+ NEW WINDOW")
@@ -954,6 +966,10 @@ export const AppManifestSchema = z.object({
   // R2: PRoot runs an app only under its own app identity (a root tracee reaches the master).
   (m) => !(m.execution && m.sandbox === 'proot'),
   { message: 'execution.runAs root can\'t run on the proot runtime (it runs apps only under their own app identity): use sandbox container', path: ['execution'] },
+).refine(
+  // ADR 0078: one identity per app: root and the host account exclude each other.
+  (m) => !(m.execution && m.hostAccount),
+  { message: 'execution (root) and hostAccount exclude each other: an app runs as one identity', path: ['hostAccount'] },
 );
 
 export type AppManifest = z.infer<typeof AppManifestSchema>;

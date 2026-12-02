@@ -6,6 +6,7 @@
  */
 import type { NexusSource } from '../nexus/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
+import type { HostAccountApproval } from '../identity/hostAccount.js';
 
 export type AppInstallationState = 'active' | 'reserved' | 'retired';
 
@@ -42,6 +43,13 @@ export interface AppInstallation {
    * migration state, never an approved root.
    */
   execution?: ExecutionApproval;
+  /**
+   * The owner's approval to run as a runtime's host account (identity/
+   * hostAccount.ts, ADR 0078): set and removed only by the owner (`aura admin
+   * apps host-account <app>`). Without it, the app does not start on a
+   * `host-account` runtime. Not carried to a new installation.
+   */
+  hostAccount?: HostAccountApproval;
   /**
    * A run-as migration in progress (identity/runAsOwnership.ts): set before
    * its first ownership change, removed with its flip. While set, the app

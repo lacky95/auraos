@@ -77,7 +77,7 @@ export interface PrivilegeNeed {
 
 /** What the manifest and the runtime ask for beyond a non-root, capability-less process. */
 export function manifestPrivilegeNeeds(
-  m: PrivilegeManifest, runtime: { id: string | null; identity: 'none' | 'emulated' | 'enforced' | null }, baseImage: string,
+  m: PrivilegeManifest, runtime: { id: string | null; identity: 'none' | 'emulated' | 'enforced' | 'host-account' | null }, baseImage: string,
 ): PrivilegeNeed[] {
   const out: PrivilegeNeed[] = [];
   const tools = m.tools ?? [];
@@ -116,6 +116,12 @@ export interface PrivilegeReviewInput {
   rootRequest?: { digest: string; reason: string } | null;
   /** The installation's approved privileged execution config, if any. */
   rootApproval?: ExecutionApproval | null;
+  /**
+   * ADR 0078 (identity/hostAccount.ts): set when its runtime runs every
+   * workload as its host account: whether the manifest declares it accepts
+   * that and whether you approved it for this installation.
+   */
+  hostAccount?: { runtime: string; declared: boolean; approved: boolean } | null;
 }
 
 export type PrivilegeVerdict = 'app' | 'ready' | 'needs-review' | 'blocked' | 'root' | 'approved-root' | 'not-approved';
@@ -184,8 +190,15 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     if (execution === 'approved-root' && !i.rootRequest) {
       elevated.push('approved root that its manifest no longer requests: consider aura admin apps run-as <app> app'.replace('<app>', i.appId));
     }
+    const ha = i.hostAccount;
+    if (ha && ha.declared && ha.approved) {
+      elevated.push(`runs as the host account of runtime ${ha.runtime} (no app identity), by your approval (revoke: aura admin apps host-account ${i.appId} --revoke)`);
+    } else if (ha) {
+      elevated.push(`runtime ${ha.runtime} runs it as its host account (no app identity): `
+        + (ha.declared ? `not approved, it does not start (approve: aura admin apps host-account ${i.appId})` : 'its manifest does not accept that (hostAccount), it does not start'));
+    }
     let verdict: PrivilegeVerdict;
-    if (execution === 'not-approved') verdict = 'not-approved';
+    if (execution === 'not-approved' || (ha && !(ha.declared && ha.approved))) verdict = 'not-approved';
     else if (execution === 'approved-root') verdict = 'approved-root';
     else if (i.runAs === 'app' || sessionHost) verdict = 'app';
     else if (i.runAs === null) verdict = 'root';

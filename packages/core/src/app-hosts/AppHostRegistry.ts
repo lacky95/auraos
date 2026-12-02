@@ -19,6 +19,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { ExecutionApproval } from '../identity/execution.js';
+import type { HostAccountApproval } from '../identity/hostAccount.js';
 import type { Redis } from '@aura/kv-store';
 import type {
   AllocateAppHostInput, AppHostLabelTombstone, AppHostRecord, AppHostRegistry, AppHostResolution,
@@ -148,6 +149,12 @@ export interface AppHostStore extends AppHostRegistry {
    * `setRunAs(…, migrated)` clears it with the flip.
    */
   setRunAsMigration(installationId: string, expect: 'root' | 'app', migration: AppRunAsMigration | null): Promise<{ ok: boolean; installation: AppInstallation | null }>;
+  /**
+   * Records (or, with null, removes) the owner's host-account approval
+   * (identity/hostAccount.ts), compare-and-set on `expect`: the digest the
+   * caller saw (null: none). A changed record is refused, never overwritten.
+   */
+  setHostAccount(installationId: string, approval: HostAccountApproval | null, expect: string | null): Promise<{ ok: boolean; installation: AppInstallation | null }>;
   /** `null` until the first boot migration recorded them. */
   getKnownManifestHosts(): Promise<Set<string> | null>;
   addKnownManifestHosts(claims: readonly string[]): Promise<void>;
@@ -314,6 +321,23 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       if (migration && cur.value.runAsMigration) return { ok: false, installation: cur.value };
       const { runAsMigration: _pending, ...rest } = cur.value;
       const next: AppInstallation = { ...rest, ...(migration ? { runAsMigration: { ...migration } } : {}), updatedAt: now() };
+      const ok = await commit(
+        [{ key: installKey(id), expect: cur.raw }],
+        [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
+      );
+      return ok ? { ok: true, installation: next } : { ok: false, installation: (await readInstallation(id))?.value ?? null };
+    },
+
+    async setHostAccount(id, approval, expect) {
+      if (approval !== null && (!/^sha256:[0-9a-f]{64}$/.test(approval.digest) || !Number.isSafeInteger(approval.approvedAt)
+        || approval.via !== 'admin.host-account')) {
+        throw new Error('invalid host-account approval');
+      }
+      const cur = await readInstallation(id);
+      if (!cur) return { ok: false, installation: null };
+      if ((cur.value.hostAccount?.digest ?? null) !== expect) return { ok: false, installation: cur.value };
+      const { hostAccount: _old, ...rest } = cur.value;
+      const next: AppInstallation = { ...rest, ...(approval ? { hostAccount: { ...approval } } : {}), updatedAt: now() };
       const ok = await commit(
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],

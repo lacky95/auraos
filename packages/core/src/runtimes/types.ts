@@ -32,8 +32,16 @@ export interface RuntimeCapabilities {
   privateHomeSession: boolean;
   /** D74: opens an isolated session inside the running environment (never a separate container). */
   sessionExec: boolean;
-  /** D70: how logical uids reach processes. `none`: everything runs as root. */
-  identity: 'none' | 'emulated' | 'enforced';
+  /**
+   * D70: how logical uids reach processes. `none`: everything runs as root;
+   * `emulated`/`enforced`: each workload runs as the uid the kernel decided.
+   * `host-account` (ADR 0078 of the native host): every workload runs as the
+   * one account the runtime itself runs as on its host, with no per-app or
+   * per-user identity. It satisfies no `emulated`/`enforced` need; the kernel
+   * starts only an installation whose manifest accepts it and whose owner
+   * approved that (identity/hostAccount.ts).
+   */
+  identity: RuntimeIdentityModel;
   /** Read-only binds are enforced (a closed source needs it; ARI-4). */
   readOnlyBinds: boolean;
   /**
@@ -60,6 +68,10 @@ export interface RuntimeCapabilities {
 }
 
 export type RuntimeNetwork = 'shell-netns' | 'bridge' | 'remote';
+
+/** `RuntimeCapabilities.identity`: the ladder `none` < `emulated` < `enforced`, and `host-account` beside it. */
+export type RuntimeIdentityModel = 'none' | 'emulated' | 'enforced' | 'host-account';
+export const RUNTIME_IDENTITY_MODELS: readonly RuntimeIdentityModel[] = Object.freeze(['none', 'emulated', 'enforced', 'host-account']);
 
 export type RuntimeCapability = keyof RuntimeCapabilities;
 
@@ -125,7 +137,8 @@ export class RuntimeModuleError extends Error {
 
 /**
  * The capabilities `needs` asks for that `caps` lacks. A boolean need wants
- * `true`; an `identity` need wants that level or stronger; an `isolation` need
+ * `true`; an `identity` need wants that level or stronger on the ladder
+ * (`host-account` satisfies only itself, or no need); an `isolation` need
  * wants exactly that level or a listed stronger one.
  */
 export function missingCapabilities(caps: RuntimeCapabilities, needs: Partial<RuntimeCapabilities>): RuntimeCapability[] {
@@ -137,7 +150,10 @@ export function missingCapabilities(caps: RuntimeCapabilities, needs: Partial<Ru
     if (want === undefined || key === 'network') continue;
     const have = caps[key];
     if (key === 'identity') {
-      if (IDENTITY.indexOf(have as typeof IDENTITY[number]) < IDENTITY.indexOf(want as typeof IDENTITY[number])) missing.push(key);
+      // `host-account` is its own model: it satisfies only a `host-account` need (or none), and only it satisfies one.
+      const ok = want === 'host-account' ? have === 'host-account'
+        : want === 'none' || (have !== 'host-account' && IDENTITY.indexOf(have as typeof IDENTITY[number]) >= IDENTITY.indexOf(want as typeof IDENTITY[number]));
+      if (!ok) missing.push(key);
     } else if (key === 'isolation') {
       // `remote` is its own model: it satisfies only a `remote` need.
       const ok = want === 'remote' ? have === 'remote'

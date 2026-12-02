@@ -28,6 +28,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 - **Keep the `SandboxRunner` and ARI arguments plain data.** The spawn context carries no functions and no live objects.
 - **Collaborators are passed in.** Don't fetch them from `globalThis` or import a sibling module's `services.ts`. The auth services arrive as `opts.auth` from the composition point (5b K removed the `AppManager ↔ auth/services` cycle).
 - **Every spawn mints a workload token** (D89). A container without one is never adopted.
+- **How a spawn runs is decided in `spawnContext`, from leaf decisions in `identity/`:** the root request (`execution.ts`), the host account (`hostAccount.ts`, ADR 0078: a `host-account` runtime starts only a declared and owner-approved installation), then the runtime's identity capability. Each refusal throws a coded error; none falls back.
 
 ## State
 

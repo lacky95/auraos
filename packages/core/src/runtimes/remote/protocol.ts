@@ -55,7 +55,8 @@ export interface RemoteDescriptor { title: string; description: string; version:
  */
 export interface RemoteDeclaredCapabilities {
   isolation: 'none' | 'ptrace' | 'namespace' | 'vm' | 'remote';
-  identity: 'none' | 'emulated' | 'enforced';
+  /** `host-account`: the provider runs every workload as its own host account (ADR 0078); never a per-app identity. */
+  identity: 'none' | 'emulated' | 'enforced' | 'host-account';
   readOnlyBinds: boolean;
 }
 
@@ -134,7 +135,7 @@ export function parseProviderMessage(text: string): ProviderMessage | null {
       if (!str(m['key'], 64) || !B64.test(m['key'])) return null;
       if (!d || !str(d.title, 64) || !str(d.description, 500) || !str(d.version, 64)) return null;
       if (!c || !['none', 'ptrace', 'namespace', 'vm', 'remote'].includes(c.isolation as string)
-        || !['none', 'emulated', 'enforced'].includes(c.identity as string) || typeof c.readOnlyBinds !== 'boolean') return null;
+        || !['none', 'emulated', 'enforced', 'host-account'].includes(c.identity as string) || typeof c.readOnlyBinds !== 'boolean') return null;
       return {
         op: 'hello', v: m['v'], runtime: m['runtime'], namespace: m['namespace'], key: m['key'],
         descriptor: { title: d.title, description: d.description, version: d.version },

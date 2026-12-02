@@ -71,7 +71,7 @@ export function describeRuntime(name, makeModule, harness = {}) {
       assert.deepEqual(Object.keys(caps).sort(), [...RUNTIME_CAPABILITY_KEYS].sort(), 'every capability, no extra');
       for (const k of RUNTIME_BOOLEAN_CAPABILITIES) assert.equal(typeof caps[k], 'boolean', k);
       assert.ok(['none', 'ptrace', 'namespace', 'vm', 'remote'].includes(caps.isolation));
-      assert.ok(['none', 'emulated', 'enforced'].includes(caps.identity));
+      assert.ok(['none', 'emulated', 'enforced', 'host-account'].includes(caps.identity));
       assert.ok(['shell-netns', 'bridge', 'remote'].includes(caps.network));
       assert.equal(caps.gpu, false, 'gpu is reserved');
       assert.deepEqual(plain(caps), caps);

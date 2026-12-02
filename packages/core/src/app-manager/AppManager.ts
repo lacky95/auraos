@@ -64,6 +64,7 @@ import {
   APP_ROOT_EXECUTION_OPTION, RootExecutionError, executionConfigOf, executionDecision, type AppRootExecutionPolicy, type ExecutionApproval,
 } from '../identity/execution.js';
 import { securityPolicyValue } from '../security/options.js';
+import { HostAccountError, hostAccountDecision, type HostAccountApproval } from '../identity/hostAccount.js';
 import { LINUX_ID_RANGES, ROOT_SPAWN_IDENTITY, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
 import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/appIdentityProvider.js';
 import { grantedContextEnv, liveGrantedContextDeps, type GrantedContextDeps } from '../context/grantedContext.js';
@@ -2435,7 +2436,7 @@ export class AppManager {
     appId: string, instanceId: string,
     opts: {
       manifest: AppManifest; runtime: ResolvedRuntime; owner?: string; inPool?: boolean; preview?: boolean;
-      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration } | null;
+      installation: { installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; hostAccount?: HostAccountApproval; runAsMigration?: AppRunAsMigration } | null;
     },
   ): Promise<Pick<InstanceSpawnContext, 'home' | 'identity' | 'contextEnv'>> {
     // instanceId: a runtime handle only, for the log line below and the vault audit row; never a durable reference (D85 A7).
@@ -2468,6 +2469,11 @@ export class AppManager {
       // Runtime root only: no capability, no-new-privileges, no socket (spawn/identityArgs.ts).
       identity = { ...identity, approvedRoot: true };
     }
+    // ADR 0078 (identity/hostAccount.ts): a runtime that runs every workload as its host account starts
+    // only an app that declares it accepts that and whose installation the owner approved for it.
+    const hostAccount = hostAccountDecision(appId, { id: opts.runtime.runtime, identity: opts.runtime.capabilities.identity },
+      opts.manifest, opts.installation, { approvedRoot: execution.kind === 'approved-root' });
+    if (hostAccount.kind === 'refused') throw new HostAccountError(appId, hostAccount.reason, hostAccount.message);
     if (isNonRootIdentity(identity) && opts.runtime.capabilities.identity === 'none') {
       throw new RuntimeCapabilityError(opts.runtime.runtime, ['identity'],
         `${appId} runs as its app identity, and runtime ${opts.runtime.runtime} can't enforce one: not started (no root fallback)`);
@@ -2748,7 +2754,7 @@ export class AppManager {
    * hiccuped.
    */
   async installationRunAs(appId: string): Promise<{
-    installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; runAsMigration?: AppRunAsMigration; runAsJournal?: string;
+    installationId: string; runAs?: AppRunAs; execution?: ExecutionApproval; hostAccount?: HostAccountApproval; runAsMigration?: AppRunAsMigration; runAsJournal?: string;
   } | null> {
     // An app discovered moments ago (scaffold, clone) gets its record from the
     // background sync; `ensureInstallation` records it now rather than fail the first start (D65).
@@ -2759,6 +2765,7 @@ export class AppManager {
     }
     return inst ? {
       installationId: inst.installationId, ...(inst.runAs ? { runAs: inst.runAs } : {}), ...(inst.execution ? { execution: inst.execution } : {}),
+      ...(inst.hostAccount ? { hostAccount: inst.hostAccount } : {}),
       ...(inst.runAsMigration ? { runAsMigration: inst.runAsMigration } : {}), ...(inst.runAsJournal ? { runAsJournal: inst.runAsJournal } : {}),
     } : null;
   }
@@ -3001,7 +3008,7 @@ export class AppManager {
     } catch (err) {
       // P5-3: a failed non-root start is reported, never retried as root.
       // So is a start refused for a root request without its approval (identity/execution.ts): the review shows why.
-      if (nonRoot || (err as { code?: unknown })?.code === 'root-execution-not-approved') {
+      if (nonRoot || ['root-execution-not-approved', 'host-account-not-approved'].includes(String((err as { code?: unknown })?.code))) {
         this.appStarts.set(appId, { at: new Date().toISOString(), ok: false, error: String(err).slice(0, 500) });
       }
       this.releasePort(port, instanceId);

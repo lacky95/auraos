@@ -102,6 +102,12 @@ export {
 export type {
   AppRootExecutionPolicy, ExecutionApproval, ExecutionApprovedVia, ExecutionBinding, ExecutionConfig, ExecutionDecision, ExecutionRequest,
 } from './identity/execution.js';
+export {
+  HOST_ACCOUNT_AUDIT_ACTIONS, HostAccountError, hostAccountApproved, hostAccountConfigOf, hostAccountDecision, hostAccountDigest, isHostAccountApproval,
+} from './identity/hostAccount.js';
+export type {
+  HostAccountApproval, HostAccountApprovedVia, HostAccountConfig, HostAccountDecision, HostAccountRefusal, HostAccountRequest,
+} from './identity/hostAccount.js';
 export { renderIdentityFiles, identityFilesSubpath, isNonRootIdentity } from './app-manager/spawn/identityArgs.js';
 export * from './homes/importReport.js';
 export * from './homes/importMarkers.js';
