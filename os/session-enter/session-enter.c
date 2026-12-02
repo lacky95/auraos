@@ -12,7 +12,8 @@
  * user or the CLI.
  *
  *   aura-session-enter enter '<spec>'   open one session (stdio = the exec's)
- *   aura-session-enter end <pid>        the client went away: hang the session up (detached processes stay)
+ *   aura-session-enter end <pid>        the client went away: hang the session up (detached processes stay;
+ *                                       a root session's never: every process in its mount namespace ends)
  *   aura-session-enter terminate <pid>  end the session and every process in its mount namespace (D116)
  *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
  *   aura-session-enter list             every launcher: "<pid> <sid>" (session reconcile after a kernel restart)
@@ -1129,6 +1130,9 @@ out:;
  *   SIGTERM (`end`: the client went away)  only the hang-up, as before: a
  *       detached background process keeps running (owner part 4.3: losing a
  *       client never ends a background workload; persistence is plan Q11).
+ *       Not for a root session: its privileges (uid 0, the Docker socket in
+ *       its mount namespace, on SELinux the broker's context) end with the
+ *       session however it ends, so it is always swept (sweeps_always).
  *   SIGUSR1 (`terminate`, `reap`: an explicit end, revocation, deactivation,
  *       orphan reconcile), and the session's own exit: once the session's
  *       first process is gone, every process still in the session's mount
@@ -1149,6 +1153,10 @@ static void on_term(int sig) {
   if (sig == SIGUSR1) terminating = 1;
   if (alive_w >= 0) { close(alive_w); alive_w = -1; }
 }
+
+/* A root session never leaves a process behind (owner: an authorized session's privileges end with it; a new one
+ * needs a fresh approval). Other sessions keep a detached workload over a client loss (owner part 4.3). */
+static int sweeps_always(int kind) { return kind == KIND_ROOT; }
 
 static int sweep_once(dev_t dev, ino_t ino) {
   DIR *d = opendir("/proc");
@@ -1269,8 +1277,8 @@ static int cmd_enter(const char *json) {
       /* A command without a terminal has no relay to hang up: it ends with the launcher's request. */
       if (ending && (!sp.tty || ++waited > 1)) kill(child, SIGKILL);
     }
-    /* A client disconnect (SIGTERM alone) leaves detached processes running (plan Q11). */
-    if (got == (ssize_t)sizeof ns && (!ending || terminating)) sweep_session(ns.dev, ns.ino);
+    /* A client disconnect (SIGTERM alone) leaves detached processes running (plan Q11); a root session's never. */
+    if (got == (ssize_t)sizeof ns && (!ending || terminating || sweeps_always(sp.kind))) sweep_session(ns.dev, ns.ino);
     if (adir >= 0) unlinkat(adir, sock_name, 0);
     return status_code(st);
   }
@@ -1615,7 +1623,7 @@ int main(int argc, char **argv) {
       sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : sp.home == HOME_MASTER ? "master" : sp.home == HOME_ROOT ? "root" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
       procfs_hidden(sp.kind) || sp.master ? "invisible" : "full");
-    printf("detach=%d ring=%zu\n", sp.detach, sp.ring);
+    printf("detach=%d ring=%zu sweep=%s\n", sp.detach, sp.ring, sweeps_always(sp.kind) ? "always" : "explicit");
     int nm = 0, nr = 0;
     if (sp.masks) for (char **m = sp.masks; *m; m++) nm++;
     if (sp.read_only) for (char **m = sp.read_only; *m; m++) nr++;

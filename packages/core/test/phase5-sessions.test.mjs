@@ -101,6 +101,18 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   const app = check(enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [] }), { containerId: CID, pid: 4321 }));
   assert.equal(app.status, 0, app.stderr);
   assert.match(app.stdout, /procfs=invisible$/m, 'an app session sees the app, never a user\'s session');
+  // M1: a root session's processes (uid 0, the socket) never outlive it, also not a client loss (`end`); a user's
+  // or the app's detached workload survives a client loss and ends only on an explicit end (owner part 4.3).
+  assert.match(root.stdout, /^detach=0 ring=\d+ sweep=always$/m, 'a root session is always swept');
+  assert.match(ok.stdout, /^detach=0 ring=\d+ sweep=explicit$/m);
+  assert.match(app.stdout, /^detach=0 ring=\d+ sweep=explicit$/m);
+});
+
+test('M1: every end of a root session sweeps its mount namespace; a client loss alone sweeps only other kinds\' explicit ends', () => {
+  const src = readFileSync(join(REPO, 'os', 'session-enter', 'session-enter.c'), 'utf-8');
+  assert.match(src, /static int sweeps_always\(int kind\) \{ return kind == KIND_ROOT; \}/);
+  assert.match(src, /\(!ending \|\| terminating \|\| sweeps_always\(sp\.kind\)\)\) sweep_session\(ns\.dev, ns\.ino\)/,
+    'the launcher sweeps on the session\'s own exit, on terminate, and on any end of a root session');
 });
 
 test('the launcher refuses every spec outside its rules (exit 125, nothing touched)', () => {
