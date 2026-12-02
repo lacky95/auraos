@@ -1,0 +1,39 @@
+{
+  "$comment": "ASI contract tables as a provider must implement them, hand-written from packages/core/src/asi/asi.ts (ADR 0045). test/asi-conformance.test.mjs fails when this disagrees with the leaf. Provider-emitted codes only.",
+  "interface": "asi",
+  "versions": {
+    "min": 1,
+    "max": 2
+  },
+  "operations": {
+    "describe": {
+      "since": 1
+    },
+    "os.info": {
+      "since": 1,
+      "module": "os"
+    }
+  },
+  "modules": [
+    "os"
+  ],
+  "availability": [
+    "available",
+    "not-implemented",
+    "backend-unavailable",
+    "hardware-absent",
+    "temporarily-unavailable"
+  ],
+  "codes": {
+    "unauthorized-caller": "permission-denied",
+    "unknown-target": "not-found",
+    "unsupported-version": "unsupported",
+    "unsupported-interface": "unsupported",
+    "unsupported-operation": "unsupported",
+    "invalid-request": "invalid",
+    "not-implemented": "unsupported",
+    "backend-unavailable": "unavailable",
+    "hardware-absent": "unavailable",
+    "temporarily-unavailable": "unavailable"
+  }
+}

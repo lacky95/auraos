@@ -1,0 +1,28 @@
+{
+  "$comment": "Replay: send `request` to the provider; the string \"$target\" anywhere in it stands for the target id the provider's own version-2 describe reports. `expect.refusal`: the provider refuses with exactly this code and category. `expect.answer`: an example answer; the provider's answer has every key of the example with the same JSON type (recursively for objects; arrays and maps compare their element types), may add keys, and equals the example at every dotted path in `expect.exact` (\"$target\" again the described target id), and has none of the keys in `expect.absent`.",
+  "name": "os.info at version 1: the ASI 1 fields (the ASI 2 fields may be present)",
+  "request": {
+    "interface": "asi",
+    "version": 1,
+    "operation": "os.info",
+    "target": "$target"
+  },
+  "expect": {
+    "answer": {
+      "target": {
+        "id": "$target",
+        "kind": "os-instance",
+        "label": "fedora-vm"
+      },
+      "prettyName": "Fedora Linux 45 (Workstation Edition)",
+      "kernelName": "Linux",
+      "kernelRelease": "7.2.11-300.fc45.x86_64",
+      "hostname": "fedora-vm",
+      "chassis": "vm"
+    },
+    "exact": [
+      "target.id",
+      "target.kind"
+    ]
+  }
+}

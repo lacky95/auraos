@@ -1,0 +1,15 @@
+{
+  "$comment": "Replay: send `request` to the provider; the string \"$target\" anywhere in it stands for the target id the provider's own version-2 describe reports. `expect.refusal`: the provider refuses with exactly this code and category. `expect.answer`: an example answer; the provider's answer has every key of the example with the same JSON type (recursively for objects; arrays and maps compare their element types), may add keys, and equals the example at every dotted path in `expect.exact` (\"$target\" again the described target id), and has none of the keys in `expect.absent`.",
+  "name": "a version above the contract",
+  "request": {
+    "interface": "asi",
+    "version": 3,
+    "operation": "describe"
+  },
+  "expect": {
+    "refusal": {
+      "code": "unsupported-version",
+      "category": "unsupported"
+    }
+  }
+}
