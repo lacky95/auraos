@@ -460,15 +460,15 @@ test('D117.5 route: reconfirm needs a reason and the owner\'s password (fresh); 
 
 test('reconfirm-quarantine-hint route: the damaged record\'s values come back labelled untrusted; nothing of them is applied', async () => {
   const s = await initializedStore();
-  await s.set('aura-root', 'enabled');
+  await s.set('update-channel', 'main');
   const sealed = JSON.parse(kv.data.get(core.SECURITY_POLICY_KEY)!);
   kv.data.set(core.SECURITY_POLICY_KEY, JSON.stringify({ ...sealed, mac: 'forged' }));
   caller = OPERATOR;
   const done = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'mac broke' }), { ...deps(), store: s }));
   assert.equal(done.status, 200);
-  assert.deepEqual(done.body.untrustedHints.values, [{ id: 'aura-root', value: 'enabled' }]);
+  assert.deepEqual(done.body.untrustedHints.values, [{ id: 'update-channel', value: 'main' }]);
   assert.match(done.body.untrustedHints.note, /NOT verified and NOT applied/);
-  assert.equal(option(done.body.options, 'aura-root').value, 'disabled', 'the hint is never restored');
+  assert.equal(option(done.body.options, 'update-channel').value, 'signed', 'the hint is never restored');
   kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
   const plain = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'garbage' }), { ...deps(), store: s }));
   assert.equal(plain.body.untrustedHints, undefined, 'unparsable bytes give no hint');

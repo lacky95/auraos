@@ -138,12 +138,12 @@ test('reconfirm: keeps the bad bytes, writes the fail-closed values, nothing per
 test('reconfirm-quarantine-hint: a tampered record\'s permissive values come back as untrusted hints only, never applied', async () => {
   const { kv, store } = fixture();
   await store.initialize('setup');
-  await store.set('aura-root', 'enabled');
+  await store.set('update-channel', 'main');
   // A Valkey writer flips a value and breaks the MAC: the record is tampered.
   const sealed = JSON.parse(kv.data.get(SECURITY_POLICY_KEY));
-  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify({ ...sealed, values: { ...sealed.values, 'access-enforce': 'off', 'unknown-id': 'x', 'update-channel': 'bogus' } }));
+  kv.data.set(SECURITY_POLICY_KEY, JSON.stringify({ ...sealed, values: { ...sealed.values, 'access-enforce': 'off', 'unknown-id': 'x', 'app-root-execution': 'bogus' } }));
   const r = await store.reconfirm();
-  assert.deepEqual(r.untrustedHints, [{ id: 'access-enforce', value: 'off' }, { id: 'aura-root', value: 'enabled' }],
+  assert.deepEqual(r.untrustedHints, [{ id: 'access-enforce', value: 'off' }, { id: 'update-channel', value: 'main' }],
     'only known policy ids with valid values that differ from the fail-closed value; unknown ids and invalid values dropped');
   const now = await store.state();
   assert.deepEqual(now.policy, failClosedPolicy(), 'nothing from the hint is restored');

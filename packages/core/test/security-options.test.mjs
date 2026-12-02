@@ -125,11 +125,11 @@ const GOLDEN_IDS = [
   'interface-grants', // D112 (R1.1 merged into R3)
   'fresh-auth-require-https', 'password-policy', 'access-enforce', 'lifecycle-strict', 'relay-strict',
   'terminal-root-transition', 'host-policy', 'desktop-hosts', 'trusted-proxies', 'system-mode', 'shell-mode',
-  'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'proot-host', 'runtime-install', 'aura-root',
+  'composition', 'runtimes', 'app-run-as', 'app-root-execution', 'app-private-home', 'proot-host', 'runtime-install', 'aura-root',
   'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
   'deploy.port-binding', 'deploy.shell-hardening', 'deploy.compose-files', 'deploy.context-key-origin', 'system-connections-require-https',
-  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'inv.ordinary-session-no-app-credential', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
+  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'inv.ordinary-session-no-app-credential', 'test-fault-points', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
 ];
 
