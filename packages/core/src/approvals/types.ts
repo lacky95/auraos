@@ -152,7 +152,7 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      plain values only needs no approval at all
  */
 export const APPROVAL_ACTIONS = [
-  'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm', 'app.adapter-change',
+  'nexus.install', 'nexus.update', 'os.context.write', 'user.confirm',
   'credential.store', 'credential.read', 'apps.view', 'apps.embed', 'interface.grant', 'terminal.fs.change',
   'admin.grant', 'admin.revoke', 'admin.api-key', 'admin.manifest-edit', 'admin.read', 'admin.change',
   'app.patch.activate', 'app.source.open', 'app.create', 'app.setup.apply',

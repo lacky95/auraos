@@ -525,7 +525,6 @@ export class ExecBridge {
     } catch (err) {
       throw engineError(err);
     }
-    return this.track(session, open, caller, { sessionId: spec.sessionId, instanceId, kind: spec.kind, home: spec.home.mode, uid: spec.uid });
   }
 
   /**
