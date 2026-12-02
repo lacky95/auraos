@@ -581,5 +581,7 @@ $ less packages/core/src/app-manager/InstanceTokens.ts     # per-instance bearer
 - A jump session gets its own `/home` holding only your home. Ending it (`exit`, an explicit end,
   a revoked grant, a disabled account) ends every process in its mount namespace; losing the client
   only hangs it up. A root session (`aura master`, `aura root`, `aura jump --root`) is ended whole however it ends,
-  closing its tab included: nothing it started (`setsid`, `nohup … & disown`, a daemon) keeps running as
-  root or keeps the Docker socket after it.
+  closing its tab included: every process it started (`setsid`, `nohup … & disown`, a daemon) ends with
+  it. Containers it started through the Docker socket are not its processes: they belong to the Docker
+  daemon and keep running after the session ends (with `--restart always`, across reboots too); remove
+  them yourself.
