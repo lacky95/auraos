@@ -142,6 +142,8 @@ test('the launcher accepts the new shapes enterSpec builds and refuses what brea
   assert.match(check(enterSpec(spec({ isolation: ISO_NONE }), MT)).stdout, /network=none$/m);
   const mr = check(enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' }, isolation: ISO }), MT));
   assert.match(mr.stdout, /^kind=root home=root .* procfs=invisible$/m, 'root on the master sees only its own processes');
+  for (const r of [rh, rp, mr]) assert.match(r.stdout, /sweep=always$/m, 'M1: no process of a root jump outlives it');
+  assert.match(mu.stdout, /sweep=explicit$/m);
   const base = enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' } }), T);
   const priv = enterSpec(spec({ ...ROOT, homeOwner: { uid: 1000, gid: 1000 } }), T);
   const mbase = enterSpec(spec({ isolation: ISO }), MT);

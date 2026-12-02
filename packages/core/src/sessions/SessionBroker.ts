@@ -559,7 +559,8 @@ export class SessionBroker {
   /**
    * Ends one open session on an explicit request (user end, revocation, deactivation, root-tab end): the
    * launcher hangs it up and ends every process in its mount namespace (D116 session contract). A client
-   * disconnect is not this: it only hangs up (`end`, below in openSession). False when it is not open here.
+   * disconnect is not this: it only hangs up (`end`, below in openSession), except for a root session, which the
+   * launcher always ends whole. False when it is not open here.
    */
   async end(sessionId: string, reason: SessionEndRequest = 'terminated'): Promise<boolean> {
     const r = this.open.get(sessionId);
@@ -634,8 +635,9 @@ export class SessionBroker {
     const token = ++this.clientSeq;
     const session = this.deps.engineSession(engine, id, sock, spec, onOutput, {
       // The caller went away (disconnect, timeout): the session hangs up; a detached background process
-      // keeps running (owner part 4.3). A detachable session only detaches (the launcher tells its relay;
-      // D116 WP-S). An explicit end is `terminate` (end()).
+      // keeps running (owner part 4.3), except in a root session: the launcher ends every process of a root
+      // session however it ends (its privileges end with it). A detachable session only detaches (the launcher
+      // tells its relay; D116 WP-S). An explicit end is `terminate` (end()).
       onEnd: () => {
         if (!detach) this.clientGone.add(spec.sessionId);
         else if (this.detached.get(spec.sessionId)?.client?.token !== token) return; /* taken over: nothing to tell */
