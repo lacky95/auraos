@@ -594,3 +594,19 @@ test('D121 O11 disk check: a copy without 1.2x headroom fails before anything bo
   assert.deepEqual(endState(f).vs, start.vs);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('D121 O11 a killed job\'s helper (still copying) is removed before the resume and before R-a; other helpers stay', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  const own = { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'helper' };
+  f.c('stalecopy', `aura-${SCOPE}-migrate-copy-7`, { labels: { ...own, 'aura.logical': 'migration-d121-copy' } });
+  f.c('otherhelper', `aura-${SCOPE}-build-x`, { labels: { ...own, 'aura.logical': 'release-build' } });
+  f.c('foreignhelper', 'aura-zz-migrate-copy-7', { labels: { ...own, 'aura.system-id': 'other', 'aura.logical': 'migration-d121-copy' } });
+  assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.equal(f.st.containers.has('stalecopy'), false);
+  assert.ok(f.st.containers.has('otherhelper') && f.st.containers.has('foreignhelper'), 'only this installation\'s migration helpers');
+  f.c('stalecopy2', `aura-${SCOPE}-migrate-copy-8`, { labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.equal(f.st.containers.has('stalecopy2'), false);
+  rmSync(dir, { recursive: true, force: true });
+});
