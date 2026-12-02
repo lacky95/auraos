@@ -221,6 +221,27 @@ pull_diagnosis() {
   esac
 }
 
+# The host sysctls the session isolation model relies on (J.3, D74; stream T for suid_dumpable), the same list
+# diagnose/jump-isolation checks: Yama ptrace_scope >= 1 (Debian's default is 0), the fs.protected_* rules and
+# suid_dumpable 0 or 2. They are not namespaced, so they are the Docker host's: read here only when the daemon is
+# local. Reported, never changed; the install goes on (the operator decides).
+host_sysctls() {
+  case ${DOCKER_HOST:-unix://} in
+    unix://*) ;;
+    *) warn "host sysctls: a remote Docker daemon ($DOCKER_HOST): check kernel.yama.ptrace_scope >= 1, fs.protected_* and fs.suid_dumpable on its host"; return 0 ;;
+  esac
+  weak=0
+  for kv in kernel/yama/ptrace_scope:ge1 fs/protected_symlinks:eq1 fs/protected_hardlinks:eq1 fs/protected_fifos:ge1 fs/protected_regular:ge1 fs/suid_dumpable:0or2; do
+    k=${kv%%:*}; n=$(printf '%s' "$k" | tr / .)
+    v=$(cat "/proc/sys/$k" 2>/dev/null || true)
+    case ${kv#*:}:$v in
+      ge1:[1-9]*|eq1:1|0or2:0|0or2:2) ;;
+      *) weak=1; warn "host sysctl $n = ${v:-unreadable}: session isolation (J.3) expects $(case ${kv#*:} in ge1) echo '>= 1' ;; eq1) echo 1 ;; *) echo '0 or 2' ;; esac); set it in /etc/sysctl.d/ (e.g. Debian: kernel.yama.ptrace_scope = 1)" ;;
+    esac
+  done
+  [ "$weak" = 1 ] || ok "host sysctls for session isolation (ptrace_scope, protected_*, suid_dumpable)"
+}
+
 # ── 1. preflight ─────────────────────────────────────────────────────────────
 preflight() {
   say "AuraOS installer: preflight"
@@ -257,6 +278,7 @@ preflight() {
     p=$d; while [ ! -d "$p" ]; do p=$(dirname "$p"); done
     if [ -w "$p" ]; then ok "writable: $d"; else check_fail permissions "$d" "run as root, or choose --state-dir/--dir under a writable path"; fi
   done
+  host_sysctls
 
   # The helper runtime (validation, verification) before anything uses it.
   if command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/dev/null; then

@@ -179,6 +179,9 @@ test('--check-only: a green preflight writes nothing', () => {
   assert.match(r.out, /ok +Docker Engine 27\.3\.1/);
   assert.match(r.out, /git source reachable/);
   assert.match(r.out, /Preflight passed/);
+  // J.3 host sysctls are reported (ok or one warn per weak value), never a preflight failure.
+  assert.match(r.out, /(ok +host sysctls for session isolation|warn +host sysctl )/);
+  assert.doesNotMatch(r.out, /FAIL +\[[^\]]*\] .*sysctl/);
   assert.equal(existsSync(r.state), false, 'check-only writes no state');
   assert.doesNotMatch(r.calls, /docker (compose .* up|build |buildx build|run )/);
 });
