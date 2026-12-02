@@ -125,7 +125,7 @@ function fakeDocker() {
     st.calls++;
     if (st.calls === st.crashAt) throw new Crash(`crash at git call ${st.calls}`);
     const g = st.git; g.calls.push(args.join(' '));
-    const [a0] = args;
+    const [a0] = args[0] === '--no-optional-locks' ? args.slice(1) : args;
     if (a0 === 'rev-parse') return ok(`${g.head}\n`);
     if (a0 === 'symbolic-ref') return g.ref ? ok(`${g.ref}\n`) : no('');
     if (a0 === 'status') return ok(g.dirty ? ' M package.json\n' : '');
@@ -595,6 +595,15 @@ test('D121 O11 Developer layout: tracked uncommitted changes refuse the checkout
   assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
   assert.equal(f.st.containers.get('shell0').running, true);
   rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
+test('D121 O11 Developer layout: a checkout with tracked uncommitted changes refuses at plan time (checkout-dirty), read-only', async () => {
+  const f = legacyDev();
+  f.st.git.dirty = true;
+  await assert.rejects(setupDev(f), (e) => e.code === 'checkout-dirty');
+  assert.ok(f.st.git.calls.includes('--no-optional-locks status --porcelain --untracked-files=no'), 'no index refresh');
+  assert.equal(f.st.git.head, C0);
+  rmSync(f.co, { recursive: true, force: true });
 });
 
 test('D121 O11 disk check: a copy without 1.2x headroom fails before anything boots; R-a is lossless', async () => {

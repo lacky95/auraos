@@ -29,7 +29,8 @@
 // the project, the data and node-modules volumes and the checkout from the legacy shell's compose labels and mounts,
 // and the checkout's facts by git (the ctl container mounts the checkout at its HOST path, as install.sh does). The
 // target revision is the release's commit; it must be in the checkout and a fast-forward of its HEAD (the Developer
-// Mode update rule). The steps differ there:
+// Mode update rule), and it must have no tracked uncommitted changes (`checkout-dirty`, read-only at plan time). The
+// steps differ there:
 //   checkout       (after quiesce: the legacy shell must not reload the new code) the checkout fast-forwards to the
 //                  target commit as the checkout's owner (git, never root-owned files); tracked uncommitted changes
 //                  refuse (R-a could not restore them); revert = back to the captured commit (`reset --keep`)
@@ -165,6 +166,7 @@ export function planFrom(inventory, ctx) {
     if (!COMMIT.test(ctx.releaseRecord?.commit ?? '')) refuse('invalid-release', `release ${ctx.release} names no commit`);
     if (!COMMIT.test(dev.head ?? '')) refuse('checkout-unreadable', `the checkout ${dev.checkout} has no readable HEAD`);
     if (!dev.hasTarget) refuse('target-commit-missing', `the checkout ${dev.checkout} does not have ${ctx.releaseRecord.commit.slice(0, 12)}: fetch it first (no working tree change)`);
+    if (dev.dirty) refuse('checkout-dirty', `the checkout ${dev.checkout} has uncommitted changes in tracked files: commit them into the target (the window's OWNER_WIP capture) first (R-a could not restore them); nothing changed`);
     if (!dev.fastForward) refuse('not-fast-forward', `${ctx.releaseRecord.commit.slice(0, 12)} is not a fast-forward of the checkout's HEAD ${dev.head.slice(0, 12)} (Developer Mode updates fast-forward only)`);
   }
   const scope = inv.scope;
@@ -889,7 +891,10 @@ export async function checkoutFacts(ops, dir, target) {
   const hasTarget = COMMIT.test(target ?? '') && (await g(['cat-file', '-e', `${target}^{commit}`])).status === 0;
   const fastForward = hasTarget && (await g(['merge-base', '--is-ancestor', head, target])).status === 0;
   const composeFile = hasTarget ? (await g(['show', `${target}:docker-compose.yml`])).stdout : null;
-  return { head, ref, hasTarget, fastForward, composeFile };
+  // Tracked uncommitted changes (read-only: no index refresh). The checkout step refuses them anyway; refusing at
+  // plan time keeps a dirty checkout from costing a quiesce + R-a (the window captures owner work first, OWNER_WIP).
+  const dirty = (await g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'])).stdout.trim() !== '';
+  return { head, ref, hasTarget, fastForward, composeFile, dirty };
 }
 
 function flag(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
