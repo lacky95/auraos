@@ -610,3 +610,19 @@ test('D121 O11 a killed job\'s helper (still copying) is removed before the resu
   assert.equal(f.st.containers.has('stalecopy2'), false);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('D121 O11 CLI: run through a symlinked tree (release-ctl.sh: /workspace -> the release) it still answers', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { symlinkSync, realpathSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const repo = realpathSync(join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..'));
+  const tmp = mkdtempSync(join(tmpdir(), 'd121-cli-'));
+  symlinkSync(repo, join(tmp, 'workspace'));
+  const data = mkdtempSync(join(tmpdir(), 'd121-data-'));
+  const r = spawnSync(process.execPath, [join(tmp, 'workspace', 'os/release/migrate-d121.mjs'), 'status', '--data', data], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), []);
+  const u = spawnSync(process.execPath, [join(tmp, 'workspace', 'os/release/migrate-d121.mjs'), 'nope'], { encoding: 'utf8' });
+  assert.equal(u.status, 64, 'usage through the symlink too');
+  rmSync(tmp, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
+});
