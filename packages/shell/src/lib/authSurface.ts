@@ -26,8 +26,9 @@ import { membersAllowed } from '../../server/access-mode.mjs';
 
 export const COOKIE_HTTPS = '__Host-aura_session';
 export const COOKIE_HTTP = 'aura_session';
-export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-export const STAY_SIGNED_IN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// D117.12 (X15): one source for the session lifetimes, the login session store's (core auth/LoginSessionStore.ts).
+export const SESSION_TTL_MS = core.PASSWORD_SESSION_TTL_MS;
+export const STAY_SIGNED_IN_TTL_MS = core.STAY_SIGNED_IN_TTL_MS;
 export const MAX_BODY_BYTES = 8 * 1024;
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;

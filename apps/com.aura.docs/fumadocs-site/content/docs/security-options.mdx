@@ -172,6 +172,16 @@ listed so they are visible:
 | The root tab, with your password | `aura-root` enabled | D55 | In-OS break glass with a password, a banner and audit. |
 | Public fallback of the infrastructure config | `infra-public-fallback` allow | D94 | Without an infrastructure config AuraOS behaves as before. |
 
+## Security parameters
+
+Fixed values the security of a session depends on; each has one source in the code.
+
+| Parameter | Value | Source |
+|---|---|---|
+| Login session (password) | 12 hours | `PASSWORD_SESSION_TTL_MS` (core `auth/LoginSessionStore.ts`; the shell's sign-in uses it) |
+| Login session with "stay signed in" | 30 days | `STAY_SIGNED_IN_TTL_MS` (same file) |
+| Desktop client session without a heartbeat | 90 seconds | `DEFAULT_CLIENT_SESSION_TTL_MS` (core `auth/ClientSessions.ts`) |
+
 ## The weakened view
 
 `aura admin security list --weakened` shows only the controls and deployment
