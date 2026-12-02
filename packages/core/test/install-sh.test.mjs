@@ -306,7 +306,7 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.equal(lines[handoff].match(/:z\b|,z\b|:Z\b|,Z\b/g)?.length, 1, lines[handoff]);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
   // D117.6/D117.7: unattended = this host only and no PRoot, handed to release-ctl.sh (compose.env's one writer).
-  const up = lines.findIndex((l) => new RegExp(`^docker run --rm --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -e AURA_BIND=127\\.0\\.0\\.1 -e AURA_PROOT_HOST=false -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
+  const up = lines.findIndex((l) => new RegExp(`^docker run --rm --security-opt label=disable --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -e AURA_BIND=127\\.0\\.0\\.1 -e AURA_PROOT_HOST=false -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
   assert.ok(up > firstBuild, r.calls);
   assert.doesNotMatch(r.calls, /docker compose .* up/, 'no compose from the host: release-ctl.sh starts it');
   assert.match(r.out, /AuraOS is ready\./);
@@ -314,7 +314,7 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(r.out, /Port binding: this host only \(127\.0\.0\.1; unattended default\)/);
   assert.match(r.out, /at http:\/\/127\.0\.0\.1:3000/);
   assert.match(r.out, /PRoot on this host: off/);
-  assert.match(r.out, new RegExp(`Host recovery \\(no shell needed\\): docker run --rm -v aura-${sc}-app-data:/data .*/os/release-ctl\\.sh status`));
+  assert.match(r.out, new RegExp(`Host recovery \\(no shell needed\\): docker run --rm --security-opt label=disable -v aura-${sc}-app-data:/data .*/os/release-ctl\\.sh status`));
   assert.match(r.out, new RegExp(`Owner setup code: docker exec aura-${sc}-shell aura setup-code`));
   // A retry reuses the journaled identity: never a second systemId (D-9).
   const again = install(['--source', `file://${src.dir}`, '--trusted-key', keyFile], { fake, env: { STATE: r.state } });

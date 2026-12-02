@@ -743,11 +743,13 @@ if [ "$MODE" = normal ]; then
   say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
   # The deployment decisions (D117.6, D117.7) go into compose.env through release-ctl.sh, its one writer.
   # shellcheck disable=SC2046
-  if ! logged docker run --rm --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
+  # release-ctl holds the Docker socket: unlabelled on a labelling SELinux host (vm7 AVC container_t -> docker.sock
+  # write, ADR-selinux F9), as the builder above; the same in the printed retry and host-recovery commands.
+  if ! logged docker run --rm --security-opt label=disable --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
       -e AURA_SYSTEM_ID="$SYSTEM_ID" -e AURA_SCOPE="$SCOPE" -e AURA_BIND="$BIND" -e AURA_PROOT_HOST="$PROOT_HOST" \
       -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
     tail -20 "$LOG"
-    die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
+    die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
   fi
   wait_ready
   finish_credentials
@@ -756,7 +758,7 @@ if [ "$MODE" = normal ]; then
   say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at $WHERE"
   say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
   say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
-  say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
+  say "Host recovery (no shell needed): docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
   exit 0
 fi
 
