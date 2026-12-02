@@ -10,11 +10,22 @@
  * with the Settings app's About page, so version / git / host never drift.
  * On open we also quietly poll `/api/admin/self-update?check=1` so the dialog
  * can surface a compact "update available" chip when a newer commit exists.
+ *
+ * Inside a native host that offers connectors (Aura Native), a "Native host"
+ * block also shows the ADI and ASI providers (lib/nativeConnectors). It
+ * describes the machine the native host runs on, which can differ from the
+ * container `/api/os/about` reports. In an ordinary browser it is absent and
+ * nothing is requested.
  */
 import * as React from 'react';
 import { Icon } from '@aura/ui';
 import { onOpenRequest } from '../../lib/openRequest';
 import { Btn, CheckBox, NativeDialog } from './nativeDialog';
+import {
+  adiSessionInfo, asiOsInfo, discover, isSupported as nativeConnectorsSupported, type NativeConnectors,
+} from '../../lib/nativeConnectors';
+import type { AdiSessionInfo } from '@aura/core/adi';
+import type { AsiOsInfo } from '@aura/core/asi';
 
 interface AboutData {
   name: string;
@@ -77,11 +88,36 @@ function Row({ label, children }: { label: string; children: React.ReactNode }):
   );
 }
 
+interface NativeHost {
+  connectors: NativeConnectors;
+  session: AdiSessionInfo | null;
+  os: AsiOsInfo | null;
+}
+
+/** Loads both providers independently; one failing never hides the other. */
+async function loadNativeHost(): Promise<NativeHost> {
+  const connectors = await discover();
+  const [session, os] = await Promise.all([
+    connectors.adi.status === 'available' ? adiSessionInfo(connectors.adi.describe.target.id) : Promise.resolve(null),
+    connectors.asi.status === 'available' ? asiOsInfo(connectors.asi.describe.target.id) : Promise.resolve(null),
+  ]);
+  return { connectors, session, os };
+}
+
+function providerText(p: NativeConnectors['adi'] | NativeConnectors['asi']): string {
+  if (p.status === 'absent') return 'not offered';
+  if (p.status === 'refused') return `refused · ${p.refusal.code}`;
+  const d = p.describe;
+  const caps = Object.entries(d.capabilities).filter(([, v]) => v === 'supported').map(([k]) => k).join(', ');
+  return `${d.provider.title} ${d.provider.version} · v${d.version}${caps ? ` · ${caps}` : ''}`;
+}
+
 export function AboutDialog(): React.JSX.Element {
   const [open, setOpen] = React.useState(false);
   const [data, setData] = React.useState<AboutData | null>(null);
   const [error, setError] = React.useState(false);
   const [preflight, setPreflight] = React.useState<Preflight | null>(null);
+  const [nativeHost, setNativeHost] = React.useState<NativeHost | null>(null);
 
   React.useEffect(() => {
     const onOpen = () => {
@@ -98,6 +134,11 @@ export function AboutDialog(): React.JSX.Element {
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
         .then((s: { preflight?: Preflight }) => setPreflight(s.preflight ?? null))
         .catch(() => setPreflight(null));
+      // Native connectors exist only inside a native host (Aura Native).
+      setNativeHost(null);
+      if (nativeConnectorsSupported()) {
+        loadNativeHost().then(setNativeHost).catch(() => setNativeHost(null));
+      }
     };
     return onOpenRequest('aura.about.open', onOpen);
   }, []);
@@ -357,6 +398,30 @@ export function AboutDialog(): React.JSX.Element {
             </Row>
             {git?.subject ? <Row label="MESSAGE">{git.subject}</Row> : null}
           </div>
+
+          {nativeHost ? (
+            <div style={{ padding: '0 16px 12px', fontFamily: 'var(--font-mono)' }} data-native-host>
+              <div style={{ padding: '6px 0 2px', color: 'var(--text-muted)', letterSpacing: '0.12em', fontSize: '0.6rem' }}>
+                NATIVE HOST
+              </div>
+              <Row label="DESKTOP">{providerText(nativeHost.connectors.adi)}</Row>
+              {nativeHost.session ? (
+                <Row label="SESSION">
+                  {nativeHost.session.sessionType} · {nativeHost.session.seat}
+                  {nativeHost.session.outputs.map((o) => (
+                    <div key={o.name}>{o.name} · {o.width}×{o.height} @{o.scale}</div>
+                  ))}
+                </Row>
+              ) : null}
+              <Row label="SYSTEM">{providerText(nativeHost.connectors.asi)}</Row>
+              {nativeHost.os ? (
+                <>
+                  <Row label="OS">{nativeHost.os.prettyName} · {nativeHost.os.kernelName} {nativeHost.os.kernelRelease}</Row>
+                  <Row label="HOSTNAME">{nativeHost.os.hostname}{nativeHost.os.chassis ? ` · ${nativeHost.os.chassis}` : ''}</Row>
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
           {error ? (
             <div style={{ padding: '0 16px 14px', color: 'var(--color-red)', fontSize: '0.66rem' }}>

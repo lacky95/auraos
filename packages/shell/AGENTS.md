@@ -26,6 +26,7 @@ The principles are in the root `AGENTS.md`. This package holds two layers outsid
 - **No new `globalThis` or `Symbol.for()` state.** About 35 files already have it. Baselined: `aura.relay.sign` (5-main D89 B4; one key, `server/access-bridge.mjs` `RELAY_SIGNER_KEY`), which must exist from module load and in every access mode, unlike the `aura.access` bridge; Phase 5b folds it into one bridge set up at the composition point.
 - **Agent-agnostic server layer (D96):** `src/lib` and `server/` never name or special-case an agent product; products integrate through generic contracts. Baselined debt cites its D96 finding (`tools/dep-baseline.json`).
 - **The access policy for every `/api` route** lives in `src/lib/access` (see its `AGENTS.md`). A new route needs a manifest row, or it is denied.
+- **Native hosts are optional.** `lib/nativeSurface.ts` (Capacitor) and `lib/nativeConnectors.ts` (Aura Native: the ADI and ASI providers through `window.auraNativeQuery`, contracts in `@aura/core/adi` and `@aura/core/asi`) only act when their host bridge exists; in an ordinary browser they request and render nothing. The host authorizes every native request; the Shell never treats a provider's capability as a permission, and ADI, ASI and ARI permissions never imply each other.
 
 ## Tests
 
