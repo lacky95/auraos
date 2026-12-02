@@ -505,7 +505,12 @@ fi
 # The record of what was installed (Stage 1b: /data/aura/release/source.json).
 PROV=$REL_PROVENANCE
 [ "$MODE" = developer ] && PROV=locally-modified
-cat > "$TMP/source.json" <<EOF
+# The handoff inputs that a labelled container reads (source.json for write_data, the patch series for the runner) live
+# in their own subdirectory: on a labelling SELinux host only it gets `z` (F7, review L2), never net/ (client keys,
+# curlrc), keys/, the log or the rest of $TMP.
+HANDOFF="$TMP/handoff"
+mkdir -p "$HANDOFF"; chmod 700 "$HANDOFF"
+cat > "$HANDOFF/source.json" <<EOF
 {"v":1,"url":"$(printf '%s' "$SOURCE" | sed 's#://[^/@]*@#://#')","channel":"$CHANNEL","maturity":"$REL_MATURITY","ref":"$REL_REF","commit":"$REL_COMMIT","gitTree":"$REL_TREE","version":"$REL_VERSION","signed":$([ "$REL_SIGNED" = 1 ] && echo true || echo false),"keyId":"$REL_KEYID","metaDigest":"$REL_META_DIGEST","provenance":"$PROV","mode":"$MODE","installedAt":"$TS","installer":"install.sh"}
 EOF
 
@@ -574,13 +579,14 @@ write_data() {
   [ -d "$STATE_DIR/credentials" ] && seedargs="$seedargs --credentials $STATE_DIR/credentials"
   # The Normal layout's runtime override (network.dns), kept on the data volume for os/release-ctl.sh.
   [ "$MODE" = normal ] && [ -f "$STATE_DIR/compose.release-infra.yml" ] && seedargs="$seedargs --release-override $STATE_DIR/compose.release-infra.yml"
-  # $TMP (this run's own mktemp scratch, removed at exit) carries `z`: on a labelling SELinux host the helper
-  # (container_t) cannot open the host's user_tmp_t source.json otherwise (vm7 AVC, ADR-selinux F7); the relabel is
-  # kept for the later builder/runner binds of $TMP. No effect without SELinux.
+  # $HANDOFF (in this run's own mktemp scratch, removed at exit) carries `z`: on a labelling SELinux host the helper
+  # (container_t) cannot open the host's user_tmp_t source.json otherwise (vm7 AVC, ADR-selinux F7); what is created in
+  # it later (the patch series) inherits the label for the runner's bind. Only that subdirectory is relabelled
+  # (review L2). No effect without SELinux.
   # shellcheck disable=SC2086
   logged docker run --rm --network none -e HOME=/tmp -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$STATE_DIR:$STATE_DIR:ro" \
-    -v "$TMP:$TMP:ro,z" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
-    --system-mode "$MODE" --source-json "$TMP/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
+    -v "$HANDOFF:$HANDOFF:ro,z" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
+    --system-mode "$MODE" --source-json "$HANDOFF/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
 }
 
 wait_ready() {
@@ -613,9 +619,10 @@ finish_credentials() {
 # The series is read and validated by the release builder's own copy of the patch library
 # (series-plan, --network none) AFTER the upstream release was verified and BEFORE anything is
 # built; the operator authorizes the exact series digest; the store keeps its history.
-runner() { docker run --rm --network none -e HOME=/tmp -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" "$@"; }
+# The runner (labelled) reads only the patch series, in $HANDOFF (relabelled by write_data, which runs first).
+runner() { docker run --rm --network none -e HOME=/tmp -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$HANDOFF:$HANDOFF:ro" "$RUNNER_TAG" "$@"; }
 install_patches() {
-  SDIR="$TMP/patches"
+  SDIR="$HANDOFF/patches"
   case $PATCHES in
     *://*|*@*:*)
       say "Fetching the system patch series $PATCHES at $PATCHES_REF (through the install's Git settings)"
