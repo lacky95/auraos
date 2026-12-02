@@ -519,6 +519,7 @@ test('D121 O11 Developer layout run: quiesce → checkout (ff, as the owner) →
   assert.deepEqual(new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]), before, 'legacy data volume untouched');
   const nv = f.st.volumes.get(`aura-${SCOPE}-app-data`);
   assert.equal(nv.files.has('aura/release/compose.env'), false, 'no Normal-layout files on a Developer installation');
+  assert.match(nv.files.get('aura/boot/build-requested') ?? '', /^d121-migration d121-[0-9a-f]{12} /, 'the first boot builds the new revision (os/boot.sh BUILD_REQUEST)');
   assert.deepEqual(JSON.parse(nv.files.get('aura/runtime-respawn.json')).entries.map((e) => e.formerInstanceId), ['io.x.a-1']);
   assert.equal([...f.st.containers.values()].filter((x) => x.labels['aura.kind'] === 'instance' && x.running).length, 1);
   const rep = await report(dir, { id: made.id, ops: f.ops });
