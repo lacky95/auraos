@@ -296,6 +296,9 @@ test('Normal Mode (default): the release builder builds the verified release, th
   const handoff = lines.findIndex((l) => / write-data --data \/data .*--system-mode normal --source-json \S+ --system-id [0-9a-f-]{36}$/.test(l));
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
+  // SELinux (F7): only the installer's own scratch dir is relabelled (`z`), never the state dir, the source or the volume.
+  assert.match(lines[handoff], / -v (\S+auraos-install\.\w+):\1:ro,z /, lines[handoff]);
+  assert.equal(lines[handoff].match(/:z\b|,z\b|:Z\b|,Z\b/g)?.length, 1, lines[handoff]);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
   // D117.6/D117.7: unattended = this host only and no PRoot, handed to release-ctl.sh (compose.env's one writer).
   const up = lines.findIndex((l) => new RegExp(`^docker run --rm --name aura-${sc}-release-ctl --label aura\\.system-id=${sid} .*--label aura\\.kind=updater .* -e COMPOSE_PROJECT_NAME=aura-${sc} -e AURA_APP_DATA_VOLUME=aura-${sc}-app-data -e AURA_SYSTEM_ID=${sid} -e AURA_SCOPE=${sc} -e AURA_BIND=127\\.0\\.0\\.1 -e AURA_PROOT_HOST=false -v aura-${sc}-app-data:/data -v \\S+:/var/run/docker\\.sock aura-shell:\\S+ /os/release-ctl\\.sh up$`).test(l));
