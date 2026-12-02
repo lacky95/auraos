@@ -178,6 +178,36 @@ test('magic links, .. and malformed requests are refused (SR-FS-2)', { skip }, (
   err(fs(h, { op: 'frobnicate', path: '~' }), 'invalid-input');
 });
 
+test('security review H1: kernel pseudo-filesystems are never reached, by any path or symlinked directory', { skip }, () => {
+  const h = home();
+  symlinkSync('/proc', join(h, 'p'));
+  symlinkSync('/sys', join(h, 's'));
+  mkdirSync(join(h, 'd')); own(join(h, 'd'));
+  symlinkSync(`/proc/${process.pid}`, join(h, 'd', 'pid'));
+  for (const req of [
+    { op: 'read', path: '/proc/self/environ' },
+    { op: 'read', path: `/proc/${process.pid}/environ` },
+    { op: 'read', path: '~/p/self/environ' },
+    { op: 'read', path: '~/d/pid/environ' },
+    { op: 'stat', path: '~/p/self/status' },
+    { op: 'list', path: '/proc' },
+    { op: 'list', path: '~/p' },
+    { op: 'list', path: '/sys' },
+    { op: 'read', path: '~/s/kernel/hostname' },
+    { op: 'stat', path: '/sys/kernel', follow: true },
+  ]) {
+    const a = fs(h, req);
+    assert.equal(a.ok, false, JSON.stringify(req));
+    // a /proc/<pid> the session user may not see answers not-found before anything is opened; never data
+    assert.ok(['pseudo-filesystem', 'not-found', 'permission-denied'].includes(a.error), `${JSON.stringify(req)} → ${JSON.stringify(a)}`);
+    assert.doesNotMatch(JSON.stringify(a), /PATH=|HOME=/, 'no environ content');
+  }
+  err(fs(h, { op: 'read', path: '~/p/self/environ' }), 'pseudo-filesystem');
+  err(fs(h, { op: 'list', path: '/sys' }), 'pseudo-filesystem');
+  err(fs(h, { op: 'write', intent: 'create', path: '~/p/self/x', data: 'a' }), 'is-symlink');
+  ok(fs(h, { op: 'list', path: '~' }));
+});
+
 test('FIFOs and devices are not-regular for read and write; nothing blocks', { skip }, () => {
   const h = home();
   execFileSync('mkfifo', [join(h, 'pipe')]); own(join(h, 'pipe'));

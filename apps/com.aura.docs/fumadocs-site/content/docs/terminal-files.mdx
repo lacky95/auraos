@@ -42,7 +42,7 @@ The System Terminal itself needs no grant, but it is **never** exempt from appro
 
 **Paths** are absolute, or `~/…` for the session's home. `..` is refused. Changes never
 follow a symbolic link in the path or as the target (`is-symlink`); reads follow ordinary
-links. Pipes, sockets and devices are refused (`not-regular`).
+links. Pipes, sockets and devices are refused (`not-regular`). Kernel pseudo-filesystems (`/proc`, `/sys` and the like) are never reached, also not through a symbolic link or another mount of them (`pseudo-filesystem`).
 
 **Revisions.** `stat` and `read` return `rev`. An `edit` must send the `expectedRev` it
 edits; a file changed meanwhile answers `rev-mismatch`. A revision guards against

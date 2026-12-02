@@ -41,7 +41,7 @@
  */
 import type { AccessPrincipal, ApprovalDisplay } from '@aura/core';
 import {
-  FS_ERRORS, FS_HELPER_ERRORS, FS_LIMITS, FS_RATES, FS_SAMPLED_AUDIT_WINDOW_MS, TERMINAL_FS_APPROVAL_ACTION, TERMINAL_FS_PREREQUISITE,
+  FS_DENIED_AUDIT_FOLD_MS, FS_ERRORS, FS_HELPER_ERRORS, FS_LIMITS, FS_RATES, FS_SAMPLED_AUDIT_WINDOW_MS, TERMINAL_FS_APPROVAL_ACTION, TERMINAL_FS_PREREQUISITE,
   destructiveClassOf, directHumanInitiation, fsApprovalPayload, fsApprovalSummary, fsAuditAction, fsPathsOf, fsPermissionsFor,
   isFsErrorCode, isFsMutation, isFsParseError, isFsSampled, parseFsRequest, resolveFsContext,
   type FsApprovalPayload, type FsAuditAction, type FsHelperAnswer, type FsJumpSessionView, type FsPlan, type FsRequest,
@@ -66,6 +66,8 @@ export interface FsAudit {
   outcome: 'ok' | 'denied' | 'failed';
   error?: string;
   status: number;
+  /** Denials of the same caller and error folded into this entry (FS_DENIED_AUDIT_FOLD_MS). */
+  folded?: { count: number; firstAt: number; lastAt: number };
 }
 
 /** The approval step (shell lib/approvals/service.ts `approvedOrAsk`), injected for tests. */
@@ -121,6 +123,14 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
   const takeRead = perCallerLimit(FS_RATES.readsPerMinute, now);
   const takeMutation = perCallerLimit(FS_RATES.mutationsPerMinute, now);
   const sampled = new Map<string, number>();
+  // M-A: per (caller, error): the window's start, and the denials folded since the one audited at that start.
+  const denied = new Map<string, { at: number; count: number; firstAt: number; lastAt: number; entry: FsAudit | null }>();
+  const flushDenied = (key: string): Promise<unknown> => {
+    const w = denied.get(key);
+    denied.delete(key);
+    if (!w?.count || !w.entry) return Promise.resolve();
+    return deps.audit({ ...w.entry, folded: { count: w.count, firstAt: w.firstAt, lastAt: w.lastAt } }).catch(() => undefined);
+  };
 
   return async (request) => {
     const who = await deps.caller(request);
@@ -150,9 +160,29 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
         if (last !== undefined && now() - last < FS_SAMPLED_AUDIT_WINDOW_MS) return Promise.resolve();
         sampled.set(key, now());
       }
+      if (e.outcome === 'denied') {
+        const key = `${who.key}|${e.error ?? ''}`;
+        const t = now();
+        const w = denied.get(key);
+        if (w && t - w.at < FS_DENIED_AUDIT_FOLD_MS) {
+          if (!w.count) {
+            w.firstAt = t;
+            setTimeout(() => { void flushDenied(key); }, Math.max(0, w.at + FS_DENIED_AUDIT_FOLD_MS - t)).unref?.();
+          }
+          w.count++; w.lastAt = t; w.entry = { ...base, context, ...e };
+          return Promise.resolve();
+        }
+        void flushDenied(key);
+        denied.set(key, { at: t, count: 0, firstAt: t, lastAt: t, entry: null });
+      }
       return deps.audit({ ...base, context, ...e }).catch(() => { /* KV down: the call itself decided */ });
     };
 
+    // M-A: the per-caller rate limit comes first, before anything (a refusal included) is audited.
+    const mutation = isFsMutation(req);
+    if (!(mutation ? takeMutation : takeRead)(who.key)) {
+      return fsError('rate-limited', `at most ${mutation ? FS_RATES.mutationsPerMinute : FS_RATES.readsPerMinute} ${mutation ? 'changes' : 'reads'} a minute`);
+    }
     const perms = fsPermissionsFor(req);
     if (caller && !(await deps.holds(caller.appId, [TERMINAL_FS_PREREQUISITE, ...perms]))) {
       await record({ outcome: 'denied', error: 'not-granted', status: 403 });
@@ -161,10 +191,6 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
       });
     }
     if (!id || !instanceId) return fsError('bad-session-id', 'id must name a Terminal session');
-    const mutation = isFsMutation(req);
-    if (!(mutation ? takeMutation : takeRead)(who.key)) {
-      return fsError('rate-limited', `at most ${mutation ? FS_RATES.mutationsPerMinute : FS_RATES.readsPerMinute} ${mutation ? 'changes' : 'reads'} a minute`);
-    }
     // D69: another user's Terminal answers as if it were not running.
     if (!(await deps.owns(request, instanceId))) {
       await record({ outcome: 'denied', error: 'instance-not-running', status: 404 });
