@@ -20,6 +20,27 @@ on demand. You don't install per-app dependencies on the host.
   you want to edit OS internals from the host instead of from inside
   an app sandbox.
 
+### Hosts with SELinux (Fedora, RHEL)
+
+AuraOS runs on a host with SELinux **enforcing**; nothing has to be relaxed
+(no `setenforce 0`, no booleans, no policy modules). What matters is whether
+Docker labels containers: Fedora's `moby-engine` does (`docker info` lists
+`name=selinux` under Security Options), Docker CE's default does not.
+
+Where Docker labels, AuraOS makes exactly two exceptions, both in its compose
+files and both ignored on every other host:
+
+- **The checkout bind is relabelled** (`.:/workspace:z`, Developer layout
+  only): Docker gives AuraOS's own source tree the shared `container_file_t`
+  label so the shell and the containers that read parts of it can open it.
+  No data volume, home directory, socket or other host path is relabelled.
+- **The shell runs unlabelled** (`label=disable`): it holds the Docker socket,
+  which already makes it root on the host, and a labelled container may not
+  use that socket. Every app, sidecar, Terminal and helper container the shell
+  starts keeps its own SELinux label (`container_t` with its own MCS pair).
+
+Podman's Docker emulation (`podman-docker`) is not supported.
+
 ## Run AuraOS
 
 ```bash
