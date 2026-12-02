@@ -13,7 +13,7 @@
  * closed identifier: the OS's `error` field, else `http-<status>`.
  *
  * Subclasses (all `instanceof OsError`): NotificationsError, OsSidecarError,
- * StorageError, UserError, UserConfirmError, IntentRejectedError.
+ * StorageError, UserError, UserConfirmError, IntentRejectedError, AsiError.
  */
 export class OsError extends Error {
   readonly status: number;

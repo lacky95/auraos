@@ -41,6 +41,7 @@ import { isFromShell } from './channel.js';
 import { KeymapApi } from './keymap.js';
 import { NavApi } from './nav.js';
 import { SystemApi } from './system.js';
+import { AsiApi } from './asi.js';
 import { SurfaceApi } from './surface.js';
 import { ActivityApi } from './activity.js';
 import { InterfacesApi } from './interfaces.js';
@@ -135,6 +136,8 @@ export class OsClient {
   readonly credentials: CredentialsApi;
   /** What this app may do now, to hide what it may not. See ./permissions.ts. */
   readonly permissions: PermissionsApi;
+  /** Facts about the host operating system (ASI, read-only; `asi.os.read`). See ./asi.ts. */
+  readonly asi: AsiApi;
   /** The OS theme: selection, inventory, palette, changes. See ./theme.ts. */
   readonly theme: ThemeApi;
   /** Other apps' content providers. See ./data.ts. */
@@ -160,6 +163,7 @@ export class OsClient {
     this.approvals = new ApprovalsApi();
     this.credentials = new CredentialsApi();
     this.permissions = new PermissionsApi();
+    this.asi = new AsiApi();
     const base = () => this.base;
     this.theme = new ThemeApi(base);
     this.data = new DataApi(base);

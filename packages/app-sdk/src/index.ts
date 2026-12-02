@@ -26,6 +26,9 @@ export { CredentialsApi } from './credentials.js';
 export type { CredentialRequest, CredentialResult } from './credentials.js';
 export type { ApprovalAsk, ApprovalLevel, ApprovalOutcome, ApprovalResult, ApprovalWaitOptions } from './approvals.js';
 export { PermissionsApi } from './permissions.js';
+// Host operating-system facts (ASI, ADR 0043) — `osClient.asi`.
+export { AsiApi, AsiError, ASI_SHELL_TIMEOUT_MS } from './asi.js';
+export type { AsiDescribeResult, AsiOptions, AsiDescribe, AsiOsInfo, AsiRefusalCode, AsiErrorCategory, AsiAvailability, AsiModule } from './asi.js';
 export { ThemeApi } from './theme.js';
 export type { ThemeSelection, ThemeStrategy } from './theme.js';
 export { DataApi } from './data.js';
