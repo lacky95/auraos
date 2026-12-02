@@ -148,6 +148,23 @@ class Supervisor implements ServiceSupervisor {
     return blocked !== null;
   }
 
+  /**
+   * Stop every idle pool member of an app (claimed instances are users' and stay). A disabled app keeps
+   * no pool: the disable stops all its instances, and this drains a member that appeared afterwards
+   * (a refill in flight at the disable, or one adopted at boot).
+   */
+  private async drainPool(appId: string, why: string): Promise<void> {
+    for (const inst of this.ports.lifecycle.getInstancesByApp(appId)) {
+      if (!inst.inPool) continue;
+      try {
+        await this.ports.lifecycle.stop(inst.instanceId);
+        console.log(`[AppManager] pool: ${appId} member ${inst.instanceId} stopped (${why})`);
+      } catch (err) {
+        console.warn(`[AppManager] pool: stopping ${appId} member ${inst.instanceId} failed (${why}): ${(err as Error).message}`);
+      }
+    }
+  }
+
   /** A start of this app succeeded outside the pool: refills need not wait out an earlier failure. */
   resetRefillBackoff(appId: string): void { this.refillBackoff.delete(appId); }
 
@@ -155,6 +172,8 @@ class Supervisor implements ServiceSupervisor {
     // Never top up the warm pool for an app that is being uninstalled — else
     // the reconciler respawns instances after we've killed them all.
     if (this.ports.lifecycle.refillPaused(appId)) return;
+    // A disabled app gets no pool member (live 2026-12-02: a disabled app's pool kept respawning one).
+    if (!this.ports.catalog.isEnabled(appId)) return;
     const manifest = this.ports.catalog.getManifest(appId);
     if (!manifest || manifest.warmPool <= 0 || manifest.instanceMode !== 'multi'
       // D107-a: an app with its user's Private Home has no pool (known once its gate validated it).
@@ -172,6 +191,8 @@ class Supervisor implements ServiceSupervisor {
       .then((instanceId) => {
         if (instanceId === null) return;   // not a failure: such an app has no pool
         this.refillBackoff.delete(appId);
+        // Disabled while this refill was in flight: the disable's stop pass ran before the member existed.
+        if (!this.ports.catalog.isEnabled(appId)) { void this.drainPool(appId, 'disabled during refill'); return; }
         console.log(`[AppManager] pool: ${appId} refilled with ${instanceId} (now ${this.countPool(appId)}/${target})`);
       })
       .catch((err) => {
@@ -232,6 +253,11 @@ class Supervisor implements ServiceSupervisor {
     for (const m of this.ports.catalog.getManifests()) {
       if (m.warmPool <= 0 || m.instanceMode !== 'multi') continue;
       if (lifecycle.refillPaused(m.id)) continue;   // don't respawn mid-uninstall or mid-update
+      // A disabled app: no top-up, and an idle member that is still there (in flight at the disable, adopted) is drained.
+      if (!this.ports.catalog.isEnabled(m.id)) {
+        if (this.countPool(m.id) > 0) await this.drainPool(m.id, 'app disabled');
+        continue;
+      }
       const inPool   = this.countPool(m.id);
       const inFlight = this.refillInFlight.get(m.id) ?? 0;
       const slack = m.warmPool - (inPool + inFlight);
