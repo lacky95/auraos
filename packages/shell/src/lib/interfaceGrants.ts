@@ -54,6 +54,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
   grants: {
     get(subject: GrantSubject, permission: string, scope: GrantScope, opts?: core.GrantListOptions): Promise<GrantRecord | null>;
     grant(subject: GrantSubject, permission: string, opts: Parameters<core.GrantStore['grant']>[2]): Promise<unknown>;
+    /** The owner's revoke and the app's own release (`releaseInterfaceGrant`): the removed record, or null. */
+    revoke(subject: GrantSubject, permission: string, scope: GrantScope): Promise<GrantRecord | null>;
   };
   /** The install scope and installation an app grant of `appId` counts for now (S1). */
   appBinding(appId: string): Promise<core.AppGrantBinding>;
@@ -372,6 +374,59 @@ export async function interfaceGrantStatus(request: Request, deps: InterfaceGran
     tools: verdict.tools,
     expiresAt: record && verdict.state !== 'none' ? record.expiresAt ?? null : null,
   });
+}
+
+// ── releasing its own grant (owner 2026-12-02 "SMG track 2 decisions" 2) ───
+
+/**
+ * DELETE /api/interfaces/grants?appId=&name=: the calling app gives up ITS
+ * OWN interface grant for one provider interface (`osClient.interfaces.release`).
+ *   - own only: the subject is the verified calling app (its own instance
+ *     token or its page through the App Host gateway, never a sidecar) and
+ *     the user that instance acts for; there is no subject parameter, and
+ *     `for` is refused (no release on another app's behalf);
+ *   - bound to the calling installation: a record of another installation of
+ *     the same app id is left alone (answered as nothing to release);
+ *   - idempotent: nothing to release is `{ok: true, released: false}`, the
+ *     same answer whatever another app holds (no information leak);
+ *   - the same revoke as the owner's (GrantStore `revoke` → `permissions:changed`):
+ *     open MCP sessions, streams and in-flight relay notes bound to the grant
+ *     end at once (mcpDelegation.ts `followGrantChanges`, the grant follower);
+ *   - audited `interface.grant-released` (actor: the app; on behalf of no one);
+ *   - it only ever removes: no escalation, no transfer, no new grant.
+ */
+// @security-control inv.interface-grant-release
+export async function releaseInterfaceGrant(request: Request, deps: InterfaceGrantDeps): Promise<Response> {
+  const r = await deps.resolve(request);
+  if (r.rejected) return json({ error: 'invalid-credential' }, 401);
+  const q = new URL(request.url).searchParams;
+  if (q.has('for')) return json({ error: 'not-your-app', message: 'An app releases only its own interface grants.' }, 403);
+  const who = await asker(r, undefined, deps);
+  if (who instanceof Response) return who;
+  const { consumer, userId } = who;
+  const provider = q.get('appId') ?? '';
+  const name = q.get('name') ?? '';
+  if (!APP_ID_RE.test(provider) || !IFACE_RE.test(name)) return json({ error: 'invalid-interface', message: 'appId is the provider app id, name its interface name' }, 400);
+  const permission = core.interfaceUsePermission(provider, name);
+  const scope = core.userScope(userId);
+  const subject = appSubject(consumer);
+  const [record, binding] = await Promise.all([
+    deps.grants.get(subject, permission, scope, { includeExpired: true }).catch(() => null),
+    deps.appBinding(consumer),
+  ]);
+  // Only this installation's grant (S1): an older installation's record is not the caller's to act on.
+  if (!record || !binding.installationId || record.installationId !== binding.installationId) return json({ ok: true, released: false });
+  const removed = await deps.grants.revoke(subject, permission, scope);
+  if (!removed) return json({ ok: true, released: false });
+  const inst = who.principal as InstancePrincipal;
+  await audit(deps, {
+    by: { kind: 'system' }, action: 'interface.grant-released', target: core.grantAuditTarget(consumer, permission), outcome: 'ok',
+    detail: {
+      actor: `app:${consumer}`, actorInstance: inst.instanceId, onBehalfOf: null, consumer, consumerInstallation: binding.installationId,
+      provider, interface: name, tools: removed.tools ?? [], user: userId, ...(removed.approval ? { approval: removed.approval } : {}),
+    },
+  });
+  return json({ ok: true, released: true });
 }
 
 // ── applying the owner's choice (the approve request) ───────────────────────

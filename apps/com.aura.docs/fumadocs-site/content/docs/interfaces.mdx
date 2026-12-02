@@ -296,6 +296,7 @@ authorization:
 const r = await os.interfaces.request({ appId: 'com.aura.aurashelld', name: 'shell', purpose: 'Drive the desktop for you' });
 if (r.ok) console.log('granted', r.tools, r.expiresAt);   // never a token
 const s = await os.interfaces.grantStatus({ appId: 'com.aura.aurashelld', name: 'shell' });
+await os.interfaces.release({ appId: 'com.aura.aurashelld', name: 'shell' });   // give up your own grant: idempotent, audited, open sessions end
 // s.state: active | none | expired | suspended | undeclared | consumer-changed | provider-changed | not-delegable | no-tools
 ```
 

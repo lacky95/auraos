@@ -144,6 +144,7 @@ const GOLDEN_IDS = [
   'inv.shell-private-state', 'inv.setup-fail-closed', 'inv.setup-requests-never-grant', 'inv.terminal-network-private',
   'inv.console-logs-owner-only', 'inv.terminal-per-identity', 'inv.terminal-session-hooks',
   'inv.interface-access-grant', 'inv.interface-relay-mandatory', 'inv.interface-delegation-chain', // D113 interface access grant (RC3 candidate)
+  'inv.interface-grant-release', // owner 2026-12-02 SMG track 2 decision 2
 ];
 
 test('D117 golden ids: no id is removed or renamed without an alias', () => {

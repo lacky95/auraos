@@ -951,7 +951,10 @@ const routes: RouteAccessManifest['routes'] = {
   // grant from its own instance (server token, or its page through the gateway), never a sidecar; the System Terminal's
   // CLI names the consumer with `for`. The handler checks all of it; the owner approves in the shell's dialog.
   '/api/interfaces/grants': {
-    methods: { GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }) },
+    methods: {
+      GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }),
+      DELETE: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app releases its OWN interface grant (owner 2026-12-02 SMG track 2 decision 2): the subject is the verified caller, never a parameter (`for` refused); idempotent; audited; open sessions on it end like an owner revoke. Only ever removes.') }),
+    },
   },
   '/api/interfaces/grants/requests': {
     methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('An app asks the owner for one interface of another app (D112): a fresh `interface.grant` approval; it must declare it in consumes[]. Never a sidecar; never a token in the answer.') }) },
