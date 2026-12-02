@@ -17,6 +17,8 @@
  *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
  *   aura-session-enter list             every launcher: "<pid> <sid>" (session reconcile after a kernel restart)
  *   aura-session-enter attach <sid>     reattach to a detachable session (D116 WP-S): its relay's socket
+ *   aura-session-enter fs '<spec>'      D115 Stage B: one filesystem op (aura-fs) as a jump session's user, in
+ *                                       that session's own mount namespace (request on stdin, one JSON line out)
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
  *   aura-session-enter idmap-bind <src> <dst> <from> <to>   D80: an idmapped writable bind
@@ -83,7 +85,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#define VERSION "4"
+#define VERSION "5"
 #define SETUP_FAILED 125
 
 #ifndef OPEN_TREE_CLONE
@@ -330,6 +332,8 @@ struct spec {
   const char *net_container; /* network outbound: the user's own Terminal's network namespace */
   pid_t net_pid;
   size_t ring;              /* the output kept while detached, in bytes */
+  pid_t launcher_pid;       /* D115 Stage B (fs only): the session's launcher, whose mount namespace the op runs in */
+  const char *fs_executor;  /* D115 Stage B (fs only): the staged aura-fs, next to this helper */
 };
 
 static int valid_hex_id(const char *s) {
@@ -465,6 +469,14 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->ring = jget(o, "ring") ? (size_t)jnum(o, "ring", 4096, 16 << 20) : 256 << 10;
   if (sp->detach && (!sp->tty || sp->kind == KIND_ROOT)) { errno = 0; die("spec: only a terminal session of a user or the app can detach, a root session never"); }
   if (sp->detach && !valid_sid(sp->sid)) { errno = 0; die("spec: a detachable session needs a session id of [0-9a-f-]"); }
+  /* D115 Stage B: an fs spec names the session's launcher and the staged executor (both or neither). */
+  if (!!jget(o, "launcherPid") != !!jget(o, "fsExecutor")) { errno = 0; die("spec: launcherPid and fsExecutor go together (an fs spec)"); }
+  if (jget(o, "launcherPid")) {
+    sp->launcher_pid = (pid_t)jnum(o, "launcherPid", 2, 4194304);
+    sp->fs_executor = jstr(o, "fsExecutor", 1);
+    if (!valid_abs_path(sp->fs_executor)) { errno = 0; die("spec: fsExecutor must be an absolute path"); }
+    if (sp->tty || sp->detach || !valid_sid(sp->sid)) { errno = 0; die("spec: an fs op has no terminal, never detaches and names its session id"); }
+  }
 }
 
 /* ─── helpers ─────────────────────────────────────────────────────────────── */
@@ -1228,6 +1240,7 @@ static int unix_at(int dfd, const char *name, int listen_it) {
 static int cmd_enter(const char *json) {
   struct spec sp;
   read_spec(json, &sp);
+  if (sp.launcher_pid) { errno = 0; die("spec: launcherPid is an fs spec's (aura-session-enter fs)"); }
   struct pinned pn;
   pin(&sp, &pn);
   int adir = -1, lsock = -1;
@@ -1599,12 +1612,102 @@ static int cmd_idmap(int argc, char **argv) {
   return SETUP_FAILED;
 }
 
+/* ─── fs: one filesystem op in a jump session (D115 Stage B) ───────────────── */
+
+/* A refusal the shell maps to its closed codes (fsContracts FS_ERRORS); the same answer shape as aura-fs. */
+static int fs_refuse(const char *code, const char *message) {
+  printf("{\"ok\":false,\"error\":\"%s\",\"message\":\"%s\"}\n", code, message);
+  fflush(stdout);
+  return 0;
+}
+
+/*
+ * The staged executor, opened O_PATH before any namespace changes: it must sit in this helper's own directory
+ * (the broker's 0700 staging dir), be named aura-fs-<16 hex>, a regular root-owned file nobody else can write.
+ */
+static int open_fs_executor(const char *path) {
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  if (n <= 0) die("readlink /proc/self/exe");
+  self[n] = '\0';
+  char *slash = strrchr(self, '/');
+  const char *base = strrchr(path, '/');
+  if (!slash || !base) { errno = 0; die("spec: fsExecutor is not next to the helper"); }
+  size_t dl = (size_t)(slash - self);
+  if ((size_t)(base - path) != dl || strncmp(self, path, dl)) { errno = 0; die("spec: fsExecutor is not next to the helper"); }
+  base++;
+  if (strncmp(base, "aura-fs-", 8) || strlen(base) != 24) { errno = 0; die("spec: fsExecutor is not a staged aura-fs"); }
+  for (const char *c = base + 8; *c; c++) if (!isxdigit((unsigned char)*c) || isupper((unsigned char)*c)) { errno = 0; die("spec: fsExecutor is not a staged aura-fs"); }
+  int fd = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) die("the staged aura-fs");
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022)) { errno = 0; die("the staged aura-fs is not a root-owned, unwritable regular file"); }
+  return fd;
+}
+
+/*
+ * fs, in order: the spec (the shell built it from the bound session's own enter spec); the executor (O_PATH);
+ * the target pinned exactly as `enter` pins it (init pidfd + cgroup, the app's seccomp filters and LSM label);
+ * the session's LAUNCHER pinned (pidfd first, then: this broker's launcher whose spec carries this session id: a
+ * reused pid never carries the random sid); setns into the app's PID namespace (for the child) and the launcher's
+ * mount namespace (the session's own: its home binds, its procfs); fork; the child joins the app's cgroup, drops
+ * exactly as a session does (never the root branch: a root session is refused) and execs aura-fs. No pty, no
+ * relay: stdin/stdout are the exec's. A session that is gone or changed answers context-changed.
+ */
+static int cmd_fs(const char *json) {
+  struct spec sp;
+  read_spec(json, &sp);
+  if (!sp.launcher_pid) { errno = 0; die("spec: an fs spec names launcherPid and fsExecutor"); }
+  if (sp.kind == KIND_ROOT || sp.master) return fs_refuse("context-unsupported", "the filesystem API does not act as root or in a master session");
+  int exe = open_fs_executor(sp.fs_executor);
+  struct pinned pn;
+  pin(&sp, &pn);
+  if (pn.home_tree >= 0) { close(pn.home_tree); pn.home_tree = -1; }
+  int lfd = sys_pidfd_open(sp.launcher_pid);
+  if (lfd < 0) return fs_refuse("context-changed", "the jump session has ended");
+  char *own = cgroup_of(getpid());
+  if (!own) die("own cgroup");
+  char sid[65];
+  if (!is_launcher_sid(sp.launcher_pid, own, sid) || strcmp(sid, sp.sid)) return fs_refuse("context-changed", "the jump session has ended or changed");
+  free(own);
+  if (setns(pn.pidfd, CLONE_NEWPID) < 0) die("the app's PID namespace");
+  if (setns(lfd, CLONE_NEWNS) < 0) {
+    if (errno == ESRCH) return fs_refuse("context-changed", "the jump session has ended");
+    die("the session's mount namespace");
+  }
+  close(lfd);
+  close(pn.pidfd);
+  const char *home = NULL;
+  for (char **e = sp.env; *e; e++) if (!strncmp(*e, "HOME=", 5)) home = *e + 5;
+  pid_t child = fork(); /* in the app's PID namespace: its /proc/self is the session's procfs */
+  if (child < 0) die("fork");
+  if (child == 0) {
+    if (write(pn.cgroup_procs, "0", 1) != 1) die("join the app's cgroup");
+    close(pn.cgroup_procs);
+    drop(&sp, &pn);
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (!home || chdir(home) < 0) { if (chdir("/") < 0) die("chdir"); }
+    char *argv[] = { (char *)"aura-fs", NULL };
+    syscall(SYS_execveat, exe, "", argv, sp.env, AT_EMPTY_PATH);
+    die("exec aura-fs");
+  }
+  close(pn.cgroup_procs);
+  close(exe);
+  int st;
+  while (waitpid(child, &st, 0) < 0) if (errno != EINTR) return SETUP_FAILED;
+  return status_code(st);
+}
+
 int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "version")) { puts(VERSION); return 0; }
   if (argc >= 2 && !strncmp(argv[1], "idmap-", 6)) return cmd_idmap(argc - 1, argv + 1);
   if (argc == 3 && !strcmp(argv[1], "enter")) {
     if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
     return cmd_enter(argv[2]);
+  }
+  if (argc == 3 && !strcmp(argv[1], "fs")) {
+    if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
+    return cmd_fs(argv[2]);
   }
   if (argc == 3 && !strcmp(argv[1], "check")) {
     /* Validate a spec without touching anything (tests, diagnose). */
@@ -1616,6 +1719,7 @@ int main(int argc, char **argv) {
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
       procfs_hidden(sp.kind) || sp.master ? "invisible" : "full");
     printf("detach=%d ring=%zu\n", sp.detach, sp.ring);
+    if (sp.launcher_pid) printf("fs launcher=%d\n", (int)sp.launcher_pid);
     int nm = 0, nr = 0;
     if (sp.masks) for (char **m = sp.masks; *m; m++) nm++;
     if (sp.read_only) for (char **m = sp.read_only; *m; m++) nr++;
@@ -1636,6 +1740,6 @@ int main(int argc, char **argv) {
     if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
     return cmd_attach(argv[2]);
   }
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | mask-targets <path>... | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  fputs("usage: aura-session-enter enter '<spec>' | fs '<spec>' | end <pid> | terminate <pid> | check '<spec>' | mask-targets <path>... | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }

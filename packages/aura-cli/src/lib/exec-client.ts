@@ -178,7 +178,7 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         ...(req.sidecar ? { sidecar: req.sidecar } : {}),
         ...(req.detach ? { detach: true } : {}),
         ...(req.session ? { session: req.session } : {}),
-        ...(req.kind === 'jump' ? terminalSessionClaim() : {}),
+        ...(req.kind === 'jump' || req.kind === 'attach' ? terminalSessionClaim() : {}),
       });
     };
     ws.onmessage = (ev: MessageEvent) => {

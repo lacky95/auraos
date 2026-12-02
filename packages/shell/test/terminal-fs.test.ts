@@ -22,6 +22,8 @@ type Jump = core.FsJumpSessionView;
 function route(opts: {
   grants?: Record<string, string[]>; listed?: string[] | null; owns?: boolean; jumps?: Jump[]; now?: () => number;
   plan?: (req: Record<string, unknown>) => unknown; answer?: (req: Record<string, unknown>) => core.FsHelperAnswer;
+  /** D115 Stage B: the jump executor (absent: jumps are refused, as in Stage A). */
+  jumpAnswer?: (jumpSessionId: string, req: Record<string, unknown>) => core.FsHelperAnswer;
 } = {}) {
   const grants = opts.grants ?? { [TX]: ALL };
   const access = createTerminalAccess({
@@ -32,6 +34,7 @@ function route(opts: {
     sessionLife: async () => null,
   });
   const executed: Array<Record<string, unknown>> = [];
+  const jumped: Array<{ jumpSessionId: string; req: Record<string, unknown> }> = [];
   const audits: FsAudit[] = [];
   // A fake D102 store: one pending record per payload, approved by the test, consumed once.
   const approvals = new Map<string, { hash: string; state: 'pending' | 'approved' | 'consumed'; requester: string }>();
@@ -68,6 +71,13 @@ function route(opts: {
       if (opts.answer) return opts.answer(req);
       return { ok: true, value: req['op'] === 'read' ? { data: 'SECRET-CONTENT', bytes: 14, eof: true } : { done: true } };
     },
+    ...(opts.jumpAnswer ? {
+      executeJump: async (jumpSessionId: string, req: Record<string, unknown>) => {
+        jumped.push({ jumpSessionId, req });
+        if (req['plan']) return { ok: true, value: { class: 'delete', target: { path: '/home/lukas/x', type: 'file', dev: '7', ino: '70', parentDev: '7', parentIno: '71', rev: REV } } };
+        return opts.jumpAnswer!(jumpSessionId, req);
+      },
+    } : {}),
     approve: async (principal, request, ask) => {
       const requester = JSON.stringify(core.approvalRequester(principal));
       const hash = core.payloadHash(ask.payload);
@@ -94,7 +104,7 @@ function route(opts: {
   };
   const approve = (id: string) => { const a = approvals.get(id); assert.ok(a); a.state = 'approved'; };
   const change = (rev: string, ino = target.ino) => { target = { rev, ino }; };
-  return { call, executed, audits, approve, change };
+  return { call, executed, jumped, audits, approve, change };
 }
 
 test('a read with the grants runs in the Terminal context and names it', async () => {
@@ -270,4 +280,44 @@ test('bad requests and the manifest row', async () => {
   assert.ok(rule);
   assert.deepEqual([...(rule.permissions ?? [])], ['terminal.sessions.list']);
   assert.equal(rule.guard, 'rule');
+});
+
+test('Stage B: a bound user/app jump runs in the jump session (never the Terminal); the approval is bound to that session', async () => {
+  const bind = { terminalInstance: 'com.aura.terminal-2', terminalSession: SESSION, boundAt: 1 };
+  const jump = (over: Partial<Jump> = {}): Jump => ({ sessionId: 'j1', instanceId: 'com.example.app-1', kind: 'user', home: 'private', uid: 1000, callerInstance: 'com.aura.terminal-2', binding: bind, ...over });
+  const r = route({ jumps: [jump()], jumpAnswer: () => ({ ok: true, value: { size: 3 } }) });
+  const st = await r.call(TX, { op: 'stat', path: '~/x', expectContext: 'jump' });
+  assert.deepEqual([st.status, st.body.context, st.body.size], [200, 'jump', 3]);
+  assert.deepEqual(r.jumped.map((j) => j.jumpSessionId), ['j1']);
+  assert.equal(r.executed.length, 0, 'never the Terminal context');
+  assert.equal(r.jumped[0]!.req['expectContext'], undefined, 'the gate\'s own field never reaches the executor');
+  // destructive: asked with the jump identity, then run once in the same session
+  const ask = await r.call(TX, { op: 'delete', path: '~/x' });
+  assert.equal(ask.status, 202);
+  const payload = ask.body.payload as { session: { context: string; jump?: { sessionId: string; uid: number; home: string } } };
+  assert.equal(payload.session.context, 'jump');
+  assert.deepEqual(payload.session.jump, { sessionId: 'j1', instanceId: 'com.example.app-1', uid: 1000, home: 'private' });
+  assert.ok((ask.body.display as { details: string[] }).details.some((d) => /inside com\.example\.app-1 as uid 1000 \(home: private\)/.test(d)));
+  r.approve(String(ask.body.approvalId));
+  const done = await r.call(TX, { op: 'delete', path: '~/x' }, { approval: String(ask.body.approvalId) });
+  assert.equal(done.status, 200);
+  assert.equal(r.jumped.filter((j) => !j.req['plan']).length, 2, 'the stat and the approved delete');
+  // the jump session replaced between the approval and the retry: a different payload (4b/4c)
+  let jumps = [jump()];
+  const r2 = route({ jumps, jumpAnswer: () => ({ ok: true, value: {} }) });
+  const a2 = String((await r2.call(TX, { op: 'delete', path: '~/x' })).body.approvalId);
+  r2.approve(a2);
+  jumps.splice(0, 1, jump({ sessionId: 'j2' }));
+  const moved = await r2.call(TX, { op: 'delete', path: '~/x' }, { approval: a2 });
+  assert.deepEqual([moved.status, moved.body.refused], [202, 'mismatch']);
+  assert.equal(r2.jumped.filter((j) => !j.req['plan']).length, 0);
+  // the executor's own refusals pass through as their closed codes
+  const gone = route({ jumps: [jump()], jumpAnswer: () => ({ ok: false, error: 'context-changed', message: 'the jump session has ended' }) });
+  assert.deepEqual([(await gone.call(TX, { op: 'stat', path: '/x' })).status, (await gone.call(TX, { op: 'stat', path: '/x' })).body.error], [409, 'context-changed']);
+  for (const kind of ['root', 'sidecar'] as const) {
+    const k = route({ jumps: [jump({ kind })], jumpAnswer: () => ({ ok: true, value: {} }) });
+    assert.equal((await k.call(TX, { op: 'stat', path: '/x' })).body.error, 'context-unsupported', `still refused: ${kind}`);
+    assert.equal(k.jumped.length, 0);
+  }
+  jumps = [];
 });
