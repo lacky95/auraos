@@ -4,7 +4,7 @@ import { Authorizer } from '@aura/core';
 import type { AccessPrincipal, GrantRecord, InstancePrincipal } from '@aura/core';
 import type { GateDeps } from '../src/lib/access/enforce.ts';
 import { isTrustedOwnerAgent } from '../src/lib/access/identify.ts';
-import { interfaceGrantForInput, type InterfaceGrantDeps } from '../src/lib/access/interfaceGrants.ts';
+import { interfaceGrantForInput, protectedProvider, type InterfaceGrantDeps } from '../src/lib/access/interfaceGrants.ts';
 import type { ObserverManager } from '../src/lib/access/observer.ts';
 import type { AccessVia } from '../src/lib/access/types.ts';
 
@@ -87,6 +87,7 @@ export function gateDeps(w: World, who: { principal: AccessPrincipal; via: Acces
     ownerAgent: (p, opts) => isTrustedOwnerAgent(p, w.mgr as never, opts),
     interfaceGrant: (input) => interfaceGrantForInput(input, w.grantDeps),
     trustedProvider: (appId) => appId === SHELL && w.scopes[appId] === 'system',
+    protectedProvider: (appId) => protectedProvider(appId, w.mgr),
     mgr: () => w.mgr as unknown as ObserverManager,
     services: () => null,
     redisReady: () => false,

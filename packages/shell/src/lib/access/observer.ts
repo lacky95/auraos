@@ -6,7 +6,7 @@ import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { defaultRedis } from '@aura/kv-store';
 import { accessMode, wouldEnforce } from '../../../server/access-mode.mjs';
 import { userSessionOf, sessionCookieToken } from '../authSurface.ts';
-import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, type DecideDeps } from './decide.ts';
+import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, liveProtectedProvider, type DecideDeps } from './decide.ts';
 import { interfaceGrantForInput } from './interfaceGrants.ts';
 import {
   isTrustedOwnerAgent, normalizePeer, resolvePrincipal, type AppHostSession, type PrincipalDeps,
@@ -654,6 +654,8 @@ export const liveDeps: ObserverDeps = {
   // D112: interface grants (a) and delegated onward calls (b); read live on every request (no decision cache).
   interfaceGrant: (input) => (liveMgr() ? interfaceGrantForInput(input) : Promise.resolve(null)),
   trustedProvider: (appId) => (liveMgr() ? liveTrustedProvider(appId) : false),
+  // Owner §2: a protected provider's upstream takes no bare app token (fails closed without a manager).
+  protectedProvider: (appId) => (liveMgr() ? liveProtectedProvider(appId) : true),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(
     ((globalThis as Record<string, unknown>)[AUTH_SERVICES] as { securityPolicy?: core.SecurityPolicyStore } | undefined)?.securityPolicy ?? null),
   // D69 and I.2: a session host is its user's, and a member reaches only its own instances.

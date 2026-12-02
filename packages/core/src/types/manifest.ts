@@ -261,6 +261,10 @@ export const ProvidedInterfaceSchema = z.object({
    * the shell relays and carries the shell's relay note on every onward OS
    * call it makes for such a caller (app-sdk `relay-context`). Absent (the
    * default): never grantable, whatever else the manifest says.
+   * On a trusted system copy it also makes the app a protected provider (owner
+   * 2026-12-02 §2): its upstream then takes no other app's bare instance token
+   * on any path, only the owner, the user's own use, its own instance, or a
+   * grant for exactly this address.
    *   never  tools no grant may include (enforced at request, approval and
    *          runtime); a provider can only restrict, never widen, the
    *          kernel's rules

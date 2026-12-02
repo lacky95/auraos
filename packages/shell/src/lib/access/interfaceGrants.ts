@@ -24,8 +24,10 @@ import type { AccessVia, DecideInput, InterfaceGrantRef } from './types.ts';
  *     key), not itself an owner agent, acting for one user;
  *   - the provider: the trusted system copy of an OWNER_AGENT_APPS app that is
  *     not a session host (a Terminal's PTY and sessions are never grantable,
- *     Q3), whose `provides[]` entry at exactly this path is `http/mcp` with
- *     `delegation` (absent: never grantable).
+ *     Q3), or a protected provider (`protectedProvider`: a trusted system copy
+ *     whose manifest offers an `http/mcp` interface with `delegation`; owner
+ *     2026-12-02 §2), whose `provides[]` entry at exactly this path is
+ *     `http/mcp` with `delegation` (absent: never grantable).
  */
 
 // ── live facts ──────────────────────────────────────────────────────────────
@@ -98,8 +100,30 @@ export const grantKey = (consumer: string, permission: string, userId: string): 
  * A provider whose interfaces a grant can name at all (before any record is
  * read). The approval side (lib/interfaceGrants.ts) asks the same.
  */
-export function providerQualifies(providerAppId: string, mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'>): boolean {
-  return OWNER_AGENT_APPS.has(providerAppId) && !SESSION_HOST_APPS.has(providerAppId) && mgr.isTrustedSystemCopy(providerAppId) === true;
+export function providerQualifies(
+  providerAppId: string,
+  mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'> & Partial<Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'getManifest'>>,
+): boolean {
+  if (SESSION_HOST_APPS.has(providerAppId)) return false;
+  if (OWNER_AGENT_APPS.has(providerAppId)) return mgr.isTrustedSystemCopy(providerAppId) === true;
+  return protectedProvider(providerAppId, mgr);
+}
+
+/**
+ * A protected provider (owner 2026-12-02 §2, Q1: derived from the manifest,
+ * no app id named here): the trusted system copy of an app, not a session
+ * host, whose manifest offers an `http/mcp` interface for delegation. Its
+ * upstream is not any app's by its own token (decide.ts): only the owner, the
+ * user's own use of it, its own instance, or an interface grant for exactly
+ * the declared address. A user-scope app declaring `delegation`, or a user
+ * copy shadowing a system app, is never one.
+ */
+export function protectedProvider(
+  appId: string,
+  mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'> & Partial<Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'getManifest'>>,
+): boolean {
+  if (SESSION_HOST_APPS.has(appId) || mgr.isTrustedSystemCopy(appId) !== true) return false;
+  return declaresDelegation(mgr.getManifest?.(appId));
 }
 
 /**

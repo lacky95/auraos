@@ -1,7 +1,7 @@
 import * as core from '@aura/core';
 import type { AccessPrincipal, AuthzMissing, InstancePrincipal, Principal } from '@aura/core';
 import { OWNER_AGENT_APPS, OWNER_AGENT_EXCLUDED_TARGETS, OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isOwnerPrincipal } from './identify.ts';
-import { interfaceGrantForInput } from './interfaceGrants.ts';
+import { interfaceGrantForInput, protectedProvider } from './interfaceGrants.ts';
 import type {
   AccessReason, AccessRule, AccessTarget, Decide, DecideInput, DecideResult, InterfaceGrantRef, PolicyResource, PolicyTransport, RefusalFacts,
 } from './types.ts';
@@ -46,6 +46,15 @@ import type {
  *       target is not an excluded or upstream target and not a protected app
  *       (OWNER_AGENT_APPS), and the provider is still a trusted copy; never
  *       `own-instance`; `app-permission` as the consumer, strict.
+ * Protected providers (owner 2026-12-02 §2, Q1): the upstream of a trusted
+ * system copy whose manifest offers an `http/mcp` interface for delegation
+ * (interfaceGrants.ts `protectedProvider`, `deps.protectedProvider`) is not
+ * any app's by its own token, on EVERY path (its files and history too, not
+ * only the MCP address): the owner level, the user's own use of it (a member's
+ * `memberPermissions` grant to its own instance, also through the member's
+ * Terminal agent: Q2, no more than its user), the provider's own instance,
+ * or (a) an interface grant for exactly the declared address. Authentication
+ * does not imply authorization; no app id is named here.
  * P2 (fail-closed deputy mode, updates D29): an app that offers delegation
  * has the owner-agent level only on a call carrying an owner-level relay
  * note (`auth.relayedFor`), never by its bare token.
@@ -69,6 +78,12 @@ export interface DecideDeps {
   ownerAgent?(principal: InstancePrincipal, opts?: { relayedForOwner?: boolean }): boolean;
   /** D112 (a): the interface grant this proxy-upstream call holds (interfaceGrants.ts `interfaceGrantForInput`). Absent: none counts. */
   interfaceGrant?(input: DecideInput): Promise<InterfaceGrantRef | null>;
+  /**
+   * Owner §2: whether an app is a protected provider (interfaceGrants.ts
+   * `protectedProvider`). Absent: none is (the owner agents and the Console
+   * stay protected by OWNER_UPSTREAM_APPS).
+   */
+  protectedProvider?(appId: string): boolean;
   /** D112 (b): whether a delegating provider app is still the trusted system copy. Absent: a delegated call takes no owner level. */
   trustedProvider?(appId: string): boolean;
   /** D63: the owner's switch (`freshAuthRequiresHttps`). Absent: its default, off. */
@@ -112,6 +127,12 @@ export function sessionHostReachable(
   if (!resource.instanceId) return true;
   const owner = deps.instanceOwner?.(resource.instanceId) ?? null;
   return owner !== null && owner === user;
+}
+
+/** A protected provider's own instance calling its own upstream (never a sidecar or a delegated principal). */
+function ownProviderInstance(p: AccessPrincipal, resource: PolicyResource): boolean {
+  return p.kind === 'instance' && !p.sidecar && !p.delegation && p.appId === resource.appId
+    && (resource.instanceId === undefined || resource.instanceId === p.instanceId);
 }
 
 /** A session host of the same user calling another of that user's (stream T: the session router, MCP). */
@@ -409,9 +430,13 @@ async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideRes
   // MCP; H2, D89 B3/B6) and the Console's (IR-3: the owner's logs): the owner level only, or (D69) its user's own session host,
   // or (I.2 + D69) a member's own memberPermissions grant to a session host (its own
   // Terminal: memberHolds checked a named instance, sessionHostReachable checks it again).
-  if (rule.target === 'proxy-upstream' && resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId) && granted !== 'owner') {
+  // A protected provider's upstream (owner §2): the same, plus its own instance and the user's own use of it.
+  const ownerUpstream = !!resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId);
+  if (rule.target === 'proxy-upstream' && resource.appId && granted !== 'owner'
+    && (ownerUpstream || deps.protectedProvider?.(resource.appId) === true)) {
     if (ownSessionHost(principal, resource)) granted = 'own-session';
-    else if (!(matched.member && SESSION_HOST_APPS.has(resource.appId))) {
+    else if (!ownerUpstream && ownProviderInstance(principal, resource)) granted = 'own-instance';
+    else if (!(matched.member && (!ownerUpstream || SESSION_HOST_APPS.has(resource.appId)))) {
       // D112 (a): an app instance by its own token holding an interface grant for exactly this address.
       if (principal.kind === 'instance' && !principal.sidecar && !principal.delegation && input.auth.via === 'instance-token'
         && input.action.surface === 'api' && GRANT_METHODS.has(input.action.method) && deps.interfaceGrant) {
@@ -453,6 +478,7 @@ export const decide: Decide = (input) => createDecide({
   authorizer: core.getAuthServices().authorizer,
   interfaceGrant: (i) => interfaceGrantForInput(i),
   trustedProvider: (appId) => liveTrustedProvider(appId),
+  protectedProvider: (appId) => liveProtectedProvider(appId),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(),
   instanceOwner: (id) => liveInstanceOwner(id),
   installationOf: (appId) => liveInstallationOf(appId),
@@ -461,6 +487,15 @@ export const decide: Decide = (input) => createDecide({
 /** D112 (b): a delegating provider is the trusted system copy of an owner-agent app (fail closed on any error). */
 export function liveTrustedProvider(appId: string): boolean {
   try { return OWNER_AGENT_APPS.has(appId) && core.getAppManager().isTrustedSystemCopy(appId) === true; } catch { return false; }
+}
+
+/**
+ * Owner §2: whether an app is a protected provider, live. Fails closed: when
+ * the app manager can't answer, the app is treated as protected (its upstream
+ * then takes no bare app token; the owner and the user still reach it).
+ */
+export function liveProtectedProvider(appId: string): boolean {
+  try { return protectedProvider(appId, core.getAppManager() as unknown as Parameters<typeof protectedProvider>[1]); } catch { return true; }
 }
 
 /** The live owner of an instance: null for an unknown one or an unclaimed pool member. */

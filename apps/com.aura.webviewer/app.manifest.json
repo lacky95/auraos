@@ -48,6 +48,9 @@
       "name": "mcp",
       "kind": "http/mcp",
       "address": "/api/mcp",
+      "delegation": {
+        "never": []
+      },
       "description": "Webviewer: open web addresses, cached files and Aura app refs in the Webviewer window used last, a new window or a flight; cache content with a content type (markdown, JSON, YAML, XML, HTML, code get special views with a RAW switch). Tools: open, set_content, get_content, list_content, remove_content, list_windows. Stateless Streamable HTTP."
     }
   ]
