@@ -69,6 +69,13 @@ export interface AuthzDecision {
    *   unknown-app     the app is not installed
    */
   missing?: AuthzMissing;
+  /**
+   * An allow only: true when the permission is not enforced yet and was
+   * allowed anyway (the MVP auto-grant), not declared or granted. Callers
+   * that need a real decision (strict checks, decision tickets) read this,
+   * never the wording of `reason`.
+   */
+  auto?: true;
 }
 
 export type AuthzMissing = 'declaration' | 'grant' | 'scope' | 'verified-caller' | 'not-grantable' | 'unknown-app';
@@ -199,7 +206,7 @@ export class Authorizer {
         if (ENFORCED.has(action) || ASI_PERMISSION_RE.test(action)) {
           return deny(`${appId} does not declare '${action}' in app.manifest.json permissions[] (aura grant perms ${appId} ${action})`, 'declaration');
         }
-        return allow(`'${action}' is not enforced yet (MVP auto-grant)`);
+        return { allow: true, reason: `'${action}' is not enforced yet (MVP auto-grant)`, auto: true };
       }
     }
     return deny('unknown principal', 'not-grantable');

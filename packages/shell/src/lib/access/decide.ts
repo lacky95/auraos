@@ -42,7 +42,7 @@ import type {
  */
 
 export interface DecideDeps {
-  authorizer: { authorize(principal: Principal, action: string): Promise<{ allow: boolean; reason: string; missing?: AuthzMissing }> };
+  authorizer: { authorize(principal: Principal, action: string): Promise<{ allow: boolean; reason: string; missing?: AuthzMissing; auto?: boolean }> };
   /** D29: whether this instance acts for the owner (identify.ts `isTrustedOwnerAgent`). Never asked at the gateway. */
   ownerAgent?(principal: InstancePrincipal): boolean;
   /** D63: the owner's switch (`freshAuthRequiresHttps`). Absent: its default, off. */
@@ -180,8 +180,8 @@ function actingMember(p: AccessPrincipal): Extract<AccessPrincipal, { kind: 'use
   } as Extract<AccessPrincipal, { kind: 'user' }>;
 }
 
-/** Core's wording is the only signal of an MVP auto-grant; a test pins it. */
-const isAutoGrant = (reason: string): boolean => reason.includes('MVP auto-grant');
+/** An MVP auto-grant, as core's Authorizer marks it (`AuthzDecision.auto`), never by its wording. */
+const isAutoGrant = (d: { auto?: boolean }): boolean => d.auto === true;
 
 function ownsTarget(p: Extract<AccessPrincipal, { kind: 'instance' }>, r: PolicyResource): boolean {
   switch (r.target) {
@@ -212,7 +212,7 @@ async function checkPermissions(
     if (permission.includes('<')) return { ok: false, auto };
     const d = await deps.authorizer.authorize(principal, permission);
     if (!d.allow) return { ok: false, auto, refused: { permission, ...(d.missing ? { missing: d.missing } : {}) } };
-    if (isAutoGrant(d.reason)) {
+    if (isAutoGrant(d)) {
       if (strict) return { ok: false, auto: true, refused: { permission, missing: 'declaration' } };
       auto = true;
     }

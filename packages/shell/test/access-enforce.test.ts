@@ -80,7 +80,7 @@ const authorizer = new Authorizer({
 /** What a route's own hasPermission check answered (core's MVP auto-grant counts), and what `enforce` answers. */
 async function held(appId: string, permission: string): Promise<{ before: string; enforce: string }> {
   const d = await authorizer.authorize(inst(appId), permission);
-  const auto = d.reason.includes('MVP auto-grant');
+  const auto = d.auto === true;
   return { before: d.allow ? 'pass' : '403 access-denied', enforce: d.allow && !auto ? 'pass' : '403 access-denied' };
 }
 
