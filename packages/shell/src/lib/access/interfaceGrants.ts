@@ -37,7 +37,7 @@ export interface ProvidedLike { name: string; kind: string; address: string; acc
 
 interface ManifestLike {
   provides?: ReadonlyArray<ProvidedLike>;
-  consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
+  consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string } | '*'>;
 }
 
 /** The registry's read view (core `InterfaceCatalog.list`), structurally: the runtime registrations. */

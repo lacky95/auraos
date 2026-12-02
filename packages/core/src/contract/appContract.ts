@@ -60,7 +60,7 @@ export function contractDeclarations(m: ContractManifest): ContractDeclarations 
     permissions: [...(m.permissions ?? [])],
     context: [...(m.context ?? [])],
     sidecars: (m.services ?? []).map((s) => ({ name: s.name, image: s.image })),
-    consumes: (m.consumes ?? []).map((c) => `${c.appId ? `${c.appId}/` : ''}${c.name}`),
+    consumes: (m.consumes ?? []).map((c) => (c === '*' ? c : `${c.appId ? `${c.appId}/` : ''}${c.name}`)),
     docker: toolsGrant(m.tools ?? [], 'docker'),
     privileged: (m.permissions ?? []).includes('sidecars.privileged'),
   };

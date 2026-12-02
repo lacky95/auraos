@@ -35,6 +35,7 @@ export interface CatalogEntry {
     services: Array<{ name: string; image: string }>;
     provides: Array<{ name: string; kind: string }>;
     dependencies: Array<{ appId: string; required: boolean }>;
+    consumesAll?: true;
   };
   sourceName?:  string;
   sourceKind?:  string;

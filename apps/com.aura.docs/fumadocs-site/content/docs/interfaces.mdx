@@ -87,6 +87,59 @@ resolution report: Settings → Interfaces shows each dependency as `LIVE`,
 (nothing installed provides it). That column is the fastest answer to "why
 doesn't this work?".
 
+### What `consumes[]` means (normative)
+
+**Declaration is not authorization. Discovery is not access. Only an explicit
+grant permits execution.** (owner decision 2026-12-02; registry invariant
+`inv.consumes-declaration-only`.) AuraOS keeps five concepts apart:
+
+| Concept | Question | Decided by |
+|---|---|---|
+| **Declaration** | What does the app want to consume? | its `consumes[]` |
+| **Availability** | Which providers and interfaces exist? | the installed and running apps (the registry: `catalog`, `live`, `down`) |
+| **Discovery** | Which providers and interfaces can it inspect? | `GET /api/interfaces`: every verified app, whatever it declares. The tools of an `access: grant` interface are listed only under a grant |
+| **Authorization** | Which interfaces and tools has the owner granted? | an interface grant: exact provider, interface and tools, your password, expiry, revocable |
+| **Execution** | Which calls are permitted now? | the kernel, on every call: a live grant, the ticked tools minus `delegation.never`, the switch, both installations, still declared |
+
+A provider is, for one consumer, in exactly one of these **provider states**:
+**declared but unavailable** (in `consumes[]`, nothing installed provides it:
+`UNMET`), **discoverable but unavailable** (installed, not running:
+`INSTALLED`), **available but unauthorized** (running, `access: grant`, no live
+grant: every call is refused), **available and authorized** (a live grant: only
+the granted tools). An `open` interface needs no grant: available is enough.
+
+**Wildcard: `"consumes": ["*"]`.** The app declares interest in every
+provider: it may discover them all (as any app can) and **ask** for access to
+any `access: grant` interface without naming it in its manifest first. It is
+granted nothing: each grant is still your approval of one exact provider,
+interface and tool set, with expiry, revocation, `delegation.never` and the
+Terminal/Console rules. Install, update and patch reviews show it first:
+"This application wants to discover all available providers and may request
+access to them. No access is granted automatically." Adding `"*"` in an update
+needs your approval. Requests stay limited (one pending request per app, six
+per minute, and you can block the app). Prefer selective entries for
+specialised apps; use `"*"` for aggregators such as an MCP gateway.
+
+Examples:
+
+```jsonc
+// Selective consumer: one pinned provider.
+{ "consumes": [{ "name": "shell", "kind": "http/mcp", "appId": "com.aura.aurashelld" }] }
+// Wildcard consumer: every provider (declaration only).
+{ "consumes": ["*"] }
+// Optional provider: the app works without it (UNMET is shown dimmed).
+{ "consumes": [{ "name": "transcribe", "kind": "http/rest", "required": false }] }
+```
+
+- **Unavailable provider:** the selective entry above with no app providing it is
+  `UNMET`; a call has nowhere to go, and a grant can't be asked for.
+- **Available but unauthorized:** the Aura Shell is running, the app declares
+  it (or `"*"`), but holds no grant: `tools/list` is empty for it and every
+  call is refused until you approve a request.
+- **Authorized:** you approved `com.aura.aurashelld/shell` with two tools for 24
+  hours: exactly those two tools work, for that provider only, until expiry
+  or revoke. A grant for one provider never authorizes another.
+
 ---
 
 ## Use it from an app
@@ -286,7 +339,7 @@ default and is refused `open` (`403 interface-access-grant-required`): an
 interface whose members include granted tools must itself be granted.
 
 **The consumer declares it, then asks.** `consumes[]` is intent, not
-authorization:
+authorization (a pinned entry or `"*"`, see "What `consumes[]` means"):
 
 ```json
 { "consumes": [{ "name": "shell", "kind": "http/mcp", "appId": "com.aura.aurashelld", "required": false }] }

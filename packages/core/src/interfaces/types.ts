@@ -19,7 +19,7 @@
  */
 import type { AppInstance } from '../types/instance.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
-import type { AppManifest, ConsumedInterface, CustomInterface, InterfaceAccess, InterfaceKind, ProvidedInterface } from '../types/manifest.js';
+import type { AppManifest, ConsumesEntry, CustomInterface, InterfaceAccess, InterfaceKind, ProvidedInterface } from '../types/manifest.js';
 
 /**
  * Where an entry came from — a manifest declaration, opened at runtime, or
@@ -87,7 +87,8 @@ export interface InterfaceView {
 
 export interface ConsumerView {
   appId: string;
-  need: ConsumedInterface;
+  /** The declared entry; `"*"` (CONSUMES_ALL): every provider, matched against every other app's interface. A declaration, never a grant. */
+  need: ConsumesEntry;
   /**
    * `live`      — a running provider matches.
    * `installed` — an installed app declares it, but nothing is running.

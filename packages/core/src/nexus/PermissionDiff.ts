@@ -5,7 +5,7 @@
  * Nexus app's approval modal render the returned struct verbatim so the
  * "what's about to change" view stays identical across surfaces.
  */
-import type { AppManifest } from '../types/manifest.js';
+import { consumesAll, type AppManifest } from '../types/manifest.js';
 import type { InstallExposure, PermissionDiff } from './types.js';
 
 export function computePermissionDiff(
@@ -52,8 +52,15 @@ export function computePermissionDiff(
     intentFiltersAdded,
     contextAdded,
     contextRemoved,
+    // `consumes: ["*"]` is shown in every review; adding it is an approval-relevant change (owner 2026-12-02).
+    ...(consumesAll(next.consumes) ? { consumesAll: true as const } : {}),
+    ...(consumesAll(next.consumes) && (!current || !consumesAll(current.consumes)) ? { consumesAllAdded: true as const } : {}),
   };
 }
+
+/** What the install, update and patch reviews say about `consumes: ["*"]` (owner 2026-12-02, verbatim). */
+export const CONSUMES_ALL_REVIEW_TEXT =
+  'This application wants to discover all available providers and may request access to them. No access is granted automatically.';
 
 /** Internal identity key for intent filters: action + sorted MIME + sorted scheme. */
 function intentFilterKey(f: {
@@ -91,12 +98,14 @@ export function diffRequiresApproval(diff: PermissionDiff): boolean {
     return diff.toolsAdded.length > 0
         || diff.permissionsAdded.length > 0
         || diff.dataProviderAdded
-        || diff.intentFiltersAdded.length > 0;
+        || diff.intentFiltersAdded.length > 0
+        || diff.consumesAllAdded === true;
   }
   return diff.toolsAdded.length > 0
       || diff.permissionsAdded.length > 0
       || diff.dataProviderAdded
-      || diff.intentFiltersAdded.length > 0;
+      || diff.intentFiltersAdded.length > 0
+      || diff.consumesAllAdded === true;
 }
 
 /**
@@ -111,7 +120,8 @@ export function renderDiffPlainText(diff: PermissionDiff): string {
     : diff.versionTo;
   lines.push(`Install ${diff.appId} (${v})`);
   lines.push('');
-  if (diff.toolsAdded.length)   lines.push(`NEW TOOLS:        + ${diff.toolsAdded.join(', + ')}`);
+  if (diff.consumesAll) lines.push(`CONSUMES ALL PROVIDERS (consumes: *)${diff.consumesAllAdded ? ' (new)' : ''}: ${CONSUMES_ALL_REVIEW_TEXT}`);
+  if (diff.toolsAdded.length)  lines.push(`NEW TOOLS:        + ${diff.toolsAdded.join(', + ')}`);
   if (diff.toolsRemoved.length) lines.push(`REMOVED TOOLS:    - ${diff.toolsRemoved.join(', - ')}`);
   if (diff.permissionsAdded.length)   lines.push(`NEW PERMISSIONS:  + ${diff.permissionsAdded.join(', + ')}`);
   if (diff.permissionsRemoved.length) lines.push(`REMOVED PERMS:    - ${diff.permissionsRemoved.join(', - ')}`);

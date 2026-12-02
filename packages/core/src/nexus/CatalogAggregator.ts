@@ -77,6 +77,8 @@ export interface AppRequirements {
   services:      Array<{ name: string; image: string }>;
   provides:      Array<{ name: string; kind: string }>;
   dependencies:  Array<{ appId: string; required: boolean }>;
+  /** `consumes: ["*"]`: it wants to discover every provider and may ask for access (never a grant). Set only when true. */
+  consumesAll?:  true;
 }
 
 /** Summarise a (possibly partial, older-schema) manifest. */
@@ -102,6 +104,7 @@ export function manifestRequirements(m: unknown): AppRequirements | undefined {
       const o = d as { appId?: unknown; required?: unknown };
       return typeof o?.appId === 'string' ? [{ appId: o.appId, required: o.required !== false }] : [];
     }),
+    ...(arr('consumes').includes('*') ? { consumesAll: true as const } : {}),
   };
 }
 

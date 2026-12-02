@@ -97,6 +97,7 @@ const editable       = entry?.sourceKind === 'oci' && !!entry?.sourceName;
           <div class="panel-sec"><span class="panel-lbl">What it needs</span></div>
           <table class="kv">
             <tbody>
+              {req.consumesAll && <tr><td>consumes</td><td><span class="badge" style="margin:0 6px 4px 0">* all providers</span><b>This application wants to discover all available providers and may request access to them. No access is granted automatically.</b></td></tr>}
               <tr><td>sandbox</td><td>{req.sandbox ?? '—'}{req.componentType ? ` · ${req.componentType}` : ''}</td></tr>
               <tr><td>permissions</td><td>{req.permissions.length ? req.permissions.map((p) => <span class="badge" style="margin:0 6px 4px 0">{p}</span>) : 'none'}</td></tr>
               <tr><td>tools</td><td>{req.tools.length ? req.tools.map((t) => <span class="badge" style="margin:0 6px 4px 0">{t}</span>) : 'none'}</td></tr>

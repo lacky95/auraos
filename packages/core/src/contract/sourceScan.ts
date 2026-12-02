@@ -110,7 +110,7 @@ export function scanContractText(rel: string, text: string, m: ScanManifest, con
     for (const match of l.matchAll(RESOLVE_RE)) {
       const ref = match[1]!;
       const name = ref.slice(ref.lastIndexOf('/') + 1);
-      if (!(m.consumes ?? []).some((c) => c.name === name)) {
+      if (!(m.consumes ?? []).some((c) => c === '*' || c.name === name)) {
         out.push({ file: rel, line, severity: 'warn', code: 'interface-undeclared',
           message: `interfaces.resolve('${ref}'): declare it in consumes[] so AuraOS can report and check the dependency` });
       }
