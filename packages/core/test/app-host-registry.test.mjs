@@ -341,7 +341,7 @@ test('lifecycle: clone and shadow get their own installations', async () => {
 // The catalog (D5, the AppManager facade delegates to it) runs on its own over
 // a real AppRegistry and the real lifecycle.
 /** The catalog (D5) over these scopes, its App Host migration done; mounts re-binds recorded in `rebound`. */
-function catalogOver(scopeList) {
+function catalogOver(scopeList, extra = {}) {
   const rebound = [];
   const catalog = new AppCatalogService({
     scopeRegistry: { getAll: () => scopeList, getById: (id) => scopeList.find((s) => s.id === id) },
@@ -351,6 +351,7 @@ function catalogOver(scopeList) {
     auth: () => { throw new Error('no auth in this test'); },
     settleAdoptedSlots: async () => {},
     rebindMounts: (id) => { rebound.push(id); },
+    ...extra,
   }, { setup: null, appHosts: () => ({ registry, lifecycle }), projections: [] });
   catalog.appHostsReady = true;
   catalog.rebound = rebound;
@@ -443,6 +444,32 @@ test('syncAppHost: says why it failed, and that app hosts are not ready before t
   assert.match(await mgr.syncAppHost(id, undefined, { syncDiscovered: async () => { called = true; } }), /not ready/,
     'B8: no boot migration (failed or not run yet) is reported, not success');
   assert.equal(called, false);
+});
+
+// @security-test inv.runas-sealed
+test('D117 R4: syncAppHost seals the synced app by the boot migration rules (a reinstall that brings back a reserved pre-R4 record is not left unsealed)', async () => {
+  const user = scopes()[2];
+  const id = 'com.example.resealed';
+  putApp(user, id);
+  const calls = [];
+  const audit = { record: async () => {} };
+  const mgr = catalogOver([user], {
+    auth: () => ({ audit }),
+    executionSealMigration: async (input) => { calls.push(input); return []; },
+  });
+  mgr.registry.reloadFromDisk(id);
+  assert.equal(await mgr.syncAppHost(id, undefined, lifecycle), null);
+  assert.deepEqual(calls.map((c) => c.appIds), [[id]], 'the seal step runs for exactly this app, after its sync');
+  assert.equal(calls[0].dryRun, undefined, 'a real run (sealed, audited), not the report');
+  assert.equal(calls[0].audit, audit);
+  // A failing seal step never fails the sync: the record stays unsealed, so its start stays refused.
+  const failing = catalogOver([user], { auth: () => ({ audit }), executionSealMigration: async () => { throw new Error('key unusable'); } });
+  failing.registry.reloadFromDisk(id);
+  assert.equal(await failing.syncAppHost(id, undefined, lifecycle), null);
+  // A failed sync seals nothing.
+  calls.length = 0;
+  assert.equal(await mgr.syncAppHost(id, undefined, { syncDiscovered: async () => { throw new Error('kv down'); } }), 'kv down');
+  assert.deepEqual(calls, []);
 });
 
 test('syncAppHost: a copy landed in a shadowed scope gets its own installation (B8)', async () => {
