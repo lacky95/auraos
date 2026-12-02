@@ -2,6 +2,11 @@
  * What the Shell paints above a native slot body: the DOM side of the scene
  * publisher (lib/presentation/scenePublisher.ts).
  *
+ * Two phases, so a drag stays cheap: DISCOVERY (`discoverAbove`) finds the
+ * candidate elements by hit testing and runs only when the DOM's structure or
+ * state changes (debounced, outside gestures); the per-frame GEOMETRY pass
+ * (frame.ts) only reads bounding rects of the cached candidates.
+ *
  * Generic first: the body is sampled on a grid with `elementsFromPoint`
  * (hit testing follows the browser's real stacking, so any element above the
  * body is found without being registered anywhere). Each hit above the body
@@ -12,7 +17,7 @@
  * known overlays (reused from lib/nativeSurface.ts plus a few more) is
  * checked as a complement.
  *
- * Limitation: an element smaller than the grid step (12 px or more; see
+ * Limitation: an element smaller than the grid step (24 px or more; see
  * `sampleStep`) that lies between sample points, away from the body's
  * edges, is missed unless it is in the registry; native content then covers
  * it. Small Shell popups over native windows belong in the registry.
@@ -113,9 +118,12 @@ function widen(el: Element, body: Element, x: number, y: number, env: OcclusionE
   return best ?? el;
 }
 
-/** Grid step for sampling a body of this size: at most ~1500 samples. */
+/**
+ * Grid step for discovery sampling: at least 24 px and at most ~250 grid
+ * points (plus the perimeter), so one discovery stays around 300 hit tests.
+ */
 export function sampleStep(width: number, height: number): number {
-  return Math.max(12, Math.ceil(Math.sqrt((width * height) / 1500)));
+  return Math.max(24, Math.ceil(Math.sqrt((width * height) / 250)));
 }
 
 /**
@@ -144,19 +152,29 @@ export interface AboveBody {
   own: Rect[];
 }
 
+/** Candidate elements above a native body (discovery result; geometry is read per frame). */
+export interface AboveCandidates {
+  /** Overlays and other Shell elements (not window slots, which are tracked separately). */
+  others: Element[];
+  /** The native slot's own elements over its body (resize zones, grips). */
+  own: Element[];
+}
+
 /**
- * Rects of Shell elements painted above `body` (the empty body of the native
- * slot `owner`), unclipped and possibly overlapping. Only the body itself,
- * its contents and its ancestors are excluded; the slot's own elements over
- * the body (resize handles, edge zones) are reported separately in `own`.
- * `body`'s own rect is `bodyRect`. `isAbove(el)` decides stacking for
- * registry elements that hit testing did not see.
+ * DISCOVERY (expensive: hit testing; run on structural change, never per
+ * frame): the elements painted above `body` (the empty body of the native
+ * slot `owner`). Only the body itself, its contents and its ancestors are
+ * excluded; the slot's own elements are reported in `own`. Elements inside
+ * one of `slots` (other windows) are skipped: the caller tracks whole slots.
+ * Registry overlays are candidates whenever painted and above (`isAbove`),
+ * wherever they are now, so a later move is caught by the per-frame geometry.
  */
-export function elementsAbove(
+export function discoverAbove(
   owner: Element, body: Element, bodyRect: Rect, env: OcclusionEnv,
-  isAbove: (el: Element) => boolean,
-): AboveBody {
+  isAbove: (el: Element) => boolean, slots: readonly Element[] = [],
+): AboveCandidates {
   const found = new Set<Element>();
+  const inOtherSlot = (el: Element) => slots.some((s) => s !== owner && s.contains(el));
   const step = sampleStep(bodyRect.width, bodyRect.height);
   for (const [x, y] of samplePoints(bodyRect, step)) {
     const hits = env.hitTest(x, y);
@@ -164,27 +182,36 @@ export function elementsAbove(
     if (idx <= 0) continue;          // nothing above here (or the body is not hit at all)
     for (let i = 0; i < idx; i++) {
       const el = hits[i]!;
-      if (body.contains(el) || el.contains(body) || isBackdrop(el, env)) continue;
+      if (body.contains(el) || el.contains(body) || inOtherSlot(el) || isBackdrop(el, env)) continue;
       found.add(widen(el, body, x, y, env));
     }
   }
   for (const sel of PRESENTATION_OVERLAY_SELECTORS) {
     for (const el of env.query(sel)) {
-      if (found.has(el) || body.contains(el) || el.contains(body)) continue;
+      if (found.has(el) || body.contains(el) || el.contains(body) || inOtherSlot(el)) continue;
       if (!isPainted(el, env) || isBackdrop(el, env)) continue;
-      const r = env.rectOf(el);
-      if (r.width <= 0 || r.height <= 0) continue;
-      if (!(r.x < bodyRect.x + bodyRect.width && bodyRect.x < r.x + r.width && r.y < bodyRect.y + bodyRect.height && bodyRect.y < r.y + r.height)) continue;
       if (isAbove(el)) found.add(el);
     }
   }
-  const out: AboveBody = { others: [], own: [] };
-  for (const el of found) {
-    const r = env.rectOf(el);
-    if (r.width <= 0 || r.height <= 0) continue;
-    (owner.contains(el) ? out.own : out.others).push({ x: r.x, y: r.y, width: r.width, height: r.height });
-  }
+  const out: AboveCandidates = { others: [], own: [] };
+  for (const el of found) (owner.contains(el) ? out.own : out.others).push(el);
   return out;
+}
+
+/**
+ * Discovery plus the current geometry, in one call (tests, one-off use):
+ * rects of the candidates that currently intersect `bodyRect`, unclipped.
+ */
+export function elementsAbove(
+  owner: Element, body: Element, bodyRect: Rect, env: OcclusionEnv,
+  isAbove: (el: Element) => boolean,
+): AboveBody {
+  const c = discoverAbove(owner, body, bodyRect, env, isAbove);
+  const rects = (els: Element[]) => els.map((el) => env.rectOf(el))
+    .filter((r) => r.width > 0 && r.height > 0
+      && r.x < bodyRect.x + bodyRect.width && bodyRect.x < r.x + r.width && r.y < bodyRect.y + bodyRect.height && bodyRect.y < r.y + r.height)
+    .map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
+  return { others: rects(c.others), own: rects(c.own) };
 }
 
 /** Numeric z-index chain from the root down to `el` (positioned elements with a z-index only). */

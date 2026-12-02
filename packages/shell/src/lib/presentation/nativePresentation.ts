@@ -26,9 +26,10 @@
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
 import { presentationApply, presentationClose, presentationSubscribe } from '../nativeConnectors.ts';
 import type { DevLaunch } from './devLauncher.ts';
-import { browserEnv, compareStacking, elementsAbove, type OcclusionEnv } from './occlusion.ts';
+import { browserEnv, compareStacking, discoverAbove, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
+import { measureFrame, type NativeFrameInput } from './frame.ts';
 import { planSync } from './reattach.ts';
-import { buildScene, insetForOwnChrome, roundNear, roundOut, sameScene, type NativeSlotMeasure } from './scene.ts';
+import { buildScene, roundNear, sameScene } from './scene.ts';
 
 /** One native activity as the desktop currently has it. */
 export interface NativeViewRef {
@@ -65,6 +66,12 @@ export interface NativePresentation {
 /** The selector of a native slot's body (set by the desktop on the empty body). */
 /** How long to wait for the provider's replay of mapped surfaces after subscribing. */
 export const REPLAY_SETTLE_MS = 300;
+
+/** Quiet time after the last structural DOM change before discovery runs. */
+export const DISCOVERY_DEBOUNCE_MS = 100;
+
+/** The window slots of the activities area (other windows are tracked whole). */
+export const SLOT_SELECTOR = '#dynamic-layout > .app-slot[data-view-id]';
 
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
@@ -147,26 +154,60 @@ export function startNativePresentation(
   }
 
   // ---- scene -----------------------------------------------------------------------
+  // Discovery (hit testing, expensive) is cached per native body and redone
+  // only after structural DOM changes, debounced and outside gestures; every
+  // frame only reads bounding rects (frame.ts).
+  const candidates = new Map<string, { body: Element; found: AboveCandidates }>();
+  let discoveryTimer = 0;
+
+  function slots(): Element[] {
+    return [...document.querySelectorAll(SLOT_SELECTOR)];
+  }
+
+  function discover(v: NativeViewRef, body: Element, all: Element[]): void {
+    const r = env.rectOf(body);
+    if (!(r.width > 0 && r.height > 0)) { candidates.delete(v.id); return; }
+    const found = discoverAbove(v.slot!, body, roundNear(r), env, (el) => compareStacking(el, v.slot!, env) > 0, all);
+    candidates.set(v.id, { body, found });
+  }
+
+  function runDiscovery(): void {
+    discoveryTimer = 0;
+    if (gesture) return;   // the gesture's end schedules it again
+    const all = slots();
+    candidates.clear();
+    for (const v of host.nativeViews()) {
+      const body = v.slot?.querySelector(NATIVE_BODY_SELECTOR);
+      if (body) discover(v, body, all);
+    }
+    request();
+  }
+
+  function scheduleDiscovery(): void {
+    if (discoveryTimer) clearTimeout(discoveryTimer);
+    discoveryTimer = window.setTimeout(() => {
+      const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+      if (ric) ric(runDiscovery, { timeout: 200 }); else runDiscovery();
+    }, DISCOVERY_DEBOUNCE_MS);
+  }
+
   function measure(): AdiScene | null {
     const views = host.nativeViews();
     // With no native views, publish one explicit empty scene (also the first
     // scene of this document), then nothing until that changes.
     if (views.length === 0 && last && last.surfaces.length === 0 && last.patches.length === 0) return null;
-    const placed = views.map((v) => {
-      const body = v.slot?.querySelector<HTMLElement>(NATIVE_BODY_SELECTOR) ?? null;
-      const r = body ? env.rectOf(body) : null;
-      return { v, body, rect: r && r.width > 0 && r.height > 0 ? r : null };
-    });
-    // Bottom to top, by the slots' actual stacking.
-    placed.sort((a, b) => (a.v.slot && b.v.slot ? compareStacking(a.v.slot, b.v.slot, env) : 0));
-    const natives: NativeSlotMeasure[] = placed.map(({ v, body, rect }) => {
-      if (!rect || !body || !v.slot) return { id: v.id, body: null, above: [] };
-      const bodyRect = roundNear(rect);
-      const found = elementsAbove(v.slot, body, bodyRect, env, (el) => compareStacking(el, v.slot!, env) > 0);
-      // The slot's own edge zones shrink the surface; other windows and overlays become patches.
-      const own = insetForOwnChrome(bodyRect, found.own.map(roundOut));
-      return { id: v.id, body: own.body, above: [...found.others.map(roundOut), ...own.patches] };
-    });
+    const all = slots();
+    const inputs: NativeFrameInput[] = [];
+    const hidden: string[] = [];
+    for (const v of views) {
+      const body = v.slot?.querySelector(NATIVE_BODY_SELECTOR) ?? null;
+      if (!v.slot || !body) { hidden.push(v.id); continue; }
+      let c = candidates.get(v.id);
+      // A native body not discovered yet (just opened or shown): once, now.
+      if (!c || c.body !== body) { discover(v, body, all); c = candidates.get(v.id); }
+      inputs.push({ id: v.id, slot: v.slot, body, others: c?.found.others ?? [], own: c?.found.own ?? [] });
+    }
+    const natives = [...hidden.map((id) => ({ id, body: null, above: [] })), ...measureFrame(inputs, all, env.rectOf)];
     const b = document.body;
     const scale = b && b.offsetWidth > 0 ? Math.round((b.getBoundingClientRect().width / b.offsetWidth) * 1000) / 1000 : 1;
     return buildScene(natives, focus, serial + 1, scale || 1);
@@ -184,7 +225,7 @@ export function startNativePresentation(
       void presentationApply(target, scene).then((r) => { if (!r.ok) log('apply refused:', r.refusal.code, r.refusal.message); });
     }
     if (transitions > 0 && performance.now() > transitionsUntil) transitions = 0;
-    // Keep sampling every frame while something moves (drag, resize, slide-in).
+    // Keep measuring every frame while something moves (drag, resize, slide-in): rects only.
     if (active && (gesture || transitions > 0)) request();
   }
 
@@ -195,7 +236,17 @@ export function startNativePresentation(
   // ---- triggers ----------------------------------------------------------------------
   function observe(on: boolean): void {
     if (on && !observer) {
-      observer = new MutationObserver(() => request());
+      observer = new MutationObserver((records) => {
+        // Geometry (inline style: drags, resizes) is read every frame; only
+        // structure and state changes need a new discovery.
+        let structural = false;
+        for (const r of records) {
+          if (r.type === 'attributes' ? r.attributeName !== 'style'
+            : [...r.addedNodes, ...r.removedNodes].some((n) => n.nodeType === 1)) { structural = true; break; }
+        }
+        if (structural) scheduleDiscovery();
+        request();
+      });
       observer.observe(document.body, {
         subtree: true, childList: true, attributes: true,
         attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'data-state', 'data-open', 'open'],
@@ -205,10 +256,11 @@ export function startNativePresentation(
       observer = null;
     }
   }
-  document.addEventListener('aura:views.changed', () => sync());
-  window.addEventListener('resize', request);
+  document.addEventListener('aura:views.changed', () => { scheduleDiscovery(); sync(); });
+  window.addEventListener('resize', () => { scheduleDiscovery(); request(); });
   document.addEventListener('pointerdown', () => { gesture = true; request(); }, true);
-  const endGesture = () => { gesture = false; request(); };
+  // Where the gesture left things (a moved window, a new overlap): rediscover.
+  const endGesture = () => { gesture = false; scheduleDiscovery(); request(); };
   document.addEventListener('pointerup', endGesture, true);
   document.addEventListener('pointercancel', endGesture, true);
   document.addEventListener('transitionrun', () => { transitions++; transitionsUntil = performance.now() + 2000; request(); }, true);
