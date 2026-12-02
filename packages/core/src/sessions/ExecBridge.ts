@@ -345,6 +345,11 @@ export function engineError(err: unknown): ExecBridgeError {
 
 interface SidecarTarget { workload: string; label: string }
 
+/** The view is (still) bound to exactly this Terminal session. */
+function sameBinding(view: FsJumpSessionView, b: { terminalInstance: string; terminalSession: string }): boolean {
+  return view.binding?.terminalInstance === b.terminalInstance && view.binding.terminalSession === b.terminalSession;
+}
+
 export class ExecBridge {
   constructor(private readonly deps: ExecBridgeDeps) {}
 
@@ -371,13 +376,17 @@ export class ExecBridge {
 
   /**
    * D115 Stage B: one filesystem op in the open jump session `sessionId` (the fs gate resolved it as this
-   * Terminal session's `jump` context). Only a recorded user/app session of a runtime that can do it; anything
-   * else is refused (`context-unsupported`), a session no longer recorded is `context-changed`.
+   * Terminal session's `jump` context). Only a recorded USER session of a runtime that can do it: an app-identity
+   * (`--home app`) session is the owner's own bounded exception (D135/R-A) and never reached through this API (its
+   * App Home holds the app's credentials; the caller would read them as the app); root, sidecar and anything else
+   * are refused too (`context-unsupported`). A session no longer recorded, or no longer bound to the Terminal
+   * session the gate resolved (`expected`), is `context-changed`.
    */
-  async fsOp(sessionId: string, request: Record<string, unknown>): Promise<FsHelperAnswer> {
+  async fsOp(sessionId: string, request: Record<string, unknown>, expected?: { terminalInstance: string; terminalSession: string }): Promise<FsHelperAnswer> {
     const view = this.interactive.get(sessionId);
     if (!view) return { ok: false, error: 'context-changed', message: 'the jump session has ended' };
-    if (view.kind !== 'user' && view.kind !== 'app') return { ok: false, error: 'context-unsupported', message: `the filesystem API does not support ${view.kind} sessions` };
+    if (view.kind !== 'user') return { ok: false, error: 'context-unsupported', message: `the filesystem API does not support ${view.kind === 'app' ? 'app-identity (--home app)' : view.kind} sessions` };
+    if (expected && !sameBinding(view, expected)) return { ok: false, error: 'context-changed', message: 'the jump session is no longer bound to this Terminal session' };
     const runner = this.deps.runner(view.instanceId);
     if (!runner.fsOp) return { ok: false, error: 'context-unsupported', message: `the runtime of ${view.instanceId} does not support filesystem ops in a jump session` };
     return runner.fsOp(sessionId, request);
@@ -392,7 +401,8 @@ export class ExecBridge {
       ...(caller.terminalBinding && caller.terminalBinding.terminalInstance === caller.via.instanceId ? { binding: { ...caller.terminalBinding } } : {}),
     };
     this.interactive.set(view.sessionId, view);
-    const forget = () => { this.interactive.delete(view.sessionId); };
+    // Only this view: a takeover reattach recorded a fresh one under the same id, which the old exit must not remove.
+    const forget = () => { if (this.interactive.get(view.sessionId) === view) this.interactive.delete(view.sessionId); };
     session.exited.then(forget, forget);
     return session;
   }

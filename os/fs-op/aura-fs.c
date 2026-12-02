@@ -46,6 +46,7 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -1078,6 +1079,9 @@ static void op_plan(const jv *req, const char *op) {
 
 int main(int argc, char **argv) {
   (void)argv;
+  /* First: no same-uid process may open /proc/<pid>/fd/0|1 (steal the request, forge the answer). Staged 0711, the
+   * exec is non-dumpable already; this holds for any other way it is run. */
+  prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
   if (argc != 1) { fputs("usage: aura-fs < request.json\n", stderr); return 125; }
   /* Unprivileged by design (G2): never act as root. */
   if (geteuid() == 0 || getuid() == 0) fail_code("permission-denied", "aura-fs never runs as root");

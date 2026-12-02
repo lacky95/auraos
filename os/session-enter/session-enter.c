@@ -70,6 +70,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include <linux/capability.h>
 #include <linux/filter.h>
@@ -581,7 +582,13 @@ struct pinned {
 
 /* The init's seccomp filters, oldest first; the session gets exactly the app's filter class. */
 static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
-  if (ptrace(PTRACE_SEIZE, pid, 0, 0) < 0) die("ptrace seize the app's init (seccomp copy)");
+  /* Only one tracer can seize a task: a concurrent session open or fs op into the same app holds it for a moment
+   * (EPERM). Retry, bounded (~2 s), instead of failing a jump because another one was being entered. */
+  for (int i = 0; ptrace(PTRACE_SEIZE, pid, 0, 0) < 0; i++) {
+    if (errno != EPERM || i >= 100) die("ptrace seize the app's init (seccomp copy)");
+    struct timespec ts = { 0, 20 * 1000 * 1000 };
+    nanosleep(&ts, NULL);
+  }
   if (ptrace(PTRACE_INTERRUPT, pid, 0, 0) < 0) die("ptrace interrupt");
   int st;
   if (waitpid(pid, &st, __WALL) < 0) die("wait for the app's init");
@@ -642,7 +649,8 @@ static void pin(const struct spec *sp, struct pinned *pn) {
   if (pn->cgroup_procs < 0) die("open %s", procs);
   free(cg);
 
-  if (sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) {
+  /* fs (launcher_pid): the op runs in the session's own mount namespace, which already has its home: no clone. */
+  if ((sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) && !sp->launcher_pid) {
     const char *what = sp->home == HOME_MASTER ? "the master home" : "the Private Home";
     pn->home_tree = sys_open_tree(AT_FDCWD, sp->home_path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
     if (pn->home_tree < 0) die("%s", what);
@@ -1447,8 +1455,8 @@ static int is_launcher_sid(pid_t pid, const char *own_cgroup, char sid[65]) {
 }
 static int is_launcher(pid_t pid, const char *own_cgroup) { return is_launcher_sid(pid, own_cgroup, NULL); }
 
-/* A client of a detachable session (`attach`, D116 WP-S) of this broker. */
-static int is_attacher(pid_t pid, const char *own_cgroup) {
+/* A helper of this broker running `<verb>`: a client of a detachable session (`attach`, D116 WP-S), an fs op (`fs`). */
+static int is_broker_cmd(pid_t pid, const char *own_cgroup, const char *verb) {
   char *cg = cgroup_of(pid);
   int same = cg && !strcmp(cg, own_cgroup);
   free(cg);
@@ -1462,8 +1470,9 @@ static int is_attacher(pid_t pid, const char *own_cgroup) {
   if (n <= 0) return 0;
   buf[n] = '\0';
   const char *arg1 = buf + strlen(buf) + 1;
-  return arg1 < buf + n && !strcmp(arg1, "attach");
+  return arg1 < buf + n && !strcmp(arg1, verb);
 }
+static int is_attacher(pid_t pid, const char *own_cgroup) { return is_broker_cmd(pid, own_cgroup, "attach"); }
 
 /* `list`: every launcher of this broker, one "<pid> <sid>" line each ("-" when it names none). */
 static int cmd_list(void) {
@@ -1489,8 +1498,9 @@ static int cmd_end(int argc, char **argv, int reap) {
   if (reap != 1) {
     if (argc != 1) { errno = 0; die("usage: end|terminate <pid>"); }
     pid_t pid = (pid_t)atoi(argv[0]);
-    /* `end` also lets one attached client go (its session stays detached); `terminate` is a launcher's only. */
-    int ok = pid > 1 && (is_launcher(pid, own) || (reap == 0 && is_attacher(pid, own)));
+    /* `end` also lets one attached client go (its session stays detached) and ends an fs op the shell gave up on
+     * (its aura-fs dies with it: PDEATHSIG); `terminate` is a launcher's only. */
+    int ok = pid > 1 && (is_launcher(pid, own) || (reap == 0 && (is_attacher(pid, own) || is_broker_cmd(pid, own, "fs"))));
     if (!ok) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
     return kill(pid, reap == 2 ? SIGUSR1 : SIGTERM) == 0 ? 0 : 1;
   }
@@ -1645,6 +1655,39 @@ static int open_fs_executor(const char *path) {
   return fd;
 }
 
+#define FS_BACKSTOP_S 90
+
+/*
+ * The launcher's own enter spec (its argv[2]) names the same target, identity and home as this fs spec: the shell
+ * built both from one record, so a mismatch is a wrong pairing (never entered). Read from the pinned launcher's
+ * cmdline after its sid was checked; a launcher that is gone meanwhile fails setns with ESRCH later.
+ */
+static int launcher_matches(const struct spec *sp) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%d/cmdline", (int)sp->launcher_pid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  size_t cap = 1 << 20, len = 0;
+  char *buf = malloc(cap + 1);
+  if (!buf) die("out of memory");
+  for (ssize_t n; len < cap && (n = read(fd, buf + len, cap - len)) != 0; ) {
+    if (n < 0) { if (errno == EINTR) continue; close(fd); free(buf); return 0; }
+    len += (size_t)n;
+  }
+  close(fd);
+  buf[len] = '\0';
+  const char *arg1 = buf + strlen(buf) + 1;
+  if (arg1 >= buf + len) { free(buf); return 0; }
+  const char *arg2 = arg1 + strlen(arg1) + 1;
+  if (arg2 >= buf + len || strcmp(arg1, "enter")) { free(buf); return 0; }
+  struct spec ls;
+  read_spec(arg2, &ls); /* the launcher took it: it parses (its strings live in the parser's allocations) */
+  int same = ls.kind == sp->kind && ls.uid == sp->uid && ls.gid == sp->gid && ls.pid == sp->pid && ls.home == sp->home
+    && ls.master == sp->master && !strcmp(ls.container, sp->container) && !strcmp(ls.sid, sp->sid);
+  free(buf);
+  return same;
+}
+
 /*
  * fs, in order: the spec (the shell built it from the bound session's own enter spec); the executor (O_PATH);
  * the target pinned exactly as `enter` pins it (init pidfd + cgroup, the app's seccomp filters and LSM label);
@@ -1658,7 +1701,12 @@ static int cmd_fs(const char *json) {
   struct spec sp;
   read_spec(json, &sp);
   if (!sp.launcher_pid) { errno = 0; die("spec: an fs spec names launcherPid and fsExecutor"); }
+  /* Backstop (the shell gives up after FS_OP_TIMEOUT_MS = 60 s and ends this helper): whatever hangs, this helper
+   * and with it aura-fs (PDEATHSIG) are gone after FS_BACKSTOP_S. SIGALRM's default action ends the process. */
+  alarm(FS_BACKSTOP_S);
   if (sp.kind == KIND_ROOT || sp.master) return fs_refuse("context-unsupported", "the filesystem API does not act as root or in a master session");
+  /* D135/R-A: an app-identity session (its App Home holds the app's credentials) is the owner's own, never this API's. */
+  if (sp.kind != KIND_USER) return fs_refuse("context-unsupported", "the filesystem API acts in a user session only");
   int exe = open_fs_executor(sp.fs_executor);
   struct pinned pn;
   pin(&sp, &pn);
@@ -1670,6 +1718,7 @@ static int cmd_fs(const char *json) {
   char sid[65];
   if (!is_launcher_sid(sp.launcher_pid, own, sid) || strcmp(sid, sp.sid)) return fs_refuse("context-changed", "the jump session has ended or changed");
   free(own);
+  if (!launcher_matches(&sp)) return fs_refuse("context-changed", "the jump session has ended or changed");
   if (setns(pn.pidfd, CLONE_NEWPID) < 0) die("the app's PID namespace");
   if (setns(lfd, CLONE_NEWNS) < 0) {
     if (errno == ESRCH) return fs_refuse("context-changed", "the jump session has ended");

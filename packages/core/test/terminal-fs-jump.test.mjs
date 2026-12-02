@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,9 @@ function broker(t, { answer = (req) => `{"ok":true,"value":{"echo":${req}}}\n`, 
         // The engine's multiplexed stream (tty false): frame each stdout chunk; answer once stdin ends.
         s.write = (d) => { e.stdin += d.toString(); return true; };
         s.end = () => setImmediate(() => {
-          const body = Buffer.from(answer(e.stdin));
+          const a = answer(e.stdin);
+          if (a === null) return; // never answers (a hung op)
+          const body = Buffer.from(a);
           const head = Buffer.alloc(8); head[0] = 1; head.writeUInt32BE(body.length, 4);
           s.push(Buffer.concat([head, body])); s.push(null); e.running = false;
         });
@@ -76,6 +78,8 @@ test('fsSpec: the session\'s own enter spec only (target, identity, home, HOME),
   assert.throws(() => fsSpec({ ...input, kind: 'root' }, 2001, '/x'), (e) => e.code === 'context-unsupported');
   assert.throws(() => fsSpec({ ...input, master: true }, 2001, '/x'), (e) => e.code === 'context-unsupported');
   assert.throws(() => fsSpec(input, 1, '/x'), (e) => e.code === 'context-changed');
+  // review M1: never an app-identity session (its App Home holds the app's credentials)
+  assert.throws(() => fsSpec({ ...input, kind: 'app', home: 'app' }, 2001, '/x'), (e) => e.code === 'context-unsupported');
 });
 
 test('the launcher takes an fs spec and refuses a malformed one (check: nothing touched)', (t) => {
@@ -124,6 +128,28 @@ test('SessionBroker.fsOp fails closed: unknown/ended session, root, adopted with
   assert.deepEqual(await b.fsOp(SID(4), { op: 'stat', path: '/' }), { ok: false, error: 'helper-failed' });
 });
 
+test('review M1/L1/L2: an app-identity session is refused; aura-fs is staged 0711; a timed-out op is ended, not only dropped', async (t) => {
+  const { b, execs } = broker(t, { answer: () => '' });
+  await b.openSession(spec(6, { kind: 'app', uid: 200000, gid: 200000, groups: [], home: { mode: 'app', path: '/home/app' } }), TARGET, () => {}).catch(() => {});
+  if (b.sessions().some((r) => r.sessionId === SID(6))) {
+    assert.equal((await b.fsOp(SID(6), { op: 'read', path: '~/.credentials' })).error, 'context-unsupported');
+    assert.equal(execs.filter((e) => e.cmd[1] === 'fs').length, 0, 'the helper is never run for it');
+  }
+  await b.openSession(spec(7), TARGET, () => {});
+  // an op that never answers: the fake's fs exec keeps running until ended
+  const { b: b2, execs: execs2, dir } = broker(t, { answer: () => null });
+  await b2.openSession(spec(8), TARGET, () => {});
+  const fsDone = b2.fsOp(SID(8), { op: 'stat', path: '/' }, 50);
+  assert.equal((await fsDone).error, 'timeout');
+  const fsExec = execs2.find((e) => e.cmd[1] === 'fs');
+  const end = execs2.find((e) => e.cmd[1] === 'end');
+  assert.ok(end, 'the broker ends the fs helper');
+  assert.equal(end.cmd[2], String(fsExec.pid));
+  const staged = JSON.parse(fsExec.cmd[2]).fsExecutor;
+  assert.equal(statSync(staged).mode & 0o7777, 0o711, 'execute-only: the exec is not dumpable');
+  assert.ok(dir);
+});
+
 // ── ExecBridge (B2): the gate's jump executor + ED-2 ──────────────────────────────────────────────────────────
 const CAPS = { isolation: 'namespace', privateHomeSession: true, sessionExec: true, identity: 'enforced', readOnlyBinds: true, mounts: true, portExpose: true, sidecars: true, warmPool: true, survivesShellRestart: true };
 const owner = { user: { userId: 'u1', role: 'owner' } };
@@ -152,7 +178,7 @@ function bridge({ fsOp = async (sid, req) => ({ ok: true, value: { sid, req } })
 }
 const bound = { ...owner, via: { instanceId: T }, terminalBinding: { terminalInstance: T, terminalSession: S, boundAt: 1 } };
 
-test('ExecBridge.fsOp: only a recorded user/app jump, through its runtime; the gate resolves it as `jump`', async () => {
+test('ExecBridge.fsOp: only a recorded user jump, through its runtime; the gate resolves it as `jump`', async () => {
   const { b, sessions } = bridge();
   await b.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true }), () => {}, bound);
   const r = resolveFsContext(T, S, b.interactiveSessionsOf(T), { jumpSupported: true });
@@ -164,6 +190,35 @@ test('ExecBridge.fsOp: only a recorded user/app jump, through its runtime; the g
   await b2.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true }), () => {}, bound);
   const [v] = b2.interactiveSessionsOf(T);
   assert.equal((await b2.fsOp(v.sessionId, { op: 'list', path: '~' })).error, 'context-unsupported', 'a runtime without it (PRoot)');
+});
+
+test('review M1/L3: an app-identity jump is refused; the op runs only while the jump is bound to the expected Terminal session', async () => {
+  const calls = [];
+  const { b } = bridge({ fsOp: async (sid, req) => { calls.push(sid); return { ok: true, value: req }; } });
+  await b.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true, home: 'app' }), () => {}, bound);
+  const [app] = b.interactiveSessionsOf(T);
+  assert.equal(app.kind, 'app');
+  assert.equal((await b.fsOp(app.sessionId, { op: 'read', path: '~/.credentials' })).error, 'context-unsupported');
+  assert.deepEqual(calls, [], 'never reaches the runtime');
+  const { b: b2 } = bridge();
+  await b2.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true }), () => {}, bound);
+  const [v] = b2.interactiveSessionsOf(T);
+  assert.equal((await b2.fsOp(v.sessionId, { op: 'stat', path: '~' }, { terminalInstance: T, terminalSession: S })).ok, true);
+  assert.equal((await b2.fsOp(v.sessionId, { op: 'stat', path: '~' }, { terminalInstance: T, terminalSession: `${T}#other` })).error, 'context-changed');
+  b2.unbindTerminalSession(T, S);
+  assert.equal((await b2.fsOp(v.sessionId, { op: 'stat', path: '~' }, { terminalInstance: T, terminalSession: S })).error, 'context-changed', 'unbound meanwhile');
+});
+
+test('review L3: a takeover reattach keeps its fresh view when the previous attach exits', async () => {
+  const records = [{ sessionId: SID(6), instanceId: 'io.test.app-1', userId: 'u1', kind: 'user', home: 'private', uid: 1000, launcherPid: 7, startedAt: 'x', detachable: true }];
+  const { b, sessions } = bridge({ records });
+  const S3 = `${T}#a3`;
+  const o = (sess) => parseSessionOpen({ op: 'open', kind: 'attach', session: SID(6), tty: true, terminalSession: { id: sess, proof: 'abc' } });
+  await b.openSession('io.test.app-1', o(S), () => {}, bound);
+  await b.openSession('io.test.app-1', o(S3), () => {}, { ...bound, terminalBinding: { terminalInstance: T, terminalSession: S3, boundAt: 2 } });
+  sessions[0].close(); await tick(); // the taken-over client (T2) exits
+  const [v] = b.interactiveSessionsOf(T);
+  assert.equal(v?.binding?.terminalSession, S3, 'T3\'s view survives T2\'s exit');
 });
 
 test('ED-2: a reattach carries the Terminal session claim and is recorded bound to the attaching Terminal session', async () => {

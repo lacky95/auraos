@@ -91,7 +91,7 @@ export interface FsRouteDeps {
   /** POST the helper request to the instance's `/api/sessions/fs?id=`; null when it is not running. */
   execute(instanceId: string, sessionId: string, request: Record<string, unknown>): Promise<FsHelperAnswer | null>;
   /** D115 Stage B: the op in the jump session `jumpSessionId` (core ExecBridge `fsOp`); absent: jumps are refused. */
-  executeJump?(jumpSessionId: string, request: Record<string, unknown>): Promise<FsHelperAnswer>;
+  executeJump?(jumpSessionId: string, request: Record<string, unknown>, binding: { terminalInstance: string; terminalSession: string }): Promise<FsHelperAnswer>;
   approve: FsApprove;
   audit(entry: FsAudit): Promise<unknown>;
   now?: () => number;
@@ -189,7 +189,8 @@ export function createFsRoute(deps: FsRouteDeps): (request: Request) => Promise<
 
       const jump = 'session' in resolved ? resolved.session : null;
       const run = (r: Record<string, unknown>): Promise<FsHelperAnswer | null> =>
-        jump ? deps.executeJump!(jump.sessionId, r) : deps.execute(instanceId, id, r);
+        // A jump: re-checked at each execution (after the plan and approval awaits) to be still bound to this session.
+        jump ? deps.executeJump!(jump.sessionId, r, { terminalInstance: instanceId, terminalSession: id }) : deps.execute(instanceId, id, r);
       const helperReq: Record<string, unknown> = { ...req };
       delete helperReq['expectContext'];
       let approvalId: string | undefined;

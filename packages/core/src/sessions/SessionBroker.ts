@@ -30,7 +30,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -201,9 +201,11 @@ export function enterSpec(spec: SessionSpec, target: SessionTarget, paths: { doc
  */
 export function fsSpec(enter: Record<string, unknown>, launcherPid: number, fsExecutor: string): Record<string, unknown> {
   if (enter['kind'] === 'root' || enter['master']) throw new ExecBridgeError(409, 'context-unsupported', 'the filesystem API does not act as root');
+  if (enter['kind'] !== 'user') throw new ExecBridgeError(409, 'context-unsupported', 'the filesystem API acts in a user session only (never with an app identity)');
   if (!Number.isInteger(launcherPid) || launcherPid < 2) throw new ExecBridgeError(409, 'context-changed', 'the jump session has no launcher');
   const home = (enter['env'] as string[] | undefined ?? []).find((e) => e.startsWith('HOME='));
-  const keep = ['v', 'sid', 'container', 'pid', 'sessionHostUid', 'kind', 'home', 'homePath', 'homeTarget', 'uid', 'gid', 'groups'];
+  // `master` stays in, so the helper's own refusal of a master session is not dead code (defense in depth).
+  const keep = ['v', 'sid', 'container', 'pid', 'sessionHostUid', 'master', 'kind', 'home', 'homePath', 'homeTarget', 'uid', 'gid', 'groups'];
   return {
     ...Object.fromEntries(keep.filter((k) => enter[k] !== undefined).map((k) => [k, enter[k]])),
     env: home ? [home] : [],
@@ -519,7 +521,7 @@ export class SessionBroker {
     const rec = this.open.get(sessionId);
     const basis = this.fsBasis.get(sessionId);
     if (!rec) return { ok: false, error: 'context-changed', message: 'the jump session has ended' };
-    if (rec.kind === 'root') return { ok: false, error: 'context-unsupported', message: 'the filesystem API does not act as root' };
+    if (rec.kind !== 'user') return { ok: false, error: 'context-unsupported', message: rec.kind === 'root' ? 'the filesystem API does not act as root' : 'the filesystem API does not act with an app identity' };
     if (!basis || basis.launcherPid !== rec.launcherPid) {
       return { ok: false, error: 'context-unsupported', message: 'this jump session was opened before the shell restarted; the filesystem API reaches it once it is opened again' };
     }
@@ -542,7 +544,13 @@ export class SessionBroker {
       session.exited,
       new Promise<'timeout'>((res) => { timer = setTimeout(() => res('timeout'), timeoutMs); }),
     ]).finally(() => clearTimeout(timer));
-    if (code === 'timeout') { session.close(); return { ok: false, error: 'timeout', message: `the filesystem op did not answer within ${timeoutMs / 1000} s` }; }
+    if (code === 'timeout') {
+      // The op must end, not only its stream: `end` the helper (its child, aura-fs, dies with it: PDEATHSIG). The
+      // helper's own alarm is the backstop if this does not get through.
+      const pid = (await engine.execInspect(id).catch(() => null))?.Pid ?? 0;
+      if (pid > 1) await this.brokerCommand([helper, 'end', String(pid)]).catch(() => undefined);
+      session.close();
+      return { ok: false, error: 'timeout', message: `the filesystem op did not answer within ${timeoutMs / 1000} s` }; }
     const line = outBytes > FS_ANSWER_MAX_BYTES ? '' : Buffer.concat(out).toString('utf-8').trim().split('\n').pop() ?? '';
     try {
       const answer = JSON.parse(line) as { ok?: unknown };
@@ -777,10 +785,12 @@ export async function stageSessionEnter(dataDir: string, helperBinary?: () => Pr
 
 /** D115 Stage B: aura-fs staged the same way, next to the launcher (the launcher only execs one there). */
 export async function stageFsExecutor(dataDir: string, binary?: () => Promise<string>): Promise<string> {
-  return stageBinary(dataDir, await (binary ?? defaultHelperBinary.bind(null, dataDir, FS_EXECUTOR_BUILD))(), 'aura-fs');
+  // 0711: execute-only for the session user, so the kernel makes the exec non-dumpable (no same-uid /proc/<pid>/fd
+  // access to the request or the answer); aura-fs also sets PR_SET_DUMPABLE 0 itself.
+  return stageBinary(dataDir, await (binary ?? defaultHelperBinary.bind(null, dataDir, FS_EXECUTOR_BUILD))(), 'aura-fs', 0o711);
 }
 
-async function stageBinary(dataDir: string, src: string, name: string): Promise<string> {
+async function stageBinary(dataDir: string, src: string, name: string, mode = 0o755): Promise<string> {
   const bytes = readFileSync(src);
   const sha = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
   const dir = join(dataDir, SESSION_BROKER_SUBPATH);
@@ -791,9 +801,9 @@ async function stageBinary(dataDir: string, src: string, name: string): Promise<
   if (current !== sha) {
     const tmp = `${dest}.tmp-${process.pid}`;
     copyFileSync(src, tmp);
-    chmodSync(tmp, 0o755);
+    chmodSync(tmp, mode);
     renameSync(tmp, dest);
-  }
+  } else if ((statSync(dest).mode & 0o7777) !== mode) chmodSync(dest, mode); // staged by an earlier version
   return dest;
 }
 

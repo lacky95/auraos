@@ -34,7 +34,7 @@ function route(opts: {
     sessionLife: async () => null,
   });
   const executed: Array<Record<string, unknown>> = [];
-  const jumped: Array<{ jumpSessionId: string; req: Record<string, unknown> }> = [];
+  const jumped: Array<{ jumpSessionId: string; req: Record<string, unknown>; binding: { terminalInstance: string; terminalSession: string } }> = [];
   const audits: FsAudit[] = [];
   // A fake D102 store: one pending record per payload, approved by the test, consumed once.
   const approvals = new Map<string, { hash: string; state: 'pending' | 'approved' | 'consumed'; requester: string }>();
@@ -72,8 +72,8 @@ function route(opts: {
       return { ok: true, value: req['op'] === 'read' ? { data: 'SECRET-CONTENT', bytes: 14, eof: true } : { done: true } };
     },
     ...(opts.jumpAnswer ? {
-      executeJump: async (jumpSessionId: string, req: Record<string, unknown>) => {
-        jumped.push({ jumpSessionId, req });
+      executeJump: async (jumpSessionId: string, req: Record<string, unknown>, binding: { terminalInstance: string; terminalSession: string }) => {
+        jumped.push({ jumpSessionId, req, binding });
         if (req['plan']) return { ok: true, value: { class: 'delete', target: { path: '/home/lukas/x', type: 'file', dev: '7', ino: '70', parentDev: '7', parentIno: '71', rev: REV } } };
         return opts.jumpAnswer!(jumpSessionId, req);
       },
@@ -291,6 +291,8 @@ test('Stage B: a bound user/app jump runs in the jump session (never the Termina
   assert.deepEqual(r.jumped.map((j) => j.jumpSessionId), ['j1']);
   assert.equal(r.executed.length, 0, 'never the Terminal context');
   assert.equal(r.jumped[0]!.req['expectContext'], undefined, 'the gate\'s own field never reaches the executor');
+  // review L3: the executor re-checks that the jump is still bound to exactly this Terminal session
+  assert.deepEqual(r.jumped[0]!.binding, { terminalInstance: 'com.aura.terminal-2', terminalSession: SESSION });
   // destructive: asked with the jump identity, then run once in the same session
   const ask = await r.call(TX, { op: 'delete', path: '~/x' });
   assert.equal(ask.status, 202);

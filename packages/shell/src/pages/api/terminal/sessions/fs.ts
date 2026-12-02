@@ -49,7 +49,7 @@ const handle = createFsRoute({
     return body;
   },
   // D115 Stage B: the op in the jump session itself (the session broker; the runtime refuses what it cannot do).
-  executeJump: (jumpSessionId, request) => core.getAppManager().execBridge.fsOp(jumpSessionId, request),
+  executeJump: (jumpSessionId, request, binding) => core.getAppManager().execBridge.fsOp(jumpSessionId, request, binding),
   approve: (principal, request, ask) => approvedOrAsk(liveApprovalDeps(), principal, request, {
     action: core.TERMINAL_FS_APPROVAL_ACTION, payload: ask.payload, level: 'session', display: ask.display,
   }),
