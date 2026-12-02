@@ -167,14 +167,20 @@ test('dev launcher (temporary, not ADI): describe then launch over its own inter
   const { devLauncher } = await import('../src/lib/presentation/devLauncher.ts');
   const seen = fakeHost((req, a) => {
     if (req.operation === 'describe') a.onSuccess(JSON.stringify({ capabilities: { launch: 'supported' } }));
+    else if (req.app === 'single') a.onSuccess(JSON.stringify({ existing: 'app#a0' }));
+    else if (req.app === 'foot') a.onSuccess('{}');
     else a.onFailure(404, JSON.stringify({ code: 'unknown-app', message: 'no such app' }));
   });
   const launch = await devLauncher();
   assert.ok(launch);
-  assert.equal(await launch!('app#a1', 'nope'), 'no such app');
+  assert.deepEqual(await launch!('app#a1', 'nope'), { error: 'no such app' });
+  assert.equal(await launch!('app#a2', 'foot'), null, 'started: its window maps');
+  assert.deepEqual(await launch!('app#a3', 'single'), { existing: 'app#a0' }, 'answered by the running activity');
   assert.deepEqual(seen, [
     { interface: 'aura-native-dev', version: 1, operation: 'describe' },
     { interface: 'aura-native-dev', version: 1, operation: 'launch', id: 'app#a1', app: 'nope' },
+    { interface: 'aura-native-dev', version: 1, operation: 'launch', id: 'app#a2', app: 'foot' },
+    { interface: 'aura-native-dev', version: 1, operation: 'launch', id: 'app#a3', app: 'single' },
   ]);
   fakeHost((_req, a) => a.onSuccess(JSON.stringify({ capabilities: { launch: 'unsupported' } })));
   assert.equal(await devLauncher(), null);

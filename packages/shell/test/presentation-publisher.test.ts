@@ -113,7 +113,8 @@ test('live layout (ADI 3 provider): the hanging window keeps its full rect and i
 
 // ---- ADI 3: native window events ----------------------------------------------------------
 
-function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[] }) {
+type Launch = import('../src/lib/presentation/devLauncher.ts').DevLaunch;
+function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch }) {
   resetDom(`<div id="dynamic-layout"><div id="slot" class="app-slot" data-view-id="v1" style="z-index: 11">
     <div id="chrome"></div><div id="body" class="slot-body" data-native-body="1"></div></div></div>`);
   const slot = dom.document.getElementById('slot') as unknown as HTMLElement;
@@ -134,9 +135,9 @@ function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string 
   const p = startNativePresentation('sess-1', {
     nativeViews: () => views,
     activityExists: (id) => existing.has(id),
-    mapped: (id) => log.push(['mapped', id]), title: () => undefined, focusRequested: () => undefined,
+    mapped: (id) => log.push(['mapped', id]), title: () => undefined, focusRequested: (id) => log.push(['focus', id]),
     ended: (id, reason) => { log.push(['ended', id, reason]); existing.delete(id); const i = views.findIndex((v) => v.id === id); if (i >= 0) views.splice(i, 1); },
-    notRunning: () => undefined,
+    notRunning: (id, message) => log.push(['notRunning', id, message]),
     sizeHints: (id, h) => log.push(['sizeHints', id, h]),
     windowRequest: (id, r) => log.push(['request', id, r.type]),
     windowState: (id) => state.get(id) ?? { maximized: false, fullscreen: false },
@@ -149,7 +150,7 @@ function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string 
       document.dispatchEvent(new (dom as unknown as { Event: typeof Event }).Event('aura:views.changed'));
       return id;
     },
-  }, async (id) => { launches.push(id); return null; }, env, { windows: opts.windows });
+  }, async (id, app) => { launches.push(id); return opts.launch ? opts.launch(id, app) : null; }, env, { windows: opts.windows });
   return { host, log, state, launches, p, views };
 }
 
@@ -226,5 +227,36 @@ test('ADI 2 provider: window events are ignored, nothing ADI 3 is sent', async (
   await frame(); await tick(); await tick();
   assert.deepEqual(f.log.filter((e) => e[0] !== 'mapped'), []);
   assert.ok(f.host.requests.every((r) => r.version !== 3));
+  delete w.auraNativeQuery;
+});
+
+// ---- development launcher: a launch answered by the running activity -------------------------
+
+test('dev launcher: a launch answered by an existing activity closes the new activity without an error, focuses the existing one and is not retried', async () => {
+  const f = windowsFixture({ windows: true, existing: ['a#0'], launch: async (id) => (id === 'a#1' ? { existing: 'a#0' } : null) });
+  // The running instance's activity, already on screen (adopted, never started).
+  f.views.unshift({ id: 'a#0', app: 'calc', slot: f.views[0]!.slot });
+  f.host.emit({ type: 'mapped', id: 'a#0', title: 'Calc', width: 400, height: 300 });
+  await settle();
+  await tick(); await tick();
+  assert.deepEqual(f.launches, ['a#1'], 'started once');
+  assert.deepEqual(f.log.filter((e) => e[0] === 'ended'), [['ended', 'a#1', 'activated-existing']], 'the empty activity is closed');
+  assert.deepEqual(f.log.filter((e) => e[0] === 'notRunning'), [], 'no error shown');
+  assert.deepEqual(f.log.filter((e) => e[0] === 'focus'), [['focus', 'a#0']], 'the existing activity is focused');
+  await frame();
+  const last = f.host.requests.filter((r) => r.operation === 'presentation.apply').at(-1) as { scene: { focus: string } } | undefined;
+  assert.equal(last?.scene.focus, 'a#0', 'the scene gives it the keyboard');
+  f.p.sync();
+  assert.deepEqual(f.launches, ['a#1'], 'not started again');
+  assert.equal(f.host.requests.filter((r) => r.operation === 'presentation.close').length, 0, 'nothing to close: it never had a window');
+  delete w.auraNativeQuery;
+});
+
+test('dev launcher: a failed launch still shows its error', async () => {
+  const f = windowsFixture({ windows: true, launch: async () => ({ error: 'no such app' }) });
+  await settle();
+  await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'notRunning'), [['notRunning', 'a#1', 'no such app']]);
+  assert.deepEqual(f.log.filter((e) => e[0] === 'ended'), []);
   delete w.auraNativeQuery;
 });
