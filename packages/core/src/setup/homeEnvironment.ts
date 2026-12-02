@@ -133,6 +133,7 @@ export function homePrivateAuthorized(facts: HomePrivateFacts, request: HomePriv
   if (request.userId !== facts.userId) {
     return refuse(setupError('requirement-unauthorized', 'a Private Home is its own user\'s only: this app can\'t run with another user\'s home', target));
   }
+  // @security-control app-private-home
   if (facts.policy !== 'grant') {
     return refuse(setupError('policy-refused', `apps may not run with a Private Home on this AuraOS (security option ${APP_PRIVATE_HOME_OPTION} = ${facts.policy === null ? 'unset' : String(facts.policy)}): `
       + 'it stays blocked and never falls back to the App Home', { policy: APP_PRIVATE_HOME_OPTION, ...target }));

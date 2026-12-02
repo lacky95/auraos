@@ -17,6 +17,7 @@ import {
 } from '../dist/index.js';
 import { lifecycleStrictMode, resetLifecycleStrictModeForTests } from '../dist/app-manager/lifecycleGate.js';
 import { failClosedPolicy } from '../dist/security/SecurityPolicyStore.js';
+import { armedFaults } from '../dist/release/faults.js';
 
 function memoryRedis() {
   const data = new Map();
@@ -217,4 +218,21 @@ test('D117 baselines: the secure value, the fail-closed value and the open defau
   // D26 is superseded: the access profile says so.
   assert.match(by('access-profile').description, /D117 supersedes D26/);
   assert.equal(by('access-profile').secure, 'zero-trust');
+});
+
+// @security-test test-fault-points
+test('test-fault-points: armed only under NODE_ENV=test or by a root-owned file nobody else may write; never by default', async () => {
+  const { writeFileSync, chmodSync, mkdirSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'faults-'));
+  assert.deepEqual([...armedFaults(dir, {})], [], 'nothing armed by default');
+  assert.deepEqual([...armedFaults(dir, { AURA_TEST_FAULT: 'installer:after-stage' })], [], 'the env needs NODE_ENV=test');
+  assert.deepEqual([...armedFaults(dir, { NODE_ENV: 'test', AURA_TEST_FAULT: 'installer:after-stage' })], ['installer:after-stage']);
+  mkdirSync(join(dir, 'aura'), { recursive: true });
+  writeFileSync(join(dir, 'aura', 'test-faults'), 'installer:after-carry\n');
+  chmodSync(join(dir, 'aura', 'test-faults'), 0o666);
+  assert.deepEqual([...armedFaults(dir, {})], [], 'a group- or world-writable file never arms');
+  if (process.getuid?.() !== 0) {
+    chmodSync(join(dir, 'aura', 'test-faults'), 0o644);
+    assert.deepEqual([...armedFaults(dir, {})], [], 'a file not owned by root never arms');
+  }
 });

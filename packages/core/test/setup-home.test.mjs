@@ -171,6 +171,7 @@ test('homePrivateAuthorized L5: each condition fails closed with its D105 body',
   assert.equal(other.error, 'requirement-unauthorized');
   assert.ok(!other.message.includes(MEMBER) && !other.message.includes(OWNER));
   // Policy off blocks.
+  // @security-test app-private-home
   const pol = no(await facts({ policy: 'off' }));
   assert.equal(pol.error, 'policy-refused');
   assert.equal(pol.category, 'not-grantable');

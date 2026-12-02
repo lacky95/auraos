@@ -735,7 +735,12 @@ const LINKED_CLASSES = new Set(['control', 'deployment', 'invariant']);
 function readRegistry(root) {
   const file = join(root, REGISTRY_FILE);
   if (!existsSync(file)) return { error: `${REGISTRY_FILE} not found` };
+  // The registry imports its siblings as `./x.js` (TypeScript's emit names): map them to the `.ts` sources.
+  const hook = 'export async function resolve(s, c, next) { try { return await next(s, c); } catch (e) { '
+    + "if (/^\\.{1,2}\\//.test(s) && s.endsWith('.js')) return next(s.slice(0, -3) + '.ts', c); throw e; } }";
   const code = `
+    const { register } = await import('node:module');
+    register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hook)}));
     const m = await import(${JSON.stringify(file)});
     process.stdout.write(JSON.stringify(m.SECURITY_OPTIONS.map((o) => ({ id: o.id, class: o.class ?? 'control', source: o.source, aliases: o.aliases ?? [] }))));`;
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', code], {

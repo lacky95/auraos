@@ -19,6 +19,7 @@ export type FaultPoint =
 export const FAULT_POINTS: readonly FaultPoint[] = ['installer:after-stage', 'installer:after-carry', 'installer:after-exchange', 'installer:after-record'];
 
 /** The armed points (empty almost always). */
+// @security-control test-fault-points
 export function armedFaults(dataDir: string, env: NodeJS.ProcessEnv = process.env): Set<string> {
   const out = new Set<string>();
   if (env['NODE_ENV'] === 'test') for (const p of (env['AURA_TEST_FAULT'] ?? '').split(',')) if (p.trim()) out.add(p.trim());
