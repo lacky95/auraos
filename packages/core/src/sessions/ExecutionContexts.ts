@@ -226,6 +226,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
       if (!isUserEnvironment(inst) || inst.owner !== user.userId || inst.inPool) {
         throw new HomeDeniedError('not-authorized', 'a root tab opens only in your own Terminal instance');
       }
+      // @security-control inv.private-home-no-root-writes
       // D116 D-2 A: `aura master` (alias `aura root`) is the master operator context: HOME /root on the master
       // operator home (/data/aura/home/master, the master's own /home/master), and no Private Home: the helper
       // covers /home with an empty read-only tmpfs (session-enter HOME_MASTER), not just another HOME value.

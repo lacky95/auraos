@@ -134,7 +134,7 @@ const GOLDEN_IDS = [
   'update-channel', 'security-update-policy', 'release-auto-update', 'release-trusted-keys', 'infra-public-fallback',
   'infra-proxy', 'infra-inherit', 'infra-public-roots', 'infra-credential-grants', 'inv.context-protected-keys',
   'deploy.port-binding', 'deploy.shell-hardening', 'deploy.compose-files', 'deploy.context-key-origin', 'system-connections-require-https',
-  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'inv.runas-sealed', 'inv.ordinary-session-no-app-credential', 'test-fault-points', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
+  'inv.context-key-never-regenerated', 'inv.tool-grants-enforced', 'inv.security-state-not-app-readable', 'inv.runas-sealed', 'inv.ordinary-session-no-app-credential', 'inv.private-home-no-root-writes', 'test-fault-points', 'access-profile', 'nexus.sources', 'grants.app', 'grants.tools', 'mounts', 'terminal.type-review', 'grants.context', 'grants.home-private',
   'runtimes.overrides', 'apphost.manifest-hosts', 'apps.enabled',
   'app-private-home', 'test-fault-points', // phase8 line (R3 -> phase8 merge)
   'session-detach-ttl', 'session-detach-max', 'session-detach-ring', // D116 WP-S (R4 merge)
