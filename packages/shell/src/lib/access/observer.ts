@@ -6,7 +6,7 @@ import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { defaultRedis } from '@aura/kv-store';
 import { accessMode, wouldEnforce } from '../../../server/access-mode.mjs';
 import { userSessionOf, sessionCookieToken } from '../authSurface.ts';
-import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, liveProtectedProvider, type DecideDeps } from './decide.ts';
+import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, liveProtectedProvider, liveOpenInterface, type DecideDeps } from './decide.ts';
 import { interfaceGrantForInput } from './interfaceGrants.ts';
 import {
   isTrustedOwnerAgent, normalizePeer, resolvePrincipal, type AppHostSession, type PrincipalDeps,
@@ -656,6 +656,8 @@ export const liveDeps: ObserverDeps = {
   trustedProvider: (appId) => (liveMgr() ? liveTrustedProvider(appId) : false),
   // Owner §2: a protected provider's upstream takes no bare app token (fails closed without a manager).
   protectedProvider: (appId) => (liveMgr() ? liveProtectedProvider(appId) : true),
+  // D113: an open interface's exact address on such an app stays open (none without a manager).
+  openInterface: (appId, path) => (liveMgr() ? liveOpenInterface(appId, path) : false),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(
     ((globalThis as Record<string, unknown>)[AUTH_SERVICES] as { securityPolicy?: core.SecurityPolicyStore } | undefined)?.securityPolicy ?? null),
   // D69 and I.2: a session host is its user's, and a member reaches only its own instances.

@@ -5,9 +5,9 @@ import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../se
 import { getAppManager, resolveProxyConfig, INTERFACE_PATH_KINDS, RELAY_CLAIM_HEADER } from '@aura/core';
 import type { AccessPrincipal } from '@aura/core';
 import { relayCaller, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../../../../lib/access/relay.ts';
-import { actingUser, liveProtectedProvider } from '../../../../lib/access/decide.ts';
-import { OWNER_AGENT_APPS, SESSION_HOST_APPS, bearerToken } from '../../../../lib/access/identify.ts';
-import { dropGrantNotes, interfaceGrantFor, recheckInterfaceGrant } from '../../../../lib/access/interfaceGrants.ts';
+import { actingUser, liveOpenInterface, liveProtectedProvider } from '../../../../lib/access/decide.ts';
+import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, bearerToken } from '../../../../lib/access/identify.ts';
+import { dropGrantNotes, grantInterfaceAt, interfaceGrantFor, recheckInterfaceGrant } from '../../../../lib/access/interfaceGrants.ts';
 import type { AccessVia, VerifiedIdentity } from '../../../../lib/access/types.ts';
 import { requestUserId } from '../../../../lib/userContext.ts';
 import { resolveCaller } from '../../../../lib/auth.ts';
@@ -166,7 +166,7 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
 
   // D112: an app instance reaches an owner-agent app's or a protected provider's server only by an interface
   // grant, and its MCP request is checked before anything starts or is forwarded (decide refuses it first in `enforce`).
-  const protectedApp = protectedAppOf(id);
+  const protectedApp = protectedAppOf(id, `/${forwardPath}${reqUrl.search}`);
   const delegated = await delegatedCall(request, locals?.access, protectedApp, `/${forwardPath}${reqUrl.search}`);
   const grant = delegated.applies ? delegated.grant : null;
   if (delegated.applies && !grant) {
@@ -286,6 +286,11 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
     const relay = grant ? null : relayClaimFor(mgr as unknown as RelaySigner, {
       appId: instance.appId, instanceId: instance.instanceId, method: request.method, path: `/${forwardPath}${reqUrl.search}`,
     }, relayCaller(locals?.access?.principal));
+    // D113 Q13: a call to an `access: grant` interface always carries the shell's claim (the provider refuses
+    // anything else); when none can be signed it is not forwarded at all.
+    if (!grant && !relay && liveGrantInterfaceAt(instance.appId, `/${forwardPath}${reqUrl.search}`)) {
+      return jsonError(503, { error: 'relay-unavailable', message: 'The provider cannot be reached right now.' });
+    }
     if (relay) headers.set(RELAY_CLAIM_HEADER, relay);
     relayOut = relay;
 
@@ -369,17 +374,24 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
 };
 
 /**
- * The owner-agent app or protected provider (owner 2026-12-02 §2) the proxy
- * target `id` (an app id or one of its instance ids) belongs to, or null.
+ * The owner-upstream app (the owner agents, the Console) or protected
+ * provider (owner 2026-12-02 §2, D113 `access: grant`) the proxy target `id`
+ * (an app id or one of its instance ids) belongs to, or null. A protected
+ * provider's open interface at exactly `path` (D113 `openInterfaceAt`) is not.
  */
-function protectedAppOf(id: string): string | null {
-  const isProtected = (appId: string) => OWNER_AGENT_APPS.has(appId) || liveProtectedProvider(appId);
+function protectedAppOf(id: string, path: string): string | null {
+  const isProtected = (appId: string) => OWNER_UPSTREAM_APPS.has(appId) || (liveProtectedProvider(appId) && !liveOpenInterface(appId, path));
   try {
     const appId = getAppManager().getInstance(id)?.appId ?? id;
     return isProtected(appId) ? appId : null;
   } catch {
     return id;   // fails closed: no app manager, no bare app token
   }
+}
+
+/** D113 Q13: `grantInterfaceAt` live; true (fail closed) when the app manager can't answer. */
+function liveGrantInterfaceAt(appId: string, path: string): boolean {
+  try { return grantInterfaceAt(appId, path, getAppManager() as unknown as Parameters<typeof grantInterfaceAt>[2]); } catch { return true; }
 }
 
 /**

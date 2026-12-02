@@ -1,7 +1,7 @@
 import * as core from '@aura/core';
 import type { AccessPrincipal, AuthzMissing, InstancePrincipal, Principal } from '@aura/core';
 import { OWNER_AGENT_APPS, OWNER_AGENT_EXCLUDED_TARGETS, OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isOwnerPrincipal } from './identify.ts';
-import { interfaceGrantForInput, protectedProvider } from './interfaceGrants.ts';
+import { declaresDelegation, interfaceGrantForInput, openInterfaceAt, protectedProvider } from './interfaceGrants.ts';
 import type {
   AccessReason, AccessRule, AccessTarget, Decide, DecideInput, DecideResult, InterfaceGrantRef, PolicyResource, PolicyTransport, RefusalFacts,
 } from './types.ts';
@@ -84,6 +84,12 @@ export interface DecideDeps {
    * stay protected by OWNER_UPSTREAM_APPS).
    */
   protectedProvider?(appId: string): boolean;
+  /**
+   * D113: whether `path` is exactly an `open` interface's address on a
+   * protected provider that is not a trusted deputy (interfaceGrants.ts
+   * `openInterfaceAt`). Absent: never (the whole upstream stays protected).
+   */
+  openInterface?(appId: string, path: string): boolean;
   /** D112 (b): whether a delegating provider app is still the trusted system copy. Absent: a delegated call takes no owner level. */
   trustedProvider?(appId: string): boolean;
   /** D63: the owner's switch (`freshAuthRequiresHttps`). Absent: its default, off. */
@@ -433,20 +439,34 @@ async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideRes
   // Terminal: memberHolds checked a named instance, sessionHostReachable checks it again).
   // A protected provider's upstream (owner §2): the same, plus its own instance and the user's own use of it.
   const ownerUpstream = !!resource.appId && OWNER_UPSTREAM_APPS.has(resource.appId);
+  // D113: an app protected only because it ALSO provides an `access: grant` interface keeps the exact
+  // addresses of its `open` interfaces open, as before (interfaceGrants.ts `openInterfaceAt`; absent: none).
+  const openHere = !ownerUpstream && !!resource.appId && typeof resource.path === 'string'
+    && deps.openInterface?.(resource.appId, resource.path) === true;
   if (rule.target === 'proxy-upstream' && resource.appId && granted !== 'owner'
-    && (ownerUpstream || deps.protectedProvider?.(resource.appId) === true)) {
+    && (ownerUpstream || (deps.protectedProvider?.(resource.appId) === true && !openHere))) {
     if (ownSessionHost(principal, resource)) granted = 'own-session';
     else if (!ownerUpstream && ownProviderInstance(principal, resource)) granted = 'own-instance';
     else if (!(matched.member && (!ownerUpstream || SESSION_HOST_APPS.has(resource.appId)))) {
-      // D112 (a): an app instance by its own token holding an interface grant for exactly this address.
-      if (principal.kind === 'instance' && !principal.sidecar && !principal.delegation && input.auth.via === 'instance-token'
-        && input.action.surface === 'api' && GRANT_METHODS.has(input.action.method) && deps.interfaceGrant) {
+      // D112 (a): an app instance by its own token holding an interface grant for exactly this address;
+      // D113 F8: or a forwarder's onward call for a caller it serves under a grant (identify.ts `relay-delegation`):
+      // both grants must count (interfaceGrants.ts `chainGrantCheck`).
+      const direct = principal.kind === 'instance' && !principal.sidecar && !principal.delegation && input.auth.via === 'instance-token';
+      const chained = principal.kind === 'instance' && !principal.sidecar && !!principal.delegation && input.auth.via === 'relay-delegation';
+      if ((direct || chained) && input.action.surface === 'api' && GRANT_METHODS.has(input.action.method) && deps.interfaceGrant) {
         const grant = await deps.interfaceGrant(input);
-        if (grant) return { outcome: 'allow', reason: 'interface-grant', grant };
+        if (grant) {
+          // D69 (owner 2026-12-02 decision B: the Terminal's MCP is grantable): a session host's grant reaches only
+          // the instances of the user the consumer acts for.
+          if (!sessionHostReachable(principal, rule, resource, deps)) return deny('not-session-owner');
+          return { outcome: 'allow', reason: 'interface-grant', grant };
+        }
       }
       return deny(granted ? 'wrong-target' : matched.failure, granted ? undefined : matched.facts);
     }
   }
+  // D113 F8: a forwarder's relay note reaches another app's upstream only as a grant chain (above), never an open one.
+  if (rule.target === 'proxy-upstream' && via === 'relay-delegation') return deny('not-delegable');
   if (!granted) return deny(matched.failure, matched.facts);
   if (!sessionHostReachable(principal, rule, resource, deps)) return deny('not-session-owner');
 
@@ -480,14 +500,25 @@ export const decide: Decide = (input) => createDecide({
   interfaceGrant: (i) => interfaceGrantForInput(i),
   trustedProvider: (appId) => liveTrustedProvider(appId),
   protectedProvider: (appId) => liveProtectedProvider(appId),
+  openInterface: (appId, path) => liveOpenInterface(appId, path),
   freshAuthRequiresHttps: () => freshAuthRequiresHttps(),
   instanceOwner: (id) => liveInstanceOwner(id),
   installationOf: (appId) => liveInstallationOf(appId),
 })(input);
 
-/** D112 (b): a delegating provider is the trusted system copy of an owner-agent app (fail closed on any error). */
+/**
+ * D112 (b): a delegating provider is the trusted system copy of an owner-agent
+ * app that offers delegation (a deputy, P2). D113: an owner agent whose MCP is
+ * only `access: grant` (the Terminal, owner decision B) is no deputy, so a
+ * note echoed by it never lends the consumer the owner-agent level (fail
+ * closed on any error).
+ */
 export function liveTrustedProvider(appId: string): boolean {
-  try { return OWNER_AGENT_APPS.has(appId) && core.getAppManager().isTrustedSystemCopy(appId) === true; } catch { return false; }
+  try {
+    const m = core.getAppManager();
+    return OWNER_AGENT_APPS.has(appId) && m.isTrustedSystemCopy(appId) === true
+      && declaresDelegation(m.getManifest(appId) as Parameters<typeof declaresDelegation>[0]);
+  } catch { return false; }
 }
 
 /**
@@ -497,6 +528,11 @@ export function liveTrustedProvider(appId: string): boolean {
  */
 export function liveProtectedProvider(appId: string): boolean {
   try { return protectedProvider(appId, core.getAppManager() as unknown as Parameters<typeof protectedProvider>[1]); } catch { return true; }
+}
+
+/** D113: `openInterfaceAt` live. Fails closed: when the app manager can't answer, no address is open. */
+export function liveOpenInterface(appId: string, path: string): boolean {
+  try { return openInterfaceAt(appId, path, core.getAppManager() as unknown as Parameters<typeof openInterfaceAt>[2]); } catch { return false; }
 }
 
 /** The live owner of an instance: null for an unknown one or an unclaimed pool member. */

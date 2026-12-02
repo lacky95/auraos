@@ -31,8 +31,8 @@ import type {
   AccessPrincipal, ApprovalRecord, GrantRecord, GrantScope, GrantSubject, InstancePrincipal, InterfaceGrantAsk,
   InterfaceGrantFacts,
 } from '@aura/core';
-import { isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
-import { providerQualifies } from './access/interfaceGrants.ts';
+import { OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
+import { isGrantInterface, providedEntries, providerQualifies, type ProviderFacts } from './access/interfaceGrants.ts';
 import { countContractSignal } from './access/contractSignals.ts';
 import { interfaceGrantDisplay, expiryText, requesterReason, DEFAULT_GRANT_EXPIRY, type ProviderTool } from './approvals/display.ts';
 import {
@@ -46,7 +46,7 @@ export const SWEEP_INTERVAL_MS = 30_000;
 /** The parts of a manifest this reads. */
 export interface GrantManifest {
   consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
-  provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; delegation?: { never?: readonly string[] } }>;
+  provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; access?: string; delegation?: { never?: readonly string[] } }>;
 }
 
 export interface InterfaceGrantDeps extends ApprovalServiceDeps {
@@ -65,6 +65,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
    * trusted system copy of an owner-agent app that is not a session host).
    */
   grantableProvider(appId: string): boolean;
+  /** Whether `appId` is its active trusted system copy (`delegation` counts only there). Absent: `grantableProvider` answers. */
+  trustedCopy?(appId: string): boolean;
   /** A trusted owner agent (the System Terminal's CLI): it may ask for another app (`for`). */
   isOwnerAgent(p: InstancePrincipal): boolean;
   /** The `interface-grants` security option (P5). A read error is off (fail closed). */
@@ -83,8 +85,15 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
 export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
   const svc = core.getAuthServices();
   const mgr = () => core.getAppManager();
+  // D113: the provides are the manifest's and the runtime registrations (an `access: grant` interface opened at runtime).
   const manifest = (appId: string): GrantManifest | null => {
-    try { return (mgr().getManifest(appId) as GrantManifest | undefined) ?? null; } catch { return null; }
+    try {
+      const m = mgr();
+      const declared = (m.getManifest(appId) as GrantManifest | undefined) ?? null;
+      const provides = providedEntries(appId, m as unknown as ProviderFacts);
+      if (!declared && !provides?.length) return null;
+      return { ...(declared ?? {}), provides: provides ?? [] };
+    } catch { return null; }
   };
   return {
     ...liveApprovalDeps(),
@@ -95,7 +104,10 @@ export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
     },
     manifest,
     grantableProvider: (appId) => {
-      try { return providerQualifies(appId, mgr()); } catch { return false; }
+      try { return providerQualifies(appId, mgr() as unknown as ProviderFacts); } catch { return false; }
+    },
+    trustedCopy: (appId) => {
+      try { return mgr().isTrustedSystemCopy(appId) === true; } catch { return false; }
     },
     isOwnerAgent: (p) => {
       try { return isTrustedOwnerAgent(p, mgr()); } catch { return false; }
@@ -185,7 +197,7 @@ function providedEntry(deps: Pick<InterfaceGrantDeps, 'manifest'>, provider: str
  * trusted system copy, the security option), read fresh on every call.
  */
 export async function grantFacts(
-  deps: Pick<InterfaceGrantDeps, 'enabled' | 'appBinding' | 'manifest' | 'grantableProvider' | 'now'>,
+  deps: Pick<InterfaceGrantDeps, 'enabled' | 'appBinding' | 'manifest' | 'grantableProvider' | 'now' | 'trustedCopy'>,
   consumer: string, provider: string, name: string,
 ): Promise<InterfaceGrantFacts> {
   const entry = providedEntry(deps, provider, name);
@@ -200,7 +212,10 @@ export async function grantFacts(
     declared: core.consumesInterface(deps.manifest(consumer)?.consumes, provider, name),
     provider: {
       installationId: providerBinding?.installationId ?? null,
-      delegable: grantable && !!entry?.delegation,
+      // The kernel resolver's own rule (D113 `isGrantInterface`): `access: grant`, or `delegation` on a trusted system copy.
+      delegable: grantable && isGrantInterface(entry ? { address: '', ...entry } : null, provider, {
+        isTrustedSystemCopy: (id) => (deps.trustedCopy ? deps.trustedCopy(id) : deps.grantableProvider(id)),
+      }),
       never: entry?.delegation?.never ?? [],
     },
   };
@@ -291,7 +306,9 @@ export async function requestInterfaceGrant(request: Request, deps: InterfaceGra
       consumer: consumerName, provider: deps.appName(provider) ?? provider,
       ...(entry?.description ? { description: entry.description } : {}),
     }, offered, by, {
-      ownerAgent: true,
+      // The fixed owner-agent warning for the owner agents, the Terminal and the Console (decision B); an ordinary
+      // app's `access: grant` interface acts as that app, not as you.
+      ownerAgent: OWNER_UPSTREAM_APPS.has(provider) || SESSION_HOST_APPS.has(provider),
       replaces: current?.tools ? { tools: current.tools, expiresAt: current.expiresAt } : null,
       ...(reason ? { reason } : {}),
     }),

@@ -59,7 +59,9 @@ export type GrantRef = InterfaceGrantRef;
  * session id carries over.
  */
 export const sessionBindingKey = (g: GrantRef): string =>
-  [g.key, g.approval ?? '', g.consumerInstallationId, g.providerInstallationId, String(g.expiresAt)].join('\0');
+  [g.key, g.approval ?? '', g.consumerInstallationId, g.providerInstallationId, String(g.expiresAt),
+    // D113 F8: a forwarder's sessions for one original caller are never another caller's, nor its own direct ones.
+    ...(g.onBehalfOf ? [`on:${g.onBehalfOf.app}`, g.onBehalfOf.instanceId, g.onBehalfOf.permission] : [])].join('\0');
 
 // ── Request check ───────────────────────────────────────────────────────────
 
@@ -479,7 +481,11 @@ const AUDIT_BY = { kind: 'system' } as const;
 function auditBase(g: GrantRef): Pick<AuditInput, 'by' | 'target'> & { detail: Record<string, unknown> } {
   return {
     by: AUDIT_BY, target: `app:${g.consumer}`,
-    detail: { consumer: g.consumer, consumerInstance: g.consumerInstanceId, provider: g.provider, interface: g.interface, user: g.userId },
+    detail: {
+      consumer: g.consumer, consumerInstance: g.consumerInstanceId, provider: g.provider, interface: g.interface, user: g.userId,
+      // D113 F8: a forwarder's onward call names the original caller it acts for (the audit names the real actor).
+      ...(g.onBehalfOf ? { onBehalfOf: g.onBehalfOf.app, onBehalfOfInstance: g.onBehalfOf.instanceId, onBehalfOfGrant: g.onBehalfOf.permission } : {}),
+    },
   };
 }
 

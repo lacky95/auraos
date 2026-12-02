@@ -18,6 +18,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 - **No bypass by header, Referer or body flag** (`autoApprove` is gone).
 - **An owner action goes through approvals.** A missing client never auto-approves.
 - **App Host gateway calls are decided once** (`gatewayCaller.ts`), never twice and never skipped.
+- **D113 `access: grant` (inv.interface-access-grant, -relay-mandatory, -delegation-chain):** a grant interface is reached by another app only through a live grant (exact address); a protected provider's other paths only at the exact address of an `open` interface, and never for the owner agents, the Console, the session hosts or a trusted deputy (`openInterfaceAt`); a granted call always carries the relay note (no note, no forward); a relay note on `/api/proxy` (`relay-delegation`) is only a grant chain, never an open upstream. Tests: `test/interface-access-grant.test.ts`.
 - **D112 deputies fail closed (P2):** an app that offers an interface for `delegation` has no owner-agent level by its bare token; an onward call is judged by its relay note (identify.ts): as the provider for an owner-level caller, as the consumer under a live grant, else 401. A delegated principal takes `owner` only on a `delegable` rule (pinned in `test/interface-grant-onward.test.ts`) and never on a protected app (OWNER_AGENT_APPS).
 
 ## Tests

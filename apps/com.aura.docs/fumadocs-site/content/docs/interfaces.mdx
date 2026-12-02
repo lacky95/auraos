@@ -144,7 +144,9 @@ requirement.
 
 Two rules: a runtime name may not shadow one from your manifest (`409` — the
 manifest is the contract others discovered you by), and re-registering an
-existing runtime name **moves** its address rather than duplicating it.
+existing runtime name **moves** its address rather than duplicating it. A
+runtime entry may say `access: grant` (MCP only) and is never less strict than
+your declarations (see "Protected interfaces and grants").
 
 ---
 
@@ -206,36 +208,61 @@ the client's own business; AuraOS ships no client-specific helper.
 
 ## Protected interfaces and grants
 
-Most interfaces are open to every app, as above. A few belong to apps that act
-for you on the whole desktop, such as the Aura Shell MCP
-(`com.aura.aurashelld/shell`). Another app reaches one of those only with your
-explicit **interface grant** (D112): one app, one interface, the tools you
-tick, until the expiry you choose.
-
-**The provider opts in.** Only an `http/mcp` entry with `delegation` can be
-granted, and it names the tools no grant ever includes:
+Most interfaces are open to every app, as above. **Any app can protect one of
+its MCP interfaces** with `access: grant` (D113; the default is `open`, as
+before). Another app reaches a protected interface only with your explicit
+**interface grant** (D112): one app, one interface, the tools you tick, until
+the expiry you choose. The registry shows it (`access` on every app entry;
+`aura get iface`), and never hands out its direct `upstream` address:
+discovery is not authorization.
 
 ```json
-{ "name": "shell", "kind": "http/mcp", "address": "/api/mcp/shell",
+{ "name": "tools", "kind": "http/mcp", "address": "/mcp", "access": "grant" }
+```
+
+`access: grant` is for `http/mcp` only in v1 (a grant is a tool allowlist).
+An app that also acts for its callers on the desktop says so with
+`delegation`, which names the tools no grant ever includes:
+
+```json
+{ "name": "shell", "kind": "http/mcp", "address": "/api/mcp/shell", "access": "grant",
   "delegation": { "never": ["stop_process"] } }
 ```
 
-Without `delegation` an interface is never grantable (the Terminal MCP, for
-example: Terminal sessions and shell commands stay yours alone).
+`delegation` with `access: open` is refused; on a built-in (trusted system)
+app `delegation` alone also means `grant`, on any other app it is ignored.
 
-**A system app that offers `delegation` is a protected provider** (for
-example the Webviewer, `com.aura.webviewer/mcp`). Then no other app reaches
-its server by its own instance token, on any path (its MCP, its cached files,
-its history): authentication is not authorization. What still reaches it is
-you (your login, your System Terminal), a member using their own instance of
-it (`app.use`; a member's Terminal agent no more than that member), the
-provider's own instance, and an app holding an interface grant, for exactly
-the declared MCP address. This follows from the manifest of the trusted
-system copy alone: a user-scope app, or a user copy shadowing a system app,
-is never a protected provider and never grantable. Its windows are protected
-like the Terminal's: an app driving the desktop through an interface grant
-(for example the Aura Shell MCP) sees their names and titles, but cannot
-start, focus, close, reload or rename them.
+**The built-in protected interfaces:** the Aura Shell MCP
+(`com.aura.aurashelld/shell`), the Webviewer MCP (`com.aura.webviewer/mcp`),
+and (owner decision B) the **Terminal MCP** (`com.aura.terminal/terminal`) and
+the **Console's logs MCP** (`com.aura.console/logs`). The Terminal's and the
+Console's are granted only with your password and the tools you tick, like
+every grant; their PTY, sessions, files and every other route stay yours
+alone, and a granted Terminal call reaches only Terminals of the user the app
+acts for. Granting Terminal tools that type text or run commands means that
+app can run shell commands as your agent: tick only what you mean.
+
+**A protected provider's server.** An app with an `access: grant` interface is
+a protected provider: no other app reaches its server by its own instance
+token on any path except the exact address of one of its `open` interfaces,
+and the granted address with a grant. Authentication is not authorization.
+What still reaches it is you (your login, your System Terminal), a member
+using their own instance of it (`app.use`; a member's Terminal agent no more
+than that member), the provider's own instance, and an app holding an
+interface grant, for exactly that interface's address. The built-in apps that
+offer `delegation` keep their whole server protected (no open exceptions). A
+protected provider's windows are protected like the Terminal's: an app
+driving the desktop through an interface grant (for example the Aura Shell
+MCP) sees their names and titles, but cannot start, focus, close, reload or
+rename them.
+
+**Runtime registrations** may be `access: grant` too, and are never less
+strict than what the app declares: an `open` entry at an address the app
+serves as `grant` is refused (`409 interface-access-downgrade`). `delegation`
+is manifest-only. **An app that holds an interface grant** (an aggregator,
+such as an MCP gateway) registers its runtime interfaces as `grant` by
+default and is refused `open` (`403 interface-access-grant-required`): an
+interface whose members include granted tools must itself be granted.
 
 **The consumer declares it, then asks.** `consumes[]` is intent, not
 authorization:
@@ -308,6 +335,48 @@ token has only an ordinary app's rights (fail closed). `relayCallerKey()`
 gives a per-caller key for state the provider keeps (caches, confirmation
 codes), so nothing crosses callers.
 
+### For a provider: know your caller (mandatory relay claim)
+
+The shell relays every call to an `access: grant` interface with its signed
+relay claim, or not at all. Check it on that route, so a direct call on the
+app network (which skips the grant) is refused:
+
+```ts
+import { checkShellRelay, grantedRelayServes, grantedCallerOf, shellOnlyResponse, RELAY_CLAIM_HEADER } from '@aura/app-sdk/shell-peer';
+const r = await checkShellRelay({ peer: ctx.clientAddress, header: request.headers.get(RELAY_CLAIM_HEADER), method: request.method, path: url.pathname + url.search });
+if (!grantedRelayServes(r, 'io.example.app')) return shellOnlyResponse(url.pathname);
+const caller = grantedCallerOf(r.claim);   // { consumer, consumerInstance, permission, operation, onBehalfOf? } or null (you, the shell)
+```
+
+`grantedRelayServes` accepts a granted call (the claim names the consumer and
+its grant), an owner-level call, your own instances, the container itself and
+the kernel's lifecycle call, and nothing else.
+
+### Forwarding for a caller (delegation chains)
+
+An app that serves a granted call and forwards it to another app's protected
+interface (an aggregator) sends the relay note it received with its own
+instance token:
+
+```ts
+import { onBehalfOfHeaders } from '@aura/app-sdk/relay-context';   // inside withRelayContext
+await fetch(`${process.env.OS_API_BASE}/api/proxy/${target}${address}`, {
+  method: 'POST', headers: { ...osAuthHeaders(), ...onBehalfOfHeaders(), 'content-type': 'application/json' }, body,
+});
+```
+
+The shell then grants the **intersection** (confused deputy, D113 F8): the
+original caller must hold a live grant to your interface for the tool you are
+serving, and your app a live grant to the target, whose tools bound what
+passes. The target's claim names both (`onBehalfOf`), and the audit records
+both. Without the original caller's grant the call is refused; the note never
+reaches an `open` interface. Without the note the call is your app's own (its
+own grant only).
+
+**The limit:** the kernel bounds what reaches it. An app that uses its own
+external credentials, files or network on a caller's behalf is trusted code
+for that part; grant such an app only what it needs.
+
 ---
 
 ## Gotchas
@@ -331,7 +400,9 @@ codes), so nothing crosses callers.
 - **`stream` kind** (Valkey streams) — the only transport not yet wired.
   Everything listed above already exists.
 - **Permission enforcement for ordinary interfaces.** `permission` is carried
-  and displayed, never enforced. Only protected interfaces (`delegation`) are
-  granted, with `interface.use` (above).
+  and displayed, never enforced. Only protected interfaces (`access: grant`)
+  are granted, with `interface.use` (above).
+- **`access: grant` for REST and WebSocket interfaces** — v1 grants are MCP
+  tool allowlists only.
 - **On-demand activation** — the catalog knows about stopped providers, which
   is what will later let the OS cold-start one when someone dials it.

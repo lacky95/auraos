@@ -47,7 +47,8 @@ import type {
   InterfaceKind,
   ProvidedInterface,
 } from '../types/manifest.js';
-import { INTERFACE_PATH_KINDS, normalizeKind } from '../types/manifest.js';
+import type { InterfaceAccess } from '../types/manifest.js';
+import { INTERFACE_PATH_KINDS, interfaceAccess, interfaceAccessDowngrade, normalizeKind } from '../types/manifest.js';
 
 /** Pseudo app id that owns every user-registered (custom) interface. */
 export const CUSTOM_INTERFACE_APP_ID = 'custom';
@@ -82,6 +83,13 @@ export interface InterfaceView {
   schema?: string;
   /** Advisory in v1: surfaced, never enforced. */
   permission?: string;
+  /**
+   * Who may call it (D113 Q2(b)): `open` (any verified app) or `grant` (another
+   * app only through an owner-approved `interface.use` grant, D112). On every
+   * app-provided entry (manifest and runtime); absent on app hosts and custom
+   * entries. Discovery is not authorization: the shell's gate decides.
+   */
+  access?: InterfaceAccess;
   source: InterfaceSource;
   status: InterfaceStatus;
   /** Present when status is `live` or `down`. */
@@ -142,7 +150,8 @@ export interface InterfaceRef {
 
 type RegisterResult =
   | { ok: true }
-  | { ok: false; error: string; status: 404 | 409 };
+  /** `code` `interface-access-downgrade`: a runtime entry less strict than the app's declaration (D113 Q2(b)). */
+  | { ok: false; error: string; status: 404 | 409; code?: 'interface-access-downgrade' };
 
 interface LiveEntry {
   iface: ProvidedInterface;
@@ -282,6 +291,15 @@ export class InterfaceRegistry {
       // Shadowing a declaration would make the catalog lie about what the app
       // does — and the manifest is the contract other apps discovered it by.
       return { ok: false, status: 409, error: `'${iface.name}' is declared in the manifest and cannot be overridden at runtime` };
+    }
+    // D113 Q2(b): never less strict than what the app declares: no `open` entry at an address it serves as `grant`
+    // (its manifest's, or an earlier runtime entry's other than the one this replaces).
+    const others = [...rec.entries.entries()].filter(([name]) => name !== iface.name).map(([, e]) => e.iface);
+    if (interfaceAccessDowngrade(iface, existing?.iface.access === 'grant' ? [...others, existing.iface] : others)) {
+      return {
+        ok: false, status: 409, code: 'interface-access-downgrade',
+        error: `'${iface.name}' would open an address this app serves as access: grant; register it with access: grant`,
+      };
     }
     rec.entries.set(iface.name, { iface, source: 'runtime' });
     return { ok: true };
@@ -493,6 +511,8 @@ function toBase(appId: string, iface: ProvidedInterface | (CustomInterface & { p
     ...(iface.description ? { description: iface.description } : {}),
     ...(iface.schema      ? { schema: iface.schema }           : {}),
     ...(iface.permission  ? { permission: iface.permission }   : {}),
+    // Custom entries are dialed directly (no `access`); every app-provided one says who may call it (D113 Q2(b)).
+    ...(appId !== CUSTOM_INTERFACE_APP_ID ? { access: interfaceAccess(iface as { access?: string }) } : {}),
   };
 }
 

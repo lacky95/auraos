@@ -223,6 +223,38 @@ const INTERFACE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 /** An MCP tool name (MCP spec): as auth GrantStore `INTERFACE_TOOL_RE`. */
 const INTERFACE_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
+/** `provides[].access` (D113 Q2(b)): `open` (default) or `grant` (only through an `interface.use` grant). */
+export const INTERFACE_ACCESS = ['open', 'grant'] as const;
+export type InterfaceAccess = typeof INTERFACE_ACCESS[number];
+
+/**
+ * The declared access of a provided interface: `grant` only when it says so;
+ * else `open` (the default, as before). What the registry shows. The shell's
+ * gate adds one back-compat rule the registry can't know (shell
+ * interfaceGrants.ts `isGrantInterface`): `delegation` on a trusted system
+ * copy's interface makes it `grant` too (owner 2026-12-02 §2); on any other
+ * app it is ignored, as before. The built-in apps state `access: grant`
+ * explicitly, so the registry and the gate agree.
+ */
+export function interfaceAccess(i: { access?: string | undefined }): InterfaceAccess {
+  return i.access === 'grant' ? 'grant' : 'open';
+}
+
+/**
+ * Whether registering `next` at runtime would make an interface less strict
+ * than what the app already declares (D113 Q2(b): a runtime registration can
+ * never be less strict than the manifest): an `open` path-kind interface at
+ * an address one of `existing` (the manifest's or an earlier runtime entry)
+ * serves as `grant`.
+ */
+export function interfaceAccessDowngrade(
+  next: { kind: string; address: string; access?: string | undefined },
+  existing: ReadonlyArray<{ kind: string; address: string; access?: string | undefined; delegation?: unknown }>,
+): boolean {
+  if (interfaceAccess(next) === 'grant') return false;
+  return existing.some((e) => (interfaceAccess(e) === 'grant' || e.delegation !== undefined) && e.address === next.address);
+}
+
 /** Kinds whose `address` is a path on the providing app's own server: every http and ws kind but `http/host`. */
 export const INTERFACE_PATH_KINDS = new Set<string>(INTERFACE_KINDS.filter((k) => kindTransport(k) !== 'os' && k !== 'http/host'));
 
@@ -272,9 +304,29 @@ export const ProvidedInterfaceSchema = z.object({
   delegation: z.object({
     never: z.array(z.string().regex(INTERFACE_TOOL_NAME_RE, { message: 'a tool name is 1–128 letters, digits, _ - or .' })).default([]),
   }).strict().optional(),
+  /**
+   * Who may call it (D113 Q2(b), owner 2026-12-02 "SMG"): `open` (the default,
+   * as before: any verified app) or `grant` (another app only through an
+   * owner-approved `interface.use` grant, D112: exact tools, expiry,
+   * revocable). Any app may protect its own interfaces; only `http/mcp` in v1
+   * (a grant is a tool allowlist). The shell then relays every call with its
+   * signed claim naming the caller (`g`: consumer and grant), and refuses
+   * other apps' bare tokens on the app's upstream except the exact addresses
+   * of its `open` interfaces. `delegation` on a trusted system copy implies
+   * `grant` (the shell's gate); `delegation` with `access: open` is refused. A runtime
+   * registration is never less strict than the manifest
+   * (`interfaceAccessDowngrade`). See `interfaceAccess`.
+   */
+  access: z.enum(INTERFACE_ACCESS).optional(),
 }).refine(
   (i) => i.delegation === undefined || i.kind === 'http/mcp',
   { message: 'delegation is only for http/mcp interfaces (tool allowlists are MCP only)', path: ['delegation'] },
+).refine(
+  (i) => i.access !== 'grant' || i.kind === 'http/mcp',
+  { message: 'access: grant is only for http/mcp interfaces in v1 (a grant is an MCP tool allowlist)', path: ['access'] },
+).refine(
+  (i) => !(i.delegation !== undefined && i.access === 'open'),
+  { message: 'an interface offered for delegation is never open: drop access, or set it to grant', path: ['access'] },
 ).refine(
   (i) => i.kind !== 'http/host',
   { message: "http/host is not declared in provides — declare the app host in the manifest's hosts[]", path: ['kind'] },

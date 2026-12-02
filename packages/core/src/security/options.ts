@@ -296,6 +296,43 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
   },
   {
+    id: 'inv.interface-access-grant', class: 'invariant',
+    title: 'An access: grant interface is reached only through an owner-approved interface grant',
+    description: 'Any app may mark an http/mcp interface access: grant (manifest or runtime registration; default open, as '
+      + 'before). Another app then reaches it only with a live interface.use grant the owner approved with the password '
+      + '(exact address, the ticked tools, expiry, revocable; tools/list filtered, every tools/call checked, audited), and '
+      + 'the app\'s other upstream paths only at the exact address of an open interface. A runtime registration is never '
+      + 'less strict than what the app declares, and an app holding an interface grant registers its runtime interfaces '
+      + 'as grant (it may expose granted tools). The Terminal\'s and the Console\'s MCP are grantable this way (owner '
+      + 'decision B); their PTY, sessions and other routes stay owner-only. An invariant: listed here, never toggled (the '
+      + 'interface-grants switch suspends every grant).',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (D113)',
+  },
+  {
+    id: 'inv.interface-relay-mandatory', class: 'invariant',
+    title: 'Every call to an access: grant interface carries the shell\'s signed claim',
+    description: 'The shell relays a call to an access: grant interface only with its relay claim, signed with the '
+      + 'instance\'s per-start key; for a granted call the claim names the consumer app, its instance and the grant '
+      + '(and, on a delegation chain, the original caller), so the provider knows its caller. No claim can be signed: '
+      + 'the call is not forwarded. Providers check it (app-sdk grantedRelayServes); the direct address is not handed out. '
+      + 'An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (D113)',
+  },
+  {
+    id: 'inv.interface-delegation-chain', class: 'invariant',
+    title: 'A forwarded granted call gets the intersection of both grants',
+    description: 'An app that forwards a call it serves under a grant (with the relay note, app-sdk onBehalfOfHeaders) '
+      + 'reaches another app\'s access: grant interface only while the original caller holds a live grant to the '
+      + 'forwarder\'s interface for that tool and the forwarder holds a live grant to the target, whose tools bound what '
+      + 'passes; audited with both. Without the original caller\'s grant the call is refused; a relay note never reaches '
+      + 'an open upstream. Limit: a forwarder using its own external credentials or files is trusted code. An invariant: '
+      + 'listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'hotfix (D113)',
+  },
+  {
     id: 'access-profile',
     title: 'Access profile',
     description: 'Open (the alpha) or Zero Trust (every app call needs an explicit grant). Not yet available: '

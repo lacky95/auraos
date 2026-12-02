@@ -48,6 +48,7 @@
       "name": "mcp",
       "kind": "http/mcp",
       "address": "/api/mcp",
+      "access": "grant",
       "delegation": {
         "never": []
       },

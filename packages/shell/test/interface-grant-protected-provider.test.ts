@@ -59,15 +59,18 @@ async function status(w: World, principal: AccessPrincipal, c: ReturnType<typeof
 
 // ── the classification (Q1: manifest-derived) ───────────────────────────────
 
-test('protected provider = a trusted system copy offering an http/mcp interface for delegation; nothing else', () => {
+test('protected provider = a trusted system copy offering an http/mcp interface for delegation; nothing else', async () => {
   const w = withWebviewer();
   assert.equal(protectedProvider(WV, w.mgr), true);
   assert.equal(providerQualifies(WV, w.mgr), true, 'grantable');
   assert.equal(protectedProvider('io.ex.viewer', w.mgr), false, 'a user-scope app declaring delegation');
   assert.equal(providerQualifies('io.ex.viewer', w.mgr), false);
   assert.equal(protectedProvider(CONSUMER, w.mgr), false, 'no delegation');
-  assert.equal(protectedProvider('com.aura.terminal', w.mgr), false, 'a session host never is one');
-  assert.equal(providerQualifies('com.aura.terminal', w.mgr), false);
+  assert.equal(protectedProvider('com.aura.terminal', w.mgr), false, 'a session host never is one (its upstream is an owner upstream)');
+  // Owner 2026-12-02 decision B (D113): the trusted Terminal may be named by a grant; only an `access: grant` entry (its MCP) is grantable.
+  assert.equal(providerQualifies('com.aura.terminal', w.mgr), true);
+  assert.equal((await interfaceGrantCheck(consumer(), 'instance-token', 'com.aura.terminal', '/mcp/terminal', w.grantDeps)).ref, null,
+    'without access: grant on its MCP entry: not grantable');
   assert.equal(providerQualifies('com.aura.aurashelld', w.mgr), true, 'owner-agent providers unchanged');
   // A user copy shadowing the system Webviewer is not a trusted system copy.
   w.scopes[WV] = 'user';

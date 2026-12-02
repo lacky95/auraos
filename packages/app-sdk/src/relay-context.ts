@@ -56,6 +56,32 @@ export function currentRelayNote(): string | undefined {
 }
 
 /**
+ * D113 F8 (forwarding with the relay note, the review's "on behalf of"): the
+ * headers for an onward call THROUGH THE SHELL'S PROXY
+ * (`$OS_API_BASE/api/proxy/<app>/<address>`) to another app's `access: grant`
+ * interface, made while serving a call this app received under a grant. It is
+ * the inbound note (`x-aura-relay`; one header, the same the shell already
+ * reads back on onward OS calls, no second mechanism). Send it together with
+ * this app's own instance token:
+ *
+ *   await fetch(`${base}/api/proxy/${target}${address}`, {
+ *     method: 'POST', headers: { ...osAuthHeaders(), ...onBehalfOfHeaders(), 'content-type': 'application/json' }, body,
+ *   });
+ *
+ * The shell then judges the call as the ORIGINAL caller and grants the
+ * intersection: the caller must hold a live grant to this app's interface for
+ * the tool being served, and this app a live grant to the target, whose tools
+ * bound what passes. Without the note the call is this app's own (its own
+ * grant only). Empty outside a context or without a note. Limit: what this
+ * app does with its own credentials (external API keys, its files) is its own
+ * code's responsibility; the shell bounds only the calls that reach it.
+ */
+export function onBehalfOfHeaders(): Record<string, string> {
+  const note = currentRelayNote();
+  return note ? { [RELAY_CLAIM_HEADER]: note } : {};
+}
+
+/**
  * Who the current request is for, as a key a provider may use to keep its
  * own state apart per caller (a cache, a confirmation code): the note's
  * caller `c` and, on a delegated call, the consumer app and instance. Read
