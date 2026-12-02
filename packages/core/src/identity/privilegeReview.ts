@@ -142,7 +142,7 @@ export interface PrivilegeReviewRow extends PrivilegeReviewInput {
   verdict: PrivilegeVerdict;
   /** "needs elevated privileges: <reason>" rows for the owner's review. */
   elevated: string[];
-  /** Instances whose actual uid does not match the recorded runAs. */
+  /** Instances whose actual uid does not match the recorded runAs (a session host: those whose sessions run as uid 0). */
   mismatched: string[];
   execution: ExecutionState;
 }
@@ -164,8 +164,10 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     const sessionHost = migration?.expect === 'session-host';
     const mismatched = i.instances.filter((x) => {
       if (x.uid === null) return false;
-      // A session host runs as its user's uid (any user's, never 0 once the owner's home is handed over).
-      if (sessionHost) return false;
+      // A session host runs its sessions as its user's uid (any user's) through the session launcher, never 0.
+      // uid 0 is a legacy instance (from before the launcher, or started inside the deploy window): its ordinary
+      // sessions run as root and write root-owned files into the Private Home (root cause 2026-12-02).
+      if (sessionHost) return x.uid === 0;
       return i.runAs === 'app' ? x.uid !== i.identity?.uid : x.uid !== 0;
     }).map((x) => x.instanceId);
     const approvedRoot = i.runAs === 'root' && i.rootApproval?.runAs === 'root'
@@ -176,6 +178,10 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     else if (i.runAs === 'app') execution = 'app';
     else if (i.runAs === null) execution = 'unrecorded';
     else execution = approvedRoot ? 'approved-root' : 'legacy-root';
+    if (sessionHost && mismatched.length) {
+      elevated.push(`ordinary sessions run as uid 0 in ${mismatched.join(', ')} (a legacy instance without the session launcher): `
+        + 'what they write into the Private Home is root\'s; restart it with the owner (aura restart inst <id>)');
+    }
     if (execution === 'legacy-root') elevated.push('legacy root, pending migration (runs as root from before 5-apps; not an approved root request)');
     if (execution === 'not-approved') {
       elevated.push(`requests root execution (${i.rootRequest!.digest}) without your approval of that exact config: it does not start `

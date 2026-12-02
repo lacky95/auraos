@@ -1220,6 +1220,11 @@ export class LifecycleEngine {
           continue;
         }
         console.log(`[AppManager] adopted orphan ${runtime} instance ${o.instanceId} (appId=${o.appId}, port=${o.port})`);
+        // A session host adopted as root (no session identity: from before the session launcher, or the deploy
+        // window) keeps running its user's ordinary sessions as uid 0: never silently (the privilege review lists it).
+        if (isUserEnvironment({ appId: o.appId }) && inst.uid === 0) {
+          console.warn(`[AppManager] ${o.instanceId}: its ordinary sessions run as uid 0 (no session launcher); restart it with the owner`);
+        }
         // The lifecycle checks a fresh start makes, again (F0a): the status
         // `aura get inst -o wide` shows. In the background: never holds boot.
         if (manifest) void this.measureAdopted(o.instanceId);

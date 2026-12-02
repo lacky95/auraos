@@ -323,6 +323,17 @@ test('T: the privilege review records the Terminal as a session host: non-root, 
   assert.deepEqual(rv.rows[0].mismatched, []);
 });
 
+test('root cause 2026-12-02: a session host whose ordinary sessions run as uid 0 is flagged, never silently accepted', () => {
+  const rv = buildPrivilegeReview([{
+    appId: TERMINAL, scope: 'system', installationId: 'i', runAs: 'root', identity: null, needs: [],
+    instances: [{ instanceId: `${TERMINAL}-1`, uid: 1000 }, { instanceId: `${TERMINAL}-6`, uid: 0 }, { instanceId: `${TERMINAL}-7`, uid: null }],
+  }]);
+  assert.deepEqual(rv.rows[0].mismatched, [`${TERMINAL}-6`], 'only the uid-0 instance (an unknown uid is not judged)');
+  assert.equal(rv.rows[0].elevated.length, 1);
+  assert.match(rv.rows[0].elevated[0], new RegExp(`^ordinary sessions run as uid 0 in ${TERMINAL.replace(/\./g, '\\.')}-6 .*restart it with the owner`));
+  assert.equal(rv.rows[0].execution, 'session-host');
+});
+
 test('T recovery: an apply is reverted from its journal by name only; owner and mode come back exactly', { skip: process.getuid?.() !== 0 && 'needs root to chown' }, async () => {
   const { ownershipJournalPath, ownershipJournalDir, applyOwnershipRows, revertOwnershipJournal, selectApplyRows } = await import('../dist/identity/ownershipApply.js');
   const { buildOwnershipReport } = await import('../dist/identity/ownershipReport.js');
