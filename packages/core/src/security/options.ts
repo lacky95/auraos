@@ -560,6 +560,18 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.4)',
   },
   {
+    id: 'inv.ordinary-session-no-app-credential', class: 'invariant', decisions: ['D116 R-A', 'D79', 'D117'],
+    title: 'An ordinary jump never gets the app\'s credential',
+    description: 'An ordinary session in an app (`aura jump <app>`, --home private or ephemeral) runs as its user\'s own uid '
+      + 'and group, never the app\'s, with an environment the kernel builds afresh: it never holds the app instance\'s '
+      + 'credential (AURA_INSTANCE_TOKEN) or the app\'s granted Context values, and cannot read the app processes\' '
+      + 'environment (another uid). Acting as the app is only the explicit --home app session (D79), a documented alpha '
+      + 'limitation (owner decision R-A: authorized and audited with the initiating user; removed in beta by session-bound '
+      + 'credentials). An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D116 R-A, D117)',
+  },
+  {
     id: 'test-fault-points',
     class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],
     title: 'Test crash points',

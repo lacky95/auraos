@@ -276,6 +276,19 @@ test('a Terminal instance is entered only by its own user, in any mode, whatever
   assert.equal((await m.ctx('private', OWNER)).uid, 1000);
 });
 
+// @security-test inv.ordinary-session-no-app-credential
+test('D116 R-A: an ordinary session (private, ephemeral) never holds the app\'s credential or uid; its env is built afresh', async () => {
+  const m = manager({ grants: ['u-bob:inst-1'] });
+  for (const [mode, caller] of [['private', OWNER], ['ephemeral', OWNER], ['private', BOB], ['ephemeral', BOB]]) {
+    const c = await m.ctx(mode, caller);
+    assert.equal(c.kind, 'user', `${mode} ${caller.user.userId}`);
+    assert.notEqual(c.uid, 200001, 'never the app uid: the app processes\' environment stays unreadable');
+    assert.ok(c.uid !== 0 && c.gid !== 0);
+    const leaked = Object.keys(c.env).filter((k) => /TOKEN|SECRET|CREDENTIAL|PASSWORD|^AURA_INSTANCE|^AURA_RELAY/i.test(k));
+    assert.deepEqual(leaked, [], `${mode} ${caller.user.userId}: no credential in the session env`);
+  }
+});
+
 test('the instance itself: the app identity only; never a Private Home', async () => {
   const m = manager();
   const c = await m.ctx('app', {});

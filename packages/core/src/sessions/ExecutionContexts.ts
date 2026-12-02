@@ -200,6 +200,8 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
         env: { ...base, USER: name, LOGNAME: name }, ...(nonRoot ? files(appAccount) : {}), userId: user.userId,
       };
     }
+    // An ordinary session: the user's uid and a fresh env (`base`), never the app's credential or uid (owner R-A).
+    // @security-control inv.ordinary-session-no-app-credential
     const id = await this.userLinuxIdentity(user.userId);
     if (!id) throw new HomeDeniedError('identity-unresolved', `user ${user.userId} has no active Linux identity`);
     if (id.uid === 0 || id.gid === 0) throw new HomeDeniedError('identity-unresolved', 'a user identity is never root');
