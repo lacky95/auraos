@@ -580,12 +580,27 @@ struct pinned {
   char selinux[256];
 };
 
+/* Another tracer holds the task right now (its /proc/<pid>/status TracerPid is not 0). */
+static int traced_by_other(pid_t pid) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%d/status", (int)pid);
+  char *st = read_file(path, 16384);
+  if (!st) return 0;
+  const char *t = strstr(st, "\nTracerPid:");
+  long tp = t ? strtol(t + 11, NULL, 10) : 0;
+  free(st);
+  return tp > 0;
+}
+
 /* The init's seccomp filters, oldest first; the session gets exactly the app's filter class. */
 static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
   /* Only one tracer can seize a task: a concurrent session open or fs op into the same app holds it for a moment
-   * (EPERM). Retry, bounded (~2 s), instead of failing a jump because another one was being entered. */
+   * (EPERM while the init's TracerPid is set). Only THAT is retried, bounded (~2 s); any other refusal (an LSM or
+   * Yama denial: EPERM with no tracer) fails at once with its real errno, so a confinement regression is never hidden
+   * behind a retry (security review L-D). */
   for (int i = 0; ptrace(PTRACE_SEIZE, pid, 0, 0) < 0; i++) {
-    if (errno != EPERM || i >= 100) die("ptrace seize the app's init (seccomp copy)");
+    int e = errno;
+    if (e != EPERM || i >= 100 || !traced_by_other(pid)) { errno = e; die("ptrace seize the app's init (seccomp copy)%s", e == EPERM && i ? " (still traced after the retries)" : ""); }
     struct timespec ts = { 0, 20 * 1000 * 1000 };
     nanosleep(&ts, NULL);
   }
