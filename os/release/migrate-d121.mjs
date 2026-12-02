@@ -238,6 +238,11 @@ export function dockerOps({ docker = 'docker' } = {}) {
       });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
+    // A shell script of the target checkout (os/developer-env.sh), as this job's user (it reads Docker).
+    sh: async (args) => {
+      const r = await runProc('sh', args, { timeoutMs: 120_000 });
+      return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
+    },
     // The checkout's owner (the job writes .env and runs git as them).
     ownerOf: (path) => { const st = statSync(path); return { uid: st.uid, gid: st.gid }; },
     now: () => Date.now(),
@@ -512,7 +517,19 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       apply: async () => {
         const q = pre('quiesce');
         const vol = plan.target.dataVolume;
-        if (dev) writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
+        if (dev) {
+          writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
+          // D117.6/7: the target's docker-compose.yml requires AURA_BIND / AURA_PROOT_HOST in .env; an install from
+          // before D117.6 has none (live, vm2 2026-12-02: "required variable AURA_BIND is missing"). The target's own
+          // tool records them from the legacy shell (its published port, AURA_USE_PROOT), as the live deploy requirement
+          // says; nothing to do when both are recorded. R-a restores the captured .env exactly.
+          const devEnv = join(plan.legacy.checkout, 'os', 'developer-env.sh');
+          if (existsSync(devEnv)) {
+            must(await ops.sh([devEnv, 'record', '--dir', plan.legacy.checkout, '--container', plan.legacy.shell.id]), 'recording the deployment decisions (os/developer-env.sh record)');
+            const o = ops.ownerOf(plan.legacy.checkout);
+            if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(dotenvPath(plan), o.uid, o.gid);
+          }
+        }
         else {
           await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
           const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };

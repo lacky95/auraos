@@ -123,7 +123,9 @@ function fakeDocker() {
     if (a0 === 'merge' || a0 === 'checkout' || a0 === 'reset') { if (g.dirty) return no('local changes'); g.head = args.at(-1); if (a0 === 'checkout') g.ref = null; return ok(); }
     throw new Error(`fake git: unhandled ${args.join(' ')}`);
   };
-  return { st, c, vol, ops: { docker, git, ownerOf: () => ({ uid: process.getuid(), gid: process.getgid() }), now: () => 1_700_000_000_000, sleep: async () => {} } };
+  // os/developer-env.sh record (when the checkout has it): appends the two D117.6 keys like the real one.
+  const sh = (args) => { st.calls++; st.log.push(`sh ${args.slice(1).join(' ')}`); const env = join(args[3], '.env'); const t = readFileSync(env, 'utf8'); if (!/AURA_BIND=/.test(t)) writeFileSync(env, `${t}AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n`); return { status: 0, stdout: '', stderr: '' }; };
+  return { st, c, vol, ops: { docker, git, sh, ownerOf: () => ({ uid: process.getuid(), gid: process.getgid() }), now: () => 1_700_000_000_000, sleep: async () => {} } };
 }
 
 /** A legacy installation: shell, two app instances (one --rm), a sidecar, a pool instance; data + node-modules volumes. */
@@ -683,4 +685,19 @@ test('D121 O11 copy manifest: getfattr\'s "No such file" for a dangling symlink 
   fake('./.pnpm/node_modules');
   assert.match(man().error ?? '', /^xattrs-unverifiable: getfattr failed \(exit 1\): getfattr: \.\/\.pnpm\/node_modules: No such file/, 'not a symlink: fails, naming it');
   rmSync(root, { recursive: true, force: true });
+});
+
+test('D121 O11 Developer layout: a pre-D117.6 checkout gets AURA_BIND/AURA_PROOT_HOST recorded from the legacy shell; R-a restores the .env', async () => {
+  const f = legacyDev();
+  writeFileSync(join(f.co, '.env'), 'X=1\n');
+  mkdirSync(join(f.co, 'os'), { recursive: true }); writeFileSync(join(f.co, 'os', 'developer-env.sh'), '# stand-in\n');
+  const { dir, made } = await setupDev(f);
+  assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.ok(f.st.log.includes(`sh record --dir ${f.co} --container shell0`), 'record from the legacy shell, by id');
+  const iRec = f.st.log.findIndex((l) => l.startsWith('sh record')); const iBuild = f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l));
+  assert.ok(iRec >= 0 && iRec < iBuild, 'recorded before the build/up that needs them');
+  assert.match(readFileSync(join(f.co, '.env'), 'utf8'), /^X=1\nAURA_SYSTEM_ID=.*\nAURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\n$/s);
+  await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.equal(readFileSync(join(f.co, '.env'), 'utf8'), 'X=1\n', 'R-a: the .env exactly as before');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
 });
