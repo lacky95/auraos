@@ -216,8 +216,10 @@ test('D117.6/D117.7: a fresh install names its binding (never a fallback to all 
 
 test('D117.6/D117.7: the Normal compose files publish on the recorded address and drop ptrace without PRoot', () => {
   const c = readFileSync(join(ROOT, 'docker-compose.release.yml'), 'utf8');
-  assert.match(c, /- "\$\{AURA_BIND:-0\.0\.0\.0\}:\$\{AURA_PORT:-3000\}:3000"/);
-  assert.match(c, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:-true\}"/);
+  // 8.SR L-C: unset never means all interfaces or PRoot on: compose refuses (release-ctl.sh records both before every up).
+  assert.match(c, /- "\$\{AURA_BIND:\?[^}]+\}:\$\{AURA_PORT:-3000\}:3000"/);
+  assert.match(c, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:\?[^}]+\}"/);
+  assert.doesNotMatch(c, /AURA_BIND:-|AURA_PROOT_HOST:-/);
   const n = readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8');
   assert.match(n, /cap_add: !reset \[\]/);
   assert.match(n, /security_opt: !reset \[\]/);
