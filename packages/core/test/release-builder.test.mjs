@@ -131,7 +131,9 @@ test('lock contention: a second job is refused while the holder lives; a dead or
   const s = setup();
   const held = LOCK.acquireLock(s.L.lock, { jobId: '2026-01-01T00-00-00-000Z', autoHeartbeat: false });
   const h = JSON.parse(readFileSync(s.L.lock, 'utf8'));
-  assert.deepEqual(Object.keys(h).sort(), ['at', 'by', 'heartbeatAt', 'host', 'jobId', 'pid', 'start'], 'lock.ts holder + heartbeatAt');
+  const self = LOCK.selfIdentity();
+  assert.deepEqual(Object.keys(h).sort(), ['at', 'by', 'heartbeatAt', 'host', 'jobId', 'pid', 'start', ...(self.bootId ? ['bootId'] : []), ...(self.container ? ['container'] : [])].sort(),
+    'lock.ts holder + heartbeatAt (+ its boot and container, D121)');
   assert.equal(s.L.lock, join(s.data, 'aura/release/lock'), "lock.ts activationLockPath(dataDir, 'system')");
   const e = await err(s.go());
   assert.equal(e.code, 'activation-busy');
@@ -156,6 +158,23 @@ test('lock contention: a second job is refused while the holder lives; a dead or
   const h2 = LOCK.acquireLock(s.L.lock, { jobId: '2026-01-04T00-00-00-000Z', autoHeartbeat: false });
   assert.throws(() => LOCK.acquireLock(s.L.lock, { jobId: '2026-01-05T00-00-00-000Z' }), (x) => x.code === 'activation-busy');
   h2.release();
+});
+
+test('D121 lock identity: a holder of an earlier boot is stale at once; another container\'s holder only when the caller proved it gone', () => {
+  const s = setup();
+  const self = LOCK.selfIdentity();
+  const fresh = { pid: 1, host: 'ctl-old', start: null, at: Date.now(), heartbeatAt: Date.now(), container: 'c'.repeat(64) };
+  if (self.bootId) {
+    writeFileSync(s.L.lock, JSON.stringify({ ...fresh, jobId: 'j-boot', bootId: '00000000-0000-0000-0000-000000000000' }));
+    const h = LOCK.acquireLock(s.L.lock, { jobId: 'j-new1', autoHeartbeat: false });
+    assert.equal(h.brokeStale.jobId, 'j-boot', 'an earlier boot: taken over'); h.release();
+  }
+  const other = { ...fresh, jobId: 'j-other', ...(self.bootId ? { bootId: self.bootId } : {}) };
+  writeFileSync(s.L.lock, JSON.stringify(other));
+  assert.throws(() => LOCK.acquireLock(s.L.lock, { jobId: 'j-new2', autoHeartbeat: false }), (x) => x.code === 'activation-busy', 'a live heartbeat in another container: busy');
+  assert.throws(() => LOCK.acquireLock(s.L.lock, { jobId: 'j-new3', autoHeartbeat: false, holderGone: () => false }), (x) => x.code === 'activation-busy', 'not proved gone: busy');
+  const h = LOCK.acquireLock(s.L.lock, { jobId: 'j-new4', autoHeartbeat: false, holderGone: (x) => x.jobId === 'j-other' });
+  assert.equal(h.brokeStale.jobId, 'j-other', 'proved gone: taken over at once'); h.release();
 });
 
 test('durable: renames never replace; an exchange needs the rename-exchange helper (no two-rename fallback)', async () => {

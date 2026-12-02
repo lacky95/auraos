@@ -13,6 +13,11 @@
 // container: different PID namespaces) is stale only when its heartbeat is
 // older than STALE_MS: `heartbeatStale` is the `isStale` the kernel passes to
 // lock.ts's acquireActivation for the `system` target (stream U).
+//
+// D121: the holder also names its boot (`bootId`, /proc/sys/kernel/random/boot_id) and, in a container, its
+// container (`container`, the 64-hex id). A holder of an earlier boot is stale at once (every process of that boot
+// is gone). A holder in ANOTHER container is stale at once only when the caller proved that container gone
+// (`holderGone`, e.g. the switch job's docker inspect: absent or not running); a live container's holder never is.
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
@@ -36,12 +41,22 @@ function procStart(pid) {
     return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
   } catch { return null; }
 }
+function readTrim(path) { try { return readFileSync(path, 'utf8').trim() || null; } catch { return null; } }
+
+/** This process's boot and container (null outside one): what a holder records about itself. */
+export function selfIdentity() {
+  const mi = readTrim('/proc/self/mountinfo') ?? '';
+  const m = /\/containers\/([0-9a-f]{64})\//.exec(mi);
+  return { bootId: readTrim('/proc/sys/kernel/random/boot_id'), container: m ? m[1] : null };
+}
+
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
 /** lock.ts's rule: a holder on this host whose process is gone or was replaced. */
-export function staleHere(h) {
+export function staleHere(h, self = selfIdentity()) {
+  if (h.bootId && self.bootId && h.bootId !== self.bootId) return true; // a holder of an earlier boot
   if (h.host !== hostname()) return false;
   if (!alive(h.pid)) return true;
   const now = procStart(h.pid);
@@ -51,16 +66,20 @@ export function staleHere(h) {
 /** The cross-host rule for the system target: no heartbeat for STALE_MS (lock.ts `isStale`). */
 export const heartbeatStale = (h, now = Date.now(), staleMs = STALE_MS) => now - (h.heartbeatAt ?? h.at ?? 0) >= staleMs;
 
-const isStale = (h, now, staleMs) => !h || staleHere(h) || heartbeatStale(h, now, staleMs);
+const isStale = (h, now, staleMs, holderGone) => !h || staleHere(h) || !!holderGone?.(h) || heartbeatStale(h, now, staleMs);
 
 /**
  * Takes the lock for `jobId` or throws LockError('activation-busy', …) naming the holder.
  * Returns { jobId, file, brokeStale, heartbeat(), release(), owned() }.
  */
-export function acquireLock(file, { jobId, by = 'system.release.build', staleMs = STALE_MS, now = () => Date.now(), autoHeartbeat = true } = {}) {
+export function acquireLock(file, { jobId, by = 'system.release.build', staleMs = STALE_MS, now = () => Date.now(), autoHeartbeat = true, holderGone } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const t = now();
-  const holder = { jobId, pid: process.pid, host: hostname(), start: procStart(process.pid), at: t, by, heartbeatAt: t };
+  const self = selfIdentity();
+  const holder = {
+    jobId, pid: process.pid, host: hostname(), start: procStart(process.pid), at: t, by, heartbeatAt: t,
+    ...(self.bootId ? { bootId: self.bootId } : {}), ...(self.container ? { container: self.container } : {}),
+  };
   const tmp = `${file}.${jobId}.tmp`;
   writeFileSync(tmp, JSON.stringify(holder), { mode: 0o600 });
   let brokeStale = null;
@@ -75,7 +94,7 @@ export function acquireLock(file, { jobId, by = 'system.release.build', staleMs 
       }
       const cur = readLock(file);
       if (cur?.jobId === jobId) throw new LockError(ACTIVATION_BUSY, `the activation lock is already held by this job (${jobId})`, cur);
-      if (!isStale(cur, now(), staleMs)) {
+      if (!isStale(cur, now(), staleMs, holderGone)) {
         throw new LockError(ACTIVATION_BUSY, `${ACTIVATION_BUSY}: another release job holds the activation lock: ${cur.jobId} (${cur.by ?? 'job'}, since ${new Date(cur.at).toISOString()}, last heartbeat ${new Date(cur.heartbeatAt ?? cur.at).toISOString()})`, cur);
       }
       try { renameSync(file, `${file}.stale.${Date.now()}`); fsyncDir(dirname(file)); brokeStale = cur ?? { jobId: null }; } catch { /* someone else took it over */ }
