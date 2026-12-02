@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -774,4 +775,29 @@ test('D121 O11 R-a after a failed first boot: workloads the new kernel already s
   assert.equal(f.st.containers.get('shell0').running, true);
   assert.deepEqual([...f.st.networks.keys()].filter((n) => n.startsWith(`aura-${SCOPE}`)), [], 'no network of the new project left');
   rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+});
+
+test('os/boot.sh: the install uses the data volume\'s store and metadata cache, prefers it offline; a node_modules of another store is emptied first', () => {
+  const boot = readFileSync(join(import.meta.dirname, '..', '..', '..', 'os', 'boot.sh'), 'utf8');
+  const start = boot.indexOf('BOOT_PNPM_STORE=/data/aura/pnpm-store');
+  const end = boot.indexOf("  || echo '[aura] pnpm install exited non-zero", start);
+  assert.ok(start > 0 && end > start, 'the install block');
+  const dir = mkdtempSync(join(tmpdir(), 'boot-store-'));
+  const block = boot.slice(start, end).replaceAll('/data/aura/pnpm-store', `${dir}/data/aura/pnpm-store`).replaceAll('/workspace/node_modules', `${dir}/nm`);
+  // `run` records the command it was given instead of installing
+  const script = `LOG=${dir}/log; INFRA_NPMRC=; run() { printf '%s\\n' "$@" > ${dir}/run; }\n${block}\n`;
+  const sh = (files) => {
+    rmSync(join(dir, 'nm'), { recursive: true, force: true }); mkdirSync(join(dir, 'nm', 'pkg'), { recursive: true });
+    for (const [f, c] of Object.entries(files)) writeFileSync(join(dir, 'nm', f), c);
+    execFileSync('sh', ['-c', script]);
+    return { left: readdirSync(join(dir, 'nm')).sort(), run: readFileSync(join(dir, 'run'), 'utf8').split('\n') };
+  };
+  const foreign = sh({ '.modules.yaml': '{\n  "storeDir": "/workspace/.pnpm-store/v11"\n}\n' });
+  assert.deepEqual(foreign.left, [], 'another store: the mount point is emptied (never removed)');
+  const own = sh({ '.modules.yaml': `{\n  "storeDir": "${dir}/data/aura/pnpm-store/v11"\n}\n` });
+  assert.deepEqual(own.left, ['.modules.yaml', 'pkg'], 'its own store: kept');
+  assert.deepEqual(sh({}).left, ['pkg'], 'no install record: nothing removed');
+  for (const e of [`pnpm_config_store_dir=${dir}/data/aura/pnpm-store`, `pnpm_config_cache_dir=${dir}/data/aura/pnpm-store/metadata-cache`,
+    'pnpm_config_prefer_offline=true', 'pnpm_config_confirm_modules_purge=false']) assert.ok(own.run.includes(e), e);
+  rmSync(dir, { recursive: true, force: true });
 });

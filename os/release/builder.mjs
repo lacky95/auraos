@@ -272,6 +272,9 @@ export function mtlsKeys(infra, dir, paths = null) {
   return out;
 }
 
+/** pnpm's metadata cache, inside the store mount (aura/pnpm-store/metadata-cache): kept with the store across builds. */
+export const PNPM_METADATA_CACHE = '/pnpm-store/metadata-cache';
+
 /** The throwaway build's container (container.mjs): staging + store only, no socket, no home, the release limits profile. */
 export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeSub, publicSub, renderSub, secretsSub, env = {}, network, limits }) {
   const vol = (target, subpath, readonly = false) => ({ type: 'volume', source: dataVolume, target, subpath, readonly });
@@ -284,7 +287,11 @@ export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeS
     // npm_config_nodedir: node-gyp (node-pty has no linux prebuild) compiles against the image's own Node headers.
     // Without it, it downloads the headers tarball and extracts it as root, which `--cap-drop ALL` refuses
     // (fchown EPERM): every build on a fresh pnpm store failed at deps (D121 dry-run sample, vm2 2026-12-01).
-    env: { HOME: '/tmp', npm_config_store_dir: '/pnpm-store', npm_config_nodedir: '/usr/local', ...env }, entrypoint: 'sh',
+    // pnpm_config_cache_dir (pnpm 12 reads pnpm_config_*, not npm_config_*, for its own settings): pnpm 12 verifies the
+    // lockfile against the registry METADATA (supply-chain policy) before it installs, also with --offline. Under the
+    // throwaway HOME that cache was lost after every build, so the offline-first deps step always failed
+    // (ERR_PNPM_NO_OFFLINE_META) and went to the network. It lives with the store it describes.
+    env: { HOME: '/tmp', npm_config_store_dir: '/pnpm-store', pnpm_config_cache_dir: PNPM_METADATA_CACHE, npm_config_nodedir: '/usr/local', ...env }, entrypoint: 'sh',
   });
 }
 
