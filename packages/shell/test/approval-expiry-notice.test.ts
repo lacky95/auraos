@@ -74,7 +74,8 @@ class Notices implements HoldNoticeDeps {
 
 const TERMINAL = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-3', userId: 'default' } as const;
 const OWNER: ApprovalDecider = { kind: 'user', userId: 'default', sessionId: 's1', fresh: true };
-const SECRET = 'hunter2-SECRET-VALUE';
+/** Stands in for a password, token or payload value: it must never reach the notice. */
+const LEAK_MARKER = 'leak-marker';
 const DISPLAY: ApprovalDisplay = {
   title: 'Let Notes use Calendar tools',
   details: ['Provider: com.example.calendar', 'Scope: user default'],
@@ -85,8 +86,8 @@ const DISPLAY: ApprovalDisplay = {
     items: [{ id: 'list_events', label: 'List events', hint: 'read-only' }, { id: 'delete_event', label: 'Delete event', hint: 'destructive' }],
     expiry: { options: ['1h', '24h', 'never'], default: '24h' },
   },
-  diff: `--- a\n+++ b\n+${SECRET}`,
-  explanation: { format: 'markdown', text: `explained ${SECRET}` },
+  diff: `--- a\n+++ b\n+${LEAK_MARKER}`,
+  explanation: { format: 'markdown', text: `explained ${LEAK_MARKER}` },
 };
 
 let store: MemoryStore;
@@ -101,8 +102,8 @@ const deps = (): ApprovalServiceDeps & { store: MemoryStore } => ({
 
 async function ask(over: Partial<ApprovalRequest> = {}): Promise<ApprovalRecord> {
   const r = await store.create({
-    requester: TERMINAL, action: 'interface.grant', payloadHash: core.payloadHash({ password: SECRET }),
-    display: DISPLAY, level: 'fresh', payload: { password: SECRET, token: SECRET }, ...over,
+    requester: TERMINAL, action: 'interface.grant', payloadHash: core.payloadHash({ password: LEAK_MARKER }),
+    display: DISPLAY, level: 'fresh', payload: { password: LEAK_MARKER, token: LEAK_MARKER }, ...over,
   });
   assert.ok(r.ok);
   return r.record;
@@ -133,7 +134,7 @@ test('expired undecided: one notice with exactly the dialog\'s information, info
     'Offered: List events (read-only), Delete event (destructive).', 'Expiry options: 1 hour, 24 hours, Never (preselected: 24 hours).',
     'In the requester\'s own words (not verified): I need it for the weekly plan',
   ]) assert.ok(text.includes(s), `shows: ${s}`);
-  assert.ok(!text.includes(SECRET) && !String(n!['title']).includes(SECRET), 'no payload, password, diff body or explanation');
+  assert.ok(!text.includes(LEAK_MARKER) && !String(n!['title']).includes(LEAK_MARKER), 'no payload, password, diff body or explanation');
   assert.ok(!/approve it|Review/i.test(text), 'offers no way to approve');
 });
 
