@@ -24,6 +24,7 @@ import {
   ConfigFieldPatchSchema, ConfigFieldSchema, FIELD_NAME_RE, FieldConditionSchema,
   type ConfigField, type ConfigFieldPatch, type FieldCondition,
 } from '../config/schema.js';
+import { safeParse3 } from './zodCompat.js';
 
 /** Operating-profile ids: kebab, stable (stored as the selection). */
 export const PROFILE_ID_RE = /^[a-z][a-z0-9-]{0,47}$/;
@@ -281,7 +282,7 @@ export function setupManifestIssues(m: SetupCheckManifest): Issue[] {
   profiles.forEach((p, i) => {
     for (const [name, f] of Object.entries(p.setup?.fields ?? {})) {
       if (name in baseFields) continue;
-      const parsed = ConfigFieldSchema.safeParse(f);
+      const parsed = safeParse3(ConfigFieldSchema, f);
       if (!parsed.success) out.push({ path: ['profiles', i, 'setup', 'fields', name], message: `${name} is not a base field, so the profile must declare it completely (type, title)` });
       else allFields[name] = parsed.data;
     }

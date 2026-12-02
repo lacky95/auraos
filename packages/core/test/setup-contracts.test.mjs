@@ -13,8 +13,9 @@ import { resolveSidecarSpec, SpecError } from '../dist/app-manager/sidecar-spec.
 const base = { id: 'com.example.notes', name: 'Notes', version: '1.0.0' };
 const parse = (over = {}) => AppManifestSchema.parse({ ...base, ...over });
 const issues = (over) => {
-  const r = AppManifestSchema.safeParse({ ...base, ...over });
-  return r.success ? [] : r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+  // The boundary parse (D62): zod 3's messages on zod 4.
+  const r = core.safeParse3(AppManifestSchema, { ...base, ...over });
+  return r.success ? [] : r.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
 };
 const refused = (over, re) => {
   const list = issues(over);

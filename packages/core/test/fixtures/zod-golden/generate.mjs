@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Records the zod golden for core's boundary schemas (D62, zod 3 -> 4).
 //
-// Recorded once with zod 3.25.76 on main 0e995efc (before the upgrade). It
+// Recorded with zod 3.25.76 on main 0e995efc (before the upgrade), re-recorded
+// for R4 on the merged schemas of trains/r4-int de1aae06 (zod 3). It
 // stores the inputs (seeds + one mutation per case) and what zod 3 made of
 // them: success, the parsed data (canonical JSON with `undefined` kept; a hash
 // of it for the mutated cases), and the
@@ -35,7 +36,6 @@ const SCHEMAS = {
   InteractionInputSchema: core.InteractionInputSchema,
   ListQuerySchema: core.ListQuerySchema,
   ClearFilterSchema: core.ClearFilterSchema,
-  SeriesSchema: core.SeriesSchema,
 };
 
 // ── seeds ──────────────────────────────────────────────────────────────────
@@ -117,7 +117,6 @@ const SEEDS = {
   InteractionInputSchema: { full: { componentId: 'op', value: 'a', values: { in: 'x', op: ['a', 'b'] } } },
   ListQuerySchema: { full: { state: 'all', sender: 'app:com.example.max', priority: 'urgent', limit: '20', cursor: 'c1' }, empty: {} },
   ClearFilterSchema: { full: { sender: 'app:x', priority: 'low' } },
-  SeriesSchema: { full: { app: 'com.example.max', base: { repository: 'https://gitlab.com/x/y.git', commit: 'abcdef1', path: 'apps/x' }, patches: [{ file: 'patches/0001-x.patch', subject: 'x' }] } },
 };
 
 for (const f of execFileSync('git', ['-C', REPO, 'ls-files', '*app.manifest.json']).toString().trim().split('\n')) {
@@ -199,10 +198,6 @@ const TARGETED = [
   ['ListQuerySchema', 'full', ['limit'], null],
   ['ListQuerySchema', 'full', ['limit'], true],
   ['ListQuerySchema', 'full', ['state'], 'gone'],
-  ['SeriesSchema', 'full', ['base', 'path'], '/abs'],
-  ['SeriesSchema', 'full', ['base', 'path'], 'a/../b'],
-  ['SeriesSchema', 'full', ['base', 'commit'], 'HEAD'],
-  ['SeriesSchema', 'full', ['patches', 0, 'file'], 'x.patch'],
 ];
 
 /** The recorded result of one parse: data on success, the issues otherwise. */
