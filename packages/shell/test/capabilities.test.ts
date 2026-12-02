@@ -103,6 +103,7 @@ function deps(): CapabilityDeps {
       remove: (name, def) => { installs.push({ op: 'remove', name, def }); },
       loadState: () => ({ capabilities: {}, services: {} }),
       saveState: () => undefined,
+      placeInHomes: async () => 0,
     },
     refresh: () => [],
     // D116 Q9: the installing owner's Private Home, with its identity.
