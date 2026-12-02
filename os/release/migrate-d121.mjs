@@ -521,6 +521,10 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         const vol = plan.target.dataVolume;
         if (dev) {
           writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
+          // The checkout moved to another revision: its packages' dist are the legacy build. The Developer boot builds
+          // only on request (os/boot.sh BUILD_REQUEST, what the Developer-Mode updater leaves, SelfUpdater
+          // bootBuildRequestFile); without it the first boot crash-looped on stale dist (vm2 run 20261202-050637-vm2).
+          await writeToVolume(ops, plan, vol, 'aura/boot/build-requested', `d121-migration ${journal().id} ${new Date(ops.now()).toISOString()}\n`, '644');
           // D117.6/7: the target's docker-compose.yml requires AURA_BIND / AURA_PROOT_HOST in .env; an install from
           // before D117.6 has none (live, vm2 2026-12-02: "required variable AURA_BIND is missing"). The target's own
           // tool records them from the legacy shell (its published port, AURA_USE_PROOT), as the live deploy requirement
