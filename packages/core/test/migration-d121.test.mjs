@@ -701,3 +701,18 @@ test('D121 O11 Developer layout: a pre-D117.6 checkout gets AURA_BIND/AURA_PROOT
   assert.equal(readFileSync(join(f.co, '.env'), 'utf8'), 'X=1\n', 'R-a: the .env exactly as before');
   rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
 });
+
+test('D121 O11 the real ops run docker and sh from / (release-ctl.sh removed the ctl container\'s WORKDIR)', async () => {
+  const { dockerOps } = await import('../../../os/release/migrate-d121.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const tmp = mkdtempSync(join(tmpdir(), 'd121-cwd-'));
+  // A process whose cwd was removed: `sh -c pwd` through the job's ops must still work.
+  const script = `process.chdir(${JSON.stringify(tmp)}); require('node:fs').rmSync(${JSON.stringify(tmp)}, { recursive: true });
+    import(${JSON.stringify(new URL('../../../os/release/migrate-d121.mjs', import.meta.url).href)}).then(async (m) => {
+      const r = await m.dockerOps({ docker: 'sh' }).docker(['-c', 'pwd']); console.log(JSON.stringify(r)); });`;
+  const out = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  const r = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.equal(r.status, 0, out.stderr);
+  assert.equal(r.stdout.trim(), '/');
+  assert.equal(typeof dockerOps().sh, 'function');
+});

@@ -228,7 +228,9 @@ export function dockerOps({ docker = 'docker' } = {}) {
   return {
     // The release tooling's one docker CLI runner (proc.mjs; outputs are small: ids, inspect JSON, a manifest line).
     docker: async (args, { input, timeoutMs = 600_000, env } = {}) => {
-      const r = await runProc(docker, args, { timeoutMs, ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+      // cwd '/': release-ctl.sh replaces the ctl container's /workspace (its WORKDIR) with the release link, and
+      // `docker compose` fails `getwd: no such file or directory` in a removed cwd (vm2 run 20261202-032946-vm2).
+      const r = await runProc(docker, args, { timeoutMs, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     // git on the Developer checkout, as the checkout's owner (a root job never leaves root-owned files there).
@@ -240,7 +242,7 @@ export function dockerOps({ docker = 'docker' } = {}) {
     },
     // A shell script of the target checkout (os/developer-env.sh), as this job's user (it reads Docker).
     sh: async (args) => {
-      const r = await runProc('sh', args, { timeoutMs: 120_000 });
+      const r = await runProc('sh', args, { timeoutMs: 120_000, cwd: '/' });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     // The checkout's owner (the job writes .env and runs git as them).
