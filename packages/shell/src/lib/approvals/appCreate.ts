@@ -110,10 +110,10 @@ const invalidManifest = (message: string, issues?: string[]): InputRefusal => ({
 });
 
 function checkManifest(parsed: unknown, appId: string): { manifest: AppManifest } | InputRefusal {
-  const r = core.AppManifestSchema.safeParse(parsed);
+  const r = core.safeParse3(core.AppManifestSchema, parsed);
   if (!r.success) {
     return invalidManifest('app.manifest.json does not pass the manifest schema.',
-      r.error.issues.map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`));
+      r.issues.map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`));
   }
   if (r.data.id !== appId) return invalidManifest(`app.manifest.json names the id ${r.data.id}, not ${appId}.`);
   return { manifest: r.data };
