@@ -78,6 +78,18 @@ export interface SessionIo {
   stderr: NodeJS.WriteStream;
 }
 
+/**
+ * D115 §3.11: an interactive session names the Terminal session it runs in, with that session's own
+ * token as proof, so the filesystem API can tell which environment the Terminal session is in. A
+ * claim only: the shell asks the Terminal instance to attest it and drops it otherwise; it never
+ * reaches the new session's environment. Outside a System Terminal session: nothing.
+ */
+export function terminalSessionClaim(env: NodeJS.ProcessEnv = process_.env): { terminalSession?: { id: string; proof: string } } {
+  const id = env['AURA_TERM_SESSION'];
+  const proof = env['AURA_TERM_HOOK_TOKEN'];
+  return id && proof ? { terminalSession: { id, proof } } : {};
+}
+
 export function runSession(req: SessionRequest, io: SessionIo = process_): Promise<SessionEnded | SessionRefused> {
   const { stdin, stdout, stderr } = io;
   const path = `/api/instances/${encodeURIComponent(req.instanceId)}/session`;
@@ -166,6 +178,7 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         ...(req.sidecar ? { sidecar: req.sidecar } : {}),
         ...(req.detach ? { detach: true } : {}),
         ...(req.session ? { session: req.session } : {}),
+        ...(req.kind === 'jump' ? terminalSessionClaim() : {}),
       });
     };
     ws.onmessage = (ev: MessageEvent) => {

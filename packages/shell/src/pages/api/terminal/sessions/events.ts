@@ -1,14 +1,14 @@
 import type { APIRoute } from 'astro';
 import * as core from '@aura/core';
 import { callerOwnsTerminal, grantedAppCaller } from '../../../../lib/terminalCaller.ts';
-import { createAgentEventsRoute } from '../../../../lib/terminalAgents.ts';
+import { createSessionEventsRoute } from '../../../../lib/terminalEvents.ts';
 import { fetchTerminal, holdsListGrant } from '../../../../../server/terminal-embed.mjs';
 
 /**
- * A Terminal instance's agent events as SSE, for an app holding
- * `terminal.sessions.list` (TerminalX's watcher). Rules: lib/terminalAgents.ts.
+ * A Terminal instance's session events as SSE (an opaque relay), for an app
+ * holding `terminal.sessions.list`. Rules: lib/terminalEvents.ts.
  */
-const handle = createAgentEventsRoute({
+const handle = createSessionEventsRoute({
   caller: grantedAppCaller,
   holdsListGrant,
   owns: callerOwnsTerminal,

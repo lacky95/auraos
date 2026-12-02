@@ -38,6 +38,7 @@ import {
   dialogGetFor, dialogOpFor, inputFor, invalidateListing, killFor, listAll, openOn, screenFor,
 } from '../session-router.ts';
 import { isLocal, parseSessionId, remoteJson } from '../session-router.ts';
+import { shellFs } from '../fs-client.ts';
 import { styledLocal } from '../session-service.ts';
 import { dimRuns, ghostText, markDim } from '../screen-styles.ts';
 import { findOption, menuExcerpt, menuFromStyled, optionLabel, planMove } from '../menu-select.ts';
@@ -500,8 +501,6 @@ function compactRow(s: SessionView): Record<string, unknown> {
     id: s.id, alias: aliasOf(s.id), live: s.live, inUse: s.inUse,
     program: cmd === null ? null : isShellCommand(cmd) ? 'shell' : cmd,
     state: cmd === null ? 'unknown' : s.alternate ? 'fullscreen' : isShellCommand(cmd) ? 'shell_prompt' : 'busy',
-    // What a coding agent reports through its hooks (agent-state.ts) — exact, unlike the screen guess above.
-    ...(s.agent ? { agent: { source: s.agent.source, status: s.agent.status, tool: s.agent.tool, message: s.agent.message } } : {}),
   };
 }
 
@@ -572,8 +571,7 @@ const TOOLS: OwnTool[] = [
     description:
       'Every terminal session on every terminal instance, grouped by instance — call it to find a `target` when the '
       + 'user names a session you do not know, or to see what runs where. Returns per session `id`, short `alias` ("16a1"), `inUse` '
-      + '(a human window renders it), `program` and `state`, and `agent` ({source, status: running|needs_approval|waiting_input|idle|exited}) '
-      + 'when a Claude Code / Codex session reports through its hooks. `default_target` is the session used when you omit target. '
+      + '(a human window renders it), `program` and `state`. `default_target` is the session used when you omit target. '
       + 'An instance that is not serving or did not answer is listed with `reachable: false` and why (`stale: true`: '
       + 'its last known sessions). Paused instances are not queried unless `include_paused: true` (that wakes them). '
       + '`verbose: true` adds pane size, title and the raw foreground command. Example: {} → then get_status {target: "16a1"}.',
@@ -970,8 +968,95 @@ const TOOLS: OwnTool[] = [
   }),
 ];
 
-const ALL_TOOLS = REVIEW_MODE ? [...TOOLS, ...DIALOG_TOOLS] : TOOLS;
-const BY_NAME = new Map([...TOOLS, ...DIALOG_TOOLS].map((t) => [t.name, t]));
+// ── Files (D115): thin clients of the shell's one gate ─────────────────────
+
+const APPROVAL_ID = z.string().max(80).optional().describe('Retry of a destructive op the user approved: the approvalId from its needs-approval answer.');
+const FS_PATH = z.string().min(1).max(4096).describe('Absolute path in the session\'s environment, or ~/… for its home.');
+const FS_HINT = 'Files are reached through the shell\'s filesystem gate as this Terminal session\'s user, in its environment. '
+  + 'Every destructive op (delete, replace, truncate, a replacing move) needs the user\'s approval each time: on needs-approval, '
+  + 'tell the user to approve it in the AuraOS desktop, then call the same tool again with approval_id. Never loop.';
+
+/** Call the gate for the resolved session; its answer becomes the tool result. */
+async function fsCall(a: TargetArgs & { approval_id?: string }, request: Record<string, unknown>): Promise<CallToolResult> {
+  const r = await resolve(a);
+  const { status, body } = await shellFs(r.id, request, a.approval_id);
+  if (status === 202 && body['approvalId']) {
+    return ok({
+      ...targetInfo(r), needsApproval: true, approvalId: body['approvalId'], title: (body['display'] as { title?: unknown } | undefined)?.title,
+      next: 'Ask the user to approve it in the AuraOS desktop, then call this tool again with the same arguments and approval_id.',
+    });
+  }
+  if (status >= 400 || body['ok'] === false) {
+    return failWith({ code: String(body['error'] ?? `http-${status}`), message: String(body['message'] ?? `The filesystem gate answered ${status}.`), ...(typeof body['hint'] === 'string' ? { hint: body['hint'] } : {}) });
+  }
+  return ok({ ...targetInfo(r), ...body });
+}
+
+const FS_TOOLS: OwnTool[] = [
+  define({
+    name: 'fs_list', title: 'List a folder',
+    description: `List a folder (name, type, size, mode, mtime; symlinks with their target). Paged: pass \`cursor\` = the last answer's \`next\`. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, path: FS_PATH, limit: z.number().int().min(1).max(1000).optional(), cursor: z.string().max(255).optional() }),
+    annotations: READ,
+    run: async (a) => fsCall(a, { op: 'list', path: a.path, ...(a.limit ? { limit: a.limit } : {}), ...(a.cursor ? { cursor: a.cursor } : {}) }),
+  }),
+  define({
+    name: 'fs_stat', title: 'Stat a path',
+    description: `Type, size, mode, owner, mtime and the revision (\`rev\`) of one path; \`follow: true\` follows a symlink. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, path: FS_PATH, follow: z.boolean().optional() }),
+    annotations: READ,
+    run: async (a) => fsCall(a, { op: 'stat', path: a.path, ...(a.follow !== undefined ? { follow: a.follow } : {}) }),
+  }),
+  define({
+    name: 'fs_read', title: 'Read a file',
+    description: `Read a regular file (at most 4 MiB a call; \`offset\`/\`length\` page it). utf8 text by default, \`encoding: "base64"\` for binary. Returns \`rev\` for a later edit. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, path: FS_PATH, offset: z.number().int().min(0).optional(), length: z.number().int().min(0).max(4 * 1024 * 1024).optional(), encoding: z.enum(['utf8', 'base64']).optional() }),
+    annotations: READ,
+    run: async (a) => fsCall(a, { op: 'read', path: a.path, ...(a.offset !== undefined ? { offset: a.offset } : {}), ...(a.length !== undefined ? { length: a.length } : {}), ...(a.encoding ? { encoding: a.encoding } : {}) }),
+  }),
+  define({
+    name: 'fs_write', title: 'Write a file',
+    description: 'Write a file. `intent`: "create" (a new file; fails if it exists), "edit" (needs `expected_rev` from fs_read/fs_stat; an empty result is a truncate), '
+      + `"replace" (overwrite; needs approval), "truncate" (keep \`length\` bytes; needs approval). ${FS_HINT}`,
+    schema: z.object({
+      ...TARGETED, path: FS_PATH, intent: z.enum(['create', 'edit', 'replace', 'truncate']),
+      data: z.string().optional(), encoding: z.enum(['utf8', 'base64']).optional(), expected_rev: z.string().max(100).optional(),
+      length: z.number().int().min(0).optional(), file_mode: z.number().int().min(0).max(0o777).optional(), mode: z.enum(['atomic', 'in-place']).optional(),
+      approval_id: APPROVAL_ID,
+    }),
+    annotations: KILL,
+    run: async (a) => fsCall(a, {
+      op: 'write', intent: a.intent, path: a.path,
+      ...(a.data !== undefined ? { data: a.data } : {}), ...(a.encoding ? { encoding: a.encoding } : {}),
+      ...(a.expected_rev ? { expectedRev: a.expected_rev } : {}), ...(a.length !== undefined ? { length: a.length } : {}),
+      ...(a.file_mode !== undefined ? { fileMode: a.file_mode } : {}), ...(a.mode ? { mode: a.mode } : {}),
+    }),
+  }),
+  define({
+    name: 'fs_mkdir', title: 'Make a folder',
+    description: `Make a folder; \`parents: true\` also makes the missing folders above it. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, path: FS_PATH, parents: z.boolean().optional(), file_mode: z.number().int().min(0).max(0o777).optional() }),
+    annotations: WRITE,
+    run: async (a) => fsCall(a, { op: 'mkdir', path: a.path, ...(a.parents !== undefined ? { parents: a.parents } : {}), ...(a.file_mode !== undefined ? { fileMode: a.file_mode } : {}) }),
+  }),
+  define({
+    name: 'fs_move', title: 'Move or rename',
+    description: `Rename or move within one filesystem (never across devices). Never overwrites unless \`replace: true\`, which needs approval. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, from: FS_PATH, to: FS_PATH, replace: z.boolean().optional(), expected_rev: z.string().max(100).optional(), approval_id: APPROVAL_ID }),
+    annotations: KILL,
+    run: async (a) => fsCall(a, { op: 'move', from: a.from, to: a.to, ...(a.replace !== undefined ? { replace: a.replace } : {}), ...(a.expected_rev ? { expectedRev: a.expected_rev } : {}) }),
+  }),
+  define({
+    name: 'fs_delete', title: 'Delete',
+    description: `Delete a file or an empty folder; \`recursive: true\` deletes a whole tree (never crossing a mount). Always needs the user's approval. ${FS_HINT}`,
+    schema: z.object({ ...TARGETED, path: FS_PATH, recursive: z.boolean().optional(), approval_id: APPROVAL_ID }),
+    annotations: KILL,
+    run: async (a) => fsCall(a, { op: 'delete', path: a.path, ...(a.recursive !== undefined ? { recursive: a.recursive } : {}) }),
+  }),
+];
+
+const ALL_TOOLS = REVIEW_MODE ? [...TOOLS, ...FS_TOOLS, ...DIALOG_TOOLS] : [...TOOLS, ...FS_TOOLS];
+const BY_NAME = new Map([...TOOLS, ...FS_TOOLS, ...DIALOG_TOOLS].map((t) => [t.name, t]));
 
 // ── Server ──────────────────────────────────────────────────────────────────
 

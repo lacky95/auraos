@@ -62,8 +62,8 @@ export const BUILTIN_PERMISSIONS = [
   /**
    * Programmatic screen access to the owner's Terminal (5.16), together with
    * `terminal.sessions.list`: what a listed session's screen shows, as derived
-   * facts (`/api/terminal/sessions/screen`: an agent is at work), never the
-   * rows. Privileged like `terminal.embed`.
+   * facts (`/api/terminal/sessions/screen`: a program says it is busy), never
+   * the rows. Privileged like `terminal.embed`.
    */
   'terminal.screen.read',
   /**
@@ -74,12 +74,26 @@ export const BUILTIN_PERMISSIONS = [
    */
   'terminal.sessions.input',
   /**
-   * Read the raw Claude Code transcript (JSONL) of a listed Terminal
-   * session's agent, together with `terminal.sessions.list`
-   * (`GET /api/terminal/sessions/transcript`). The shell finds the file;
-   * the app never names a path. Privileged like `terminal.embed`.
+   * The Terminal filesystem API (D115, `POST /api/terminal/sessions/fs`):
+   * list, stat and read files in a listed Terminal session, together with
+   * `terminal.sessions.list` (the write, move and delete grants follow).
+   * Ops run as the session's user in the session's own
+   * environment. Privileged like `terminal.embed`; every destructive op also
+   * needs the owner's approval, once per op. Independent of input, screen
+   * and embed. Not a filesystem boundary: an app that also holds
+   * `terminal.sessions.input`, or any program in the session, can do the
+   * same through the shell.
    */
-  'terminal.agent.transcript.read',
+  'terminal.fs.read',
+  /** Create and edit files and make folders in a listed Terminal session (D115), with `terminal.sessions.list`. Privileged. */
+  'terminal.fs.write',
+  /** Rename and move within one filesystem in a listed Terminal session (D115), with `terminal.sessions.list`. Privileged. */
+  'terminal.fs.move',
+  /**
+   * Delete, and every destructive class (replace, truncate, a replacing move) in a listed Terminal
+   * session (D115), with `terminal.sessions.list`. Privileged; each such op also needs the owner's approval.
+   */
+  'terminal.fs.delete',
   /**
    * Ask the owner to confirm an action in the shell's own dialog
    * (`osClient.user.confirm`, D49). The app gets back only whether the owner

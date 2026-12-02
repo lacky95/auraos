@@ -72,6 +72,11 @@ export class UserIdMigrationError extends Error {
 /** What the migration reads and drives; the kernel hands in its own stores (tests: real Valkey, tmp dirs). */
 export interface UserIdMigrationDeps {
   dataDir: string;
+  /**
+   * The Home Resolver's layout of a user's home, relative to the data dir (scopes `userHomeSubpath`), handed in by
+   * the composition root: auth computes no home path of its own and does not import scopes (D96 P4, RC7).
+   */
+  homeSubpath: (userId: string) => string;
   redis: () => Redis;
   users: Pick<ValkeyUserStore, 'listUsers' | 'getOwner' | 'resealUserRecordAs' | 'ownerIndexEntry' | 'resealHomeEntryAs'
     | 'aliasEntry' | 'resolveUserAlias' | 'isOwner'>;
@@ -111,7 +116,7 @@ export async function liveUserIdReport(deps: UserIdMigrationDeps, opts: { toId?:
   const users = await deps.users.listUsers();
   return userIdMigrationReport({
     keys: scanValkeyKeys(deps.redis() as never),
-    paths: legacyStoragePaths(LEGACY_OWNER_ID, appHomeInstallations(deps.dataDir)).map((p) => probe(deps.dataDir, p, opts.toId)),
+    paths: legacyStoragePaths(LEGACY_OWNER_ID, deps.homeSubpath, appHomeInstallations(deps.dataDir)).map((p) => probe(deps.dataDir, p, opts.toId)),
     userIds: users.map((u) => u.id),
     open: { approvals: (await deps.approvals.listPending()).length, tickets: openTickets(deps.dataDir) },
     ...(opts.toId ? { toId: opts.toId } : {}),
@@ -386,7 +391,7 @@ function storageStep(deps: UserIdMigrationDeps, from: string, to: string): StepD
   return {
     id: 'storage',
     capture: async () => {
-      const moves = legacyStoragePaths(from, appHomeInstallations(root)).map((rel) => {
+      const moves = legacyStoragePaths(from, deps.homeSubpath, appHomeInstallations(root)).map((rel) => {
         const target = rel.replace(/\/[^/]+$/, `/${to}`);
         return { from: rel, to: target, fromExists: existsSync(join(root, rel)), toExists: existsSync(join(root, target)) };
       });
@@ -413,7 +418,7 @@ function storageStep(deps: UserIdMigrationDeps, from: string, to: string): StepD
       if (pre.pool !== null) writeFileSync(POOL_HOMES(root), pre.pool, { mode: 0o600 });
     },
     verify: async () => {
-      const pre = { moves: legacyStoragePaths(from, appHomeInstallations(root)) };
+      const pre = { moves: legacyStoragePaths(from, deps.homeSubpath, appHomeInstallations(root)) };
       return pre.moves.every((rel) => !existsSync(join(root, rel)));
     },
   };
@@ -558,7 +563,7 @@ export async function userIdFinalizeReport(deps: UserIdMigrationDeps, journal: s
     { check: `the owner index names ${to} and its record verifies as the owner`, ok: (await deps.users.isOwner(to)) && ownerRaw === deps.users.ownerIndexEntry(to) },
     { check: `the sealed alias ${from} -> ${to} verifies`, ok: (await deps.users.resolveUserAlias(from)) === to },
     { check: `no live key names ${from} outside history${legacyNamed ? ` (${legacyNamed}: ${legacyKeys.join(', ')}${legacyNamed > legacyKeys.length ? ', …' : ''})` : ''}`, ok: legacyNamed === 0 },
-    { check: `no storage directory of ${from} is left`, ok: legacyStoragePaths(from, appHomeInstallations(deps.dataDir)).every((p) => !existsSync(join(deps.dataDir, p))) },
+    { check: `no storage directory of ${from} is left`, ok: legacyStoragePaths(from, deps.homeSubpath, appHomeInstallations(deps.dataDir)).every((p) => !existsSync(join(deps.dataDir, p))) },
   ];
   return { journal: j.id, from, to, checks, parkedKeys: parked };
 }

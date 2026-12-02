@@ -11,7 +11,7 @@
 //
 // Where a step goes depends on the program inside, re-read on every step:
 //   - mouse tracking off → `scrollLines` through xterm's scrollback;
-//   - mouse tracking on (vim, htop, Claude Code… — tmux passes a pane's mouse
+//   - mouse tracking on (vim, htop, full-screen TUIs… — tmux passes a pane's mouse
 //     mode through even with `mouse off`) → `wheel`, which the page turns into
 //     wheel events so xterm reports them to the program and IT scrolls.
 // Touches are never handed back to xterm: in mouse mode its handler steps aside

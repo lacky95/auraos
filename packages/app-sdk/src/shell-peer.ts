@@ -237,6 +237,17 @@ export function relayServesSessionUser(
   return r.claim.c === 'system';
 }
 
+/**
+ * Whether a relayed call is the shell's OWN call (D115): a valid claim with
+ * caller `system` (the shell's internal fetch, terminal-embed.mjs
+ * `shellRelayHeader`), never a call it relayed for a user, an instance or an
+ * App Host page, never an unclaimed or warn-mode call, never the container
+ * itself. For the routes that only the shell's gate may reach.
+ */
+export function relayIsShellItself(r: Pick<ShellRelayResult, 'ok' | 'verdict' | 'claim'>): boolean {
+  return r.ok && r.verdict === 'valid' && r.claim?.c === 'system';
+}
+
 /** The refusal an HTTP route answers to a caller that is not the shell. */
 export function shellOnlyResponse(path: string): Response {
   return new Response(JSON.stringify({

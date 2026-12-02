@@ -38,8 +38,6 @@
  *   binary_path  may hold `*` inside a path segment (a platform directory such as
  *                `pkg-linux-*`): the first existing match is the binary, so one
  *                entry serves every architecture (`findBinaryPath`)
- *   tags         free labels; `agent` marks an agent CLI (the welcome checklist)
- *   login_probe  files under the user's home whose presence means "logged in"
  *
  * Every write lands under CAPABILITY_WRITE_ROOTS; every name, path, URL and
  * digest is validated here, so a definition cannot carry an option, a shell
@@ -70,8 +68,6 @@ export interface CapabilityDefinition {
   steps?: CapabilityStep[];
   sidecars?: string[];
   aliases?: string[];
-  tags?: string[];
-  login_probe?: string[];
   package_root?: string;
   description?: string;
 }
@@ -105,8 +101,6 @@ const BINARY_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const PATH_RE = /^\/[A-Za-z0-9._+@/-]{1,511}$/;
 /** `binary_path`: an absolute path whose segments may hold `*` (one segment each, never `**`). */
 const BINARY_PATH_RE = /^\/[A-Za-z0-9._+@/*-]{1,511}$/;
-/** `login_probe`: a path relative to the home. */
-const HOME_PATH_RE = /^[A-Za-z0-9._@-][A-Za-z0-9._+@/-]{0,255}$/;
 const MEMBER_RE = /^[A-Za-z0-9._+@-][A-Za-z0-9._+@/-]{0,255}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const MODE_RE = /^0?[0-7]{3}$/;
@@ -244,20 +238,13 @@ function list(name: string, where: string, v: unknown, max: number, check: (s: u
   return (v as unknown[]).map((x, i) => check(x, `${where}[${i}]`));
 }
 
-/** A home-relative path: normalized, no traversal. */
-function homePath(name: string, where: string, v: unknown): string {
-  const p = str(name, where, v, HOME_PATH_RE, 256);
-  if (posix.normalize(p) !== p || p.split('/').includes('..') || p.endsWith('/')) fail(name, `${where} must be a normalized path under the home`);
-  return p;
-}
-
 /**
  * The validated definition of capability `name`, or a CapabilityDefinitionError.
  * Strict: an unknown field (an `install_cmd`, say) is an error, not ignored.
  */
 export function parseCapabilityDefinition(name: string, raw: unknown): CapabilityDefinition {
   if (!CAPABILITY_NAME_RE.test(name)) fail(JSON.stringify(name), 'not a capability name');
-  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'package_root', 'aliases', 'tags', 'login_probe', 'description']);
+  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'package_root', 'aliases', 'description']);
   const source = o['source'];
   if (source !== 'builtin' && source !== 'apt' && source !== 'npm' && source !== 'steps') {
     fail(name, `source must be builtin, apt, npm or steps (got ${JSON.stringify(source)})`);
@@ -280,8 +267,6 @@ export function parseCapabilityDefinition(name: string, raw: unknown): Capabilit
     def.aliases = list(name, 'aliases', o['aliases'], 16, (x, w) => str(name, w, x, BINARY_RE, 64));
     if (def.aliases.includes(def.binary ?? name)) fail(name, 'aliases must not repeat the binary name');
   }
-  if (o['tags'] !== undefined) def.tags = list(name, 'tags', o['tags'], 16, (x, w) => str(name, w, x, CAPABILITY_NAME_RE, 64));
-  if (o['login_probe'] !== undefined) def.login_probe = list(name, 'login_probe', o['login_probe'], 8, (x, w) => homePath(name, w, x));
   switch (def.source) {
     case 'apt':
       if (!isDebianPackageName(o['package'])) fail(name, `package must be a Debian package name (got ${JSON.stringify(o['package'])})`);

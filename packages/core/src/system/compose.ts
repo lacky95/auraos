@@ -55,6 +55,7 @@ import type { CreateFlightTracker, FlightRules, FlightTracker } from '../flight/
 import { createPreviewService, previewTitle } from '../previews/index.js';
 import { createServiceSupervisor, type ServiceSupervisor } from '../supervisor/index.js';
 import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
+import { userHomeSubpath } from '../scopes/home.js';
 import type { ScopedManifest } from '../scopes/types.js';
 import { layout as releaseLayout } from '../release/paths.js';
 import { CONTRACT_AUDIT_ACTIONS } from '../contract/types.js';
@@ -100,7 +101,7 @@ function registry() {
 /** D116 M2: the user-id migration's collaborators from the composed services (the shell's owner routes hand them in). */
 export function userIdMigrationDeps(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data', svc: AuthServices = getAuthServices()): UserIdMigrationDeps {
   return {
-    dataDir, redis: () => defaultRedis(), users: svc.users, loginSessions: svc.loginSessions,
+    dataDir, homeSubpath: userHomeSubpath, redis: () => defaultRedis(), users: svc.users, loginSessions: svc.loginSessions,
     clientSessions: svc.clientSessions, approvals: svc.approvals, audit: svc.audit,
   };
 }
@@ -219,14 +220,16 @@ export function createAuthServices(): AuthServices {
   });
   // D117 OD3: the current D94 render, if intact, becomes the sealed last known valid config.
   void noteValidatedInfra(svc.infraValidated).catch((err) => console.warn(`[infra] last valid config not recorded: ${(err as Error).message}`));
-  // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
+  // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal; retired permissions'
+  // grants are removed (D96 RC1: terminal.agent.transcript.read). Once, idempotent.
   void grants.migrateLegacy().then(async (moved) => {
     for (const m of moved) {
       const short = (p: string) => p.replace(/^notifications\./, '');
-      console.log(`[auth] migrated grant ${short(m.from)} → ${short(m.to)} for ${m.subject.kind}:${m.subject.id}`);
+      const what = m.to ? `migrated grant ${short(m.from)} → ${short(m.to)}` : `removed the grant of the retired permission ${m.from}`;
+      console.log(`[auth] ${what} for ${m.subject.kind}:${m.subject.id}`);
       await audit.record({ by: { kind: 'system' }, action: 'grant.migrated', detail: {
         subject: `${m.subject.kind}:${m.subject.id}`, from: m.from, to: m.to,
-        message: `migrated grant ${short(m.from)} → ${short(m.to)}`,
+        message: what,
       } }).catch(() => undefined);
     }
   }).catch((err) => console.warn(`[auth] grant migration failed: ${(err as Error).message}`));

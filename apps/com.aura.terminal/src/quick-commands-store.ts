@@ -1,7 +1,9 @@
 /**
- * The quick-commands store (pages/api/quick-commands.ts). Node builtins only:
- * user-files.mjs runs it as the session user (stream T2), the tests import it
- * under --experimental-strip-types.
+ * The quick-commands store (pages/api/quick-commands.ts through
+ * quick-commands.ts). Node builtins only: the tests import it under
+ * --experimental-strip-types. Under the session launcher the file is read and
+ * written by `aura-fs` as the session user (quick-commands.ts); `load`/`save`
+ * are the path of a server that is itself the user.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -34,9 +36,12 @@ const MAX_ENTRIES     = 200;
 const MAX_COMMAND_LEN = 2000;
 const MAX_NAME_LEN    = 80;
 
+/** The store file, relative to the user's home. */
+export const STORE_REL = '.config/aura-terminal/quick-commands.json';
+
 export function storeFile(): string {
   const home = process.env['HOME'];
-  if (home && home.trim()) return join(home, '.config', 'aura-terminal', 'quick-commands.json');
+  if (home && home.trim()) return join(home, STORE_REL);
   return join(process.env['AURA_DATA_DIR'] ?? '/data', 'quick-commands.json');
 }
 

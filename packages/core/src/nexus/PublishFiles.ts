@@ -44,8 +44,33 @@ const DENY_FILES: RegExp[] = [
   /credentials?(\.[a-z0-9-]+)*\.json$/i,                  // trilium-credentials.json, credentials.json
   /^\.netrc$/, /^\.git-credentials$/, /^\.pgpass$/,
   /^auth\.json$/i, /^token(s)?\.json$/i, /^secrets?\.json$/i,
-  /^\.claude\.json$/,                                      // a CLI login's account file (home, never source)
+  /^\.claude\.json$/,                                      // a CLI login's account file (home, never source); kept, never weakened (D96 RC6)
 ];
+
+/**
+ * D96 RC6: the names above are known shapes; the boundary does not depend on
+ * them. Any configuration-shaped file (a dotfile or a file in a dot-dir, or a
+ * json/toml/yaml/ini/conf/cfg/properties/xml/plist file) is read, and one that
+ * carries credential-like content (a private key, a token or password field
+ * with a value, a URL with a password) is withheld, whatever product wrote it.
+ */
+const CONFIG_SHAPED = (parts: string[], base: string) =>
+  base.startsWith('.') || parts.slice(0, -1).some((p) => p.startsWith('.'))
+  || /\.(json|jsonc|json5|toml|ya?ml|ini|conf|cfg|properties|xml|plist)$/i.test(base);
+/** Above this size a file is not read (a config with a login is small); it is not withheld for its size alone. */
+const CREDENTIAL_SCAN_MAX = 256 * 1024;
+const CREDENTIAL_CONTENT: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  // A token / secret / password / key field with a value of credential length, in JSON, TOML, YAML, INI or env syntax.
+  /["']?[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|credential)s?["']?\s*[:=]\s*["']?[A-Za-z0-9+/_.~=-]{16,}/i,
+  // Credentials inside a URL (scheme://user:password@host).
+  /[a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:[^\s/@"']{6,}@/i,
+];
+
+/** Whether a configuration-shaped file's text carries credential-like content. */
+export function hasCredentialContent(text: string): boolean {
+  return CREDENTIAL_CONTENT.some((re) => re.test(text));
+}
 
 /** `.env.example` & co. are documentation, not secrets. */
 const ENV_TEMPLATE = /^\.env\.(example|sample|template|dist)$/i;
@@ -99,6 +124,7 @@ export function runtimeDataIgnoreLines(appId: string): string[] {
 /** Deny-list reasons that mean runtime data or a secret (not just build output): tracked, they are refused. */
 const SENSITIVE_REASONS = new Set([
   'app data dir', '.sidecars/', '.sidecars', '.data/', '.data', 'secret or runtime data', 'contains a registry login',
+  'contains a credential',
 ]);
 
 /** Why the deny list keeps `rel` out, or null when it may ship. */
@@ -113,6 +139,11 @@ export function withheldReason(rel: string, appId: string, readFile?: (rel: stri
   if (RC_WITH_LOGIN.test(base) && readFile) {
     try { if (RC_LOGIN_LINE.test(readFile(rel))) return 'contains a registry login'; }
     catch { return 'unreadable rc file'; }
+  }
+  if (readFile && CONFIG_SHAPED(parts, base)) {
+    let text: string | null = null;
+    try { text = readFile(rel); } catch { return 'unreadable config file'; }
+    if (text.length <= CREDENTIAL_SCAN_MAX && hasCredentialContent(text)) return 'contains a credential';
   }
   return null;
 }
@@ -183,7 +214,8 @@ function walkCandidates(appPath: string, ignore: string[], appId: string): strin
 export function publishFileList(appPath: string, opts: PublishFileOpts): PublishFileList {
   const ignore = opts.ignore ?? DEFAULT_PUBLISH_IGNORE;
   const candidates = gitCandidates(appPath) ?? walkCandidates(appPath, ignore, opts.appId);
-  const readFile = (rel: string) => readFileSync(join(appPath, rel), 'utf-8');
+  // A file over the scan limit reads as empty: never loaded whole just to be scanned.
+  const readFile = (rel: string) => (statSync(join(appPath, rel)).size > CREDENTIAL_SCAN_MAX ? '' : readFileSync(join(appPath, rel), 'utf-8'));
   const files: string[] = [];
   const withheld: string[] = [];
   for (const rel of [...new Set(candidates)].sort()) {

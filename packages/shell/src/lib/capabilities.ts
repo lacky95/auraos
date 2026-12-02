@@ -36,6 +36,7 @@ import type { CapabilityDefinition, CapabilityRegistryStore } from '@aura/core';
 import { json } from './approvals/service.ts';
 import { auditPrivileged, livePrivilegedDeps, privilegedAction, UNVERIFIED_HINT, UNVERIFIED_RE, type PrivilegedDeps } from './privilegedExec.ts';
 import { isHomeStep, liveCapabilityInstaller, STATE_PATH, type CapabilityInstaller, type TargetHome } from './capabilityInstall.ts';
+import { markWelcomeStep } from './onboarding/index.js';
 
 export const CAP_OPS = {
   install: 'capability.install',
@@ -63,6 +64,8 @@ export interface CapabilityDeps extends PrivilegedDeps {
    * installing user's Private Home (the owner: capability installs are the owner's), with its owner.
    */
   installHomes?(): Promise<TargetHome[]>;
+  /** After a successful install: the welcome checklist's "Install the tools you use" is done. */
+  installed?(): void;
 }
 
 /** The owner's Private Home as a target home (D116 Q9): its host path and its Linux identity; none while unallocated. */
@@ -157,6 +160,7 @@ export function liveCapabilityDeps(): CapabilityDeps {
       // (`*` and `#`). Explicit-list apps get it with `aura cap grant`.
       return mgr.refreshWildcardApps();
     },
+    installed: () => { void markWelcomeStep('tools').catch(() => undefined); },
   };
 }
 
@@ -295,6 +299,7 @@ export async function postCapability(ctx: Ctx, deps: CapabilityDeps = liveCapabi
     state.capabilities[name] = { installed: true, installedAt: new Date().toISOString(), version: result.version };
     deps.installer.saveState(state);
     const refreshed = deps.refresh();
+    deps.installed?.();
     await auditPrivileged(deps, actor, operation, { target, outcome: 'ok', detail: { ...detail, version: result.version } });
     return json({
       ok: true, action, name,

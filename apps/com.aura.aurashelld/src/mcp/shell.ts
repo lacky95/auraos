@@ -240,7 +240,7 @@ function colorModeTool(mode: Exclude<ColorMode, 'auto'>): OwnTool {
 
 const NOTIF_ID = z.string().regex(/^ntf_[a-z0-9]{9,20}$/, 'a notification id (ntf_…) from create_notification / list_notifications');
 const AGENT = z.string().min(1).max(100).optional()
-  .describe('Your name as the user should see it (e.g. "Claude Code"). Display only — never a permission.');
+  .describe('Your name as the user should see it (e.g. "My Coding Agent"). Display only — never a permission.');
 const COMPONENT = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('button'), id: z.string().optional(), label: z.string().optional(), variant: z.enum(['primary', 'secondary', 'tertiary']).optional(),
     action: z.enum(['resolve', 'dismiss', 'link']).optional(),

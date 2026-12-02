@@ -42,6 +42,7 @@ import { getAppManager, initAppManager, type AppManager } from '../app-manager/A
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
 import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
 import { ownerUserId } from '../auth/owner.js';
+import { userHomeSubpath } from '../scopes/home.js';
 import { getAppHostServices } from '../app-hosts/services.js';
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
 import { rekeyExecutionSeal } from '../security/installationSeal.js';
@@ -252,7 +253,7 @@ async function userIdMigrationStep(state: SystemState): Promise<void> {
   const redis = () => defaultRedis();
   const identityKeyFile = defaultIdentityKeyFile(state.opts.dataDir);
   const r = await runUserIdMigrationAtBoot({
-    dataDir: state.opts.dataDir, redis,
+    dataDir: state.opts.dataDir, homeSubpath: userHomeSubpath, redis,
     users: new ValkeyUserStore({ identityKeyFile, redis }),
     loginSessions: new LoginSessionStore({ identityKeyFile, redis }),
     clientSessions: new ClientSessionStore({ redis }),

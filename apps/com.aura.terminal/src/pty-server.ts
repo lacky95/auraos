@@ -11,7 +11,7 @@ import { forgetSessionPicks } from './window-session.ts';
 import { releaseSessionGrants } from './session-grants.ts';
 import { forgetCwd, hasSavedCwd, savedCwd, startCwdRecorder } from './session-cwd.ts';
 import { replayBudget, replayTail } from './replay-tail.ts';
-import { forgetAgent } from './agent-state.ts';
+import { forgetSession as forgetSessionEvents } from './session-events.ts';
 
 /**
  * PTY session registry — one live VIEW at a time, survives browser reload.
@@ -109,7 +109,7 @@ interface Session {
   cols:       number;   // current EFFECTIVE PTY size (result of recomputeEffective)
   rows:       number;
   // Output coalescing: accumulate PTY output and flush it in ~60Hz frames so a
-  // burst of many tiny pty.onData chunks (Claude Code streaming, a big `cat`)
+  // burst of many tiny pty.onData chunks (a TUI streaming its output, a big `cat`)
   // becomes a handful of WS frames instead of dozens — one browser repaint per
   // frame, not per chunk. Leading-edge: the FIRST chunk of an idle stretch is
   // sent immediately (zero added latency for interactive echo); only a burst
@@ -318,7 +318,7 @@ function spawnPty(sessionId: string | null, cols: number, rows: number): IPty {
     '-u',
     'new-session', '-A', '-s', tmuxName(sessionId),
     ...(dir ? ['-c', dir] : []),
-    ...sessionEnvArgs(sessionId),   // its label, its id and its hook token (agent hooks); ignored on attach
+    ...sessionEnvArgs(sessionId),   // its label, its id and its hook token (session events); ignored on attach
     ...shellArgv(shell),   // root `exit` ends the session, a crash restarts the shell
   ], opts);
 }
@@ -540,7 +540,7 @@ function attachPtyOutput(sess: Session): void {
       for (const ws of sess.clients.keys()) sendCtl(ws, { type: 'session-ended', id: sess.id });
       deleteScrollback(sess.id);
       forgetSessionPicks(sess.id);
-      forgetAgent(sess.id);
+      forgetSessionEvents(sess.id);
       releaseSessionGrants(sess.id);
       endedSessionNames().add(sess.id);
     }
@@ -914,7 +914,7 @@ export function killSession(sessionId: string): boolean {
   const killedTmux = tmuxKill(sessionId);
   deleteScrollback(sessionId);
   forgetCwd(sessionId);
-  forgetAgent(sessionId);
+  forgetSessionEvents(sessionId);
   releaseSessionGrants(sessionId);
   endedSessionNames().add(sessionId);
 

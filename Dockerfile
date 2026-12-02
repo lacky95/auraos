@@ -84,6 +84,13 @@ RUN mkdir -p /usr/local/libexec \
  && ln -s aura-term-launch /usr/local/libexec/aura-term-tmux \
  && rm /tmp/term-launch.c
 
+# D115: the Terminal filesystem API's one executor (os/fs-op/aura-fs.c): an unprivileged static program
+# (no setuid, no capability) the Terminal runs as the session user through `aura-term-launch run`.
+COPY os/fs-op/aura-fs.c /tmp/aura-fs.c
+RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -static -o /usr/local/libexec/aura-fs /tmp/aura-fs.c \
+ && chmod 0755 /usr/local/libexec/aura-fs \
+ && rm /tmp/aura-fs.c
+
 # ─── Stage: base-rootfs ───────────────────────────────────────────────────────
 # Debian-slim filesystem with the tools an app sandbox needs, exported as a
 # raw rootfs that PRoot can pivot into. Using debian-slim (not Alpine) keeps
