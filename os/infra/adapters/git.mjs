@@ -11,7 +11,7 @@ export function render(cfg, view) {
   const rw = cfg.registries?.git?.rewrites ?? {};
   const corp = corporateCas(cfg, view.files);
   if (!Object.keys(rw).length && !corp) return {};
-  const l = ['# AuraOS infrastructure configuration (D94): system layer, managed. ~/.gitconfig wins.', '[include]', '\tpath = /etc/gitconfig'];
+  const l = ['# AuraOS infrastructure configuration (D94): system layer, managed. The user\'s and the repository\'s git config win.', '[include]', '\tpath = /etc/gitconfig'];
   if (corp) l.push('[http]', `\tsslCAInfo = ${view.root}/ca-bundle.pem`);
   for (const from of Object.keys(rw).sort()) l.push(`[url "${rw[from]}"]`, `\tinsteadOf = ${from}`);
   return { files: { gitconfig: `${l.join('\n')}\n` }, env: { GIT_CONFIG_SYSTEM: `${view.root}/gitconfig` } };

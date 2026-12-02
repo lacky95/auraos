@@ -13,7 +13,7 @@ export function render(cfg, view) {
   const corp = corporateCas(cfg, view.files);
   if (!py && !corp) return {};
   const pip = ['# AuraOS infrastructure configuration (D94): system layer, managed. User and venv pip.conf win.', '[global]'];
-  const uv = ['# AuraOS infrastructure configuration (D94): system layer, managed. ~/.config/uv/uv.toml and the project win.'];
+  const uv = ['# AuraOS infrastructure configuration (D94): system layer, managed. The user\'s and the project\'s uv config win.'];
   if (py) {
     pip.push(`index-url = ${py.index}`);
     const u = new URL(py.index);
