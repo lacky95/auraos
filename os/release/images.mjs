@@ -90,6 +90,38 @@ export function parseDockerfile(text) {
 
 export const targetsOf = (text) => parseDockerfile(text).map((s) => s.name);
 
+/**
+ * The registry images the given targets are built FROM (their stage closure; not the Dockerfile's own stages, not
+ * scratch), with the global ARGs (before the first FROM: their defaults, a declared one overridden by `buildArgs`)
+ * substituted. A ref whose variables stay unresolved is left out (it cannot be named before the build).
+ */
+export function registryBases(text, targets, buildArgs = {}) {
+  const args = {};
+  for (const line of logicalLines(text)) {
+    const [instr, ...rest] = words(line);
+    if (instr.toUpperCase() === 'FROM') break;
+    if (instr.toUpperCase() !== 'ARG') continue;
+    for (const w of rest) {
+      const [k, v] = w.split(/=(.*)/s);
+      if (k) args[k] = Object.hasOwn(buildArgs, k) ? String(buildArgs[k]) : v?.replace(/^(["'])(.*)\1$/, '$2');
+    }
+  }
+  const stages = parseDockerfile(text);
+  const names = new Set(stages.map((s) => s.name));
+  const sub = (ref) => ref.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => args[a ?? b] ?? m);
+  const refs = new Set();
+  for (const t of targets) {
+    for (const s of stageClosure(stages, t)) {
+      for (const ref of [s.base, ...s.copies.map((c) => c.from)]) {
+        if (!ref || names.has(ref) || ref === 'scratch') continue;
+        const r = sub(ref);
+        if (!r.includes('$')) refs.add(r);
+      }
+    }
+  }
+  return [...refs].sort();
+}
+
 /** The stages `target` is built from (itself, its bases, its COPY --from stages), transitively. */
 export function stageClosure(stages, target) {
   const byName = new Map(stages.map((s) => [s.name, s]));

@@ -104,6 +104,48 @@ test('the throwaway build containers get no socket, no home, no /data beyond sta
   assert.match(s.fake.calls(), /docker buildx build --load --target aura-base -t aura-base:[0-9a-f]{16}/);
 });
 
+test('a fresh host: the registry bases the daemon lacks are pulled by the daemon before the first image build (the builder has no network)', async () => {
+  const s = setup();
+  const r = await s.go({ firstInstall: true });
+  assert.equal(r.ok, true);
+  const calls = s.fake.calls().split('\n');
+  const firstBuild = calls.findIndex((l) => /^docker buildx build /.test(l));
+  const pulls = calls.map((l, i) => [l, i]).filter(([l]) => /^docker pull /.test(l));
+  assert.deepEqual(pulls.map(([l]) => l), ['docker pull -q node:22.23.5-bookworm', 'docker pull -q node:22.23.5-bookworm-slim']);
+  assert.ok(pulls.every(([, i]) => i < firstBuild), 'every pull before the first build');
+});
+
+test('a base the daemon already has is never pulled', async () => {
+  const s = setup();
+  writeFileSync(join(s.fake.state, 'images'), 'node:22.23.5-bookworm\nnode:22.23.5-bookworm-slim\n');
+  assert.equal((await s.go({ firstInstall: true })).ok, true);
+  assert.doesNotMatch(s.fake.calls(), /^docker pull /m);
+  assert.match(s.fake.calls(), /^docker buildx build /m);
+});
+
+test('a base the daemon cannot pull fails the images step with image-pull, before any build', async () => {
+  const s = setup();
+  const e = await err(s.go({ firstInstall: true }, { FAKE_FAIL_PULL: '1' }));
+  assert.equal(e.code, 'image-pull');
+  assert.equal(e.step, 'images');
+  assert.match(e.message, /could not pull the base image node:22\.23\.5-bookworm: pull access denied/);
+  assert.doesNotMatch(s.fake.calls(), /docker (buildx )?build /, 'nothing built');
+});
+
+test('registryBases: the targets\' registry FROM images with the global ARGs substituted (build args win); stages, scratch and unresolved refs are left out', () => {
+  const text = [
+    'ARG REG=docker.io', 'ARG UNSET', 'FROM scratch AS pub', 'FROM ${REG}/valkey/valkey:8@sha256:' + 'a'.repeat(64) + ' AS valkey',
+    'FROM $REG/library/node:22 AS aura-base', 'ARG LATE=x', 'FROM ${REG}/library/debian:slim AS rootfs', 'FROM ${UNSET}/x:1 AS odd',
+    'FROM ${REG}/library/node:22-slim AS base', 'COPY --from=valkey /v /v', 'COPY --from=rootfs /r /r', 'COPY --from=pub /p /p',
+    'FROM base AS release', 'FROM other:1 AS unused',
+  ].join('\n');
+  assert.deepEqual(IMG.registryBases(text, ['aura-base', 'release']), [
+    'docker.io/library/debian:slim', 'docker.io/library/node:22', 'docker.io/library/node:22-slim', `docker.io/valkey/valkey:8@sha256:${'a'.repeat(64)}`,
+  ]);
+  assert.deepEqual(IMG.registryBases(text, ['aura-base'], { REG: 'mirror.corp/hub' }), ['mirror.corp/hub/library/node:22']);
+  assert.deepEqual(IMG.registryBases(text, ['odd']), [], 'an unresolved variable names nothing');
+});
+
 test('the staged tree must equal the verified tree: an archive that differs is refused before any build', async () => {
   // export-ignore makes git archive leave a signed file out: the staged tree is not the signed tree.
   const s = setup({ extra: (d) => { write(d, '.gitattributes', 'secret.txt export-ignore\n'); write(d, 'secret.txt', 'x\n'); } });

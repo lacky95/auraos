@@ -22,7 +22,8 @@
 //   stage      git archive → releases/.staging-<job>; its tree must equal the verified tree (no .git)
 //   series     the D68 series slot (series-slot.mjs, Phase 7b): the store's active series (or the one
 //              passed) read, validated and applied whole to the staging tree; a conflict = needs-repair
-//   images     aura-shell:<fp> and aura-base:<fp> through BuildKit; reused when the fingerprint exists
+//   images     aura-shell:<fp> and aura-base:<fp> through BuildKit; reused when the fingerprint exists; before a
+//              build, the registry bases the daemon lacks are pulled by the daemon (this builder has no network)
 //   base-check node -v of both images against engines.node of the staged package.json
 //   deps       pnpm install --frozen-lockfile in a throwaway container (offline first, then the network)
 //   build      packages, shell bundle, system apps (os/release/build.sh, --network none)
@@ -76,7 +77,7 @@ import { ACTIVATION_BUSY, LockError, acquireLock, lockStatus } from './lock.mjs'
 import { checkMain } from './check.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
 import { PRUNE_MODES, gc, listReleases, readPointer } from './gc.mjs';
-import { imageFingerprint, parseDockerfile, satisfiesNode, targetsOf } from './images.mjs';
+import { imageFingerprint, parseDockerfile, registryBases, satisfiesNode, targetsOf } from './images.mjs';
 import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
@@ -576,6 +577,21 @@ export async function build(o) {
     const secretIds = Object.keys(infra.secrets).sort();
     if (!hasBuildx && secretIds.length) refuse('legacy-builder', 'build secrets are configured (D94) but buildx (BuildKit) is missing: the legacy builder would put them at risk; install the buildx plugin');
     const images = {};
+    // The registry bases, pulled by the Docker DAEMON (its own network, proxy, mirrors and trust: operator-owned, D94
+    // §6.5, as install.sh pulls the Node image) before the first build: this builder runs --network none, and BuildKit
+    // fetches a registry's auth token on the CLIENT side, so a base the daemon does not have cannot be resolved from
+    // here (a fresh host failed every Normal install, vm3 2026-12-02 'fetch anonymous token … network is unreachable').
+    // A ref the Dockerfile pins by digest is pulled by that digest; a local image is never pulled again.
+    let basesReady = false;
+    const pullBases = async () => {
+      for (const ref of registryBases(dockerfile, [BASE_TARGET, shellTarget], infra.buildArgs)) {
+        if ((await run(docker, ['image', 'inspect', '--format', '{{.Id}}', ref])).code === 0) continue;
+        log(`images: pull ${ref} (by the daemon)`);
+        const p = await run(docker, ['pull', '-q', ref], { timeoutMs: timeouts.image });
+        if (p.code) throw new BuildError('image-pull', `the Docker daemon could not pull the base image ${ref}: ${p.out.trim().split('\n').slice(-3).join(' / ')} (its proxy, mirror and registry login are the daemon's own: D94 §6.5)`);
+      }
+      basesReady = true;
+    };
     for (const [key, target, repo] of [['base', BASE_TARGET, 'aura-base'], ['shell', shellTarget, 'aura-shell']]) {
       // Validating an unapproved series that changes the images: its code is built and checked
       // in the UPSTREAM images (an image build runs Dockerfile steps on the privileged side).
@@ -590,6 +606,7 @@ export async function build(o) {
       for (const sid of secretIds) args.push('--secret', `id=${sid},src=${infra.secrets[sid]}`);
       if (infra.publicContext && hasBuildx) args.push('--build-context', `aura-infra-public=${infra.publicContext}`);
       args.push(staging);
+      if (!basesReady) await pullBases();
       log(`images: build ${tag} (target ${target})`);
       const r = await run(docker, args, { timeoutMs: timeouts.image, env: { ...process.env, DOCKER_BUILDKIT: '1' } });
       if (r.code) throw new BuildError('image-build', `building ${tag} failed: ${r.out.trim().split('\n').slice(-5).join(' / ')}`);
