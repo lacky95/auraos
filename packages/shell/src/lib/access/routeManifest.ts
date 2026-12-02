@@ -226,7 +226,11 @@ const routes: RouteAccessManifest['routes'] = {
     methods: {
       GET: ownerManages('The security options registry (D64): every switch, its value and source. An owner view.'),
       PUT: ownerManages('Sets a writable security option (D64): the owner decides with the password (fresh); the operator directly.'),
+      DELETE: ownerManages('Resets every security option to its default, or (?to=secure) to its secure baseline (D117.9): the owner decides with the password (fresh); the operator directly. Audited per option.'),
     },
+  },
+  '/api/admin/security-options/[id]': {
+    methods: { DELETE: ownerManages('Resets one security option to its default (D117.9): removed from the sealed record; the owner decides with the password (fresh); the operator directly. Audited.') },
   },
   '/api/admin/context-key': {
     methods: { GET: ownerManages('The Context master key custody (D117.2): origin, fingerprint, problem; never the key. An owner view.') },
@@ -564,6 +568,11 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
+  },
+  '/api/admin/apps/execution-seal': {
+    methods: {
+      GET: { ...ownerManages('D117 R4: the read-only seal report of every installation (sealed, unsealed, system-pending, tampered/replayed/unreadable) and which starts are refused; an owner view.'), permission: 'app.execution-seal.report' },
+    },
   },
   '/api/admin/apps/type-review': {
     methods: {

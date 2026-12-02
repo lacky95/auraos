@@ -6,6 +6,7 @@
  */
 import type { NexusSource } from '../nexus/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
+import type { InstallationExecutionSeal } from '../security/installationSeal.js';
 import type { InstallationSetupSummary, SetupStateView } from '../setup/contracts.js';
 
 export type AppInstallationState = 'active' | 'reserved' | 'retired';
@@ -67,6 +68,13 @@ export interface AppInstallation {
    * sets replaces it. The System Terminal reads it (its type_text review dialog by default).
    */
   typeReview?: boolean;
+  /**
+   * D117 R4 (owner: runAs sealing): the seal over installationId, appId, runAs, execution and typeReview
+   * (security/installationSeal.ts), written in the same compare-and-set as those fields by the one writer
+   * (AppHostRegistry, given the seal port). Missing, tampered or replayed: the start is refused
+   * (`app-identity-unsealed`, D105), never run as root; the owner re-confirms with `aura admin apps run-as`.
+   */
+  executionSeal?: InstallationExecutionSeal;
   createdAt: number;
   updatedAt: number;
 }

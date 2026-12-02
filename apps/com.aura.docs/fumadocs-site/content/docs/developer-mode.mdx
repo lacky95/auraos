@@ -11,17 +11,42 @@ AuraOS has two **system modes**:
 - **Normal mode**: AuraOS runs the locked release.
 
 <Callout type="warn">
-**Normal mode is not enforced yet.** Until Phase 6 ships the release build,
-AuraOS always runs from `/workspace`. Switching Developer Mode off records the
-mode, hides the badge, detaches the writable source mount and runs the
-clean-tree check below — but the source stays where it is and the shell keeps
-running from it. Every installation runs Developer Mode by default until then.
+**Normal mode is enforced only in the Normal layout** (AuraOS runs from a
+release). In the Developer layout (a `/workspace` checkout) switching Developer
+Mode off records the mode, hides the badge, detaches the writable source mount
+and runs the clean-tree check below, but the shell keeps running from the
+checkout. Normal is the default; an install whose `/workspace` is a checkout
+keeps the `developer` it ran with (written once at boot).
 </Callout>
 
 The system mode is separate from the [shell runtime mode](/docs/deep-dive/shell-runtime-modes)
 (`aura shell mode dev|prod`, how the shell is served) and from the access
 profile. Developer Mode does not widen what apps can do: user data, app homes
 and secrets stay isolated, and installed apps keep the permissions they had.
+
+## What Developer Mode relaxes
+
+Developer Mode relaxes **only** these documented development restrictions (D117,
+owner Q13):
+
+- `source-from-checkout`: AuraOS runs from its `/workspace` git checkout, which
+  you may change (Normal: the read-only release).
+- `workspace-mount`: `aura mount workspace` mounts the checkout writable into
+  your System Terminal.
+- `cross-uid-source-mounts`: an app's source may be mounted writable into
+  another app's uid (idmapped). Switching Developer Mode off makes those mounts
+  read-only again.
+- `dev-rebuild-restart`: `aura dev rebuild` and `aura dev restart`.
+- `ff-only-update`: updates fast-forward the checkout instead of switching to a
+  signed release.
+
+Everything else holds exactly as in Normal mode: access enforcement and
+authentication, approvals and password confirmations, grants, Private Home and
+jump isolation, app identities (each app's uid, run-as, the installation seal),
+and the security options. `aura mode` and the approval for switching it on list
+the same. `AURA_SYSTEM_MODE` on the host may only make the mode stricter
+(`normal`); it never turns Developer Mode on (`aura mode` shows an ignored
+value).
 
 ## See the mode
 

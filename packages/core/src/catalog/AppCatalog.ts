@@ -17,6 +17,7 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { AppManifest } from '../types/manifest.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import type { AuthServices } from '../auth/services.js';
+import type { ExecutionMigrationRow } from '../security/installationSeal.js';
 import type { AppInstallation, AppSourceFingerprint } from '../app-hosts/contracts.js';
 import type { AppHostServices } from '../app-hosts/services.js';
 import type { InstallOrigin } from '../nexus/RegistryAuth.js';
@@ -64,6 +65,12 @@ export interface CatalogOptions {
     /** A Context secret for a pull credential (`ContextStore.get`). */
     secret(key: string): Promise<string | null>;
   };
+  /**
+   * D117 R4 (owner: runAs sealing): the execution seal migration over the installations of these apps
+   * (security/installationSeal.ts `migrateExecutionSeals`), from the composition root. Absent: none (tests).
+   * `dryRun`: the read-only inventory (the owner's seal report), nothing written, nothing audited.
+   */
+  executionSealMigration?: (input: { appIds: string[]; registry: AppHostServices['registry']; audit: Pick<AuthServices, 'audit'>['audit']; dryRun?: boolean }) => Promise<ExecutionMigrationRow[]>;
   /** The grants and audit of the grant installation migration (S1). */
   auth: () => Pick<AuthServices, 'grants' | 'audit'>;
   /** After the App Host migration: the lifecycle's adopted-instance slots (AppManager `settleAdoptedSlots`). */
@@ -230,6 +237,34 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
    * never fatal: until it ran, those grants do not count (fail closed), and
    * the next boot retries. Waits for the App Host migration.
    */
+  /** D117 R4: seal the explicit, valid execution identities once, before any start (idempotent; after the App Host migration). */
+  /**
+   * D117 R4: the read-only seal report of every installation (the migration's dry run: what is sealed,
+   * what would be sealed, what stays refused, system installations pending). Null before the App Host
+   * migration ran or without the seal wiring (tests). Writes nothing.
+   */
+  async executionSealReport(): Promise<ExecutionMigrationRow[] | null> {
+    if (!this.opts.executionSealMigration || !this.appHostsReady) return null;
+    return this.opts.executionSealMigration({
+      appIds: this.registry.getAll().map((m) => m.id), registry: this.ports.appHosts().registry, audit: this.opts.auth().audit, dryRun: true,
+    });
+  }
+
+  async migrateExecutionSeals(): Promise<void> {
+    if (!this.opts.executionSealMigration) return;
+    if (!this.appHostsReady) {
+      console.warn('[AppManager] execution seal migration waits for the App Host migration: unsealed installations stay refused until it ran');
+      return;
+    }
+    try {
+      await this.opts.executionSealMigration({
+        appIds: this.registry.getAll().map((m) => m.id), registry: this.ports.appHosts().registry, audit: this.opts.auth().audit,
+      });
+    } catch (err) {
+      console.warn(`[AppManager] execution seal migration failed (unsealed installations stay refused; retried at the next start): ${(err as Error).message}`);
+    }
+  }
+
   async migrateGrantInstallations(): Promise<void> {
     if (!this.appHostsReady) {
       console.warn('[AppManager] grant installation migration waits for the App Host migration: app grants from before 5-main do not count until it ran');

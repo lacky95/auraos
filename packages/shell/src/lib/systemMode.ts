@@ -3,7 +3,9 @@
  * checkout, the owner develops it) or `normal` (the locked release). This
  * module is the one place it is read and written.
  *
- *   AURA_SYSTEM_MODE on the container  wins (like AURA_SHELL_MODE)
+ *   AURA_SYSTEM_MODE on the container  may only tighten (D117.10, Q4): `normal` wins over a
+ *                                      developer file; `developer` is ignored (Developer Mode is
+ *                                      the owner's switch, never a host variable)
  *   /data/aura/system-mode             the switch (Settings → System, `aura mode`)
  *   neither                            `normal` (Phase 6). Every install that ran
  *                                      before Phase 6, and every Developer layout,
@@ -60,8 +62,10 @@ export interface SystemModeState {
   mode: SystemMode;
   /** The switch file, null when unset. */
   configured: SystemMode | null;
-  /** AURA_SYSTEM_MODE on the container, which wins over the file. */
+  /** AURA_SYSTEM_MODE on the container; it may only tighten (`normal`), D117.10. */
   env: SystemMode | null;
+  /** D117.10: AURA_SYSTEM_MODE is set but not applied (`developer` never turns Developer Mode on). */
+  envIgnored?: true;
   default: SystemMode;
   /** Whether Normal mode locks the source: AuraOS runs from a release (the Normal layout, Phase 6 L). */
   normalEnforced: boolean;
@@ -133,14 +137,23 @@ function readEnv(): SystemMode | null {
   return isMode(v) ? v : null;
 }
 
+/**
+ * D117.10 (Q4: env only strengthens): the host variable may only make the mode stricter, so it
+ * applies only as `normal`; the switch file (the owner's choice) decides otherwise.
+ */
+const effectiveMode = (env: SystemMode | null, configured: SystemMode | null): SystemMode =>
+  env === 'normal' ? 'normal' : configured ?? DEFAULT_SYSTEM_MODE;
+
 export function systemModeState(): SystemModeState {
   const configured = readConfigured();
   const env = readEnv();
   const release = runningRelease();
+  const mode = release ? 'normal' : effectiveMode(env, configured);
   return {
     // A release has no checkout to develop: Normal is the only mode it runs in.
-    mode: release ? 'normal' : env ?? configured ?? DEFAULT_SYSTEM_MODE,
-    configured, env, default: DEFAULT_SYSTEM_MODE, normalEnforced: release !== null, release,
+    mode,
+    configured, env, ...(env === 'developer' && mode !== 'developer' ? { envIgnored: true as const } : {}),
+    default: DEFAULT_SYSTEM_MODE, normalEnforced: release !== null, release,
   };
 }
 
@@ -154,7 +167,7 @@ export function systemMode(now = Date.now()): SystemMode {
   // @security-control system-mode
   if (runningRelease()) return 'normal';
   if (!cached || cached.file !== file || now - cached.at >= CACHE_MS) cached = { file, configured: readConfigured(), at: now };
-  return readEnv() ?? cached.configured ?? DEFAULT_SYSTEM_MODE;
+  return effectiveMode(readEnv(), cached.configured);
 }
 
 export const isDeveloperMode = (): boolean => systemMode() === 'developer';

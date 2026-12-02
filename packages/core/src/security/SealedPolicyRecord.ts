@@ -20,7 +20,26 @@ import { deriveIdentitySubkey, IdentityKeyError } from '../auth/identityKey.js';
 const SET_IF_UNCHANGED = `if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0`;
 const DEL_IF_UNCHANGED = `if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) return 1 end return 0`;
 
-export type SealedRecordPurpose = 'security-policy' | 'runtime-policy' | 'app-config' | 'infra-validated';
+export type SealedRecordPurpose = 'security-policy' | 'runtime-policy' | 'app-config' | 'infra-validated'
+  /** D117 R4 (owner: runAs sealing): the execution identity sealed on each installation record. */
+  | 'installation-execution';
+
+/**
+ * The MAC of `bytes` under the purpose-bound identity.key subkey: the one seal every sealed record uses
+ * (this class; a seal carried inside another record, `installationSeal.ts`). Throws IdentityKeyError
+ * when identity.key is unusable.
+ */
+export function sealedMac(identityKeyFile: string, purpose: SealedRecordPurpose, bytes: string): Buffer {
+  return createHmac('sha256', deriveIdentitySubkey(identityKeyFile, purpose)).update(bytes).digest();
+}
+
+/** Constant-time comparison of a stored base64url MAC with the one `bytes` must have. */
+export function sealedMacMatches(identityKeyFile: string, purpose: SealedRecordPurpose, bytes: string, mac: unknown): boolean {
+  if (typeof mac !== 'string') return false;
+  const given = Buffer.from(mac, 'base64url');
+  const want = sealedMac(identityKeyFile, purpose, bytes);
+  return given.length === want.length && timingSafeEqual(given, want);
+}
 
 export interface SealedPolicyRecordOptions<T> {
   /** The Valkey key, in a namespace `/api/kv` cannot reach (`user:`, `app:config:`). */
@@ -51,8 +70,7 @@ export class SealedPolicyRecord<T> {
   constructor(private readonly opts: SealedPolicyRecordOptions<T>) {}
 
   private mac(value: T): Buffer {
-    return createHmac('sha256', deriveIdentitySubkey(this.opts.identityKeyFile, this.opts.purpose))
-      .update(this.opts.canonical(value)).digest();
+    return sealedMac(this.opts.identityKeyFile, this.opts.purpose, this.opts.canonical(value));
   }
 
   private seal(value: T): string {

@@ -42,7 +42,7 @@ A host variable always wins over the stored value.
 | `fresh-auth-require-https` | off | policy | **Require HTTPS for password confirmations.** Off: an approval that needs your password ("fresh") works in the desktop dialog over plain HTTP too, with the note "(HTTP: password sent unencrypted)". On: over HTTP it needs `aura approve <id>` on the host; over HTTPS the dialog still takes the password. Turn it on if AuraOS is reachable from networks you don't trust. While it is on, turning it off over HTTP needs HTTPS or the host. Settings → Users & Identities → Global. |
 | `password-policy` | 4 characters, 0 types, differs from username | record (`user:policy:password`) | The rules for new and changed passwords. Settings → Users & Identities → Global. |
 | `access-enforce` | enforce | policy, env `AURA_ACCESS_ENFORCE` (only stricter) | `enforce`: what the route access manifest denies is refused. `report`: decisions are counted in `aura admin access-report`, nothing refused. `off`: no access report either. `report` and `off` switch the access policy's authorization off for everyone: every route without its own check (about 58 route files, e.g. stopping and removing apps, Nexus uninstall and credentials) becomes reachable by any signed-in caller or app/agent token, whatever its permissions. Authentication is a separate boundary and stays: in every mode an anonymous caller (no or an invalid credential) is refused (401) outside the public routes (auth status, login, setup, static assets). So they are the owner's deliberate choice only: `aura admin security set access-enforce report`, with the password, audited, and the desktop, `aura status` and `diagnose/access-enforced` warn while it lasts. **Fail-closed:** no record, a damaged record, an update, a restart, a recreated container or Developer Mode is `enforce`. The host variable may only make it stricter; a weaker or unknown value is ignored and logged. The security options, approval and password routes and App Host gateway calls are protected in every mode. Every self-update and deploy ends with a gate that checks the mode and that anonymous owner requests are refused. |
-| `lifecycle-strict` | warn | env `AURA_LIFECYCLE_STRICT` | `warn`: an app whose lifecycle checks fail still starts, with a finding. `strict`: its start is refused. |
+| `lifecycle-strict` | strict | policy, env `AURA_LIFECYCLE_STRICT` (only stricter) | `strict`: an app whose lifecycle checks fail (the health answer's identity, the lifecycle token guard) does not start. `warn`: it starts, with a finding; weakened. Since R4 a policy option, strict for new installations. An installation from before R4 gets its value recorded once at boot (owner Q14, RQ8): strict if the host had `AURA_LIFECYCLE_STRICT=strict`, else `warn`, recorded, audited (`security.lifecycle-strict-decided`) and shown as weakened, because readiness is unknown before its apps ran. When `diagnose/lifecycle-strict-ready` passes, `aura admin security set lifecycle-strict strict`. Applies to the next start of an app; a missing, damaged or unreadable record means `strict`. |
 | `relay-strict` | strict | env `AURA_RELAY_STRICT` | The Terminal and aurashelld act for a user, so they answer only calls the shell relays. The shell signs each relayed call with a relay claim (`x-aura-relay`, keyed per app start, bound to the instance, method and path; D89 B4); the kernel's own lifecycle calls carry the lifecycle token instead. `strict` (the default since 5-main): a call from the shell's address without a valid claim is refused; the address alone proves nothing. `warn`: it is still served and logged in that app's log (`[shell-peer] relay-claim missing\|invalid`); a rollback aid only. Applies to app starts after the change. |
 | `terminal-root-transition` | off | file `/data/aura/terminal-root-transition` | The 5-main deploy's one migration window (stream T). `deploy` in a root-owned file written less than 6 hours ago lets the owner's System Terminal start as root while the owner's Private Home still belongs to root (before `aura admin homes ownership --apply`). Never a member's Terminal. `off`, a missing file or an expired one: a Terminal whose user's home is not theirs does not start (no root fallback). No host variable. |
 | `host-policy` | enforce | env `AURA_HOST_POLICY` | `enforce`: a malformed address, or a custom domain not listed, is refused (DNS rebinding protection). `report`: served and logged. |
@@ -68,9 +68,16 @@ A host variable always wins over the stored value.
 | `infra-public-roots` | keep | policy | `keep`: the corporate CAs are added to the public roots. `replace`: only the corporate CAs are trusted; the infrastructure config must say `trust.publicRoots: replace` as well. A mismatch is reported by `aura admin infra doctor` and the boot status. Needs `aura restart os`. A control (D117), your key of the two-key rule: `replace` is weakened; a missing, damaged or unreadable record means `keep` (never your `replace`). Phase 6 (D94). |
 | `infra-credential-grants` | none | reserved | Granting an app or a user an infrastructure credential. Not yet available: in the alpha only the installer, the system builders and the updater use them. |
 | `inv.context-protected-keys` | AURA_, APP_, LD_, DOCKER_, OS_API_BASE, PATH, HOME, USER, LOGNAME, SHELL, HOSTNAME, PWD, TERM, COLORTERM, LANG, LC_ALL, NODE_OPTIONS, NODE_PATH, NODE_ENV, PORT, TMPDIR | fixed (invariant) | **Protected Context keys.** A Context key grant for one app installation (`aura grant ctx <app> <KEY\|PREFIX_*>`, D120) never reaches these names: a wildcard such as `TEAM_*` never matches them, and no grant may name them. Entries ending in `_` are prefixes. They are the kernel's own env (`AURA_*`, `APP_*`, `OS_API_BASE`), the identity and process env of a start, and loader hooks; the spawn sets them itself. See [Context](/docs/context). |
+| `deploy.port-binding` | unknown | deployment (probe: recorded `AURA_BIND`) | **Port binding of the shell**, as the install recorded it (Normal layout `aura/release/compose.env`, Developer layout the checkout's `.env`; D117.6). `loopback`: this host only (secure); `address`: one interface; `all-interfaces`: every network the host is on (pre-D117.6 installs keep it, recorded); `unknown`: nothing recorded. Chosen with `install.sh --bind`. Weakened unless `loopback`. |
+| `deploy.shell-hardening` | proot-relaxed | deployment (probe: recorded `AURA_PROOT_HOST`) | **Shell container hardening.** `hardened`: Docker's default seccomp profile and no `SYS_PTRACE` (PRoot off). `proot-relaxed`: PRoot is on (`proot-host`), so the shell runs with `SYS_PTRACE` and seccomp unconfined; also shown when nothing was recorded. Chosen with `install.sh --proot`. |
+| `deploy.compose-files` | (none) | deployment (probe: recorded `COMPOSE_FILE`) | **Extra compose files**: compose files of this deploy that AuraOS does not ship, e.g. `docker-compose.override.yml` (which compose loads by itself in a checkout). The 2026-11-30 access-enforcement incident came through one. Normal layout: none. Any entry is weakened. |
+| `deploy.context-key-origin` | file | deployment (probe: Context key custody) | **Context master key origin** (never the key): `file` (`<data>/context/.masterkey`, mode 600), `env` (`AURA_CONTEXT_KEY` on the host: visible to `docker inspect`, weakened), `none` (nothing sealed yet). Details: `aura admin context-key`. |
+| `system-connections-require-https` | on | reserved | **HTTPS for connections between AuraOS systems** (multi-system, D85): reserved so the id is stable; there are no system connections in the alpha. |
 | `inv.context-key-never-regenerated` | on | fixed (invariant) | **Context master key: never regenerated over existing data** (owner Q8). A new key is made only on a fresh install with no sealed Context. A missing, corrupt or different key while a key fingerprint (`/data/context/.masterkey.fpr`, never the key) or sealed values exist refuses Context (`context-key-unavailable`); nothing is overwritten and `diagnose/context-key-custody` warns. Recovery: restore the key on the host (the key file or `AURA_CONTEXT_KEY`), or `aura admin context-key reinit` (your password), which archives the unreadable values under `/data/context/archive/` and never deletes them. See [Context](/docs/context). |
 | `inv.tool-grants-enforced` | on | fixed (invariant) | **Tool grants are enforced, or no tools are given** (owner Q7). An app gets exactly its granted tools, hardlinked into `/aura/my-tools`; the whole toolchain (`/aura/all-tools`) is never mounted instead. If the data volume cannot hardlink, or the toolchain mirror is not ready yet, a start with tool grants is refused (`tool-allowlist-unenforceable`) and nothing runnable is left behind; an app without tool grants starts with an empty allowlist. No silent fallback, on new and existing installs. |
 | `inv.security-state-not-app-readable` | on | fixed (invariant) | **Security state is not app-readable** (owner OD4). An app reads only the desktop preferences under `/api/kv/os/` (theme, keymap, clock format, locale, time zone). The lock screen, notification settings, app enablement, Nexus sources, sidecar limits and any key not named are refused (403 `os-key-not-readable`). Settings and the shell-control MCP have a few exceptions, per key and only as the built-in system copy, until they get dedicated routes. You (the owner) read every key. |
+| `inv.runas-sealed` | on | fixed (invariant) | **An app's execution identity is sealed, never defaulted to root** (R4). Each installation's `runAs`, its approved root request and its type review are sealed on its record with the system identity key, at a generation that only moves up. A missing, tampered (for example a Valkey write turning `app` into `root`), replayed or unverifiable seal refuses the start (`app-identity-unsealed`), audited; it never runs as root. You confirm the identity with `aura admin apps run-as <app> app\|root` (your password), which seals it again. The R4 migration seals only explicit, valid identities (the originals are kept in `/data/aura/secrets/installation-seals/`); a legacy record without `runAs`, or `root` without an approved request, stays refused until you confirm it. Built-in system apps keep today's identity until the owner decision on their shipped declaration (or your run-as). `aura admin apps execution-seal report` (read-only, owner-only; future permission `app.execution-seal.report`, D124) lists every installation's seal: sealed, unsealed, system-pending, tampered, replayed or unreadable, and whether its start is refused. |
+| `inv.ordinary-session-no-app-credential` | on | fixed (invariant) | **An ordinary jump never gets the app's credential** (owner decision R-A). `aura jump <app>` with `--home private` or `ephemeral` runs as your own uid and group, never the app's, with an environment AuraOS builds afresh: no `AURA_INSTANCE_TOKEN`, no Context values granted to the app, and the app processes' environment is unreadable (another uid). Acting as the app is only `--home app` (D79): a documented alpha limitation, authorized and audited with you as the initiating user; beta replaces it with session-bound credentials. |
 | `test-fault-points` | (none) | file `/data/aura/test-faults` (root-owned), env `AURA_TEST_FAULT` (only under `NODE_ENV=test`) | End-to-end crash tests on a test VM only: the install steps at which the shell kills itself to prove the boot recovery (`installer:after-carry`, `installer:after-exchange`, …). Never set it on a real installation (Phase 7a). |
 | `access-profile` | open | reserved | Zero Trust is the rule: D117 supersedes the earlier "default open" (D26). Every boundary is closed unless an owner decision keeps a default open, and each such default is listed under **Open by decision** below. `open` names that set of listed open defaults; `zero-trust` closes them too. Not yet available as a switch: a later profile preset over this registry. |
 | `nexus.sources` | per source | record (`os:nexus/sources`) | **Nexus sources and registries** (domain policy, owned by Nexus). Where apps are installed from, and the credentials. Changed with `aura nexus source` or in Settings. |
@@ -131,7 +138,10 @@ closed (below) until you reconfirm it. From then on:
   damaged record is kept for review under
   `/data/aura/secrets/security-policy.quarantine/`, and every option is written
   at its fail-closed value. Set the permissive options you want again on
-  purpose. If the identity key itself is unusable, the host operator restores
+  purpose: the command lists the values the damaged record named, marked
+  **untrusted** (its integrity check failed, so they are neither verified nor
+  applied), each with the `aura admin security set` line to re-set it if you
+  chose it yourself. If the identity key itself is unusable, the host operator restores
   `/data/aura/secrets/identity.key` from its backup first.
 
 ## Classes (Central Security Registry, D117)
@@ -161,6 +171,44 @@ listed so they are visible:
 | Password confirmation over plain HTTP | `fresh-auth-require-https` off | D63 | HTTP private-network installs are the normal alpha setup. |
 | The root tab, with your password | `aura-root` enabled | D55 | In-OS break glass with a password, a banner and audit. |
 | Public fallback of the infrastructure config | `infra-public-fallback` allow | D94 | Without an infrastructure config AuraOS behaves as before. |
+
+## Security parameters
+
+Fixed values the security of a session depends on; each has one source in the code.
+
+| Parameter | Value | Source |
+|---|---|---|
+| Login session (password) | 12 hours | `PASSWORD_SESSION_TTL_MS` (core `auth/LoginSessionStore.ts`; the shell's sign-in uses it) |
+| Login session with "stay signed in" | 30 days | `STAY_SIGNED_IN_TTL_MS` (same file) |
+| Desktop client session without a heartbeat | 90 seconds | `DEFAULT_CLIENT_SESSION_TTL_MS` (core `auth/ClientSessions.ts`) |
+
+## The weakened view
+
+`aura admin security list --weakened` shows only the controls and deployment
+entries whose effective value is weaker than their Zero Trust baseline
+(`secure`), and lists the open-by-decision defaults after them; `aura status`
+counts them on its **Security** line, and the API answers `weakened` and
+`openByDecision` (lists of ids). Not weakened: an open-by-decision default
+(above), an approval-gated value (`app-root-execution` approve, and
+`interface-grants` on: each use needs your password), a value stricter than
+`secure`, domain policies and invariants. A host value that is not applied (an
+invalid one, or one weaker than the stored record for an option the host may
+only tighten) is shown as `configured` beside the value that runs. Every control
+and deployment entry also declares its fail-closed value: what a missing,
+damaged or unreadable configuration means.
+
+## Reset
+
+`aura admin security reset <id>` puts one stored option back to its default: it
+is removed from the security configuration, so the registry default runs again.
+`--all` does that for every stored option; `--secure` instead writes every
+stored option's Zero Trust baseline (`secure`), the open-by-decision ones too
+(an option without a baseline is removed). Each needs your password (or runs on
+the host), and every option it changes is audited like a `set`. A reset is
+refused while the configuration is missing, damaged or unreadable: that is
+`reconfirm`'s job, and a reset never replaces a damaged record. The API is
+`DELETE /api/admin/security-options/<id>` and
+`DELETE /api/admin/security-options?to=default|secure`.
 
 A full **Security** page in Settings comes later; until then the HTTPS switch
 lives under Users & Identities → Global.

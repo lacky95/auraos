@@ -133,7 +133,7 @@ const USERS = { default: { uid: 1000, gid: 1000, account: 'alice' }, 'u-bob': { 
  * sessionContext of the sessions module (stream D6; AppManager delegates to it) over fake ports:
  * the real resolver over a temp data dir, the real D70 identity and app.jump reads over fake auth services.
  */
-function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [] } = {}) {
+function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [], seal, record = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-sessions-'));
   const inst = { appId, instanceId: `${appId}-1`, owner, runAs: instRunAs, ...(instRunAs === 'app' ? { uid: 200001, gid: 200001 } : { uid: 0, gid: 0 }) };
   const unused = (name) => () => { throw new Error(`${name} is not used by sessionContext`); };
@@ -154,7 +154,7 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
     catalog: {
       getManifest: (id) => (id === appId ? { id: appId, environmentScope: 'global' } : undefined),
       effectiveManifest: unused('effectiveManifest'), sourceModeOf: () => null, getScopeRegistry: unused('getScopeRegistry'),
-      ensureInstallation: async () => ({ installation: { installationId: 'inst-1', runAs } }),
+      ensureInstallation: async () => ({ installation: { installationId: 'inst-1', runAs, ...record } }),
     },
     homes: kernelHomeResolver({
       dataDir, userIdentity: async (id) => USERS[id] ?? null,
@@ -168,8 +168,9 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
       grants: { get: async (subject, perm) => (grants.some((g) => { const [u, i] = g.split(':'); return u === subject.id && perm === appJumpPermission(i); }) ? [{ perm }] : null) },
     }),
     dataDir,
+    ...(seal ? { executionSeal: seal } : {}),
   });
-  return { dataDir, ctx: (mode, caller) => sessions.sessionContext(inst.instanceId, { mode, caller }) };
+  return { dataDir, sessions, ctx: (mode, caller) => sessions.sessionContext(inst.instanceId, { mode, caller }) };
 }
 const OWNER = { user: { userId: 'default', role: 'owner' } };
 const BOB = { user: { userId: 'u-bob', role: 'member' } };
@@ -274,6 +275,34 @@ test('a Terminal instance is entered only by its own user, in any mode, whatever
     await assert.rejects(m.ctx(mode, BOB), (e) => e.reason === 'not-authorized', mode);
   }
   assert.equal((await m.ctx('private', OWNER)).uid, 1000);
+});
+
+// @security-test inv.runas-sealed
+test('D117 R4: the one read point refuses an execution identity whose seal does not verify (D105), for starts and sessions alike', async () => {
+  const bad = { verify: () => ({ ok: false, problem: 'tampered' }) };
+  const m = manager({ seal: bad, record: { scope: 'user', source: { kind: 'oci' } } });
+  await assert.rejects(m.sessions.installationRunAs('io.test.app'), (e) => e.code === 'app-identity-unsealed' && e.body.category === 'enforcement-failed' && /never runs as root/.test(e.message));
+  await assert.rejects(m.ctx('private', OWNER), (e) => e.code === 'app-identity-unsealed');
+  const ok = manager({ seal: { verify: () => ({ ok: true, runAs: 'app', typeReview: false, generation: 1 }) } });
+  assert.equal((await ok.sessions.installationRunAs('io.test.app')).runAs, 'app');
+  // Owner decision pending (system runAs option A): an UNSEALED verified system installation keeps today's identity.
+  const sys = manager({ seal: bad, record: { scope: 'system', source: { kind: 'system' } } });
+  assert.equal((await sys.sessions.installationRunAs('io.test.app')).runAs, 'app');
+  const sysForged = manager({ seal: bad, record: { scope: 'system', source: { kind: 'system' }, executionSeal: { v: 1, generation: 9, mac: 'x' } } });
+  await assert.rejects(sysForged.sessions.installationRunAs('io.test.app'), (e) => e.code === 'app-identity-unsealed', 'a present seal is always checked');
+});
+
+// @security-test inv.ordinary-session-no-app-credential
+test('D116 R-A: an ordinary session (private, ephemeral) never holds the app\'s credential or uid; its env is built afresh', async () => {
+  const m = manager({ grants: ['u-bob:inst-1'] });
+  for (const [mode, caller] of [['private', OWNER], ['ephemeral', OWNER], ['private', BOB], ['ephemeral', BOB]]) {
+    const c = await m.ctx(mode, caller);
+    assert.equal(c.kind, 'user', `${mode} ${caller.user.userId}`);
+    assert.notEqual(c.uid, 200001, 'never the app uid: the app processes\' environment stays unreadable');
+    assert.ok(c.uid !== 0 && c.gid !== 0);
+    const leaked = Object.keys(c.env).filter((k) => /TOKEN|SECRET|CREDENTIAL|PASSWORD|^AURA_INSTANCE|^AURA_RELAY/i.test(k));
+    assert.deepEqual(leaked, [], `${mode} ${caller.user.userId}: no credential in the session env`);
+  }
 });
 
 test('the instance itself: the app identity only; never a Private Home', async () => {

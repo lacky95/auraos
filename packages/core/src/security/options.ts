@@ -21,7 +21,7 @@
  *             never toggled; no value is stored anywhere and nothing writes it.
  *
  * An `envOverride` wins over the policy record, except for an option with
- * `envStricterOnly` (access-enforce): there the host variable may only make
+ * `envStricterOnly` (access-enforce, lifecycle-strict, system-mode): there the host variable may only make
  * the value stricter (later in `order`), never weaker.
  *
  * D117, the Central Security Registry: this list is it (the evolution of the
@@ -77,7 +77,7 @@ export interface SecurityOption {
   /** `file` options: the switch file, relative to the data dir (`AURA_DATA_DIR`, /data). */
   file?: string;
   /**
-   * `policy` enums whose `values` run weakest to strictest: the host variable
+   * `policy` enums (and, D117.10, the `file` option system-mode) whose `order` runs weakest to strictest: the host variable
    * (`env`) applies only when it is stricter than the stored value; a weaker
    * or unknown one is ignored (`envIgnored`). The sealed record is the
    * authority, so nothing on the host can quietly weaken it.
@@ -139,6 +139,30 @@ export const FRESH_AUTH_REQUIRE_HTTPS = 'fresh-auth-require-https';
  * that are still valid (approved, unexpired, not revoked, bindings current).
  */
 export const INTERFACE_GRANTS_OPTION = 'interface-grants';
+
+/**
+ * D117.10 (owner Q13, RQ12): the ONLY restrictions Developer Mode relaxes, documented here once
+ * (the system-mode route's approval, `aura mode`, the docs page "Developer Mode" and diagnose read
+ * this list). Every other boundary holds in Developer Mode exactly as in Normal mode
+ * (`DEVELOPER_MODE_KEEPS`); a new relaxation is a registry change with its owner decision, never a
+ * `systemMode` check added at an enforcement point.
+ */
+export const DEVELOPER_MODE_RELAXATIONS: readonly { id: string; what: string }[] = Object.freeze([
+  { id: 'source-from-checkout', what: 'AuraOS runs from its /workspace git checkout, which the owner may change (Normal: the read-only release).' },
+  { id: 'workspace-mount', what: '`aura mount workspace`: the owner\'s System Terminal can mount the checkout writable.' },
+  { id: 'cross-uid-source-mounts', what: 'An app\'s source may be mounted writable into another app\'s uid (idmapped; RQ12). Leaving Developer Mode makes those mounts read-only again.' },
+  { id: 'dev-rebuild-restart', what: '`aura dev rebuild` and `aura dev restart` rebuild and restart AuraOS from the checkout.' },
+  { id: 'ff-only-update', what: 'Updates fast-forward the checkout (git fetch + fast-forward merge) instead of switching to a signed release.' },
+]);
+/** D117.10: the boundaries Developer Mode never touches (shown beside the relaxations; tested in dev-mode-boundaries). */
+export const DEVELOPER_MODE_KEEPS: readonly string[] = Object.freeze([
+  'access enforcement (the route access manifest) and authentication',
+  'approvals and password (fresh) confirmations',
+  'grants (permissions, tools, interfaces, Context keys)',
+  'Private Home and jump isolation',
+  'app identities (each app\'s own uid, run-as, the installation seal)',
+  'the security options and their sealed record',
+]);
 
 /** The access mode (D36): a policy option since the 2026-11-30 access-enforcement incident. */
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
@@ -217,13 +241,19 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'lifecycle-strict',
-    class: 'control', decisions: ['D117'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
+    // D117.11 (owner Q14, RQ8): a policy option since R4; strict is the default for new installs. An existing install
+    // gets its value recorded once (SecurityPolicyStore.decideLifecycleStrict): strict only when readiness is green
+    // (or the host had chosen strict), else a recorded, audited warn that the weakened view shows.
+    class: 'control', decisions: ['D117', 'Q14', 'RQ8'], order: ['warn', 'strict'], secure: 'strict', failClosed: 'strict',
     weakens: 'An app whose lifecycle checks fail still starts.',
     title: 'Lifecycle checks',
-    description: 'How an app start treats a failed lifecycle check (health endpoint guard, declared hooks). '
-      + 'warn (default): the app starts and the finding is reported. strict: the start is refused.',
-    type: 'enum', values: ['warn', 'strict'], default: 'warn', source: 'env', env: 'AURA_LIFECYCLE_STRICT',
-    restartRequired: true, change: 'fresh', since: '2026-11-25', phase: '3b',
+    description: 'How an app start treats a failed lifecycle check (the health answer\'s identity, the lifecycle token guard). '
+      + 'strict (default): the start is refused. warn: the app starts and the finding is reported. An installation from '
+      + 'before R4 keeps warn, recorded and shown as weakened, until its apps pass (diagnose lifecycle-strict-ready); '
+      + 'then `aura admin security set lifecycle-strict strict`. The host variable AURA_LIFECYCLE_STRICT may only make '
+      + 'it stricter. Applies to the next start of an app.',
+    type: 'enum', values: ['warn', 'strict'], default: 'strict', source: 'policy', env: 'AURA_LIFECYCLE_STRICT',
+    envStricterOnly: true, restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '3b; policy, strict by default since R4 (D117.11)',
   },
   {
     id: 'relay-strict',
@@ -283,15 +313,19 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   {
     id: 'system-mode',
     class: 'control', decisions: ['D60', 'D117'], order: ['developer', 'normal'], secure: 'normal', failClosed: 'normal',
-    weakens: 'Developer Mode: source from the /workspace checkout, `aura mount workspace`, `aura dev rebuild|restart` (Q13: only its documented relaxations).',
+    weakens: 'Developer Mode relaxes only its documented development restrictions (DEVELOPER_MODE_RELAXATIONS, Q13): source from the /workspace checkout, `aura mount workspace`, writable cross-uid source mounts, `aura dev rebuild|restart`, the fast-forward update.',
     title: 'System mode',
     description: 'developer: AuraOS runs from its /workspace checkout, `aura mount workspace` and '
       + '`aura dev rebuild|restart` work, and the desktop shows the "Developer mode" badge. normal: those are refused '
       + '(the locked release comes with Phase 6). Turning it on needs the password; turning it off '
       + 'lists what differs from the release first. Settings → System, or `aura mode`. Default normal (Phase 6): '
-      + 'an install whose /workspace is a git checkout gets developer written at boot, so existing installs keep it (D60).',
+      + 'an install whose /workspace is a git checkout gets developer written at boot, so existing installs keep it (D60). '
+      + 'AURA_SYSTEM_MODE on the host may only make it stricter (normal), never turn Developer Mode on (D117.10). '
+      + 'Developer Mode relaxes only its documented development restrictions; access enforcement, approvals, grants, '
+      + 'Private Home and jump isolation and app identities hold in both modes (Q13).',
     type: 'enum', values: ['normal', 'developer'], default: 'normal', source: 'file', file: 'aura/system-mode',
-    env: 'AURA_SYSTEM_MODE', restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '4 (D60)',
+    // D117.10 (Q4, Q13): the host variable may only tighten it (normal over a developer file), never turn Developer Mode on.
+    env: 'AURA_SYSTEM_MODE', envStricterOnly: true, restartRequired: false, change: 'fresh', since: '2026-11-25', phase: '4 (D60)',
   },
   {
     id: 'shell-mode',
@@ -306,7 +340,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'composition',
-    class: 'deployment', decisions: ['D76'], secure: 'desktop',
+    class: 'deployment', decisions: ['D76'], secure: 'desktop', failClosed: 'desktop',
     title: 'Build composition',
     description: 'desktop (default): the server layer plus the Web Shell (desktop pages, client bundle). server: the same '
       + 'kernel, API, App Hosts and WS proxy with no Web Shell (Headless, D76); Web Shell boot hooks (desktop session '
@@ -334,7 +368,8 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     description: 'How an installed app\'s processes run. app: as the installation\'s own app identity (uid 200000+), with no '
       + 'capabilities and no-new-privileges; its data is owned by that identity and its source stays root-owned. root: as before. '
       + 'Installations recorded before 5-apps run as root; new installations start as app (built-in apps stay root until the owner '
-      + 'flips them). A failed app start is never retried as root. Changed per app with `aura admin apps run-as <app> app|root`; '
+      + 'flips them). A failed app start is never retried as root. Sealed per installation (R4, inv.runas-sealed): a missing, '
+      + 'tampered or replayed seal refuses the start. Changed per app with `aura admin apps run-as <app> app|root`; '
       + '`aura admin apps privileges` is the review (Phase 5, P5-3).',
     type: 'record', default: null, source: 'record', record: `${APP_INSTALLATION_KEY_DOC} runAs`, restartRequired: false, change: 'fresh',
     since: '2026-11-26', phase: '5 (P5-3)',
@@ -528,6 +563,57 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D120)',
   },
   {
+    id: 'deploy.port-binding', class: 'deployment', decisions: ['D117 Q12', 'RQ4'],
+    order: ['unknown', 'all-interfaces', 'address', 'loopback'], secure: 'loopback', failClosed: 'loopback',
+    weakens: 'The shell\'s port answers on every interface (or the binding was never recorded).',
+    title: 'Port binding of the shell',
+    description: 'Where the shell\'s port 3000 is published, as the install recorded it (AURA_BIND: Normal layout '
+      + 'aura/release/compose.env, Developer layout the checkout\'s .env; D117.6). loopback: this host only; address: one '
+      + 'interface; all-interfaces: every network the host is on (pre-D117.6 installs, recorded as such); unknown: nothing '
+      + 'recorded. Chosen at install (install.sh --bind); an unparsable bind refuses the install or update.',
+    type: 'enum', values: ['unknown', 'all-interfaces', 'address', 'loopback'], default: 'unknown', source: 'deployment',
+    probe: 'recorded AURA_BIND', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.shell-hardening', class: 'deployment', decisions: ['D75', 'D117 RQ3'],
+    order: ['proot-relaxed', 'hardened'], secure: 'hardened', failClosed: 'hardened',
+    weakens: 'The shell container runs with SYS_PTRACE and seccomp unconfined (needed by PRoot).',
+    title: 'Shell container hardening',
+    description: 'hardened: the shell runs with Docker\'s default seccomp profile and no SYS_PTRACE (PRoot off, '
+      + 'docker-compose.no-proot.yml). proot-relaxed: PRoot is on for this host (proot-host), so the shell runs with '
+      + 'SYS_PTRACE and seccomp unconfined; also shown when nothing was recorded. Chosen at install (install.sh --proot).',
+    type: 'enum', values: ['proot-relaxed', 'hardened'], default: 'proot-relaxed', source: 'deployment',
+    probe: 'recorded AURA_PROOT_HOST (else the shell\'s AURA_USE_PROOT)', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.compose-files', class: 'deployment', decisions: ['D117 X1'], secure: [], failClosed: [],
+    weakens: 'A compose file AuraOS does not ship takes part in the deploy and may change any setting of the shell.',
+    title: 'Extra compose files',
+    description: 'The compose files of this deploy that AuraOS does not ship (an override file, the path of the '
+      + '2026-11-30 access-enforcement incident). Normal layout: none (release-ctl picks the files). Developer layout: '
+      + 'COMPOSE_FILE in the checkout\'s .env, or docker-compose.override.yml, which compose loads by itself. Empty: none.',
+    type: 'list', default: [], source: 'deployment',
+    probe: 'recorded COMPOSE_FILE / override file', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'deploy.context-key-origin', class: 'deployment', decisions: ['D117 Q8'],
+    order: ['env', 'file', 'none'], secure: 'file', failClosed: 'file',
+    weakens: 'env: the Context master key is in the shell\'s environment (visible to docker inspect and the shell\'s processes).',
+    title: 'Context master key origin',
+    description: 'Where the Context master key comes from (never the key): file (default: <data>/context/.masterkey, '
+      + 'mode 600), env (AURA_CONTEXT_KEY on the host), none (no Context sealed yet). `aura admin context-key` shows its custody.',
+    type: 'enum', values: ['env', 'file', 'none'], default: 'file', source: 'deployment',
+    probe: 'context key custody', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
+  },
+  {
+    id: 'system-connections-require-https', class: 'control', decisions: ['D117 Q9'], secure: true,
+    title: 'HTTPS for connections between AuraOS systems',
+    description: 'A connection to another AuraOS system (multi-system, D85) only over verified HTTPS. Not yet '
+      + 'available: there are no system connections in the alpha; reserved so the id is stable.',
+    type: 'boolean', default: true, source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'later (D85)',
+  },
+  {
     id: 'inv.context-key-never-regenerated', class: 'invariant', decisions: ['D117 Q8'],
     title: 'Context master key: never regenerated over existing data',
     description: 'A new Context master key is made only on a fresh install with no sealed Context. A missing, corrupt or '
@@ -558,6 +644,31 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'until those apps get dedicated routes. The owner reads every key. An invariant: listed here, never toggled.',
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'alpha (D117.4)',
+  },
+  {
+    id: 'inv.runas-sealed', class: 'invariant', decisions: ['D117 R4', 'P5-3'],
+    title: 'An app\'s execution identity is sealed, never defaulted to root',
+    description: 'Each installation\'s execution identity (runAs, its approved root request and its type review) is sealed '
+      + 'on its record with the system identity key, at a generation only moving up. A missing, tampered (e.g. a Valkey write '
+      + 'app -> root), replayed or unverifiable seal refuses the start (app-identity-unsealed), never runs it as root, and is '
+      + 'audited; the owner confirms the identity with `aura admin apps run-as <app> app|root` (password), which re-seals it. '
+      + 'The R4 migration seals only explicit, valid identities. Built-in system apps: sealed by the owner\'s run-as, or by '
+      + 'the release once the owner decision on their shipped declaration is in (until then they keep today\'s identity). '
+      + 'An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117, owner runAs sealing)',
+  },
+  {
+    id: 'inv.ordinary-session-no-app-credential', class: 'invariant', decisions: ['D116 R-A', 'D79', 'D117'],
+    title: 'An ordinary jump never gets the app\'s credential',
+    description: 'An ordinary session in an app (`aura jump <app>`, --home private or ephemeral) runs as its user\'s own uid '
+      + 'and group, never the app\'s, with an environment the kernel builds afresh: it never holds the app instance\'s '
+      + 'credential (AURA_INSTANCE_TOKEN) or the app\'s granted Context values, and cannot read the app processes\' '
+      + 'environment (another uid). Acting as the app is only the explicit --home app session (D79), a documented alpha '
+      + 'limitation (owner decision R-A: authorized and audited with the initiating user; removed in beta by session-bound '
+      + 'credentials). An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D116 R-A, D117)',
   },
   {
     id: 'test-fault-points',
@@ -764,9 +875,9 @@ export interface EffectiveSecurityOption extends SecurityOption {
   invalidEnv?: true;
   /** `envStricterOnly`: a host value that was not applied (weaker than the stored value, or unknown). */
   envIgnored?: true;
-  /** D117: what the record, file or env holds when it is not what runs (env ignored, tamper). Filled from D117.9. */
+  /** D117.9: what the host holds when it is not what runs (an invalid env value, or one ignored as weaker). */
   configured?: SecurityOptionValue;
-  /** D117: the effective value is not `secure` (and not an open-by-decision default). Filled from D117.9. */
+  /** D117.9: the effective value is weaker than `secure` (and not an open-by-decision default; `isWeakened`). */
   weakened?: true;
   /** D117 (Q3): the configuration was missing after setup, tampered or unreadable, so `failClosed` runs. */
   failedClosed?: 'missing' | 'tampered' | 'unreadable';
@@ -787,9 +898,9 @@ export function resolveSecurityOptions(
   policy: SecurityPolicy,
   env: Record<string, string | undefined> = process.env,
   readFile: SecurityOptionFileReader = readDataFile,
-  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable' } = {},
+  opts: { failedClosed?: 'missing' | 'tampered' | 'unreadable'; probes?: Readonly<Record<string, SecurityOptionValue>> } = {},
 ): EffectiveSecurityOption[] {
-  const resolved = resolveEach(policy, env, readFile);
+  const resolved = resolveEach(policy, env, readFile, opts.probes ?? {});
   if (!opts.failedClosed) return resolved;
   // D117.5: the policy record is missing after setup, tampered or unreadable; `policy` holds the fail-closed values.
   const why = opts.failedClosed;
@@ -797,12 +908,56 @@ export function resolveSecurityOptions(
     ? { ...o, effectiveSource: `failed-closed (${why})`, failedClosed: why } : o));
 }
 
+const sameValue = (a: SecurityOptionValue | undefined, b: SecurityOptionValue | undefined): boolean =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * D117.9 (the weakened view, RQ11): the effective value of a control or deployment entry is
+ * weaker than its `secure` baseline. Not weakened: an entry without `secure` (domain policy,
+ * invariants, operational), a reserved one, and an open-by-decision entry at its listed default
+ * (the owner decision keeps it open; it is listed as such). An approval-gated value is its
+ * `secure` itself (`app-root-execution` approve, RQ11).
+ */
+export function isWeakened(o: SecurityOption, value: SecurityOptionValue): boolean {
+  const cls = securityEntryClass(o);
+  if ((cls !== 'control' && cls !== 'deployment') || o.secure === undefined || o.source === 'reserved' || o.source === 'fixed') return false;
+  if (value === null && o.source === 'deployment') return false;
+  if (sameValue(value, o.secure)) return false;
+  if (o.openByDecision && sameValue(value, o.default)) return false;
+  // An ordered enum stricter than `secure` is not weaker.
+  const order = securityOrder(o);
+  if (order.length && typeof value === 'string' && typeof o.secure === 'string' && order.indexOf(value) > order.indexOf(o.secure)) return false;
+  return true;
+}
+
+/** D117.9: `weakened` and `configured` on one resolved entry. */
+function withView(o: EffectiveSecurityOption, env: Record<string, string | undefined>): EffectiveSecurityOption {
+  const raw = o.env ? (env[o.env] ?? '').trim() : '';
+  // What the host holds but does not run (an invalid or a weaker-only env value).
+  const configured = (o.invalidEnv || o.envIgnored) && raw !== '' ? { configured: raw } : {};
+  return { ...o, ...configured, ...(isWeakened(o, o.value) ? { weakened: true as const } : {}) };
+}
+
 function resolveEach(
   policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
+  probes: Readonly<Record<string, SecurityOptionValue>>,
+): EffectiveSecurityOption[] {
+  return resolveRaw(policy, env, readFile, probes).map((o) => withView(o, env));
+}
+
+function resolveRaw(
+  policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
+  probes: Readonly<Record<string, SecurityOptionValue>>,
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {
+    // D117.9: a deployment entry's value is what its probe read (security/deployment.ts); none given: unknown (null).
+    if (o.source === 'deployment') {
+      const v = probes[o.id];
+      return v === undefined ? { ...o, value: null, effectiveSource: 'probe unavailable', writable: false }
+        : { ...o, value: v, effectiveSource: `probe ${o.probe ?? o.id}`, writable: false };
+    }
     const writable = o.source === 'policy';
-    if (o.envStricterOnly) return stricterOnly(o, policy, env, writable);
+    if (o.envStricterOnly) return stricterOnly(o, policy, env, writable, readFile);
     if (o.env && (env[o.env] ?? '').trim() !== '') {
       const { value, valid } = envOptionValue(o, env[o.env]);
       return { ...o, value, effectiveSource: `env ${o.env}`, writable, ...(valid ? {} : { invalidEnv: true as const }) };
@@ -824,11 +979,14 @@ function resolveEach(
 /** A policy option whose host variable may only tighten it (`envStricterOnly`). */
 function stricterOnly(
   o: SecurityOption, policy: SecurityPolicy, env: Record<string, string | undefined>, writable: boolean,
+  readFile: SecurityOptionFileReader,
 ): EffectiveSecurityOption {
   const values = securityOrder(o);
-  const stored = policy[o.id];
+  // The stored value: the sealed policy record, or (D117.10, system-mode) the switch file.
+  const fileValue = o.source === 'file' && o.file ? (readFile(o.file) ?? '').trim() : undefined;
+  const stored = o.source === 'file' ? fileValue : policy[o.id];
   const base = stored !== undefined && values.includes(stored as string)
-    ? { ...o, value: stored as string, effectiveSource: 'policy', writable }
+    ? { ...o, value: stored as string, effectiveSource: o.source === 'file' ? `file /data/${o.file}` : 'policy', writable }
     : { ...o, value: o.default, effectiveSource: 'default', writable };
   const raw = (o.env ? env[o.env] ?? '' : '').trim();
   if (raw === '') return base;

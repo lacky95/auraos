@@ -3,3 +3,9 @@
  */
 export { initMarker, SealedPolicyRecord } from './SealedPolicyRecord.js';
 export { isPolicyFailedClosed } from './SecurityPolicyStore.js';
+// D117 R4 (runAs sealing): the installation execution seal, its port and its D105 refusal.
+export {
+  createExecutionSealPort, rekeyExecutionSeal, ExecutionSealError, migrateExecutionSeals, type ExecutionMigrationRow, type ExecutionSealRecords, EXECUTION_SEAL_AUDIT_ACTIONS, inventoryExecution, executionSealRefusal,
+  type ExecutionSealPort, type ExecutionSealCheck, type ExecutionSealProblem, type ExecutionInventoryRow,
+  type InstallationExecutionSeal, type SealableInstallation,
+} from './installationSeal.js';

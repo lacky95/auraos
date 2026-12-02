@@ -7,15 +7,16 @@
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuditInput } from '@aura/core';
 import { ownerAction, type OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
-import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
+import { getSecurityOptions, putSecurityOption, reconfirmSecurityPolicy, resetSecurityOptions, type SecurityOptionsDeps } from '../src/lib/securityOptions.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
+import { deploymentProbes } from '../src/lib/deploymentProbes.ts';
 import { resolveAccessMode } from '../server/access-mode.mjs';
 import { hostPolicy, desktopHosts } from '../server/host-policy.mjs';
 
@@ -113,7 +114,7 @@ beforeEach(() => {
   // Its own marker and quarantine per test: a reconfirm completes initialization (D117.5), which must not leak.
   const own = mkdtempSync(join(tmpdir(), 'sec-opt-init-'));
   store = new core.SecurityPolicyStore({ identityKeyFile: keyFile, redis: () => kv.redis as never, onTampered: () => { tampered += 1; },
-    initializedFile: join(own, 'security-policy.initialized'), quarantineDir: join(own, 'quarantine') });
+    initializedFile: join(own, 'security-policy.initialized'), extInitializedFile: join(own, 'security-policy-ext.initialized'), quarantineDir: join(own, 'quarantine') });
   caller = SETTINGS;
   audits = [];
   env = {};
@@ -137,7 +138,7 @@ test('registry: every option has a title, a description, a source and the fresh 
     assert.ok(!ids.has(o.id), `unique id ${o.id}`);
     ids.add(o.id);
     assert.ok(o.title.length > 3 && o.description.length > 20, `${o.id} explains itself`);
-    assert.ok(['policy', 'env', 'record', 'file', 'reserved', 'fixed'].includes(o.source), o.id);
+    assert.ok(['policy', 'env', 'record', 'file', 'reserved', 'fixed', 'deployment'].includes(o.source), o.id);
     // D117/D120: an invariant is `fixed` (never writable), and only an invariant is.
     assert.equal(o.source === 'fixed', o.class === 'invariant', `${o.id}: fixed <=> invariant`);
     // Every security option needs the password; the shell mode's switch is one click (D57).
@@ -151,9 +152,9 @@ test('registry: every option has a title, a description, a source and the fresh 
   }
   assert.equal(core.securityOption(core.FRESH_AUTH_REQUIRE_HTTPS)?.default, false, 'D63: off by default');
   assert.deepEqual([...core.POLICY_OPTION_IDS],
-    [core.INTERFACE_GRANTS_OPTION, core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.APP_PRIVATE_HOME_OPTION, core.AURA_ROOT_OPTION, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
+    [core.INTERFACE_GRANTS_OPTION, core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.LIFECYCLE_STRICT_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.APP_PRIVATE_HOME_OPTION, core.AURA_ROOT_OPTION, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
       core.INFRA_PUBLIC_FALLBACK, core.INFRA_PROXY, core.INFRA_INHERIT, core.INFRA_PUBLIC_ROOTS],
-    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; D108 P9: app-private-home; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce; D112: interface-grants');
+    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; D108 P9: app-private-home; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce; D112: interface-grants; D117.11: lifecycle-strict');
   // Stage 1b (D71, owner answer c): signed by default; main only by the owner's own fresh decision.
   assert.equal(core.securityOption(core.UPDATE_CHANNEL)?.default, 'signed');
   assert.deepEqual(core.securityOption(core.UPDATE_CHANNEL)?.values, ['signed', 'main']);
@@ -188,8 +189,10 @@ test('registry: access-enforce resolves exactly as its read point (access-mode.m
   }
   const hosts = 'Box.Example.com, other.example.org';
   assert.deepEqual(core.securityEnvValue('desktop-hosts', { AURA_DESKTOP_HOSTS: hosts }), [...desktopHosts({ AURA_DESKTOP_HOSTS: hosts })]);
+  // D117.11: lifecycle-strict is a policy option; the host value only tightens a recorded warn.
   for (const raw of [undefined, 'warn', 'strict', 'STRICT', 'bogus']) {
-    assert.equal(core.securityEnvValue('lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), raw?.toLowerCase() === 'strict' ? 'strict' : 'warn');
+    assert.equal(core.securityPolicyValue({ 'lifecycle-strict': 'warn' }, 'lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), raw?.toLowerCase() === 'strict' ? 'strict' : 'warn');
+    assert.equal(core.securityPolicyValue({}, 'lifecycle-strict', { AURA_LIFECYCLE_STRICT: raw }), 'strict');
   }
 });
 
@@ -201,20 +204,26 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
   assert.equal(option(list, 'access-profile').effectiveSource, 'reserved');
-  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['interface-grants', 'fresh-auth-require-https', 'access-enforce', 'app-root-execution', 'app-private-home', 'aura-root', 'update-channel',
+  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['interface-grants', 'fresh-auth-require-https', 'access-enforce', 'lifecycle-strict', 'app-root-execution', 'app-private-home', 'aura-root', 'update-channel',
     'security-update-policy', 'infra-public-fallback', 'infra-proxy', 'infra-inherit', 'infra-public-roots']);
   assert.deepEqual([option(list, 'aura-root').value, option(list, 'aura-root').effectiveSource], ['enabled', 'default']);
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);
 });
 
-test('registry: a file option reads its switch file; the host variable wins; garbage is the default', () => {
+test('registry: a file option reads its switch file; the host variable wins (system-mode: only stricter, D117.10); garbage is the default', () => {
   const files: Record<string, string> = { 'aura/system-mode': 'normal\n', 'aura/shell-mode': 'bogus' };
   const read = (f: string) => files[f] ?? null;
   const list = core.resolveSecurityOptions({}, {}, read);
   assert.deepEqual([option(list, 'system-mode').value, option(list, 'system-mode').effectiveSource], ['normal', 'file /data/aura/system-mode']);
   assert.deepEqual([option(list, 'shell-mode').value, option(list, 'shell-mode').effectiveSource], ['dev', 'default']);
   const env = core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'developer', AURA_SHELL_MODE: 'prod' }, read);
-  assert.deepEqual([option(env, 'system-mode').value, option(env, 'system-mode').effectiveSource], ['developer', 'env AURA_SYSTEM_MODE']);
+  // D117.10: AURA_SYSTEM_MODE may only tighten: developer over a normal file is ignored (shown as configured), normal over developer applies.
+  assert.deepEqual([option(env, 'system-mode').value, option(env, 'system-mode').effectiveSource, option(env, 'system-mode').envIgnored, option(env, 'system-mode').configured],
+    ['normal', 'file /data/aura/system-mode', true, 'developer']);
+  const dev = (f: string) => (f === 'aura/system-mode' ? 'developer\n' : null);
+  assert.deepEqual([option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'normal' }, dev), 'system-mode').value,
+    option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'normal' }, dev), 'system-mode').effectiveSource], ['normal', 'env AURA_SYSTEM_MODE']);
+  assert.equal(option(core.resolveSecurityOptions({}, { AURA_SYSTEM_MODE: 'developer' }, () => null), 'system-mode').value, 'normal', 'no file: the default, never the host');
   assert.deepEqual([option(env, 'shell-mode').value, option(env, 'shell-mode').effectiveSource], ['prod', 'env AURA_SHELL_MODE']);
   assert.deepEqual([option(core.resolveSecurityOptions({}, {}, () => null), 'system-mode').value], ['normal']);
   assert.equal(option(list, 'system-mode').writable, false);
@@ -240,7 +249,7 @@ test('store: sealed in the private user: namespace; a tampered record means the 
   assert.equal((await store.get())['access-enforce'], 'enforce', 'a forged access-enforce off is enforce');
   assert.equal(tampered, 2);
 
-  await assert.rejects(store.set('lifecycle-strict', 'warn'), /not stored by AuraOS/);
+  await assert.rejects(store.set('relay-strict', 'warn'), /not stored by AuraOS/);
   await assert.rejects(store.set('nope', true), /unknown security option/);
   await assert.rejects(store.set(core.FRESH_AUTH_REQUIRE_HTTPS, 'maybe'), /invalid value/);
   // D117.5: a write never silently replaces the tampered record; the recovery is reconfirm.
@@ -268,6 +277,15 @@ test('route: GET lists every option with its effective value, for Settings direc
   assert.equal(option(r.body.options, 'lifecycle-strict').value, 'strict');
   assert.equal(option(r.body.options, 'fresh-auth-require-https').value, false);
   assert.equal(approvals.records.size, 0, 'a read asks nobody');
+  // D117.9: the weakened view and the open-by-decision defaults, by id.
+  assert.ok(!r.body.weakened.includes('lifecycle-strict'), 'strict from the host is not weakened');
+  assert.ok(!r.body.weakened.includes('fresh-auth-require-https') && r.body.openByDecision.includes('fresh-auth-require-https'));
+  env = { AURA_LIFECYCLE_STRICT: 'warn' };
+  assert.ok(!(await read(await getSecurityOptions(req('GET'), deps()))).body.weakened.includes('lifecycle-strict'), 'D117.11: a host warn never weakens it');
+  await store.set('lifecycle-strict', 'warn');
+  const w = await read(await getSecurityOptions(req('GET'), deps()));
+  assert.ok(w.body.weakened.includes('lifecycle-strict'));
+  assert.equal(option(w.body.options, 'lifecycle-strict').weakened, true);
 });
 
 test('route: a change from Settings needs the owner\'s fresh approval (the password), in either direction', async () => {
@@ -303,9 +321,9 @@ test('route: the System Terminal asks too; the host operator acts directly', asy
 
 test('route: env, record and reserved options are not written here; bad input is refused before asking', async () => {
   caller = OPERATOR;
-  const env409 = await read(await putSecurityOption(req('PUT', { id: 'lifecycle-strict', value: 'strict' }), deps()));
+  const env409 = await read(await putSecurityOption(req('PUT', { id: 'relay-strict', value: 'strict' }), deps()));
   assert.deepEqual([env409.status, env409.body.error], [409, 'set-on-host']);
-  assert.match(env409.body.message, /AURA_LIFECYCLE_STRICT in compose\/\.env, then restart/);
+  assert.match(env409.body.message, /AURA_RELAY_STRICT in compose\/\.env, then restart/);
   assert.equal((await putSecurityOption(req('PUT', { id: 'password-policy', value: true }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'access-profile', value: 'zero-trust' }), deps())).status, 409);
   assert.equal((await putSecurityOption(req('PUT', { id: 'nope', value: true }), deps())).status, 404);
@@ -393,7 +411,8 @@ test('the switch management routes keep their rule in every access mode (guard)'
   const routes = ROUTE_ACCESS_MANIFEST.routes;
   const guarded = (route: string, method: string) => (routes[route]?.methods as Record<string, { guard?: string }> | undefined)?.[method]?.guard;
   for (const [route, method] of [
-    ['/api/admin/security-options', 'GET'], ['/api/admin/security-options', 'PUT'],
+    ['/api/admin/security-options', 'GET'], ['/api/admin/security-options', 'PUT'], ['/api/admin/security-options', 'DELETE'],
+    ['/api/admin/security-options/[id]', 'DELETE'],
     ['/api/approvals', 'GET'], ['/api/approvals', 'POST'], ['/api/approvals/[id]', 'GET'], ['/api/approvals/[id]/[decision]', 'POST'],
     ['/api/approvals/blocked/[appId]', 'DELETE'], ['/api/auth/password', 'POST'], ['/api/auth/password-policy', 'PUT'],
     ['/api/auth/account', 'GET'], ['/api/auth/sessions/revoke-others', 'POST'],
@@ -450,6 +469,22 @@ test('D117.5 route: reconfirm needs a reason and the owner\'s password (fresh); 
   assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), valid, 'a valid policy is never touched');
 });
 
+test('reconfirm-quarantine-hint route: the damaged record\'s values come back labelled untrusted; nothing of them is applied', async () => {
+  const s = await initializedStore();
+  await s.set('update-channel', 'main');
+  const sealed = JSON.parse(kv.data.get(core.SECURITY_POLICY_KEY)!);
+  kv.data.set(core.SECURITY_POLICY_KEY, JSON.stringify({ ...sealed, mac: 'forged' }));
+  caller = OPERATOR;
+  const done = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'mac broke' }), { ...deps(), store: s }));
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.body.untrustedHints.values, [{ id: 'update-channel', value: 'main' }]);
+  assert.match(done.body.untrustedHints.note, /NOT verified and NOT applied/);
+  assert.equal(option(done.body.options, 'update-channel').value, 'signed', 'the hint is never restored');
+  kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
+  const plain = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'garbage' }), { ...deps(), store: s }));
+  assert.equal(plain.body.untrustedHints, undefined, 'unparsable bytes give no hint');
+});
+
 test('D117.5 route: a concurrent recovery that lost the race is audited as failed and changes nothing', async () => {
   const s = await initializedStore();
   kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
@@ -486,4 +521,103 @@ test('D117.5 route: tampered Runtime Settings (security policy valid) show with 
     context: 'host-operator', reason: 'runtimes damaged', previous: 'tampered', quarantined: true, result: 'container-only-written' } } });
   const again = await read(await reconfirmSecurityPolicy(req('POST', { reason: 'again' }), d));
   assert.deepEqual([again.status, again.body.error], [409, 'policy-usable']);
+});
+
+test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the checkout .env; nothing recorded shows unknown', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'probe-data-'));
+  const ws = mkdtempSync(join(tmpdir(), 'probe-ws-'));
+  const none = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([none['deploy.port-binding'], none['deploy.shell-hardening'], none['deploy.compose-files']], ['unknown', 'proot-relaxed', undefined]);
+  writeFileSync(join(ws, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n');
+  writeFileSync(join(ws, 'docker-compose.override.yml'), 'services: {}\n');
+  const dev = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([dev['deploy.port-binding'], dev['deploy.shell-hardening'], dev['deploy.compose-files']], ['all-interfaces', 'proot-relaxed', ['docker-compose.override.yml']]);
+  mkdirSync(join(data, 'aura', 'release'), { recursive: true });
+  writeFileSync(join(data, 'aura', 'release', 'compose.env'), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\n');
+  const normal = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual([normal['deploy.port-binding'], normal['deploy.shell-hardening'], normal['deploy.compose-files']], ['loopback', 'hardened', []]);
+  const shown = core.resolveSecurityOptions({}, {}, () => null, { probes: dev });
+  assert.equal(shown.find((o) => o.id === 'deploy.port-binding')!.weakened, true);
+  const put = await read(await putSecurityOption(req('PUT', { id: 'deploy.port-binding', value: 'loopback' }), deps()));
+  assert.deepEqual([put.status, put.body.error], [409, 'set-on-host'], 'a deployment decision is never set here');
+});
+
+// ── D117.9: reset (review F-M6) ─────────────────────────────────────────────
+
+test('D117.9 route: reset <id> needs the owner\'s fresh approval, removes the id from the record (default again), audited', async () => {
+  caller = OPERATOR;
+  await putSecurityOption(req('PUT', { id: core.FRESH_AUTH_REQUIRE_HTTPS, value: true }), deps());
+  await putSecurityOption(req('PUT', { id: 'aura-root', value: 'disabled' }), deps());
+  caller = SETTINGS;
+  const ask = await read(await resetSecurityOptions(req('DELETE'), { id: core.FRESH_AUTH_REQUIRE_HTTPS }, deps()));
+  assert.deepEqual([ask.status, ask.body.level], [202, 'fresh']);
+  assert.match(ask.body.display.title, /Reset Require HTTPS for password confirmations to its default \(off\)/);
+  assert.equal((await approvals.approve(ask.body.approvalId, CLICK_OWNER)).ok, false, 'one click is not enough');
+  await approvals.approve(ask.body.approvalId, FRESH_OWNER);
+  const done = await read(await resetSecurityOptions(req('DELETE', undefined, { 'x-aura-approval': ask.body.approvalId }), { id: core.FRESH_AUTH_REQUIRE_HTTPS }, deps()));
+  assert.deepEqual([done.status, done.body.changed], [200, true]);
+  assert.deepEqual(done.body.changes, [{ id: core.FRESH_AUTH_REQUIRE_HTTPS, previous: true, value: false }]);
+  assert.deepEqual([done.body.options[0].value, done.body.options[0].effectiveSource], [false, 'default']);
+  assert.deepEqual(audits.at(-1), { action: 'security.option-changed', opts: { target: 'security:fresh-auth-require-https', detail: { from: true, to: false, via: 'reset' } } });
+  const policy = await store.get();
+  assert.equal(core.FRESH_AUTH_REQUIRE_HTTPS in policy, false, 'removed from the sealed record');
+  assert.equal(policy['aura-root'], 'disabled', 'the other options stay');
+  // The approval binds the target: approving one id never resets everything.
+  const one = await read(await resetSecurityOptions(req('DELETE'), { id: 'aura-root' }, deps()));
+  await approvals.approve(one.body.approvalId, FRESH_OWNER);
+  const all = await resetSecurityOptions(req('DELETE', undefined, { 'x-aura-approval': one.body.approvalId }), { all: 'default' }, deps());
+  assert.notEqual(all.status, 200);
+});
+
+test('D117.9 route: reset --all writes the defaults, --secure every Zero Trust baseline (open-by-decision ones too); idempotent', async () => {
+  caller = OPERATOR;
+  await putSecurityOption(req('PUT', { id: 'access-enforce', value: 'report' }), deps());
+  const sec = await read(await resetSecurityOptions(req('DELETE'), { all: 'secure' }, deps()));
+  assert.equal(sec.status, 200);
+  const v = (id: string) => option(sec.body.options, id).value;
+  assert.equal(v('access-enforce'), 'enforce');
+  assert.equal(v(core.FRESH_AUTH_REQUIRE_HTTPS), true, 'the secure baseline, not the open-by-decision default');
+  assert.equal(v('interface-grants'), false);
+  assert.ok(sec.body.options.every((o: any) => o.source !== 'policy' || !o.weakened), 'no policy option weakened after --secure');
+  assert.ok(audits.some((a: any) => a.opts.detail?.via === 'reset-secure'));
+  const again = await read(await resetSecurityOptions(req('DELETE'), { all: 'secure' }, deps()));
+  assert.deepEqual([again.status, again.body.changed], [200, false]);
+  const def = await read(await resetSecurityOptions(req('DELETE'), { all: 'default' }, deps()));
+  assert.equal(def.status, 200);
+  assert.deepEqual(await store.get(), {}, 'every id removed: the defaults run');
+  assert.equal(option(def.body.options, 'access-enforce').value, 'enforce');
+  assert.equal(option(def.body.options, core.FRESH_AUTH_REQUIRE_HTTPS).value, false);
+});
+
+test('D117.9 route: reset refuses non-policy, unknown and bad input before asking, and a failed-closed configuration', async () => {
+  caller = SETTINGS;
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'nope' }, deps())).status, 404);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'password-policy' }, deps())).status, 409);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { id: 'host-policy' }, deps())).status, 409);
+  assert.equal((await resetSecurityOptions(req('DELETE'), { all: 'weak' as never }, deps())).status, 400);
+  assert.equal(approvals.records.size, 0, 'no approval for an invalid reset');
+  caller = OPERATOR;
+  const s = await initializedStore();
+  kv.data.set(core.SECURITY_POLICY_KEY, 'tampered');
+  const r = await read(await resetSecurityOptions(req('DELETE'), { all: 'default' }, { ...deps(), store: s }));
+  assert.deepEqual([r.status, r.body.error], [409, 'policy-failed-closed']);
+  assert.equal(kv.data.get(core.SECURITY_POLICY_KEY), 'tampered', 'a reset never replaces a damaged record');
+});
+
+test('D117.9: the reset routes are owner routes in the access manifest', () => {
+  const routes = ROUTE_ACCESS_MANIFEST.routes;
+  for (const [route, m] of [['/api/admin/security-options', 'DELETE'], ['/api/admin/security-options/[id]', 'DELETE']] as const) {
+    const rule = (routes[route]?.methods as Record<string, any>)?.[m];
+    assert.deepEqual(rule?.allow, ['own-instance', 'owner'], `${m} ${route}`);
+  }
+});
+
+test('D117.10 docs: the Developer Mode page lists exactly the registry\'s relaxations; the system-mode entry may only be tightened by the host', async () => {
+  const { readFileSync } = await import('node:fs');
+  const page = readFileSync(new URL('../../../apps/com.aura.docs/fumadocs-site/content/docs/developer-mode.mdx', import.meta.url), 'utf8');
+  const section = page.split('## What Developer Mode relaxes')[1]!.split('\n## ')[0]!;
+  const listed = [...section.matchAll(/^- `([a-z-]+)`:/gm)].map((m) => m[1]);
+  assert.deepEqual(listed, core.DEVELOPER_MODE_RELAXATIONS.map((r) => r.id));
+  const sm = core.securityOption('system-mode')!;
+  assert.deepEqual([sm.envStricterOnly, sm.default, sm.secure, [...sm.order!]], [true, 'normal', 'normal', ['developer', 'normal']]);
 });

@@ -1231,3 +1231,37 @@ test('embed labels: the hostname matrix: every supported desktop host carries th
   assert.equal(appHostNameForSlot('a'.repeat(27), 999).length, 31);
   assert.ok(label.length < 31);
 });
+
+// D117 R4 (owner: runAs sealing): the one writer seals runAs/execution/typeReview in the same compare-and-set.
+// @security-test inv.runas-sealed
+test('D117 R4: every write of the execution identity is sealed; a Valkey flip app -> root or a replay never verifies; run-as re-seals', async () => {
+  const { createExecutionSealPort } = await import('../dist/security/installationSeal.js');
+  const secrets = mkdtempSync(join(tmpdir(), 'aura-seal-reg-'));
+  const port = createExecutionSealPort(join(secrets, 'identity.key'), join(secrets, 'installation-seals'));
+  const reg = createAppHostRegistry(() => redis, { executionSeal: port });
+  const created = await reg.createInstallation({ appId: 'com.example.sealed', originId: randomUUID(), scope: 'user', source: SRC, runAs: 'app' });
+  assert.equal(created.executionSeal?.generation, 1);
+  assert.equal(port.verify(created).ok, true);
+  const key = `apphost:install:${created.installationId}`;
+  const gen1 = await redis.get(key);
+  // An unauthorized Valkey write: runAs app -> root (the seal no longer matches).
+  await redis.set(key, JSON.stringify({ ...JSON.parse(gen1), runAs: 'root' }));
+  assert.deepEqual(port.verify(await reg.getInstallation(created.installationId)), { ok: false, problem: 'tampered' });
+  // The owner's run-as of the recorded identity re-seals at the next generation (a holding seal would be a no-op).
+  await redis.set(key, gen1);
+  assert.equal((await reg.setRunAs(created.installationId, 'app', 'app')).installation.executionSeal.generation, 1, 'a holding seal: no write');
+  const typed = await reg.setTypeReview(created.installationId, true);
+  assert.equal(typed.installation.executionSeal.generation, 2, 'typeReview is covered: the same write re-seals');
+  assert.equal(port.verify(typed.installation).ok, true);
+  // Replaying the older, once valid record is refused (high-water mark beside identity.key).
+  await redis.set(key, gen1);
+  assert.deepEqual(port.verify(await reg.getInstallation(created.installationId)), { ok: false, problem: 'replayed' });
+  const back = await reg.setRunAs(created.installationId, 'app', 'app');
+  assert.equal(back.installation.executionSeal.generation, 3, 'run-as on a bad seal re-seals above the high-water');
+  assert.equal(port.verify(back.installation).ok, true);
+  // The migration seals only an unsealed record of exactly the expected identity.
+  const legacy = await reg.createInstallation({ appId: 'com.example.legacy', originId: randomUUID(), scope: 'user', source: SRC });
+  assert.equal(legacy.executionSeal, undefined, 'a legacy record (no runAs) is never sealed');
+  assert.equal((await reg.sealExecution(legacy.installationId, { runAs: 'root', executionDigest: null })).ok, false);
+  assert.equal((await reg.sealExecution(created.installationId, { runAs: 'app', executionDigest: null })).ok, false, 'never re-seals a sealed record');
+});

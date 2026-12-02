@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   KNOWN_LEGACY_HEALTH_APPS, checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders,
-  lifecycleStatusRefusal, lifecycleStrictMode, newLifecycleToken, resetLifecycleStrictModeForTests,
+  lifecycleStatusRefusal, lifecycleStrictMode, newLifecycleToken, resetLifecycleStrictModeForTests, setLifecycleStrictMode,
 } from '../dist/app-manager/lifecycleGate.js';
 import { ProotRunner, listenerOwnership } from '../dist/app-manager/ProotRunner.js';
 import { inspectSpawned } from '../dist/app-manager/ContainerRunner.js';
@@ -70,13 +70,17 @@ test('healthIdentityRefusal: partial and mismatch fail in every mode; legacy onl
   assert.equal(KNOWN_LEGACY_HEALTH_APPS.size, 0);
 });
 
-test('lifecycleStrictMode: warn by default, strict on request, anything else warns', () => {
+test('lifecycleStrictMode (D117.11): strict by default, the policy\'s value once handed in; the host never weakens it', () => {
   delete process.env.AURA_LIFECYCLE_STRICT; resetLifecycleStrictModeForTests();
-  assert.equal(lifecycleStrictMode(), 'warn');
-  process.env.AURA_LIFECYCLE_STRICT = 'strict'; resetLifecycleStrictModeForTests();
+  assert.equal(lifecycleStrictMode(), 'strict', 'before the policy is read: never weaker than what will run');
+  for (const raw of ['warn', 'enforce', 'strict']) {
+    process.env.AURA_LIFECYCLE_STRICT = raw; resetLifecycleStrictModeForTests();
+    assert.equal(lifecycleStrictMode(), 'strict', raw);
+  }
+  setLifecycleStrictMode('warn');
+  assert.equal(lifecycleStrictMode(), 'warn', 'a recorded warn (the composition root resolved it)');
+  setLifecycleStrictMode('strict');
   assert.equal(lifecycleStrictMode(), 'strict');
-  process.env.AURA_LIFECYCLE_STRICT = 'enforce'; resetLifecycleStrictModeForTests();
-  assert.equal(lifecycleStrictMode(), 'warn');
 });
 
 test('lifecycleStatusRefusal: strict needs identity and a 401; warn admits and reports', () => {
@@ -235,7 +239,7 @@ const unguarded = (body) => `require('http').createServer((q,s)=>{s.setHeader('c
 
 test('ProotRunner modes: an unguarded app passes warn (reported) and fails strict', async () => {
   for (const mode of ['warn', 'strict']) {
-    process.env.AURA_LIFECYCLE_STRICT = mode; resetLifecycleStrictModeForTests();
+    setLifecycleStrictMode(mode);
     const { runner, dataDir } = makeRunner();
     const id = `com.x.old-${mode}`;
     const dir = appDir({ 'server.js': unguarded({ ok: true, appId: id, instanceId: id }) }, 'node ./server.js');

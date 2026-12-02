@@ -68,6 +68,8 @@ export interface RunAsDeps {
   /** `ensureInstallation`: an app without its installation record is repaired, never answered "not ready". */
   mgr: Pick<Mgr, 'registry' | 'getAllInstances' | 'ensureInstallation'>;
   hosts: Pick<core.AppHostStore, 'setRunAs' | 'setRunAsMigration'>;
+  /** D117 R4: whether the record's execution seal holds (a missing or bad one makes run-as the owner's re-confirmation). */
+  sealHolds(installation: core.AppInstallation): boolean;
   /** The effective `app-root-execution` value (a read failure counts as refuse: fail closed). */
   rootPolicy(): Promise<core.AppRootExecutionPolicy>;
   migration: RunAsMigrationDeps;
@@ -82,6 +84,7 @@ export function liveRunAsDeps(): RunAsDeps {
     audit: (actor, action, opts) => auditOwner(actor, action, opts),
     mgr,
     hosts: core.getAppHostServices().registry,
+    sealHolds: (i) => core.installationSealPort().verify(i).ok,
     rootPolicy: async () => {
       try {
         const store = core.getAuthServices().securityPolicy;
@@ -166,8 +169,10 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
   if (approve && await deps.rootPolicy() !== 'approve') {
     return json({ error: 'root-execution-refused', message: `root execution is turned off on this AuraOS (security option ${core.APP_ROOT_EXECUTION_OPTION} = refuse)` }, 403);
   }
-  const unchanged = before === runAs && inst.runAs !== undefined && (!approve || inst.execution?.digest === approve);
-  if (unchanged) return json({ ok: true, changed: false, appId, installationId: inst.installationId, runAs });
+  const sameIdentity = before === runAs && inst.runAs !== undefined && (!approve || inst.execution?.digest === approve);
+  // D117 R4: the same identity with a missing, tampered or replayed seal is the owner's re-confirmation (it re-seals).
+  const reconfirm = sameIdentity && !deps.sealHolds(inst);
+  if (sameIdentity && !reconfirm) return json({ ok: true, changed: false, appId, installationId: inst.installationId, runAs });
   const running = deps.mgr.getAllInstances().filter((i) => i.appId === appId).length;
   const reason = approve ? requesterReason((m as { execution?: { reason?: string } }).execution?.reason) : undefined;
   const execution: core.ExecutionApproval | undefined = approve ? { runAs: 'root', digest: approve, approvedAt: Date.now(), via: 'admin.run-as' } : undefined;
@@ -177,7 +182,8 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
       why: 'Its processes run as root inside their container. Still no capabilities, no Docker socket and no host access.',
     }],
   } : {};
-  const title = runAs === 'app' ? `Run ${appId} as its own app identity (non-root)`
+  const title = reconfirm ? `Confirm ${appId}'s execution identity: ${runAs === 'app' ? 'its own app identity (non-root)' : 'root'}`
+    : runAs === 'app' ? `Run ${appId} as its own app identity (non-root)`
     : approve ? `Approve ${appId}'s request to run as root` : `Run ${appId} as root again`;
 
   // The uid stays root (a legacy root app's request approved): nothing to migrate.
@@ -186,7 +192,8 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
       action: 'admin.change', payload: { runAs: { appId, installationId: inst.installationId, runAs, ...(approve ? { execution: approve } : {}) } }, level: 'fresh',
       title,
       details: [
-        `Grants exactly its manifest's request (${approve}) to installation ${inst.installationId}; a changed request asks again.`,
+        ...(reconfirm ? [`Its recorded execution identity is not sealed or no longer verifies (a record from before R4, or changed outside AuraOS), so it does not start. Confirming seals ${runAs} for installation ${inst.installationId}.`] : []),
+        ...(approve ? [`Grants exactly its manifest's request (${approve}) to installation ${inst.installationId}; a changed request asks again.`] : []),
         running ? `Applies to its next start: ${running} running instance(s) keep their identity until restarted.` : 'Applies to its next start.',
       ],
       ...highRisk,
@@ -195,7 +202,8 @@ export async function postRunAs(ctx: Ctx, deps: RunAsDeps = liveRunAsDeps()): Pr
     if (actor instanceof Response) return actor;
     const r = await deps.hosts.setRunAs(inst.installationId, runAs, before, execution);
     if (!r.ok) return json({ error: 'conflict', message: 'The installation record changed meanwhile. Try again.' }, 409);
-    await deps.audit(actor, core.RUN_AS_AUDIT_ACTIONS.changed, { target: `installation:${inst.installationId}`, detail: { appId, from: before, to: runAs } });
+    await deps.audit(actor, reconfirm ? core.EXECUTION_SEAL_AUDIT_ACTIONS.sealed : core.RUN_AS_AUDIT_ACTIONS.changed,
+      { target: `installation:${inst.installationId}`, detail: { appId, from: before, to: runAs, ...(reconfirm ? { source: 'owner-run-as' } : {}) } });
     if (approve) {
       await deps.audit(actor, core.EXECUTION_AUDIT_ACTIONS.approved, {
         target: `installation:${inst.installationId}`, detail: { appId, runAs: 'root', digest: approve, via: 'admin.run-as' },

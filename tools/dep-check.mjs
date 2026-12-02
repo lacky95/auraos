@@ -41,6 +41,7 @@ const RULES = {
   'foundation-leaf': 'Foundation modules of @aura/core (sector map in packages/core/AGENTS.md) import no other sector at runtime, except the barrel (src/index.ts) and the composition root (src/system/bootstrap.ts and src/system/compose.ts).',
   'kernel-presentation': 'Kernel sectors never import presentation-contract modules (theme, layout, keymap) at runtime.',
   'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts, requirements.ts and ownership.ts; the system app ids; the contract majors, contract/types.ts; D108: config/schema.ts, types/setupManifest.ts, setup/contracts.ts) import no other core module at runtime except another declared leaf, so any module may depend on them without a cycle (D97, 5b).',
+  'security-registry-leaf': 'The Central Security Registry (core/src/security/options.ts, D117.9) imports at runtime only Node built-ins, the modules\' keys.ts files and the security contract leaf (security/contracts.ts): it stays plain data that tools (pnpm security, the docs, diagnose) load without the kernel.',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
   'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96): AuraOS works whether or not any AI agent product exists; no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/), and no directory exemption: moving product logic into another core package, adapter or layer is no fix. Comments and the repo AGENTS.md/CLAUDE.md convention do not count. A baselined entry cites its D96 finding ID.',
   'core-deep-import': 'A cross-module import inside @aura/core targets the other module\'s declared contract: its index.ts, a leaf contract file (types.ts, contracts.ts, keys.ts, ari.ts) or a declared contract leaf; Foundation is imported directly (D97 A1, Phase 7).',
@@ -415,6 +416,14 @@ for (const e of coreRuntime) {
   if (!CONTRACT_LEAVES.has(e.from) || CONTRACT_LEAVES.has(e.to) || isKeysFile(e.to)) continue;
   const a = files.get(e.from).module, b = files.get(e.to).module;
   if (a !== b) add('contract-leaf', `${e.from} -> ${e.to}`, { from: e.from, line: e.line, detail: `${e.from} is a contract leaf; it imports ${b} at runtime` });
+}
+
+// ── security-registry-leaf (D117.9): the registry stays loadable on its own ─────
+const REGISTRY = 'core/src/security/options.ts';
+const REGISTRY_IMPORTS = new Set(['core/src/security/contracts.ts']);
+for (const e of coreRuntime) {
+  if (e.from !== REGISTRY || REGISTRY_IMPORTS.has(e.to) || isKeysFile(e.to)) continue;
+  add('security-registry-leaf', `${e.from} -> ${e.to}`, { from: e.from, line: e.line, detail: `the registry imports ${e.to} at runtime (only keys.ts and security/contracts.ts)` });
 }
 
 // ── runtime-no-bus (D93 G1; 5b-2 D, the import half of the ARI boundary) ─────────

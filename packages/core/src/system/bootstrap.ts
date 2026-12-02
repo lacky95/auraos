@@ -42,6 +42,8 @@ import { getAppManager, initAppManager, type AppManager } from '../app-manager/A
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
 import { getAuthServices, retireSharedAdminCredential } from '../auth/services.js';
 import { getAppHostServices } from '../app-hosts/services.js';
+import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
+import { rekeyExecutionSeal } from '../security/installationSeal.js';
 import { getNotificationService } from '../notifications/NotificationService.js';
 import { ContextStore } from '../context/ContextStore.js';
 import { VolumeStore } from '../context/VolumeStore.js';
@@ -572,6 +574,8 @@ export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DI
       'app-config': await new SetupConfigStore({ identityKeyFile, redis: r }).rekey(nextIdentity),
       // D117 (R3): the last validated infrastructure render (infra-proxy's fail-closed source) is MAC'd with identity.key too.
       'infra-validated': tally(await infraValidatedRecord({ identityKeyFile, redis: r }).rekey(nextIdentity)),
+      // D117.13 (R4): every installation's execution seal, else every app start is refused after the rekey.
+      'installation-execution': await createAppHostRegistry(r).rewriteExecutionSeals((rec) => rekeyExecutionSeal(identityKeyFile, nextIdentity, rec)),
     };
     const sealed = await resealContextValues(redis, currentMaster, nextMaster);
     context = { resealed: sealed.resealed, unopened: sealed.unopened };

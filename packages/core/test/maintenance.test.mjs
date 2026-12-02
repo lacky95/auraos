@@ -170,8 +170,9 @@ const APP_SERVER = `
 const http = require('http');
 const port = Number(process.env.APP_PORT), token = process.env.AURA_LIFECYCLE_TOKEN;
 http.createServer((req, res) => {
-  if (req.url === '/api/lifecycle/health') { res.end(JSON.stringify({ ok: true, appId: process.env.APP_ID, instanceId: process.env.APP_INSTANCE_ID })); return; }
+  // A compliant app (D117.11: lifecycle-strict is strict by default): every lifecycle route, health too, checks the token.
   if (req.headers['x-aura-lifecycle'] !== token) { res.statusCode = 401; res.end('{}'); return; }
+  if (req.url === '/api/lifecycle/health') { res.end(JSON.stringify({ ok: true, appId: process.env.APP_ID, instanceId: process.env.APP_INSTANCE_ID })); return; }
   if (req.url === '/api/lifecycle/onUpdate') {
     let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => res.end(JSON.stringify({ got: JSON.parse(b), reason: req.headers['x-aura-maintenance'] })));
     return;

@@ -15,6 +15,7 @@
  *
  * dep-check:ports ExecutionContexts RunAsOwnership SessionPorts SessionLifecyclePort SessionCatalogPort
  */
+import type { ExecutionSealPort } from '../security/installationSeal.js';
 import type { AppRunAsMigration } from '../app-hosts/contracts.js';
 import type { SessionCaller, SessionContext } from './ExecBridge.js';
 import type { InstanceLifecycle, InstanceLookupPort } from '../app-manager/lifecycle-types.js';
@@ -89,6 +90,11 @@ export interface SessionPorts {
   context: GrantedContextDeps;
   /** The same subset AppManager takes today (`KernelAuthServices`). */
   auth: () => Pick<AuthServices, 'grants' | 'identity' | 'users' | 'audit' | 'securityPolicy'>;
+  /**
+   * D117 R4 (owner: runAs sealing): the execution seal check of an installation record
+   * (security/installationSeal.ts). The composition root always passes it; absent only in tests.
+   */
+  executionSeal?: Pick<ExecutionSealPort, 'verify'>;
 }
 
 /**

@@ -82,6 +82,8 @@ const { newLifecycleToken } = await import('../dist/app-manager/lifecycleGate.js
 const { masterKeyFile } = await import('../dist/context/seal.js');
 const { nextIdentityKeyFile } = await import('../dist/auth/identityKey.js');
 const { infraValidatedRecord } = await import('../dist/infra/validated.js');
+const { createExecutionSealPort } = await import('../dist/security/installationSeal.js');
+const { createAppHostRegistry } = await import('../dist/app-hosts/AppHostRegistry.js');
 const {
   reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
   POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim, failClosedPolicy,
@@ -157,6 +159,10 @@ async function makeOriginal() {
   const master = masterOf(dir);
   await kv.redis.set('context:system:API_TOKEN', JSON.stringify({ value: { kind: 'secret', sealed: seal('system-secret', master), inject: ['env'] }, updatedAt: 1 }));
   await kv.redis.set('context:user:default:GH_TOKEN', JSON.stringify({ value: { kind: 'secret', sealed: seal('vault-secret', master), inject: [], credential: { createdAt: 1, updatedAt: 1, consumers: {} } }, updatedAt: 1 }));
+  // D117.13 (R4): an installation's execution seal is MAC'd with identity.key too.
+  const sealPort = createExecutionSealPort(defaultIdentityKeyFile(dir), join(dir, 'aura', 'secrets', 'installation-seals'));
+  await createAppHostRegistry(kv.r, { executionSeal: sealPort })
+    .createInstallation({ appId: 'org.example.sealed', originId: null, scope: 'user', source: { kind: 'oci', ref: 'x' }, runAs: 'app' });
   await kv.close();
   const tokens = new InstanceTokens(instanceTokenKeyFile(dir));
   out.instance = tokens.mint(INST);
@@ -186,6 +192,7 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
   assert.deepEqual(report.remac['app-config'], { rekeyed: 2, unverified: 0 });
   assert.deepEqual(report.remac['runtime-policy'], { rekeyed: 0, unverified: 0 }, 'none stored');
   assert.deepEqual(report.remac['infra-validated'], { rekeyed: 1, unverified: 0 });
+  assert.deepEqual(report.remac['installation-execution'], { rekeyed: 1, unverified: 0 }, 'D117.13: no app start is refused after the rekey');
   assert.deepEqual(report.context, { resealed: 2, unopened: 0 });
   assert.deepEqual(report.invalidated, {
     'login-sessions': 1, 'client-sessions': 1, 'api-keys': 1, 'approvals-in-flight': 1, 'setup-tickets': 1, 'lifecycle-tokens': 1,
@@ -260,8 +267,10 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
     assert.deepEqual(await B.policy.get(), { [orig.policy.id]: orig.policy.value });
     const withOrigKey = storesOf(copy, b, defaultIdentityKeyFile(orig.dir));
     assert.equal(await withOrigKey.users.getUser('default'), null);
-    // D117.5 (R3): a record that does not verify reads as the fail-closed policy, never as the original's values.
+    // D117.5 (Q3): a record that fails its MAC under the original's key is tampered: the fail-closed values, never the defaults.
     assert.deepEqual(await withOrigKey.policy.get(), failClosedPolicy());
+    assert.equal((await withOrigKey.policy.state()).state, 'tampered');
+    assert.equal((await B.policy.state()).state, 'ok', 'D117.13: re-sealed for the copy, no revert to defaults or fail-closed');
     assert.deepEqual(Object.keys(await B.caps.list()), ['mynano']);
     assert.deepEqual(Object.keys(await withOrigKey.caps.list()), []);
     for (const ref of [SETUP_REF, SETUP_USER_REF]) {

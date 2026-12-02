@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { LIFECYCLE_TOKEN_HEADER } from '../types/hostRules.js';
-import { securityEnvValue } from '../security/options.js';
+import { securityEnvValue, securityPolicyValue } from '../security/options.js';
 
 /**
  * The kernel side of the lifecycle token and the health identity check,
@@ -15,24 +15,29 @@ import { securityEnvValue } from '../security/options.js';
  *   • Health identity: the `{ appId, instanceId }` a health answer claims.
  *   • Runtime check: after ready, one health probe with a deliberately wrong
  *     token. Evidence for the health endpoint's guard only.
- *   • Mode: `AURA_LIFECYCLE_STRICT=warn|strict` (default `warn`).
+ *   • Mode: the `lifecycle-strict` security option (D117.11: a policy option,
+ *     default `strict`; AURA_LIFECYCLE_STRICT on the host may only tighten it).
  */
 
 export type LifecycleStrictMode = 'warn' | 'strict';
 
-let cachedMode: LifecycleStrictMode | null = null;
+/** The value the composition root resolved from the sealed policy (system/compose.ts), or null before it did. */
+let policyMode: LifecycleStrictMode | null = null;
 
-/** The mode, read once from `AURA_LIFECYCLE_STRICT` (anything else is `warn`). */
+/**
+ * D117.11: the composition root hands in the resolved `lifecycle-strict` (the sealed policy
+ * record, the host value only stricter, failed closed = strict) at boot and after every change.
+ */
+export function setLifecycleStrictMode(mode: LifecycleStrictMode | null): void { policyMode = mode; }
+
+/**
+ * The mode a start applies. Before the composition root read the policy: the registry default
+ * with the host value (only stricter), which is `strict`: never weaker than what will run.
+ */
 export function lifecycleStrictMode(): LifecycleStrictMode {
-  if (cachedMode) return cachedMode;
-  const raw = (process.env['AURA_LIFECYCLE_STRICT'] ?? '').trim().toLowerCase();
-  if (raw && raw !== 'warn' && raw !== 'strict') {
-    console.warn(`[lifecycle] AURA_LIFECYCLE_STRICT=${raw} is not warn|strict; using warn`);
-  }
-  // The security options registry (D64) parses it, so the list shows what runs.
   // @security-control lifecycle-strict
-  cachedMode = securityEnvValue('lifecycle-strict') === 'strict' ? 'strict' : 'warn';
-  return cachedMode;
+  if (policyMode) return policyMode;
+  return securityPolicyValue({}, 'lifecycle-strict') === 'warn' ? 'warn' : 'strict';
 }
 
 /**
@@ -52,8 +57,8 @@ export function relayStrictEnv(env: Record<string, string | undefined> = process
   return { AURA_RELAY_STRICT: relayStrictMode(env) };
 }
 
-/** Tests only: forget the cached mode so the next read sees the env again. */
-export function resetLifecycleStrictModeForTests(): void { cachedMode = null; }
+/** Tests only: forget the policy's mode (the default applies again). */
+export function resetLifecycleStrictModeForTests(): void { policyMode = null; }
 
 /**
  * Apps whose health answer carries no identity and that `warn` still admits.
@@ -177,7 +182,7 @@ export function lifecycleStatusRefusal(instanceId: string, status: LifecycleStat
     status.guard === 'accepted-wrong-token' ? 'app does not check the lifecycle token (health accepted a wrong token)'
       : status.guard === 'inconclusive' ? 'lifecycle token check inconclusive (health with a wrong token gave no 401)' : null,
   ].filter(Boolean).join('; ');
-  if (mode === 'strict') return `${instanceId}: ${what} (AURA_LIFECYCLE_STRICT=strict) — ${status.identity !== 'match' ? HEALTH_IDENTITY_HINT : LIFECYCLE_GUARD_HINT}`;
+  if (mode === 'strict') return `${instanceId}: ${what} (lifecycle-strict: strict) — ${status.identity !== 'match' ? HEALTH_IDENTITY_HINT : LIFECYCLE_GUARD_HINT}`;
   console.warn(`[lifecycle] ${instanceId}: ${what} — admitted in warn mode`);
   return null;
 }

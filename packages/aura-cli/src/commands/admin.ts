@@ -383,6 +383,7 @@ interface SecurityOptionDto {
   id: string; title: string; description: string; type: string; values?: string[];
   default: unknown; value: unknown; source: string; effectiveSource: string; env?: string;
   writable: boolean; restartRequired: boolean; phase: string; invalidEnv?: boolean; envIgnored?: boolean;
+  weakened?: boolean; configured?: unknown;
 }
 
 const showValue = (v: unknown): string =>
@@ -404,8 +405,11 @@ function registerAdminSecurity(admin: Command): void {
     .alias('options')
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
-    .action(async (opts: { output?: string }) => {
-      const { options, policy, runtimes } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string } }>('/api/admin/security-options');
+    .option('--weakened', 'only the options weaker than their secure baseline (D117.9); open-by-decision defaults are listed after them')
+    .action(async (opts: { output?: string; weakened?: boolean }) => {
+      const r = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string }; openByDecision?: string[] }>('/api/admin/security-options');
+      const { policy, runtimes } = r;
+      const options = opts.weakened ? r.options.filter((o) => o.weakened) : r.options;
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
       // D117.5: a failed-closed configuration says so first, with its recovery.
       if (policy?.recovery) warn(policy.recovery);
@@ -415,11 +419,16 @@ function registerAdminSecurity(admin: Command): void {
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
           : o.envIgnored ? color.yellow(`${showValue(o.value)} (${o.env} ignored: may only make it stricter)`)
           : o.id === 'access-enforce' && o.value !== 'enforce' ? color.red(`${showValue(o.value)} (NOT ENFORCED)`)
+          : o.weakened ? color.yellow(`${showValue(o.value)} (weakened)`)
           : showValue(o.value),
         SOURCE: o.effectiveSource,
-        SET: o.writable ? 'aura admin security set' : o.source === 'file' ? color.dim('own setting') : o.env ? `${o.env} on the host` : o.source === 'reserved' ? color.dim('not yet available') : color.dim('own setting'),
+        SET: o.writable ? 'aura admin security set' : o.source === 'deployment' ? color.dim('install/deploy (host)') : o.source === 'file' ? color.dim('own setting') : o.env ? `${o.env} on the host` : o.source === 'reserved' ? color.dim('not yet available') : color.dim('own setting'),
         TITLE: o.title,
       }))));
+      if (opts.weakened) {
+        if (!options.length) info('no option is weaker than its secure baseline');
+        if (r.openByDecision?.length) info(color.dim(`open by an owner decision (listed, not weakened): ${r.openByDecision.join(', ')}`));
+      }
     });
 
   security
@@ -433,11 +442,26 @@ function registerAdminSecurity(admin: Command): void {
     });
 
   security
+    .command('reset [id]')
+    .description('Reset a security option to its default (removed from the security configuration), every option with --all, or set every option to its secure baseline with --secure (D117.9). Needs the owner\'s password, or run it on the host. Audited per option.')
+    .option('--all', 'every security option back to its default')
+    .option('--secure', 'every security option at its secure (Zero Trust) baseline, open-by-decision ones too')
+    .action(async (id: string | undefined, opts: { all?: boolean; secure?: boolean }) => {
+      const forms = [id !== undefined, !!opts.all, !!opts.secure].filter(Boolean).length;
+      if (forms !== 1) fail('name exactly one of: <id>, --all, --secure');
+      const r = await api.del<{ changed: boolean; changes: Array<{ id: string; previous: unknown; value: unknown }> }>(id !== undefined
+        ? `/api/admin/security-options/${encodeURIComponent(id)}`
+        : `/api/admin/security-options?to=${opts.secure ? 'secure' : 'default'}`);
+      if (!r.changed) { info(id !== undefined ? `${id} is already at its default` : 'nothing changed'); return; }
+      for (const c of r.changes) ok(`${color.bold(c.id)}: ${showValue(c.previous)} → ${showValue(c.value)}`);
+    });
+
+  security
     .command('reconfirm')
     .description('Recovery only (D117.5): when the security configuration or the Runtime Settings are missing, tampered or unreadable, keep the damaged record for review and write the fail-closed values. Never changes a valid configuration. Needs the owner\'s password, or the host operator on the host.')
     .requiredOption('--reason <text>', 'why (audited with the recovery)')
     .action(async (opts: { reason: string }) => {
-      let r: { ok: boolean; previous: string; runtimes?: { previous: string } };
+      let r: { ok: boolean; previous: string; runtimes?: { previous: string }; untrustedHints?: { note: string; values: Array<{ id: string; value: unknown }> } };
       try {
         r = await api.post('/api/admin/security-options/reconfirm', { reason: opts.reason });
       } catch (err) {
@@ -450,6 +474,11 @@ function registerAdminSecurity(admin: Command): void {
       }
       ok(`security configuration reconfirmed (was ${r.previous}${r.runtimes ? `; Runtime Settings were ${r.runtimes.previous}` : ''}); the damaged record is kept for review`);
       warn('Set any permissive option again on purpose: aura admin security set <id> <value> (aura runtime for runtimes).');
+      // reconfirm-quarantine-hint: the damaged record's values, untrusted, never restored automatically.
+      if (r.untrustedHints?.values.length) {
+        warn(`UNTRUSTED hint: ${r.untrustedHints.note}`);
+        for (const h of r.untrustedHints.values) info(`  ${color.yellow('untrusted')} ${h.id} = ${showValue(h.value)}   (aura admin security set ${h.id} ${showValue(h.value)})`);
+      }
     });
 }
 

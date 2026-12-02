@@ -37,6 +37,11 @@ interface ModeState {
   release?: ReleaseView | null;
   workspaceMounts?: Array<{ instanceId: string; containerPath: string }>;
   tree?: Tree;
+  /** D117.10: AURA_SYSTEM_MODE set but not applied (it may only tighten). Older shells send neither field below. */
+  envIgnored?: boolean;
+  /** D117.10: what Developer Mode relaxes (the only relaxations) and what it never touches. */
+  relaxations?: Array<{ id: string; what: string }>;
+  keeps?: string[];
 }
 export interface ReleaseView {
   id: string; commit: string | null; version: string | null; channel: string | null;
@@ -91,7 +96,7 @@ export const SYSTEM_CHANGES = 'aura system patch start | save | activate (D68): 
 async function show(): Promise<void> {
   const s = await api.get<ModeState>(`${ROUTE}?tree=1`);
   const enforced = s.normalEnforced && s.release;
-  console.log(`mode:       ${s.mode === 'developer' ? color.yellow('developer') : color.green('normal')}${enforced ? ` (${releaseLine(s.release!)})` : s.env ? color.dim(' (AURA_SYSTEM_MODE on the container)') : s.configured ? '' : color.dim(' (default)')}`);
+  console.log(`mode:       ${s.mode === 'developer' ? color.yellow('developer') : color.green('normal')}${enforced ? ` (${releaseLine(s.release!)})` : s.envIgnored ? color.dim(` (AURA_SYSTEM_MODE=${s.env} ignored: it may only make it stricter)`) : s.env && s.mode === s.env && s.configured !== s.env ? color.dim(' (AURA_SYSTEM_MODE on the container)') : s.configured ? '' : color.dim(' (default)')}`);
   if (enforced) {
     console.log(`release:    ${provenanceLine(s.release!)}`);
     console.log(`changes:    ${SYSTEM_CHANGES}`);
@@ -99,6 +104,12 @@ async function show(): Promise<void> {
   }
   if (s.mode === 'normal') {
     console.log(color.dim('            Normal mode is recorded only: this install runs from its /workspace checkout (the Developer layout).'));
+  }
+  if (s.mode === 'developer' && s.relaxations?.length) {
+    // D117.10 (Q13): Developer Mode relaxes only these; everything else holds as in Normal mode.
+    console.log('relaxes:');
+    for (const r of s.relaxations) console.log(`  - ${r.what}`);
+    if (s.keeps?.length) console.log(color.dim(`unchanged:  ${s.keeps.join('; ')}`));
   }
   for (const m of s.workspaceMounts ?? []) console.log(`  workspace mount: ${m.instanceId} ${color.dim(m.containerPath)} (read-write)`);
   if (s.tree) printTree(s.tree);

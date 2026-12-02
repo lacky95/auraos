@@ -19,16 +19,19 @@ import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
 import { refreshAccessPolicy } from './access/policyMode.ts';
+import { deploymentProbes } from './deploymentProbes.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
 
 export interface SecurityOptionsDeps {
   ownerAction(ctx: Ctx, req: Parameters<typeof ownerAction>[1]): Promise<OwnerActor | Response>;
-  store: Pick<core.SecurityPolicyStore, 'get' | 'set' | 'state' | 'reconfirm'>;
+  store: Pick<core.SecurityPolicyStore, 'get' | 'set' | 'state' | 'reconfirm' | 'reset'>;
   audit(actor: OwnerActor, action: string, opts: Parameters<typeof auditOwner>[2]): Promise<void>;
   env: Record<string, string | undefined>;
   /** After a change: apply it to the next request (access-enforce, lib/access/policyMode.ts). */
   applied?(): Promise<void>;
+  /** D117.9: the `deploy.*` entries' values (lib/deploymentProbes.ts); absent: shown as unknown. */
+  probes?(): Promise<Record<string, core.SecurityOptionValue>>;
   /** D117.5: the Runtime Settings record, recovered by the same reconfirm (container only while failed closed). */
   runtimes?: Pick<core.RuntimeSettingsStore, 'read' | 'reconfirm'>;
 }
@@ -41,6 +44,7 @@ export function liveSecurityOptionsDeps(): SecurityOptionsDeps {
     env: process.env,
     applied: () => refreshAccessPolicy({ force: true }),
     runtimes: core.getAppManager().runtimeSettings,
+    probes: () => deploymentProbes(),
   };
 }
 
@@ -75,8 +79,13 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
   if (actor instanceof Response) return actor;
   const read = await deps.store.state();
   const rt = await runtimesState(deps);
+  const probes = await deps.probes?.().catch(() => ({})) ?? {};
+  const options = resolved(read, deps.env, probes);
   return json({
-    options: resolved(read, deps.env),
+    options,
+    // D117.9: the weakened view (weaker than `secure`), and the defaults kept open by an owner decision (listed, not weakened).
+    weakened: options.filter((o) => o.weakened).map((o) => o.id),
+    openByDecision: options.filter((o) => o.openByDecision && !o.weakened).map((o) => o.id),
     // D117.5: where the policy stands; anything failed closed is shown with its recovery.
     policy: { state: read.state, initialized: read.initialized,
       ...(core.isPolicyFailedClosed(read.state) ? { recovery: POLICY_RECOVERY(read.state) } : {}) },
@@ -84,9 +93,9 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
   });
 }
 
-const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>) =>
+const resolved = (read: core.SecurityPolicyRead, env: Record<string, string | undefined>, probes: Record<string, core.SecurityOptionValue> = {}) =>
   core.resolveSecurityOptions(read.policy, env, undefined,
-    core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {});
+    { probes, ...(core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {}) });
 
 /** D117.5 (RQ2): what to do while the security configuration is failed closed. */
 export const POLICY_RECOVERY = (state: string) =>
@@ -193,10 +202,88 @@ export async function reconfirmSecurityPolicy(ctx: Ctx, deps: SecurityOptionsDep
   return json({
     ok: true, previous: result?.previous ?? read.state, options: resolved(await deps.store.state(), deps.env),
     ...(runtimes ? { runtimes } : {}),
+    // Backlog reconfirm-quarantine-hint: what the damaged record named, UNTRUSTED (its MAC failed), for the
+    // owner's deliberate re-set; never restored here (D117 Q3/Q7).
+    ...(result?.untrustedHints?.length ? { untrustedHints: { note: UNTRUSTED_HINT_NOTE, values: result.untrustedHints } } : {}),
   });
 }
 
+/** The label every untrusted hint carries (route answer and CLI). */
+export const UNTRUSTED_HINT_NOTE = 'From the damaged record, which failed its integrity check: NOT verified and NOT applied. '
+  + 'Re-set a value only if you chose it yourself: aura admin security set <id> <value>.';
+
 const usable = () => json({ error: 'policy-usable', category: 'conflict', message: 'The security configuration is valid: there is nothing to reconfirm.' }, 409);
+
+/**
+ * D117.9 reset (review F-M6), the owner at `fresh` or the host operator:
+ *   DELETE /api/admin/security-options/<id>         one `policy` option back to its default
+ *   DELETE /api/admin/security-options?to=default   every `policy` option back to its default
+ *   DELETE /api/admin/security-options?to=secure    every `policy` option at its Zero Trust baseline
+ * The id is removed from the sealed record (the default runs again), or the `secure` value is
+ * written. Refused while the configuration is failed closed (`reconfirm` is the recovery, never a
+ * reset). Each changed option is audited like a `set` (`security.option-changed`, `via: reset`).
+ */
+const RESET_TARGETS: readonly string[] = ['default', 'secure'];
+
+export async function resetSecurityOptions(
+  ctx: Ctx, target: { id: string } | { all: 'default' | 'secure' }, deps: SecurityOptionsDeps = liveSecurityOptionsDeps(),
+): Promise<Response> {
+  let ids: string[] | 'all' = 'all';
+  let to: 'default' | 'secure' = 'default';
+  if ('id' in target) {
+    const option = core.securityOption(target.id);
+    if (!option) {
+      return json({ error: 'unknown-option', category: 'invalid-input', message: `There is no security option ${JSON.stringify(target.id)}.`,
+        hint: 'aura admin security lists every option and its id.' }, 404);
+    }
+    if (option.source !== 'policy') {
+      return json({ error: 'not-resettable', category: 'unsupported-operation', policy: option.id,
+        message: `${option.title} is not stored in the security configuration (${option.source}): there is nothing to reset here.` }, 409);
+    }
+    ids = [option.id];
+  } else {
+    if (!RESET_TARGETS.includes(target.all)) {
+      return json({ error: 'invalid-request', category: 'invalid-input', message: 'to must be default or secure.',
+        hint: 'aura admin security reset <id> | --all | --secure' }, 400);
+    }
+    to = target.all;
+  }
+  const policyIds = ids === 'all' ? core.POLICY_OPTION_IDS : ids;
+  const before = core.resolveSecurityOptions(await deps.store.get(), deps.env).filter((o) => policyIds.includes(o.id));
+  const title = ids !== 'all' ? `Reset ${before[0]!.title} to its default (${show(before[0]!.default)})`
+    : to === 'secure' ? 'Set every security option to its secure baseline' : 'Reset every security option to its default';
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', payload: { op: 'security.option-reset', ids, to }, level: 'fresh', title,
+    details: before.map((o) => {
+      const next = to === 'secure' && (typeof o.secure === 'boolean' || typeof o.secure === 'string') ? o.secure : o.default;
+      return `${o.id}: ${show(o.value)} → ${show(next)}`;
+    }),
+  });
+  if (actor instanceof Response) return actor;
+  let result: core.SecurityPolicyResetResult;
+  try { result = await deps.store.reset(ids, to); }
+  catch (err) {
+    if (err instanceof core.SecurityOptionError && err.code === 'policy-failed-closed') {
+      return json({ error: err.code, category: 'conflict',
+        message: 'The security configuration is failed closed (missing, tampered or unreadable): nothing is reset until it is reconfirmed.',
+        hint: 'aura admin security reconfirm (your password).' }, 409);
+    }
+    // The target was checked above; a store refusal names only its code (D105: no raw error text).
+    if (err instanceof core.SecurityOptionError) {
+      return json({ error: err.code, category: 'invalid-input', message: 'The security configuration refused this reset.', hint: 'aura admin security lists every option and its id.' }, 400);
+    }
+    throw err;
+  }
+  if (!result.ok) return json({ error: 'conflict', message: 'The security options changed meanwhile. Try again.' }, 409);
+  for (const c of result.changes) {
+    await deps.audit(actor, core.SECURITY_AUDIT_ACTIONS.optionChanged, {
+      target: `security:${c.id}`, detail: { from: c.previous, to: c.value, via: to === 'secure' ? 'reset-secure' : 'reset' },
+    });
+  }
+  if (result.changes.length) await deps.applied?.().catch(() => undefined);
+  const now = core.resolveSecurityOptions(await deps.store.get(), deps.env).filter((o) => policyIds.includes(o.id));
+  return json({ ok: true, changed: result.changes.length > 0, changes: result.changes, options: now });
+}
 
 export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = liveSecurityOptionsDeps()): Promise<Response> {
   let body: unknown;
@@ -206,6 +293,11 @@ export async function putSecurityOption(ctx: Ctx, deps: SecurityOptionsDeps = li
   if (!option) {
     return json({ error: 'unknown-option', category: 'invalid-input', message: `There is no security option ${JSON.stringify(id)}.`,
       hint: 'aura admin security lists every option and its id.' }, 404);
+  }
+  if (option.source === 'deployment') {
+    // D117.9: decided by the host operator at install or deploy time (install.sh, the checkout .env); shown, never set here.
+    return json({ error: 'set-on-host', category: 'unsupported-operation', policy: option.id,
+      message: `${option.title} is a deployment decision: chosen at install or deploy time on the host, shown here.` }, 409);
   }
   if (option.source === 'env') {
     return json({ error: 'set-on-host', message: `Set on the host: ${option.env} in compose/.env, then restart.` }, 409);

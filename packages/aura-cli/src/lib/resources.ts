@@ -268,7 +268,7 @@ const instances: ResourceDef<InstanceRow> = {
     { header: 'PID', value: (i) => i.pid?.toString() ?? '-', wide: true },
     { header: 'POOL', value: (i) => (i.inPool ? 'yes' : '-'), wide: true },
     // Lifecycle checks of this start: the health identity class and the
-    // runtime check of the health guard (AURA_LIFECYCLE_STRICT).
+    // runtime check of the health guard (the lifecycle-strict security option).
     { header: 'HEALTH-ID', value: (i) => i.lifecycle?.identity ?? '-', wide: true },
     { header: 'LC-GUARD', value: (i) => i.lifecycle?.guard ?? '-', wide: true },
     { header: 'UPTIME', value: (i) => uptime(i.startedAt) },
