@@ -66,7 +66,7 @@
 //   migrate-d121.mjs report   --data D --id J                         the acceptance report (written to the new volume)
 //   migrate-d121.mjs finalize --data D --id J                         only after the kernel's acceptance record
 import { createHash } from 'node:crypto';
-import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { throwawayArgs } from './container.mjs';
@@ -889,4 +889,7 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main();
+// release-ctl.sh runs it as /workspace/os/release/… with /workspace a symlink to the release tree: compare real paths
+// (import.meta.url is the resolved one), else the CLI silently does nothing (vm2 2026-12-02: `plan` printed nothing, exit 0).
+const invokedPath = (() => { try { return process.argv[1] ? realpathSync(process.argv[1]) : null; } catch { return null; } })();
+if (invokedPath && realpathSync(fileURLToPath(import.meta.url)) === invokedPath) process.exitCode = await main();
