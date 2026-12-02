@@ -19,7 +19,11 @@
  *     Shell regions painted above it (lib/presentation/occlusion.ts), at most
  *     once per frame and only when it changed. It is a projection of the
  *     rendered DOM: nothing is persisted;
- *   - routes provider events back to the desktop through `host`.
+ *   - routes provider events back to the desktop through `host`;
+ *   - a launch the development launcher answers with an existing activity
+ *     (single-instance application) is no error: the new, empty activity is
+ *     closed (`host.ended(id, 'activated-existing')`) and the existing one
+ *     focused.
  *
  * ADI 3 (`windows`, only when the provider declares `presentation.windows`):
  *   - scene surfaces keep their full rect and carry `clip` (a window dragged
@@ -258,11 +262,12 @@ export function startNativePresentation(
       const app = views.find((v) => v.id === id)!.app;
       if (!launch) { failed.add(id); host.notRunning(id, 'native application not running'); continue; }
       launched.add(id);
-      void launch(id, app).then((error) => {
-        if (error === null) return;
+      void launch(id, app).then((outcome) => {
+        if (outcome === null) return;
         launched.delete(id);
+        if ('existing' in outcome) { activatedExisting(id, outcome.existing); return; }
         failed.add(id);
-        host.notRunning(id, error);
+        host.notRunning(id, outcome.error);
       });
     }
     for (const id of plan.close) {
@@ -273,6 +278,20 @@ export function startNativePresentation(
     for (const id of [...failed]) if (!ids.has(id)) failed.delete(id);
     if (focus !== null && !ids.has(focus)) focus = null;
     request();
+  }
+
+  /**
+   * The launch of `id` was answered by the running activity `existing`
+   * (single-instance application): no window comes for `id`. Not an error:
+   * the now empty activity is closed and `existing` gets the focus.
+   */
+  function activatedExisting(id: string, existing: string): void {
+    // Kept in `failed` (no status shown) so it is not started again while its
+    // view is still closing; forgotten once the view is gone.
+    failed.add(id);
+    if (host.activityExists(id)) host.ended(id, 'activated-existing');
+    if (host.activityExists(existing)) { setFocus(existing); host.focusRequested(existing); }
+    sync();
   }
 
   function setFocus(id: string | null): void {

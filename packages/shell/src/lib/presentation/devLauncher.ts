@@ -14,6 +14,10 @@
  *             → {capabilities:{launch:'supported'|'unsupported'}}
  *   launch:   {interface:'aura-native-dev', version:1, operation:'launch', id, app}
  *             → {}   (the window arrives as an ADI `mapped` event for `id`)
+ *             → {existing}  the launch was handed to an already running
+ *               instance, which showed the window of activity `existing`
+ *               instead (compositor presentation protocol 4): `id` gets no
+ *               window; not an error
  *   refusals: onFailure with `{code, message}` JSON or plain text.
  *
  * Remove this module, its use in nativePresentation.ts / index.astro, and the
@@ -24,8 +28,15 @@ import { queryNative } from '../nativeConnectors.ts';
 export const DEV_INTERFACE = 'aura-native-dev';
 export const DEV_VERSION = 1;
 
-/** Starts `app` for activity `id`; resolves with an error message, or null on success. */
-export type DevLaunch = (id: string, app: string) => Promise<string | null>;
+/**
+ * How a launch ended: null = started (its window maps for `id`); `existing` =
+ * answered by the already running activity `existing` (no window for `id`);
+ * `error` = failed, with a message.
+ */
+export type DevLaunchOutcome = null | { existing: string } | { error: string };
+
+/** Starts `app` for activity `id`. */
+export type DevLaunch = (id: string, app: string) => Promise<DevLaunchOutcome>;
 
 function failureText(text: string): string {
   try {
@@ -44,6 +55,8 @@ export async function devLauncher(timeoutMs?: number): Promise<DevLaunch | null>
   if (caps?.launch !== 'supported') return null;
   return async (id, app) => {
     const r = await queryNative({ interface: DEV_INTERFACE, version: DEV_VERSION, operation: 'launch', id, app }, timeoutMs);
-    return r.ok ? null : failureText(r.text);
+    if (!r.ok) return { error: failureText(r.text) };
+    const existing = (r.value as { existing?: unknown } | null)?.existing;
+    return typeof existing === 'string' && existing && existing !== id ? { existing } : null;
   };
 }
