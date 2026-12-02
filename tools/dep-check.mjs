@@ -379,7 +379,7 @@ if (existsSync(kernelDoc)) {
 
 // ── contract-leaf (D97 §4.2, 5b K): declared contract files stay leaves ───────
 // Type-only imports are free; a runtime import inside the same module is allowed.
-const CONTRACT_LEAVES = new Set(['core/src/runtimes/ari.ts', 'core/src/runtimes/types.ts', 'core/src/runtimes/requirements.ts', 'core/src/runtimes/workloadEnv.ts', 'core/src/system/systemApps.ts', 'core/src/adi/adi.ts', 'core/src/asi/asi.ts']);
+const CONTRACT_LEAVES = new Set(['core/src/runtimes/ari.ts', 'core/src/runtimes/types.ts', 'core/src/runtimes/requirements.ts', 'core/src/runtimes/workloadEnv.ts', 'core/src/system/systemApps.ts', 'core/src/adi/adi.ts', 'core/src/adi/core.ts', 'core/src/adi/session.ts', 'core/src/adi/presentation.ts', 'core/src/adi/appearance.ts', 'core/src/asi/asi.ts']);
 for (const e of coreRuntime) {
   if (!CONTRACT_LEAVES.has(e.from)) continue;
   const a = files.get(e.from).module, b = files.get(e.to).module;

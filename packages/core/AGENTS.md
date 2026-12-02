@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap adi
 
 ## Public contract
 
-- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (contract leaves: no runtime imports, codes with categories, `test/adi-asi-contract.test.mjs`; ADI, ASI and ARI share no types, and no permission in one implies another).
+- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (contract leaves: no runtime imports outside their own folder, codes with categories, `test/adi-contract.test.mjs`, `asi-contract.test.mjs`; ADI, ASI and ARI share no types, and no permission in one implies another).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, cross-module imports go straight to implementation files today (131 imports, none through an `index.ts`). New code imports another module's leaf contract file or its `index.ts`. Phase 7 adds the `core-deep-import` rule with a baseline.
 

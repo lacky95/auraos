@@ -1,0 +1,188 @@
+{
+ "ADI_APPEARANCE_LIMITS": {
+  "kind": "object",
+  "frozen": true,
+  "value": {
+   "colorLength": 64,
+   "fontFamilyLength": 128,
+   "minFontSize": 4,
+   "maxFontSize": 72
+  }
+ },
+ "ADI_APPEARANCE_REQUIRED_TOKENS": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "primary",
+   "bg",
+   "surface",
+   "text"
+  ]
+ },
+ "ADI_APPEARANCE_TOKENS": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "primary",
+   "secondary",
+   "bg",
+   "surface",
+   "surface2",
+   "text",
+   "textDim",
+   "border",
+   "danger",
+   "warning",
+   "info",
+   "success"
+  ]
+ },
+ "ADI_CAPABILITY_KEYS": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "session.info",
+   "presentation.scene",
+   "presentation.windows",
+   "appearance"
+  ]
+ },
+ "ADI_CAPABILITY_OF_OPERATION": {
+  "kind": "object",
+  "frozen": true,
+  "value": {
+   "describe": null,
+   "session.info": "session.info",
+   "presentation.apply": "presentation.scene",
+   "presentation.close": "presentation.scene",
+   "presentation.subscribe": "presentation.scene",
+   "presentation.bindWindow": "presentation.windows",
+   "presentation.windowState": "presentation.windows",
+   "appearance.apply": "appearance",
+   "appearance.reset": "appearance"
+  }
+ },
+ "ADI_CATEGORY_OF_CODE": {
+  "kind": "object",
+  "frozen": true,
+  "value": {
+   "unauthorized-caller": "permission-denied",
+   "unknown-target": "not-found",
+   "unsupported-version": "unsupported",
+   "unsupported-interface": "unsupported",
+   "unsupported-operation": "unsupported",
+   "provider-unavailable": "unavailable",
+   "invalid-request": "invalid"
+  }
+ },
+ "ADI_INTERFACE": {
+  "kind": "string",
+  "frozen": true,
+  "value": "adi"
+ },
+ "ADI_OPERATIONS": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "describe",
+   "session.info",
+   "presentation.apply",
+   "presentation.close",
+   "presentation.subscribe",
+   "presentation.bindWindow",
+   "presentation.windowState",
+   "appearance.apply",
+   "appearance.reset"
+  ]
+ },
+ "ADI_OPERATION_SINCE": {
+  "kind": "object",
+  "frozen": true,
+  "value": {
+   "describe": 1,
+   "session.info": 1,
+   "presentation.apply": 2,
+   "presentation.close": 2,
+   "presentation.subscribe": 2,
+   "presentation.bindWindow": 3,
+   "presentation.windowState": 3,
+   "appearance.apply": 4,
+   "appearance.reset": 4
+  }
+ },
+ "ADI_REQUIRED_CAPABILITY_KEYS": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "session.info"
+  ]
+ },
+ "ADI_RESIZE_EDGES": {
+  "kind": "object",
+  "frozen": false,
+  "value": [
+   "top",
+   "bottom",
+   "left",
+   "right",
+   "top-left",
+   "top-right",
+   "bottom-left",
+   "bottom-right"
+  ]
+ },
+ "ADI_SCENE_LIMITS": {
+  "kind": "object",
+  "frozen": true,
+  "value": {
+   "surfaces": 256,
+   "patches": 4096,
+   "idLength": 256
+  }
+ },
+ "ADI_VERSION": {
+  "kind": "number",
+  "frozen": true,
+  "value": 4
+ },
+ "adiAppearanceProblem": {
+  "kind": "function",
+  "length": 1
+ },
+ "adiRefusal": {
+  "kind": "function",
+  "length": 2
+ },
+ "adiRequestRefusal": {
+  "kind": "function",
+  "length": 1
+ },
+ "adiSceneNeedsVersion3": {
+  "kind": "function",
+  "length": 1
+ },
+ "adiSceneProblem": {
+  "kind": "function",
+  "length": 1
+ },
+ "asAdiAppearanceResult": {
+  "kind": "function",
+  "length": 1
+ },
+ "asAdiDescribe": {
+  "kind": "function",
+  "length": 1
+ },
+ "asAdiPresentationEvent": {
+  "kind": "function",
+  "length": 1
+ },
+ "asAdiRefusal": {
+  "kind": "function",
+  "length": 1
+ },
+ "isAdiColor": {
+  "kind": "function",
+  "length": 1
+ }
+}
