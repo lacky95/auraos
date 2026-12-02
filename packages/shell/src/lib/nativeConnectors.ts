@@ -18,8 +18,8 @@
  * `@aura/core/adi` and `@aura/core/asi`; this module only transports them.
  */
 import {
-  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, adiSceneNeedsVersion3, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
-  type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
+  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, adiSceneNeedsVersion3, asAdiAppearanceResult, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
+  type AdiAppearanceApplyRequest, type AdiAppearanceResult, type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
 } from '@aura/core/adi';
 import {
   ASI_INTERFACE, ASI_OPERATION_SINCE, ASI_VERSION, asiRefusal, asAsiDescribe, asAsiOsInfo, asAsiRefusal,
@@ -294,4 +294,32 @@ export function presentationSubscribe(
     const cancel = (window as { auraNativeQueryCancel?: unknown }).auraNativeQueryCancel;
     if (typeof cancel === 'function' && id) (cancel as CancelFn)(id);
   };
+}
+
+// ---- ADI appearance (ADI 4) ---------------------------------------------------
+//
+// Used by lib/nativeAppearance.ts, only when `describe` declared `appearance`.
+
+/** True when the ADI provider can apply the Aura appearance to native applications. */
+export function appearanceSupported(adi: NativeConnectors['adi']): boolean {
+  return adi.status === 'available' && adi.describe.version >= ADI_OPERATION_SINCE['appearance.apply']
+    && adi.describe.capabilities['appearance'] === 'supported';
+}
+
+type AppearanceFields = Omit<AdiAppearanceApplyRequest, 'interface' | 'version' | 'operation' | 'target'>;
+
+function appearanceResult(a: Answer): PresentationResult<AdiAppearanceResult> {
+  if (!a.ok) return { ok: false, refusal: refusalOf(a) };
+  const r = asAdiAppearanceResult(a.value);
+  return r ? { ok: true, value: r } : { ok: false, refusal: adiRefusal('invalid-request', 'malformed appearance answer') };
+}
+
+/** `appearance.apply` (ADI 4): the full appearance; the answer says what applied live, after a restart, or not at all. */
+export async function appearanceApply(target: string, fields: AppearanceFields, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AdiAppearanceResult>> {
+  return appearanceResult(await send(adiRequest('appearance.apply', { ...fields, target }), timeoutMs));
+}
+
+/** `appearance.reset` (ADI 4): native applications return to their own defaults. */
+export async function appearanceReset(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AdiAppearanceResult>> {
+  return appearanceResult(await send(adiRequest('appearance.reset', { target }), timeoutMs));
 }

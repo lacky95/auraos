@@ -317,6 +317,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import * as nativeConnectors from '../lib/nativeConnectors.ts';
   import { startNativePresentation, type NativePresentation, type NativeSizeHints, type NativeWindowRequest } from '../lib/presentation/nativePresentation.ts';
   import { devLauncher } from '../lib/presentation/devLauncher.ts';
+  import { selectionFromDocument, startNativeAppearance } from '../lib/nativeAppearance.ts';
 
   const layoutLog = createLogger('shell:layout');
   const iframeLog = createLogger('shell:iframe');
@@ -1581,8 +1582,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const status = slot?.querySelector<HTMLElement>('[data-native-status]');
     if (status) status.textContent = text;
   }
-  async function startNativeActivities(): Promise<void> {
-    const found = await nativeConnectors.discover();
+  async function startNativeActivities(discovered: Promise<nativeConnectors.NativeConnectors>): Promise<void> {
+    const found = await discovered;
     const support = nativeConnectors.presentationSupport(found.adi);
     if (found.adi.status !== 'available' || !support.scene) return;
     const target = found.adi.describe.target.id;
@@ -1653,7 +1654,25 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const slot = layoutHost.slotOf(updated.viewId);
     if (slot) updateSlot(slot, updated);
   }
-  if (nativeConnectors.isSupported()) void startNativeActivities();
+  // Native appearance (ADI 4): native applications follow the Theme Manager's
+  // theme and mode, only when the provider declares `appearance`.
+  async function startNativeAppearanceIfSupported(discovered: Promise<nativeConnectors.NativeConnectors>): Promise<void> {
+    const found = await discovered;
+    if (found.adi.status !== 'available' || !nativeConnectors.appearanceSupported(found.adi)) return;
+    const target = found.adi.describe.target.id;
+    startNativeAppearance({
+      initial: selectionFromDocument(document),
+      send: (body) => nativeConnectors.appearanceApply(target, body),
+      onThemeEvent: (cb) => osEvents.subscribe(['theme:changed', 'mode:changed'], cb),
+      onReconnect: (cb) => osEvents.onReconnect(cb),
+      prefersDark: window.matchMedia?.('(prefers-color-scheme: dark)') ?? null,
+    });
+  }
+  if (nativeConnectors.isSupported()) {
+    const discovered = nativeConnectors.discover();
+    void startNativeActivities(discovered);
+    void startNativeAppearanceIfSupported(discovered);
+  }
   // A pointer press in the Shell page (the native windows get theirs from the
   // host): on a native slot's chrome it focuses that native window, anywhere
   // else the keyboard belongs to the Shell.
