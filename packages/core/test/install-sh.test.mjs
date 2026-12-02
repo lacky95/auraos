@@ -301,8 +301,11 @@ test('Normal Mode (default): the release builder builds the verified release, th
   const handoff = lines.findIndex((l) => / write-data --data \/data .*--system-mode normal --source-json \S+ --system-id [0-9a-f-]{36}$/.test(l));
   const firstBuild = lines.findIndex((l) => /^docker (buildx build --load --target|run .*os\/release\/build\.sh)/.test(l));
   assert.ok(handoff >= 0 && firstBuild > handoff, r.calls);
-  // SELinux (F7): only the installer's own scratch dir is relabelled (`z`), never the state dir, the source or the volume.
-  assert.match(lines[handoff], / -v (\S+auraos-install\.\w+):\1:ro,z /, lines[handoff]);
+  // SELinux (F7): only the installer's own handoff dir is relabelled (`z`), never the state dir, the source or the volume,
+  // and (review L2) never the rest of its scratch dir (net/ client keys and curlrc, keys/, the log).
+  assert.match(lines[handoff], / -v (\S+auraos-install\.\w+\/handoff):\1:ro,z /, lines[handoff]);
+  assert.match(lines[handoff], / --source-json \S+auraos-install\.\w+\/handoff\/source\.json /, lines[handoff]);
+  assert.doesNotMatch(r.calls, / -v (\S+auraos-install\.\w+):\1:\S*z /, 'the scratch dir itself is never relabelled');
   assert.equal(lines[handoff].match(/:z\b|,z\b|:Z\b|,Z\b/g)?.length, 1, lines[handoff]);
   // The start: the release's own release-ctl.sh up, in its own shell image, with only the volume and the socket.
   // D117.6/D117.7: unattended = this host only and no PRoot, handed to release-ctl.sh (compose.env's one writer).
