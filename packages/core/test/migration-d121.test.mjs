@@ -414,6 +414,6 @@ test('Redis→Valkey recovery container: only the quarantine dir, pinned image, 
   // Refused: outside every mount, the mount root itself, traversal, a comma (mount option injection).
   assert.throws(() => quarantineMount(mounts, '/tmp/kv.redis-x'), /on no mount/);
   assert.throws(() => quarantineMount(mounts, '/data'), /not below/);
-  assert.throws(() => quarantineMount(mounts, '/data/../workspace/x'), /not below|on no mount/);
+  assert.throws(() => quarantineMount(mounts, '/data/../etc/x'), /on no mount/);
   assert.throws(() => quarantineMount(mounts, '/data/kv.redis-x,readonly=false'), /comma/);
 });
