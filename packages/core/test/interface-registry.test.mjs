@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { InterfaceRegistry, interfaceUrl } from '../dist/interfaces/InterfaceRegistry.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import {
-  CONSUMES_ALL_REVIEW_TEXT, computePermissionDiff, consumesInterface, diffRequiresApproval, interfaceGrantState, renderDiffPlainText,
+  CONSUMES_ALL_REVIEW_TEXT, computePermissionDiff, consumesInterface, diffRequiresApproval, interfaceGrantState, renderDiffPlainText, safeParse3,
 } from '../dist/index.js';
 
 /** Minimal valid manifest; `over` patches whatever the test cares about. */
@@ -504,7 +504,8 @@ test('consumes ["*"]: accepted next to entries; selective manifests parse exactl
   assert.deepEqual(manifest({ consumes: ['*'] }).consumes, ['*']);
   assert.deepEqual(manifest({ consumes: ['*', sel[0]] }).consumes, ['*', sel[0]]);
   // A bad entry is reported as it was, never as a vague union error; other strings are not wildcards.
-  const bad = (entry) => AppManifestSchema.safeParse({ id: 'com.acme.api', name: 'API', version: '1.0.0', entrypoint: 'index.js', consumes: [entry] });
+  // The boundary parse (safeParse3): zod 3's messages, as every manifest is validated.
+  const bad = (entry) => safeParse3(AppManifestSchema, { id: 'com.acme.api', name: 'API', version: '1.0.0', entrypoint: 'index.js', consumes: [entry] });
   for (const [entry, path, message] of [
     ['x', ['consumes', 0], 'Expected object, received string'],
     ['**', ['consumes', 0], 'Expected object, received string'],
@@ -514,8 +515,8 @@ test('consumes ["*"]: accepted next to entries; selective manifests parse exactl
   ]) {
     const r = bad(entry);
     assert.equal(r.success, false, JSON.stringify(entry));
-    assert.deepEqual(r.error.issues[0].path, path, JSON.stringify(entry));
-    assert.equal(r.error.issues[0].message, message, JSON.stringify(entry));
+    assert.deepEqual(r.issues[0].path, path, JSON.stringify(entry));
+    assert.equal(r.issues[0].message, message, JSON.stringify(entry));
   }
 });
 

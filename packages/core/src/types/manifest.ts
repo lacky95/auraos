@@ -1,5 +1,6 @@
 import { HOST_NAME_RE, RESERVED_HOST_NAMES, isValidHostName } from './hostRules.js';
 import { z } from 'zod';
+import { ZOD3 } from './zodCompat.js';
 import {
   EnvValueSchema, HomeEnvironmentsSchema, ProfileDeclarationSchema, SetupDeclarationSchema, SIDECAR_HOMES, setupManifestIssues,
 } from './setupManifest.js';
@@ -487,12 +488,15 @@ export type ConsumesEntry = ConsumedInterface | typeof CONSUMES_ALL;
  */
 const ConsumesEntrySchema = z.unknown().transform((v, ctx): ConsumesEntry => {
   if (v === CONSUMES_ALL) return CONSUMES_ALL;
-  // `reportInput`: the outer error map names the received type from it (safeParse3: zod 3's messages).
-  const r = ConsumedInterfaceSchema.safeParse(v, { reportInput: true });
-  if (r.success) return r.data;
-  // Without the message: the outer parse words it with its own error map, exactly as before.
-  for (const { message: _message, ...issue } of r.error.issues) ctx.addIssue(issue as Parameters<typeof ctx.addIssue>[0] & object);
-  return z.NEVER;
+  try {
+    // `reportInput`: the outer error map names the received type from it (safeParse3: zod 3's messages).
+    return ConsumedInterfaceSchema.parse(v, { ...ZOD3, reportInput: true });
+  } catch (err) {
+    if (!(err instanceof z.ZodError)) throw err;
+    // Without the message: the outer parse words it with its own error map, exactly as before.
+    for (const { message: _message, ...issue } of err.issues) ctx.addIssue(issue as Parameters<typeof ctx.addIssue>[0] & object);
+    return z.NEVER;
+  }
 });
 
 /** Whether `consumes[]` holds the wildcard `"*"`. */
