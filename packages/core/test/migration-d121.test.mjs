@@ -638,14 +638,16 @@ test('D121 O11 copy manifest: a Unix socket (a stopped server\'s endpoint, tar c
   const { MANIFEST_SCRIPT } = await import('../../../os/release/migrate-d121.mjs');
   const { spawnSync } = await import('node:child_process');
   const { createServer } = await import('node:net');
-  const { chmodSync, copyFileSync, statSync, utimesSync } = await import('node:fs');
+  const { chmodSync, copyFileSync, utimesSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'd121-man-'));
   const a = join(root, 'a'); const b = join(root, 'b'); const bin = join(root, 'bin');
   for (const d of [a, b, join(a, 'kv'), join(b, 'kv'), bin]) mkdirSync(d, { recursive: true });
   writeFileSync(join(a, 'kv', 'dump.rdb'), 'rdb');
   copyFileSync(join(a, 'kv', 'dump.rdb'), join(b, 'kv', 'dump.rdb'));
   const srv = createServer(); await new Promise((r) => srv.listen(join(a, 'kv', 'valkey.sock'), r)); // closing would unlink it
-  for (const p of ['kv/dump.rdb', 'kv', '.']) { const st = statSync(join(a, p)); utimesSync(join(b, p), st.atime, st.mtime); }
+  // Whole-second times on both sides (a copy keeps ns; a Date round trip here would not).
+  const T = 1_700_000_000;
+  for (const d of [a, b]) for (const p of ['kv/dump.rdb', 'kv', '.']) utimesSync(join(d, p), T, T);
   // A getfattr stand-in (no xattrs here): the helper image has the real one (attr).
   writeFileSync(join(bin, 'getfattr'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'getfattr'), 0o755);
   const man = (d) => JSON.parse(spawnSync(process.execPath, ['-e', MANIFEST_SCRIPT, d, '[]'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).stdout.trim());
@@ -654,6 +656,14 @@ test('D121 O11 copy manifest: a Unix socket (a stopped server\'s endpoint, tar c
   assert.equal(mb.sockets, 0);
   assert.equal(ma.entries, mb.entries);
   assert.equal(ma.digest, mb.digest, 'the socket is not part of the verified data');
+  // A directory holding a volatile entry (the journal dir's parent) may change its mtime while the job runs.
+  mkdirSync(join(a, 'jr')); mkdirSync(join(b, 'jr'));
+  utimesSync(join(a, 'jr'), 1e9, 1e9); utimesSync(join(b, 'jr'), 2e9, 2e9);
+  for (const d of [a, b]) utimesSync(d, T, T);
+  const manv = (d) => JSON.parse(spawnSync(process.execPath, ['-e', MANIFEST_SCRIPT, d, '["jr/journal"]'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).stdout.trim());
+  assert.equal(manv(a).digest, manv(b).digest, 'a volatile parent\'s mtime is not compared');
+  assert.notEqual(man(a).digest, man(b).digest, 'any other directory\'s mtime is');
+  assert.deepEqual(Object.keys(man(a).parts).sort(), ['.', 'jr', 'kv'], 'per top-level digests for the diagnosis');
   srv.close();
   rmSync(root, { recursive: true, force: true });
 });

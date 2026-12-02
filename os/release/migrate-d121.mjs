@@ -282,6 +282,8 @@ export const MANIFEST_SCRIPT = String.raw`
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
 const root = process.argv[1], skip = JSON.parse(process.argv[2]);
 const lines = [], inodes = new Map(), sockets = [];
+// A directory that holds a volatile entry changes while the job runs (the journal, the lock's tmp+rename): its mtime is not compared.
+const volatileParents = new Set(skip.map((s) => path.dirname(s)).map((d) => (d === '.' ? '' : d)));
 const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); const b = Buffer.alloc(1 << 20); let n; while ((n = fs.readSync(fd, b, 0, b.length, null)) > 0) h.update(b.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
 const walk = (rel) => {
   const abs = path.join(root, rel); const st = fs.lstatSync(abs);
@@ -291,7 +293,7 @@ const walk = (rel) => {
   if (t === 'l') extra = 'to=' + fs.readlinkSync(abs);
   if (t === 'c' || t === 'b') extra = 'rdev=' + st.rdev;
   if (t === 's') { sockets.push(rel); return; }
-  lines.push([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' ? '' : Math.floor(st.mtimeMs), extra].join('\t'));
+  lines.push([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' || (t === 'd' && volatileParents.has(rel)) ? '' : Math.floor(st.mtimeMs), extra].join('\t'));
   if (t === 'd') for (const n of fs.readdirSync(abs).sort()) { const r = rel ? rel + '/' + n : n; if (!skip.some((s) => r === s || r.startsWith(s + '/') || r.startsWith(s + '.'))) walk(r); }
 };
 walk('');
@@ -299,7 +301,10 @@ const xa = cp.spawnSync('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '
 if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed') })); process.exit(0); }
 const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.includes(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); }).sort();
 const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0').update(blocks.join('\n\n')).digest('hex');
-console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length, sockets: sockets.length }));
+// Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).
+const parts = {};
+for (const l of lines) { const top = l.split('\t')[0].split('/')[0]; (parts[top] ??= crypto.createHash('sha256')).update(l + '\n'); }
+console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length, sockets: sockets.length, parts: Object.fromEntries(Object.entries(parts).map(([k, h]) => [k, h.digest('hex').slice(0, 16)])) }));
 `;
 
 export async function manifestOf(ops, plan, volume, step) {
@@ -420,7 +425,10 @@ cd /from && tar ${tarFlags} ${excludes} -cpf - . | (cd /to && tar ${tarFlags} -x
 sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
           const a = await manifestOf(ops, plan, v.from, 'manifest');
           const b = await manifestOf(ops, plan, v.to, 'manifest');
-          if (a.digest !== b.digest || a.entries !== b.entries) throw new Error(`verification failed: the manifest of ${v.to} differs from ${v.from} (${b.entries}/${a.entries} entries)`);
+          if (a.digest !== b.digest || a.entries !== b.entries) {
+            const differ = [...new Set([...Object.keys(a.parts ?? {}), ...Object.keys(b.parts ?? {})])].filter((k) => a.parts?.[k] !== b.parts?.[k]);
+            throw new Error(`verification failed: the manifest of ${v.to} differs from ${v.from} (${b.entries}/${a.entries} entries; differing: ${differ.slice(0, 12).join(', ') || (a.xattrBlocks !== b.xattrBlocks ? `xattr blocks ${b.xattrBlocks}/${a.xattrBlocks}` : 'xattrs')})`);
+          }
           out.push({ from: v.from, to: v.to, digest: a.digest, entries: a.entries, xattrBlocks: a.xattrBlocks });
         }
         return { volumes: out };
