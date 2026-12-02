@@ -34,10 +34,12 @@ test('D131/D45 owner-ui: Settings, Nexus and the Terminal only; fixed routes; ne
     assert.ok(Object.isFrozen(ui) && Object.isFrozen(ui.groups) && Object.isFrozen(ui.routes), id);
     assert.ok(!ui.groups.includes('auth'), `${id}: never the auth group`);
   }
-  assert.deepEqual([...OWNER_UI_APPS['com.aura.terminal'].groups], [], 'the Terminal: only its picker routes');
-  assert.deepEqual([...OWNER_UI_APPS['com.aura.terminal'].routes].sort(),
+  const terminal = ownerUiApp('com.aura.terminal')!;
+  const nexus = ownerUiApp('com.aura.nexus')!;
+  assert.deepEqual([...terminal.groups], [], 'the Terminal: only its picker routes');
+  assert.deepEqual([...terminal.routes].sort(),
     ['/api/apps/[id]/instances', '/api/apps/[id]/start', '/api/instances/[instanceId]/activities']);
-  assert.deepEqual([...OWNER_UI_APPS['com.aura.nexus'].groups].sort(), ['apps', 'nexus']);
+  assert.deepEqual([...nexus.groups].sort(), ['apps', 'nexus']);
   for (const id of ['com.example.app', 'com.aura.console', '__proto__', 'constructor']) assert.equal(ownerUiApp(id), null, id);
 });
 

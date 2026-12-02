@@ -35,7 +35,9 @@ function run({ env = {}, files = {}, unreadable = [] } = {}) {
     const r = spawnSync('sh', ['-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     const [mode, composition, exported] = r.stdout.split(' ');
-    return { mode, composition, exported, log: r.stderr };
+    // Only the shell-mode lines: the composition read of a missing file has its own `sh: cannot open` noise.
+    const log = r.stderr.split('\n').filter((l) => l.startsWith('[boot] shell mode')).join('\n');
+    return { mode, composition, exported, log };
   } finally { rmSync(data, { recursive: true, force: true }); }
 }
 
