@@ -8,6 +8,9 @@
 ## State it owns
 KV `os/interfaces` (custom interfaces; the one copy, re-validated on read, written only through the store). Catalog and live layers are projections, never persisted: the catalog from manifests on disk, the live layer keyed by instanceId (dropping an instance drops its registrations).
 
+## Access (D113 Q2(b))
+Every app-provided view carries `access` (`open` | `grant`, `interfaceAccess`); custom entries and app hosts don't. `register()` refuses a runtime entry less strict than the app's declarations (`interfaceAccessDowngrade`, 409 `interface-access-downgrade`). The facade withholds `upstream` for `grant` entries. The registry describes; the shell's gate (`lib/access/interfaceGrants.ts`) authorizes.
+
 ## Events
 None (the registry is fed by the lifecycle; it emits nothing).
 

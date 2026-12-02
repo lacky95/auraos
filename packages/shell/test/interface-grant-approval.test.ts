@@ -109,6 +109,8 @@ let manifests: Record<string, GrantManifest>;
 let bindings: Record<string, core.AppGrantBinding>;
 let undeclared: string[];
 let installed: Set<string>;
+/** D113: the providers `providerQualifies` would accept (the trusted owner-upstream apps, and an app with an `access: grant` interface). */
+let grantable: Set<string>;
 
 function deps(): InterfaceGrantDeps & ApprovalRouteDeps {
   const d: InterfaceGrantDeps & ApprovalRouteDeps = {
@@ -134,7 +136,7 @@ function deps(): InterfaceGrantDeps & ApprovalRouteDeps {
     grants,
     appBinding: async (id) => bindings[id] ?? { scope: undefined, installationId: null },
     manifest: (id) => manifests[id] ?? null,
-    grantableProvider: (id) => id === PROVIDER || id === 'com.aura.terminal',
+    grantableProvider: (id) => grantable.has(id),
     isOwnerAgent: (p) => p.appId === 'com.aura.terminal' && !p.sidecar,
     enabled: async () => enabled,
     providerTools: async () => tools,
@@ -169,6 +171,7 @@ beforeEach(() => {
   };
   undeclared = [];
   installed = new Set([CONSUMER, PROVIDER, 'com.aura.terminal', 'io.example.spy']);
+  grantable = new Set([PROVIDER, 'com.aura.terminal']);
 });
 
 const req = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`http://shell.test${path}`, {
@@ -239,7 +242,8 @@ test('request validation: undeclared, unknown or never tool, not delegable, swit
   assert.equal(never.body.error, 'tool-not-delegable');
   assert.equal((await ask({ appId: PROVIDER, name: IFACE, tools: [] })).body.error, 'invalid-tools');
 
-  // The Terminal MCP declares no delegation: never grantable (Q3), without naming it.
+  // A Terminal MCP that is not `access: grant` (and offers no delegation) is not grantable, without naming it
+  // (D113: the shipped Terminal manifest declares access: grant, owner decision B; see the test below).
   manifests[CONSUMER] = { consumes: [{ name: 'terminal', kind: 'http/mcp', appId: 'com.aura.terminal' }] };
   const term = await ask({ appId: 'com.aura.terminal', name: 'terminal' });
   assert.equal(term.status, 403);
@@ -270,6 +274,30 @@ test('request validation: undeclared, unknown or never tool, not delegable, swit
   bindings[CONSUMER] = { scope: 'user', installationId: null };
   assert.equal((await ask()).body.error, 'no-installation');
   assert.equal(store.records.size, 0, 'no refused request leaves an approval');
+});
+
+test('D113 decision B: the Terminal and Console MCPs (access: grant) are asked for with the password (fresh), tool by tool, with the owner-agent warning; an ordinary app\'s grant interface too, without it', async () => {
+  manifests['com.aura.terminal'] = { provides: [{ name: 'terminal', kind: 'http/mcp', access: 'grant' }] };
+  manifests['com.aura.console'] = { provides: [{ name: 'logs', kind: 'http/mcp', access: 'grant' }] };
+  manifests['io.example.gw'] = { provides: [{ name: 'agg', kind: 'http/mcp', access: 'grant' }] };
+  bindings['com.aura.console'] = { scope: 'system', installationId: 'inst-con-1' };
+  bindings['io.example.gw'] = { scope: 'user', installationId: 'inst-gw-1' };
+  grantable = new Set([PROVIDER, 'com.aura.terminal', 'com.aura.console', 'io.example.gw']);
+  const cases: Array<[string, string, boolean]> = [['com.aura.terminal', 'terminal', true], ['com.aura.console', 'logs', true], ['io.example.gw', 'agg', false]];
+  for (const [provider, name, ownerAgentWarning] of cases) {
+    manifests[CONSUMER] = { consumes: [{ name, kind: 'http/mcp', appId: provider }] };
+    const r = await ask({ appId: provider, name, tools: ['list_windows'] });
+    assert.equal(r.status, 202, provider);
+    assert.equal(r.body.level, 'fresh', `${provider}: the owner's password, never a one-click approval`);
+    assert.deepEqual(r.body.display.choices.items.map((i: { id: string }) => i.id), ['list_windows'], 'tool-level selection');
+    if (ownerAgentWarning) assert.deepEqual(r.body.display.highRisk, [OWNER_AGENT_GRANT_RISK], `${provider}: the fixed owner-agent warning`);
+    else assert.equal(r.body.display.highRisk, undefined, `${provider}: an ordinary app's interface acts as that app`);
+    store.records.clear();
+  }
+  // Without access: grant (and without delegation) the same app is not grantable.
+  manifests['io.example.gw'] = { provides: [{ name: 'agg', kind: 'http/mcp' }] };
+  manifests[CONSUMER] = { consumes: [{ name: 'agg', kind: 'http/mcp', appId: 'io.example.gw' }] };
+  assert.equal((await ask({ appId: 'io.example.gw', name: 'agg' })).body.error, 'not-delegable');
 });
 
 test('the System Terminal CLI asks for another app (`for`), for the owner', async () => {

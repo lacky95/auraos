@@ -2,7 +2,7 @@ import type { AccessPrincipal, AppManager, InstancePrincipal, RelayGrant } from 
 import { isOwnerUserId, ownerUserId } from '@aura/core';
 import { randomUUID } from 'node:crypto';
 import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, isTrustedOwnerAgent } from './identify.ts';
-import { declaresDelegation, protectedProvider, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
+import { declaresDelegation, protectedProvider, providerQualifies, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
 import type { InterfaceGrantRef } from './types.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
 
@@ -60,6 +60,12 @@ function ownerLevelCaller(who: { userId?: string; caller: string }, mgr: RelaySi
 function protectedProviderOf(mgr: RelaySigner | null | undefined, appId: string): boolean {
   if (!mgr?.isTrustedSystemCopy) return false;
   try { return protectedProvider(appId, mgr as Parameters<typeof protectedProvider>[1]); } catch { return false; }
+}
+
+/** A provider a grant can name (interfaceGrants.ts `providerQualifies`), on the signer's manager; false when it can't tell. */
+function grantNoteProvider(mgr: RelaySigner | null | undefined, appId: string): boolean {
+  if (!mgr?.isTrustedSystemCopy) return false;
+  try { return providerQualifies(appId, mgr as Parameters<typeof providerQualifies>[1]); } catch { return false; }
 }
 
 const isDeputy = (mgr: RelaySigner, appId: string): boolean => {
@@ -142,13 +148,17 @@ export function relayGrantNoteFor(
   op: string,
 ): RelayNote | null {
   if (!call.appId || call.appId !== grant.provider) return null;
-  // An owner-agent provider, or a protected provider (owner 2026-12-02 §2: the trusted system copy offering delegation).
-  if (!OWNER_AGENT_APPS.has(call.appId) && !protectedProviderOf(mgr, call.appId)) return null;
+  // D113 Q13: every provider a grant can name (interfaceGrants.ts `providerQualifies`: the owner agents, the Console,
+  // the session hosts by their trusted copy, any app providing an `access: grant` interface) gets the note: the
+  // relay claim is mandatory for a granted call, and names the consumer and the grant.
+  if (!grantNoteProvider(mgr, call.appId)) return null;
   if (!/^[A-Za-z0-9._:/#-]{1,256}$/.test(op)) return null;
   try {
     const g: RelayGrant = {
       p: grant.permission, a: grant.consumer, ci: grant.consumerInstanceId,
       ins: grant.consumerInstallationId, pins: grant.providerInstallationId, op, n: randomUUID(),
+      // D113 F8: a chain names the original caller the forwarder acts for.
+      ...(grant.onBehalfOf ? { o: grant.onBehalfOf.app, oi: grant.onBehalfOf.instanceId } : {}),
     };
     const header = mgr?.relayClaim?.(call.instanceId, {
       method: call.method, path: call.path, userId: grant.userId, caller: `instance:${grant.consumerInstanceId}`, grant: g,

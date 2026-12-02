@@ -1,5 +1,6 @@
 // Tests for the Interface Registry — the catalog/live projection, the
 // leak-proofing, and the manifest schema that feeds it.
+// @security-test inv.interface-access-grant
 //
 // Run via:
 //   pnpm --filter @aura/core build
@@ -435,4 +436,53 @@ test('interfaceUrl routes each kind to the transport that already exists', () =>
   assert.equal(interfaceUrl('inst-1', 'ws/raw',   '/ws'),        '/api/proxy/inst-1/ws');
   assert.equal(interfaceUrl('inst-1', 'os/kv',    'app/x/jobs'), '/api/kv/app/x/jobs');
   assert.equal(interfaceUrl('inst-1', 'os/event', 'api:done'),   '/api/apps/events?topics=api%3Adone');
+});
+
+// ───────────────────── access: open | grant (D113 Q2(b)) ──────────────────
+
+const MCP_GRANT = { name: 'tools', kind: 'http/mcp', address: '/mcp', access: 'grant' };
+
+test('access: optional (open by default, as before); grant only on http/mcp; delegation never open', () => {
+  const plain = manifest({ provides: [{ name: 'x', kind: 'mcp', address: '/mcp' }] });
+  assert.equal(plain.provides[0].access, undefined, 'no default written into the manifest (golden-stable)');
+  assert.equal(manifest({ provides: [MCP_GRANT] }).provides[0].access, 'grant');
+  assert.equal(manifest({ provides: [{ ...MCP_GRANT, access: 'open' }] }).provides[0].access, 'open');
+  assert.throws(() => manifest({ provides: [{ ...REST, access: 'grant' }] }), /access: grant is only for http\/mcp/);
+  assert.throws(() => manifest({ provides: [{ ...MCP_GRANT, access: 'public' }] }));
+  assert.throws(() => manifest({ provides: [{ name: 's', kind: 'mcp', address: '/s', access: 'open', delegation: { never: [] } }] }), /never open/);
+  assert.ok(manifest({ provides: [{ name: 's', kind: 'mcp', address: '/s', access: 'grant', delegation: { never: ['x'] } }] }));
+});
+
+test('views: every app entry says its access (open default); custom entries do not; grant entries list as before otherwise', () => {
+  const reg = new InterfaceRegistry();
+  const m = manifest({ provides: [REST, MCP_GRANT] });
+  reg.reload([m]);
+  reg.registerInstance(instance(), m);
+  reg.setCustom([{ name: 'remote', kind: 'http/mcp', address: 'https://example.com/mcp', version: '1' }]);
+  const byName = Object.fromEntries(reg.list().map((v) => [v.name, v]));
+  assert.equal(byName.transcribe.access, 'open');
+  assert.equal(byName.tools.access, 'grant');
+  assert.equal(byName.tools.url, '/api/proxy/com.acme.api/mcp', 'still discoverable: discovery is not authorization');
+  assert.equal(byName.remote.access, undefined);
+});
+
+test('runtime: never less strict than the declaration (open at a grant address: 409 interface-access-downgrade)', () => {
+  const reg = new InterfaceRegistry();
+  const m = manifest({ provides: [MCP_GRANT] });
+  reg.reload([m]);
+  reg.registerInstance(instance(), m);
+  const open = reg.register('com.acme.api', { name: 'alias', kind: 'http/mcp', address: '/mcp', version: '1' });
+  assert.equal(open.ok, false);
+  assert.equal(open.status, 409);
+  assert.equal(open.code, 'interface-access-downgrade');
+  assert.equal(reg.register('com.acme.api', { name: 'alias', kind: 'http/mcp', address: '/mcp', version: '1', access: 'open' }).code, 'interface-access-downgrade');
+  assert.deepEqual(reg.register('com.acme.api', { name: 'alias', kind: 'http/mcp', address: '/mcp', version: '1', access: 'grant' }), { ok: true });
+  // A runtime grant entry can't be re-registered open (by the same name or another one at its address).
+  assert.deepEqual(reg.register('com.acme.api', { name: 'agg', kind: 'http/mcp', address: '/agg', version: '1', access: 'grant' }), { ok: true });
+  assert.equal(reg.register('com.acme.api', { name: 'agg', kind: 'http/mcp', address: '/agg', version: '1' }).code, 'interface-access-downgrade');
+  assert.equal(reg.register('com.acme.api', { name: 'agg2', kind: 'http/mcp', address: '/agg', version: '1' }).code, 'interface-access-downgrade');
+  // Another address stays free to be open (golden: an ordinary registration behaves exactly as before).
+  assert.deepEqual(reg.register('com.acme.api', { name: 'feed', kind: 'ws', address: '/ws', version: '1' }), { ok: true });
+  assert.equal(reg.list({ name: 'agg' })[0].access, 'grant');
+  assert.equal(reg.list({ name: 'feed' })[0].access, 'open');
 });

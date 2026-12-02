@@ -2,7 +2,7 @@ import * as core from '@aura/core';
 import type { AccessPrincipal, AppGrantBinding, GrantRecord, InstancePrincipal, InterfaceGrantState, RelayClaim, RelayGrant } from '@aura/core';
 import { relayPath } from '@aura/core/relay-claim';
 import { createHash } from 'node:crypto';
-import { OWNER_AGENT_APPS, SESSION_HOST_APPS, isInstanceIdOf } from '../../../server/session-hosts.mjs';
+import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isInstanceIdOf } from '../../../server/session-hosts.mjs';
 import type { AccessVia, DecideInput, InterfaceGrantRef } from './types.ts';
 
 /**
@@ -32,10 +32,21 @@ import type { AccessVia, DecideInput, InterfaceGrantRef } from './types.ts';
 
 // ── live facts ──────────────────────────────────────────────────────────────
 
+/** One provided interface, as the manifest declares it or an instance registered it at runtime. */
+export interface ProvidedLike { name: string; kind: string; address: string; access?: string; delegation?: { never?: readonly string[] } }
+
 interface ManifestLike {
-  provides?: ReadonlyArray<{ name: string; kind: string; address: string; delegation?: { never?: readonly string[] } }>;
+  provides?: ReadonlyArray<ProvidedLike>;
   consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
 }
+
+/** The registry's read view (core `InterfaceCatalog.list`), structurally: the runtime registrations. */
+export interface RuntimeInterfaceSource {
+  list(filter?: { appId?: string }): ReadonlyArray<{ appId: string; name: string; kind: string; address: string; access?: string; source?: string }>;
+}
+
+/** What the provider rules read: the trusted-copy check, the manifest and the runtime registrations. A missing reader reads none. */
+export type ProviderFacts = { isTrustedSystemCopy(appId: string): boolean; getManifest?(appId: string): ManifestLike | null | undefined; interfaces?: RuntimeInterfaceSource };
 
 /** What the resolver reads. Structural, so tests can fake it; a missing part fails closed. */
 export interface InterfaceGrantDeps {
@@ -51,6 +62,8 @@ export interface InterfaceGrantDeps {
     getInstance(instanceId: string): { appId: string; instanceId: string; inPool?: boolean; preview?: unknown; owner?: string } | undefined;
     /** The relay key of an instance's current start (the lifecycle's `relayKey`), for its notes. */
     relayKey?(instanceId: string): Buffer | null;
+    /** D113: the registry's runtime registrations (an `access: grant` interface opened at runtime). Absent: none. */
+    interfaces?: RuntimeInterfaceSource;
   } | null;
 }
 
@@ -68,6 +81,7 @@ export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
         installationIdOf: (appId) => m.installationIdOf(appId),
         getInstance: (instanceId) => m.getInstance(instanceId),
         relayKey: (instanceId) => m.lifecycle.relayKey(instanceId),
+        interfaces: m.interfaces,
       } as InterfaceGrantDeps['mgr'];
     } catch { return null; }
   };
@@ -105,37 +119,132 @@ export function declaresDelegation(manifest: ManifestLike | null | undefined): b
   return !!manifest?.provides?.some((p) => p.kind === 'http/mcp' && p.delegation !== undefined);
 }
 
+/**
+ * Every interface an app provides now: its manifest's `provides[]` and what
+ * its instances registered at runtime (POST /api/interfaces, core registry).
+ * Null when the registry can't be read: every caller then fails closed.
+ */
+export function providedEntries(appId: string, mgr: ProviderFacts): ProvidedLike[] | null {
+  try {
+    const declared = mgr.getManifest?.(appId)?.provides ?? [];
+    const runtime = (mgr.interfaces?.list({ appId }) ?? [])
+      .filter((v) => v.appId === appId && v.source === 'runtime')
+      .map((v) => ({ name: v.name, kind: v.kind, address: v.address, ...(v.access ? { access: v.access } : {}) }));
+    return [...declared, ...runtime];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * D113 Q2(b): whether an interface of `appId` is `access: grant` for the
+ * gate: an `http/mcp` entry that says `access: grant` (any app, owner
+ * 2026-12-02 "any app can set its interface protected"), or that offers
+ * `delegation` on a trusted system copy (owner 2026-12-02 §2; on any other
+ * app `delegation` stays ignored, as before).
+ */
+// @security-control inv.interface-access-grant
+export function isGrantInterface(entry: ProvidedLike | null | undefined, appId: string, mgr: Pick<ProviderFacts, 'isTrustedSystemCopy'>): boolean {
+  if (!entry || entry.kind !== 'http/mcp') return false;
+  if (entry.access === 'grant') return true;
+  return entry.delegation !== undefined && entry.access === undefined && mgr.isTrustedSystemCopy(appId) === true;
+}
+
 /** The stable key of one grant record: what WP3's session map and stream follower drop on a revoke or expiry. */
 export const grantKey = (consumer: string, permission: string, userId: string): string => `${consumer}|${permission}|user:${userId}`;
 
 /**
  * A provider whose interfaces a grant can name at all (before any record is
- * read). The approval side (lib/interfaceGrants.ts) asks the same.
+ * read). The approval side (lib/interfaceGrants.ts) asks the same; the entry
+ * itself must still be `access: grant` (`isGrantInterface`).
+ *   - the owner agents, the Console and the session hosts (owner 2026-12-02
+ *     "SMG track 2", decision B: the Terminal's and the Console's MCP too):
+ *     only their trusted system copy (a same-id copy in another scope never);
+ *   - any other app: when it provides an `access: grant` interface.
  */
-export function providerQualifies(
-  providerAppId: string,
-  mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'> & Partial<Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'getManifest'>>,
-): boolean {
-  if (SESSION_HOST_APPS.has(providerAppId)) return false;
-  if (OWNER_AGENT_APPS.has(providerAppId)) return mgr.isTrustedSystemCopy(providerAppId) === true;
+export function providerQualifies(providerAppId: string, mgr: ProviderFacts): boolean {
+  if (OWNER_UPSTREAM_APPS.has(providerAppId) || SESSION_HOST_APPS.has(providerAppId)) return mgr.isTrustedSystemCopy(providerAppId) === true;
   return protectedProvider(providerAppId, mgr);
 }
 
 /**
- * A protected provider (owner 2026-12-02 §2, Q1: derived from the manifest,
- * no app id named here): the trusted system copy of an app, not a session
- * host, whose manifest offers an `http/mcp` interface for delegation. Its
- * upstream is not any app's by its own token (decide.ts): only the owner, the
- * user's own use of it, its own instance, or an interface grant for exactly
- * the declared address. A user-scope app declaring `delegation`, or a user
- * copy shadowing a system app, is never one.
+ * A protected provider (owner 2026-12-02 §2, Q1; D113 Q2(b): derived from the
+ * manifest and the runtime registrations, no app id named here): an app, not
+ * a session host, that provides an `access: grant` interface
+ * (`isGrantInterface`). Its upstream is not any app's by its own token
+ * (decide.ts): only the owner, the user's own use of it, its own instance, an
+ * interface grant for exactly a grant interface's address, or (an app that is
+ * not a trusted deputy, `openInterfaceAt`) the exact address of one of its
+ * `open` interfaces. A user-scope app declaring only `delegation`, or a user
+ * copy shadowing a system app, is not one by that. Unreadable registrations:
+ * protected (fail closed).
  */
-export function protectedProvider(
-  appId: string,
-  mgr: Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'isTrustedSystemCopy'> & Partial<Pick<NonNullable<InterfaceGrantDeps['mgr']>, 'getManifest'>>,
-): boolean {
-  if (SESSION_HOST_APPS.has(appId) || mgr.isTrustedSystemCopy(appId) !== true) return false;
-  return declaresDelegation(mgr.getManifest?.(appId));
+export function protectedProvider(appId: string, mgr: ProviderFacts): boolean {
+  if (SESSION_HOST_APPS.has(appId)) return false;
+  const entries = providedEntries(appId, mgr);
+  if (!entries) return true;
+  return entries.some((e) => isGrantInterface(e, appId, mgr));
+}
+
+/**
+ * D113 rule for aggregators (owner 2026-12-02 SMG): whether an app holds any
+ * interface grant (`interface.use:*`, not expired, any user), so it may
+ * forward granted tools; its runtime interfaces are then `access: grant`
+ * (POST /api/interfaces). A store that can't be read counts as holding one
+ * (fail closed: the registration becomes `grant`).
+ */
+// @security-control inv.interface-access-grant
+export async function holdsInterfaceGrant(appId: string, grants: GrantLister | null = liveGrantLister()): Promise<boolean> {
+  if (!grants) return true;
+  try {
+    const held = await grants.listFor({ kind: 'app', id: appId });
+    return held.some((g) => core.parseInterfaceUsePermission(g.permission) !== null);
+  } catch {
+    return true;
+  }
+}
+/** The grant store's read of one subject's grants (GrantStore `listFor`), structurally. */
+type GrantLister = { listFor(s: { kind: 'app'; id: string }): Promise<ReadonlyArray<{ permission: string }>> };
+function liveGrantLister(): GrantLister | null {
+  try { return core.getAuthServices().grants; } catch { return null; }
+}
+
+/**
+ * D113 Q13: whether `path` is exactly the address of one of `appId`'s
+ * `access: grant` interfaces (query ignored). Every call the shell relays
+ * there carries its signed claim, or isn't relayed at all. Unreadable: true
+ * (fail closed).
+ */
+// @security-control inv.interface-relay-mandatory
+export function grantInterfaceAt(appId: string, path: string, mgr: ProviderFacts): boolean {
+  const entries = providedEntries(appId, mgr);
+  if (!entries) return true;
+  const pathOnly = path.split('?', 1)[0] ?? '';
+  return entries.some((e) => isGrantInterface(e, appId, mgr) && (e.address === path || e.address === pathOnly));
+}
+
+/**
+ * D113: whether `path` (what the provider's server receives, query included)
+ * is exactly the address of one of `appId`'s `open` path-kind interfaces, on
+ * an app whose upstream is protected only because it ALSO provides a grant
+ * interface. Then any verified app reaches that one address as before. Never
+ * for the owner agents, the Console, the session hosts or a trusted deputy
+ * (a system copy offering `delegation`): their whole upstream stays
+ * protected, unchanged. Exact match only (no prefix): an address with a query
+ * is compared with the query, one without on the path alone.
+ */
+export function openInterfaceAt(appId: string, path: string, mgr: ProviderFacts): boolean {
+  if (OWNER_UPSTREAM_APPS.has(appId) || SESSION_HOST_APPS.has(appId)) return false;
+  try {
+    if (mgr.isTrustedSystemCopy(appId) === true && declaresDelegation(mgr.getManifest?.(appId))) return false;
+  } catch {
+    return false;
+  }
+  const entries = providedEntries(appId, mgr);
+  if (!entries) return false;
+  const pathOnly = path.split('?', 1)[0] ?? '';
+  return entries.some((e) => core.INTERFACE_PATH_KINDS.has(e.kind) && !isGrantInterface(e, appId, mgr) && e.delegation === undefined
+    && (e.address.includes('?') ? path === e.address : pathOnly === e.address));
 }
 
 /**
@@ -150,7 +259,9 @@ export async function interfaceGrantCheck(
   deps: InterfaceGrantDeps = liveInterfaceGrantDeps(),
 ): Promise<InterfaceGrantCheck> {
   const no = (state: InterfaceGrantRefusal): InterfaceGrantCheck => ({ ref: null, state });
-  if (via !== 'instance-token' || principal.kind !== 'instance') return no('not-applicable');
+  if (principal.kind !== 'instance') return no('not-applicable');
+  if (via === 'relay-delegation') return chainGrantCheck(principal as InstancePrincipal, providerAppId, path, deps);
+  if (via !== 'instance-token') return no('not-applicable');
   const p = principal as InstancePrincipal;
   if (p.sidecar || p.delegation || typeof p.userId !== 'string' || !p.userId) return no('not-applicable');
   const consumer = p.appId;
@@ -159,9 +270,11 @@ export async function interfaceGrantCheck(
     const mgr = deps.mgr;
     if (!mgr || !deps.grants) return no('unavailable');
     if (!providerQualifies(providerAppId, mgr)) return no('not-applicable');
-    const entry = providedAt(mgr.getManifest(providerAppId), path);
+    const entries = providedEntries(providerAppId, mgr);
+    if (!entries) return no('unavailable');
+    const entry = entries.find((e) => e.address === path) ?? null;
     if (!entry) return no('not-applicable');
-    if (entry.kind !== 'http/mcp' || entry.delegation === undefined) return no('not-delegable');
+    if (!isGrantInterface(entry, providerAppId, mgr)) return no('not-delegable');
     // The consumer instance is running, as that app, and is a user's (not an unclaimed pool member), and is the
     // installed app (a Track P preview runs workspace code under the same id: never the installed app's grant).
     const inst = mgr.getInstance(p.instanceId);
@@ -199,6 +312,51 @@ export async function interfaceGrantCheck(
 }
 
 /**
+ * D113 F8 (confused deputy, a delegation chain): a forwarder F that serves a
+ * call under a grant (identify.ts resolved its note to the ORIGINAL caller C,
+ * `delegation` naming F) calls another app's grant interface for C. The call
+ * gets the INTERSECTION, never more than either link:
+ *   - C holds a live grant to F's `access: grant` interface, for the very
+ *     tools/call it is serving (verified with the note: in flight, from F's
+ *     instance, the operation's tools granted now; resolveRelayNote);
+ *   - F itself holds a live grant to this interface (exactly this address),
+ *     whose tools bound what passes (the proxy's MCP filter).
+ * The ref is F's grant, with `onBehalfOf` naming C (the onward note's `o`,
+ * the audit). A note that resolved to the owner (`relayedFor`) is no chain:
+ * F then acts as itself. Limit (documented): a forwarder that uses its own
+ * external credentials or files is trusted code; the kernel bounds only what
+ * reaches it.
+ */
+// @security-control inv.interface-delegation-chain
+async function chainGrantCheck(p: InstancePrincipal, target: string, path: string, deps: InterfaceGrantDeps): Promise<InterfaceGrantCheck> {
+  const no = (state: InterfaceGrantRefusal): InterfaceGrantCheck => ({ ref: null, state });
+  const d = p.delegation;
+  if (!d || p.sidecar || typeof p.userId !== 'string' || !p.userId) return no('not-applicable');
+  // Only a tools/call C is granted (resolveRelayNote checked the tools); never back into F, never C's own provider.
+  if (!/^tools\/call:/.test(d.operation) || d.provider === target || p.appId === target) return no('not-applicable');
+  const forwarder: InstancePrincipal = {
+    kind: 'instance', appId: d.provider, instanceId: d.providerInstanceId, userId: p.userId, verification: 'verified',
+    ...(p.systemId !== undefined ? { systemId: p.systemId } : {}),
+  };
+  const r = await interfaceGrantCheck(forwarder, 'instance-token', target, path, deps);
+  if (!r.ref) return r;
+  return { ref: { ...r.ref, onBehalfOf: { app: p.appId, instanceId: p.instanceId, permission: d.permission } } };
+}
+
+/** For a chain ref: C's grant to F's interface (`onBehalfOf.permission`) still counts now. True for a direct ref. */
+async function onBehalfStillLive(ref: InterfaceGrantRef, deps: InterfaceGrantDeps): Promise<boolean> {
+  const o = ref.onBehalfOf;
+  if (!o) return true;
+  const perm = core.parseInterfaceUsePermission(o.permission);
+  const mgr = deps.mgr;
+  if (!perm || perm.provider !== ref.consumer || !mgr) return false;
+  const entry = providedEntries(perm.provider, mgr)?.find((e) => e.name === perm.name) ?? null;
+  if (!entry) return false;
+  const caller: InstancePrincipal = { kind: 'instance', appId: o.app, instanceId: o.instanceId, userId: ref.userId, verification: 'verified' };
+  return (await interfaceGrantFor(caller, 'instance-token', perm.provider, entry.address, deps)) !== null;
+}
+
+/**
  * THE facts builder: the live facts core's `interfaceGrantState` judges a
  * grant of `consumer` on `providerAppId`'s interface `name` against (the
  * switch, both installations, the consumer's `consumes[]`, the provider's
@@ -212,7 +370,9 @@ export async function interfaceGrantFacts(
 ): Promise<core.InterfaceGrantFacts | null> {
   const mgr = deps.mgr;
   if (!mgr) return null;
-  const entry = mgr.getManifest(providerAppId)?.provides?.find((x) => x.name === name && x.kind === 'http/mcp') ?? null;
+  const entries = providedEntries(providerAppId, mgr);
+  if (!entries) return null;
+  const entry = entries.find((x) => x.name === name && x.kind === 'http/mcp') ?? null;
   const [enabled, binding, providerInstallation] = await Promise.all([
     deps.enabled(), mgr.appGrantBinding(consumer), mgr.installationIdOf(providerAppId),
   ]);
@@ -223,7 +383,7 @@ export async function interfaceGrantFacts(
     declared: core.consumesInterface(mgr.getManifest(consumer)?.consumes, providerAppId, name),
     provider: {
       installationId: providerInstallation,
-      delegable: !!entry && entry.delegation !== undefined && providerQualifies(providerAppId, mgr),
+      delegable: isGrantInterface(entry, providerAppId, mgr) && providerQualifies(providerAppId, mgr),
       never: [...(entry?.delegation?.never ?? [])],
     },
   };
@@ -256,10 +416,12 @@ export async function recheckInterfaceGrant(ref: InterfaceGrantRef, deps: Interf
   };
   const now = await interfaceGrantFor(principal, 'instance-token', ref.provider, ref.address, deps);
   if (!now) return null;
+  // A chain (D113 F8): the original caller's grant to the forwarder must still count too.
+  if (!(await onBehalfStillLive(ref, deps))) return null;
   const same = now.consumerInstallationId === ref.consumerInstallationId && now.providerInstallationId === ref.providerInstallationId
     && now.expiresAt === ref.expiresAt && (now.approval ?? null) === (ref.approval ?? null)
     && now.tools.length === ref.tools.length && now.tools.every((t, i) => t === ref.tools[i]);
-  return same ? now : null;
+  return same ? (ref.onBehalfOf ? { ...now, onBehalfOf: ref.onBehalfOf } : now) : null;
 }
 
 // ── relayed calls in flight (P2: no replay, no cross-provider reuse) ────────
@@ -429,15 +591,22 @@ export async function resolveRelayNote(
     const manifest = mgr.getManifest(provider.appId);
     // Only a deputy's notes mean anything, and only for one of its delegated interfaces.
     const inst = mgr.getInstance(provider.instanceId);
-    if (!inst || inst.appId !== provider.appId || !declaresDelegation(manifest) || !providerQualifies(provider.appId, mgr)) return null;
+    if (!inst || inst.appId !== provider.appId || !providerQualifies(provider.appId, mgr)) return null;
     const relayedTo = (c: RelayClaim): boolean => {
       const entry = providedAt(manifest, c.p);
       return !!entry && entry.kind === 'http/mcp' && entry.delegation !== undefined;
+    };
+    // A grant note: the call was relayed to one of its `access: grant` interfaces (manifest or runtime, D113).
+    const grantRelayedTo = (c: RelayClaim): boolean => {
+      const entry = providedEntries(provider.appId, mgr)?.find((e) => e.address === c.p) ?? null;
+      return isGrantInterface(entry, provider.appId, mgr);
     };
 
     const payload = claimPayload(note);
     if (!payload) return null;
     if (payload.g === undefined) {
+      // Only a deputy (an app offering delegation) acts for an owner-level caller (P2, unchanged).
+      if (!declaresDelegation(manifest)) return null;
       // An owner-level caller's call: genuine (this key), for this instance, while in flight.
       const entry = inFlight.get(digest(note));
       if (!entry || entry.kind !== 'owner' || entry.providerInstanceId !== provider.instanceId || entry.until <= now) return null;
@@ -456,7 +625,8 @@ export async function resolveRelayNote(
     if (!entry || entry.kind !== 'grant' || !entry.grant || entry.providerInstanceId !== provider.instanceId || entry.until <= now) return null;
     const e = entry.grant;
     if (e.p !== g.p || e.a !== g.a || e.ci !== g.ci || e.ins !== g.ins || e.pins !== g.pins || e.op !== g.op || e.n !== g.n) return null;
-    if (claim.m !== entry.method || claim.p !== entry.path || !relayedTo(claim)) return null;
+    if (e.o !== g.o || e.oi !== g.oi) return null;
+    if (claim.m !== entry.method || claim.p !== entry.path || !grantRelayedTo(claim)) return null;
     const perm = core.parseInterfaceUsePermission(g.p);
     if (!perm || perm.provider !== provider.appId || !entry.userId) return null;
     // The consumer as it is NOW: running, its grant live and bound to the same installations.

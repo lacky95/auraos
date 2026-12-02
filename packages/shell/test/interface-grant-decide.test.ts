@@ -120,11 +120,15 @@ test('the resolver, state by state: expired, revoked, undeclared, reinstalled, s
   w.scopes[SHELL] = 'user';
   assert.deepEqual(await check(), { ref: null, state: 'not-applicable' });
   w.scopes[SHELL] = 'system';
-  // The Terminal is a session host: never grantable, even if its manifest offered delegation.
+  // The Terminal (a session host): owner 2026-12-02 decision B (D113): its MCP is grantable only as `access: grant`.
   w.grant({ permission: 'interface.use:com.aura.terminal/terminal', interface: { provider: 'com.aura.terminal', name: 'terminal', kind: 'http/mcp', providerInstallationId: 'inst-t1' } } as Partial<GrantRecord>);
-  assert.deepEqual(await check(consumer(), 'com.aura.terminal', '/mcp/terminal'), { ref: null, state: 'not-applicable' });
-  w.manifests['com.aura.terminal']!['provides'] = [{ name: 'terminal', kind: 'http/mcp', address: '/mcp/terminal', delegation: { never: [] } }];
-  assert.deepEqual(await check(consumer(), 'com.aura.terminal', '/mcp/terminal'), { ref: null, state: 'not-applicable' }, 'even if it offered delegation');
+  assert.deepEqual(await check(consumer(), 'com.aura.terminal', '/mcp/terminal'), { ref: null, state: 'not-delegable' }, 'an open entry: not grantable');
+  w.manifests['com.aura.terminal']!['provides'] = [{ name: 'terminal', kind: 'http/mcp', address: '/mcp/terminal', access: 'grant' }];
+  assert.equal((await check(consumer(), 'com.aura.terminal', '/mcp/terminal')).ref?.provider, 'com.aura.terminal', 'access: grant (decision B)');
+  assert.deepEqual(await check(consumer(), 'com.aura.terminal', '/api/sessions'), { ref: null, state: 'not-applicable' }, 'never its other routes');
+  w.scopes['com.aura.terminal'] = 'user';
+  assert.deepEqual(await check(consumer(), 'com.aura.terminal', '/mcp/terminal'), { ref: null, state: 'not-applicable' }, 'never a user copy');
+  w.scopes['com.aura.terminal'] = 'system';
   // Another via, a sidecar, an owner agent as consumer, no user.
   assert.equal((await check(consumer(), SHELL, ADDRESS, 'gateway')).ref, null);
   assert.equal((await check(instancePrincipal(CONSUMER, `${CONSUMER}-1`, { sidecar: 's' }))).ref, null);

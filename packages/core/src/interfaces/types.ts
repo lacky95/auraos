@@ -19,7 +19,7 @@
  */
 import type { AppInstance } from '../types/instance.js';
 import type { AppLifecycleState } from '../types/lifecycle.js';
-import type { AppManifest, ConsumedInterface, CustomInterface, InterfaceKind, ProvidedInterface } from '../types/manifest.js';
+import type { AppManifest, ConsumedInterface, CustomInterface, InterfaceAccess, InterfaceKind, ProvidedInterface } from '../types/manifest.js';
 
 /**
  * Where an entry came from — a manifest declaration, opened at runtime, or
@@ -51,6 +51,13 @@ export interface InterfaceView {
   schema?: string;
   /** Advisory in v1: surfaced, never enforced. */
   permission?: string;
+  /**
+   * Who may call it (D113 Q2(b)): `open` (any verified app) or `grant` (another
+   * app only through an owner-approved `interface.use` grant, D112). On every
+   * app-provided entry (manifest and runtime); absent on app hosts and custom
+   * entries. Discovery is not authorization: the shell's gate decides.
+   */
+  access?: InterfaceAccess;
   source: InterfaceSource;
   status: InterfaceStatus;
   /** Present when status is `live` or `down`. */
@@ -110,7 +117,8 @@ export interface InterfaceRef {
 }
 
 /** `register()`'s answer (today an unexported type of the class). */
-export type InterfaceRegisterResult = { ok: true } | { ok: false; error: string; status: 404 | 409 };
+/** `code` `interface-access-downgrade`: a runtime entry less strict than the app's declaration (D113 Q2(b)). */
+export type InterfaceRegisterResult = { ok: true } | { ok: false; error: string; status: 404 | 409; code?: 'interface-access-downgrade' };
 
 /** A snapshot: what the discovery endpoint and the Settings panel read. */
 export interface InterfaceSnapshot { interfaces: InterfaceView[]; consumers: ConsumerView[] }

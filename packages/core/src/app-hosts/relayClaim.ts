@@ -71,6 +71,15 @@ export interface RelayGrant {
   op: string;
   /** The relayed call's one-time id (the shell's in-flight table). */
   n: string;
+  /**
+   * D113 F8 (a delegation chain): the consumer `a` forwards a call it serves
+   * under a grant of its own interface; `o` is the app it acts for (the
+   * original caller, which holds a grant to `a`'s interface) and `oi` that
+   * app's instance. Absent on a direct call. Informational for the provider:
+   * the shell checked both grants before relaying.
+   */
+  o?: string;
+  oi?: string;
 }
 
 /** D112: how long a note carrying `g` stays valid for the provider's onward calls (start_app 30 s, a 25 s long-poll). */
@@ -160,6 +169,9 @@ export function verifyRelayNote(
     if (!g || typeof g !== 'object') return null;
     for (const k of ['p', 'a', 'ci', 'ins', 'pins', 'op', 'n'] as const) {
       if (typeof g[k] !== 'string' || !NOTE_FIELD.test(g[k])) return null;
+    }
+    for (const k of ['o', 'oi'] as const) {
+      if (g[k] !== undefined && (typeof g[k] !== 'string' || !NOTE_FIELD.test(g[k]))) return null;
     }
     return claim as RelayClaim & { g: RelayGrant };
   } catch {

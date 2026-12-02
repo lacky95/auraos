@@ -637,8 +637,18 @@ calls carry the shell's relay note, so the kernel judges them as the caller.
 | `currentRelayNote()` | The note of the request being served, or `undefined`. |
 | `relayCallerKey()` | A per-caller key (caller, user, consumer app and instance) for state the provider keeps apart; read unverified, so it keys, never authorizes. |
 | `relayNoteOf(request)` | The well-formed inbound note, or `undefined`. |
+| `onBehalfOfHeaders()` | D113 F8: the inbound note as a header, for a forwarding call through `$OS_API_BASE/api/proxy/…` to another app's `access: grant` interface (with the app's own instance token). The shell grants the intersection of the caller's grant and yours. Empty outside a context. |
 
 The package root never imports it, so a page bundle never loads `node:async_hooks`.
+
+### Granted callers (`@aura/app-sdk/shell-peer`, server only)
+
+For an `access: grant` interface (D113): the shell relays every call there with its signed claim.
+
+| Export | Note |
+|---|---|
+| `grantedRelayServes(result, ownAppId)` | Whether to serve the call (`result` from `checkShellRelay`): a granted call (claim with the grant), an owner-level call, the app's own instances, the container itself or the kernel; never a missing or invalid claim (warn mode included) or another app without a grant. |
+| `grantedCallerOf(claim)` | The verified caller of a granted call: `{ consumer, consumerInstance, permission, operation, onBehalfOf? }`, or `null`. Never a credential. |
 
 ### Lifecycle (`packages/app-sdk/src/lifecycle.ts`)
 

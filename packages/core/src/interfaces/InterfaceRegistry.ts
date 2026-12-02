@@ -46,7 +46,7 @@ import type {
   InterfaceKind,
   ProvidedInterface,
 } from '../types/manifest.js';
-import { INTERFACE_PATH_KINDS, normalizeKind } from '../types/manifest.js';
+import { INTERFACE_PATH_KINDS, interfaceAccess, interfaceAccessDowngrade, normalizeKind } from '../types/manifest.js';
 import type {
   ConsumerView, InterfaceCatalog, InterfaceFilter, InterfaceRef, InterfaceRegisterResult, InterfaceRegistryWriter,
   InterfaceSnapshot, InterfaceSource, InterfaceView,
@@ -194,6 +194,15 @@ export class InterfaceRegistry implements InterfaceCatalog, InterfaceRegistryWri
       // Shadowing a declaration would make the catalog lie about what the app
       // does — and the manifest is the contract other apps discovered it by.
       return { ok: false, status: 409, error: `'${iface.name}' is declared in the manifest and cannot be overridden at runtime` };
+    }
+    // D113 Q2(b): never less strict than what the app declares: no `open` entry at an address it serves as `grant`
+    // (its manifest's, or an earlier runtime entry's other than the one this replaces).
+    const others = [...rec.entries.entries()].filter(([name]) => name !== iface.name).map(([, e]) => e.iface);
+    if (interfaceAccessDowngrade(iface, existing?.iface.access === 'grant' ? [...others, existing.iface] : others)) {
+      return {
+        ok: false, status: 409, code: 'interface-access-downgrade',
+        error: `'${iface.name}' would open an address this app serves as access: grant; register it with access: grant`,
+      };
     }
     rec.entries.set(iface.name, { iface, source: 'runtime' });
     return { ok: true };
@@ -405,6 +414,8 @@ function toBase(appId: string, iface: ProvidedInterface | (CustomInterface & { p
     ...(iface.description ? { description: iface.description } : {}),
     ...(iface.schema      ? { schema: iface.schema }           : {}),
     ...(iface.permission  ? { permission: iface.permission }   : {}),
+    // Custom entries are dialed directly (no `access`); every app-provided one says who may call it (D113 Q2(b)).
+    ...(appId !== CUSTOM_INTERFACE_APP_ID ? { access: interfaceAccess(iface as { access?: string }) } : {}),
   };
 }
 

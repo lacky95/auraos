@@ -248,6 +248,57 @@ export function relayIsShellItself(r: Pick<ShellRelayResult, 'ok' | 'verdict' | 
   return r.ok && r.verdict === 'valid' && r.claim?.c === 'system';
 }
 
+/**
+ * D113 Q13: who a call to an `access: grant` interface comes from, from the
+ * shell's verified claim (`checkShellRelay`'s `claim`): the consumer app and
+ * instance that hold the grant, the grant (`interface.use:<you>/<name>`), the
+ * MCP operation, and on a delegation chain the original caller (`onBehalfOf`)
+ * the consumer forwards for. Null when the claim carries no grant (an owner
+ * level call, the shell itself, or no claim). Never a credential.
+ */
+export interface GrantedCaller {
+  consumer: string;
+  consumerInstance: string;
+  permission: string;
+  operation: string;
+  onBehalfOf?: { app: string; instance?: string };
+}
+
+export function grantedCallerOf(claim: RelayClaim | null | undefined): GrantedCaller | null {
+  const g = claim?.g;
+  if (!g || typeof g.a !== 'string' || typeof g.ci !== 'string' || typeof g.p !== 'string') return null;
+  return {
+    consumer: g.a, consumerInstance: g.ci, permission: g.p, operation: g.op,
+    ...(typeof g.o === 'string' ? { onBehalfOf: { app: g.o, ...(typeof g.oi === 'string' ? { instance: g.oi } : {}) } } : {}),
+  };
+}
+
+/**
+ * D113 Q13 (mandatory relay claim): whether an `access: grant` interface may
+ * serve this call. The shell relays such an interface ONLY with its signed
+ * claim, so the provider answers:
+ *   - a granted call: a valid claim carrying the grant `g` (the caller is
+ *     `grantedCallerOf(claim)`);
+ *   - an owner-level call: a valid claim from the owner, the operator, the
+ *     owner through a trusted system UI, or the shell itself;
+ *   - one of this app's own instances, by its own claim (`ownAppId`);
+ *   - the container itself and the kernel's lifecycle call (`self`, `kernel`).
+ * Anything else is refused: no claim (a direct call on the app network, warn
+ * mode included), an invalid one, or another app's call without a grant.
+ *   const r = await checkShellRelay({ peer, header, method, path });
+ *   if (!grantedRelayServes(r, 'io.example.app')) return shellOnlyResponse(path);
+ */
+// @security-control inv.interface-relay-mandatory
+export function grantedRelayServes(r: Pick<ShellRelayResult, 'ok' | 'verdict' | 'claim'>, ownAppId: string): boolean {
+  if (r.verdict === 'self' || r.verdict === 'kernel') return r.ok;
+  if (!r.ok || r.verdict !== 'valid' || !r.claim) return false;
+  if (grantedCallerOf(r.claim)) return true;
+  const c = r.claim.c ?? '';
+  if (c === 'system' || c === 'operator' || c === 'user' || c.startsWith('owner-through:')) return true;
+  const m = /^instance:(.+)$/.exec(c);
+  return !!m && (m[1] === ownAppId || m[1]!.startsWith(`${ownAppId}-`));
+}
+
 /** The refusal an HTTP route answers to a caller that is not the shell. */
 export function shellOnlyResponse(path: string): Response {
   return new Response(JSON.stringify({

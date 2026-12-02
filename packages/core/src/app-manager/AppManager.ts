@@ -411,6 +411,8 @@ export class AppManager {
 
   private withUpstream(view: InterfaceView): InterfaceView {
     if (view.status !== 'live' || !view.instanceId) return view;
+    // D113 B7: a grant-protected interface is reached through the shell's proxy only (grant check, relay claim); never its direct address.
+    if (view.access === 'grant') return view;
     return { ...view, upstream: this.getUpstreamUrl?.(view.instanceId) ?? null };
   }
 
