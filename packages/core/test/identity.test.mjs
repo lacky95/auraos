@@ -14,7 +14,7 @@ import {
   LOGIN_SESSION_PREFIX, LoginSessionStore, OWNER_INDEX_KEY, PASSWORD_MAX_BYTES, ownerUserId, userRecordKey, PASSWORD_SESSION_TTL_MS,
   DEFAULT_PASSWORD_POLICY, PASSWORD_POLICY_KEY, UserStoreError, parsePasswordPolicy, passwordViolation,
   SETUP_TICKET_TTL_MS, STAY_SIGNED_IN_TTL_MS, ValkeyUserStore, createSetupTicket, defaultIdentityKeyFile,
-  defaultSetupTicketDir, operatorAttribution, retireSharedAdminCredential, userAttribution,
+  defaultSetupTicketDir, operatorAttribution, operatorRequestSubject, retireSharedAdminCredential, userAttribution,
 } from '../dist/auth/index.js';
 import { adoptedInstanceOwner } from '../dist/app-manager/instanceOwner.js';
 
@@ -254,6 +254,57 @@ test('ticket creation is audited once, without the code', async () => {
   assert.equal(await tickets.drainCreatedEvents(async (e) => { seen.push(e); }), 0);
   assert.equal(seen[0].purpose, 'reset');
   assert.equal(JSON.stringify(seen).includes(code), false);
+});
+
+test('ticket audit: the host CLI read requests fold into one entry per window; every other ticket keeps its own', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'aura-ticket-fold-'));
+  try {
+    const tickets = new FileSetupTickets({ dir: defaultSetupTicketDir(dataDir), now });
+    const read = (path) => createSetupTicket(dataDir, { purpose: 'operator', subject: operatorRequestSubject('GET', path), access: 'read' }, now);
+    // Only a request ticket can be marked read.
+    assert.throws(() => createSetupTicket(dataDir, { purpose: 'operator', subject: 'approve:apr_AAAAAAAAAAAAAAAAAAAAAA', access: 'read' }, now));
+    assert.throws(() => createSetupTicket(dataDir, { purpose: 'setup', access: 'read' }, now));
+    assert.throws(() => createSetupTicket(dataDir, { purpose: 'operator', subject: operatorRequestSubject('GET', '/x'), access: 'write' }, now));
+    const singles = [];
+    const folds = [];
+    const drain = () => tickets.drainCreatedEvents(async (e) => { singles.push(e); }, { record: async (f) => { folds.push(f); }, windowMs: 60_000, max: 5 });
+    const t0 = clock;
+    read('/api/apps'); clock += 1000;
+    read('/api/instances'); clock += 1000;
+    // A write, an exec session (GET upgrade, not marked), an approval, a reset: each on its own.
+    createSetupTicket(dataDir, { purpose: 'operator', subject: operatorRequestSubject('POST', '/api/apps/x/start') }, now); clock += 1000;
+    createSetupTicket(dataDir, { purpose: 'operator', subject: operatorRequestSubject('GET', '/api/instances/i/session') }, now); clock += 1000;
+    createSetupTicket(dataDir, { purpose: 'operator', subject: 'approve:apr_AAAAAAAAAAAAAAAAAAAAAA' }, now); clock += 1000;
+    createSetupTicket(dataDir, { purpose: 'reset', username: 'lukas' }, now); clock += 1000;
+    read('/api/apps');
+    assert.equal(await drain(), 4, 'the four other tickets now, the reads wait for their window');
+    assert.deepEqual(singles.map((e) => e.subject?.startsWith('approve:') ? 'approve' : e.purpose), ['operator', 'operator', 'approve', 'reset']);
+    assert.equal(singles.some((e) => e.access), false);
+    assert.equal(folds.length, 0);
+    const events = join(defaultSetupTicketDir(dataDir), 'events');
+    assert.equal(readdirSync(events).length, 3, 'pending reads stay on disk (a restart loses none)');
+    // A failed write keeps them for the next drain.
+    clock = t0 + 60_000;
+    await assert.rejects(tickets.drainCreatedEvents(async () => undefined, { record: async () => { throw new Error('valkey down'); } }));
+    assert.equal(readdirSync(events).length, 3);
+    assert.equal(await drain(), 3);
+    assert.deepEqual(folds, [{ count: 3, firstAt: t0, lastAt: t0 + 6000 }]);
+    assert.equal(readdirSync(events).length, 0);
+    // A backlog is written per window, and a full window (max) at once; the open window waits.
+    folds.length = 0;
+    const t1 = clock;
+    for (let i = 0; i < 7; i++) { read('/api/apps'); clock += 1000; }
+    clock = t1 + 120_000; read('/api/apps');
+    assert.equal(await drain(), 7);
+    assert.deepEqual(folds, [{ count: 5, firstAt: t1, lastAt: t1 + 4000 }, { count: 2, firstAt: t1 + 5000, lastAt: t1 + 6000 }]);
+    assert.equal(readdirSync(events).length, 1, 'the newest read waits for its window');
+    // Without `fold` (an older caller) every event is passed on its own.
+    singles.length = 0;
+    assert.equal(await tickets.drainCreatedEvents(async (e) => { singles.push(e); }), 1);
+    assert.equal(singles[0].access, 'read');
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
 test('audit: user and operator attribution, secrets never recorded', async () => {
@@ -621,4 +672,17 @@ test('revokeByUser keeps the excepted session', async () => {
   assert.ok(await sessions.verify(a.token));
   assert.equal(await sessions.verify(b.token), null);
   assert.equal(await sessions.revokeByUser('user-x'), 1);
+});
+
+test('ticket audit: a GET that changes state (STATEFUL_GET_ROUTES) is no read request; other GET/HEAD are', async () => {
+  const { STATEFUL_GET_ROUTES, isReadRequest } = await import('../dist/auth/setupTickets.js');
+  assert.deepEqual([...STATEFUL_GET_ROUTES].sort(), ['/api/admin/cap-doctor', '/api/admin/self-update']);
+  for (const p of ['/api/admin/self-update', '/api/admin/self-update/', '/api/admin/self-update?job=x', '/api/admin/cap-doctor?probe=1']) {
+    assert.equal(isReadRequest('GET', p), false, p);
+    assert.equal(isReadRequest('head', p), false, p);
+  }
+  assert.equal(isReadRequest('GET', '/api/apps'), true);
+  assert.equal(isReadRequest('HEAD', '/api/admin/release'), true);
+  assert.equal(isReadRequest('POST', '/api/apps'), false);
+  assert.equal(isReadRequest('GET', '/api/admin/self-update-x'), true, 'only the exact route');
 });

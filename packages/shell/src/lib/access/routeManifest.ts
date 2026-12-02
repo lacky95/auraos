@@ -42,6 +42,8 @@ const DELEGABLE = { delegable: true } as const;
  * The security options routes are `ownerManages`, guarded already.
  */
 const SWITCH_GUARD = { guard: 'rule' } as const;
+/** A GET whose handler changes state: its host CLI ticket is no read in the audit (core STATEFUL_GET_ROUTES). */
+const STATEFUL_GET = { statefulGet: true } as const;
 
 const on = (methods: readonly RouteMethod[], r: AccessRule): Partial<Record<RouteMethod, AccessRule>> =>
   Object.fromEntries(methods.map((m) => [m, r]));
@@ -277,7 +279,7 @@ const routes: RouteAccessManifest['routes'] = {
   // operator act directly; Settings and `aura` in the System Terminal ask the owner (ownerAction).
   '/api/admin/self-update': {
     methods: {
-      GET: rule(OWNER, 'system'),
+      GET: rule(OWNER, 'system', { ...why('Status, job and preflight; it rewrites the job file, so its operator ticket is no read.'), ...STATEFUL_GET }),
       POST: ownerManages('Updates, rebuilds or restarts the OS: the owner decides (a dry run changes nothing).'),
     },
   },
@@ -306,7 +308,7 @@ const routes: RouteAccessManifest['routes'] = {
   // act directly; `aura` in the System Terminal asks for one click (lib/approvals/maintenance.ts).
   '/api/admin/cap-doctor': {
     methods: {
-      GET: rule(OWNER, 'system', why('`aura cap doctor`: a read-only health report (D29: the trusted Terminal too).')),
+      GET: rule(OWNER, 'system', { ...why('`aura cap doctor`: a health report (D29: the trusted Terminal too); its probe starts a short-lived sandbox, so its operator ticket is no read.'), ...STATEFUL_GET }),
       POST: ownerManages('`aura cap doctor --fix` re-stages toolchain libraries and refreshes running apps: the owner decides.'),
     },
   },

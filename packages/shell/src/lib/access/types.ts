@@ -108,6 +108,14 @@ export interface AccessRule {
    * pinned in test/route-access-manifest.test.ts.
    */
   delegable?: true;
+  /**
+   * A GET (or HEAD) rule of a route whose handler changes state (Phase 0:
+   * `self-update` rewrites the job file, `cap-doctor` starts a probe
+   * sandbox): a host CLI ticket for it is no read and keeps its own audit
+   * entry. Must equal core `STATEFUL_GET_ROUTES` (pinned in
+   * test/route-access-manifest.test.ts).
+   */
+  statefulGet?: true;
 }
 
 export const ACCESS_GUARDS = ['rule', 'app-callers', 'target-permissions'] as const;

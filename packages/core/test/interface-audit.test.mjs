@@ -66,6 +66,30 @@ test('a stream that is not counted reads its retention from what it holds (the a
   assert.deepEqual({ written: r.written, retained: r.retained, trimmed: r.trimmed }, { written: 1, retained: 1, trimmed: 0 });
 });
 
+test('list filters by action and actor on the server, through everything the stream holds (not the newest `limit`)', async () => {
+  const trail = new AdminAudit(() => redis, now, () => 'sys-test', { key: 'audit:test-filter', maxlen: 5000 });
+  await trail.record({ by: { kind: 'system' }, action: 'vault.read', detail: { app: 'com.aura.terminal' } });
+  await trail.record({ by: { kind: 'user', userId: 'default' }, action: 'security.effective-recorded' });
+  // 2500 newer rows of another kind: more than one scan page and more than any `limit`.
+  for (let i = 0; i < 2500; i += 250) {
+    const m = redis.multi();
+    for (let k = 0; k < 250; k++) m.xadd('audit:test-filter', '*', 'at', String(now()), 'actor', 'operator', 'action', 'auth.ticket-created', 'outcome', 'ok');
+    await m.exec();
+  }
+  await trail.record({ by: { kind: 'system' }, action: 'vault.read', detail: { app: 'com.aura.terminal' } });
+  assert.equal((await trail.list(1000)).some((e) => e.action !== 'auth.ticket-created' && e.action !== 'vault.read'), false, 'unfiltered: only the newest rows');
+  const reads = await trail.list(10, { actions: ['vault.read'] });
+  assert.deepEqual(reads.map((e) => e.action), ['vault.read', 'vault.read'], 'both, the old one from behind 2500 newer rows');
+  assert.equal(reads[1].detail.app, 'com.aura.terminal');
+  assert.deepEqual((await trail.list(1, { actions: ['vault.read'] })).length, 1, 'limit counts matches');
+  const two = await trail.list(10, { actions: ['security.effective-recorded', 'vault.read'] });
+  assert.deepEqual(two.map((e) => e.action), ['vault.read', 'security.effective-recorded', 'vault.read']);
+  assert.deepEqual((await trail.list(10, { actor: 'user:default' })).map((e) => e.action), ['security.effective-recorded']);
+  assert.deepEqual(await trail.list(10, { actions: ['vault.read'], actor: 'operator' }), []);
+  assert.deepEqual((await trail.list(10, { actions: ['vault.read'], before: reads[0].id })).map((e) => e.id), [reads[1].id], 'before pages back');
+  assert.deepEqual(await trail.list(10, { actions: ['nothing.like-this'] }), []);
+});
+
 test('the live services carry the interface stream at its documented cap', () => {
   assert.equal(INTERFACE_AUDIT_KEY, 'audit:interface');
   assert.equal(INTERFACE_AUDIT_MAXLEN, 50_000);

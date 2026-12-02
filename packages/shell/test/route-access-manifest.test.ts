@@ -378,3 +378,16 @@ test('a reserved row whose route exists fails the audit (move it into routes)', 
   assert.ok(found.includes('reserved-route-exists'));
   assert.ok(found.includes('reserved-not-denied'));
 });
+
+test('the GET rules marked statefulGet are exactly core STATEFUL_GET_ROUTES (host CLI tickets for them are no reads)', async () => {
+  const { STATEFUL_GET_ROUTES } = await import('@aura/core/setup-tickets');
+  const marked = Object.entries(ROUTE_ACCESS_MANIFEST.routes)
+    .filter(([, r]) => (r as { methods?: Record<string, { statefulGet?: true }> }).methods?.GET?.statefulGet === true)
+    .map(([route]) => route).sort();
+  assert.deepEqual(marked, [...STATEFUL_GET_ROUTES].sort());
+  for (const [route, r] of Object.entries(ROUTE_ACCESS_MANIFEST.routes)) {
+    for (const [m, rule] of Object.entries((r as { methods?: Record<string, { statefulGet?: true }> }).methods ?? {})) {
+      if (rule?.statefulGet) assert.ok(m === 'GET' || m === 'HEAD', `${m} ${route}: statefulGet is for GET/HEAD rules only`);
+    }
+  }
+});

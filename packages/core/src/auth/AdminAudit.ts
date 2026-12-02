@@ -3,7 +3,8 @@
  *
  * One entry per owner change (grant / revoke, API key create / revoke,
  * manifest edits, approvals) and per identity event (setup, login, logout,
- * password reset or change, policy change, ticket creation). The actor is the
+ * password reset or change, policy change, ticket creation; the host CLI's
+ * plain read requests are folded per minute with a count, see setupTickets.ts). The actor is the
  * owner `user:<id>` (also when the owner approved an app's request; the
  * detail names the requester), the host `operator`, `system` or `anonymous`.
  * Entries from before D50 may name `admin (shared credential)`.
@@ -146,6 +147,33 @@ function actorOf(by: AuditInput['by']): string {
 }
 
 const STREAM_ID = /^\d{1,20}-\d{1,20}$/;
+/** Entries read per round trip while a filtered `list` searches the stream. */
+const LIST_SCAN_PAGE = 1000;
+
+/** What `AdminAudit.list` returns: paging, and the server-side filters. */
+export interface AuditListFilter {
+  /** Page back from just before this entry id. */
+  before?: string;
+  /** Only entries with one of these actions (exact names). */
+  actions?: readonly string[];
+  /** Only entries of this actor (`user:<id>`, `operator`, `system`, `anonymous`). */
+  actor?: string;
+}
+
+function toEntry([id, f]: [string, string[]]): AuditEntry {
+  const m: Record<string, string> = {};
+  for (let i = 0; i + 1 < f.length; i += 2) m[f[i]!] = f[i + 1]!;
+  let detail: Record<string, unknown> | undefined;
+  try { detail = m['detail'] ? JSON.parse(m['detail']) as Record<string, unknown> : undefined; } catch { detail = undefined; }
+  return {
+    id, at: Number(m['at'] ?? 0), actor: m['actor'] ?? '', action: m['action'] ?? '',
+    outcome: m['outcome'] ?? 'ok',
+    ...(m['session'] ? { session: m['session'] } : {}),
+    ...(m['target'] ? { target: m['target'] } : {}),
+    ...(detail ? { detail } : {}),
+    ...(m['sys'] ? { systemId: m['sys'] } : {}),
+  };
+}
 
 export class AdminAudit {
   private readonly key: string;
@@ -195,24 +223,31 @@ export class AdminAudit {
     return { key: this.key, cap: this.maxlen, written: w, retained, trimmed: w - retained, oldest: first[0]?.[0] ?? null };
   }
 
-  /** Newest first; `before` (a stream id) pages back from just before that entry. */
-  async list(limit = 100, opts: { before?: string } = {}): Promise<AuditEntry[]> {
+  /**
+   * Newest first; `before` (a stream id) pages back from just before that entry.
+   * `actions` / `actor` filter on the server: up to `limit` matching entries,
+   * searched through everything the stream still holds (its cap bounds the
+   * scan), so a reader looking for one kind of entry does not depend on the
+   * newest `limit` rows.
+   */
+  async list(limit = 100, opts: AuditListFilter = {}): Promise<AuditEntry[]> {
     const n = Math.max(1, Math.min(1000, Math.floor(limit) || 100));
-    const end = opts.before && STREAM_ID.test(opts.before) ? `(${opts.before}` : '+';
-    const rows = await this.redis().xrevrange(this.key, end, '-', 'COUNT', n);
-    return rows.map(([id, f]) => {
-      const m: Record<string, string> = {};
-      for (let i = 0; i + 1 < f.length; i += 2) m[f[i]!] = f[i + 1]!;
-      let detail: Record<string, unknown> | undefined;
-      try { detail = m['detail'] ? JSON.parse(m['detail']) as Record<string, unknown> : undefined; } catch { detail = undefined; }
-      return {
-        id, at: Number(m['at'] ?? 0), actor: m['actor'] ?? '', action: m['action'] ?? '',
-        outcome: m['outcome'] ?? 'ok',
-        ...(m['session'] ? { session: m['session'] } : {}),
-        ...(m['target'] ? { target: m['target'] } : {}),
-        ...(detail ? { detail } : {}),
-        ...(m['sys'] ? { systemId: m['sys'] } : {}),
-      };
-    });
+    let end = opts.before && STREAM_ID.test(opts.before) ? `(${opts.before}` : '+';
+    const actions = opts.actions?.length ? new Set(opts.actions) : null;
+    const actor = opts.actor || null;
+    if (!actions && !actor) return (await this.redis().xrevrange(this.key, end, '-', 'COUNT', n)).map(toEntry);
+    const out: AuditEntry[] = [];
+    for (let scanned = 0; out.length < n && scanned < this.maxlen + LIST_SCAN_PAGE;) {
+      const rows = await this.redis().xrevrange(this.key, end, '-', 'COUNT', LIST_SCAN_PAGE);
+      for (const row of rows) {
+        const e = toEntry(row);
+        if ((!actions || actions.has(e.action)) && (!actor || e.actor === actor)) out.push(e);
+        if (out.length >= n) break;
+      }
+      if (rows.length < LIST_SCAN_PAGE) break;
+      scanned += rows.length;
+      end = `(${rows[rows.length - 1]![0]}`;
+    }
+    return out;
   }
 }
