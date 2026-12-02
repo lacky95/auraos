@@ -1,3 +1,4 @@
+// @security-test inv.setup-fail-closed
 // D108 P3: the setup engine's gate at AppManager's choke point (spawnContext, startIntent,
 // the supervisor skip), with a fake engine. Simple apps never reach the engine.
 import { test } from 'node:test';

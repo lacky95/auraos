@@ -407,6 +407,7 @@ async function resolveNoted(request: Request, token: string | null, note: string
  * A bearer always wins over the cookie. Hints are not identity and stay out.
  * The result is the verified principal only, never a credential.
  */
+// @security-control inv.identity-by-token
 export async function resolvePrincipal(
   request: Request, deps: PrincipalDeps, opts: { appHost?: AppHostSession | null } = {},
 ): Promise<ResolvedPrincipal> {

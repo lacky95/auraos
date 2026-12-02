@@ -1,3 +1,4 @@
+// @security-test inv.terminal-per-identity
 // Phase 5 I.2 part 2 (D82) in the kernel: a single-instance app is one
 // user's (another user's start never gets it), and a disabled user's
 // interactive sessions end (`endUserSessions`, the UserSessionEnders contract).

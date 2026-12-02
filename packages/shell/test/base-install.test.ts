@@ -1,3 +1,4 @@
+// @security-test inv.privileged-change-approved
 // SF-1 (D94 G8): `POST /api/admin/base-install` (lib/baseInstall.ts) runs apt
 // as root in the master. The body may only name Debian packages, passed as
 // argv (no shell, no option, no source); apt verifies signatures with no

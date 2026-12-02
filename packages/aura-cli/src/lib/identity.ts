@@ -139,6 +139,7 @@ function instanceIdentity(target: string, trusted: boolean, instanceId?: string)
   return { kind: 'instance', source: 'instance-token', headers: bearer(token), credentialed: true, trusted };
 }
 
+// @security-control inv.credentials-stay-in-shell (a credential only for the shell's origin)
 export function resolveIdentity({ url, path, intent, instanceId }: IdentityRequest): ResolvedIdentity {
   const target = `${url}${path}`;
   const trusted = isTrustedShellUrl(target);

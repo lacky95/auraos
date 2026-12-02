@@ -1,3 +1,4 @@
+// @security-test inv.secrets-not-exported
 // L5 (Sentinel snapshot, security fix): no secret on the docker command line.
 // A granted Context value, the instance token, the infrastructure env or a
 // sidecar's env never travels as `-e K=V`, where the host's process table and

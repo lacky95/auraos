@@ -551,6 +551,7 @@ class SessionsModule implements ExecutionContexts, RunAsOwnership {
    * D86 M-Q1); with the login revoked nobody reaches them. Contract:
    * `UserSessionEnders` (auth/identityContracts.ts).
    */
+  // @security-control inv.terminal-per-identity (a disabled member's sessions end; nothing is deleted)
   async endUserSessions(userId: string): Promise<UserSessionsEnded> {
     const terminals = [...this.lifecycle.getAllInstances()].filter((i) => isUserEnvironment(i)
       && (i.owner === userId || (i.inPool && this.lifecycle.poolHome(i.instanceId) === userId)));

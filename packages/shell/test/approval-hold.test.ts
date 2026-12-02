@@ -1,3 +1,4 @@
+// @security-test inv.approval-integrity
 // D102: approvals and credential requests on hold. The /api/approvals hold,
 // cancel and deny-with-feedback paths, revalidation before approve and
 // before use, the one hold notice and its removal, and the shell's Review

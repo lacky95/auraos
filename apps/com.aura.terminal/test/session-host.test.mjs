@@ -1,3 +1,4 @@
+// @security-test inv.terminal-session-hooks
 // Phase 5 stream T (D69): a Terminal instance is one user's session host.
 // The session env (never the server's lifecycle token; HOME from the account, D116), the
 // per-session hook token, the explicit tmux socket per uid, and a real tmux

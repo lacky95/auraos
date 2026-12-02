@@ -1,3 +1,4 @@
+// @security-test inv.shell-private-state
 // Track P, the shell side of app patching (lib/appSource.ts): where an agent
 // finds an app's source, the patch workspace bound into the calling Terminal,
 // opening an app (owner approval), and activating a prepared tree through the

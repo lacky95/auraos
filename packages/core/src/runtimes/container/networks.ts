@@ -130,6 +130,7 @@ function joinNetwork(docker: DockerCli, container: string, name: string, tag: st
   }
 }
 
+// @security-control inv.terminal-network-private
 export class TermNetworks {
   constructor(
     /** The shell's own container (id or name); null when unknown. */

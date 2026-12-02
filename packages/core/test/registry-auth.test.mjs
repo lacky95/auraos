@@ -1,3 +1,4 @@
+// @security-test inv.secrets-not-exported
 // Private Nexus sources: logins for OCI registries and store discovery. Run via:
 //   pnpm --filter @aura/core build
 //   node --test packages/core/test/registry-auth.test.mjs

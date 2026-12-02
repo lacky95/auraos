@@ -668,6 +668,7 @@ export async function build(o) {
       publicSub = sub(join(jobFiles, 'public'));
       env.NODE_EXTRA_CA_CERTS = '/etc/aura/build-infra/ca.pem';
     }
+    // @security-control inv.payload-code-isolated (unapproved series: validate-only, offline, own store)
     // An unapproved series (validate-only) never writes the pnpm store approved builds use.
     const store = o.validateOnly ? L.pnpmStoreUnapproved : L.pnpmStore;
     mkdirSync(store, { recursive: true });

@@ -1,3 +1,4 @@
+// @security-test inv.credentials-stay-in-shell
 // Credential rules of the CLI against fake shells on loopback: origins, proxy
 // paths, redirects, SSE, no shared admin credential anywhere (D50), and the
 // owner's approval that a 202 asks for.

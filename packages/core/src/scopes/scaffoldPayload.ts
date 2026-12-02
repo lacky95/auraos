@@ -52,6 +52,7 @@ export function scaffoldFileMode(mode?: number): 0o755 | 0o644 {
 }
 
 /** Every file of `files` a scaffold refuses, with the reason (empty: the payload is acceptable). */
+// @security-control inv.payload-code-isolated
 export function refusedScaffoldFiles(files: readonly ScaffoldPayloadFile[]): ScaffoldFileRefusal[] {
   const out: ScaffoldFileRefusal[] = [];
   for (const f of files) {

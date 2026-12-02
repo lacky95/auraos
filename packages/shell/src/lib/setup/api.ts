@@ -88,6 +88,7 @@ export function liveSetupRouteDeps(): SetupRouteDeps {
 const OWNER_ONLY = 'app setup is the owner\'s: use the desktop, Settings or the System Terminal';
 
 /** The actor of a setup request, from the verified principal only; or the refusal to send. */
+// @security-control inv.setup-requests-never-grant (the owner, Settings and the System Terminal only)
 export async function setupActor(ctx: RouteCtx, change: boolean, deps: SetupRouteDeps): Promise<SetupActor | Response> {
   const r = await deps.resolve(ctx.request);
   if (r.rejected || (r.via === 'unverified' && bearerToken(ctx.request) !== null)) return json({ error: 'invalid-credential' }, 401);

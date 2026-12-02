@@ -1,3 +1,4 @@
+// @security-test inv.credentials-stay-in-shell
 // Phase 1 stream B: the report-only policy path. Nothing here may be able to
 // change a response, and nothing sensitive may reach the stored report.
 import { test } from 'node:test';

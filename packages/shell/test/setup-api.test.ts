@@ -1,3 +1,4 @@
+// @security-test inv.setup-requests-never-grant
 // D108 P5: the setup API routes (lib/setup/api.ts) against a fake
 // SetupServiceContract: who acts (owner, System Terminal for its user,
 // operator; refusals), the body (SetupProposal only: no yes/force, secrets as

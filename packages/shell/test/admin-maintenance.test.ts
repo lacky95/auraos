@@ -1,3 +1,4 @@
+// @security-test inv.privileged-change-approved
 // 5-main P2: the admin maintenance routes that took no approval (SF-2 report) are the owner's
 // (lib/approvals/maintenance.ts): the owner in the desktop and the host operator act directly,
 // the System Terminal gets 202 needs-approval (one click) and acts once with it. Plus the

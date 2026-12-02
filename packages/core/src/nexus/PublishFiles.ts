@@ -128,6 +128,7 @@ const SENSITIVE_REASONS = new Set([
 ]);
 
 /** Why the deny list keeps `rel` out, or null when it may ship. */
+// @security-control inv.secrets-not-exported (a publish never sends runtime data or credentials)
 export function withheldReason(rel: string, appId: string, readFile?: (rel: string) => string): string | null {
   const parts = rel.split('/');
   const base = parts[parts.length - 1] ?? '';

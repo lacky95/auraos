@@ -77,6 +77,7 @@ export function withEnvFileSync<T>(argv: readonly string[], lines: readonly stri
 }
 
 /** The async form: the file is removed when `run` settles. */
+// @security-control inv.secrets-not-exported (env values off argv)
 export async function withEnvFile<T>(argv: readonly string[], lines: readonly string[], run: (argv: string[]) => Promise<T>): Promise<T> {
   if (!lines.length) return run([...argv]);
   const { dir, file } = writeEnvFile(lines);

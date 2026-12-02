@@ -771,6 +771,171 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'alpha (D131); beta replacement mandatory',
   },
+  // D117.9 controls coverage (R4): boundaries every security-regression check of auraos-e2e proves, named here so
+  // each check names its registry id (no exemptions). They describe and pin what the code already does.
+  {
+    id: 'inv.approval-integrity', class: 'invariant', decisions: ['D9', 'D17', 'D18', 'D45', 'D102', 'Q23'],
+    title: 'Owner approvals: decided by the owner only, bound to the request, used once',
+    description: 'Only the owner in the shell\'s own document (or the host operator with a one-time code) approves, denies '
+      + 'or holds a request; an app, an agent, an instance token, an API key or a UI command (sendKey, focus moves while '
+      + 'the dialog is open, D17) never does, and a missing client never auto-approves. An approval binds the hash of the '
+      + 'exact payload (anything not in it is not approved), is consumed once, and expires; Later (hold) never approves, '
+      + 'cannot be repeated to push the deadline, is not offered for a forced request, and its notice approves nothing. A '
+      + 'secret typed into a held dialog goes only to the owner\'s vault, never onto the record. An invariant: listed '
+      + 'here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.privileged-change-approved', class: 'invariant', decisions: ['D9', 'D31', 'D50', 'D109'],
+    title: 'Privileged changes from a sandbox need the owner\'s approval of exactly that change',
+    description: 'From any app instance (the CLI and agents in a Terminal included) an install, update, code activation, '
+      + 'app creation, capability or base-package install and an admin maintenance change pass only on a consumed owner '
+      + 'approval of exactly that payload, or the host operator\'s code for it (the one gate: actionGate / ownerAction). '
+      + 'Their inputs are names from a trusted source (the capability registry, Debian package names), never a client '
+      + 'definition or shell text; the change is audited with the owner and the requester. An invariant: listed here, '
+      + 'never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.identity-by-token', class: 'invariant', decisions: ['D28', 'D88 S1', 'D89 B6'],
+    title: 'Callers are identified by their credential, never by their network address',
+    description: 'Every caller resolves to the principal its verified credential names: the owner\'s login session, an '
+      + 'instance token, an API key or the operator\'s ticket (resolvePrincipal). A peer address is only reported '
+      + '(token-address mismatches are counted), never an identity. No container the OS creates can open raw sockets '
+      + '(--cap-drop NET_RAW unless a reviewed privileged sidecar asks), so addresses cannot be forged on the app network '
+      + 'either. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.credentials-stay-in-shell', class: 'invariant', decisions: ['D50', 'D89'],
+    title: 'AuraOS credentials go only to the shell, never to an app or a foreign host',
+    description: 'The shell strips its own credentials (login cookies, instance tokens, API keys, approval and operator '
+      + 'headers) from every request it forwards to an app (/api/proxy HTTP and WebSocket, app hosts), so an app never '
+      + 'receives its caller\'s token. The aura CLI sends an instance token or operator ticket only to the shell\'s '
+      + 'origin the runner injected, never to another URL, and a credentialed request never follows a redirect. An '
+      + 'invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.proxy-path-plain', class: 'invariant', decisions: ['D89', 'H1'],
+    title: 'The app proxy forwards only the path its access rules judged',
+    description: 'A path below /api/proxy/ with a `.` or `..` segment or an encoded dot, slash or backslash is refused '
+      + '(400) on the HTTP route and the WebSocket upgrade, so the upstream never resolves it to another route than the '
+      + 'one the access decision was made for. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.refusal-no-leak', class: 'invariant', decisions: ['D105'],
+    title: 'Refusals explain themselves without leaking',
+    description: 'An access refusal is one structured body (code, reason, message, the missing permission and its holder '
+      + 'where the reader may know them) built from the decision, never changing it. It carries no credential, token, env '
+      + 'value or host path, nothing about another app or the owner\'s agents to an app, one class for every '
+      + 'unauthenticated failure, and a grant hint only where something can be granted. An invariant: listed here, never '
+      + 'toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.payload-code-isolated', class: 'invariant', decisions: ['P5-3', 'D106', 'AF1', 'Phase 7b'],
+    title: 'App and patch payload code never runs in the shell',
+    description: 'Install scripts, dependency installs and builds of a store app, a scaffold or a patch series run only '
+      + 'in a throwaway builder with every resource limit and no home, Context, instance token, Docker socket, /data '
+      + 'beyond its staging or network; refused, never run, without one. A scaffold or store payload that could steer the '
+      + 'install or git (lifecycle scripts, a pnpmfile, a foreign .npmrc, .git, non-registry dependencies) is refused '
+      + 'before anything is written, and scaffold installs run unprivileged without scripts. An unapproved patch series '
+      + 'is only validated, offline and apart from the approved builds\' store. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.secrets-not-exported', class: 'invariant', decisions: ['L5', 'D105', 'D96 RC6'],
+    title: 'Secrets never land where others read them',
+    description: 'A granted Context value, an instance token or a sidecar\'s env reaches docker only in a private env '
+      + 'file (removed when the call returns), never on the command line. A registry login reaches oras only as a '
+      + 'temporary config file that is deleted, never as argv, a stored docker login or a log line. A publish never '
+      + 'sends an app\'s runtime data or credentials (instance data, sidecar volumes, secrets, credential-shaped config): '
+      + 'they are withheld, and a tracked one refuses the publish. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.shell-private-state', class: 'invariant', decisions: ['R2', 'D70', 'Track P'],
+    title: 'The shell\'s key store and built-in app source are not writable or readable by others',
+    description: 'The shell\'s key store <data>/aura/secrets is root\'s, 0700, its files 0600 (an open mode is repaired '
+      + 'at the next start); DAC is the boundary for a PRoot tracee and any other uid. Built-in (system-scope) app '
+      + 'source is bound read-only into a Terminal and can never be opened for writing. An invariant: listed here, never '
+      + 'toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.setup-fail-closed', class: 'invariant', decisions: ['D108'],
+    title: 'An app whose setup is not ready never starts',
+    description: 'An app that declares setup or profiles starts only when its setup state is ready with the validated '
+      + 'configuration digest (the start gate on every start path); otherwise 409 needs-setup with a D105 body, and '
+      + 'without a setup engine setup-unsupported. An unmet requirement, a missing grant, an unknown profile, an invalid '
+      + 'field or a failed hook leaves no effective configuration: never a fallback home, network, limit or root. An '
+      + 'invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.setup-requests-never-grant', class: 'invariant', decisions: ['D108', 'D102'],
+    title: 'App setup requests never grant, and carry secrets only as handles',
+    description: 'A setup proposal or profile only adds requests: privileges are granted by the install approval or one '
+      + 'app.setup.apply approval bound to the grant and configuration digests, never skipped. Secrets are vault handles, '
+      + 'never a value in a record, digest, log, error body or CLI output; an app reads only its own values. The setup '
+      + 'API answers the owner, the owner through Settings and the System Terminal only. An invariant: listed here, never '
+      + 'toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.terminal-network-private', class: 'invariant', decisions: ['D58', 'D23', 'D89 B8'],
+    title: 'A Terminal\'s servers are reachable only on its user\'s private network',
+    description: 'Each user\'s System Terminal sits on an internal per-user network that holds only the shell and that '
+      + 'user\'s Terminals, plus the app network for its default route. Its own servers (PTY, MCP, session control) '
+      + 'listen only on the private address, so an ordinary app cannot reach them. An invariant: listed here, never '
+      + 'toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.console-logs-owner-only', class: 'invariant', decisions: ['IR-3', 'D89 B4'],
+    title: 'The Console\'s collected logs are the owner\'s',
+    description: 'The Console app collects the console output of the owner\'s shell and app iframes. Its routes, MCP and '
+      + 'live socket take the owner level only (the owner, the System Terminal); the shell signs each call it relays and '
+      + 'the Console answers nothing else (an app by its token, directly on aura-net, or anonymous is refused). An '
+      + 'invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.terminal-per-identity', class: 'invariant', decisions: ['D82', 'D69', 'Finding A'],
+    title: 'Each account\'s Terminal is its own',
+    description: 'A user\'s Terminal runs as that user\'s identity; a pooled member is handed out only to a claimer of '
+      + 'the identity it was started with (a misfit is replaced, never handed out), and a failing refill backs off. A '
+      + 'member account is provisioned on the host only, holds only the grants given to it explicitly, never gets '
+      + 'another user\'s single-instance app, and disabling it ends its interactive sessions and deletes nothing. An '
+      + 'invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
+  {
+    id: 'inv.terminal-session-hooks', class: 'invariant', decisions: ['D69', 'D89', 'D96 RC1'],
+    title: 'Terminal session events need the session\'s hook token',
+    description: 'A session event is accepted only with the hook token of the session it names (an HMAC per session, '
+      + 'only in that session\'s environment), never by address or label, so neither another app nor another session '
+      + 'can post for it. The Terminal never rewrites a user-owned hook script or agent settings file (D96 RC1). An '
+      + 'invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9 controls coverage)',
+  },
   {
     id: 'test-fault-points',
     class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],

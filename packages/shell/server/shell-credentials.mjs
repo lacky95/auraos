@@ -72,6 +72,7 @@ function cleanValue(name, value, surface) {
  * a web `Headers` or a Node headers object (changed in place), or a flat
  * `rawHeaders` array (a new array). Returns the cleaned headers.
  */
+// @security-control inv.credentials-stay-in-shell
 export function stripShellCredentials(headers, surface) {
   if (Array.isArray(headers)) {
     const out = [];

@@ -1,3 +1,4 @@
+// @security-test inv.payload-code-isolated
 // AF1 (L5): a scaffold payload never becomes code the shell runs. core scopes/scaffoldPayload.ts refuses the
 // files that steer an install or git, clamps modes, and the install runs without scripts or pnpmfile as an
 // unprivileged uid (app-manager/unprivilegedInstall.ts). Run via:

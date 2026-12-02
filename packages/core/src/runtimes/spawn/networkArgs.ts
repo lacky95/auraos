@@ -104,6 +104,7 @@ export function rawSocketsRequested(spec: { privileged?: boolean; capabilities?:
   });
 }
 
+// @security-control inv.identity-by-token (no raw sockets: addresses cannot be forged)
 /** `--cap-drop NET_RAW`, unless the reviewed exception above applies. */
 export function rawSocketArgs(spec: { privileged?: boolean; capabilities?: readonly string[] } = {}): string[] {
   return rawSocketsRequested(spec) ? [] : ['--cap-drop', 'NET_RAW'];

@@ -307,6 +307,7 @@ export const actionSubject = (action: ApprovalAction, payload: unknown): string 
  * passes on a consumed approval of exactly this payload, or on an operator
  * code for it; otherwise `needsApproval()` answers how to get one.
  */
+// @security-control inv.privileged-change-approved
 export function actionGate(
   deps: ApprovalServiceDeps,
   principal: AccessPrincipal,

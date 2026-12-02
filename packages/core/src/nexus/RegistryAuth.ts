@@ -240,6 +240,7 @@ export async function resolvePullCredential(
  * mkdtemp, `config.json` 0600). The caller calls `cleanup()` in a finally.
  */
 export function writeAuthConfig(host: string, login: RegistryLogin): { dir: string; file: string; cleanup: () => void } {
+  // @security-control inv.secrets-not-exported (a registry login only as a temporary file)
   const dir = mkdtempSync(join(tmpdir(), 'aura-regauth-'));
   const cleanup = () => rmSync(dir, { recursive: true, force: true });
   const file = join(dir, 'config.json');

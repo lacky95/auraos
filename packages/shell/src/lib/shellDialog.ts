@@ -28,6 +28,7 @@ export function openShellDialog(doc: Document = document): HTMLDialogElement | n
   return doc.querySelector<HTMLDialogElement>(SHELL_DIALOG_SELECTOR);
 }
 
+// @security-control inv.approval-integrity (D17: no UI command answers the owner's dialog)
 /** UI commands that only read and still run while the dialog is open. `lockScreen` hides the dialog; it answers nothing. */
 export const UI_COMMANDS_DURING_DIALOG: ReadonlySet<string> = new Set(['snapshot', 'clock', 'getViewportInfo', 'lockScreen']);
 
