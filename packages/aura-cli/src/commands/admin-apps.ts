@@ -12,6 +12,12 @@
  *                                             per-app rollback; it restores the earlier migration.
  *   aura admin apps run-as <app> --recover    restore an unfinished migration from its journal
  *
+ *   aura admin apps execution-seal report [-o json]
+ *                                             D117 R4: read-only, per installation its execution seal
+ *                                             (sealed, unsealed, system-pending, tampered, replayed,
+ *                                             unreadable) and whether its start is refused; owner-only,
+ *                                             the operation app.execution-seal.report (D124)
+ *
  * A failed `app` start is never retried as root: it fails, visibly.
  *
  *   aura admin app set-type-review <app> on|off
@@ -34,6 +40,11 @@ interface ReviewRow {
   lastAppStart?: { at: string; ok: boolean; error?: string };
 }
 interface Review { rows: ReviewRow[]; summary: Record<string, number> }
+interface SealRow { appId: string; installationId: string; runAs: string | null; seal: string; inventory: string; problem?: string; startRefused: boolean; hint?: string }
+interface SealReport { rows: SealRow[]; summary: Record<string, number> }
+const SEAL: Record<string, (s: string) => string> = {
+  sealed: color.green, unsealed: color.yellow, 'system-pending': color.dim, tampered: color.red, replayed: color.red, unreadable: color.red,
+};
 
 function refusal(err: unknown): string {
   const body = (err as ShellError).body;
@@ -79,6 +90,30 @@ export function registerAdminApps(admin: Command): void {
         if (x.lastAppStart && !x.lastAppStart.ok) warn(`${x.appId}: last app start failed: ${x.lastAppStart.error ?? ''}`);
       }
       info(Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(', '));
+    });
+
+  apps
+    .command('execution-seal')
+    .description('D117 R4: the installations\' execution seals (read-only).')
+    .command('report')
+    .description('Read-only: per installation its execution seal (sealed, unsealed, system-pending, tampered, replayed, unreadable) and whether its start is refused.')
+    .option('-o, --output <format>', 'json')
+    .action(async (opts: { output?: string }) => {
+      let r: SealReport;
+      try { r = await api.get<SealReport>('/api/admin/apps/execution-seal'); }
+      catch (err) {
+        if ((err as ShellError).status === 404) fail('this shell has no execution seal report (R4).');
+        fail(refusal(err));
+      }
+      if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }
+      console.log(table(r.rows.map((x) => ({
+        APP: x.appId, INSTALLATION: x.installationId, 'RUN AS': x.runAs ?? '-',
+        SEAL: (SEAL[x.seal] ?? ((s: string) => s))(x.seal),
+        DETAIL: x.problem ?? x.inventory,
+        START: x.startRefused ? color.red('refused') : 'ok',
+      }))));
+      for (const x of r.rows) if (x.startRefused && x.hint) console.log(`  ${x.appId}: ${x.hint}`);
+      info(Object.entries(r.summary).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(', ') || 'no installations');
     });
 
   apps

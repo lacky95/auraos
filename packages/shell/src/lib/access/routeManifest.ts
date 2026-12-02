@@ -569,6 +569,11 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/apps/run-as': {
     methods: { POST: ownerManages('Flips how an installation\'s processes run (app identity or root): the owner decides with the password (fresh).') },
   },
+  '/api/admin/apps/execution-seal': {
+    methods: {
+      GET: { ...ownerManages('D117 R4: the read-only seal report of every installation (sealed, unsealed, system-pending, tampered/replayed/unreadable) and which starts are refused; an owner view.'), permission: 'app.execution-seal.report' },
+    },
+  },
   '/api/admin/apps/type-review': {
     methods: {
       POST: { ...ownerManages('D117.8: an installation\'s type-review setting (on|off): the owner decides with the password (fresh); the System Terminal and its agents only ask. Audited app.type-review-changed.'), permission: 'app.type-review.set' },

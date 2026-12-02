@@ -668,10 +668,10 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     installRecovery: opts.installRecovery ?? null,
     pullCredential: opts.pullCredential ?? null,
     // D117 R4 (owner: runAs sealing): the one-time seal migration, every boot (idempotent).
-    executionSealMigration: async ({ appIds, registry, audit }) => {
+    executionSealMigration: async ({ appIds, registry, audit, dryRun }) => {
       const keyFile = defaultIdentityKeyFile();
       const rows = await migrateExecutionSeals({
-        identityKeyFile: keyFile, generationsDir: join(dirname(keyFile), 'installation-seals'), port: installationSealPort(),
+        identityKeyFile: keyFile, generationsDir: join(dirname(keyFile), 'installation-seals'), port: installationSealPort(), dryRun: dryRun === true,
         records: {
           list: async () => (await Promise.all([...new Set(appIds)].map((id) => registry.listInstallations(id)))).flat(),
           sealExecution: (id, expect) => registry.sealExecution(id, expect),
@@ -681,11 +681,13 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
           detail: { appId: row.appId, installationId: row.installationId, runAs: row.runAs, source: 'migration' },
         }); },
       });
+      if (dryRun) return rows; // the owner's report: no log, no audit
       const count = (o: string) => rows.filter((r) => r.outcome === o).length;
       if (count('sealed-now') || count('refused') || count('system-pending')) {
         console.log(`[AppManager] execution seals: ${count('sealed-now')} sealed now, ${count('kept')} kept, ${count('system-pending')} system (owner decision pending), ${count('refused')} refused until \`aura admin apps run-as\``);
       }
       for (const r of rows.filter((x) => x.outcome === 'refused')) console.warn(`[AppManager] ${r.appId}: execution identity ${r.problem ?? r.state}: refused until the owner confirms it (aura admin apps run-as ${r.appId} app|root)`);
+      return rows;
     },
     sources: {
       effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint,
