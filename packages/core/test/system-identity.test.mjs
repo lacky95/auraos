@@ -84,7 +84,7 @@ const { nextIdentityKeyFile } = await import('../dist/auth/identityKey.js');
 const { infraValidatedRecord } = await import('../dist/infra/validated.js');
 const {
   reidentifyData, ValkeyUserStore, LoginSessionStore, ClientSessionStore, ApiKeyStore, ValkeyApprovalStore, SecurityPolicyStore,
-  POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim,
+  POLICY_OPTION_IDS, securityOption, InstanceTokens, relayKey, verifyRelayClaim, failClosedPolicy,
   seal, open, createSetupTicket, defaultSetupTicketDir, defaultIdentityKeyFile, payloadHash, userRecordKey,
   CapabilityRegistryStore, SetupConfigStore,
 } = core;
@@ -260,7 +260,8 @@ test('reidentify: the original and the copy cannot authenticate as each other', 
     assert.deepEqual(await B.policy.get(), { [orig.policy.id]: orig.policy.value });
     const withOrigKey = storesOf(copy, b, defaultIdentityKeyFile(orig.dir));
     assert.equal(await withOrigKey.users.getUser('default'), null);
-    assert.deepEqual(await withOrigKey.policy.get(), {});
+    // D117.5 (R3): a record that does not verify reads as the fail-closed policy, never as the original's values.
+    assert.deepEqual(await withOrigKey.policy.get(), failClosedPolicy());
     assert.deepEqual(Object.keys(await B.caps.list()), ['mynano']);
     assert.deepEqual(Object.keys(await withOrigKey.caps.list()), []);
     for (const ref of [SETUP_REF, SETUP_USER_REF]) {
