@@ -4,9 +4,10 @@
 // gate's own main() against a throwaway root, patterns check only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { main } from '../../../tools/security-check.mjs';
 
 const STAR = "window.parent.postMessage({ type: 'x' }, '*');";
@@ -98,5 +99,42 @@ test('patterns/container-privilege flags privilege flags in scope; an allowlist 
       .map((f: { file: string; line: number }) => `${f.file}:${f.line}`).sort(),
     ['docker-compose.x.yml:7', 'docker-compose.x.yml:9', 'i.sh:1', 'i.sh:1', 'r.ts:1']);
     assert.equal(r.allowlisted.length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// D-R4-F6 (owner 2026-12-02, option A): the repository's allowlist covers exactly the master session's
+// `--network host` refusal line in ExecutionContexts.ts. Real spawn arguments in that same file (host network,
+// --privileged, --cap-add), and the same refusal text with a spawn argument appended, still fail the gate.
+test('D-R4-F6: the ExecutionContexts refusal-text entry covers that line only, never a spawn argument', async () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const file = 'packages/core/src/sessions/ExecutionContexts.ts';
+  const refusal = readFileSync(join(repo, file), 'utf8').split('\n')
+    .find((l) => l.includes("'Cannot create the session with --network host."));
+  assert.ok(refusal, 'the refusal line exists in ExecutionContexts.ts');
+  const body = [
+    'export function spawnArgs(c: string): string[] {',
+    refusal,
+    "  const a = ['run', '--network', 'host', c];",
+    "  const b = ['run', '--privileged', c];",
+    "  const d = ['run', '--cap-add', 'SYS_ADMIN', c];",
+    "  const e = ['run', '--network=host', c];",
+    `  ${refusal.trim().replace(/\);$/, '')}, ['--privileged']);`,
+    '  return [...a, ...b, ...d, ...e];',
+    '}',
+    '',
+  ].join('\n');
+  const root = fixture({}, []);
+  try {
+    mkdirSync(join(root, 'packages/core/src/sessions'), { recursive: true });
+    writeFileSync(join(root, file), body);
+    writeFileSync(join(root, 'tools/security-expected.json'), JSON.stringify({ containerPrivilegeScope: ['packages/core/src/**'] }));
+    writeFileSync(join(root, 'tools/security-allowlist.yaml'), readFileSync(join(repo, 'tools/security-allowlist.yaml'), 'utf8'));
+    const { code, lines } = await run(root);
+    const r = JSON.parse(lines[0]!);
+    assert.equal(code, 1);
+    const at = (fs: { check: string; file: string; line: number }[]) => fs
+      .filter((f) => f.check === 'patterns/container-privilege').map((f) => `${f.file}:${f.line}`).sort();
+    assert.deepEqual(at(r.allowlisted), [`${file}:2`]);
+    assert.deepEqual(at(r.findings), [3, 4, 5, 6, 7, 7].map((n) => `${file}:${n}`).sort());
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

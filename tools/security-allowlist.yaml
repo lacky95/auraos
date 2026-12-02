@@ -126,6 +126,13 @@
   match: "'--privileged', '--pid=host', '--cgroupns=host', '--network', 'none'"
   reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
 
+# D-R4-F6 (owner 2026-12-02, option A): exactly the one line of the master session's `--network host` refusal
+# (ExecutionContexts.ts sessionNetwork); `match` is that whole source line, so no spawn argument is covered.
+- check: patterns/container-privilege
+  file: packages/core/src/sessions/ExecutionContexts.ts
+  match: "throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network host.\\n\\nTarget: master\\nReason: the master\\'s own network reaches its protected services (Valkey and others), which are not secured for sessions yet.\\n\\nUse --network outbound (the default: the reach of your own Terminal) or --network none (isolated).');"
+  reason: refusal message text, not a spawn argument
+
 - check: patterns/container-privilege
   file: packages/core/src/setup/approval.ts
   match: sidecars.privileged
