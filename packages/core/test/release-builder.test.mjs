@@ -162,6 +162,7 @@ test('lock contention: a second job is refused while the holder lives; a dead or
 
 test('D121 lock identity: a holder of an earlier boot is stale at once; another container\'s holder only when the caller proved it gone', () => {
   const s = setup();
+  mkdirSync(dirname(s.L.lock), { recursive: true });
   const self = LOCK.selfIdentity();
   const fresh = { pid: 1, host: 'ctl-old', start: null, at: Date.now(), heartbeatAt: Date.now(), container: 'c'.repeat(64) };
   if (self.bootId) {
