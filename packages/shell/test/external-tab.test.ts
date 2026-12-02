@@ -1,5 +1,5 @@
 /**
- * "Open site in external browser" (Aura Browser): the app asks, the desktop
+ * "Open site in external browser" (Webviewer): the app asks, the desktop
  * opens the tab with no opener and no referrer, http(s) only.
  */
 import { test } from 'node:test';

@@ -183,7 +183,7 @@ test('kv:changed for `os` reaches an app only for the allowlisted keys', () => {
 
 test('an app\'s explicit intent target: never a system app or a trusted system UI', () => {
   const scopes: Record<string, string> = {
-    'com.aura.settings': 'system', 'com.aura.terminal': 'system', 'com.aura.browser': 'system', 'com.acme.notes': 'user',
+    'com.aura.settings': 'system', 'com.aura.terminal': 'system', 'com.aura.webviewer': 'system', 'com.acme.notes': 'user',
   };
   const instances: Record<string, { appId: string }> = { 'com.aura.settings-1': { appId: 'com.aura.settings' } };
   const mgr = {
@@ -194,7 +194,7 @@ test('an app\'s explicit intent target: never a system app or a trusted system U
   const app = { appId: 'com.acme.notes' };
   const VIEW = 'aura.intent.action.VIEW';
   assert.match(String(explicitTargetRefusal({ action: VIEW, appId: 'com.aura.settings' }, app, mgr)), /system app/);
-  assert.match(String(explicitTargetRefusal({ action: VIEW, appId: 'com.aura.browser' }, app, mgr)), /system app/);
+  assert.match(String(explicitTargetRefusal({ action: VIEW, appId: 'com.aura.webviewer' }, app, mgr)), /system app/);
   assert.match(String(explicitTargetRefusal({ action: VIEW, instanceId: 'com.aura.settings-1' }, app, mgr)), /system app/);
   // A user-scope copy of a trusted UI id is still refused.
   scopes['com.aura.nexus'] = 'user';

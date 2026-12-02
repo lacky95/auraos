@@ -43,8 +43,8 @@ export const RESERVED_HOST_NAMES: ReadonlySet<string> = new Set([
  * the registry starts enforcing this set.
  */
 export const SYSTEM_APP_HOST_NAMES: ReadonlySet<string> = new Set([
-  'aurashelld', 'browser', 'console', 'counter', 'docs', 'example',
-  'nexus', 'notepad', 'registry', 'settings', 'terminal',
+  'aurashelld', 'console', 'counter', 'docs', 'example',
+  'nexus', 'notepad', 'registry', 'settings', 'terminal', 'webviewer',
 ]);
 
 export function isValidHostName(name: string): boolean {

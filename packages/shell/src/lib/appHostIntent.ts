@@ -8,7 +8,7 @@ interface LabelRegistry {
 }
 
 /**
- * The app a VIEW intent for an App Host address means, or null. Aura Browser
+ * The app a VIEW intent for an App Host address means, or null. Webviewer
  * never frames another app: it sends the address as a VIEW, and the OS opens
  * the app that holds that App Host (its own Activity) instead of resolving
  * the http(s) filter back to a browser. Only a label the registry holds as

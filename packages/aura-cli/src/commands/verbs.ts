@@ -422,8 +422,8 @@ export function registerVerbs(program: Command): void {
     .option('--no-headers', 'Omit the table header row')
     .addHelpText('after', resourcesLine('get') + examples([
       'aura get apps',
-      'aura get inst -a com.aura.browser',
-      'aura get inst com.aura.browser-2 sidecars      # sidecars of one instance, with their IDs',
+      'aura get inst -a com.aura.webviewer',
+      'aura get inst com.aura.webviewer-2 sidecars      # sidecars of one instance, with their IDs',
       'aura get sc -a io.lakner.hermes -o wide',
       'aura get mounts -i com.aura.terminal',
       'aura get app com.aura.notepad -o yaml',
@@ -449,7 +449,7 @@ export function registerVerbs(program: Command): void {
   program
     .command('stop <resource> <names...>')
     .description('Stop apps (all their instances), single instances, or services.')
-    .addHelpText('after', resourcesLine('stop') + examples(['aura stop app com.aura.notepad', 'aura stop inst com.aura.browser-2', 'aura stop svc sshd']))
+    .addHelpText('after', resourcesLine('stop') + examples(['aura stop app com.aura.notepad', 'aura stop inst com.aura.webviewer-2', 'aura stop svc sshd']))
     .action(async (resource: string, names: string[]) => {
       const def = resourceOrFail(resource, 'stop');
       if (def.name === 'apps') return dispatchEach(names.map((n) => ['app', 'stop', n]));
@@ -462,7 +462,7 @@ export function registerVerbs(program: Command): void {
     .description('Start apps (a new instance each), paused instances, or services.')
     .addHelpText('after', resourcesLine('start') + examples([
       'aura start app com.aura.notepad          # = aura run',
-      'aura start inst com.aura.browser-2       # resumes it if paused',
+      'aura start inst com.aura.webviewer-2       # resumes it if paused',
       'aura start svc code-server',
     ]))
     .action(async (resource: string, names: string[]) => {
@@ -551,7 +551,7 @@ export function registerVerbs(program: Command): void {
     program
       .command(`${verb} <resource> <names...>`)
       .description(desc)
-      .addHelpText('after', resourcesLine(verb) + examples([`aura ${verb} inst com.aura.browser-2`]))
+      .addHelpText('after', resourcesLine(verb) + examples([`aura ${verb} inst com.aura.webviewer-2`]))
       .action(async (resource: string, names: string[]) => {
         resourceOrFail(resource, verb);
         for (const n of names) await dispatch(['inst', verb, (await resolveInstance(n)).instanceId]);

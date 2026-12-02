@@ -23,6 +23,12 @@
  *                      it with its app alive (iframe kept); the host persists
  *                      the list in `layoutState.minimized`.
  *   • `chromeButtons`/`onChromeAction` — extra title-bar buttons.
+ *   • `isMaximized`/`setMaximized` — the layout keeps its own maximized state
+ *                      (Free Window: the activity fills the area but stays in
+ *                      the stack, so others can still come over it). The
+ *                      shell's maximize control, `host.toggleMaximize` and
+ *                      "focus this activity" then use these instead of the
+ *                      shell's in-place focus mode.
  *   • `onActivate`   — the user interacted with an activity (title, content,
  *                      even a click inside the app iframe).
  *   • `dragPolicy`   — title-bar drag & drop between activities / workspaces
@@ -121,6 +127,11 @@ export interface ShellLayoutStrategy {
    *  old → new). `layoutState` is already remapped; only needed for ids a
    *  layout keeps outside it. */
   onRestored?(host: LayoutHost, idMap: Record<string, string>): void;
+  /** Whether the layout shows this activity maximized (its own state, see `setMaximized`). */
+  isMaximized?(viewId: string, host: LayoutHost): boolean;
+  /** Maximize or restore an activity in the layout's own way. Only used
+   *  together with `isMaximized`; the shell focuses the activity afterwards. */
+  setMaximized?(viewId: string, on: boolean, host: LayoutHost): void;
   chromeButtons?(view: LayoutViewInfo, host: LayoutHost): ChromeButton[];
   onChromeAction?(action: string, viewId: string, host: LayoutHost): void;
 }

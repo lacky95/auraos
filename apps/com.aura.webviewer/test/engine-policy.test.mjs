@@ -39,10 +39,16 @@ test('the Browser itself and the shell never load', () => {
   assert.equal(kind('https://10-201-1-2.nip.io:3000/login'), 'shell');
 });
 
+test('cached files are local: the viewer panel shows them, never the engine', () => {
+  assert.deepEqual(classifyEngineUrl('file:///notes/a.md', ctx), { kind: 'local', url: 'file:///notes/a.md' });
+  assert.deepEqual(classifyEngineUrl('file:/notes/a%20b.md', ctx), { kind: 'local', url: 'file:///notes/a%20b.md' });
+  assert.equal(sandboxFor('local'), null, 'nothing local loads in the engine');
+});
+
 test('non-web schemes and spoofed authorities are refused', () => {
   for (const url of [
     'about:blank', 'about:srcdoc', 'data:text/html,<script>parent.x=1</script>', `blob:${SELF}/0b2f`,
-    'javascript:alert(1)', 'file:///etc/passwd', 'ftp://example.com/', 'chrome://settings', 'not a url', '',
+    'javascript:alert(1)', 'file://host/etc/passwd', 'file:///../etc/passwd', 'ftp://example.com/', 'chrome://settings', 'not a url', '',
     'http://user:pw@example.com/', `http://x@${SHELL.slice(7)}/`,
   ]) assert.equal(kind(url), 'refused', url);
 });

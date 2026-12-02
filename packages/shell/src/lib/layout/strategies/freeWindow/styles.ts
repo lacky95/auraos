@@ -58,6 +58,28 @@ const CSS = `
 .fw-task[data-front="1"] { color:var(--aura-color-primary); border-color:var(--aura-color-primary); background:var(--aura-color-surface-2); }
 .fw-task[data-front="1"] .fw-task-dot { background:var(--aura-color-primary); }
 .fw-task[data-min="1"] { opacity:0.55; border-style:dashed; }
+.fw-task { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+
+/* Taskbar item menu (taskbar.ts): same chrome as the workspace pill menu. */
+.fw-task-menu {
+  position:absolute; z-index:5; pointer-events:auto; min-width:160px;
+  display:flex; flex-direction:column; padding:4px; box-sizing:border-box;
+  background:var(--aura-color-surface); border:var(--aura-border); box-shadow:0 8px 24px rgba(0,0,0,0.5);
+  font-family:var(--aura-font-mono); font-size:var(--aura-font-size-xs);
+}
+.fw-task-menu-title {
+  padding:4px 10px 6px; margin-bottom:4px; border-bottom:var(--aura-border);
+  color:var(--aura-color-text-dim); font-size:0.55rem; letter-spacing:0.08em; text-transform:uppercase;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:240px;
+}
+.fw-task-menu-item {
+  padding:6px 10px; background:transparent; border:none; color:var(--aura-color-text); cursor:pointer;
+  text-align:left; font-family:inherit; font-size:inherit; letter-spacing:0.06em; text-transform:uppercase;
+}
+.fw-task-menu-item:hover, .fw-task-menu-item:focus-visible {
+  outline:none; background:color-mix(in srgb, var(--aura-color-primary) 14%, transparent); color:var(--aura-color-primary);
+}
+.fw-task-menu-item[data-fw-act="close"] { color:var(--aura-color-danger); }
 `;
 
 export function ensureFreeWindowStyles(): void {
