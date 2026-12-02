@@ -63,6 +63,7 @@ export {
 export type {
   AdiRect, AdiSceneSurface, AdiScenePatch, AdiScene, AdiApplyRequest, AdiApplied, AdiCloseRequest,
   AdiBindWindowRequest, AdiWindowStateRequest, AdiResizeEdges, AdiPresentationEvent, AdiPresentationEventType,
+  AdiChildSurface, AdiChildSurfaceKind,
 } from './presentation.js';
 export {
   ADI_APPEARANCE_TOKENS, ADI_APPEARANCE_REQUIRED_TOKENS, ADI_APPEARANCE_LIMITS, isAdiColor, adiAppearanceProblem,

@@ -22,7 +22,10 @@ const SNAPSHOT = JSON.parse(readFileSync(join(HERE, 'adi-exports.snapshot.json')
 const CHANGES = {
   // ADI 3 capability the native host already declares (Aura Native ADR 0067);
   // additive: an older provider's describe reads it as `unsupported`.
-  ADI_CAPABILITY_KEYS: (keys) => [...keys.slice(0, 3), 'presentation.clip', ...keys.slice(3)],
+  // ADI 4 capability `presentation.hierarchy` (Aura Native ADR 0076, M5 H4):
+  // additive like clip, the provider's `child-surfaces` event and the
+  // optional `opener` of `window-opened`.
+  ADI_CAPABILITY_KEYS: (keys) => [...keys.slice(0, 3), 'presentation.clip', 'presentation.hierarchy', ...keys.slice(3)],
 };
 
 test('adi exports: the same names as before the split', () => {

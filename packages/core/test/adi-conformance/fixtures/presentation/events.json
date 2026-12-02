@@ -1,5 +1,5 @@
 {
-  "$comment": "Example presentation events (the messages of presentation.subscribe), one per event type, with the ADI version that introduced the type. A provider emits each type with exactly these keys and JSON types; a client reader (asAdiPresentationEvent) accepts each one unchanged.",
+  "$comment": "Example presentation events (the messages of presentation.subscribe), one per event type, with the ADI version that introduced the type. Optional fields a later version added are shown in the example (window-opened `opener`: ADI 4, capability presentation.hierarchy). A provider emits each type with exactly these keys and JSON types; a client reader (asAdiPresentationEvent) accepts each one unchanged.",
   "events": [
     {
       "since": 2,
@@ -48,7 +48,8 @@
         "id": "act-1",
         "window": "w-17",
         "title": "Preferences",
-        "appHint": "org.example.App"
+        "appHint": "org.example.App",
+        "opener": "act-1"
       }
     },
     {
@@ -125,6 +126,38 @@
         "id": "act-1",
         "x": 40,
         "y": 52
+      }
+    },
+    {
+      "since": 4,
+      "event": {
+        "type": "child-surfaces",
+        "id": "act-1",
+        "modal": true,
+        "surfaces": [
+          {
+            "ref": "w-18",
+            "kind": "dialog",
+            "modal": true,
+            "rect": {
+              "x": 120,
+              "y": -16,
+              "width": 523,
+              "height": 530
+            }
+          },
+          {
+            "ref": "p-3",
+            "kind": "popup",
+            "modal": false,
+            "rect": {
+              "x": 300,
+              "y": 200,
+              "width": 180,
+              "height": 240
+            }
+          }
+        ]
       }
     }
   ]

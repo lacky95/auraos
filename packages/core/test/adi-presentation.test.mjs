@@ -137,3 +137,32 @@ test('adi: the presentation and appearance modules name no platform or toolkit; 
     assert.doesNotMatch(read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''), /launch|spawn|exec\b/i, `no execution in the ADI contract (code of ${f})`);
   }
 });
+
+test('adi 4 hierarchy (additive): child-surfaces and the opener of window-opened, behind presentation.hierarchy', () => {
+  assert.ok(adi.ADI_CAPABILITY_KEYS.includes('presentation.hierarchy'));
+  assert.ok(!adi.ADI_REQUIRED_CAPABILITY_KEYS.includes('presentation.hierarchy'));
+  assert.ok(!Object.values(adi.ADI_CAPABILITY_OF_OPERATION).includes('presentation.hierarchy'), 'no operation of its own');
+  const d = {
+    interface: 'adi', version: 4, provider: { id: 'p', version: '0.4.0', title: 'P' },
+    capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' },
+    target: { id: 't', kind: 'desktop-session', label: 'seat0' },
+  };
+  assert.equal(adi.asAdiDescribe(d).capabilities['presentation.hierarchy'], 'unsupported', 'an older provider reads as unsupported');
+  const dialog = { ref: 'w2', kind: 'dialog', modal: true, rect: { x: -20, y: 40, width: 500, height: 300 } };
+  const popup = { ref: 'p1', kind: 'popup', modal: false, rect: { x: 10, y: 20, width: 100, height: 200 } };
+  const ev = { type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [dialog, popup] };
+  assert.deepEqual(adi.asAdiPresentationEvent(ev), ev);
+  assert.deepEqual(adi.asAdiPresentationEvent({ ...ev, modal: false, surfaces: [] }), { ...ev, modal: false, surfaces: [] }, 'no children');
+  // unknown keys are dropped (plain copies), malformed entries make it no event
+  assert.deepEqual(adi.asAdiPresentationEvent({ ...ev, surfaces: [{ ...popup, extra: 1, rect: { ...popup.rect, z: 3 } }] }).surfaces, [popup]);
+  for (const bad of [
+    { ...ev, modal: 1 }, { ...ev, surfaces: null }, { ...ev, id: '' },
+    { ...ev, surfaces: [{ ...dialog, kind: 'window' }] }, { ...ev, surfaces: [{ ...dialog, ref: '' }] },
+    { ...ev, surfaces: [{ ...dialog, rect: { x: 0, y: 0, width: -1, height: 1 } }] }, { ...ev, surfaces: [{ ...dialog, modal: 'yes' }] },
+    { ...ev, surfaces: Array.from({ length: 65 }, () => popup) },
+  ]) assert.equal(adi.asAdiPresentationEvent(bad), null, JSON.stringify(bad).slice(0, 80));
+  const opened = { type: 'window-opened', id: 'a#1', window: 'w3', title: 'New', appHint: 'x' };
+  assert.deepEqual(adi.asAdiPresentationEvent(opened), opened, 'opener is optional');
+  assert.deepEqual(adi.asAdiPresentationEvent({ ...opened, opener: 'a#2' }), { ...opened, opener: 'a#2' });
+  assert.equal(adi.asAdiPresentationEvent({ ...opened, opener: '' }), null);
+});

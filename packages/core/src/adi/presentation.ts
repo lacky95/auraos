@@ -1,5 +1,6 @@
 /**
- * ADI module `presentation` (ADI 2, native windows ADI 3): the client
+ * ADI module `presentation` (ADI 2, native windows ADI 3, window hierarchy
+ * ADI 4 additive): the client
  * publishes the desired scene of its native surfaces and receives the
  * provider's events. Public through `adi.ts` only.
  *
@@ -19,8 +20,12 @@ import type { AdiOperationRow, AdiRequest } from './core.js';
  * provider shows a surface's full `rect` cut to its `clip`, so the surface
  * moves with the rect instead of shrinking. Without it a client sends the
  * visible part (rect ∩ clip) as the rect (Aura Native ADR 0067).
+ * `presentation.hierarchy` (ADI 4, additive, no operation of its own) says
+ * the provider sends `child-surfaces` (extents and modal state of a
+ * surface's dialogs and popups) and the optional `opener` of
+ * `window-opened` (Aura Native ADR 0076). Without it a client sees neither.
  */
-export const ADI_PRESENTATION_CAPABILITIES = ['presentation.scene', 'presentation.windows', 'presentation.clip'] as const;
+export const ADI_PRESENTATION_CAPABILITIES = ['presentation.scene', 'presentation.windows', 'presentation.clip', 'presentation.hierarchy'] as const;
 
 /** Operations of this module. */
 export const ADI_PRESENTATION_OPERATIONS = [
@@ -84,8 +89,29 @@ export interface AdiScene {
   focus: string | null;
 }
 
+/**
+ * ADI 4 (`presentation.hierarchy`): one child surface of a native surface, a
+ * dialog or a popup (menu, tooltip) of its application. Never a surface of
+ * its own: it belongs to the surface it is reported for, is placed by the
+ * provider and stacked with it (dialogs) or above all native surfaces
+ * (popups); the client only learns where it is drawn.
+ */
+export type AdiChildSurfaceKind = 'dialog' | 'popup';
+export interface AdiChildSurface {
+  /** Opaque provider reference, stable while the child exists. */
+  ref: string;
+  kind: AdiChildSurfaceKind;
+  /** A dialog that blocks its parent's input (always false for popups). */
+  modal: boolean;
+  /** Where it is drawn, client coordinates; may lie (partly) outside the surface's rect. */
+  rect: AdiRect;
+}
+
 /** Upper bounds a provider enforces on one scene (`invalid-request` beyond them). */
 export const ADI_SCENE_LIMITS = Object.freeze({ surfaces: 256, patches: 4096, idLength: 256 });
+
+/** Most children one `child-surfaces` event lists; a longer list is not an event (ignored). */
+const MAX_CHILD_SURFACES = 64;
 
 /** `presentation.apply`: answered with `AdiApplied` once the scene is visible (or after the provider's own timeout). */
 export interface AdiApplyRequest extends AdiRequest {
@@ -167,6 +193,22 @@ export type AdiResizeEdges = (typeof ADI_RESIZE_EDGES)[number];
  * Replay on subscribe additionally sends `size-hints` for mapped surfaces
  * with a constraint and `window-opened` for every unbound window; requests
  * and drags are never replayed.
+ *
+ * ADI 4 window hierarchy (only when the provider declares
+ * `presentation.hierarchy`; additive, a client without it ignores both):
+ *   - `child-surfaces`: the complete current state of the surface `id`'s
+ *     children, replacing the previous one: `surfaces` (dialogs and popups
+ *     drawn now, bottom to top; empty while the surface is hidden) and
+ *     `modal` (a modal dialog blocks the surface's input; also while it is
+ *     hidden). Coalesced to at most one per frame and sent only on change;
+ *     replayed on subscribe for mapped surfaces with children or `modal`.
+ *     Children belong to their surface: a client keeps the surface's z band
+ *     for dialogs (its own UI above the surface stays above them) and its UI
+ *     that must stay above popups (panels, docks) above popups; the provider
+ *     shows popups above every native surface.
+ *   - `window-opened` may carry `opener`: the surface whose window the user
+ *     was working in when the window opened (may equal `id`), so the client
+ *     can place a new activity near it (a hint, not a requirement).
  */
 export type AdiPresentationEvent =
   | { type: 'applied'; serial: number }
@@ -176,7 +218,7 @@ export type AdiPresentationEvent =
   | { type: 'unmapped'; id: string; reason: string }
   /** The user interacted with the surface (pointer); the client decides whether it gets focus. */
   | { type: 'focus-requested'; id: string }
-  | { type: 'window-opened'; id: string; window: string; title: string; appHint: string }
+  | { type: 'window-opened'; id: string; window: string; title: string; appHint: string; opener?: string }
   | { type: 'window-closed'; window: string }
   | { type: 'size-hints'; id: string; minWidth: number; minHeight: number; maxWidth: number; maxHeight: number }
   | { type: 'move-requested'; id: string; x: number; y: number }
@@ -185,7 +227,8 @@ export type AdiPresentationEvent =
   | { type: 'maximize-requested'; id: string; maximized: boolean }
   | { type: 'minimize-requested'; id: string }
   | { type: 'fullscreen-requested'; id: string; fullscreen: boolean }
-  | { type: 'window-menu-requested'; id: string; x: number; y: number };
+  | { type: 'window-menu-requested'; id: string; x: number; y: number }
+  | { type: 'child-surfaces'; id: string; modal: boolean; surfaces: AdiChildSurface[] };
 
 export type AdiPresentationEventType = AdiPresentationEvent['type'];
 
@@ -250,6 +293,15 @@ export function adiPresentationRequestProblem(op: string, r: Record<string, unkn
   return null;
 }
 
+/** One `child-surfaces` entry checked for shape (a plain copy), or null. */
+function asChildSurface(v: unknown): AdiChildSurface | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  if (!isRef(c.ref) || (c.kind !== 'dialog' && c.kind !== 'popup') || typeof c.modal !== 'boolean' || !isRect(c.rect)) return null;
+  const r = c.rect;
+  return { ref: c.ref, kind: c.kind, modal: c.modal, rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
+}
+
 /** A presentation event checked for shape, or null when it is not one (clients ignore those). */
 export function asAdiPresentationEvent(value: unknown): AdiPresentationEvent | null {
   if (!value || typeof value !== 'object') return null;
@@ -263,8 +315,13 @@ export function asAdiPresentationEvent(value: unknown): AdiPresentationEvent | n
     case 'unmapped': return isId(e.id) && str('reason') ? { type: 'unmapped', id: e.id, reason: e.reason as string } : null;
     case 'focus-requested': return isId(e.id) ? { type: 'focus-requested', id: e.id } : null;
     // ADI 3
-    case 'window-opened': return isId(e.id) && isRef(e.window) && str('title') && str('appHint')
-      ? { type: 'window-opened', id: e.id, window: e.window, title: e.title as string, appHint: e.appHint as string } : null;
+    case 'window-opened': {
+      if (!(isId(e.id) && isRef(e.window) && str('title') && str('appHint'))) return null;
+      const opened = { type: 'window-opened' as const, id: e.id, window: e.window, title: e.title as string, appHint: e.appHint as string };
+      // ADI 4 (presentation.hierarchy): optional opener.
+      if (e.opener === undefined) return opened;
+      return isId(e.opener) ? { ...opened, opener: e.opener } : null;
+    }
     case 'window-closed': return isRef(e.window) ? { type: 'window-closed', window: e.window } : null;
     case 'size-hints': return isId(e.id) && isSize(e.minWidth) && isSize(e.minHeight) && isSize(e.maxWidth) && isSize(e.maxHeight)
       ? { type: 'size-hints', id: e.id, minWidth: e.minWidth, minHeight: e.minHeight, maxWidth: e.maxWidth, maxHeight: e.maxHeight } : null;
@@ -276,6 +333,17 @@ export function asAdiPresentationEvent(value: unknown): AdiPresentationEvent | n
     case 'minimize-requested': return isId(e.id) ? { type: 'minimize-requested', id: e.id } : null;
     case 'fullscreen-requested': return isId(e.id) && typeof e.fullscreen === 'boolean' ? { type: 'fullscreen-requested', id: e.id, fullscreen: e.fullscreen } : null;
     case 'window-menu-requested': return isId(e.id) && isInt(e.x) && isInt(e.y) ? { type: 'window-menu-requested', id: e.id, x: e.x, y: e.y } : null;
+    // ADI 4 (presentation.hierarchy)
+    case 'child-surfaces': {
+      if (!isId(e.id) || typeof e.modal !== 'boolean' || !Array.isArray(e.surfaces) || e.surfaces.length > MAX_CHILD_SURFACES) return null;
+      const surfaces: AdiChildSurface[] = [];
+      for (const x of e.surfaces as unknown[]) {
+        const c = asChildSurface(x);
+        if (!c) return null;
+        surfaces.push(c);
+      }
+      return { type: 'child-surfaces', id: e.id, modal: e.modal, surfaces };
+    }
     default: return null;
   }
 }

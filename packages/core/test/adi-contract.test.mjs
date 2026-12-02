@@ -25,7 +25,7 @@ test('adi 1 compatibility: a version-1 request and a version-1 describe stay val
     capabilities: { 'session.info': 'supported' }, target: { id: 't', kind: 'desktop-session', label: 'seat0' },
   };
   const d = adi.asAdiDescribe(v1);
-  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported', 'presentation.windows': 'unsupported', 'presentation.clip': 'unsupported', 'appearance': 'unsupported' });
+  assert.deepEqual(d.capabilities, { 'session.info': 'supported', 'presentation.scene': 'unsupported', 'presentation.windows': 'unsupported', 'presentation.clip': 'unsupported', 'presentation.hierarchy': 'unsupported', 'appearance': 'unsupported' });
   for (const op of adi.ADI_OPERATIONS) assert.ok(op === 'describe' || adi.ADI_CAPABILITY_OF_OPERATION[op], `${op} names its capability`);
   assert.ok(Object.isFrozen(adi.ADI_OPERATION_SINCE));
 });

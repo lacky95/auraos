@@ -20,6 +20,7 @@
         "presentation.scene": "supported",
         "presentation.windows": "supported",
         "presentation.clip": "supported",
+        "presentation.hierarchy": "supported",
         "appearance": "supported"
       },
       "target": {

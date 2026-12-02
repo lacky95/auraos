@@ -63,6 +63,7 @@
     "presentation.scene",
     "presentation.windows",
     "presentation.clip",
+    "presentation.hierarchy",
     "appearance"
   ],
   "requiredCapabilities": [

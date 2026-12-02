@@ -26,7 +26,7 @@ All five are contract leaves (`pnpm arch` rule `contract-leaf`): at runtime they
 - **A module:** a new file with its table and capabilities, assembled in `adi.ts`, added to `CONTRACT_LEAVES` in `tools/dep-check.mjs`, and a fixture folder `test/adi-conformance/fixtures/<module>/`.
 - **Fixtures (ADR 0045):** `test/adi-conformance/fixtures/` is the hand-written, language-neutral copy of the contract that Aura Native's host replays (no generator): `contract.json` (operation → module, SINCE, capability; capability keys; code → category), one folder per module with request cases (an answer per operation and version from its SINCE, `unsupported-operation` one version below SINCE, `invalid-request`, `unknown-target`) and `presentation/events.json` (one example per event type). Change them with the contract; `test/adi-conformance.test.mjs` fails when they disagree with the leaf.
 - **The public surface** is pinned by `test/adi-exports.test.mjs` against `adi-exports.snapshot.json`. An intentional change goes into its `CHANGES` list with the reason; per-module subpaths (`@aura/core/adi/<module>`) only when a consumer needs one.
-- **Recorded changes:** `presentation.clip` (ADI 3 capability the native host already declared, Aura Native ADR 0067).
+- **Recorded changes:** `presentation.clip` (ADI 3 capability the native host already declared, Aura Native ADR 0067); `presentation.hierarchy` (ADI 4, additive, no version bump: no request changes and clients ignore unknown event types and fields; the `child-surfaces` event, since 4, with a surface's dialog and popup extents and its modal state, and the optional `opener` of `window-opened`; Aura Native ADR 0076, M5 H4/H5).
 
 ## Tests
 
