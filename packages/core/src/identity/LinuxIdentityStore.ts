@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Redis } from '@aura/kv-store';
-import { DEFAULT_OWNER_ID } from '../auth/index.js';
+import { isOwnerUserId } from '../auth/owner.js';
 import {
   LINUX_ID_RANGES, OWNER_UID, formatPrincipalRef,
   type AllocatedLinuxIdRange, type AppIdentityRecord, type IdentityHighWaterMark, type LinuxIdentityState,
@@ -250,7 +250,7 @@ export class LinuxIdentityStore {
     const template: Omit<UserIdentityRecord, 'uid' | 'gid'> = {
       userId, allocatedAt: new Date(this.now()).toISOString(), state: 'active',
     };
-    return this.allocate<UserIdentityRecord>(identityUserKey(userId), 'user', userId, template, userId === DEFAULT_OWNER_ID ? 'owner' : 'user');
+    return this.allocate<UserIdentityRecord>(identityUserKey(userId), 'user', userId, template, isOwnerUserId(userId) ? 'owner' : 'user');
   }
 
   /** The installation's app identity, allocated on first use. */
@@ -341,7 +341,7 @@ export class LinuxIdentityStore {
       if (range !== 'owner') max[range] = Math.max(max[range] ?? 0, rec.uid);
     };
     for (const u of users) {
-      const owner = u.userId === DEFAULT_OWNER_ID;
+      const owner = isOwnerUserId(u.userId);
       if (owner) ownerUid = u.uid;
       await checkOne(`user:${u.userId}`, u, owner ? 'owner' : 'user');
     }

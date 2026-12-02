@@ -22,7 +22,7 @@
  */
 import type { AppManifest } from '../types/manifest.js';
 import type { ResourceUsage } from '../types/instance.js';
-import type { ResolvedHome, JumpHomeMode } from '../homes/types.js';
+import type { ResolvedHome, SessionHomeMode } from '../homes/types.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { SpawnContext } from '../scopes/types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
@@ -112,9 +112,14 @@ export interface SpawnSpec extends SpawnContext {
 export interface SessionSpec {
   sessionId: string;
   instanceId: string;
-  /** `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: a root tab (J.6). */
+  /**
+   * `user`: the user's identity (private, ephemeral); `app`: the app's (D79); `root`: uid 0 (D116): the
+   * `aura master` session (home `master`, the only one with the Docker socket) or a root jump (home `private`,
+   * idmapped, or `root`).
+   */
   kind: 'user' | 'app' | 'root';
-  home: { mode: JumpHomeMode; hostPath: string | null };
+  /** `path`: where the session sees its home (D116: the user's /home/<account>; absent for `app`, which keeps the App Home). */
+  home: { mode: SessionHomeMode; hostPath: string | null; path?: string };
   uid: number;
   gid: number;
   groups: number[];
@@ -127,10 +132,47 @@ export interface SessionSpec {
   /** The session's /etc/passwd and /etc/group, bound in its mount namespace only. */
   passwd?: string;
   group?: string;
-  /** A root tab only: the Docker socket and CLI in the session's namespace (J.6). */
+  /** The `aura master` session only (home `master`): the Docker socket and CLI in the session's namespace (J.6, D55). */
   dockerSocket?: boolean;
+  /**
+   * D116 J6 (§5.2): a root session with the user's Private Home: the files' owner on disk. The runtime binds
+   * the home idmapped (uid 0 in the session reads and writes as this uid/gid on disk) or refuses; never a chown.
+   */
+  homeOwner?: { uid: number; gid: number };
+  /**
+   * D116 J2 (§5.1, §6): what the session's own mount namespace hides (an empty read-only directory, or
+   * /dev/null over a file or socket) and binds read-only, and its network (owner 2026-12-01 §1, independent
+   * of identity and runtime): `none` = an empty network namespace of its own; `outbound` = the reach the
+   * user already has through their own System Terminal, never the target's own (the master's loopback
+   * services stay out of reach). Kernel-decided; the runtime applies each or refuses.
+   */
+  isolation?: { masks: string[]; readOnly: string[]; network: SessionNetwork };
   /** The human user the session acts for (audit, the session table). */
   userId?: string;
+  /**
+   * D116 WP-S (owner Q11, S3-S5): a detachable session (a terminal session of a user or the app, never root):
+   * it outlives its client and is reattached by id. The kernel decides the limits from the security options;
+   * the runtime enforces them: at most `maxPerUser` detachable sessions of the user (atomic under concurrent
+   * opens), `ringBytes` of output kept while detached (truncation reported on reattach), and after
+   * `idleTtlMs` detached the whole session ends (`ttl`; null = unlimited, which never lifts the other limits).
+   */
+  detach?: SessionDetach;
+}
+
+/**
+ * A master session's network (owner 2026-12-01 §1): `none` isolated, `outbound` (default), `host` (the master's
+ * own network) only explicitly authorized and refused until Valkey and the other protected master services are
+ * secured. Never implied by root or the runtime.
+ */
+export type SessionNetworkMode = 'none' | 'outbound' | 'host';
+/** The network modes a runtime may be handed today (`host` is refused in the kernel). */
+export type SessionNetwork = Exclude<SessionNetworkMode, 'host'>;
+
+/** The limits of a detachable session (D116 WP-S), decided by the kernel. */
+export interface SessionDetach {
+  ringBytes: number;
+  maxPerUser: number;
+  idleTtlMs: number | null;
 }
 
 /** The identity a runtime realises for a workload (D70): logical ids, mapped by the runtime. */
@@ -189,6 +231,8 @@ const FEATURE_ORDER = {
   'build.execute': 23, 'build.sourceSync': 24,
   'observability.logs': 25, 'observability.metrics': 26, 'observability.events': 27,
   'execution.userNamespaces': 28,
+  'sessions.terminate': 29, 'sessions.detach': 30, 'sessions.reconcile': 31,
+  'sessions.identity.root': 32,
 } as const;
 export type RuntimeFeatureId = keyof typeof FEATURE_ORDER;
 export const RUNTIME_FEATURE_IDS: readonly RuntimeFeatureId[] = Object.freeze(
@@ -208,7 +252,33 @@ export interface RuntimeFeature {
   support: RuntimeFeatureSupport;
   applyMode?: RuntimeApplyMode;
   constraints?: Record<string, string | number | boolean>;
+  /**
+   * D116 N13/N15: what a `conditional` feature holds under, machine-readable
+   * (ids from `RUNTIME_PREREQUISITES`). Only on a `conditional` feature.
+   */
+  prerequisites?: RuntimePrerequisite[];
 }
+
+/**
+ * The conditions a `conditional` feature names (D116 N15, owner-accepted
+ * limitations L1/L4 of detachable sessions): when one stops holding, what
+ * depends on it ends, and the kernel reports why.
+ */
+export const RUNTIME_PREREQUISITES = Object.freeze([
+  /** The runtime's session launcher process host (container: the session broker) keeps running. */
+  'broker-running',
+  /** The instance's own environment (container: the app container) keeps running. */
+  'app-container-running',
+  /** The engine keeps its workloads across its own restart (container: Docker without a restart, or live-restore). */
+  'engine-live',
+  /** D116 J7: root sessions are enabled by the owner (the D64 security option `aura-root`). */
+  'root-option-enabled',
+  /** D116 J6: an idmapped mount of the Private Home works on the data filesystem (root with a Private Home only). */
+  'idmap-mounts',
+] as const);
+export type RuntimePrerequisite = typeof RUNTIME_PREREQUISITES[number];
+/** The prerequisites of a session that lives on in the runtime (detach, reconcile; D116 N15 L1/L4). */
+export const SESSION_RUNTIME_PREREQUISITES: readonly RuntimePrerequisite[] = Object.freeze(['broker-running', 'app-container-running', 'engine-live']);
 
 /** A module's refinements of the derived view: `conditional`, an apply mode, constraints. */
 export type RuntimeFeatureOverrides = Partial<Record<RuntimeFeatureId, Partial<Omit<RuntimeFeature, 'id'>>>>;
@@ -264,6 +334,18 @@ const FEATURE_OF_CAPS: Record<RuntimeFeatureId, (c: RuntimeCapabilities) => Omit
   'observability.events': () => ({ support: 'supported' }),
   // D107: a nested sandbox inside a workload, only under the runtime's own confinement.
   'execution.userNamespaces': (c) => ({ support: yes(c.userNamespaces) }),
+  // D116 N13 (Q12): the session lifecycle guarantees, checked by the kernel before create and reattach.
+  // `terminate`: ending a session ends every process of it and releases its mounts (not just its process
+  // group); a runtime with sessions must guarantee it, so it follows `sessionExec`. `detach` (a session
+  // outlives its client and can be reattached by id) and `reconcile` (after a kernel restart the session
+  // list is reality: no ghost, no duplicate) are declared by the module that implements them.
+  'sessions.terminate': (c) => ({ support: yes(c.sessionExec) }),
+  'sessions.detach': () => ({ support: 'unsupported' }),
+  'sessions.reconcile': () => ({ support: 'unsupported' }),
+  // D116 J7 (§4): a session as Linux root (uid 0) inside the target runtime. Never derived from a capability:
+  // only a module that implements it declares it (container: `conditional`, its prerequisites named);
+  // every other runtime refuses it (fail closed, never a silent user session instead).
+  'sessions.identity.root': () => ({ support: 'unsupported' }),
 };
 
 /** The features of a runtime under its capabilities: the derived view plus the module's overrides. Plain data. */
@@ -274,6 +356,7 @@ export function featuresOf(caps: RuntimeCapabilities, overrides: RuntimeFeatureO
       id, support: f.support,
       ...(f.applyMode ? { applyMode: f.applyMode } : {}),
       ...(f.constraints && Object.keys(f.constraints).length ? { constraints: { ...f.constraints } } : {}),
+      ...(f.support === 'conditional' && f.prerequisites?.length ? { prerequisites: [...f.prerequisites] } : {}),
     };
   });
 }
@@ -374,11 +457,65 @@ export interface RuntimeSessionInfo {
   home: SessionSpec['home']['mode'];
   uid: number;
   startedAt: string;
+  /** D116 WP-S: a detachable session; `detachedAt` while no client is attached. */
+  detachable?: boolean;
+  detachedAt?: string;
 }
+/**
+ * Why a session ended (D116 N15), as the runtime knows it: `exited` its own
+ * command ended; `terminated` an explicit end; `revoked` its authorization
+ * went (jump revoke, account deactivation); `ttl` a detached session's idle
+ * time ran out; `client-lost` a session that can't detach lost its client
+ * (also across a kernel restart); `app-stopped` its instance's environment
+ * ended; `broker-recreated`, `engine-restarted`, `host-rebooted` a
+ * `conditional` prerequisite stopped holding; `unknown` none of these is
+ * provable.
+ */
+export const SESSION_END_REASONS = Object.freeze([
+  'exited', 'terminated', 'revoked', 'ttl', 'client-lost',
+  'app-stopped', 'broker-recreated', 'engine-restarted', 'host-rebooted', 'unknown',
+] as const);
+export type SessionEndReason = typeof SESSION_END_REASONS[number];
+/** The reasons a kernel gives an explicit end. */
+export type SessionEndRequest = Extract<SessionEndReason, 'terminated' | 'revoked' | 'ttl'>;
+
+/** A session that ended, with its reason (D116 N15). Plain data. */
+export interface RuntimeSessionEnded {
+  sessionId: string;
+  instanceId: string;
+  kind: SessionSpec['kind'];
+  userId?: string;
+  reason: SessionEndReason;
+  endedAt: string;
+}
+
+/** The outcome of `reconcile()`: the sessions still open, and those that ended while nobody watched. */
+export interface RuntimeSessionReconcile {
+  open: RuntimeSessionInfo[];
+  ended: RuntimeSessionEnded[];
+}
+
 /** `execution.interactive` session management (present ⇔ `sessionExec`). */
 export interface RuntimeSessions {
   list(): RuntimeSessionInfo[];
-  end(sessionId: string): Promise<boolean>;
+  /** `sessions.terminate`: every process of the session ends and its mounts go; `reason` is recorded (default `terminated`). */
+  end(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
+  /**
+   * `sessions.reconcile` (present ⇔ that feature is not `unsupported`): after a
+   * kernel restart, matches the persisted session records against what still
+   * runs. A record whose session is gone is reported ended with its reason
+   * (never listed as open); a session process without a record is ended (never
+   * a duplicate). Idempotent.
+   */
+  reconcile?(): Promise<RuntimeSessionReconcile>;
+  /**
+   * `sessions.detach` (present ⇔ that feature is not `unsupported`): one client for an open detachable
+   * session. The kernel re-authorized the caller first (S1: the session's own user only). A previous client
+   * is told and let go (S2, takeover); `attached` reports what was kept while detached (S5).
+   */
+  attach?(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<RuntimeExecSession>;
+  /** The sessions that ended recently (bounded retention), newest first. */
+  ended?(): RuntimeSessionEnded[];
 }
 
 /**
@@ -401,6 +538,11 @@ export interface RuntimeExecSession {
   close(): void;
   /** The exit code; null when it could not be read (the session was cut). */
   readonly exited: Promise<number | null>;
+  /**
+   * D116 WP-S, a reattach only: what the session kept while detached. `dropped` > 0: the output ring was
+   * full and that many bytes were lost (the client is told explicitly; the stream also carries a notice).
+   */
+  readonly attached?: { buffered: number; dropped: number };
 }
 
 /** A process to run in an associated workload (5b-2 D-X: `jump --sidecar`, `exec sc`), with the workload's own user unless `user`. */
@@ -769,6 +911,91 @@ export function requireNetworkIsolation(
     suggest.length
       ? `run the app on a runtime that isolates its workloads (${suggest.join(', ')}): the owner moves it with aura runtime set <app> <runtime>`
       : 'no installed runtime isolates workloads per instance; aura runtime show <id> lists each runtime\'s network.isolation');
+}
+
+/** The session lifecycle features (D116 N13). */
+export type SessionFeatureId = Extract<RuntimeFeatureId, `sessions.${string}`>;
+
+/**
+ * The session features of `features` that `needs` asks for and the runtime
+ * cannot give: `unsupported` ones always; `conditional` ones only when they
+ * name no prerequisite (an undeclared condition is never accepted).
+ */
+export function unmetSessionFeatures(features: readonly RuntimeFeature[], needs: readonly SessionFeatureId[]): SessionFeatureId[] {
+  return needs.filter((id) => {
+    const f = features.find((x) => x.id === id);
+    return !f || f.support === 'unsupported' || (f.support === 'conditional' && !f.prerequisites?.length);
+  });
+}
+
+/**
+ * D116 N13/N14: refuses (throws `RuntimeFeatureError`, D105 shape) unless
+ * `module` provides every session lifecycle guarantee `needs` names. The
+ * kernel calls it before it creates a session (`sessions.terminate`; a
+ * detachable one also `sessions.detach` and `sessions.reconcile`) and before
+ * a reattach. Never a downgrade to a non-detachable session, never another
+ * runtime chosen for it: `suggest` only names where it could run.
+ */
+export function requireSessionFeatures(
+  module: Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides'>, settings: RuntimeSettings, needs: readonly SessionFeatureId[],
+  others: ReadonlyArray<Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides' | 'sessions'>> = [],
+): void {
+  const missing = unmetSessionFeatures(moduleFeatures(module, settings), needs);
+  if (!missing.length) return;
+  const id = module.descriptor.id;
+  const suggest = others.filter((m) => m.descriptor.id !== id && m.sessions && !unmetSessionFeatures(moduleFeatures(m, settings), needs).length)
+    .map((m) => m.descriptor.id);
+  throw new RuntimeFeatureError(id, missing,
+    `runtime ${id} can't give this session ${missing.join(', ')}: the guarantee is required, so the session is not opened (never a weaker one)`,
+    suggest,
+    suggest.length
+      ? `run the app on a runtime that provides it (${suggest.join(', ')}): the owner moves it with aura runtime set <app> <runtime>`
+      : 'no installed runtime provides it; aura runtime show <id> lists each runtime\'s sessions.* features');
+}
+
+/** What the kernel knows about one requested root session (D116 J7): the facts its prerequisites are judged on. */
+export interface RootSessionFacts {
+  /** The target as the user named it (an instance id or `master`). */
+  target: string;
+  /** `private`: the user's Private Home, idmapped; `root`: the independent root HOME (/root). */
+  home: 'private' | 'root';
+  /** The owner's D64 option `aura-root` is `enabled`. */
+  rootEnabled: boolean;
+  /** An idmapped mount works on the data filesystem (D80 probe). */
+  idmap: boolean;
+}
+
+/**
+ * D116 J7 (§4, §4.1): refuses (throws `RuntimeFeatureError`, D105 shape) unless `module` can run this root
+ * session. `unsupported` (or absent): refused before any session exists, the target stays available in normal
+ * user mode. `conditional`: each named prerequisite is judged on `facts`; an unmet one (or one this kernel does
+ * not know) refuses with the configuration it needs and how to enable it. Never a silent fallback to a user
+ * session, and nothing is reconfigured here.
+ */
+export function requireRootSession(
+  module: Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides'>, settings: RuntimeSettings, facts: RootSessionFacts,
+): void {
+  const id = module.descriptor.id;
+  const f = moduleFeatures(module, settings).find((x) => x.id === 'sessions.identity.root');
+  if (!f || f.support === 'unsupported') {
+    throw new RuntimeFeatureError(id, ['sessions.identity.root'],
+      `Cannot create root session.\n\nTarget: ${facts.target}\nRuntime: ${id}\nReason: Root sessions are not supported by this runtime.\n\nThe application remains available in normal user mode.`,
+      [], 'aura runtime show <id> lists each runtime\'s sessions.identity.root');
+  }
+  if (f.support === 'supported') return;
+  const unmet = (f.prerequisites ?? []).filter((p) => (p === 'root-option-enabled' ? !facts.rootEnabled
+    : p === 'idmap-mounts' ? facts.home === 'private' && !facts.idmap
+      : !(SESSION_RUNTIME_PREREQUISITES as readonly string[]).includes(p)));
+  if (!f.prerequisites?.length) unmet.push('root-option-enabled');
+  if (!unmet.length) return;
+  const need = unmet.map((p) => (p === 'root-option-enabled'
+    ? 'the security option aura-root = enabled (the owner: aura admin security set aura-root enabled; password approval)'
+    : p === 'idmap-mounts'
+      ? 'idmapped mounts on the data filesystem, for root with your Private Home (never a chown instead); without them use --root --root-home'
+      : p));
+  throw new RuntimeFeatureError(id, ['sessions.identity.root'],
+    `Root sessions are supported by this runtime,\nbut root execution is not enabled in its current configuration.\n\nRuntime: ${id}\nTarget: ${facts.target}\nRequired configuration: ${need.join('; ')}\n\nEnable the required runtime configuration and retry.`,
+    [], unmet.includes('idmap-mounts') && !unmet.includes('root-option-enabled') ? 'aura jump <target> --root --root-home (the independent root HOME) needs no idmapped mount' : undefined);
 }
 
 /**

@@ -9,8 +9,10 @@
  *
  * The owner keeps `id = default` (D47 rule 2) and is created only by
  * `createOwner` (the setup code): exactly one owner, and it always has a
- * password (break-glass, D83 §3). Members get generated ids (`u` + 15
- * lowercase base32 characters), never derived from the username.
+ * password (break-glass, D83 §3). New members get a UUIDv7 (D116 Q0, opaque,
+ * never derived from the username); members created before keep their
+ * `u` + 15 base32 id. Usernames follow the one username policy
+ * (identity/usernamePolicy.ts, D116 Q1-Q3).
  *
  * Each record carries a MAC from identity.key over its key and every field,
  * so a Valkey writer cannot swap the hash, username or role, move a record
@@ -34,7 +36,7 @@ import { consumeClaimedTicket, isClaimedTicket } from './claimedTickets.js';
 import { IDENTITY_AUDIT_ACTIONS, userAttribution, type AuditInput } from './AdminAudit.js';
 import { deriveIdentitySubkey, IdentityKeyError, identityKeyStatus, type IdentityKeyStatus, type RekeyCounts } from './identityKey.js';
 import {
-  DEFAULT_OWNER_ID,
+  LEGACY_OWNER_ID,
   type LoginSessions, type PasswordCheck, type SetupTicket, type UserAccount, type UserProfiles, type UserStore,
 } from './identityContracts.js';
 import { PROFILE_FIELDS, PROFILE_FIELD_NAMES, type ProfileFieldName, type UserProfile } from '../users/index.js';
@@ -44,26 +46,50 @@ import {
   type PasswordPolicy, type PasswordRule,
 } from './passwordPolicy.js';
 import type { ChangeAttribution, UserRole } from './types.js';
+import { LEGACY_USERNAME_PATTERN, linuxAccountName, normalizeUsername, validateNewUsername } from '../identity/usernamePolicy.js';
 
 export const userRecordKey = (userId: string): string => `user:${userId}`;
-export const OWNER_RECORD_KEY = userRecordKey(DEFAULT_OWNER_ID);
+/** The record of an owner from before D116 M1 (its v1 MAC covered this fixed key). Data, never a rule. */
+export const LEGACY_OWNER_RECORD_KEY = userRecordKey(LEGACY_OWNER_ID);
+/**
+ * D116 M1: the sealed owner index, `<userId>\n<MAC>`: which account is the owner. Written once at boot
+ * (`ensureOwnerId`: an installation from before M1 keeps `default`, a fresh one gets a UUIDv7 that the
+ * owner setup then uses); the owner's privileges still come from its own MAC'd record (`role: 'owner'`).
+ */
+export const OWNER_INDEX_KEY = 'ident:owner';
 /** The username index (I.2): authentication's one lookup from a name to an id. */
 export const usernameIndexKey = (username: string): string => `ident:username:${username}`;
+/**
+ * D116 Q7: a personal home path (`/home/<segment>`) and the account it is assigned to. Written once at
+ * creation (or by the boot migration), never moved by a rename, never deleted except by an explicit
+ * authorized release; independent of the username index.
+ */
+export const homePathIndexKey = (segment: string): string => `ident:home:${segment}`;
+/** D116: the user's assigned personal home path, `<path>\n<mac>` (MAC'd with the identity key). */
+export const userHomeKey = (userId: string): string => `ident:user:home:${userId}`;
 /** Reserved: a retired user id, never handed out again. Nothing writes it in Phase 5. */
 export const userTombstoneKey = (userId: string): string => `ident:user:tomb:${userId}`;
+/**
+ * D116 M2: a migrated user id's permanent sealed alias, `<newId>\n<MAC>`: historical references (audit
+ * rows, approvals, attributions) keep naming the old id and resolve through it. Never deleted.
+ */
+export const userAliasKey = (legacyId: string): string => `ident:user:alias:${legacyId}`;
 /** The profile record (D46), versioned. Not sealed: it holds nothing that grants anything. */
 export const profileKey = (userId: string): string => `user:${userId}:profile`;
 /** The sealed password policy (passwordPolicy.ts). Missing means the defaults. */
 export { PASSWORD_POLICY_KEY } from './keys.js';
 import { PASSWORD_POLICY_KEY } from './keys.js';
-export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+/** Names an existing account may carry (sign-in and recovery lookups); new names: `validateNewUsername`. */
+export const USERNAME_PATTERN = LEGACY_USERNAME_PATTERN;
 /**
  * Every local user id: the owner's `default` and the generated ones. It fits
  * the instance owner label, the GrantStore id and `aura-term-<userId>` (C10).
  */
 export const USER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-/** A generated id: `u` plus 15 lowercase base32 characters (75 random bits). */
-export const GENERATED_USER_ID_PATTERN = /^u[a-z2-7]{15}$/;
+/** A generated id (D116 Q0): a lowercase UUIDv7. */
+export const GENERATED_USER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** The generated ids of members created before D116 (`u` + 15 base32): kept, never re-issued. */
+export const LEGACY_GENERATED_USER_ID_PATTERN = /^u[a-z2-7]{15}$/;
 export const USER_RECORD_VERSION = 2;
 export const LOGIN_ATTEMPTS_PER_KEY_PER_MINUTE = 10;
 
@@ -74,23 +100,52 @@ const MAX_QUEUED_VERIFIES = 8;
 const SET_IF_UNCHANGED = `if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0`;
 /**
  * A new account: record and index together, or nothing. KEYS: record, index,
- * tombstone; ARGV: sealed record, its id. Returns {'ok'} | {'existing',
+ * tombstone, home index, user home[, owner index]; ARGV: sealed record, its id, home entry[, the owner
+ * index entry it must still hold]. Returns {'ok'} | {'existing',
  * <userId>} (another account holds the username) | {'collision'} (the id is
  * taken: try another). An index entry already naming this id (the owner's,
  * left behind by a removed record) is rewritten.
  */
 const CREATE_ACCOUNT = `
+if KEYS[6] and redis.call('GET', KEYS[6]) ~= ARGV[4] then return {'collision'} end
 local holder = redis.call('GET', KEYS[2])
 if holder and holder ~= ARGV[2] then return {'existing', holder} end
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 then return {'collision'} end
+local home = redis.call('GET', KEYS[4])
+if home and home ~= ARGV[2] then return {'home-taken', home} end
 redis.call('SET', KEYS[1], ARGV[1])
 redis.call('SET', KEYS[2], ARGV[2])
+redis.call('SET', KEYS[4], ARGV[2])
+redis.call('SET', KEYS[5], ARGV[3])
 return {'ok'}
+`;
+/**
+ * D116 Q4/Q6: a rename. KEYS: record, new name's index, old name's index; ARGV: the record as read,
+ * the re-sealed record, the id. {'ok'} | {'taken'} (another account holds the name) | {'conflict'}
+ * (the record changed). The old name is free at once (no tombstone, Q6); the home path is untouched.
+ */
+const RENAME_ACCOUNT = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'conflict'} end
+local holder = redis.call('GET', KEYS[2])
+if holder and holder ~= ARGV[3] then return {'taken'} end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('SET', KEYS[2], ARGV[3])
+if KEYS[3] ~= KEYS[2] and redis.call('GET', KEYS[3]) == ARGV[3] then redis.call('DEL', KEYS[3]) end
+return {'ok'}
+`;
+/** D116 boot migration: a home path for an account that has none. KEYS: index, user home; ARGV: id, entry. */
+const ASSIGN_HOME = `
+if redis.call('EXISTS', KEYS[2]) == 1 then return 'has' end
+local holder = redis.call('GET', KEYS[1])
+if holder and holder ~= ARGV[1] then return 'taken' end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SET', KEYS[2], ARGV[2])
+return 'ok'
 `;
 
 export class UserStoreError extends Error {
   constructor(
-    readonly code: 'invalid-username' | 'invalid-password' | 'invalid-policy' | 'invalid-role',
+    readonly code: 'invalid-username' | 'home-path-taken' | 'username-taken' | 'invalid-password' | 'invalid-policy' | 'invalid-role',
     message: string,
     /** For `invalid-password`: the rule the password broke. */
     readonly rule?: PasswordRule,
@@ -203,13 +258,33 @@ async function checkHash(password: string, stored: string): Promise<boolean> {
 const dummyHash = (): string =>
   `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${randomBytes(SCRYPT.saltLen).toString('base64url')}$${Buffer.alloc(SCRYPT.keyLen).toString('base64url')}`;
 
-const normalizeUsername = (u: string) => u.trim().toLowerCase();
 const accountOf = ({ passwordHash: _omit, externalIdentities: _ext, ...account }: StoredUser): UserAccount => account;
 
-const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-/** A fresh user id (C10): random, lowercase, never derived from the username. */
-export function generateUserId(): string {
-  return `u${[...randomBytes(15)].map((b) => BASE32[b & 31]!).join('')}`;
+/**
+ * A fresh user id (C10, D116 Q0): a UUIDv7 (RFC 9562: 48-bit Unix ms, version 7,
+ * 74 random bits), lowercase, opaque, never derived from the username.
+ */
+export function generateUserId(now: number = Date.now()): string {
+  const b = randomBytes(16);
+  const ms = BigInt(Math.max(0, Math.floor(now)));
+  for (let i = 0; i < 6; i++) b[i] = Number((ms >> BigInt(8 * (5 - i))) & 0xffn);
+  b[6] = (b[6]! & 0x0f) | 0x70;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** D116: a personal home path, `/home/<one segment>`. */
+const HOME_PATH_RE = /^\/home\/[a-z_][a-z0-9_-]{0,31}$/;
+
+function homeTaken(username: string): UserStoreError {
+  return new UserStoreError('home-path-taken', `the home path /home/${username} is assigned to another account; choose another username`);
+}
+
+function assertNewUsername(raw: unknown): string {
+  const c = validateNewUsername(raw);
+  if (!c.ok) throw new UserStoreError('invalid-username', c.message);
+  return c.username;
 }
 
 /** The id a record key names, or null for any other `user:` key (profiles, the policy). */
@@ -287,6 +362,8 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   /** The same for the policy record. */
   private reportedPolicyTamper: string | null = null;
   private epoch = 0;
+  /** D116 M1: the owner index's id, loaded at boot (`ensureOwnerId`). */
+  private cachedOwnerId: string | null = null;
 
   constructor(opts: ValkeyUserStoreOptions) {
     this.identityKeyFile = opts.identityKeyFile;
@@ -314,8 +391,34 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   /** v1 (before I.2), read for one release: the owner only, over the fixed owner key. */
   private macV1(u: StoredUser): Buffer {
     const key = deriveIdentitySubkey(this.identityKeyFile, 'user-record');
-    const canonical = JSON.stringify([OWNER_RECORD_KEY, u.id, u.username, u.passwordHash, u.role, u.createdAt, u.disabled]);
+    const canonical = JSON.stringify([LEGACY_OWNER_RECORD_KEY, u.id, u.username, u.passwordHash, u.role, u.createdAt, u.disabled]);
     return createHmac('sha256', key).update(canonical).digest();
+  }
+
+  /** D116: a personal home path entry, bound to its account by a MAC (a Valkey writer can't move it). */
+  private homeEntry(userId: string, path: string): string {
+    return `${path}\n${this.homeMac(userId, path)}`;
+  }
+
+  private homeMac(userId: string, path: string): string {
+    const key = deriveIdentitySubkey(this.identityKeyFile, 'user-home');
+    return createHmac('sha256', key).update(JSON.stringify([userHomeKey(userId), userId, path])).digest('base64url');
+  }
+
+  /**
+   * D116: the account's assigned personal home path (`/home/<segment>`, fixed at creation, never
+   * moved by a rename), or null when none is assigned or its entry does not verify (fail closed).
+   */
+  async homePathOf(userId: string): Promise<string | null> {
+    if (typeof userId !== 'string' || !USER_ID_PATTERN.test(userId)) return null;
+    const raw = await this.redis().get(userHomeKey(userId));
+    if (!raw) return null;
+    const [path, mac] = raw.split('\n');
+    if (!path || !mac || !HOME_PATH_RE.test(path)) return null;
+    let want: string;
+    try { want = this.homeMac(userId, path); } catch { return null; }
+    const a = Buffer.from(mac); const b = Buffer.from(want);
+    return a.length === b.length && timingSafeEqual(a, b) ? path : null;
   }
 
   private seal(u: StoredUser): string {
@@ -356,7 +459,7 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
         || (role !== 'owner' && role !== 'member') || typeof o.createdAt !== 'number' || typeof o.disabled !== 'boolean'
         || typeof o.mac !== 'string') throw new Error('shape');
       // v1 was the owner's alone; the owner always has a password (break-glass).
-      if (v1 && (role !== 'owner' || key !== OWNER_RECORD_KEY)) throw new Error('shape');
+      if (v1 && (role !== 'owner' || key !== LEGACY_OWNER_RECORD_KEY)) throw new Error('shape');
       if (hash !== null && typeof hash !== 'string') throw new Error('shape');
       if ((v1 || role === 'owner') && typeof hash !== 'string') throw new Error('owner without a password');
       // Reserved (D83 §4): nothing may plant an external identity link before the feature exists.
@@ -396,12 +499,98 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     return raw && user ? { raw, user } : null;
   }
 
+  private ownerIndexMac(userId: string): string {
+    const key = deriveIdentitySubkey(this.identityKeyFile, 'owner-index');
+    return createHmac('sha256', key).update(JSON.stringify([OWNER_INDEX_KEY, userId])).digest('base64url');
+  }
+
+  private ownerEntry(userId: string): string {
+    return `${userId}\n${this.ownerIndexMac(userId)}`;
+  }
+
+  /** The owner index entry: its id and whether its MAC holds (false also when identity.key is unusable). */
+  private parseOwnerEntry(raw: string | null): { id: string; verified: boolean } | null {
+    if (!raw) return null;
+    const [id, mac] = raw.split('\n');
+    if (!id || !USER_ID_PATTERN.test(id)) return null;
+    let want = '';
+    try { want = this.ownerIndexMac(id); } catch { return { id, verified: false }; }
+    const a = Buffer.from(mac ?? ''); const b = Buffer.from(want);
+    return { id, verified: a.length === b.length && timingSafeEqual(a, b) };
+  }
+
+  /**
+   * D116 M1 (boot, before anything spawns): the owner's id, from the sealed owner index; written once when
+   * there is none: the installation's existing owner record (`default`, from before M1) keeps its id, a
+   * fresh installation gets a UUIDv7 that `createOwner` then uses (`reserve: false`: none is reserved, null).
+   * Cached for `knownOwnerId()`. Throws when
+   * the index can't be written or read back (the kernel then can't place the owner's state: fail closed).
+   */
+  async ensureOwnerId(opts: { reserve?: boolean } = {}): Promise<string | null> {
+    const r = this.redis();
+    let found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
+    if (!found) {
+      // An existing owner keeps its id: one from before M1 (`default`), or one whose index was lost (any record
+      // that verifies with role owner); only an installation with no owner at all reserves a new UUIDv7.
+      const existing = (await r.exists(LEGACY_OWNER_RECORD_KEY)) > 0 ? LEGACY_OWNER_ID
+        : (await this.listUsers()).find((u) => u.role === 'owner')?.id ?? null;
+      // Only the boot step and the owner setup reserve a new id; the record migration never does.
+      if (!existing && opts.reserve === false) return null;
+      const id = existing ?? generateUserId(this.now());
+      await r.set(OWNER_INDEX_KEY, this.ownerEntry(id), 'NX');
+      found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
+      if (!found) throw new Error('the owner index could not be written');
+    }
+    // An index that fails its MAC (identity.key replaced) still locates the owner's state; the owner's
+    // privileges need its MAC'd record (getOwner), and recovery re-seals both.
+    if (!found.verified) this.onTampered?.();
+    this.cachedOwnerId = found.id;
+    return found.id;
+  }
+
+  /**
+   * The owner's id as the boot loaded it (`ensureOwnerId`), for synchronous callers that place or attribute
+   * the owner's state (`ownerUserId()`); null before. Never a privilege: that is the record's role.
+   */
+  knownOwnerId(): string | null {
+    return this.cachedOwnerId;
+  }
+
+  /** Carries the loaded owner id into a replacement store (auth services re-created at runtime). */
+  adoptOwnerId(id: string | null): void {
+    if (id && !this.cachedOwnerId && USER_ID_PATTERN.test(id)) this.cachedOwnerId = id;
+  }
+
+  /** The account the owner index names (verified), else an owner record from before M1; null when none. */
+  private async ownerLocation(): Promise<string | null> {
+    const r = this.redis();
+    const found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
+    if (found) {
+      if (!found.verified) return null;
+      this.cachedOwnerId = found.id;
+      return found.id;
+    }
+    return (await r.exists(LEGACY_OWNER_RECORD_KEY)) > 0 ? LEGACY_OWNER_ID : null;
+  }
+
+  /** Whether `userId` is the owner: its own record verifies with `role: 'owner'` and the owner index names it. */
+  async isOwner(userId: string): Promise<boolean> {
+    const u = (await this.readUser(userId))?.user;
+    return !!u && u.role === 'owner' && (await this.ownerLocation()) === userId;
+  }
+
+  /**
+   * Whether the owner exists (first-run setup is closed). Also true when the owner's record or index fails its
+   * MAC (identity.key replaced): setup never reopens over an owner; recovery is `aura user reset-password`.
+   */
   async hasOwner(): Promise<boolean> {
-    return (await this.redis().exists(OWNER_RECORD_KEY)) > 0;
+    const id = await this.recoveryOwnerId();
+    return !!id && (await this.redis().exists(userRecordKey(id))) > 0;
   }
 
   async getOwner(): Promise<UserAccount | null> {
-    const u = (await this.readUser(DEFAULT_OWNER_ID))?.user;
+    const id = await this.ownerLocation();
+    const u = id ? (await this.readUser(id))?.user : null;
     return u && u.role === 'owner' ? accountOf(u) : null;
   }
 
@@ -443,19 +632,23 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   }
 
   async createOwner(input: { username: string; password: string }): Promise<UserAccount | null> {
-    const username = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
-    if (!USERNAME_PATTERN.test(username)) {
-      throw new UserStoreError('invalid-username', 'username must be 1-32 letters, digits, ".", "_" or "-"');
-    }
+    const username = assertNewUsername(input.username);
     assertPassword(input.password, { username, policy: await this.getPasswordPolicy() });
     if (await this.hasOwner()) return null; // Skip the expensive hash; the script below is the real guard.
     deriveIdentitySubkey(this.identityKeyFile, 'user-record'); // Fail before hashing on a bad key.
+    // D116 M1: the id the owner index reserved (a UUIDv7 on a fresh installation); the index must still hold it.
+    const id = await this.ensureOwnerId();
+    const entry = await this.redis().get(OWNER_INDEX_KEY);
+    if (!id) return null;
+    if (!entry || !this.parseOwnerEntry(entry)?.verified) return null;
     const user: StoredUser = {
-      id: DEFAULT_OWNER_ID, username, passwordHash: await hashPassword(input.password),
+      id, username, passwordHash: await hashPassword(input.password),
       role: 'owner', createdAt: this.now(), disabled: false, externalIdentities: [],
     };
-    const out = await this.redis().eval(CREATE_ACCOUNT, 3,
-      OWNER_RECORD_KEY, usernameIndexKey(username), userTombstoneKey(DEFAULT_OWNER_ID), this.seal(user), DEFAULT_OWNER_ID) as string[];
+    const out = await this.redis().eval(CREATE_ACCOUNT, 6,
+      userRecordKey(id), usernameIndexKey(username), userTombstoneKey(id), homePathIndexKey(username), userHomeKey(id), OWNER_INDEX_KEY,
+      this.seal(user), id, this.homeEntry(id, `/home/${username}`), entry) as string[];
+    if (out[0] === 'home-taken') throw homeTaken(username);
     return out[0] === 'ok' ? accountOf(user) : null;
   }
 
@@ -471,18 +664,22 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
    */
   async createUser(input: { username: string; role?: UserRole }, by: ChangeAttribution): Promise<{ user: UserAccount; created: boolean }> {
     if (input.role !== undefined && input.role !== 'member') throw new UserStoreError('invalid-role', 'only member accounts can be created; there is one owner');
-    const username = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
-    if (!USERNAME_PATTERN.test(username)) {
-      throw new UserStoreError('invalid-username', 'username must be 1-32 letters, digits, ".", "_" or "-"');
-    }
+    // An existing account is returned unchanged (also one whose legacy name the policy no longer admits, Q2).
+    const asked = typeof input.username === 'string' ? normalizeUsername(input.username) : '';
+    const held = LEGACY_USERNAME_PATTERN.test(asked) ? await this.userIdOf(asked) : null;
+    const existingAccount = held ? await this.getUser(held) : null;
+    if (existingAccount) return { user: existingAccount, created: false };
+    const username = assertNewUsername(input.username);
     deriveIdentitySubkey(this.identityKeyFile, 'user-record');
     for (let attempt = 0; attempt < 8; attempt++) {
       const user: StoredUser = {
         id: generateUserId(), username, passwordHash: null,
         role: 'member', createdAt: this.now(), disabled: false, externalIdentities: [],
       };
-      const out = await this.redis().eval(CREATE_ACCOUNT, 3,
-        userRecordKey(user.id), usernameIndexKey(username), userTombstoneKey(user.id), this.seal(user), user.id) as string[];
+      const out = await this.redis().eval(CREATE_ACCOUNT, 5,
+        userRecordKey(user.id), usernameIndexKey(username), userTombstoneKey(user.id), homePathIndexKey(username), userHomeKey(user.id),
+        this.seal(user), user.id, this.homeEntry(user.id, `/home/${username}`)) as string[];
+      if (out[0] === 'home-taken') throw homeTaken(username);
       if (out[0] === 'existing') {
         const existing = await this.getUser(out[1]!);
         if (!existing) throw new Error('the username index names an account that does not verify');
@@ -494,6 +691,69 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       return { user: accountOf(user), created: true };
     }
     throw new Error('could not allocate a user id');
+  }
+
+  /**
+   * D116 Q4/Q6: rename an account (the one Identity operation behind the self-service route, Settings
+   * and `aura admin user rename`). The new name passes the one username policy and must be free;
+   * the old one is free again at once. Changes the username (and with it the Linux account name,
+   * passwd/group name, USER and LOGNAME of NEW sessions); never the id, uid/gid, home path,
+   * storage, role, grants, credentials or audit history. Atomic; audited. Running sessions keep
+   * the environment they were started with.
+   */
+  async renameUser(userId: string, rawName: unknown, by: ChangeAttribution): Promise<{ ok: true; user: UserAccount; changed: boolean } | { ok: false; reason: 'no-user' | 'conflict' }> {
+    const username = assertNewUsername(rawName);
+    const r = this.redis();
+    const key = userRecordKey(userId);
+    const raw = typeof userId === 'string' && USER_ID_PATTERN.test(userId) ? await r.get(key) : null;
+    const found = raw ? this.unseal(key, raw) : null;
+    if (!raw || !found) return { ok: false, reason: 'no-user' };
+    if (found.username === username) return { ok: true, user: accountOf(found), changed: false };
+    const next: StoredUser = { ...found, username };
+    const out = await r.eval(RENAME_ACCOUNT, 3, key, usernameIndexKey(username), usernameIndexKey(found.username), raw, this.seal(next), userId) as string[];
+    if (out[0] === 'taken') throw new UserStoreError('username-taken', `the username "${username}" is taken; choose another username`);
+    if (out[0] !== 'ok') return { ok: false, reason: 'conflict' };
+    this.epoch += 1;
+    await this.record({ by, action: IDENTITY_AUDIT_ACTIONS.userRenamed, target: `user:${userId}`, detail: { from: found.username, to: username } });
+    return { ok: true, user: accountOf(next), changed: true };
+  }
+
+  /**
+   * D116 Q4: a user renames their own account, confirmed with their password (fresh authentication,
+   * rate limited like a sign-in). `invalid` covers a wrong password and a disabled account alike.
+   */
+  async renameOwnAccount(
+    userId: string, password: string, rawName: unknown, opts: { rateLimitKey?: string } = {},
+  ): Promise<{ ok: true; user: UserAccount; changed: boolean } | { ok: false; reason: 'invalid' | 'rate-limited' | 'no-user' | 'conflict' }> {
+    const user = await this.getUser(userId);
+    if (!user || user.disabled) return { ok: false, reason: 'invalid' };
+    // The new name is checked first: a refused name costs no password attempt.
+    assertNewUsername(rawName);
+    const check = await this.verifyPassword(user.username, password, opts);
+    if (!check.ok) return { ok: false, reason: check.reason };
+    if (check.user.id !== userId) return { ok: false, reason: 'invalid' };
+    return this.renameUser(userId, rawName, userAttribution({ userId }));
+  }
+
+  /**
+   * D116 boot migration (idempotent): every verifying account without a personal home path gets
+   * `/home/<its Linux account name>` (the username, or `user-<uid>` for a legacy name, Q2). A path
+   * held by another account is never shared: that account stays without one (its sessions fail
+   * closed) and is counted in `conflicts`.
+   */
+  async migrateHomePaths(uidOf: (userId: string) => Promise<number | null>): Promise<{ assigned: number; conflicts: number; unresolved: number }> {
+    const out = { assigned: 0, conflicts: 0, unresolved: 0 };
+    const r = this.redis();
+    for (const u of await this.listUsers()) {
+      if (await r.exists(userHomeKey(u.id))) continue;
+      const uid = await uidOf(u.id);
+      let segment: string;
+      try { segment = linuxAccountName({ username: u.username, uid: uid ?? -1 }).name; } catch { out.unresolved++; continue; }
+      const res = await r.eval(ASSIGN_HOME, 2, homePathIndexKey(segment), userHomeKey(u.id), u.id, this.homeEntry(u.id, `/home/${segment}`));
+      if (res === 'ok') out.assigned++;
+      else if (res === 'taken') out.conflicts++;
+    }
+    return out;
   }
 
   /**
@@ -532,13 +792,15 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   async migrateRecords(): Promise<UserRecordMigration> {
     const out: UserRecordMigration = { resealed: false, indexed: 0, owner: 'missing', conflicts: 0 };
     const r = this.redis();
-    const raw = await r.get(OWNER_RECORD_KEY);
+    const ownerId = await this.ensureOwnerId({ reserve: false });
+    const ownerKey = ownerId ? userRecordKey(ownerId) : null;
+    const raw = ownerKey ? await r.get(ownerKey) : null;
     if (raw) {
-      const found = this.unsealVersioned(OWNER_RECORD_KEY, raw);
-      if (!found) out.owner = 'untrusted';
+      const found = this.unsealVersioned(ownerKey!, raw);
+      if (!found || found.user.role !== 'owner') out.owner = 'untrusted';
       else {
         out.owner = 'v2';
-        if (found.v === 1 && (await r.eval(SET_IF_UNCHANGED, 1, OWNER_RECORD_KEY, raw, this.seal(found.user))) === 1) out.resealed = true;
+        if (found.v === 1 && (await r.eval(SET_IF_UNCHANGED, 1, ownerKey!, raw, this.seal(found.user))) === 1) out.resealed = true;
       }
     }
     for (const u of await this.listUsers()) {
@@ -579,7 +841,75 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       else if (next.unsealPolicy(policy)) counts.rekeyed++;
       else counts.unverified++;
     }
+    // D116 M1: the owner index.
+    const ownerRaw = await r.get(OWNER_INDEX_KEY);
+    const owner = this.parseOwnerEntry(ownerRaw);
+    if (ownerRaw && owner?.verified && (await r.eval(SET_IF_UNCHANGED, 1, OWNER_INDEX_KEY, ownerRaw, next.ownerEntry(owner.id))) !== 1) {
+      throw new Error(`${OWNER_INDEX_KEY} changed during the rekey`);
+    }
+    // D116: the personal home path entries are MAC'd with the identity key too.
+    for (const key of await this.scanKeys('ident:user:home:*')) {
+      const userId = key.slice('ident:user:home:'.length);
+      const raw = await r.get(key);
+      if (!raw) continue;
+      // Not counted: the report counts account records; an entry that verifies with neither key stays (and fails closed).
+      const path = await this.homePathOf(userId);
+      if (path && (await r.eval(SET_IF_UNCHANGED, 1, key, raw, next.homeEntry(userId, path))) !== 1) throw new Error(`${key} changed during the rekey`);
+    }
+    // D116 M2: the sealed aliases of migrated user ids.
+    for (const key of await this.scanKeys('ident:user:alias:*')) {
+      const legacyId = key.slice('ident:user:alias:'.length);
+      const raw = await r.get(key);
+      const toId = raw ? await this.resolveUserAlias(legacyId) : null;
+      if (raw && toId && (await r.eval(SET_IF_UNCHANGED, 1, key, raw, next.aliasEntry(legacyId, toId))) !== 1) throw new Error(`${key} changed during the rekey`);
+    }
     return counts;
+  }
+
+  // ── D116 M2: the owner's `default` → UUIDv7 migration (system/userIdMigration.ts runs it in one transaction) ──
+
+  /** The record `raw` stored at `user:<fromId>` (it must verify) re-sealed as `toId`'s, every other field unchanged. */
+  resealUserRecordAs(raw: string, fromId: string, toId: string): string {
+    if (!USER_ID_PATTERN.test(toId)) throw new Error(`not a user id: ${toId}`);
+    const u = this.unseal(userRecordKey(fromId), raw, false);
+    if (!u || u.id !== fromId) throw new Error(`${userRecordKey(fromId)} does not verify: it is not migrated`);
+    return this.seal({ ...u, id: toId });
+  }
+
+  /** The sealed owner index entry naming `userId`. */
+  ownerIndexEntry(userId: string): string {
+    return this.ownerEntry(userId);
+  }
+
+  /** `fromId`'s personal home path entry `raw` (it must verify) re-sealed for `toId`, same path (Q7: a path never moves). */
+  resealHomeEntryAs(raw: string, fromId: string, toId: string): string {
+    const [path, mac] = raw.split('\n');
+    if (!path || !mac || !HOME_PATH_RE.test(path)) throw new Error(`${userHomeKey(fromId)} is malformed`);
+    const a = Buffer.from(mac); const b = Buffer.from(this.homeMac(fromId, path));
+    if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error(`${userHomeKey(fromId)} does not verify: it is not migrated`);
+    return this.homeEntry(toId, path);
+  }
+
+  private aliasMac(legacyId: string, toId: string): string {
+    const key = deriveIdentitySubkey(this.identityKeyFile, 'user-alias');
+    return createHmac('sha256', key).update(JSON.stringify([userAliasKey(legacyId), legacyId, toId])).digest('base64url');
+  }
+
+  /** The sealed alias entry `legacyId` → `toId` (written once by the migration, at `userAliasKey(legacyId)`). */
+  aliasEntry(legacyId: string, toId: string): string {
+    return `${toId}\n${this.aliasMac(legacyId, toId)}`;
+  }
+
+  /** The id a migrated `legacyId` now has (its sealed alias), or null: no alias, or one that does not verify (fail closed). */
+  async resolveUserAlias(legacyId: string): Promise<string | null> {
+    if (typeof legacyId !== 'string' || !USER_ID_PATTERN.test(legacyId)) return null;
+    const raw = await this.redis().get(userAliasKey(legacyId));
+    const [toId, mac] = (raw ?? '').split('\n');
+    if (!toId || !mac || !USER_ID_PATTERN.test(toId)) return null;
+    let want: string;
+    try { want = this.aliasMac(legacyId, toId); } catch { return null; }
+    const a = Buffer.from(mac); const b = Buffer.from(want);
+    return a.length === b.length && timingSafeEqual(a, b) ? toId : null;
   }
 
   /**
@@ -601,7 +931,10 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     }
     const owners = accounts.filter((a) => a.role === 'owner');
     if (owners.length !== 1) findings.push(`${owners.length} owner accounts (want exactly 1)`);
-    if (owners[0] && owners[0].id !== DEFAULT_OWNER_ID) findings.push(`the owner is ${owners[0].id}, not ${DEFAULT_OWNER_ID}`);
+    const index = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
+    if (!index) findings.push('no owner index (ident:owner)');
+    else if (!index.verified) findings.push('the owner index does not verify');
+    else if (owners[0] && owners[0].id !== index.id) findings.push(`the owner is ${owners[0].id}, the owner index names ${index.id}`);
     const byName = new Map(accounts.map((a) => [a.username, a.id]));
     for (const a of accounts) {
       if ((await r.get(usernameIndexKey(a.username))) !== a.id) findings.push(`user:${a.id}: the username index does not name this account`);
@@ -648,8 +981,9 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
       const u = (await this.readUser(id))?.user ?? null;
       return u && u.username === name ? u : null;
     }
-    const owner = (await this.readUser(DEFAULT_OWNER_ID))?.user ?? null;
-    return owner && owner.username === name ? owner : null;
+    const ownerId = await this.ownerLocation();
+    const owner = ownerId ? (await this.readUser(ownerId))?.user ?? null : null;
+    return owner && owner.role === 'owner' && owner.username === name ? owner : null;
   }
 
   /**
@@ -700,7 +1034,7 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     }
     const ticketName = typeof ticket.username === 'string' ? normalizeUsername(ticket.username) : undefined;
     const userId = ticket.userId ?? (ticketName ? await this.userIdOf(ticketName) : null);
-    if (!userId || userId === DEFAULT_OWNER_ID) return this.recoverOwnerPassword(ticket, password);
+    if (!userId || userId === (await this.recoveryOwnerId())) return this.recoverOwnerPassword(ticket, password);
 
     try {
       deriveIdentitySubkey(this.identityKeyFile, 'user-record');
@@ -730,6 +1064,17 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   }
 
   /**
+   * The owner a recovery acts on: the owner index's id even when its MAC fails (identity.key lost: the
+   * operator's reset code is the authority here, as for the record), else an owner record from before M1.
+   */
+  private async recoveryOwnerId(): Promise<string | null> {
+    const r = this.redis();
+    const found = this.parseOwnerEntry(await r.get(OWNER_INDEX_KEY));
+    if (found) return found.id;
+    return (await r.exists(LEGACY_OWNER_RECORD_KEY)) > 0 ? LEGACY_OWNER_ID : null;
+  }
+
+  /**
    * Operator recovery of the owner, e.g. after identity.key was lost or
    * replaced. Needs the object returned by a successful
    * `FileSetupTickets.claim(code, 'reset')`, which it spends. Re-seals the
@@ -745,7 +1090,9 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     if (!isClaimedTicket(ticket) || ticket.purpose !== 'reset' || ticket.expiresAt <= this.now()) {
       return { ok: false, reason: 'invalid-ticket' };
     }
-    if (ticket.userId !== undefined && ticket.userId !== DEFAULT_OWNER_ID) return { ok: false, reason: 'invalid-ticket' };
+    const ownerId = await this.recoveryOwnerId();
+    if (!ownerId) return { ok: false, reason: 'no-owner' };
+    if (ticket.userId !== undefined && ticket.userId !== ownerId) return { ok: false, reason: 'invalid-ticket' };
     const ticketName = typeof ticket.username === 'string' ? normalizeUsername(ticket.username) : '';
     if (!USERNAME_PATTERN.test(ticketName)) return { ok: false, reason: 'invalid-ticket' };
     // The username is known only from the ticket, so this rule is checked here.
@@ -759,37 +1106,42 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     if (!consumeClaimedTicket(ticket)) return { ok: false, reason: 'invalid-ticket' };
 
     const r = this.redis();
-    const raw = await r.get(OWNER_RECORD_KEY);
+    const ownerKey = userRecordKey(ownerId);
+    const raw = await r.get(ownerKey);
     if (!raw) return { ok: false, reason: 'no-owner' };
-    const trusted = this.unseal(OWNER_RECORD_KEY, raw, false);
+    const found = this.unseal(ownerKey, raw, false);
+    const trusted = found && found.role === 'owner' ? found : null;
     if (trusted && trusted.username !== ticketName) return { ok: false, reason: 'username-mismatch' };
     // An untrusted record is re-sealed under the ticket's name, which no other account may hold.
     const holder = await this.userIdOf(ticketName);
-    if (holder && holder !== DEFAULT_OWNER_ID) return { ok: false, reason: 'username-mismatch' };
+    if (holder && holder !== ownerId) return { ok: false, reason: 'username-mismatch' };
 
     const passwordHash = await hashPassword(password);
     const user: StoredUser = trusted
       ? { ...trusted, passwordHash }
       : {
-        id: DEFAULT_OWNER_ID, username: ticketName, passwordHash,
+        id: ownerId, username: ticketName, passwordHash,
         role: 'owner', createdAt: untrustedCreatedAt(raw, this.now()), disabled: false, externalIdentities: [],
       };
-    if ((await r.eval(SET_IF_UNCHANGED, 1, OWNER_RECORD_KEY, raw, this.seal(user))) !== 1) {
+    if ((await r.eval(SET_IF_UNCHANGED, 1, ownerKey, raw, this.seal(user))) !== 1) {
       return { ok: false, reason: 'conflict' };
     }
+    // D116 M1: the owner index is re-sealed under the current identity.key too.
+    await r.set(OWNER_INDEX_KEY, this.ownerEntry(ownerId));
+    this.cachedOwnerId = ownerId;
     // The index follows the re-sealed name; an entry an untrusted record left for another name goes.
-    await r.set(usernameIndexKey(user.username), DEFAULT_OWNER_ID);
+    await r.set(usernameIndexKey(user.username), ownerId);
     for (const key of await this.scanKeys('ident:username:*')) {
-      if (key !== usernameIndexKey(user.username) && (await r.get(key)) === DEFAULT_OWNER_ID) await r.del(key);
+      if (key !== usernameIndexKey(user.username) && (await r.get(key)) === ownerId) await r.del(key);
     }
     this.reportedTamper = null;
     this.epoch += 1;
 
     let sessionsRevoked: number | null = null;
-    try { sessionsRevoked = await this.sessions.revokeByUser(DEFAULT_OWNER_ID); } catch { /* reported below */ }
+    try { sessionsRevoked = await this.sessions.revokeByUser(ownerId); } catch { /* reported below */ }
     try {
       await this.onOwnerRecovered?.({
-        userId: DEFAULT_OWNER_ID, username: user.username, recordTrusted: !!trusted,
+        userId: ownerId, username: user.username, recordTrusted: !!trusted,
         usernameSource: trusted ? 'record' : 'ticket', sessionsRevoked,
       });
     } catch { /* the recovery itself succeeded */ }
@@ -919,8 +1271,9 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
   private async ownerProof(
     userId: string, current: unknown, rateLimitKey?: string,
   ): Promise<{ ok: true; raw: string; user: StoredUser } | OwnerCredentialRefusal> {
-    const raw = await this.redis().get(OWNER_RECORD_KEY);
-    const user = raw ? this.unseal(OWNER_RECORD_KEY, raw) : null;
+    const ownerId = await this.ownerLocation();
+    const raw = ownerId ? await this.redis().get(userRecordKey(ownerId)) : null;
+    const user = raw && ownerId ? this.unseal(userRecordKey(ownerId), raw) : null;
     if (!raw || !user || user.role !== 'owner' || user.id !== userId || user.disabled) {
       // Still counts against the rate limit, like any failed attempt.
       if (await this.overLimit(rateLimitKey)) return { ok: false, reason: 'rate-limited' };
@@ -958,7 +1311,7 @@ export class ValkeyUserStore implements UserStore, UserProfiles {
     assertPassword(next, { username: proof.user.username, policy });
 
     const user: StoredUser = { ...proof.user, passwordHash: await hashPassword(next) };
-    if ((await this.redis().eval(SET_IF_UNCHANGED, 1, OWNER_RECORD_KEY, proof.raw, this.seal(user))) !== 1) {
+    if ((await this.redis().eval(SET_IF_UNCHANGED, 1, userRecordKey(proof.user.id), proof.raw, this.seal(user))) !== 1) {
       return { ok: false, reason: 'conflict' };
     }
     this.epoch += 1;

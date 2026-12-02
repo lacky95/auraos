@@ -11,7 +11,7 @@
  *   --user <uid>:<gid>                    never root; no `--group-add`
  *   --cap-drop ALL                        no capability at all (D89's NET_RAW drop stays)
  *   --security-opt no-new-privileges      setuid binaries of the image (su, mount, passwd) gain nothing
- *   /etc/passwd, /etc/group read-only     rendered per instance (`app-<id>`, `pw_dir=/home/aura`), so
+ *   /etc/passwd, /etc/group read-only     rendered per instance (`app-<id>`, `pw_dir=APP_HOME_PATH`), so
  *                                         git, ssh and `id` know the account
  *   AURA_RUN_AS=app                       for the start shell's messages only; it decides by `id -u`
  *   ASTRO_TELEMETRY_DISABLED=1            no telemetry state in the App Home, and no first-run prompt
@@ -23,7 +23,7 @@
  * SETGID (`--cap-drop ALL --cap-add SETUID --cap-add SETGID`,
  * no-new-privileges) for its session launcher (os/term-launch, sessionArgs.ts),
  * which drops to those two uids and nothing else; every other process has no
- * capability. Its passwd names U by username (`pw_dir=/home/aura`) and the
+ * capability. Its passwd names U by Linux account (`pw_dir` = U's `/home/<account>`, D116) and the
  * service account (`/nonexistent`, nologin); `AURA_RUN_AS=user`.
  *
  * There is no fallback: the runner never retries a failed non-root start as
@@ -36,6 +36,7 @@ import { join } from 'node:path';
 import type { SpawnIdentity } from '../../identity/types.js';
 import type { AuraErrorBody } from '../../errors/contracts.js';
 import { appAccountName, renderGroup, renderPasswd } from '../../identity/index.js';
+import { linuxAccountName, type LinuxAccount } from '../../identity/usernamePolicy.js';
 import { TERMINAL_SERVICE_ACCOUNT, TERMINAL_SERVICE_GID, TERMINAL_SERVICE_UID } from '../../identity/types.js';
 
 /** Where an instance's rendered identity files live, relative to the root dataDir. */
@@ -65,9 +66,13 @@ export const BASE_GROUP = [
   'root:x:0:', 'daemon:x:1:', 'bin:x:2:', 'sys:x:3:', 'nogroup:x:65534:', 'node:x:1000:',
 ].join('\n');
 
-/** Names the base files keep for themselves: a user account never takes one over. */
-const BASE_NAMES = new Set(BASE_PASSWD.split('\n').map((l) => l.split(':')[0]!));
-const ACCOUNT_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+/**
+ * Names the runtime's base files keep for themselves, plus the Terminal service account: a user
+ * account never takes one over (D116 Q3: a runtime system-account collision is explicit, never a takeover).
+ */
+const RUNTIME_ACCOUNT_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_PASSWD.split('\n').map((l) => l.split(':')[0]!), ...BASE_GROUP.split('\n').map((l) => l.split(':')[0]!), TERMINAL_SERVICE_ACCOUNT,
+]);
 
 /** True for a user's session identity (stream T): the owner's or a member's uid, never an app's. */
 export function isSessionIdentity(identity: SpawnIdentity | undefined | null): boolean {
@@ -85,16 +90,23 @@ export function isSessionHostIdentity(identity: SpawnIdentity | undefined | null
 }
 
 /**
+ * A human user's Linux account in this runtime's personal environments (D116 Q2/Q3): the one policy
+ * against the runtime's own account names. Also what `aura admin user check` reports. Throws `LinuxAccountError`.
+ */
+export function personalLinuxAccount(username: string | undefined, uid: number): LinuxAccount {
+  return linuxAccountName({ username, uid }, RUNTIME_ACCOUNT_NAMES);
+}
+
+/**
  * The account name of a spawn identity: `app-<installation>` for an app
- * identity; a session identity's username (D69), unless it is not a safe
- * account name or one the base files use (`user-<uid>` then).
+ * identity; for a session identity the one username policy decides
+ * (identity/usernamePolicy.ts `linuxAccountName`, D116 Q2/Q3): the username,
+ * else the legacy compatibility name `user-<uid>`; throws `LinuxAccountError`
+ * (the start or session fails closed) when neither is collision-free.
  */
 export function identityAccountName(identity: SpawnIdentity, installationId: string | null): string {
   if (identity.range === 'app' && installationId) return appAccountName(installationId);
-  if (isSessionIdentity(identity)) {
-    const name = (identity.account ?? '').toLowerCase();
-    return ACCOUNT_RE.test(name) && !BASE_NAMES.has(name) && name !== TERMINAL_SERVICE_ACCOUNT ? name : `user-${identity.uid}`;
-  }
+  if (isSessionIdentity(identity)) return personalLinuxAccount(identity.account, identity.uid).name;
   return `aura-${identity.range}-${identity.uid}`;
 }
 
@@ -105,8 +117,11 @@ export function renderIdentityFiles(identity: SpawnIdentity, installationId: str
   const gecos = session ? 'AuraOS user' : 'AuraOS app';
   // A session host's server runs as the Terminal service account (stream T2).
   const service = isSessionHostIdentity(identity) ? [{ name: TERMINAL_SERVICE_ACCOUNT, uid: TERMINAL_SERVICE_UID, gid: TERMINAL_SERVICE_GID, gecos: 'AuraOS Terminal server', home: '/nonexistent', shell: '/usr/sbin/nologin' }] : [];
+  // D116: a person's pw_dir is their own personal home path (HOME, `~` and getent agree); never assumed.
+  if (session && !identity.home) throw new Error('a session identity needs its personal home path (D116)');
+  const home = session ? { home: identity.home! } : {};
   return {
-    passwd: renderPasswd(BASE_PASSWD, [{ name, uid: identity.uid, gid: identity.gid, gecos }, ...service]),
+    passwd: renderPasswd(BASE_PASSWD, [{ name, uid: identity.uid, gid: identity.gid, gecos, ...home }, ...service]),
     group: renderGroup(BASE_GROUP, [{ name, gid: identity.gid }, ...service.map((x) => ({ name: x.name, gid: x.gid }))]),
   };
 }

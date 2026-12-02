@@ -125,7 +125,7 @@ export async function postContextKeyGrant(
   ctx: Ctx, a: { id: string; permission: string; src: Record<string, unknown> }, deps: ContextGrantsDeps = liveContextGrantsDeps(),
 ): Promise<Response> {
   const selector = selectorOf(a.permission);
-  const userId = String(a.src['userId'] ?? a.src['user'] ?? core.DEFAULT_OWNER_ID);
+  const userId = String(a.src['userId'] ?? a.src['user'] ?? core.ownerUserId());
   const wildcard = core.isWildcardSelector(selector);
   const rawMode = a.src['mode'] === undefined ? (wildcard ? undefined : 'exact') : String(a.src['mode']);
   if (wildcard && rawMode !== 'existing' && rawMode !== 'future') {
@@ -195,7 +195,7 @@ async function restartRequired(deps: ContextGrantsDeps, appId?: string, userId?:
 export async function deleteContextKeyGrant(
   ctx: Ctx, a: { id: string; permission: string; src: Record<string, unknown> }, deps: ContextGrantsDeps = liveContextGrantsDeps(),
 ): Promise<Response> {
-  const userId = String(a.src['userId'] ?? a.src['user'] ?? core.DEFAULT_OWNER_ID);
+  const userId = String(a.src['userId'] ?? a.src['user'] ?? core.ownerUserId());
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.revoke', level: 'session',
     payload: { subjectKind: 'app', subjectId: a.id, permission: a.permission, userId },
@@ -242,11 +242,11 @@ export async function getContextKeyGrants(ctx: Ctx, deps: ContextGrantsDeps = li
       if (!vault && !core.CONTEXT_READ_PERMISSION_RE.test(g.permission)) continue;
       const key = g.permission.slice(g.permission.indexOf(':') + 1);
       if (app.declared.includes(key) || core.isProtectedContextKey(key)) continue;
-      const userId = vault ? (g.scope as { id: string }).id : core.DEFAULT_OWNER_ID;
+      const userId = vault ? (g.scope as { id: string }).id : core.ownerUserId();
       const covered = mine.some((c) => core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(c.permission) && c.scope.kind === 'user'
         && c.scope.id === userId && core.contextKeyGrantCovers(c, key));
       if (covered) continue;
-      suggestions.push({ appId, userId, key, from: g.permission, command: `aura grant ctx ${appId} ${key}${userId === core.DEFAULT_OWNER_ID ? '' : ` --user ${userId}`}` });
+      suggestions.push({ appId, userId, key, from: g.permission, command: `aura grant ctx ${appId} ${key}${core.isOwnerUserId(userId) ? '' : ` --user ${userId}`}` });
     }
   }
   return jsonResponse({ grants, instances: await restartRequired(deps), suggestions, protected: core.CONTEXT_PROTECTED_KEYS });

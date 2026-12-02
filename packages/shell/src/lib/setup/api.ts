@@ -110,7 +110,7 @@ export async function setupActor(ctx: RouteCtx, change: boolean, deps: SetupRout
   if (p.kind === 'instance') {
     // The System Terminal by its own token (the CLI, agents), acting for its user (D29).
     if (p.appId === core.TERMINAL_APP_ID && !p.sidecar && r.via === 'instance-token' && deps.trustedTerminal(p)) {
-      return { kind: 'terminal', userId: p.userId ?? core.DEFAULT_OWNER_ID, instanceId: p.instanceId };
+      return { kind: 'terminal', userId: p.userId ?? core.ownerUserId(), instanceId: p.instanceId };
     }
     return json({ error: 'access-denied', message: OWNER_ONLY }, 403);
   }

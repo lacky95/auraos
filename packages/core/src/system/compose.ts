@@ -21,6 +21,7 @@ import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { LoginSessionStore, loginSessionKey } from '../auth/LoginSessionStore.js';
 import { defaultSetupTicketDir, FileSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyUserStore } from '../auth/ValkeyUserStore.js';
+import type { UserIdMigrationDeps } from '../auth/userIdMigration.js';
 import {
   AUTH_SERVICES_VERSION, getAuthServices, installAuthServicesFactory, isCurrentAuthServices, migrateIdentityRecords, pinAuthServices,
   type AuthServices,
@@ -67,7 +68,7 @@ import { payloadHash } from '../approvals/state.js';
 import {
   appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
 } from '../auth/GrantStore.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
+import { ownerUserId } from '../auth/owner.js';
 import { OS_SCOPE } from '../auth/types.js';
 import { toolBinaryName, toolsGrant } from '../capabilities/tool-allowlist.js';
 import { CredentialVault } from '../context/CredentialVault.js';
@@ -93,6 +94,14 @@ import { perCallKvPort } from './kvPort.js';
 
 function registry() {
   try { return getAppManager().registry; } catch { return null; }
+}
+
+/** D116 M2: the user-id migration's collaborators from the composed services (the shell's owner routes hand them in). */
+export function userIdMigrationDeps(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data', svc: AuthServices = getAuthServices()): UserIdMigrationDeps {
+  return {
+    dataDir, redis: () => defaultRedis(), users: svc.users, loginSessions: svc.loginSessions,
+    clientSessions: svc.clientSessions, approvals: svc.approvals, audit: svc.audit,
+  };
 }
 
 /** The identity-and-security services on the central Valkey. */
@@ -348,7 +357,7 @@ function setupRequester(mgr: AppManager, actor: SetupActor): ApprovalRequester {
     };
   }
   // The owner (desktop) asks as themselves; the host operator's request is the owner's to decide.
-  return { kind: 'user', userId: actor.kind === 'user' ? actor.userId : DEFAULT_OWNER_ID, ...system };
+  return { kind: 'user', userId: actor.kind === 'user' ? actor.userId : ownerUserId(), ...system };
 }
 
 /** The resolver ports of one resolution: every read done up front (ResolverPorts are synchronous). */
@@ -451,7 +460,7 @@ export function homeEnvironmentPort(manager: AppManager | (() => AppManager)): H
     async grantHomePrivate({ appId, installationId, userId, homePrivate, sidecars, approvalId, by }) {
       if (!homePrivate && sidecars.length === 0) return;
       await grantHomePrivate(
-        { grants: auth().grants, binding: (id) => at().appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: DEFAULT_OWNER_ID },
+        { grants: auth().grants, binding: (id) => at().appGrantBinding(id), audit: (e) => auth().audit.record(e), ownerId: ownerUserId() },
         { appId, installationId, userId, sidecars: [...sidecars], decidedBy: by, approvalId },
       );
     },
@@ -521,7 +530,8 @@ export function createSetupEngine(manager: AppManager | (() => AppManager), opts
     store,
   });
   return new SetupService({
-    ownerId: DEFAULT_OWNER_ID,
+    // D116 M1: read on every use (the owner index is loaded at boot; a fresh installation's owner id is reserved then).
+    get ownerId() { return ownerUserId(); },
     manifest: (appId) => at().registry.getById(appId) ?? null,
     installation: async (appId) => at().installationRunAs(appId),
     store,
@@ -740,7 +750,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     start: (appId, o) => mgr().start(appId, o),
     getActivitiesByInstance: (id) => mgr().getActivitiesByInstance(id),
     openActivity: (id, data, o) => mgr().openActivity(id, data, o),
-    localOwnerId: () => DEFAULT_OWNER_ID,
+    localOwnerId: () => ownerUserId(),
     placement: opts.restartPlacement ?? null,
   });
   // D7: the lifecycle engine (instances, runtimes, adoption, respawn, the pool, sidecars, mounts, ports).
@@ -815,6 +825,12 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     workloads: (id) => lifecycle.moduleOf(id).workloads,
     sidecars: (id) => mgr().getSidecars(id),
     sessionContext: (id, req) => mgr().sessionContext(id, req),
+    // D116 §2.2: the master target is the container module's (its session broker); none without it.
+    master: () => {
+      const runner = lifecycle.modulesWith('sessions').find((m) => m.descriptor.id === 'container')?.runner;
+      if (!runner?.openMasterSession) return undefined;
+      return { capabilities: (s) => runner.capabilities(s), openSession: (spec, onOutput) => runner.openMasterSession!(spec, onOutput) };
+    },
   });
   setup = opts.setup ? opts.setup(mgr) : null;
   // D2: flight writes an activity's flight state only through this port (ActivityFlightPort).

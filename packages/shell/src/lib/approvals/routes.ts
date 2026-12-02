@@ -476,7 +476,7 @@ async function operatorDecision(
   // D112: the operator stands in for the owner only, with its own choice or the requested tools for the default expiry.
   let grant: PreparedInterfaceGrant | null = null;
   if (decision === 'approve' && record.action === 'interface.grant') {
-    const prepared = await prepareGrant(deps, record, operatorChoice(record, body[CHOICE_FIELD]), core.DEFAULT_OWNER_ID);
+    const prepared = await prepareGrant(deps, record, operatorChoice(record, body[CHOICE_FIELD]), core.ownerUserId());
     if (prepared instanceof Response) return prepared;
     grant = prepared;
   }

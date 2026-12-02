@@ -1,5 +1,5 @@
 import type { AccessPrincipal, AppManager, InstancePrincipal, RelayGrant } from '@aura/core';
-import { DEFAULT_OWNER_ID } from '@aura/core';
+import { isOwnerUserId, ownerUserId } from '@aura/core';
 import { randomUUID } from 'node:crypto';
 import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, isTrustedOwnerAgent } from './identify.ts';
 import { declaresDelegation, protectedProvider, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
@@ -38,13 +38,13 @@ export interface RelaySigner {
 /**
  * Whether the claim's caller acts at the owner level (P2: the only callers a
  * deputy may act for with its owner-agent level): the shell itself, the host
- * operator, the owner's account (always `default`, D47 rule 2) signed in or
+ * operator, the owner's account (by its id, D116 M1) signed in or
  * through a trusted UI, or a trusted owner agent's instance (the System
  * Terminal; never a deputy itself, never a sidecar).
  */
 function ownerLevelCaller(who: { userId?: string; caller: string }, mgr: RelaySigner): boolean {
   if (who.caller === 'system' || who.caller === 'operator') return true;
-  if (who.caller === 'user' || who.caller.startsWith('owner-through:')) return who.userId === DEFAULT_OWNER_ID;
+  if (who.caller === 'user' || who.caller.startsWith('owner-through:')) return isOwnerUserId(who.userId);
   const m = /^instance:(.+)$/.exec(who.caller);
   if (!m || !mgr.getInstance || !mgr.isTrustedSystemCopy) return false;
   const inst = mgr.getInstance(m[1]!);
@@ -84,7 +84,7 @@ export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | 
         caller: `instance:${p['instanceId'] as string}`,
       };
     // The host operator acts for the owner (D29; D69: the claim names the user a session host serves).
-    case 'operator': return { userId: DEFAULT_OWNER_ID, caller: 'operator' };
+    case 'operator': return { userId: ownerUserId(), caller: 'operator' };
     case 'apiKey': return { caller: 'api-key' };
     default: return { caller: 'anonymous' };
   }

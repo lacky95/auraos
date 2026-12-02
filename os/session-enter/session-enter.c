@@ -12,8 +12,11 @@
  * user or the CLI.
  *
  *   aura-session-enter enter '<spec>'   open one session (stdio = the exec's)
- *   aura-session-enter end <pid>        end the session whose launcher is <pid>
- *   aura-session-enter reap [<pid>...]  end every launcher except the listed ones
+ *   aura-session-enter end <pid>        the client went away: hang the session up (detached processes stay)
+ *   aura-session-enter terminate <pid>  end the session and every process in its mount namespace (D116)
+ *   aura-session-enter reap [<pid>...]  terminate every launcher except the listed ones (orphan reconcile)
+ *   aura-session-enter list             every launcher: "<pid> <sid>" (session reconcile after a kernel restart)
+ *   aura-session-enter attach <sid>     reattach to a detachable session (D116 WP-S): its relay's socket
  *   aura-session-enter check '<spec>'   validate a spec only (tests)
  *   aura-session-enter idmap-probe <dir>   D80: does this filesystem take an idmapped bind
  *   aura-session-enter idmap-bind <src> <dst> <from> <to>   D80: an idmapped writable bind
@@ -30,8 +33,10 @@
  *      hidepid=invisible on the app's /proc (the app never sees a session);
  *   3  unshare(CLONE_NEWNS), / made rslave: binds added to the app later
  *      still arrive, nothing from the session goes back;
- *   4  the home: private = the cloned Private Home on /home/aura, ephemeral =
- *      a tmpfs, app = the app's own App Home (nothing to do);
+ *   4  the home (D116): private = a tmpfs /home holding only the cloned Private Home at the
+ *      user's /home/<account> (homeTarget), ephemeral = a tmpfs there,
+ *      app = the app's own App Home (nothing to do); master (D116 D-2 A, root sessions only) = the
+ *      master operator home cloned at /root and /home an empty read-only tmpfs (no Private Home);
  *   5  /run/aura-session (tmpfs, the session's TMPDIR); the session's passwd
  *      and group bound read-only over /etc/passwd and /etc/group; a root
  *      session also gets the Docker socket and the docker CLI (J.6);
@@ -70,13 +75,15 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#define VERSION "1"
+#define VERSION "4"
 #define SETUP_FAILED 125
 
 #ifndef OPEN_TREE_CLONE
@@ -122,6 +129,9 @@
 #define CLONE_NEWCGROUP 0x02000000
 #endif
 
+#ifndef MOUNT_ATTR_IDMAP
+#define MOUNT_ATTR_IDMAP 0x00100000
+#endif
 struct mount_attr_s { uint64_t attr_set, attr_clr, propagation, userns_fd; };
 
 static int sys_pidfd_open(pid_t pid) { return (int)syscall(SYS_pidfd_open, pid, 0); }
@@ -291,13 +301,15 @@ static char **jstrv(const jv *o, const char *key, int required) {
   return out;
 }
 
+static int idmap_userns(unsigned from_uid, unsigned from_gid, unsigned to_uid, unsigned to_gid);
+
 /* ─── the spec ────────────────────────────────────────────────────────────── */
 
 enum { KIND_USER, KIND_APP, KIND_ROOT };
-enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL };
+enum { HOME_PRIVATE, HOME_APP, HOME_EPHEMERAL, HOME_MASTER, HOME_ROOT };
 
 struct spec {
-  const char *sid, *container, *cwd, *passwd, *group, *home_path, *socket, *docker_cli;
+  const char *sid, *container, *cwd, *passwd, *group, *home_path, *home_target, *socket, *docker_cli;
   pid_t pid;
   int kind, home, tty;
   uid_t uid;
@@ -306,6 +318,18 @@ struct spec {
   gid_t groups[32];
   int ngroups;
   char **env, **argv;
+  int detach;               /* D116 WP-S: a terminal session that outlives its client (never root) */
+  int idmap_home;           /* D116 J6: a root session with the Private Home, bound idmapped (owner below shown as 0) */
+  uid_t home_uid;
+  gid_t home_gid;
+  int master;               /* D116 §2.2/§6: the target is the master (shell container): isolated, filter from a reference */
+  const char *seccomp_container;
+  pid_t seccomp_pid;
+  char **masks, **read_only;
+  int own_net;              /* network none: an empty network namespace of its own */
+  const char *net_container; /* network outbound: the user's own Terminal's network namespace */
+  pid_t net_pid;
+  size_t ring;              /* the output kept while detached, in bytes */
 };
 
 static int valid_hex_id(const char *s) {
@@ -314,11 +338,31 @@ static int valid_hex_id(const char *s) {
   for (size_t i = 0; i < n; i++) if (!isxdigit((unsigned char)s[i]) || isupper((unsigned char)s[i])) return 0;
   return 1;
 }
+/* A session id as the kernel makes it (UUID): it names the session's attach socket. */
+static int valid_sid(const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n < 1 || n > 64) return 0;
+  for (size_t i = 0; i < n; i++) if (!(isdigit((unsigned char)s[i]) || (s[i] >= 'a' && s[i] <= 'f') || s[i] == '-')) return 0;
+  return 1;
+}
 static int valid_abs_path(const char *s) {
   if (!s || s[0] != '/') return 0;
   size_t n = strlen(s);
   if (n >= 4096 || strstr(s, "/../") || strstr(s, "/./")) return 0;
   return !(n >= 3 && !strcmp(s + n - 3, "/..")) && !(n >= 2 && !strcmp(s + n - 2, "/."));
+}
+
+/* D116: /home/<one Linux account name>: [a-z_][a-z0-9_-]{0,31}. */
+static int valid_home_target(const char *p) {
+  if (!p || strncmp(p, "/home/", 6)) return 0;
+  const char *n = p + 6;
+  size_t len = strlen(n);
+  if (len < 1 || len > 32 || !(islower((unsigned char)n[0]) || n[0] == '_')) return 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)n[i];
+    if (!(islower(c) || isdigit(c) || c == '_' || c == '-')) return 0;
+  }
+  return 1;
 }
 
 static void read_spec(const char *json, struct spec *sp) {
@@ -336,10 +380,18 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->kind = !strcmp(kind, "user") ? KIND_USER : !strcmp(kind, "app") ? KIND_APP : !strcmp(kind, "root") ? KIND_ROOT : -1;
   if (sp->kind < 0) { errno = 0; die("spec: unknown kind %s", kind); }
   const char *home = jstr(o, "home", 1);
-  sp->home = !strcmp(home, "private") ? HOME_PRIVATE : !strcmp(home, "app") ? HOME_APP : !strcmp(home, "ephemeral") ? HOME_EPHEMERAL : -1;
+  sp->home = !strcmp(home, "private") ? HOME_PRIVATE : !strcmp(home, "app") ? HOME_APP : !strcmp(home, "ephemeral") ? HOME_EPHEMERAL
+           : !strcmp(home, "master") ? HOME_MASTER : !strcmp(home, "root") ? HOME_ROOT : -1;
   if (sp->home < 0) { errno = 0; die("spec: unknown home %s", home); }
-  sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE);
-  if (sp->home == HOME_PRIVATE && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
+  sp->home_path = jstr(o, "homePath", sp->home == HOME_PRIVATE || sp->home == HOME_MASTER);
+  if ((sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) && !valid_abs_path(sp->home_path)) { errno = 0; die("spec: homePath must be an absolute path"); }
+  /* D116: where a personal session sees its home, the user's own /home/<account> (no /home/aura fallback). */
+  sp->home_target = jstr(o, "homeTarget", sp->home != HOME_APP);
+  int at_root = sp->home == HOME_MASTER || sp->home == HOME_ROOT;
+  if (at_root ? (!sp->home_target || strcmp(sp->home_target, "/root")) : sp->home != HOME_APP && !valid_home_target(sp->home_target)) {
+    errno = 0; die(at_root ? "spec: a master or root home is at /root" : "spec: homeTarget must be /home/<account>");
+  }
+  if (sp->home == HOME_ROOT && jget(o, "homePath")) { errno = 0; die("spec: the root home is the target's own /root (no homePath)"); }
   sp->uid = (uid_t)jnum(o, "uid", 0, 0x7ffffffe);
   sp->gid = (gid_t)jnum(o, "gid", 0, 0x7ffffffe);
   jv *g = jget(o, "groups");
@@ -354,6 +406,18 @@ static void read_spec(const char *json, struct spec *sp) {
   if (sp->kind == KIND_USER && (sp->uid == 0 || sp->gid == 0)) { errno = 0; die("spec: a user session never runs as root"); }
   if (sp->kind == KIND_USER) for (int i = 0; i < sp->ngroups; i++) if (sp->groups[i] == 0) { errno = 0; die("spec: a user session never has group 0"); }
   if (sp->kind == KIND_ROOT && (sp->uid != 0 || sp->gid != 0)) { errno = 0; die("spec: a root session runs as 0:0"); }
+  /* D116: a root session's home is master (`aura master`), root (the target's /root) or private (idmapped). */
+  if ((sp->home == HOME_MASTER || sp->home == HOME_ROOT) && sp->kind != KIND_ROOT) { errno = 0; die("spec: the master and root homes are a root session's only"); }
+  if (sp->kind == KIND_ROOT && sp->home != HOME_MASTER && sp->home != HOME_ROOT && sp->home != HOME_PRIVATE) { errno = 0; die("spec: a root session has the master, root or private home"); }
+  jv *ho = jget(o, "homeOwner");
+  sp->idmap_home = sp->kind == KIND_ROOT && sp->home == HOME_PRIVATE;
+  if (!!ho != sp->idmap_home) { errno = 0; die("spec: homeOwner is a root session's with a Private Home, and it needs one"); }
+  if (ho) {
+    if (ho->t != J_ARR || ho->count != 2 || ho->items[0]->t != J_NUM || ho->items[1]->t != J_NUM
+        || ho->items[0]->n < 1 || ho->items[0]->n > 0x7ffffffe || ho->items[1]->n < 1 || ho->items[1]->n > 0x7ffffffe) jbad();
+    sp->home_uid = (uid_t)ho->items[0]->n;
+    sp->home_gid = (gid_t)ho->items[1]->n;
+  }
   if (sp->kind == KIND_APP && sp->home != HOME_APP) { errno = 0; die("spec: an app session has the App Home"); }
   if (sp->kind != KIND_APP && sp->home == HOME_APP) { errno = 0; die("spec: the App Home is the app identity's"); }
   /* A System Terminal (stream T2) runs its launcher as root: its own user, and only they, may enter it. */
@@ -365,13 +429,42 @@ static void read_spec(const char *json, struct spec *sp) {
   sp->group = jstr(o, "group", 0);
   sp->socket = jstr(o, "socket", 0);
   sp->docker_cli = jstr(o, "dockerCli", 0);
-  if ((sp->socket || sp->docker_cli) && sp->kind != KIND_ROOT) { errno = 0; die("spec: the Docker socket is a root session's only"); }
+  if ((sp->socket || sp->docker_cli) && sp->home != HOME_MASTER) { errno = 0; die("spec: the Docker socket is the `aura master` session's only"); }
+  /* D116 §6: a master-target session: isolated (masks, read-only paths, own network), its filter from a reference. */
+  sp->master = jbool(o, "master");
+  sp->seccomp_container = jstr(o, "seccompContainer", sp->master);
+  sp->masks = jstrv(o, "masks", sp->master);
+  sp->read_only = jstrv(o, "readOnly", sp->master);
+  const char *net = jstr(o, "network", sp->master);
+  sp->own_net = net && !strcmp(net, "none");
+  sp->net_container = jstr(o, "netContainer", 0);
+  if (!sp->master && (sp->seccomp_container || jget(o, "masks") || jget(o, "readOnly") || net || sp->net_container || jget(o, "seccompPid") || jget(o, "netPid"))) { errno = 0; die("spec: isolation is a master session's only"); }
+  if (sp->master) {
+    if (!valid_hex_id(sp->seccomp_container)) { errno = 0; die("spec: seccompContainer must be a full container id"); }
+    sp->seccomp_pid = (pid_t)jnum(o, "seccompPid", 2, 4194304);
+    /* Owner 2026-12-01 §1: none or outbound; never the master's own network (host). */
+    if (strcmp(net, "none") && strcmp(net, "outbound")) { errno = 0; die("spec: a master session's network is none or outbound"); }
+    if (!strcmp(net, "outbound")) {
+      if (!sp->net_container || !valid_hex_id(sp->net_container)) { errno = 0; die("spec: outbound needs the network reference container"); }
+      sp->net_pid = (pid_t)jnum(o, "netPid", 2, 4194304);
+    } else if (sp->net_container || jget(o, "netPid")) { errno = 0; die("spec: network none joins no other namespace"); }
+    if (sp->home == HOME_MASTER || sp->kind == KIND_APP) { errno = 0; die("spec: a master session is a user's or a root jump's"); }
+    int n = 0;
+    for (char **m = sp->masks; *m; m++, n++) if (!valid_abs_path(*m)) { errno = 0; die("spec: masks are absolute paths"); }
+    for (char **m = sp->read_only; *m; m++, n++) if (!valid_abs_path(*m)) { errno = 0; die("spec: readOnly are absolute paths"); }
+    if (n > 32) { errno = 0; die("spec: too many isolation paths"); }
+  }
   if (sp->socket && !valid_abs_path(sp->socket)) jbad();
   if (sp->docker_cli && !valid_abs_path(sp->docker_cli)) jbad();
   sp->tty = jbool(o, "tty");
   sp->env = jstrv(o, "env", 0);
   for (char **e = sp->env; *e; e++) if (!strchr(*e, '=') || **e == '=') { errno = 0; die("spec: env entries are KEY=value"); }
   sp->argv = jstrv(o, "argv", 1);
+  /* D116 WP-S (owner S3, S5): only a terminal session of a user or the app detaches; a root session never. */
+  sp->detach = jbool(o, "detach");
+  sp->ring = jget(o, "ring") ? (size_t)jnum(o, "ring", 4096, 16 << 20) : 256 << 10;
+  if (sp->detach && (!sp->tty || sp->kind == KIND_ROOT)) { errno = 0; die("spec: only a terminal session of a user or the app can detach, a root session never"); }
+  if (sp->detach && !valid_sid(sp->sid)) { errno = 0; die("spec: a detachable session needs a session id of [0-9a-f-]"); }
 }
 
 /* ─── helpers ─────────────────────────────────────────────────────────────── */
@@ -467,7 +560,7 @@ static void tmpfs_on(const char *dst, const char *opts_mode, uid_t uid, gid_t gi
 /* ─── 1: pin the target ───────────────────────────────────────────────────── */
 
 struct pinned {
-  int pidfd, cgroup_procs, home_tree, socket_tree, cli_tree;
+  int pidfd, cgroup_procs, home_tree, socket_tree, cli_tree, net_pidfd;
   struct sock_fprog filters[8];
   int nfilters;
   char apparmor[256];
@@ -499,7 +592,15 @@ static int copy_seccomp(pid_t pid, struct sock_fprog *out, int max) {
 
 static void pin(const struct spec *sp, struct pinned *pn) {
   memset(pn, 0, sizeof *pn);
-  pn->home_tree = pn->socket_tree = pn->cli_tree = -1;
+  pn->home_tree = pn->socket_tree = pn->cli_tree = pn->net_pidfd = -1;
+  if (sp->net_container) {
+    /* Outbound: the user's own Terminal's network namespace, pinned and checked like the target. */
+    pn->net_pidfd = sys_pidfd_open(sp->net_pid);
+    if (pn->net_pidfd < 0) die("the network reference (pid %d)", (int)sp->net_pid);
+    char *ncg = cgroup_of(sp->net_pid);
+    if (!ncg || !strstr(ncg, sp->net_container)) { errno = 0; die("pid %d is not the network reference container's process", (int)sp->net_pid); }
+    free(ncg);
+  }
   pn->pidfd = sys_pidfd_open(sp->pid);
   if (pn->pidfd < 0) die("the app's init process (pid %d)", (int)sp->pid);
   /* After pidfd_open: the pid can no longer be reused under us, so this check is final. */
@@ -515,9 +616,11 @@ static void pin(const struct spec *sp, struct pinned *pn) {
   if (!uidline) { errno = 0; die("no Uid in the app's init status"); }
   unsigned ruid = 0, euid = 0;
   if (sscanf(uidline + 5, "%u %u", &ruid, &euid) != 2) { errno = 0; die("bad Uid line"); }
-  /* T2: a session host's init is root (its session launcher, SETUID/SETGID only); its own user's session may enter it. */
+  /* T2: a session host's init is root (its session launcher, SETUID/SETGID only); its own user's session may enter it.
+   * D116 §2.2: the master's init is the kernel's own (root); its session is isolated from it (own mount and network
+   * namespace, hidden procfs), so the owner's user session may enter it. */
   int own_terminal = sp->session_host_uid != 0 && sp->kind == KIND_USER && sp->uid == sp->session_host_uid;
-  if (sp->kind == KIND_USER && (ruid == 0 || euid == 0) && !own_terminal) { errno = 0; die("the app runs as root: a user session is refused (capability-missing: identity)"); }
+  if (sp->kind == KIND_USER && (ruid == 0 || euid == 0) && !own_terminal && !sp->master) { errno = 0; die("the app runs as root: a user session is refused (capability-missing: identity)"); }
   free(status);
 
   char procs[4200];
@@ -527,11 +630,20 @@ static void pin(const struct spec *sp, struct pinned *pn) {
   if (pn->cgroup_procs < 0) die("open %s", procs);
   free(cg);
 
-  if (sp->home == HOME_PRIVATE) {
+  if (sp->home == HOME_PRIVATE || sp->home == HOME_MASTER) {
+    const char *what = sp->home == HOME_MASTER ? "the master home" : "the Private Home";
     pn->home_tree = sys_open_tree(AT_FDCWD, sp->home_path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
-    if (pn->home_tree < 0) die("the Private Home");
+    if (pn->home_tree < 0) die("%s", what);
+    if (sp->idmap_home) {
+      /* D116 J6 (§5.2): root sees the home's owner as 0 and writes as that owner on disk. Fail closed: no
+       * idmapped mount, no session (never a chown, never a plain bind). */
+      int ns = idmap_userns(sp->home_uid, sp->home_gid, 0, 0);
+      struct mount_attr_s ia = { .attr_set = MOUNT_ATTR_IDMAP | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, .userns_fd = (uint64_t)ns };
+      if (sys_mount_setattr(pn->home_tree, "", AT_EMPTY_PATH | AT_RECURSIVE, &ia) < 0) die("idmapped mounts are not supported for the Private Home (a root session with it is refused; use --root-home)");
+      close(ns);
+    }
     struct stat st;
-    if (fstat(pn->home_tree, &st) < 0 || !S_ISDIR(st.st_mode)) { errno = 0; die("the Private Home is not a directory"); }
+    if (fstat(pn->home_tree, &st) < 0 || !S_ISDIR(st.st_mode)) { errno = 0; die("%s is not a directory", what); }
   }
   if (sp->socket) {
     pn->socket_tree = sys_open_tree(AT_FDCWD, sp->socket, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW);
@@ -544,6 +656,18 @@ static void pin(const struct spec *sp, struct pinned *pn) {
     if (sys_mount_setattr(pn->cli_tree, "", AT_EMPTY_PATH, &a) < 0) die("read-only docker CLI");
   }
 
+  pid_t filter_from = sp->pid;
+  if (sp->master) {
+    /* The master runs unconfined: the session takes a System Terminal's filter (checked to be that container's init). */
+    int dfd = sys_pidfd_open(sp->seccomp_pid);
+    if (dfd < 0) die("the seccomp reference (pid %d)", (int)sp->seccomp_pid);
+    char *dcg = cgroup_of(sp->seccomp_pid);
+    if (!dcg || !strstr(dcg, sp->seccomp_container)) { errno = 0; die("pid %d is not the seccomp reference container's process", (int)sp->seccomp_pid); }
+    free(dcg);
+    filter_from = sp->seccomp_pid;
+    pn->nfilters = copy_seccomp(filter_from, pn->filters, 8);
+    close(dfd);
+  } else
   pn->nfilters = copy_seccomp(sp->pid, pn->filters, 8);
   if (pn->nfilters == 0) { errno = 0; die("the app container has no seccomp filter; refusing a session without one"); }
 
@@ -610,24 +734,90 @@ static void hide_app_proc(void) {
   if (mount(NULL, "/proc", NULL, flags, "hidepid=invisible") < 0) die("hidepid on the app's /proc");
 }
 
+/* A recursive read-only bind of a path over itself (D116 §6: /workspace in a master session). */
+static void ro_tree(const char *path) {
+  int target = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (target < 0) { if (errno == ENOENT) return; die("%s", path); }
+  int mfd = sys_open_tree(AT_FDCWD, path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW);
+  if (mfd < 0) die("clone %s", path);
+  struct mount_attr_s a = { .attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV };
+  if (sys_mount_setattr(mfd, "", AT_EMPTY_PATH | AT_RECURSIVE, &a) < 0) die("read-only %s", path);
+  attach(mfd, target, path);
+  close(target);
+}
+
+/*
+ * What hiding `path` must cover, in the session's own mount namespace: the path itself, or, when it (or a directory
+ * on the way) is a symlink, what it resolves to now (a mount always lands on the resolved target, so the target is
+ * what gets hidden; e.g. the master's /run/context -> /data/context/system, /var/run -> /run). Returns a malloc'd
+ * path, or NULL when nothing is reachable there (missing, or a link into what an earlier mask already covered).
+ */
+static char *mask_target(const char *path) {
+  char *real = realpath(path, NULL);
+  if (!real) { if (errno == ENOENT || errno == ENOTDIR) return NULL; die("resolve the masked path %s", path); }
+  return real;
+}
+
+/* Hide one path in the session (D116 §6): an empty read-only tmpfs over a directory, /dev/null over anything else. */
+static void hide_path(const char *path) {
+  char *real = mask_target(path);
+  if (!real) return;
+  struct stat st;
+  if (lstat(real, &st) < 0) { if (errno == ENOENT) { free(real); return; } die("%s", real); }
+  /* realpath resolved every link; one appearing now is a race: fail closed. */
+  if (S_ISLNK(st.st_mode)) { errno = 0; die("a masked path changed while it was resolved: %s", path); }
+  if (S_ISDIR(st.st_mode)) tmpfs_on(real, "0555", 0, 0, "4k", 1);
+  else bind_ro("/dev/null", real, 0);
+  free(real);
+}
+
 static void enter_and_isolate(const struct spec *sp, struct pinned *pn) {
-  if (setns(pn->pidfd, CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET | CLONE_NEWPID | CLONE_NEWNS) < 0) {
-    die("enter the app's namespaces");
-  }
+  /* D116 §6: a master session gets a network namespace of its own (the master's loopback services stay out of reach). */
+  /* Owner 2026-12-01 §1: a master session never joins the master's network: none = empty, outbound = the user's Terminal's. */
+  int nsflags = CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | (sp->master ? 0 : CLONE_NEWNET);
+  if (setns(pn->pidfd, nsflags) < 0) die("enter the app's namespaces");
+  if (sp->master && pn->net_pidfd >= 0) { if (setns(pn->net_pidfd, CLONE_NEWNET) < 0) die("the outbound network namespace"); close(pn->net_pidfd); pn->net_pidfd = -1; }
+  else if (sp->master && unshare(CLONE_NEWNET) < 0) die("a network namespace of its own");
   if (chdir("/") < 0) die("chdir /");
-  hide_app_proc();
+  /* The master's own /proc stays as it is (its kernel reads it); the session gets a hidden procfs of its own. */
+  if (!sp->master) hide_app_proc();
   if (unshare(CLONE_NEWNS) < 0) die("a mount namespace of its own");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) < 0) die("make / rslave");
 
+  if (sp->home == HOME_MASTER || sp->home == HOME_ROOT) {
+    /* D116 D-2 A / §5.3: no Private Home in a master-operator or root-home session: /home is an empty read-only
+     * tmpfs (a Terminal's own /home/<account> mount is covered, not just left out of HOME). `aura master`: the
+     * master home is cloned at /root; --root-home: the target's own /root (created 0700 if missing). */
+    if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
+    tmpfs_on("/home", "0755", 0, 0, "16k", 1);
+    if (sp->home == HOME_MASTER) {
+      int target = open_target("/root", 1);
+      attach(pn->home_tree, target, "the master home");
+      close(target);
+      pn->home_tree = -1;
+    } else if (mkdir("/root", 0700) < 0 && errno != EEXIST) die("mkdir /root");
+  } else if (sp->home != HOME_APP) {
+    /* D116: the session's own /home: a root-owned tmpfs holding only this user's home at
+     * /home/<account> (the app's App Home at /home/aura is not visible here, as before). */
+    if (mkdir("/home", 0755) < 0 && errno != EEXIST) die("mkdir /home");
+    tmpfs_on("/home", "0755", 0, 0, "1m", 0);
+    if (mkdir(sp->home_target, 0755) < 0) die("%s", sp->home_target);
+  }
   if (sp->home == HOME_PRIVATE) {
-    int target = open_target("/home/aura", 1);
+    int target = open_target(sp->home_target, 1);
     attach(pn->home_tree, target, "the Private Home");
     close(target);
     pn->home_tree = -1;
   } else if (sp->home == HOME_EPHEMERAL) {
-    tmpfs_on("/home/aura", "0700", sp->uid, sp->gid, "512m", 0);
+    tmpfs_on(sp->home_target, "0700", sp->uid, sp->gid, "512m", 0);
   }
 
+  if (sp->master) {
+    /* D116 §5.1/§6: the data dir, the secrets and the Docker socket hidden; /workspace read-only; a /tmp of its own. */
+    for (char **m = sp->masks; *m; m++) hide_path(*m);
+    for (char **m = sp->read_only; *m; m++) ro_tree(*m);
+    tmpfs_on("/tmp", "1777", 0, 0, "512m", 0);
+  }
   /* /run/aura-session: an empty root-owned mount point in the app (created once), a tmpfs in the session. */
   if (mkdir("/run/aura-session", 0755) < 0 && errno != EEXIST) die("mkdir /run/aura-session");
   tmpfs_on("/run/aura-session", "0700", sp->uid, sp->gid, "64m", 0);
@@ -784,8 +974,9 @@ static void drop(const struct spec *sp, const struct pinned *pn) {
 }
 
 static void run_command(const struct spec *sp) {
-  if (sp->cwd && chdir(sp->cwd) < 0 && chdir("/home/aura") < 0 && chdir("/") < 0) die("chdir");
-  if (!sp->cwd && chdir("/home/aura") < 0 && chdir("/") < 0) die("chdir");
+  const char *home = sp->home_target ? sp->home_target : "/home/aura"; /* an app session: its App Home */
+  if (sp->cwd && chdir(sp->cwd) < 0 && chdir(home) < 0 && chdir("/") < 0) die("chdir");
+  if (!sp->cwd && chdir(home) < 0 && chdir("/") < 0) die("chdir");
   execvpe(sp->argv[0], sp->argv, sp->env);
   fprintf(stderr, "aura-session-enter: %s: %s\n", sp->argv[0], strerror(errno));
   _exit(errno == ENOENT ? 127 : 126);
@@ -798,33 +989,120 @@ static void on_winch(int s) { (void)s; winch = 1; }
 
 static int status_code(int st) { return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1; }
 
-static int relay(int master, pid_t child, int parent_alive) {
+/*
+ * D116 WP-S (owner Q11, S1-S5): a detachable session's relay. The client is the
+ * exec's stdio at first, later one connection on the session's attach socket
+ * (`attach <sid>`). A client going away (the launcher's SIGUSR2 for the exec,
+ * EOF for a connection) detaches: the session keeps running and its output
+ * goes into a fixed ring (`ring` bytes; what does not fit is counted as
+ * dropped). A new connection takes over (S2): the previous client gets an
+ * explicit notice and is let go. Every connection first reads one header line
+ * {"attached":1,"buffered":<n>,"dropped":<n>} (truncation reported, S5), then
+ * the buffered output, then the live stream. Connection input is framed:
+ * 'd' <len16> <bytes> (input) | 'w' 4 <rows16> <cols16> (size).
+ * Only root in the broker reaches the socket (0700 dir; peer uid checked).
+ */
+static volatile sig_atomic_t detach_req = 0;
+static void on_detach(int s) { (void)s; detach_req = 1; }
+
+struct ring { char *b; size_t cap, head, len; unsigned long long dropped; };
+static void ring_put(struct ring *r, const char *d, size_t n) {
+  if (!r->cap) return;
+  for (size_t i = 0; i < n; i++) {
+    if (r->len == r->cap) { r->head = (r->head + 1) % r->cap; r->len--; r->dropped++; }
+    r->b[(r->head + r->len) % r->cap] = d[i];
+    r->len++;
+  }
+}
+static int write_full(int fd, const char *d, size_t n) {
+  size_t off = 0;
+  while (off < n) { ssize_t w = write(fd, d + off, n - off); if (w < 0) { if (errno == EINTR) continue; return -1; } off += (size_t)w; }
+  return 0;
+}
+static const char TAKEOVER_NOTICE[] = "\r\n[aura] this session was attached by another client; it keeps running there. Detached.\r\n";
+
+static int relay(int master, pid_t child, int parent_alive, int lsock, size_t ring_size) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_winch;
   sigaction(SIGWINCH, &sa, NULL);
+  if (lsock >= 0) { sa.sa_handler = on_detach; sigaction(SIGUSR2, &sa, NULL); }
   char buf[16384];
   int in_open = 1;
+  /* The client: the exec's stdio (cin 0, cout 1), a connection (conn), or none (detached). */
+  int cin = 0, cout = 1, conn = -1;
+  struct ring rg = { NULL, 0, 0, 0, 0 };
+  if (lsock >= 0) { rg.b = malloc(ring_size); if (rg.b) rg.cap = ring_size; }
+  unsigned char fb[4 + 16384];
+  size_t fl = 0;
   for (;;) {
+    if (detach_req) {
+      detach_req = 0;
+      if (lsock >= 0 && cin == 0) { cin = cout = -1; rg.len = 0; rg.dropped = 0; } /* the exec's client went away */
+    }
     if (winch) {
       winch = 0;
       struct winsize ws;
-      if (ioctl(0, TIOCGWINSZ, &ws) == 0) ioctl(master, TIOCSWINSZ, &ws);
+      if (cin == 0 && ioctl(0, TIOCGWINSZ, &ws) == 0) ioctl(master, TIOCSWINSZ, &ws);
     }
-    struct pollfd p[3] = { { master, POLLIN, 0 }, { in_open ? 0 : -1, POLLIN, 0 }, { parent_alive, POLLIN, 0 } };
-    int r = poll(p, 3, -1);
+    struct pollfd p[4] = { { master, POLLIN, 0 }, { (cin >= 0 && in_open) ? cin : -1, POLLIN, 0 },
+                           { parent_alive, POLLIN, 0 }, { lsock, POLLIN, 0 } };
+    int r = poll(p, 4, -1);
     if (r < 0) { if (errno == EINTR) continue; break; }
-    if (p[2].revents) break; /* the launcher is gone: the session ends (bridge disconnect, End) */
+    if (p[2].revents) break; /* the launcher is gone or ends the session (terminate, revoke, TTL, reap) */
     if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(master, buf, sizeof buf);
       if (n <= 0) break; /* EIO: the session's terminal has no process left */
-      size_t off = 0;
-      while (off < (size_t)n) { ssize_t w = write(1, buf + off, (size_t)n - off); if (w < 0) { if (errno == EINTR) continue; goto out; } off += (size_t)w; }
+      if (cout >= 0 && write_full(cout, buf, (size_t)n) < 0) {
+        if (lsock < 0) goto out;
+        if (conn >= 0) { close(conn); conn = -1; }
+        cin = cout = -1; rg.len = 0; rg.dropped = 0; /* the client is gone: detached from here on */
+        ring_put(&rg, buf, (size_t)n);
+      } else if (cout < 0) ring_put(&rg, buf, (size_t)n);
     }
     if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
-      ssize_t n = read(0, buf, sizeof buf);
-      if (n <= 0) in_open = 0;
-      else { size_t off = 0; while (off < (size_t)n) { ssize_t w = write(master, buf + off, (size_t)n - off); if (w < 0) { if (errno == EINTR) continue; break; } off += (size_t)w; } }
+      if (cin == conn) {
+        ssize_t n = read(conn, fb + fl, sizeof fb - fl);
+        if (n <= 0) { close(conn); conn = cin = cout = -1; fl = 0; rg.len = 0; rg.dropped = 0; continue; }
+        fl += (size_t)n;
+        size_t at = 0;
+        while (fl - at >= 3) {
+          size_t len = ((size_t)fb[at + 1] << 8) | fb[at + 2];
+          if (len > 16384) { fl = 0; at = 0; close(conn); conn = cin = cout = -1; break; }
+          if (fl - at < 3 + len) break;
+          const unsigned char *pl = fb + at + 3;
+          if (fb[at] == 'd') write_full(master, (const char *)pl, len);
+          else if (fb[at] == 'w' && len == 4) {
+            struct winsize ws = { (unsigned short)((pl[0] << 8) | pl[1]), (unsigned short)((pl[2] << 8) | pl[3]), 0, 0 };
+            if (ws.ws_row && ws.ws_col) ioctl(master, TIOCSWINSZ, &ws);
+          }
+          at += 3 + len;
+        }
+        if (at && conn >= 0) { memmove(fb, fb + at, fl - at); fl -= at; }
+      } else {
+        ssize_t n = read(0, buf, sizeof buf);
+        if (n <= 0) { if (lsock >= 0) { cin = cout = -1; rg.len = 0; rg.dropped = 0; } else in_open = 0; }
+        else write_full(master, buf, (size_t)n);
+      }
+    }
+    if (lsock >= 0 && (p[3].revents & POLLIN)) {
+      int c = accept4(lsock, NULL, NULL, SOCK_CLOEXEC);
+      if (c < 0) continue;
+      struct ucred cr;
+      socklen_t cl = sizeof cr;
+      if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0 || cr.uid != 0) { close(c); continue; }
+      /* S2: one attached client; the previous one is told and let go (the exec's stdio is simply no longer used). */
+      if (cout >= 0) { (void)write_full(cout, TAKEOVER_NOTICE, sizeof TAKEOVER_NOTICE - 1); if (conn >= 0) close(conn); }
+      char hdr[128];
+      int hl = snprintf(hdr, sizeof hdr, "{\"attached\":1,\"buffered\":%zu,\"dropped\":%llu}\n", rg.len, rg.dropped);
+      int ok = write_full(c, hdr, (size_t)hl) == 0;
+      if (ok && rg.len) {
+        size_t first = rg.cap - rg.head < rg.len ? rg.cap - rg.head : rg.len;
+        ok = write_full(c, rg.b + rg.head, first) == 0 && write_full(c, rg.b, rg.len - first) == 0;
+      }
+      rg.head = rg.len = 0; rg.dropped = 0;
+      if (!ok) { close(c); conn = cin = cout = -1; continue; }
+      conn = cin = cout = c; fl = 0;
     }
   }
 out:;
@@ -843,6 +1121,108 @@ out:;
   return status_code(st);
 }
 
+/* ─── session teardown (D116 session contract) ──────────────────────────── */
+
+/*
+ * The launcher's end of a session. A request no longer kills the launcher
+ * outright: it closes the liveness pipe (the relay hangs the session up).
+ *   SIGTERM (`end`: the client went away)  only the hang-up, as before: a
+ *       detached background process keeps running (owner part 4.3: losing a
+ *       client never ends a background workload; persistence is plan Q11).
+ *   SIGUSR1 (`terminate`, `reap`: an explicit end, revocation, deactivation,
+ *       orphan reconcile), and the session's own exit: once the session's
+ *       first process is gone, every process still in the session's mount
+ *       namespace is swept: a process that
+ * left the session's process group (setsid, nohup, a daemon) would otherwise
+ * keep running as the user inside the app and keep the session's Private Home
+ * mount alive. Processes of the app and of other sessions (also the same
+ * user's) are in other mount namespaces and are never touched. Each process is
+ * signalled through its /proc directory fd (a pidfd, no PID reuse race).
+ */
+static volatile sig_atomic_t ending = 0, terminating = 0;
+static int alive_w = -1;
+/* D116 WP-S: a detachable session's relay; a client loss (SIGTERM, `end`) only detaches it. */
+static volatile pid_t detach_relay = 0;
+static void on_term(int sig) {
+  if (sig == SIGTERM && detach_relay > 0) { kill(detach_relay, SIGUSR2); return; }
+  ending = 1;
+  if (sig == SIGUSR1) terminating = 1;
+  if (alive_w >= 0) { close(alive_w); alive_w = -1; }
+}
+
+static int sweep_once(dev_t dev, ino_t ino) {
+  DIR *d = opendir("/proc");
+  if (!d) return 0;
+  int found = 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (!isdigit((unsigned char)e->d_name[0])) continue;
+    int pfd = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (pfd < 0) continue;
+    struct stat st;
+    if (fstatat(pfd, "ns/mnt", &st, 0) == 0 && st.st_ino == ino && st.st_dev == dev
+        && syscall(SYS_pidfd_send_signal, pfd, SIGKILL, NULL, 0) == 0) found++;
+    close(pfd);
+  }
+  closedir(d);
+  return found;
+}
+
+static void sweep_session(dev_t dev, ino_t ino) {
+  for (int round = 0; round < 50 && sweep_once(dev, ino) > 0; round++) usleep(100000);
+}
+
+/* ─── the attach socket (D116 WP-S) ───────────────────────────────────────── */
+
+/*
+ * The broker's private runtime dir (where the shell staged this binary, root
+ * 0700) holds `attach/<sid>.sock`. Opened before the launcher enters the app's
+ * namespaces, so the socket lives in the broker's filesystem only; the app and
+ * the session never see it.
+ */
+static int attach_dir(void) {
+  char exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n <= 0) die("own path");
+  exe[n] = '\0';
+  char *slash = strrchr(exe, '/');
+  if (!slash || slash == exe) { errno = 0; die("own dir"); }
+  *slash = '\0';
+  int dfd = open(exe, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (dfd < 0) die("%s", exe);
+  if (mkdirat(dfd, "attach", 0700) < 0 && errno != EEXIST) die("attach dir");
+  int afd = openat(dfd, "attach", O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  close(dfd);
+  if (afd < 0) die("attach dir");
+  struct stat st;
+  if (fstat(afd, &st) < 0 || st.st_uid != 0 || (st.st_mode & 077)) { errno = 0; die("the attach dir is not root's 0700"); }
+  return afd;
+}
+
+/* bind/connect a unix socket by a name relative to dfd (no sun_path length limit on the dir). */
+static int unix_at(int dfd, const char *name, int listen_it) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) die("socket");
+  struct sockaddr_un a;
+  memset(&a, 0, sizeof a);
+  a.sun_family = AF_UNIX;
+  snprintf(a.sun_path, sizeof a.sun_path, "%s", name);
+  int cwd = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (fchdir(dfd) < 0) die("attach dir");
+  int r;
+  if (listen_it) {
+    unlinkat(dfd, name, 0);
+    mode_t old = umask(077);
+    r = bind(fd, (struct sockaddr *)&a, sizeof a);
+    umask(old);
+    if (r == 0) r = listen(fd, 4);
+  } else r = connect(fd, (struct sockaddr *)&a, sizeof a);
+  int e = errno;
+  if (cwd >= 0) { if (fchdir(cwd) < 0) { /* best effort */ } close(cwd); }
+  if (r < 0) { close(fd); errno = e; return -1; }
+  return fd;
+}
+
 /* ─── enter ───────────────────────────────────────────────────────────────── */
 
 static int cmd_enter(const char *json) {
@@ -850,25 +1230,61 @@ static int cmd_enter(const char *json) {
   read_spec(json, &sp);
   struct pinned pn;
   pin(&sp, &pn);
+  int adir = -1, lsock = -1;
+  char sock_name[80];
+  if (sp.detach) {
+    adir = attach_dir();
+    snprintf(sock_name, sizeof sock_name, "%s.sock", sp.sid);
+    if ((lsock = unix_at(adir, sock_name, 1)) < 0) die("the session's attach socket");
+  }
   enter_and_isolate(&sp, &pn);
 
   /* The launcher's liveness, for the session side: EOF on this pipe = the launcher was ended. */
-  int alive[2];
-  if (pipe2(alive, O_CLOEXEC) < 0) die("pipe");
+  int alive[2], nsid[2];
+  if (pipe2(alive, O_CLOEXEC) < 0 || pipe2(nsid, O_CLOEXEC) < 0) die("pipe");
   pid_t child = fork(); /* the child is in the app's PID namespace */
   if (child < 0) die("fork");
   if (child > 0) {
     close(alive[0]);
+    close(nsid[1]);
     close(pn.pidfd);
     close(pn.cgroup_procs);
+    if (lsock >= 0) close(lsock);
     signal(SIGHUP, SIG_IGN);
+    alive_w = alive[1];
+    if (sp.detach) detach_relay = child;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_term;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
+    /* The session's mount namespace, as the child sees it in the app's procfs (none: the child failed early). */
+    struct { dev_t dev; ino_t ino; } ns;
+    ssize_t got;
+    do got = read(nsid[0], &ns, sizeof ns); while (got < 0 && errno == EINTR);
+    close(nsid[0]);
     int st;
-    while (waitpid(child, &st, 0) < 0) if (errno != EINTR) return SETUP_FAILED;
+    for (int waited = 0; waitpid(child, &st, 0) < 0; ) {
+      if (errno != EINTR) return SETUP_FAILED;
+      /* A command without a terminal has no relay to hang up: it ends with the launcher's request. */
+      if (ending && (!sp.tty || ++waited > 1)) kill(child, SIGKILL);
+    }
+    /* A client disconnect (SIGTERM alone) leaves detached processes running (plan Q11). */
+    if (got == (ssize_t)sizeof ns && (!ending || terminating)) sweep_session(ns.dev, ns.ino);
+    if (adir >= 0) unlinkat(adir, sock_name, 0);
     return status_code(st);
   }
   close(alive[1]);
+  close(nsid[0]);
   close(pn.pidfd);
-  own_procfs(procfs_hidden(sp.kind));
+  own_procfs(procfs_hidden(sp.kind) || sp.master);
+  {
+    struct stat st;
+    if (stat("/proc/self/ns/mnt", &st) < 0) die("the session's mount namespace");
+    struct { dev_t dev; ino_t ino; } ns = { st.st_dev, st.st_ino };
+    if (write(nsid[1], &ns, sizeof ns) != (ssize_t)sizeof ns) die("report the session's mount namespace");
+    close(nsid[1]);
+  }
   if (write(pn.cgroup_procs, "0", 1) != 1) die("join the app's cgroup");
   close(pn.cgroup_procs);
 
@@ -910,12 +1326,87 @@ static int cmd_enter(const char *json) {
   none.selinux[0] = '\0';
   drop(&relay_identity, &none);
   prctl(PR_SET_PDEATHSIG, SIGHUP);
-  return relay(master, shell, alive[0]);
+  return relay(master, shell, alive[0], lsock, sp.ring);
+}
+
+/* ─── attach: one client of a detachable session (D116 WP-S) ──────────────── */
+
+/*
+ * `attach <sid>` (a broker exec, root, a terminal): connects to the session's
+ * socket, prints the relay's header line first (the shell reads it: truncation),
+ * then relays: its terminal (raw) to the session as framed input and sizes, the
+ * session's output to its terminal. Its stdin closing or SIGTERM (`end`) lets the
+ * session go (detached again); a takeover ends this client with the notice.
+ */
+static volatile sig_atomic_t attach_stop = 0;
+static void on_attach_stop(int s) { (void)s; attach_stop = 1; }
+static int send_frame(int fd, char t, const void *d, size_t n) {
+  unsigned char h[3] = { (unsigned char)t, (unsigned char)(n >> 8), (unsigned char)n };
+  return write_full(fd, (const char *)h, 3) == 0 && write_full(fd, d, n) == 0 ? 0 : -1;
+}
+static void send_size(int fd) {
+  struct winsize ws;
+  if (ioctl(0, TIOCGWINSZ, &ws) < 0 || !ws.ws_row || !ws.ws_col) return;
+  unsigned char d[4] = { (unsigned char)(ws.ws_row >> 8), (unsigned char)ws.ws_row, (unsigned char)(ws.ws_col >> 8), (unsigned char)ws.ws_col };
+  send_frame(fd, 'w', d, 4);
+}
+static int cmd_attach(const char *sid) {
+  if (!valid_sid(sid)) { errno = 0; die("attach: not a session id"); }
+  int adir = attach_dir();
+  char name[80];
+  snprintf(name, sizeof name, "%s.sock", sid);
+  int fd = unix_at(adir, name, 0);
+  if (fd < 0) { fprintf(stderr, "aura-session-enter: attach: session %s is not detachable here or has ended\n", sid); return 3; }
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_attach_stop;
+  sigaction(SIGTERM, &sa, NULL);
+  sigaction(SIGUSR1, &sa, NULL);
+  sigaction(SIGHUP, &sa, NULL);
+  sa.sa_handler = on_winch;
+  sigaction(SIGWINCH, &sa, NULL);
+  struct termios t;
+  if (isatty(0) && tcgetattr(0, &t) == 0) { cfmakeraw(&t); tcsetattr(0, TCSANOW, &t); }
+  /* The header line first, byte by byte (the shell strips it before the client sees output). */
+  char c;
+  for (;;) {
+    ssize_t n = read(fd, &c, 1);
+    if (n <= 0) return 3;
+    if (write_full(1, &c, 1) < 0) return 1;
+    if (c == '\n') break;
+  }
+  char buf[16384];
+  int in_open = 1;
+  while (!attach_stop) {
+    if (winch) { winch = 0; send_size(fd); }
+    struct pollfd p[2] = { { fd, POLLIN, 0 }, { in_open ? 0 : -1, POLLIN, 0 } };
+    if (poll(p, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+    if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(fd, buf, sizeof buf);
+      if (n <= 0) break; /* the session ended, or another client took it over */
+      if (write_full(1, buf, (size_t)n) < 0) break;
+    }
+    if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(0, buf, sizeof buf);
+      if (n <= 0) break; /* the client went away: the session is detached again */
+      if (send_frame(fd, 'd', buf, (size_t)n) < 0) break;
+    }
+  }
+  close(fd);
+  return 0;
 }
 
 /* ─── end / reap: only launchers of this broker ───────────────────────────── */
 
-static int is_launcher(pid_t pid, const char *own_cgroup) {
+/*
+ * A launcher of this broker (`enter`, in the broker's own cgroup). With `sid`,
+ * also its session id: the spec the shell built starts with {"v":1,"sid":"...
+ * (SessionBroker `enterSpec`), so the id is read from the cmdline as is;
+ * anything else leaves it empty. The pair (pid, sid) is what the kernel's
+ * persisted record names: a reused pid never carries the same session id.
+ */
+static int is_launcher_sid(pid_t pid, const char *own_cgroup, char sid[65]) {
+  if (sid) sid[0] = '\0';
   char *cg = cgroup_of(pid);
   int same = cg && !strcmp(cg, own_cgroup);
   free(cg);
@@ -930,17 +1421,65 @@ static int is_launcher(pid_t pid, const char *own_cgroup) {
   if (n <= 0) return 0;
   buf[n] = '\0';
   const char *arg1 = buf + strlen(buf) + 1;
-  return arg1 < buf + n && !strcmp(arg1, "enter");
+  if (!(arg1 < buf + n && !strcmp(arg1, "enter"))) return 0;
+  const char *arg2 = arg1 + strlen(arg1) + 1;
+  static const char lead[] = "{\"v\":1,\"sid\":\"";
+  if (sid && arg2 < buf + n && !strncmp(arg2, lead, sizeof lead - 1)) {
+    const char *b = arg2 + sizeof lead - 1;
+    size_t len = 0;
+    while (len < 64 && b + len < buf + n && (isxdigit((unsigned char)b[len]) || b[len] == '-')) len++;
+    if (len > 0 && b + len < buf + n && b[len] == '"') { memcpy(sid, b, len); sid[len] = '\0'; }
+  }
+  return 1;
+}
+static int is_launcher(pid_t pid, const char *own_cgroup) { return is_launcher_sid(pid, own_cgroup, NULL); }
+
+/* A client of a detachable session (`attach`, D116 WP-S) of this broker. */
+static int is_attacher(pid_t pid, const char *own_cgroup) {
+  char *cg = cgroup_of(pid);
+  int same = cg && !strcmp(cg, own_cgroup);
+  free(cg);
+  if (!same) return 0;
+  char path[64], buf[256];
+  snprintf(path, sizeof path, "/proc/%d/cmdline", (int)pid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = '\0';
+  const char *arg1 = buf + strlen(buf) + 1;
+  return arg1 < buf + n && !strcmp(arg1, "attach");
+}
+
+/* `list`: every launcher of this broker, one "<pid> <sid>" line each ("-" when it names none). */
+static int cmd_list(void) {
+  char *own = cgroup_of(getpid());
+  if (!own) die("own cgroup");
+  char procs[4200];
+  snprintf(procs, sizeof procs, "/sys/fs/cgroup%s/cgroup.procs", own);
+  FILE *f = fopen(procs, "re");
+  if (!f) die("%s", procs);
+  int pid;
+  char sid[65];
+  while (fscanf(f, "%d", &pid) == 1) {
+    if (pid == getpid() || pid <= 1) continue;
+    if (is_launcher_sid(pid, own, sid)) printf("%d %s\n", pid, sid[0] ? sid : "-");
+  }
+  fclose(f);
+  return 0;
 }
 
 static int cmd_end(int argc, char **argv, int reap) {
   char *own = cgroup_of(getpid());
   if (!own) die("own cgroup");
-  if (!reap) {
-    if (argc != 1) { errno = 0; die("usage: end <pid>"); }
+  if (reap != 1) {
+    if (argc != 1) { errno = 0; die("usage: end|terminate <pid>"); }
     pid_t pid = (pid_t)atoi(argv[0]);
-    if (pid <= 1 || !is_launcher(pid, own)) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
-    return kill(pid, SIGTERM) == 0 ? 0 : 1;
+    /* `end` also lets one attached client go (its session stays detached); `terminate` is a launcher's only. */
+    int ok = pid > 1 && (is_launcher(pid, own) || (reap == 0 && is_attacher(pid, own)));
+    if (!ok) { errno = 0; die("%s is not a session launcher of this broker", argv[0]); }
+    return kill(pid, reap == 2 ? SIGUSR1 : SIGTERM) == 0 ? 0 : 1;
   }
   char procs[4200];
   snprintf(procs, sizeof procs, "/sys/fs/cgroup%s/cgroup.procs", own);
@@ -951,7 +1490,8 @@ static int cmd_end(int argc, char **argv, int reap) {
     if (pid == getpid() || pid <= 1) continue;
     int keep = 0;
     for (int i = 0; i < argc; i++) if (atoi(argv[i]) == pid) keep = 1;
-    if (!keep && is_launcher(pid, own) && kill(pid, SIGTERM) == 0) { printf("%d\n", pid); ended++; }
+    if (!keep && is_launcher(pid, own) && kill(pid, SIGUSR1) == 0) { printf("%d\n", pid); ended++; }
+    else if (!keep && is_attacher(pid, own)) kill(pid, SIGTERM); /* a client nobody relays any more */
   }
   fclose(f);
   return 0;
@@ -973,9 +1513,6 @@ static int cmd_end(int argc, char **argv, int reap) {
  * attaches one. Both fail (exit 125, the reason on stderr) rather than make a
  * weaker mount; nothing falls back to a plain bind.
  */
-#ifndef MOUNT_ATTR_IDMAP
-#define MOUNT_ATTR_IDMAP 0x00100000
-#endif
 
 static int parse_id_pair(const char *s, unsigned *uid, unsigned *gid) {
   char *end;
@@ -1075,13 +1612,30 @@ int main(int argc, char **argv) {
     read_spec(argv[2], &sp);
     printf("kind=%s home=%s uid=%u gid=%u groups=%d tty=%d argv0=%s socket=%d procfs=%s\n",
       sp.kind == KIND_USER ? "user" : sp.kind == KIND_APP ? "app" : "root",
-      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : "ephemeral",
+      sp.home == HOME_PRIVATE ? "private" : sp.home == HOME_APP ? "app" : sp.home == HOME_MASTER ? "master" : sp.home == HOME_ROOT ? "root" : "ephemeral",
       (unsigned)sp.uid, (unsigned)sp.gid, sp.ngroups, sp.tty, sp.argv[0], sp.socket != NULL,
-      procfs_hidden(sp.kind) ? "invisible" : "full");
+      procfs_hidden(sp.kind) || sp.master ? "invisible" : "full");
+    printf("detach=%d ring=%zu\n", sp.detach, sp.ring);
+    int nm = 0, nr = 0;
+    if (sp.masks) for (char **m = sp.masks; *m; m++) nm++;
+    if (sp.read_only) for (char **m = sp.read_only; *m; m++) nr++;
+    printf("idmap=%d owner=%u:%u master=%d masks=%d readOnly=%d network=%s\n", sp.idmap_home, (unsigned)sp.home_uid, (unsigned)sp.home_gid, sp.master, nm, nr,
+      !sp.master ? "target" : sp.own_net ? "none" : "outbound");
+    return 0;
+  }
+  if (argc >= 3 && !strcmp(argv[1], "mask-targets")) {
+    /* What a master session's masks would cover in this mount namespace, in order (tests, diagnose); touches nothing. */
+    for (int i = 2; i < argc; i++) { char *r = mask_target(argv[i]); printf("%s -> %s\n", argv[i], r ? r : "(nothing)"); free(r); }
     return 0;
   }
   if (argc >= 2 && !strcmp(argv[1], "end")) return cmd_end(argc - 2, argv + 2, 0);
+  if (argc >= 2 && !strcmp(argv[1], "terminate")) return cmd_end(argc - 2, argv + 2, 2);
   if (argc >= 2 && !strcmp(argv[1], "reap")) return cmd_end(argc - 2, argv + 2, 1);
-  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | check '<spec>' | reap [<pid>...] | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
+  if (argc == 2 && !strcmp(argv[1], "list")) return cmd_list();
+  if (argc == 3 && !strcmp(argv[1], "attach")) {
+    if (geteuid() != 0) { errno = 0; die("must run as root in the session broker"); }
+    return cmd_attach(argv[2]);
+  }
+  fputs("usage: aura-session-enter enter '<spec>' | end <pid> | terminate <pid> | check '<spec>' | mask-targets <path>... | reap [<pid>...] | list | attach <sid> | idmap-probe <dir> | idmap-bind <src> <dst> <from> <to> | version\n", stderr);
   return 2;
 }

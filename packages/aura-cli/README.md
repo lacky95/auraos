@@ -146,7 +146,7 @@ Sources:
 - **npm** — `npm install -g -- <package>` from the default registry, then copied.
 - **steps** — structured steps the master runs as argv: `apt`, `download`/`extract`/`deb`
   (https, pinned by sha256), `file`, `symlink`, `mkdir`, `readable`; writes only under
-  `/usr/local/bin`, `/usr/local/lib`, `/home/aura/.aura`.
+  `/usr/local/bin`, `/usr/local/lib`, `~/.aura` (the installing user's home, D116).
 - **builtin** — no install step; the binary already exists (used for `aura` itself).
 
 State for "which is installed" lives in `/data/aura/state/capabilities.json` so

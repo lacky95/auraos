@@ -2,7 +2,7 @@
 # AuraOS shell entry in the Normal layout: the Dockerfile `release` CMD
 # (Phase 6 L, D1–D4, D34; docker-compose.release.yml).
 #
-#   1. home symlinks (/home/aura, /home/master → the data volume), like boot.sh
+#   1. the master's own home symlink (/home/master → the data volume), like boot.sh (D116 M-e)
 #   2. the release: pointer.json `current`, else `previous` (only a complete
 #      release, `.complete`), else fail with the host recovery command (D2)
 #   3. /workspace → /releases/<id>: every /workspace path of the shell keeps
@@ -57,10 +57,11 @@ fail() {
   exit 1
 }
 
-mkdir -p "$DATA/aura/home/master" "$DATA/aura/home/default" \
-  && rm -f /home/master /home/aura \
-  && ln -s "$DATA/aura/home/master" /home/master \
-  && ln -s "$DATA/aura/home/default" /home/aura
+# The master operator context has its own HOME (/home/master), never a user's Private Home (D116 M-e).
+mkdir -p "$DATA/aura/home/master" \
+  && rm -f /home/master \
+  && { [ ! -L /home/aura ] || rm -f /home/aura; } \
+  && ln -s "$DATA/aura/home/master" /home/master
 
 phase release
 [ -d "$RELEASES" ] || fail "no $RELEASES mount: this is the Normal layout's entry (docker-compose.release.yml)"

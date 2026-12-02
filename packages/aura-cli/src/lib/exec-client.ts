@@ -15,23 +15,37 @@ import { shellUrl } from './shell-url.js';
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 
 /** `aura jump --home` (D67). */
-export type HomeMode = 'private' | 'app' | 'ephemeral';
+/** `master`: the `aura master` session's home (D116 D-2 A); `root`: a root jump's /root (`--root --root-home`); both only with a root grant. */
+export type HomeMode = 'private' | 'app' | 'ephemeral' | 'master' | 'root';
 
 export interface SessionRequest {
   instanceId: string;
-  kind: 'jump' | 'exec';
+  /** `attach`: reattach the detachable session `session` (D116 WP-S). */
+  kind: 'jump' | 'exec' | 'attach';
+  /** `aura jump --detach`: the session outlives this client (a TTY jump only, never root). */
+  detach?: true;
+  /** `attach` only: the session id. */
+  session?: string;
   /** Absent: the shell's default (private for a user). Never with a sidecar. */
   home?: HomeMode;
   /** A root tab (`aura root`): the single-use grant the approved request returned. */
   root?: string;
+  /** The master target's network (owner 2026-12-01 §1): none | outbound (default) | host (refused until secured). */
+  network?: 'none' | 'outbound' | 'host';
   argv?: string[];
   tty: boolean;
   cwd?: string;
   sidecar?: string;
 }
 
-/** The session ended: its exit code (null when the shell could not read one). */
-export interface SessionEnded { opened: true; code: number | null }
+/**
+ * The session ended: its exit code (null when the shell could not read one). `detached`: the session still
+ * runs without this client (its id; this client detached, or another one took it over, D116 S2).
+ */
+export interface SessionEnded { opened: true; code: number | null; detached?: string }
+
+/** The detach keys of a detachable session (the convention of `docker attach`): Ctrl-P, then Ctrl-Q. */
+export const DETACH_KEYS = [0x10, 0x11] as const;
 /** It never opened (nothing ran): why. */
 export interface SessionRefused { opened: false; reason: string }
 
@@ -81,6 +95,8 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
     let opened = false;
     let settled = false;
     let exitCode: number | null = null;
+    let detached: string | undefined;
+    let sessionId: string | undefined;
     let raw = false;
     const cleanups: Array<() => void> = [];
     const settle = (r: SessionEnded | SessionRefused) => {
@@ -109,8 +125,26 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         process.on('SIGTERM', onTerm);
         cleanups.push(() => { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onTerm); });
       }
+      // A detachable session: Ctrl-P Ctrl-Q detaches (the session stays); Ctrl-P and anything else go in as typed.
+      let held = false;
       const onData = (d: Buffer) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from([STDIN]), d]));
+        if (ws.readyState !== WebSocket.OPEN) return;
+        let out = d;
+        if (sessionId && raw) {
+          const keep: number[] = [];
+          for (const b of d) {
+            if (held) {
+              held = false;
+              if (b === DETACH_KEYS[1]) { detached = sessionId; ws.close(1000, 'detach'); return; }
+              keep.push(DETACH_KEYS[0]);
+            }
+            if (b === DETACH_KEYS[0]) { held = true; continue; }
+            keep.push(b);
+          }
+          if (!keep.length) return;
+          out = Buffer.from(keep);
+        }
+        ws.send(Buffer.concat([Buffer.from([STDIN]), out]));
       };
       const onEnd = () => sendJson({ op: 'eof' });
       stdin.on('data', onData);
@@ -128,14 +162,25 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         ...(req.cwd ? { cwd: req.cwd } : {}),
         ...(req.home ? { home: req.home } : {}),
         ...(req.root ? { root: req.root } : {}),
+        ...(req.network ? { network: req.network } : {}),
         ...(req.sidecar ? { sidecar: req.sidecar } : {}),
+        ...(req.detach ? { detach: true } : {}),
+        ...(req.session ? { session: req.session } : {}),
       });
     };
     ws.onmessage = (ev: MessageEvent) => {
       if (typeof ev.data === 'string') {
-        let msg: { op?: string; code?: unknown; message?: unknown };
+        let msg: { op?: string; code?: unknown; message?: unknown; session?: unknown; attached?: { dropped?: unknown } };
         try { msg = JSON.parse(ev.data); } catch { return; }
-        if (msg.op === 'opened' && !opened) { opened = true; start(); }
+        if (msg.op === 'opened' && !opened) {
+          opened = true;
+          if (typeof msg.session === 'string') {
+            sessionId = msg.session;
+            stderr.write(`[aura] session ${sessionId} is detachable: Ctrl-P Ctrl-Q detaches it; aura session attach ${sessionId} comes back\r\n`);
+          }
+          start();
+        }
+        else if (msg.op === 'detached' && typeof msg.session === 'string') detached = msg.session;
         else if (msg.op === 'exit') exitCode = typeof msg.code === 'number' ? msg.code : null;
         else if (msg.op === 'error') {
           if (!opened) settle({ opened: false, reason: `${String(msg.code)}: ${String(msg.message)}` });
@@ -147,7 +192,7 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
       (b[0] === 2 ? stderr : stdout).write(b.subarray(1));
     };
     // A refused handshake fires `error` without a `close` (Node's WebSocket): settle on either.
-    const ended = () => settle(opened ? { opened: true, code: exitCode } : { opened: false, reason: 'the shell refused the session or has no exec bridge' });
+    const ended = () => settle(opened ? { opened: true, code: exitCode, ...(detached ? { detached } : {}) } : { opened: false, reason: 'the shell refused the session or has no exec bridge' });
     ws.onerror = ended;
     ws.onclose = ended;
   });

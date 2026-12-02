@@ -16,6 +16,7 @@ import { execCaller } from '../src/lib/instanceAuth.ts';
 import { getAccessPolicy, setAccessPolicy } from './helpers/accessPolicy.ts';
 
 type Principal = Record<string, unknown> & { kind: string };
+const BINDING = { runtime: 'container', config: 'c', sessionId: 's-1' };
 const GRANT = 'g'.repeat(32);
 const owner: Principal = { kind: 'user', userId: 'u1', role: 'owner', sessionId: 's1', verification: 'verified' };
 const self: Principal = { kind: 'instance', appId: 'com.acme.notes', instanceId: 'com.acme.notes-1', userId: 'u1', verification: 'verified' };
@@ -27,18 +28,20 @@ interface Rig {
   session: { inputs: string[]; resizes: number[][]; signals: string[]; eof: boolean; closed: boolean };
 }
 
-async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null }): Promise<Rig> {
+async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null; stillOpen?: boolean }): Promise<Rig> {
   const audits: Rig['audits'] = [];
   const opened: Rig['opened'] = [];
   const session = { inputs: [] as string[], resizes: [] as number[][], signals: [] as string[], eof: false, closed: false };
   const server = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
   attachExecBridge(server, {
-    decide: async (o: { instanceId: string }) => (who.reason && o.instanceId !== 'no-such-1'
+    decide: async (o: { instanceId?: string }) => (o.instanceId === 'master' ? { outcome: 'deny', reason: 'unknown-instance' } : who.reason && o.instanceId !== 'no-such-1'
       ? { outcome: 'allow', reason: who.reason } : { outcome: 'deny', reason: 'wrong-principal' }),
     appOf: async (id: string) => (id === 'no-such-1' ? null : 'com.acme.notes'),
     parseOpen: async (frame: unknown) => parseSessionOpen(frame),
     callerOf: async (p: Parameters<typeof sessionCallerOf>[0], level: 'owner' | 'member' | 'self') => sessionCallerOf(p, level, 'default'),
-    consumeRoot: async (grant: string, userId: string, instanceId: string) => grant === GRANT && userId === 'u1' && instanceId === 'com.acme.notes-1',
+    // D116 §3: the grant's binding for exactly this user, target and HOME, else null.
+    consumeRoot: async (grant: string, userId: string, target: string, home: string) => (grant === GRANT && userId === 'u1'
+      && ((target === 'com.acme.notes-1' && home === 'master') || (target === 'master' && home === 'root')) ? { ...BINDING, target, home } : null),
     bridge: async () => ({
       openSession: async (instanceId: string, req: Record<string, unknown>, onOutput: (ch: number, d: Buffer) => void, caller: Record<string, unknown>) => {
         // Core's rule (ExecBridge.sessionSpec): no human user, the app identity only.
@@ -52,15 +55,20 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
           input: (d: Buffer) => { session.inputs.push(d.toString()); onOutput(1, d); if (d.toString().includes('exit')) exit(7); },
           endInput: () => { session.eof = true; exit(0); },
           resize: (c: number, r: number) => { session.resizes.push([c, r]); },
-          signal: (s: string) => { session.signals.push(s); return true; },
+          // HUP stands for the kernel letting this client go (a takeover, S2): the stream ends with no code.
+          signal: (s: string) => { session.signals.push(s); if (s === 'HUP') exit(null); return true; },
           close: () => { session.closed = true; exit(null); },
           exited,
+          // D116 WP-S: a detachable session (core ExecBridge) names its id; a reattach says what was kept.
+          ...(req['detach'] || req['kind'] === 'attach' ? { sessionId: req['session'] ?? 'sid-1', detachable: true } : {}),
+          ...(req['kind'] === 'attach' ? { attached: { buffered: 12, dropped: 3 } } : {}),
         };
       },
     }) as never,
     audit: async (_p: unknown, action: string, _t: unknown, detail: Record<string, unknown>, outcome?: string) => { audits.push({ action, detail, ...(outcome ? { outcome } : {}) }); },
     report: () => {},
     follow: () => () => {},
+    sessionOpen: async () => !!who.stillOpen,
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -144,6 +152,8 @@ test('owner: TTY round trip, resize, signal, exit code; audited with duration', 
   assert.equal(typeof r.audits[1]!.detail['durationMs'], 'number');
   assert.equal(r.audits[1]!.detail['mode'], 'jump');
   assert.equal(r.audits[0]!.detail['home'], 'private', 'a user\'s default home');
+  assert.equal(r.audits[0]!.detail['identity'], 'user', 'the default keeps the user\'s identity (D67)');
+  assert.equal(r.audits[0]!.detail['appCredentials'], undefined, 'an ordinary jump never acquires the app\'s credentials (R-A)');
   assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' } });
 });
 
@@ -222,12 +232,27 @@ test('a root tab needs a valid grant at the owner level; audited root.ended (J.6
   assert.equal(bad.control[0]!['code'], 'forbidden');
   const res = await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ root: GRANT })], { then: [stdin('exit\r')] });
   assert.equal(res.status, 'closed');
-  assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' }, root: true });
+  assert.deepEqual(r.opened[0]!.caller, { user: { userId: 'u1', role: 'owner' }, root: { ...BINDING, target: 'com.acme.notes-1', home: 'master' } });
   assert.ok(r.audits.some((a) => a.action === 'root.ended'));
   const selfRig = await rig(t, { principal: self, reason: 'own-instance' });
   const notOwner = await connect(selfRig.url, '/api/instances/com.acme.notes-1/session', [open({ root: GRANT })]);
   assert.equal(notOwner.control[0]!['code'], 'forbidden', 'the instance itself never gets root');
   assert.equal(selfRig.opened.length, 0);
+});
+
+test('D116 §2.2/§3: the master target is the owner\'s only; a root jump\'s grant is consumed for its target and HOME', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner' });
+  const res = await connect(r.url, '/api/instances/master/session', [open({ root: GRANT, home: 'root' })], { then: [stdin('exit\r')] });
+  assert.equal(res.status, 'closed');
+  assert.deepEqual([r.opened[0]!.instanceId, (r.opened[0]!.caller['root'] as { home: string }).home], ['master', 'root']);
+  const wrongHome = await connect(r.url, '/api/instances/master/session', [open({ root: GRANT, home: 'private' })]);
+  assert.equal(wrongHome.control[0]!['code'], 'forbidden', 'a grant for another HOME is refused');
+  const plain = await connect(r.url, '/api/instances/master/session', [open({})], { then: [stdin('exit\r')] });
+  assert.equal(plain.status, 'closed', 'the owner\'s normal master session');
+  const selfRig = await rig(t, { principal: self, reason: 'own-instance' });
+  const notOwner = await connect(selfRig.url, '/api/instances/master/session', [open({})]);
+  assert.notEqual(notOwner.status, 'closed');
+  assert.equal(selfRig.opened.length, 0, 'an instance never reaches the master');
 });
 
 test('a client that goes away ends the session', async (t) => {
@@ -296,4 +321,53 @@ test('dev parity: astro.config attaches every server attachShellServers does (th
   const calls = [...body.matchAll(/(attach\w+)\(httpServer\)/g)].map((m) => m[1]).filter((n) => n !== 'attachShellServers');
   assert.ok(calls.includes('attachExecBridge'), 'attachShellServers attaches the exec bridge');
   for (const name of calls) assert.match(dev, new RegExp(`${name}\\(server\\.httpServer\\)`), `astro.config attaches ${name}`);
+});
+
+test('D116 WP-S: a detachable session names its id; a client that goes away is told `detached` while it still runs', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner', stillOpen: true });
+  const res = await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ detach: true })], {
+    then: [JSON.stringify({ op: 'signal', sig: 'HUP' })],
+  });
+  // The stream ended with no exit code while the session still runs: `detached`, not `exit`.
+  assert.equal(res.status, 'closed');
+  assert.equal(r.opened[0]!.req['detach'], true);
+  assert.deepEqual(res.control, [{ op: 'opened', session: 'sid-1', detachable: true }, { op: 'detached', session: 'sid-1' }]);
+  assert.equal(r.audits[0]!.detail['session'], 'sid-1');
+});
+
+test('D116 WP-S: a reattach reports what was kept (S5 truncation) and gets `detached` on a takeover; an ended one gets `exit`', async (t) => {
+  const sid = '0190c0de-0000-7000-8000-000000000001';
+  const attach = JSON.stringify({ op: 'open', kind: 'attach', session: sid, tty: true, cols: 80, rows: 24, env: {} });
+  const r = await rig(t, { principal: owner, reason: 'owner', stillOpen: true });
+  const ws = new WebSocket(`${r.url}/api/instances/com.acme.notes-1/session`, [EXEC_SUBPROTOCOL]);
+  const control: Array<Record<string, unknown>> = [];
+  await new Promise<void>((resolve) => {
+    ws.onopen = () => ws.send(attach);
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      const m = JSON.parse(ev.data) as Record<string, unknown>;
+      control.push(m);
+      // The kernel lets this client go (another took the session over): the stream ends with no code.
+      if (m['op'] === 'opened') ws.send(JSON.stringify({ op: 'signal', sig: 'HUP' }));
+    };
+    ws.onclose = () => resolve();
+    ws.onerror = () => resolve();
+    setTimeout(() => { try { ws.close(); } catch { /* gone */ } }, 5000);
+  });
+  assert.deepEqual(control, [{ op: 'opened', session: sid, detachable: true, attached: { buffered: 12, dropped: 3 } }, { op: 'detached', session: sid }]);
+  assert.equal(r.opened[0]!.req['kind'], 'attach');
+  assert.equal(r.audits[0]!.detail['home'], undefined, 'a reattach keeps the session\'s own home');
+
+  const gone = await rig(t, { principal: owner, reason: 'owner', stillOpen: false });
+  const res = await connect(gone.url, '/api/instances/com.acme.notes-1/session', [open({ detach: true })], { then: [stdin('exit\r')] });
+  assert.deepEqual(res.control.at(-1), { op: 'exit', code: 7 });
+});
+
+test('D79 (D116 D-3): --home app is audited as an explicit switch to the app identity', async (t) => {
+  const r = await rig(t, { principal: owner, reason: 'owner' });
+  await connect(r.url, '/api/instances/com.acme.notes-1/session', [open({ home: 'app' })], { then: [stdin('exit\r')] });
+  assert.equal(r.audits[0]!.detail['home'], 'app');
+  assert.equal(r.audits[0]!.detail['identity'], 'app');
+  // R-A (owner 2026-12-01 §2): the app-identity session can read the app's credentials; the audit says so (never a value).
+  assert.equal(r.audits[0]!.detail['appCredentials'], 'readable');
 });

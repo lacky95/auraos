@@ -152,9 +152,9 @@ test('registry: every option has a title, a description, a source and the fresh 
   }
   assert.equal(core.securityOption(core.FRESH_AUTH_REQUIRE_HTTPS)?.default, false, 'D63: off by default');
   assert.deepEqual([...core.POLICY_OPTION_IDS],
-    [core.INTERFACE_GRANTS_OPTION, core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.LIFECYCLE_STRICT_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.APP_PRIVATE_HOME_OPTION, core.AURA_ROOT_OPTION, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
+    [core.INTERFACE_GRANTS_OPTION, core.FRESH_AUTH_REQUIRE_HTTPS, core.ACCESS_ENFORCE_OPTION, core.LIFECYCLE_STRICT_OPTION, core.APP_ROOT_EXECUTION_OPTION, core.APP_PRIVATE_HOME_OPTION, core.AURA_ROOT_OPTION, core.SESSION_DETACH_TTL, core.SESSION_DETACH_MAX, core.SESSION_DETACH_RING, core.UPDATE_CHANNEL, core.SECURITY_UPDATE_POLICY,
       core.INFRA_PUBLIC_FALLBACK, core.INFRA_PROXY, core.INFRA_INHERIT, core.INFRA_PUBLIC_ROOTS],
-    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; D108 P9: app-private-home; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce; D112: interface-grants; D117.11: lifecycle-strict');
+    'J.6: aura-root became a policy option; 5-main item 3: app-root-execution; D108 P9: app-private-home; Phase 6 Stage 1b: the release update options; D94 IC-6: the infra-* switches; 2026-11-30: access-enforce; D112: interface-grants; D117.11: lifecycle-strict; D116 WP-S: the session-detach-* options');
   // Stage 1b (D71, owner answer c): signed by default; main only by the owner's own fresh decision.
   assert.equal(core.securityOption(core.UPDATE_CHANNEL)?.default, 'signed');
   assert.deepEqual(core.securityOption(core.UPDATE_CHANNEL)?.values, ['signed', 'main']);
@@ -204,7 +204,7 @@ test('registry: env wins, then the policy record, then the default; sources say 
   assert.equal(option(list, 'lifecycle-strict').effectiveSource, 'default');
   assert.equal(option(list, 'password-policy').effectiveSource, 'record user:policy:password');
   assert.equal(option(list, 'access-profile').effectiveSource, 'reserved');
-  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['interface-grants', 'fresh-auth-require-https', 'access-enforce', 'lifecycle-strict', 'app-root-execution', 'app-private-home', 'aura-root', 'update-channel',
+  assert.deepEqual(list.filter((o) => o.writable).map((o) => o.id), ['interface-grants', 'fresh-auth-require-https', 'access-enforce', 'lifecycle-strict', 'app-root-execution', 'app-private-home', 'aura-root', 'session-detach-ttl', 'session-detach-max', 'session-detach-ring', 'update-channel',
     'security-update-policy', 'infra-public-fallback', 'infra-proxy', 'infra-inherit', 'infra-public-roots']);
   assert.deepEqual([option(list, 'aura-root').value, option(list, 'aura-root').effectiveSource], ['enabled', 'default']);
   assert.equal(option(core.resolveSecurityOptions({}, {}), 'fresh-auth-require-https').value, false);

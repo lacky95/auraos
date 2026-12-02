@@ -43,6 +43,9 @@ interface ManifestEditResult {
   changed?: boolean;
   refreshed?: string[];
   refreshError?: string;
+  /** D116 Q9: capabilities whose home files (~/.aura) were placed into the app's App Home. */
+  placedInAppHome?: string[];
+  placementFailed?: Array<{ name: string; error: string }>;
   error?: string;
   message?: string;
 }
@@ -536,6 +539,8 @@ export function registerCap(program: Command): void {
         if (!r.ok)            fail(`grant ${name} → ${appId} failed: ${r.error ?? 'unknown'} ${r.message ?? ''}`.trim());
         if (r.changed)        ok(`granted ${name} → ${appId}${r.refreshError ? color.yellow(` (refresh: ${r.refreshError})`) : ''}`);
         else                  info(`${name} already declared by ${appId}`);
+        if (r.placedInAppHome?.length) info(`its home files (~/.aura) are in ${appId}'s App Home, owned by the app`);
+        for (const f of r.placementFailed ?? []) info(color.yellow(`${f.name}: its home files were not placed in ${appId}'s App Home (${f.error})`));
       }
     });
 

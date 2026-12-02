@@ -1,7 +1,7 @@
 #!/bin/sh
 # AuraOS shell boot — the Dockerfile `development` CMD.
 #
-#   1. home symlinks (/home/aura, /home/master → the data volume)
+#   1. the master's own home symlink (/home/master → the data volume; no user home, D116 M-e)
 #   2. "AuraOS is starting" splash on :3000 (os/boot-splash.mjs)
 #   3. pnpm install, build every package, install the CLI shim and bashrc
 #   4. stop the splash, start the shell (it takes :3000 over)
@@ -82,13 +82,13 @@ fail() {
 
 # Only the master's home is created here (the OS's own, root's). A Private
 # Home is never pre-created: the kernel Home Resolver creates it on first use,
-# empty and owned by its user's mapped uid:gid, 0700 (D65, D70). Created here
-# as root, a fresh install's owner Terminal (uid 1000) would wait for an
-# ownership apply nobody runs. /home/aura dangles until then.
+# empty and owned by its user's mapped uid:gid, 0700 (D65, D70).
+# The master operator context has its own HOME (/home/master); it never sees a user's Private Home (D116 M-e):
+# the former /home/aura link to the owner's home is removed (an old one from a restarted container too).
 mkdir -p /data/aura/home/master \
-  && rm -f /home/master /home/aura \
-  && ln -s /data/aura/home/master /home/master \
-  && ln -s /data/aura/home/default /home/aura
+  && rm -f /home/master \
+  && { [ ! -L /home/aura ] || rm -f /home/aura; } \
+  && ln -s /data/aura/home/master /home/master
 
 if [ "${AURA_BOOT_SPLASH:-1}" != "0" ] && [ -f /workspace/os/boot-splash.mjs ]; then
   node /workspace/os/boot-splash.mjs &

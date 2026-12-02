@@ -70,7 +70,7 @@ capabilities:
   # Install definitions are data (SF-2): a fixed set of structured steps the
   # master runs as argv, never a shell command. Downloads are https and pinned
   # by sha256. Writes land under /usr/local/bin, /usr/local/lib or
-  # /home/aura/.aura. See packages/core/src/capabilities/definition.ts.
+  # ~/.aura. See packages/core/src/capabilities/definition.ts.
   linux-coreutils:
     source: steps
     steps:
@@ -195,17 +195,17 @@ capabilities:
           sha256: 9303165b7fd43532091922f77e2f119ff2fa109c6b6f1c3c966fb02f3d6d9c8b
           format: tar.gz
           strip: 1
-          to: /home/aura/.aura/code-server/4.137.0
-          unless_exists: /home/aura/.aura/code-server/4.137.0/bin/code-server
-      - symlink: { target: /home/aura/.aura/code-server/4.137.0, path: /home/aura/.aura/code-server/current }
-      - mkdir: [/home/aura/.aura/code-server/data, /home/aura/.aura/code-server/extensions, /home/aura/.aura/code-server/run]
-      - readable: /home/aura/.aura/code-server/4.137.0
+          to: ~/.aura/code-server/4.137.0
+          unless_exists: ~/.aura/code-server/4.137.0/bin/code-server
+      - symlink: { target: ~/.aura/code-server/4.137.0, path: ~/.aura/code-server/current }
+      - mkdir: [~/.aura/code-server/data, ~/.aura/code-server/extensions, ~/.aura/code-server/run]
+      - readable: ~/.aura/code-server/4.137.0
       - file:
           path: /usr/local/bin/code-server
           mode: "0755"
           content: |
             #!/bin/sh
-            exec /home/aura/.aura/code-server/current/bin/code-server "$@"
+            exec "$HOME"/.aura/code-server/current/bin/code-server "$@"
     binary_path: /usr/local/bin/code-server
     binary: code-server
     description: VS Code in the browser — standalone release in the shared home;
@@ -213,17 +213,17 @@ capabilities:
   nvm:
     source: steps
     steps:
-      - mkdir: [/home/aura/.aura/nvm]
+      - mkdir: [~/.aura/nvm]
       # nvm itself is three files of its release; installed node versions in
-      # /home/aura/.aura/nvm stay where they are.
+      # ~/.aura/nvm stay where they are.
       - extract:
           url: https://github.com/nvm-sh/nvm/archive/refs/tags/v0.40.8.tar.gz
           sha256: 7c5b2c4c78e6447b518860ead1f365056e9a03b3562903439bb401607b05a2ef
           format: tar.gz
           strip: 1
           members: [nvm-0.40.8/nvm.sh, nvm-0.40.8/nvm-exec, nvm-0.40.8/bash_completion]
-          to: /home/aura/.aura/nvm
-      - readable: /home/aura/.aura/nvm
+          to: ~/.aura/nvm
+      - readable: ~/.aura/nvm
       - file:
           path: /usr/local/bin/nvm
           mode: "0755"
@@ -232,7 +232,7 @@ capabilities:
             # nvm — AuraOS capability shim. nvm is a shell function; this runs it in
             # a subshell, which is fine for everything that mutates $NVM_DIR and
             # impossible for anything that mutates the caller's environment.
-            NVM_DIR="${NVM_DIR:-/home/aura/.aura/nvm}"
+            NVM_DIR="${NVM_DIR:-$HOME/.aura/nvm}"
             export NVM_DIR
             if [ ! -s "$NVM_DIR/nvm.sh" ]; then
               echo "nvm: $NVM_DIR/nvm.sh is missing — run 'aura cap install nvm' on the master." >&2
@@ -263,7 +263,7 @@ capabilities:
             # function into the CURRENT shell, so `nvm use` works there.
             #   eval "$(nvm-env)"
             cat <<'ENVEOF'
-            export NVM_DIR="/home/aura/.aura/nvm"
+            export NVM_DIR="$HOME/.aura/nvm"
             [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
             ENVEOF
     binary_path: /usr/local/bin/nvm
@@ -271,7 +271,7 @@ capabilities:
     sidecars:
       - /usr/local/bin/nvm-env
     description: Node Version Manager (v0.40.8) — node versions shared via
-      /home/aura/.aura/nvm; `eval "$(nvm-env)"` for a real `nvm use`
+      ~/.aura/nvm; `eval "$(nvm-env)"` for a real `nvm use`
   asdf:
     source: steps
     steps:
@@ -279,11 +279,11 @@ capabilities:
           url: https://github.com/asdf-vm/asdf/releases/download/v0.20.0/asdf-v0.20.0-linux-amd64.tar.gz
           sha256: 9c25e1af7cc4c9d59ff3736eba14fd000480c32929258f80d8c5a8b290ebee14
           format: tar.gz
-          to: /home/aura/.aura/asdf/0.20.0
-          unless_exists: /home/aura/.aura/asdf/0.20.0/asdf
-      - symlink: { target: /home/aura/.aura/asdf/0.20.0, path: /home/aura/.aura/asdf/current }
-      - mkdir: [/home/aura/.aura/asdf/data]
-      - readable: /home/aura/.aura/asdf/0.20.0
+          to: ~/.aura/asdf/0.20.0
+          unless_exists: ~/.aura/asdf/0.20.0/asdf
+      - symlink: { target: ~/.aura/asdf/0.20.0, path: ~/.aura/asdf/current }
+      - mkdir: [~/.aura/asdf/data]
+      - readable: ~/.aura/asdf/0.20.0
       - file:
           path: /usr/local/bin/asdf
           mode: "0755"
@@ -292,9 +292,9 @@ capabilities:
             # asdf — AuraOS capability shim. Pins the data dir to the shared home so
             # plugins and installed versions outlive the sandbox, then hands off to
             # the real static binary.
-            ASDF_DATA_DIR="${ASDF_DATA_DIR:-/home/aura/.aura/asdf/data}"
+            ASDF_DATA_DIR="${ASDF_DATA_DIR:-$HOME/.aura/asdf/data}"
             export ASDF_DATA_DIR
-            exec /home/aura/.aura/asdf/current/asdf "$@"
+            exec "$HOME"/.aura/asdf/current/asdf "$@"
       - file:
           path: /usr/local/bin/asdf-env
           mode: "0755"
@@ -305,7 +305,7 @@ capabilities:
             # `go` runnable. The asdf shim itself cannot do it.
             #   eval "$(asdf-env)"
             cat <<'ENVEOF'
-            export ASDF_DATA_DIR="/home/aura/.aura/asdf/data"
+            export ASDF_DATA_DIR="$HOME/.aura/asdf/data"
             export PATH="$ASDF_DATA_DIR/shims:$PATH"
             ENVEOF
     binary_path: /usr/local/bin/asdf
@@ -313,7 +313,7 @@ capabilities:
     sidecars:
       - /usr/local/bin/asdf-env
     description: asdf version manager (0.20.0, Go) — plugins/versions shared via
-      /home/aura/.aura/asdf; `eval "$(asdf-env)"` puts its shims on PATH
+      ~/.aura/asdf; `eval "$(asdf-env)"` puts its shims on PATH
   sshpass:
     source: apt
     binary: sshpass

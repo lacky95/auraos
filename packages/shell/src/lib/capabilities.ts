@@ -35,7 +35,7 @@ import * as core from '@aura/core';
 import type { CapabilityDefinition, CapabilityRegistryStore } from '@aura/core';
 import { json } from './approvals/service.ts';
 import { auditPrivileged, livePrivilegedDeps, privilegedAction, UNVERIFIED_HINT, UNVERIFIED_RE, type PrivilegedDeps } from './privilegedExec.ts';
-import { liveCapabilityInstaller, STATE_PATH, type CapabilityInstaller } from './capabilityInstall.ts';
+import { isHomeStep, liveCapabilityInstaller, STATE_PATH, type CapabilityInstaller, type TargetHome } from './capabilityInstall.ts';
 
 export const CAP_OPS = {
   install: 'capability.install',
@@ -58,6 +58,75 @@ export interface CapabilityDeps extends PrivilegedDeps {
   refresh(): string[];
   /** Regenerate the effective registry overlay from the release file and these entries (Phase 6 O). */
   writeOverlay?(owner: Record<string, CapabilityDefinition>): void;
+  /**
+   * D116 Q9: where a definition's home-relative (`~/.aura`) steps go for this install: the
+   * installing user's Private Home (the owner: capability installs are the owner's), with its owner.
+   */
+  installHomes?(): Promise<TargetHome[]>;
+}
+
+/** The owner's Private Home as a target home (D116 Q9): its host path and its Linux identity; none while unallocated. */
+export async function ownerInstallHomes(dataDir = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<TargetHome[]> {
+  const svc = core.getAuthServices();
+  const owner = await svc.users.getOwner();
+  const id = owner ? await svc.identity.getUser(owner.id) : null;
+  if (!owner || !id || id.state !== 'active') return [];
+  return [{ hostPath: core.userHomeDir(dataDir, owner.id), uid: id.uid, gid: id.gid }];
+}
+
+/**
+ * D116 Q9 app-scoped placement: the App Home an app's granted capabilities fill, with the identity that owns
+ * it (the app's, or root for a root app): the global App Home, or for a `user`-scope app the granting
+ * owner's (capability grants are the owner's; another user's App Home is never resolved implicitly).
+ * None when the home can't be resolved (fail closed: nothing is placed).
+ */
+export async function appInstallHomes(
+  appId: string,
+  mgr: { registry: { getById(id: string): { environmentScope?: string } | undefined }; resolveAppHome(appId: string, opts?: { userId?: string }): Promise<{ home: core.ResolvedHome }> },
+): Promise<TargetHome[]> {
+  const m = mgr.registry.getById(appId);
+  if (!m) return [];
+  try {
+    const { home } = await mgr.resolveAppHome(appId, m.environmentScope === 'user' ? { userId: core.ownerUserId() } : {});
+    return home.hostPath ? [{ hostPath: home.hostPath, uid: home.uid, gid: home.gid }] : [];
+  } catch { return []; }
+}
+
+/** The installed capabilities a tools[] grants (`*` all, `#` all but the named ones, else the names). */
+function grantedInstalled(tools: readonly string[], installed: readonly string[]): Set<string> {
+  if (tools.includes('*')) return new Set(installed);
+  if (tools.includes('#')) return new Set(installed.filter((n) => !tools.includes(n)));
+  return new Set(installed.filter((n) => tools.includes(n)));
+}
+
+/**
+ * D116 Q9: after an app's tools[] changed, every installed capability it newly holds whose definition writes
+ * into a home (`~/.aura`) is placed into the app's App Home, as the home's identity. Never the owner's
+ * Private Home, never another home. Returns the placed names; a failure names the capability, the grant
+ * itself stands (the next grant or `aura cap install --force` places it again).
+ */
+export async function placeGrantedCapabilities(
+  appId: string, before: readonly string[], after: readonly string[],
+  deps: Pick<CapabilityDeps, 'installer' | 'releaseRegistry' | 'store'> & { homes: () => Promise<TargetHome[]> },
+): Promise<{ placed: string[]; failed: { name: string; error: string }[] }> {
+  const out = { placed: [] as string[], failed: [] as { name: string; error: string }[] };
+  const state = deps.installer.loadState();
+  const installed = Object.keys(state.capabilities).filter((n) => state.capabilities[n]?.installed);
+  const was = grantedInstalled(before, installed);
+  const added = [...grantedInstalled(after, installed)].filter((n) => !was.has(n)).sort();
+  if (!added.length) return out;
+  const registry = await resolveRegistry(deps);
+  const withHome = added.filter((n) => registry[n]?.definition.source === 'steps' && (registry[n]!.definition.steps ?? []).some(isHomeStep));
+  if (!withHome.length) return out;
+  const homes = await deps.homes();
+  for (const name of withHome) {
+    try {
+      if (!homes.length) throw new Error(`${appId} has no App Home to place it in`);
+      await deps.installer.placeInHomes(name, registry[name]!.definition, homes);
+      out.placed.push(name);
+    } catch (err) { out.failed.push({ name, error: (err as Error).message }); }
+  }
+  return out;
 }
 
 /** The release tree's registry file (the CLI reads the same path). */
@@ -201,7 +270,7 @@ export async function postCapability(ctx: Ctx, deps: CapabilityDeps = liveCapabi
     details: [
       `From the ${cap.origin === 'release' ? 'release registry' : 'capabilities you added'} (digest ${cap.digest.slice(0, 12)}…)`,
       ...describeDefinition(cap.definition),
-      action === 'install' ? 'Runs as root in the master; the tool lands in the shared toolchain.' : 'Removes it from the shared toolchain.',
+      action === 'install' ? 'Runs as root in the master; the tool lands in the shared toolchain, its home files (~/.aura) in your own home, owned by you.' : 'Removes it from the shared toolchain.',
     ],
   });
   if (actor instanceof Response) return actor;
@@ -217,7 +286,7 @@ export async function postCapability(ctx: Ctx, deps: CapabilityDeps = liveCapabi
       await auditPrivileged(deps, actor, operation, { target, outcome: 'ok', detail });
       return json({ ok: true, action, name });
     }
-    const result = await deps.installer.install(name, cap.definition, force);
+    const result = await deps.installer.install(name, cap.definition, force, await (deps.installHomes ?? ownerInstallHomes)());
     // Persisted at once, before anything else can fail: the binary is already
     // in the toolchain and its volume mirror (the installer checks both), so a
     // recreate from here on restores it with its record. Read fresh, so an

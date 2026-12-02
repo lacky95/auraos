@@ -7,10 +7,11 @@
  *           dataDir = dataDir/scopes/system
  *   global  appsDir = dataDir/scopes/global/apps
  *           dataDir = dataDir/scopes/global
- *   user    appsDir = dataDir/scopes/users/default/apps   ← DEFAULT_USER_ID = 'default'
- *           dataDir = dataDir/scopes/users/default
+ *   user    appsDir = dataDir/scopes/users/<owner userId>/apps   (D116 M1: ownerUserId())
+ *           dataDir = dataDir/scopes/users/<owner userId>
  *
- * The user scope path uses DEFAULT_USER_ID = 'default'. When multi-user
+ * The user scope path uses the owner's id (an installation from before D116 M1: `default` until the M2
+ * migration; a fresh one: a UUIDv7). When multi-user
  * support arrives, nothing in this class changes — the path structure is
  * already ready for it.
  *
@@ -21,9 +22,9 @@
 import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ownerUserId } from '../auth/owner.js';
 import type { ScopeDefinition, ScopeId } from './types.js';
 
-export const DEFAULT_USER_ID = 'default';
 
 export class ScopeRegistry {
   private readonly scopes: ScopeDefinition[];
@@ -46,10 +47,12 @@ export class ScopeRegistry {
         immutable: false,
         priority:  1,
       },
+      // D116 M1: the owner's user scope, by the owner's id (the sealed owner index, loaded at boot), read on
+      // every access: a fresh installation's owner id is reserved at boot, before any scope is used.
       {
         id:        'user',
-        appsDir:   join(opts.dataDir, 'scopes', 'users', DEFAULT_USER_ID, 'apps'),
-        dataDir:   join(opts.dataDir, 'scopes', 'users', DEFAULT_USER_ID),
+        get appsDir() { return join(opts.dataDir, 'scopes', 'users', ownerUserId(), 'apps'); },
+        get dataDir() { return join(opts.dataDir, 'scopes', 'users', ownerUserId()); },
         immutable: false,
         priority:  2,
       },

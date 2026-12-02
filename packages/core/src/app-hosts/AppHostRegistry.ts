@@ -30,12 +30,11 @@ import type {
 import {
   MAX_APP_HOST_SLOT, appHostNameForSlot, isValidHostName, proposeAppHostName,
 } from '../types/hostRules.js';
+import { ownerUserId } from '../auth/owner.js';
 import { OPERATIONAL_STATES, SETUP_STEPS, type InstallationSetupSummary } from '../setup/contracts.js';
 import { APP_MANIFEST_HOSTS_KEY } from './keys.js';
 
 export const APP_HOST_PREFIX = 'apphost:';
-/** The alpha's one user (D19). */
-export const APP_HOST_DEFAULT_USER = 'default';
 
 const installKey = (id: string) => `apphost:install:${id}`;
 const bindKey = (appId: string, scope: string, userId: string) => `apphost:bind:${scope}:${userId}:${appId}`;
@@ -332,7 +331,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
       return (await readInstallation(id))?.value ?? null;
     },
 
-    async findInstallation(appId, scope, userId = APP_HOST_DEFAULT_USER) {
+    async findInstallation(appId, scope, userId = ownerUserId()) {
       const id = await redis().get(bindKey(appId, scope, userId));
       return id ? store.getInstallation(id) : null;
     },
@@ -348,7 +347,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
     },
 
     async createInstallation(input) {
-      const userId = input.userId ?? APP_HOST_DEFAULT_USER;
+      const userId = input.userId ?? ownerUserId();
       const bind = bindKey(input.appId, input.scope, userId);
       return retry('createInstallation', async () => {
         const bound = await redis().get(bind);

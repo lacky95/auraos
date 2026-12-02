@@ -50,12 +50,13 @@ function startDirArgv(startDir: string): string[] {
  * docker or proot itself; a target the bridge refuses (a PRoot runtime, a
  * root instance for --home private) is reported as refused.
  */
-function viaBridge(req: SessionRequest, label: string | null): void {
+export function viaBridge(req: SessionRequest, label: string | null): void {
   const restoreHost = label ? callerHostLabel() : null;
   if (label) setTerminalHost(label);
   void runSession(req).then((r) => {
     if (restoreHost) setTerminalHost(restoreHost);
     if (!r.opened) fail(`session refused: ${r.reason}`);
+    if (r.detached) { ok(`detached: session ${r.detached} keeps running (aura session attach ${r.detached}; aura session end ${r.detached})`); process.exit(0); }
     if (label) ok(`shell exited (code ${r.code ?? 1})`);
     process.exit(r.code ?? 1);
   });
@@ -68,6 +69,8 @@ export interface EnterOpts {
   startDir?: string;
   /** D67: private (default), app or ephemeral. */
   home?: HomeMode;
+  /** D116 WP-S (`aura jump --detach`): the session outlives this client. */
+  detach?: boolean;
 }
 
 /**
@@ -75,16 +78,26 @@ export interface EnterOpts {
  * the chosen home, opened by the shell (stream J). `exec` is the same
  * session without a TTY (J.4).
  */
+/**
+ * R-A (owner 2026-12-01 §2, an accepted alpha limitation): said before an app-identity (`--home app`) or root session in
+ * an instance is entered. The shell's root approval carries the same sentence (shell lib/rootSessions.ts).
+ */
+export const APP_CREDENTIALS_NOTICE = 'This session can read the app\'s credentials and act as the app (alpha limitation R-A).';
+
 export function enterSandbox(instanceId: string, appId: string, opts: EnterOpts = {}): void {
-  const { cmd, startDir, home } = opts;
+  const { cmd, startDir, home, detach } = opts;
   const tty = !cmd || (process.stdin.isTTY && stdout.isTTY);
   const argv = cmd ? ['bash', '-lc', cmd] : startDir ? startDirArgv(startDir) : undefined;
   if (!cmd) {
     info(`entering ${color.bold(instanceId)} (home: ${home ?? 'private'})`);
     // J.3 residual risk: whatever runs from the app's tree runs with the user's Private Home.
     if ((home ?? 'private') === 'private') warn('this app\'s code runs with your home; use --home ephemeral for untrusted apps');
+    // D79 (owner, D116 D-3): an explicit identity switch, never implied by a jump.
+    if (home === 'app') warn(`--home app: you act as the APP's identity (its uid, its App Home), not as yourself; audited as an app-identity session. ${APP_CREDENTIALS_NOTICE}`);
+  } else if (home === 'app') {
+    warn(`--home app: ${APP_CREDENTIALS_NOTICE}`);
   }
-  viaBridge({ instanceId, kind: cmd ? 'exec' : 'jump', tty, ...(argv ? { argv } : {}), ...(home ? { home } : {}) }, cmd ? null : appId);
+  viaBridge({ instanceId, kind: cmd ? 'exec' : 'jump', tty, ...(argv ? { argv } : {}), ...(home ? { home } : {}), ...(detach && !cmd ? { detach: true as const } : {}) }, cmd ? null : appId);
 }
 
 /**

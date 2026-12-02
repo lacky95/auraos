@@ -131,6 +131,12 @@ export type { RunAsOwnershipApply, RunAsOwnershipInput, RunAsOwnershipPlan, RunA
 export {
   manifestPrivilegeNeeds, type PrivilegeReviewInput, type PrivilegeReview, buildPrivilegeReview, RUN_AS_AUDIT_ACTIONS,
 } from './identity/privilegeReview.js';
+// D116 Q1-Q3: the one username policy (a contract leaf).
+export {
+  LINUX_USERNAME_PATTERN, LEGACY_USERNAME_PATTERN, RESERVED_USERNAMES, RESERVED_USERNAME_PREFIXES, LEGACY_ACCOUNT_PATTERN,
+  LinuxAccountError, linuxAccountName, normalizeUsername, usernameReservation, validateNewUsername,
+} from './identity/usernamePolicy.js';
+export type { LinuxAccount, UsernameCheck, UsernameRefusal } from './identity/usernamePolicy.js';
 export {
   APP_ROOT_EXECUTION_OPTION, EXECUTION_AUDIT_ACTIONS, RootExecutionError, executionApproved, executionBinding, executionConfigOf,
   executionDecision, executionDigest,
@@ -138,6 +144,7 @@ export {
 export type {
   AppRootExecutionPolicy, ExecutionApproval, ExecutionApprovedVia, ExecutionBinding, ExecutionConfig, ExecutionDecision, ExecutionRequest,
 } from './identity/execution.js';
+export { personalLinuxAccount } from './runtimes/spawn/identityArgs.js';
 // Phase 6 L: the release this process serves (Normal layout), and whether a path lies in a release tree (D80).
 export { runningRelease, inReleaseTree } from './runtimes/spawn/systemTreeArgs.js';
 export { type ImportReportInstallation, type ImportReport, buildImportReport } from './homes/importReport.js';
@@ -150,6 +157,8 @@ import { composeKernel } from './system/compose.js';
 // D117 R4 (owner: runAs sealing): the one execution seal port, for the run-as recovery route.
 export { installationSealPort } from './system/compose.js';
 export { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS, type ExecutionMigrationRow } from './security/index.js';
+export { userIdMigrationDeps } from './system/compose.js';
+export { readBootStatus } from './system/status.js';
 composeKernel();
 // Phase 6 Stage 1b (6B.0, D108 A3): the frozen maintenance-start / updateInstance contract (stream M implements it).
 export { MAINTENANCE_REASONS } from './app-manager/maintenance.js';

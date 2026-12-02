@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { KvServer, createRedis } from '@aura/kv-store';
 import {
   AdminAudit, Authorizer, FileSetupTickets, GENERATED_USER_ID_PATTERN, GrantError, GrantStore, LoginSessionStore,
-  OWNER_RECORD_KEY, USER_ID_PATTERN, UserStoreError, ValkeyUserStore, createSetupTicket, defaultIdentityKeyFile,
+  LEGACY_OWNER_RECORD_KEY, OWNER_INDEX_KEY, USER_ID_PATTERN, UserStoreError, ValkeyUserStore, createSetupTicket, defaultIdentityKeyFile,
   defaultSetupTicketDir, deriveIdentitySubkey, generateUserId, isForeignPrincipal, operatorAttribution, userRecordKey,
   usernameIndexKey,
 } from '../dist/auth/index.js';
@@ -52,6 +52,8 @@ beforeEach(async () => {
   await redis.flushdb();
 });
 
+/** D116 M1: the owner's record key, through the sealed owner index (a UUIDv7 owner on a fresh store). */
+const ownerKey = async () => userRecordKey((await redis.get(OWNER_INDEX_KEY))?.split('\n')[0] ?? 'default');
 const fresh = (name) => mkdtempSync(join(DATA_DIR, `${name}-`));
 const identityStore = (dir = fresh('id')) => new LinuxIdentityStore({ redis: r, hwmFile: join(dir, 'hwm.json'), now });
 
@@ -345,44 +347,80 @@ function accounts(extra = {}) {
 /** The record the pre-I.2 store wrote: no `v`, a MAC over the fixed owner key. */
 function v1Record(identityKeyFile, u) {
   const key = deriveIdentitySubkey(identityKeyFile, 'user-record');
-  const mac = createHmac('sha256', key).update(JSON.stringify([OWNER_RECORD_KEY, u.id, u.username, u.passwordHash, u.role, u.createdAt, u.disabled])).digest('base64url');
+  const mac = createHmac('sha256', key).update(JSON.stringify([LEGACY_OWNER_RECORD_KEY, u.id, u.username, u.passwordHash, u.role, u.createdAt, u.disabled])).digest('base64url');
   return JSON.stringify({ ...u, mac });
 }
 
 test('a v1 owner record is read, re-sealed as v2 at boot and indexed; a bad MAC stays untrusted', async () => {
   const { identityKeyFile, users } = accounts();
   await users.createOwner({ username: 'lukas', password: PASSWORD });
-  const { v, mac, externalIdentities, ...v1 } = JSON.parse(await redis.get(OWNER_RECORD_KEY));
+  const { v, mac, externalIdentities, ...current } = JSON.parse(await redis.get(await ownerKey()));
   assert.equal(v, 2);
   assert.deepEqual(externalIdentities, []);
-  await redis.set(OWNER_RECORD_KEY, v1Record(identityKeyFile, v1));
-  await redis.del(usernameIndexKey('lukas'));
+  // An installation from before I.2 and D116 M1: the owner `default`, a v1 record, no owner index.
+  await redis.flushdb();
+  const v1 = { ...current, id: 'default' };
+  await redis.set(LEGACY_OWNER_RECORD_KEY, v1Record(identityKeyFile, v1));
   assert.equal((await users.getOwner()).username, 'lukas', 'v1 still reads');
+  assert.equal(await users.hasOwner(), true);
   assert.equal((await users.verifyPassword('lukas', PASSWORD, { rateLimitKey: 'a' })).ok, true, 'login works before the migration');
   const m = await users.migrateRecords();
   assert.deepEqual(m, { resealed: true, indexed: 1, owner: 'v2', conflicts: 0 });
-  assert.equal(JSON.parse(await redis.get(OWNER_RECORD_KEY)).v, 2);
+  assert.equal(JSON.parse(await redis.get(LEGACY_OWNER_RECORD_KEY)).v, 2);
   assert.equal(await redis.get(usernameIndexKey('lukas')), 'default');
+  assert.equal(await users.ensureOwnerId(), 'default', 'D116 M1: an existing owner keeps its id in the owner index');
+  assert.equal(await users.isOwner('default'), true);
   assert.deepEqual(await users.migrateRecords(), { resealed: false, indexed: 0, owner: 'v2', conflicts: 0 }, 'idempotent');
   assert.deepEqual((await users.checkAccounts()).findings, []);
 
   const raw = JSON.parse(v1Record(identityKeyFile, v1));
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...raw, username: 'mallory' }));
-  const bad = await redis.get(OWNER_RECORD_KEY);
+  await redis.set(LEGACY_OWNER_RECORD_KEY, JSON.stringify({ ...raw, username: 'mallory' }));
+  const bad = await redis.get(LEGACY_OWNER_RECORD_KEY);
   assert.equal((await users.migrateRecords()).owner, 'untrusted');
-  assert.equal(await redis.get(OWNER_RECORD_KEY), bad, 'a tampered record is left as it is');
+  assert.equal(await redis.get(LEGACY_OWNER_RECORD_KEY), bad, 'a tampered record is left as it is');
   assert.equal(await users.getOwner(), null);
+  assert.equal(await users.hasOwner(), true, 'setup never reopens over an owner whose record fails its MAC');
+});
+
+test('D116 M1: a fresh owner gets the UUIDv7 the owner index reserved; the owner is found by role, never by a literal id', async () => {
+  const { users } = accounts();
+  assert.equal(await users.hasOwner(), false);
+  const reserved = await users.ensureOwnerId();
+  assert.match(reserved, GENERATED_USER_ID_PATTERN);
+  assert.equal(await users.ensureOwnerId(), reserved, 'written once');
+  assert.equal(users.knownOwnerId(), reserved);
+  const owner = await users.createOwner({ username: 'lukas', password: PASSWORD });
+  assert.equal(owner.id, reserved);
+  assert.equal(owner.role, 'owner');
+  assert.equal(await redis.exists(LEGACY_OWNER_RECORD_KEY), 0, 'no `default` record on a fresh installation');
+  assert.equal(await users.isOwner(reserved), true);
+  assert.equal(await users.isOwner('default'), false);
+  const { user: bob } = await users.createUser({ username: 'bob' }, operatorAttribution());
+  assert.equal(await users.isOwner(bob.id), false);
+  assert.deepEqual((await users.checkAccounts()).findings, []);
+  // A Valkey writer points the index at a member: the member gets no owner privileges (its record says member),
+  // and the account check names the mismatch.
+  const entry = await redis.get(OWNER_INDEX_KEY);
+  await redis.set(OWNER_INDEX_KEY, `${bob.id}\n${entry.split('\n')[1]}`);
+  assert.equal(await users.getOwner(), null);
+  assert.equal(await users.isOwner(bob.id), false);
+  assert.ok((await users.checkAccounts()).findings.includes('the owner index does not verify'));
+  // A lost index is rebuilt from the owner's own record (never a new owner id).
+  await redis.del(OWNER_INDEX_KEY);
+  assert.equal(await users.ensureOwnerId(), reserved);
+  assert.equal((await users.getOwner()).id, reserved);
+  assert.equal(await users.createOwner({ username: 'mallory', password: PASSWORD }), null, 'create-once');
 });
 
 test('unseal refuses a planted external identity, an owner without a password and a moved record', async () => {
   const { users } = accounts();
   await users.createOwner({ username: 'lukas', password: PASSWORD });
-  const good = JSON.parse(await redis.get(OWNER_RECORD_KEY));
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...good, externalIdentities: [{ issuer: 'https://idp', subject: 'x' }] }));
+  const good = JSON.parse(await redis.get((await ownerKey())));
+  await redis.set((await ownerKey()), JSON.stringify({ ...good, externalIdentities: [{ issuer: 'https://idp', subject: 'x' }] }));
   assert.equal(await users.getOwner(), null, 'a non-empty externalIdentities never unseals');
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify({ ...good, passwordHash: null }));
+  await redis.set((await ownerKey()), JSON.stringify({ ...good, passwordHash: null }));
   assert.equal(await users.getOwner(), null, 'an owner without a password never unseals');
-  await redis.set(OWNER_RECORD_KEY, JSON.stringify(good));
+  await redis.set((await ownerKey()), JSON.stringify(good));
   // The same sealed bytes under another id do not verify (the MAC binds the key).
   await redis.set(userRecordKey('uaaaaaaaaaaaaaaa'), JSON.stringify(good));
   assert.equal(await users.getUser('uaaaaaaaaaaaaaaa'), null);
@@ -407,7 +445,7 @@ test('createUser: a member with a generated id, no password, an index entry and 
   const check = await users.checkAccounts();
   assert.deepEqual(check.findings, []);
   assert.deepEqual({ users: check.users, owners: check.owners, members: check.members }, { users: 2, owners: 1, members: 1 });
-  assert.deepEqual((await users.listUsers()).map((u) => u.id), ['default', bob.id]);
+  assert.deepEqual((await users.listUsers()).map((u) => u.id).sort(), [(await users.getOwner()).id, bob.id].sort(), 'D116 Q0: ids are UUIDv7, owner and members alike');
   const created = (await audit.list()).find((e) => e.action === 'auth.user-created');
   assert.equal(created.target, `user:${bob.id}`);
 });
@@ -429,7 +467,7 @@ test('member enrolment and reset with a one-time code revoke only that member; t
   const { users, sessions, audit, claim } = accounts();
   await users.createOwner({ username: 'lukas', password: PASSWORD });
   const { user: bob } = await users.createUser({ username: 'bob' }, operatorAttribution());
-  const ownerSession = await sessions.issue({ method: 'password', userId: 'default' });
+  const ownerSession = await sessions.issue({ method: 'password', userId: (await users.getOwner()).id });
   assert.equal((await users.setPasswordWithTicket(await claim({ userId: bob.id, username: 'bob' }), 'bobs first password')).ok, true);
   const login = await users.verifyPassword('bob', 'bobs first password', { rateLimitKey: 'c' });
   assert.equal(login.ok, true);
@@ -454,12 +492,12 @@ test('owner recovery revokes only the owner\'s sessions (C5) and names the owner
   await users.createOwner({ username: 'lukas', password: PASSWORD });
   const { user: bob } = await users.createUser({ username: 'bob' }, operatorAttribution());
   const bobSession = await sessions.issue({ method: 'password', userId: bob.id });
-  const ownerSession = await sessions.issue({ method: 'password', userId: 'default' });
+  const ownerSession = await sessions.issue({ method: 'password', userId: (await users.getOwner()).id });
   const out = await users.setPasswordWithTicket(await claim({ username: 'lukas' }), 'a new owner password');
   assert.equal(out.ok, true);
   assert.equal(await sessions.verify(ownerSession.token), null);
   assert.ok(await sessions.verify(bobSession.token), 'a member is not signed out');
-  assert.equal(events[0].userId, 'default');
+  assert.equal(events[0].userId, (await users.getOwner()).id);
 });
 
 test('setDisabled: refuses login, revokes the sessions, deletes nothing; the owner is never disabled', async () => {
@@ -469,7 +507,7 @@ test('setDisabled: refuses login, revokes the sessions, deletes nothing; the own
   await users.setPasswordWithTicket(await claim({ userId: bob.id }), 'bobs first password');
   const s = await sessions.issue({ method: 'password', userId: bob.id });
   const uid = (await identity.getUser(bob.id)).uid;
-  assert.deepEqual(await users.setDisabled('default', true, operatorAttribution()), { ok: false, reason: 'owner' });
+  assert.deepEqual(await users.setDisabled((await users.getOwner()).id, true, operatorAttribution()), { ok: false, reason: 'owner' });
   const off = await users.setDisabled(bob.id, true, operatorAttribution());
   assert.deepEqual(off, { ok: true, changed: true, sessionsRevoked: 1 });
   assert.equal(await sessions.verify(s.token), null);
@@ -491,7 +529,7 @@ test('audit targets name users by id only (C6)', async () => {
   await users.setPasswordWithTicket(await claim({ userId: bob.id }), 'bobs first password');
   await users.setDisabled(bob.id, true, operatorAttribution());
   for (const e of await audit.list()) {
-    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15})$/, `${e.action} → ${e.target}`);
+    if (e.target?.startsWith('user:')) assert.match(e.target, /^user:(default|u[a-z2-7]{15}|[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/, `${e.action} → ${e.target}`);
   }
 });
 

@@ -231,7 +231,7 @@ user's session host:
 - **Its sessions run as the user's uid/gid** (the owner 1000, members from
   100000), with no capability and `no-new-privileges`. Its generated
   `/etc/passwd` names the user (`pw_dir=/home/aura`), so `id`, git and ssh
-  agree. Root comes only from a root tab (`aura root`).
+  agree. Root comes only from a master root session (`aura master`).
 - **Its server runs as its own service uid** (`aura-terminal`, 990: a fixed,
   non-login OS service account outside every user, app and principal range),
   never as the user. The server holds the instance's lifecycle token, the
@@ -568,3 +568,16 @@ $ less packages/core/src/app-manager/PortAllocator.ts      # /proc/net/tcp drift
 $ less packages/core/src/app-manager/SidecarManager.ts     # OS-managed sidecars
 $ less packages/core/src/app-manager/InstanceTokens.ts     # per-instance bearer
 ```
+
+## Personal homes and sessions (D116, normative)
+
+- A runtime mounts every home at `ResolvedHome.logicalPath` and sets `HOME` to it; it never computes a
+  home path, and refuses anything but `/home/<one segment>`. App processes, sidecars and
+  `aura jump --home app` get the App Home at `/home/aura`; personal environments (your System Terminal,
+  `--home private|ephemeral`) get `/home/<your Linux account>`: your username, or `user-<uid>` for a
+  username Linux can't take. There is no `/home/aura` alias in personal environments.
+- passwd/group, `USER`, `LOGNAME`, `HOME`, `~` and `getent passwd` agree; `XDG_RUNTIME_DIR` is
+  `/run/aura-session`, a 0700 tmpfs of the session's uid.
+- A jump session gets its own `/home` holding only your home. Ending it (`exit`, an explicit end,
+  a revoked grant, a disabled account) ends every process in its mount namespace; losing the client
+  only hangs it up.

@@ -6,7 +6,7 @@
  * (packages/core/AGENTS.md), so only auth's own `user:` key is listed.
  * A contract leaf.
  */
-export const AUTH_KV_PREFIXES = ['usersess:', 'grant:', 'apikey:', 'audit:admin', 'user:policy:password'] as const;
+export const AUTH_KV_PREFIXES = ['usersess:', 'grant:', 'apikey:', 'audit:admin', 'user:policy:password', 'ident:owner'] as const;
 
 /** A grant record's key shape (GrantStore), as the D64 options registry names it. */
 export const GRANT_KEY_DOC = 'grant:<subjectKind>:<subjectId>';

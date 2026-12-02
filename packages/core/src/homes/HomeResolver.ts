@@ -1,7 +1,8 @@
 /**
  * The kernel Home Resolver (D65 §12, D67, D72, D74, D79; Phase 5 stream H).
  *
- * One function decides which directory a process sees as `/home/aura`:
+ * One function decides which directory a process sees as its home, and where
+ * (`logicalPath`):
  *
  *   application, sidecar   the App Home of the installation: `global`, or the
  *                          owner's `users/<userId>` for `environmentScope: user`.
@@ -50,7 +51,7 @@ import { RuntimeCapabilityError, missingCapabilities, type RuntimeCapabilities, 
 import { requestNeeds } from '../runtimes/requirements.js';
 import { APP_HOMES_SUBPATH, planHomeTarget } from './plan.js';
 import { HOMES_ROOT_SUBPATH } from '../scopes/index.js';
-import { HomeDeniedError, LOGICAL_HOME_PATH, canonicalExecutionContext, type ExecutionContext, type HomeRequest, type HomeResolver, type JumpHomeMode, type ResolvedHome } from './types.js';
+import { HomeDeniedError, APP_HOME_PATH, canonicalExecutionContext, isMountableHomePath, type ExecutionContext, type HomeRequest, type HomeResolver, type JumpHomeMode, type ResolvedHome } from './types.js';
 
 /** Mode of every home directory (D65: private by default). */
 export const HOME_DIR_MODE = 0o700;
@@ -59,8 +60,12 @@ export const HOME_PARENT_MODE = 0o711;
 
 export interface KernelHomeResolverDeps {
   dataDir: string;
-  /** A human user's Linux identity (D70); null when none is allocated. Never allocates under a guess. */
-  userIdentity(userId: string): Promise<LinuxIdentity | null>;
+  /**
+   * A human user's Linux identity (D70) and personal home path (D116: `/home/<linux account>`,
+   * fixed at creation); null when none is allocated. Never allocates under a guess. A Private or
+   * ephemeral home without a valid `homePath` is refused (no `/home/aura` fallback, Q5).
+   */
+  userIdentity(userId: string): Promise<(LinuxIdentity & { homePath?: string | null }) | null>;
   /**
    * D79: may this principal jump into the installation with `--home app`?
    * The owner always may; a member needs `app.jump:<installationId>`.
@@ -151,13 +156,16 @@ export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
       }
 
       let owner: LinuxIdentity;
+      let logicalPath: string = APP_HOME_PATH;
       if (target.owner?.kind === 'app') {
         if (!app) throw new HomeDeniedError('identity-unresolved', 'the installation\'s process identity is not known');
         owner = app;
       } else {
         const id = await deps.userIdentity(target.owner!.userId);
         if (!id) throw new HomeDeniedError('identity-unresolved', `user ${target.owner!.userId} has no Linux identity`);
-        owner = id;
+        if (!isMountableHomePath(id.homePath)) throw new HomeDeniedError('identity-unresolved', `user ${target.owner!.userId} has no personal home path`);
+        owner = { uid: id.uid, gid: id.gid };
+        logicalPath = id.homePath;
       }
       if (ctx === 'user-environment') {
         // The session's own user (stream T); root only for the owner before the ownership apply. Never an app or another user.
@@ -168,7 +176,7 @@ export function kernelHomeResolver(deps: KernelHomeResolverDeps): HomeResolver {
 
       const resolved: ResolvedHome = {
         kind: target.kind, hostPath: target.hostPath, volumeSubpath: target.volumeSubpath,
-        logicalPath: LOGICAL_HOME_PATH, uid: owner.uid, gid: owner.gid, mode: HOME_DIR_MODE,
+        logicalPath, uid: owner.uid, gid: owner.gid, mode: HOME_DIR_MODE,
       };
       if (create && resolved.hostPath) ensureHomeDir(deps.dataDir, resolved.hostPath, owner);
       return resolved;

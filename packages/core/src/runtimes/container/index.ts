@@ -23,7 +23,7 @@
 import type { ContainerRunner } from '../../app-manager/ContainerRunner.js';
 import type { SandboxRunner } from '../../app-manager/SandboxRunner.js';
 import {
-  requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
+  SESSION_RUNTIME_PREREQUISITES, requireLimits, runnerEndpoint, type ResourceLimits, type RuntimeFeatureOverrides, type RuntimeAdoption, type RuntimeBuild, type RuntimeLogsRequest, type RuntimeOutputStream, type RuntimeHealthCheck, type RuntimeModule, type RuntimeSessions, type RuntimeSurvivor, type RuntimeWorkloads,
 } from '../ari.js';
 import { containerDiagnostics } from './diagnostics.js';
 import { containerEndpoints } from './endpoints.js';
@@ -31,6 +31,7 @@ import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
 import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine } from './ownership.js';
+import { resolveMasterTarget } from './master.js';
 import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
 import { RuntimeExecError } from '../types.js';
@@ -39,7 +40,7 @@ import { hostToolsGroup, toolsEnforcement, toolsFeatureOverrides, type HostToolS
 
 /** The runner surface the module adapts: the SandboxRunner contract plus the container's own groups. */
 export type ContainerRunnerSurface = SandboxRunner & Partial<Pick<ContainerRunner,
-  'openSessions' | 'endSession' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
+  'openSessions' | 'endSession' | 'reconcileSessions' | 'attachSession' | 'endedSessions' | 'canPropagateMounts' | 'instanceLogs' | 'execWorkload' | 'workloadLogs' | 'forwarderFacts' | 'buildApp' | 'provisionApp'
   | 'sidecarRuntime' | 'mountRootSubpath' | 'isolatedNetwork' | 'mountRootDir' | 'toDaemonHostPath' | 'canIdmapMounts' | 'idmapHelperHostPath' | 'ownershipGate' | 'ownedBy' | 'joinOwnedNetworks'>>;
 
 type OrphanRecord = NonNullable<Awaited<ReturnType<NonNullable<SandboxRunner['listOrphanRecords']>>>>[number] & { user?: string };
@@ -107,6 +108,8 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   // D121 F1: the runner labels what it creates with this systemId and adopts only what verifies as owned;
   // O6: it names them in this installation's physical scope (`aura-<scope>-…`).
   if ('ownedBy' in runner) runner.ownedBy = { systemId, scope };
+  // D116 §2.2 (D121 OQ-7): the master target of the runner's sessions, by the one resolver (fail closed, D105).
+  if ('masterTarget' in runner) runner.masterTarget = () => resolveMasterTarget({ systemId: systemId() });
   // Build/check workloads take enforced resource limits, each of them (D106, `limits.ts`); app instances don't (BT-M2).
   const featureOverrides = (): RuntimeFeatureOverrides => ({
     'build.execute': { support: 'supported' },
@@ -115,6 +118,20 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
     'resources.limits': { support: 'supported', applyMode: 'recreate-required',
       constraints: { workloads: 'build', instances: 'unsupported', cpus: 'supported', memoryBytes: 'supported', pids: 'supported' } },
     ...toolsFeatureOverrides(runner.capabilities({}), toolsMode()),
+    // D116 N14/N15 (owner-accepted L1/L4): session records survive a kernel restart and are reconciled
+    // while the session broker, the app container and the engine keep running; each prerequisite that
+    // stops holding ends the sessions it carries, with that reason. A detachable session (the helper's relay
+    // keeps it with no client; `attach <sid>` reattaches) holds under the same prerequisites (L1/L4).
+    ...(caps.sessionExec ? {
+      'sessions.reconcile': { support: 'conditional' as const, prerequisites: [...SESSION_RUNTIME_PREREQUISITES] },
+      'sessions.detach': { support: 'conditional' as const, prerequisites: [...SESSION_RUNTIME_PREREQUISITES] },
+      // D116 J7 (§4.2 Docker): uid 0 in the container with Docker's default capabilities (no NET_RAW), the
+      // container's seccomp and LSM profile, never the Docker socket and never host root. Conditional: the
+      // owner's `aura-root` option; a Private Home needs an idmapped mount (else only `--root-home`). The
+      // master target (the shell container) is this module's too (its sessions use the same broker).
+      'sessions.identity.root': { support: 'conditional' as const, prerequisites: ['root-option-enabled', 'idmap-mounts'],
+        constraints: { master: true, homes: 'private (idmapped), root', dockerSocket: false, detachable: false } },
+    } : {}),
   });
   // Requested limits are mandatory: validated, then each must be enforced here, before anything runs.
   const checkLimits = (limits: ResourceLimits | undefined): void => {
@@ -192,9 +209,19 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
       removeAllOf: async (appId) => { await runner.killAllForApp?.(appId); },
     } satisfies RuntimeAdoption, ['adopt', 'removeAllOf'], gate) } : {}),
     ...(caps.sessionExec ? { sessions: {
-      // The broker's launcher pid stays in here (no PIDs at the contract).
-      list: () => (runner.openSessions?.() ?? []).map(({ launcherPid: _pid, ...r }) => r),
-      end: (sessionId) => runner.endSession?.(sessionId) ?? Promise.resolve(false),
+      // The contract's fields only: the broker's launcher pid and TTL stay in here (no PIDs at the contract).
+      list: () => (runner.openSessions?.() ?? []).map((s) => ({
+        sessionId: s.sessionId, instanceId: s.instanceId, kind: s.kind, ...(s.userId ? { userId: s.userId } : {}),
+        home: s.home, uid: s.uid, startedAt: s.startedAt,
+        ...(s.detachable ? { detachable: true } : {}), ...(s.detachedAt ? { detachedAt: s.detachedAt } : {}),
+      })),
+      end: (sessionId, reason) => runner.endSession?.(sessionId, reason) ?? Promise.resolve(false),
+      reconcile: async () => (await runner.reconcileSessions?.()) ?? { open: [], ended: [] },
+      attach: (sessionId, size, onOutput) => {
+        if (!runner.attachSession) throw new RuntimeExecError('engine', 'no session attach: the runner has no session broker');
+        return runner.attachSession(sessionId, size, onOutput);
+      },
+      ended: () => runner.endedSessions?.() ?? [],
     } satisfies RuntimeSessions } : {}),
     ...(caps.sidecars ? { workloads: gated({
       list: async () => (runner.listSidecars ? runner.listSidecars() : []),

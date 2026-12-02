@@ -144,7 +144,7 @@ export class ContextStore {
    *      works in the master and reflects changes instantly (no restart).
    *   2. Drop `/etc/profile.d/aura-context.sh`, which exports `<KEY>=<value>`
    *      from those files. Login shells source profile.d; non-login interactive
-   *      shells (`docker exec bash`, `aura jump -m`) source `/etc/bash.bashrc`
+   *      shells (`docker exec bash`, `aura exec master -- bash -i`) source `/etc/bash.bashrc`
    *      instead, so we also add a guarded line there. Either way a freshly
    *      opened master shell has `$<KEY>` set (already-open shells pick it up on
    *      next shell). A real env var can't change in the running master process
@@ -169,7 +169,7 @@ export class ContextStore {
         'fi\n';
       writeFileSync('/etc/profile.d/aura-context.sh', snippet, { mode: 0o644 });
     } catch { /* not permitted — skip */ }
-    // Non-login interactive shells (docker exec / aura jump -m) source
+    // Non-login interactive shells (docker exec / aura exec master) source
     // /etc/bash.bashrc, NOT profile.d — hook it too, guarded against dupes.
     try {
       const marker = '# aura-context (auto)';

@@ -17,7 +17,7 @@
  */
 import type { SourceModeInfo } from './contracts.js';
 import type { PullCredential } from '../nexus/types.js';
-import { DEFAULT_OWNER_ID } from '../auth/index.js';
+import { isOwnerUserId, ownerUserId } from '../auth/index.js';
 import { adoptedInstanceOwner } from './instanceOwner.js';
 import { mkdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, cpSync, renameSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
@@ -114,7 +114,7 @@ export function ownerHomeAwaitsOwnership(
   home: { kind: string; hostPath: string | null } | null | undefined, userId: string | undefined,
   stat: (path: string) => { uid: number } | null = (p) => { try { return lstatSync(p); } catch { return null; } },
 ): boolean {
-  if (userId !== DEFAULT_OWNER_ID || home?.kind !== 'private' || !home.hostPath) return false;
+  if (!isOwnerUserId(userId) || home?.kind !== 'private' || !home.hostPath) return false;
   return stat(home.hostPath)?.uid === 0;
 }
 
@@ -467,8 +467,11 @@ export class LifecycleEngine {
     // D65: the kernel Home Resolver. App Homes for app processes, a Private Home only for a user's own session.
     this.homes      = opts.homes ?? kernelHomeResolver({
       dataDir: opts.dataDir,
-      userIdentity: async (userId) => this.auth().identity.getUser(userId)
-        .then((r) => (r && r.state === 'active' ? { uid: r.uid, gid: r.gid } : null)),
+      // D116: with the user's fixed personal home path (/home/<linux account>), never a constant.
+      userIdentity: async (userId) => {
+        const r = await this.auth().identity.getUser(userId);
+        return r && r.state === 'active' ? { uid: r.uid, gid: r.gid, homePath: await this.auth().users.homePathOf(userId) } : null;
+      },
       mayJumpApp: async (p, installationId) => !!(await this.auth().grants
         .get({ kind: 'user', id: p.userId }, appJumpPermission(installationId))),
     });
@@ -478,8 +481,12 @@ export class LifecycleEngine {
       appIdentityProvider(async () => this.auth().identity),
       {
         isUserEnvironment,
-        ownerId: DEFAULT_OWNER_ID,
-        account: async (userId) => this.auth().users.getUser(userId),
+        ownerId: ownerUserId,
+        account: async (userId) => {
+          const users = this.auth().users;
+          const u = await users.getUser(userId);
+          return u ? { ...u, homePath: await users.homePathOf(userId) } : null;
+        },
         identity: async (userId) => this.auth().identity.ensureUser(userId),
       },
     );
@@ -581,7 +588,7 @@ export class LifecycleEngine {
           ...(this.instanceHomes.get(instanceId)?.kind === 'private' || userApp ? { privateHome: true, runtime: inst.sandbox } : {}),
           // Its authorized owner-environment sidecars run as that user (B12 base: as the app process).
           ...(userApp ? {
-            identity: { uid: inst.uid!, gid: inst.gid!, range: inst.owner === DEFAULT_OWNER_ID ? 'owner' as const : 'user' as const, userId: inst.owner!, userApp: true as const },
+            identity: { uid: inst.uid!, gid: inst.gid!, range: isOwnerUserId(inst.owner) ? 'owner' as const : 'user' as const, userId: inst.owner!, userApp: true as const },
           } : {}),
           // P5-3: its latched identity, for the aura-base inheritHome sidecar policy.
           ...(inst.runAs === 'app' && inst.uid && inst.gid ? { identity: { uid: inst.uid, gid: inst.gid, range: 'app' as const } } : {}),
@@ -1450,9 +1457,9 @@ export class LifecycleEngine {
       // defending the invariant keeps the code obviously correct.)
       // I.2 (D82): the one instance is its owner's. Another user's start never
       // gets it (an instance shared between users is beta M2, D86).
-      const user = userId ?? DEFAULT_OWNER_ID;
+      const user = userId ?? ownerUserId();
       const singles = this.getInstancesByApp(appId).filter((i) => !i.inPool && !i.preview && i.state !== 'destroyed' && i.state !== 'error');
-      const foreign = singles.find((i) => (i.owner ?? DEFAULT_OWNER_ID) !== user);
+      const foreign = singles.find((i) => (i.owner ?? ownerUserId()) !== user);
       if (foreign) throw new Error(`App ${appId} runs one instance, and it is another user's. Instances shared between users come later (D86 M2).`);
       const existing = singles.find((i) => i.state === 'resumed' || i.state === 'resuming' || i.state === 'started');
       if (existing) return existing.instanceId;
@@ -1630,7 +1637,7 @@ export class LifecycleEngine {
       executionContext: userEnv ? 'user-environment' : 'application',
       ...(user ? { userId: user } : {}),
       // D69: a user environment's session user is its owner; the role does not choose the home.
-      ...(userEnv && user ? { principal: { userId: user, role: user === DEFAULT_OWNER_ID ? 'owner' as const : 'member' as const } } : {}),
+      ...(userEnv && user ? { principal: { userId: user, role: isOwnerUserId(user) ? 'owner' as const : 'member' as const } } : {}),
       appIdentity: identity ? { uid: identity.uid, gid: identity.gid } : null,
       runtime,
       ...(preview ? { preview: true } : {}),
@@ -1645,7 +1652,7 @@ export class LifecycleEngine {
    * needs no user.
    */
   private poolHomeUser(appId: string, manifest: AppManifest): string | undefined {
-    return isUserEnvironment({ appId }) || manifest.environmentScope === 'user' ? DEFAULT_OWNER_ID : undefined;
+    return isUserEnvironment({ appId }) || manifest.environmentScope === 'user' ? ownerUserId() : undefined;
   }
   /** The home each running instance was started with (shell view; never in a public API). */
   readonly instanceHomes = new Map<string, ResolvedHome>();
@@ -1738,7 +1745,7 @@ export class LifecycleEngine {
     // com.aura.registry to pin :4090 so RegistryConfig URLs stay stable).
     const port = await this.ports.allocate(instanceId, manifest.serverPort);
     // A pool member belongs to nobody until it is claimed.
-    const owner = opts.inPool ? undefined : opts.preview?.owner ?? opts.userId ?? this.instances.get(instanceId)?.owner ?? DEFAULT_OWNER_ID;
+    const owner = opts.inPool ? undefined : opts.preview?.owner ?? opts.userId ?? this.instances.get(instanceId)?.owner ?? ownerUserId();
 
     let nonRoot: SpawnIdentity | null = null;
     let spawned = false;
@@ -1931,7 +1938,7 @@ export class LifecycleEngine {
     }
     if (!inst.inPool) throw new Error(`${inst.instanceId} was just claimed by someone else`);
     inst.inPool = false;
-    inst.owner = userId ?? DEFAULT_OWNER_ID;
+    inst.owner = userId ?? ownerUserId();
     this.savePoolIds();
     this.providers.registerInstance(inst, manifest);
     this.interfaceWriter.registerInstance(inst, manifest);
@@ -1988,7 +1995,7 @@ export class LifecycleEngine {
       // One warmed for a user is that user's only ('' = a global App Home).
       const homeUser = this.poolHomes.get(inst.instanceId);
       if (homeUser === undefined) { this.recycleStalePoolMember(inst.instanceId, 'predates App Homes'); continue; }
-      if (homeUser !== '' && homeUser !== (userId ?? DEFAULT_OWNER_ID)) continue;
+      if (homeUser !== '' && homeUser !== (userId ?? ownerUserId())) continue;
       // Finding A: never a member warmed under another identity (e.g. root inside the deploy
       // window): rejected and replaced. Unknown `want`: none is handed out, none is replaced.
       if (!this.poolMemberFits(inst, want)) {
@@ -1999,7 +2006,7 @@ export class LifecycleEngine {
       // time with this id, so renaming would break identity invariants).
       inst.inPool = false;
       // A pool member was created for nobody: it belongs to the user it is claimed for.
-      inst.owner = userId ?? DEFAULT_OWNER_ID;
+      inst.owner = userId ?? ownerUserId();
       this.savePoolIds();
       const manifest = this.registry.getById(appId);
       if (manifest) {

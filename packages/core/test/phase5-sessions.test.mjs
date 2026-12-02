@@ -38,8 +38,8 @@ const PROOT = ProotRunner.prototype.capabilities.call({});
 const CID = 'a'.repeat(64);
 
 const spec = (o = {}) => ({
-  sessionId: 's-1', instanceId: 'io.test.app-1', kind: 'user', home: { mode: 'private', hostPath: '/data/aura/home/default' },
-  uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/aura', PATH: '/aura/my-tools:/usr/bin:/bin' }, argv: ['bash', '-l'],
+  sessionId: 's-1', instanceId: 'io.test.app-1', kind: 'user', home: { mode: 'private', hostPath: '/data/aura/home/default', path: '/home/alice' },
+  uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/alice', PATH: '/aura/my-tools:/usr/bin:/bin' }, argv: ['bash', '-l'],
   tty: true, cols: 80, rows: 24, ...o,
 });
 
@@ -58,18 +58,26 @@ test('the broker: one privileged launcher container, the data volume at the shel
 
 test('enterSpec: the kernel\'s spec and the engine\'s facts only; the socket is a root tab\'s only', () => {
   const user = enterSpec(spec(), { containerId: CID, pid: 4321 });
-  assert.deepEqual(Object.keys(user).sort(), ['argv', 'container', 'env', 'gid', 'groups', 'home', 'homePath', 'kind', 'pid', 'sid', 'tty', 'uid', 'v']);
+  assert.deepEqual(Object.keys(user).sort(), ['argv', 'container', 'env', 'gid', 'groups', 'home', 'homePath', 'homeTarget', 'kind', 'pid', 'sid', 'tty', 'uid', 'v']);
   assert.equal(user.homePath, '/data/aura/home/default');
-  const smuggled = enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
-  assert.equal(smuggled.socket, undefined, 'a user session never gets the socket, whatever the spec says');
-  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
+  assert.equal(user.homeTarget, '/home/alice', 'D116: the user\'s own home path, never /home/aura');
+  // D116 §7: a spec asking the socket for anything but the `aura master` session is refused (fail closed).
+  assert.throws(() => enterSpec(spec({ dockerSocket: true }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' }), (x) => x.code === 'home-denied',
+    'a user session never gets the socket, whatever the spec says');
+  const root = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }, { dockerCli: '/data/aura/toolchain/bin/docker' });
   assert.deepEqual([root.socket, root.dockerCli], ['/var/run/docker.sock', '/data/aura/toolchain/bin/docker']);
   assert.ok(root.env.includes('PATH=/run/aura-session/bin:/aura/my-tools:/usr/bin:/bin'));
-  const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null } }), { containerId: CID, pid: 4321 });
-  assert.equal(eph.homePath, undefined);
+  const eph = enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 });
+  assert.deepEqual([eph.homePath, eph.homeTarget], [undefined, '/home/alice']);
+  // D116 (Q5): no personal home path, no session: never a /home/aura fallback.
+  for (const path of [undefined, '/home/aura/x', '/etc', '/home/A']) {
+    assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: '/data/aura/home/default', ...(path ? { path } : {}) } }), { containerId: CID, pid: 4321 }), /no personal home path/, String(path));
+  }
+  const app = enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null } }), { containerId: CID, pid: 4321 });
+  assert.equal(app.homeTarget, undefined, 'an app session keeps the App Home');
   assert.throws(() => enterSpec(spec(), { containerId: 'abc', pid: 4321 }), /full container id/);
   assert.throws(() => enterSpec(spec(), { containerId: CID, pid: 1 }), /no running init/);
-  assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: null } }), { containerId: CID, pid: 4321 }), /no Private Home/);
+  assert.throws(() => enterSpec(spec({ home: { mode: 'private', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 }), /no Private Home/);
 });
 
 // ─── the launcher (C) ─────────────────────────────────────────────────────
@@ -82,12 +90,12 @@ const helper = (() => {
 const check = (input) => spawnSync(helper, ['check', typeof input === 'string' ? input : JSON.stringify(input)], { encoding: 'utf-8' });
 
 test('the launcher compiles warning-free and accepts what enterSpec builds', () => {
-  assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '1');
+  assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '4');
   const ok = check(enterSpec(spec(), { containerId: CID, pid: 4321 }));
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible$/m,
     'a user session\'s procfs lists its own processes only: no other user\'s session (owner answer 1)');
-  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true }), { containerId: CID, pid: 4321 }));
+  const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }));
   assert.equal(root.status, 0, root.stderr);
   assert.match(root.stdout, /kind=root .* socket=1 procfs=full$/m, 'a root tab sees its own Terminal');
   const app = check(enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [] }), { containerId: CID, pid: 4321 }));
@@ -105,12 +113,19 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
     ['a user session with group 0', { ...base, groups: [1000, 0] }],
     ['the socket in a user session', { ...base, socket: '/var/run/docker.sock' }],
     ['a root tab not as 0:0', { ...base, kind: 'root', uid: 1000 }],
+    ['D116 D-2 A: a root session with a Private Home', { ...base, kind: 'root', uid: 0, gid: 0, groups: [] }],
+    ['D116 D-2 A: the master home for a user session', { ...base, home: 'master', homeTarget: '/root' }],
+    ['D116 D-2 A: a master home off /root', { ...base, kind: 'root', uid: 0, gid: 0, groups: [], home: 'master', homeTarget: '/home/alice' }],
     ['an app session with a Private Home', { ...base, kind: 'app' }],
     ['the App Home for a user', { ...base, home: 'app' }],
     ['a short container id', { ...base, container: 'abc' }],
     ['pid 1', { ...base, pid: 1 }],
     ['a relative home path', { ...base, homePath: 'home/x' }],
     ['a home path with ..', { ...base, homePath: '/data/aura/home/../../etc' }],
+    ['D116: no home target', { ...base, homeTarget: undefined }],
+    ['D116: a home target outside /home/<account>', { ...base, homeTarget: '/etc' }],
+    ['D116: a nested home target', { ...base, homeTarget: '/home/a/b' }],
+    ['D116: a home target with ..', { ...base, homeTarget: '/home/..' }],
     ['no argv', { ...base, argv: [] }],
     ['env without =', { ...base, env: ['NOPE'] }],
     ['an unknown kind', { ...base, kind: 'admin' }],
@@ -127,7 +142,7 @@ test('the launcher refuses every spec outside its rules (exit 125, nothing touch
 
 // ─── the kernel's decision ────────────────────────────────────────────────
 
-const USERS = { default: { uid: 1000, gid: 1000, account: 'alice' }, 'u-bob': { uid: 100000, gid: 100000, account: 'bob' } };
+const USERS = { default: { uid: 1000, gid: 1000, account: 'alice', homePath: '/home/alice' }, 'u-bob': { uid: 100000, gid: 100000, account: 'bob', homePath: '/home/bob' } };
 
 /**
  * sessionContext of the sessions module (stream D6; AppManager delegates to it) over fake ports:
@@ -174,6 +189,8 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
 }
 const OWNER = { user: { userId: 'default', role: 'owner' } };
 const BOB = { user: { userId: 'u-bob', role: 'member' } };
+/** The `aura master` session's grant binding (D116 D-2 A: home `master`). */
+const TAB = { target: 'com.aura.terminal-1', home: 'master', runtime: 'container', config: 'aura-master', sessionId: 's-tab' };
 
 test('private: the user\'s uid/gid and Private Home, passwd with the user and the app (D67, D70)', async () => {
   const m = manager();
@@ -181,10 +198,10 @@ test('private: the user\'s uid/gid and Private Home, passwd with the user and th
   assert.deepEqual([c.kind, c.home.mode, c.home.hostPath, c.uid, c.gid, c.groups], ['user', 'private', join(m.dataDir, 'aura/home/default'), 1000, 1000, [1000]]);
   assert.equal(statSync(c.home.hostPath).mode & 0o777, 0o700, 'created 0700 by the resolver');
   // 5-main (J + T): the user's username, as in the user's own Terminal (identityAccountName).
-  assert.match(c.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/aura:\/bin\/bash$/m);
+  assert.match(c.passwd, /^alice:x:1000:1000:AuraOS user:\/home\/alice:\/bin\/bash$/m);
   assert.match(c.passwd, /^app-inst1:x:200001:200001:AuraOS app:\/home\/aura:\/bin\/bash$/m);
   assert.ok(!/^node:/m.test(c.passwd), 'the owner\'s uid 1000 replaces the image\'s node');
-  assert.deepEqual([c.env.HOME, c.env.USER, c.env.TMPDIR], ['/home/aura', 'alice', '/run/aura-session']);
+  assert.deepEqual([c.env.HOME, c.env.USER, c.home.path, c.env.TMPDIR, c.env.XDG_RUNTIME_DIR], ['/home/alice', 'alice', '/home/alice', '/run/aura-session', '/run/aura-session'], 'D116 Q8: the session\'s own runtime dir');
   assert.equal(c.dockerSocket, undefined);
   const e = await m.ctx('ephemeral', OWNER);
   assert.deepEqual([e.kind, e.home.mode, e.home.hostPath, e.uid], ['user', 'ephemeral', null, 1000]);
@@ -312,17 +329,27 @@ test('the instance itself: the app identity only; never a Private Home', async (
   await assert.rejects(m.ctx('private', {}), (e) => e.reason === 'not-authorized');
 });
 
-test('J.6: a root tab only in the user\'s own Terminal instance, with the socket and their Private Home', async () => {
-  await assert.rejects(manager().ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'not a Terminal');
-  await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: true }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
+test('J.6 + D116 D-2 A: a master root session only in the user\'s own Terminal instance, with the socket and the master home at /root, never a Private Home', async () => {
+  await assert.rejects(manager().ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'not a Terminal');
+  await assert.rejects(manager({ appId: 'com.aura.terminal', owner: 'u-bob', runAs: 'root' }).ctx('private', { ...OWNER, root: TAB }), (e) => e.reason === 'not-authorized', 'another user\'s Terminal');
   const m = manager({ appId: 'com.aura.terminal', runAs: 'root' });
-  const c = await m.ctx('private', { ...OWNER, root: true });
-  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.hostPath], ['root', 0, 0, true, join(m.dataDir, 'aura/home/default')]);
+  const c = await m.ctx('private', { ...OWNER, root: TAB });
+  assert.deepEqual([c.kind, c.uid, c.gid, c.dockerSocket, c.home.mode, c.home.hostPath, c.home.path, c.env.HOME],
+    ['root', 0, 0, true, 'master', join(m.dataDir, 'aura/home/master'), '/root', '/root']);
+});
+
+test('D116 D-2 A: the helper input of a master session: the master home at /root, a root session only', () => {
+  const master = { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' };
+  const e = enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: master }), { containerId: CID, pid: 4321 });
+  assert.deepEqual([e.home, e.homePath, e.homeTarget, e.socket], ['master', '/data/aura/home/master', '/root', '/var/run/docker.sock']);
+  assert.throws(() => enterSpec(spec({ home: master }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied', 'a user session never gets the master home');
+  assert.throws(() => enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], home: { ...master, path: '/home/alice' } }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied');
+  assert.throws(() => enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], home: { ...master, hostPath: null } }), { containerId: CID, pid: 4321 }), (x) => x.code === 'home-denied');
 });
 
 // ─── J.7 ──────────────────────────────────────────────────────────────────
 
-test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump -m` in a root tab', () => {
+test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `aura exec master` (host operator)', () => {
   assert.equal(toolsGrant(['*'], 'docker'), false);
   assert.equal(toolsGrant(['#'], 'docker'), false);
   assert.equal(toolsGrant(['*'], 'git'), true);
@@ -341,31 +368,37 @@ test('J.7: `*` and `#` never grant docker; the CLI spawns docker only for `jump 
     }
   };
   walk(cli);
-  // jump -m (enterMasterContainer) and `aura exec master` (D121 OQ-7, the one master resolver): both host-operator
-  // paths into the master, both refuse without the Docker socket. Nothing else in the CLI spawns docker.
-  hits.sort();
-  assert.equal(hits.length, 2, hits.join(', '));
-  assert.match(hits[0], /^commands\/jump\.ts:/, 'enterMasterContainer, which refuses without the socket');
-  assert.match(hits[1], /^lib\/master-exec\.ts:/, 'execInMaster, which refuses without the socket');
+  // `aura exec master` (D121 OQ-7, the one master resolver) is the only host-operator path into the master and
+  // refuses without the Docker socket. D116 §2.5: `aura jump -m` is a kernel root session now (no docker).
+  assert.equal(hits.length, 1, hits.join(', '));
+  assert.match(hits[0], /^lib\/master-exec\.ts:/, 'execInMaster, which refuses without the socket');
   assert.ok(!readFileSync(join(cli, 'lib', 'exec-client.ts'), 'utf-8').includes('AURA_EXEC_VIA'));
 });
 
 // ─── J.6 root grants ──────────────────────────────────────────────────────
 
-test('J.6: a root grant is single use, bound to its user and instance, and expires', async () => {
+test('J.6 / D116 §3: a root grant is single use, bound to its user, target, HOME and session, and expires', async () => {
   const { RootGrants, isRootGrantToken } = await import('../dist/sessions/rootTabs.js');
   let now = 1_000;
   const g = new RootGrants(() => now);
-  const a = g.issue('default', 'com.aura.terminal-1');
+  const bind = (target = 'com.aura.terminal-1', home = 'master') => ({ target, home, runtime: 'container', config: 'c1' });
+  const a = g.issue('default', bind());
   assert.ok(isRootGrantToken(a.grant));
-  assert.equal(g.consume(a.grant, 'u-bob', 'com.aura.terminal-1'), false, 'another user');
-  const b = g.issue('default', 'com.aura.terminal-1');
-  assert.equal(g.consume(b.grant, 'default', 'com.aura.terminal-2'), false, 'another instance');
-  const c = g.issue('default', 'com.aura.terminal-1');
-  assert.equal(g.consume(c.grant, 'default', 'com.aura.terminal-1'), true);
-  assert.equal(g.consume(c.grant, 'default', 'com.aura.terminal-1'), false, 'used once');
-  const d = g.issue('default', 'com.aura.terminal-1');
+  assert.match(a.sessionId, /^[0-9a-f-]{36}$/, 'the session id is generated before approval');
+  assert.equal(g.consume(a.grant, 'u-bob', 'com.aura.terminal-1', 'master'), null, 'another user');
+  assert.equal(g.consume(a.grant, 'default', 'com.aura.terminal-1', 'master'), null, 'a refused presentation spends it (replay)');
+  const b = g.issue('default', bind());
+  assert.equal(g.consume(b.grant, 'default', 'com.aura.terminal-2', 'master'), null, 'another target');
+  const h = g.issue('default', bind('master', 'root'));
+  assert.equal(g.consume(h.grant, 'default', 'master', 'private'), null, 'another HOME');
+  const c = g.issue('default', bind('master', 'private'));
+  const got = g.consume(c.grant, 'default', 'master', 'private');
+  assert.deepEqual(got, { target: 'master', home: 'private', runtime: 'container', config: 'c1', sessionId: c.sessionId });
+  assert.equal(g.consume(c.grant, 'default', 'master', 'private'), null, 'used once');
+  const e = g.issue('default', bind('master', 'private'));
+  assert.notEqual(e.sessionId, c.sessionId, 'each grant is a new session');
+  const d = g.issue('default', bind());
   now += 2 * 60_000 + 1;
-  assert.equal(g.consume(d.grant, 'default', 'com.aura.terminal-1'), false, 'expired');
-  assert.equal(g.consume('short', 'default', 'com.aura.terminal-1'), false);
+  assert.equal(g.consume(d.grant, 'default', 'com.aura.terminal-1', 'master'), null, 'expired');
+  assert.equal(g.consume('short', 'default', 'com.aura.terminal-1', 'master'), null);
 });

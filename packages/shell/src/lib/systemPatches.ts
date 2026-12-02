@@ -111,13 +111,13 @@ export function availability(deps: SystemPatchDeps): { ok: true; release: Releas
 
 /** The owner, for drafting (no approval, D68): a login of the owner, the owner's Terminal, the host operator. */
 function ownerOf(p: CallerPrincipal): { userId: string; instanceId?: string } | null {
-  if (p.kind === 'operator') return { userId: core.DEFAULT_OWNER_ID };
+  if (p.kind === 'operator') return { userId: core.ownerUserId() };
   if (core.isForeignPrincipal(p as { systemId?: unknown })) return null;
   if (p.kind === 'user') return p.role === 'owner' ? { userId: p.userId } : null;
   if (p.kind === 'instance') {
     if (p.sidecar) return null;
-    const userId = p.userId ?? core.DEFAULT_OWNER_ID;
-    return userId === core.DEFAULT_OWNER_ID ? { userId, instanceId: p.instanceId } : null;
+    const userId = p.userId ?? core.ownerUserId();
+    return core.isOwnerUserId(userId) ? { userId, instanceId: p.instanceId } : null;
   }
   return null;
 }

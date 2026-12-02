@@ -5,7 +5,7 @@ import {
   applyManifestOverlay, closestName, closestPermission, editManifestOverlay, isKnownPermission, listToolchainBinaries, namedTools,
   readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit,
 } from '@aura/core';
-import { liveCapabilityDeps, resolveRegistry } from '../../../lib/capabilities.ts';
+import { appInstallHomes, liveCapabilityDeps, placeGrantedCapabilities, resolveRegistry } from '../../../lib/capabilities.ts';
 import { auditOwner, manifestEditLevel, ownerAction } from '../../../lib/approvals/admin.ts';
 
 /**
@@ -273,8 +273,13 @@ export const POST: APIRoute = async (ctx) => {
       // but leaves every projection derived from it (intents, keymaps,
       // interfaces) stale until a restart.
       mgr.reloadManifest(appId);
+      // D116 Q9: a newly granted capability that installs into a home (~/.aura) fills this app's App Home,
+      // as the App Home's identity (never the owner's Private Home). The grant stands if placing fails.
+      const placement = await placeGrantedCapabilities(appId, tools, nextTools, { ...liveCapabilityDeps(), homes: () => appInstallHomes(appId, mgr) })
+        .catch((err: Error) => ({ placed: [], failed: [{ name: '*', error: err.message }] }));
       const refreshed = mgr.refreshInstanceTools(appId);
-      return json({ ok: true, appId, action, tool, changed, tools: nextTools, refreshed });
+      return json({ ok: true, appId, action, tool, changed, tools: nextTools, refreshed,
+        ...(placement.placed.length ? { placedInAppHome: placement.placed } : {}), ...(placement.failed.length ? { placementFailed: placement.failed } : {}) });
     } catch (err) {
       // Edit succeeded; only the live refresh failed. Tell the caller so
       // they can warn the user instead of pretending it worked end-to-end.

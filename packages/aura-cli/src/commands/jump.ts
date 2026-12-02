@@ -1,16 +1,16 @@
 import type { Command } from 'commander';
 import { stdin, stdout, env as procEnv } from 'node:process';
-import { spawn } from 'node:child_process';
 import { moveCursor, clearScreenDown } from 'node:readline';
 import { api } from '../lib/client.js';
-import { color, fail, info, ok, warn } from '../lib/format.js';
-import { existsSync } from 'node:fs';
-import { enterSandbox, enterSidecar, parseHomeMode, setTerminalHost, callerHostLabel } from '../lib/enter-sandbox.js';
+import { color, fail, info, warn } from '../lib/format.js';
+import { APP_CREDENTIALS_NOTICE, enterSandbox, enterSidecar, parseHomeMode, setTerminalHost, callerHostLabel } from '../lib/enter-sandbox.js';
 import type { HomeMode } from '../lib/exec-client.js';
 import { resolveInstance, resolveSessionTarget, resolveSidecar } from '../lib/resolve.js';
 import { sidecarId } from '../lib/resources.js';
 import { truncateAnsi } from '../lib/tui.js';
 import { jumpWorkspace } from '../lib/jump-workspace.js';
+import { MASTER_TARGET, jumpPlan, type NetworkMode } from '../lib/jump-plan.js';
+import { runSession } from '../lib/exec-client.js';
 
 interface InstanceLite {
   instanceId: string;
@@ -65,36 +65,52 @@ export function registerJump(program: Command): void {
     .command('jump [target]')
     .alias('j')
     .summary('Jump into a running app or one of its sidecars (picker without a target).')
-    .description('Open a session inside a running app\'s real environment in this terminal (D74). Your home there is --home private (default: your Private Home, as your user), app (the app\'s App Home, as the app\'s identity) or ephemeral (an empty home, gone on exit). Without a target: interactive picker. With a target (app id or instance id): straight in; add --sidecar to enter one of its sidecars (owner only, the image\'s user).')
+    .description('Open a session inside a running app\'s real environment in this terminal (D74). Your home there is --home private (default: your Private Home, as your user), app (the app\'s App Home, as the app\'s identity) or ephemeral (an empty home, gone on exit). Without a target: interactive picker. With a target (app id, instance id, or `master`: the owner\'s own isolated session on the master): straight in; add --sidecar to enter one of its sidecars (owner only, the image\'s user). --root runs as Linux root inside the target after a fresh password approval (your Private Home idmapped, or /root with --root-home); never the Docker socket, never detachable.')
     .option('-s, --sidecar <id>', 'Enter this sidecar of the target instead (IDs: aura get inst <id> sidecars)')
     .option('--home <mode>', 'private (default) | app | ephemeral')
+    .option('-d, --detach',  'A session that outlives this terminal (D116): Ctrl-P Ctrl-Q detaches; aura session ls|attach|end')
     .option('--no-services', 'Picker: hide services, show only user apps')
     .option('--no-apps',     'Picker: hide apps, show only services')
-    .option('-m, --master',  'Skip the picker and jump straight into the aura-shell master container')
+    .option('--root',        'As Linux root inside the target (D116; fresh approval with your password): your Private Home, idmapped')
+    .option('--root-home',   'With --root: HOME /root instead (your Private Home is not mounted)')
+    .option('-m, --master',  'Legacy: = aura jump master --root --root-home (through the kernel, fresh approval)')
+    .option('--network <mode>', 'Master only: outbound (default) | none (isolated) | host (refused until secured)')
     .addHelpText('after', `
 Examples:
   aura jump                                   # picker
   aura jump com.aura.counter                  # app id (one running instance) or instance id
   aura jump io.lakner.improvementboard --home app   # the app's App Home, as the app (e.g. a login)
   aura jump some.untrusted.app --home ephemeral
+  aura jump io.lakner.hermes --detach            # outlives this terminal: aura session ls|attach|end
   aura jump io.lakner.hermes --sidecar runtime
   aura jump --sidecar db                      # a sidecar of the app you are in ($APP_INSTANCE_ID)
-  aura jump -m                                # master container (an \`aura root\` tab or the host only)
+  aura jump master                            # the master, as you, with your Private Home (owner only)
+  aura jump com.aura.counter --root           # root inside the app, your Private Home (idmapped); password approval
+  aura jump master --root --root-home         # root on the master, HOME /root; password approval
+  aura jump -m                                # = aura jump master --root --root-home
+  aura jump -m --network none                 # the same, isolated (no network)
+  (the Docker socket: only \`aura master\`; host operator: \`aura exec master -- <cmd>\`)
 `)
-    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string }) => {
+    .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; detach?: boolean; root?: boolean; rootHome?: boolean; network?: string }) => {
       const home = parseHomeMode(opts.home);
-      if (home && opts.sidecar) fail('--home does not apply to a sidecar: a sidecar session has the image\'s own user and home');
+      const plan = jumpPlan(target, { ...(home ? { home } : {}), ...(opts.sidecar ? { sidecar: opts.sidecar } : {}), detach: !!opts.detach, master: !!opts.master, root: !!opts.root, rootHome: !!opts.rootHome, ...(opts.network ? { network: opts.network } : {}) });
+      if ('error' in plan) fail(plan.error);
       if (!stdin.isTTY || !stdout.isTTY) {
         fail('aura jump needs a TTY (you piped/redirected stdio). For a one-off command use `aura exec inst <id> [-c <sidecar>] -- <cmd>`.');
       }
-      if (opts.master) { enterMasterContainer(); return; }
-      if (target || opts.sidecar) { await jumpDirect(target, opts.sidecar, home); return; }
+      if (plan.kind === 'sidecar') { await jumpDirect(plan.target, plan.sidecar, undefined, false); return; }
+      if (plan.kind === 'session') {
+        if (plan.root) { await jumpRoot(plan.target, plan.root, plan.network); return; }
+        if (plan.target === MASTER_TARGET) { enterMaster(plan.network); return; }
+        await jumpDirect(plan.target, undefined, plan.home, plan.detach);
+        return;
+      }
       const instanceTargets = await collectTargets(opts.apps !== false, opts.services !== false);
       // Master is always offered (unless we're already inside it) — it's a
       // useful escape hatch even when no apps are running, so we don't
       // honour --no-apps / --no-services for it.
       const targets: JumpTarget[] = [];
-      if (!isInsideMaster() && hasDockerSocket()) targets.push({ kind: 'master', appName: 'MASTER', state: 'shell' });
+      if (!isInsideMaster()) targets.push({ kind: 'master', appName: 'MASTER', state: 'shell' });
       targets.push(...instanceTargets);
       if (targets.length === 0) {
         info('No running instances to jump into. Launch an app first.');
@@ -102,18 +118,53 @@ Examples:
       }
       const pick = await pickInteractively(targets);
       if (!pick) { info('jump cancelled'); return; }
-      if (pick.kind === 'master') { enterMasterContainer(); return; }
-      await jumpInto(pick.instanceId, pick.appId, home);
+      if (pick.kind === 'master') { enterMaster(undefined); return; }
+      await jumpInto(pick.instanceId, pick.appId, home, plan.detach);
     });
 }
 
+/**
+ * D116 §2.2: your session on the master (owner only in the alpha): your identity and Private Home, in a
+ * namespace of its own (the data dir, secrets and socket masked, /workspace read-only, no network).
+ */
+function enterMaster(network: NetworkMode | undefined): void {
+  info(`entering the ${color.bold('master')} as you (home: private; /data, secrets and the socket hidden, /workspace read-only; network: ${network ?? 'outbound'})`);
+  const restore = callerHostLabel();
+  setTerminalHost('MASTER');
+  void runSession({ instanceId: MASTER_TARGET, kind: 'jump', tty: true, home: 'private', ...(network ? { network } : {}) }).then((s) => {
+    setTerminalHost(restore);
+    if (!s.opened) fail(`master session refused: ${s.reason}`);
+    process.exit(s.code ?? 1);
+  });
+}
+
+/**
+ * D116 §2.3/§2.4: a root session in the target, after a fresh approval bound to target, HOME, runtime and this
+ * session (POST /api/sessions/root). Never the Docker socket, never detachable. A runtime that can't do it
+ * refuses before anything is asked (§4.1), and nothing falls back to a user session.
+ */
+async function jumpRoot(target: string, home: 'private' | 'root', network: NetworkMode | undefined): Promise<void> {
+  const instanceId = target === MASTER_TARGET ? MASTER_TARGET : (await resolveSessionTarget(target)).instanceId;
+  const r = await api.post<{ grant?: string; error?: string; message?: string; hint?: string }>('/api/sessions/root', { target: instanceId, home, ...(network ? { network } : {}) })
+    .catch((err: Error) => ({ error: 'refused', message: err.message }) as { grant?: string; error?: string; message?: string; hint?: string });
+  if (!r.grant) fail(`${r.message ?? r.error ?? 'refused'}${r.hint ? `\n${r.hint}` : ''}`);
+  warn(`${color.bold('ROOT')} in ${instanceId}, HOME ${home === 'root' ? '/root (your Private Home is not mounted)' : 'your Private Home (idmapped)'}; no Docker socket. \`exit\` ends it.`);
+  if (instanceId !== MASTER_TARGET) warn(APP_CREDENTIALS_NOTICE);
+  const restore = callerHostLabel();
+  setTerminalHost(`ROOT ${instanceId}`);
+  const s = await runSession({ instanceId, kind: 'jump', tty: true, home, root: r.grant!, ...(network ? { network } : {}) });
+  setTerminalHost(restore);
+  if (!s.opened) fail(`root session refused: ${s.reason}`);
+  process.exit(s.code ?? 1);
+}
+
 /** The session into an instance, landing in the app's workspace when it has one. */
-async function jumpInto(instanceId: string, appId: string, home: HomeMode | undefined): Promise<void> {
+async function jumpInto(instanceId: string, appId: string, home: HomeMode | undefined, detach = false): Promise<void> {
   // The listing is the owner's; a member jumps without the workspace hint (the bridge authorizes the session).
   const apps = await api.get<Array<{ manifest: { id: string; metadata?: Record<string, unknown> } }>>('/api/apps').catch(() => []);
   const app = apps.find(a => a.manifest.id === appId);
   const startDir = app && jumpWorkspace(app.manifest);
-  enterSandbox(instanceId, appId, { ...(startDir ? { startDir } : {}), ...(home ? { home } : {}) });
+  enterSandbox(instanceId, appId, { ...(startDir ? { startDir } : {}), ...(home ? { home } : {}), ...(detach ? { detach } : {}) });
 }
 
 /**
@@ -121,7 +172,7 @@ async function jumpInto(instanceId: string, appId: string, home: HomeMode | unde
  * id, or an app id with exactly one running instance (lib/resolve.ts). With
  * only --sidecar, the sidecar belongs to the app the caller is in.
  */
-async function jumpDirect(target: string | undefined, sidecar: string | undefined, home: HomeMode | undefined): Promise<void> {
+async function jumpDirect(target: string | undefined, sidecar: string | undefined, home: HomeMode | undefined, detach = false): Promise<void> {
   const token = target ?? procEnv['APP_INSTANCE_ID'];
   if (!token) fail('aura jump --sidecar <id> needs a target outside an app: aura jump <app|instance> --sidecar <id>');
   const inst = sidecar ? await resolveInstance(token) : await resolveSessionTarget(token);
@@ -130,54 +181,7 @@ async function jumpDirect(target: string | undefined, sidecar: string | undefine
     enterSidecar(inst.instanceId, sc.service || sc.id, `${inst.instanceId}/${sidecarId(sc)}`);
     return;
   }
-  await jumpInto(inst.instanceId, inst.appId, home);
-}
-
-/** The Docker socket is here: an `aura root` tab (J.6) or the host. Nowhere else since stream J. */
-function hasDockerSocket(): boolean {
-  return existsSync('/var/run/docker.sock');
-}
-
-/** `docker exec -it aura-shell bash`: only where the socket is (an `aura root`
- *  tab or the host), with the same TUI env passthrough as a jump so
- *  claude/htop/vim render with the rich UI inside the master shell too. */
-function enterMasterContainer(): void {
-  if (!hasDockerSocket()) fail('aura jump -m needs the Docker socket: run it in an `aura root` tab, or on the host');
-  const passthrough: Record<string, string> = {
-    TERM:      procEnv['TERM']      ?? 'xterm-256color',
-    COLORTERM: procEnv['COLORTERM'] ?? 'truecolor',
-    LANG:      procEnv['LANG']      ?? 'C.UTF-8',
-    LC_ALL:    procEnv['LC_ALL']    ?? 'C.UTF-8',
-  };
-  const envFlags: string[] = [];
-  for (const [k, v] of Object.entries(passthrough)) envFlags.push('-e', `${k}=${v}`);
-  const args = ['exec', '-it', ...envFlags, MASTER_CONTAINER, 'bash', '-i'];
-  // Loud, multi-line banner — the master shell is the AuraOS process itself
-  // (PID 1 in aura-shell). Filesystem edits hit /workspace, /os, and /data
-  // directly; misbehaving processes can wedge the shell, the AppManager,
-  // or every running sandbox at once. App containers are throwaway; this
-  // one is not.
-  warn(`${color.bold('CAUTION')} — entering ${color.bold(MASTER_CONTAINER)} (master container)`);
-  warn(`Changes here run inside the live AuraOS shell process. Editing /workspace,`);
-  warn(`/os, /data, or killing the wrong process can break the entire OS. Prefer`);
-  warn(`an app sandbox unless you know exactly what you're touching.`);
-  info(`entering master container ${color.bold(MASTER_CONTAINER)}`);
-  // Update the Terminal's host indicator to the master host, restore on exit.
-  const restoreHost = callerHostLabel();
-  setTerminalHost(MASTER_CONTAINER);
-  const child = spawn('docker', args, { stdio: 'inherit' });
-  // docker reads the TTY size once at attach: nudge it so the remote pty gets ours.
-  child.once('spawn', () => { for (const ms of [120, 600, 2000]) setTimeout(() => { try { child.kill('SIGWINCH'); } catch { /* exited */ } }, ms); });
-  const onWinch = () => { try { child.kill('SIGWINCH'); } catch { /* exited */ } };
-  process.on('SIGWINCH', onWinch);
-  child.on('exit', () => process.removeListener('SIGWINCH', onWinch));
-  child.on('exit', (code) => {
-    setTerminalHost(restoreHost);
-    ok(`shell exited (code ${code ?? 0})`); process.exit(code ?? 0);
-  });
-  child.on('error', (err) => fail(
-    `docker exec failed: ${err.message}`
-  ));
+  await jumpInto(inst.instanceId, inst.appId, home, detach);
 }
 
 async function collectTargets(showApps: boolean, showServices: boolean): Promise<Extract<JumpTarget, { kind: 'instance' }>[]> {

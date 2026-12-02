@@ -117,6 +117,11 @@ export interface SecurityOption {
   scopes?: readonly SecurityScope[];
   /** D117 (Q11), RESERVED: typed `never` in the alpha; a reader that meets an unknown lock treats the entry as locked. */
   lockedBy?: never;
+  /**
+   * `policy` options set per user too (D116 WP-S S4): the record may also hold `<id>@<userId>`, which wins
+   * over `<id>` for that user (`securityPolicyValueFor`). Set with `aura admin security set <id>@<userId> <value>`.
+   */
+  perUser?: true;
   /** A change takes effect only after `aura restart os`. */
   restartRequired: boolean;
   /**
@@ -168,6 +173,10 @@ export const DEVELOPER_MODE_KEEPS: readonly string[] = Object.freeze([
 export const ACCESS_ENFORCE_OPTION = 'access-enforce';
 
 export { CONTEXT_PROTECTED_KEYS_INVARIANT, CONTEXT_PROTECTED_KEYS, isProtectedContextKey } from './contracts.js';
+/** D116 WP-S (owner S4, S5): detachable sessions. */
+export const SESSION_DETACH_TTL = 'session-detach-ttl';
+export const SESSION_DETACH_MAX = 'session-detach-max';
+export const SESSION_DETACH_RING = 'session-detach-ring';
 
 /** The host switch behind the proot runtime (`AURA_USE_PROOT`, D92). */
 export const PROOT_HOST = 'proot-host';
@@ -432,13 +441,49 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     id: 'aura-root',
     class: 'control', decisions: ['D55', 'D117'], order: ['enabled', 'disabled'], secure: 'disabled', failClosed: 'disabled',
     openByDecision: { decision: 'D55', reason: 'In-OS break glass with a password approval, a banner and audit; recovery otherwise needs the host operator.' },
-    weakens: 'The owner can open a root tab with the Docker socket after a password approval.',
-    title: 'Root tab (`aura root`)',
-    description: 'enabled (default): the owner can open a dedicated root tab (`aura root` in their own Terminal) with the '
-      + 'Docker socket in that tab\'s session only, after a password approval, audited. disabled: `aura root` is refused '
-      + '(a Zero Trust installation turns it off); a tab already open stays until it ends (`aura root end`).',
+    weakens: 'The owner can open a master root session with the Docker socket, or a root jump into an app, after a password approval.',
+    title: 'Root sessions (`aura master`, alias `aura root`; `aura jump --root`)',
+    description: 'enabled (default): the owner can open a master root session (`aura master`, its deprecated alias `aura root`, '
+      + 'in their own Terminal): root, HOME /root on the master operator home, no Private Home, the Docker socket in that '
+      + 'session only; and root jumps (`aura jump <target> --root [--root-home]`, `aura jump -m`; D116): root inside the target, '
+      + 'never the socket; each after a password approval, audited. It is the `root-option-enabled` prerequisite of the ARI '
+      + 'feature sessions.identity.root. disabled: all of them are refused (a Zero Trust installation turns it off; recovery '
+      + 'is `docker exec` on the host); a session already open stays until it ends (`aura master end`).',
     type: 'enum', values: ['enabled', 'disabled'], default: 'enabled', source: 'policy',
     restartRequired: false, change: 'fresh', since: '2026-11-26', phase: '5 (D55, P5-4)',
+  },
+  {
+    id: SESSION_DETACH_TTL,
+    class: 'control', decisions: ['D116'], order: ['unlimited', '30d', '7d', '24h', '8h', '1h'], secure: '24h', failClosed: '24h',
+    weakens: 'A detached session with no client attached keeps its processes running longer (unlimited: until it exits or is ended).',
+    title: 'Detached session idle time',
+    description: 'How long a detachable session (`aura jump --detach`) keeps running with no client attached before it '
+      + 'is ended with every process in it (reason ttl). 24h (default); unlimited keeps it until it exits, is ended, '
+      + 'or its app, the session broker or the host stops (long-running agent work). Per user: '
+      + '`aura admin security set session-detach-ttl@<userId> unlimited` overrides it for that user only. It never lifts '
+      + 'the session-count limit or the output buffer. Root sessions are never detachable.',
+    type: 'enum', values: ['1h', '8h', '24h', '7d', '30d', 'unlimited'], default: '24h', source: 'policy', perUser: true,
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S4)',
+  },
+  {
+    id: SESSION_DETACH_MAX,
+    class: 'control', decisions: ['D116'], order: ['64', '32', '16', '8', '4', '1'], secure: '16', failClosed: '16',
+    weakens: 'One user may keep more detachable sessions (and their processes) open at the same time.',
+    title: 'Detachable sessions per user',
+    description: 'How many detachable sessions one user may have open at the same time (attached or not); one more is '
+      + 'refused (session-limit) until one ends. 16 (default). Enforced atomically, whatever the idle time.',
+    type: 'enum', values: ['1', '4', '8', '16', '32', '64'], default: '16', source: 'policy',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S5)',
+  },
+  {
+    id: SESSION_DETACH_RING,
+    class: 'control', decisions: ['D116'], order: ['4m', '1m', '256k', '64k'], secure: '256k', failClosed: '256k',
+    weakens: 'More of a detached session\'s output is held in the session broker\'s memory.',
+    title: 'Detached session output buffer',
+    description: 'How much of a detached session\'s output is kept for the next attach; older output is dropped and the '
+      + 'attaching client is told how much. 256k (default). Full history needs tmux inside the session.',
+    type: 'enum', values: ['64k', '256k', '1m', '4m'], default: '256k', source: 'policy',
+    restartRequired: false, change: 'fresh', since: '2026-11-30', phase: 'D116 WP-S (S5)',
   },
   {
     id: UPDATE_CHANNEL,
@@ -771,7 +816,16 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
 ].map((o) => Object.freeze(o as SecurityOption)));
 
-export const securityOption = (id: string): SecurityOption | undefined => SECURITY_OPTIONS.find((o) => o.id === id);
+/** A user id as a per-user policy key names it (`<id>@<userId>`). */
+const PER_USER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** An option by id; `<id>@<userId>` names a `perUser` option's value for one user. */
+export const securityOption = (id: string): SecurityOption | undefined => {
+  const at = id.indexOf('@');
+  if (at < 0) return SECURITY_OPTIONS.find((o) => o.id === id);
+  const base = SECURITY_OPTIONS.find((o) => o.id === id.slice(0, at));
+  return base?.perUser && PER_USER_ID.test(id.slice(at + 1)) ? base : undefined;
+};
 
 /** D117: stable control ids (`deploy.*`, `inv.*`, `<domain>.*`; the existing unprefixed ids stay). */
 export const SECURITY_CONTROL_ID = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/;
@@ -994,6 +1048,18 @@ function stricterOnly(
   if (!values.includes(v)) return { ...base, invalidEnv: true, envIgnored: true };
   if (values.indexOf(v) > values.indexOf(base.value as string)) return { ...o, value: v, effectiveSource: `env ${o.env}`, writable };
   return values.indexOf(v) < values.indexOf(base.value as string) ? { ...base, envIgnored: true } : base;
+}
+
+/** A `perUser` option's value for one user: their own `<id>@<userId>` if set and valid, else the option's value. */
+export function securityPolicyValueFor(
+  policy: SecurityPolicy, id: string, userId: string | undefined, env: Record<string, string | undefined> = process.env,
+): SecurityOptionValue {
+  const option = securityOption(id);
+  if (option?.perUser && userId) {
+    const own = parseOptionValue(option, policy[`${id}@${userId}`]);
+    if (own !== undefined) return own;
+  }
+  return securityPolicyValue(policy, id, env);
 }
 
 /** The effective value of one `policy` option (a host variable wins; `envStricterOnly`: only when stricter). */

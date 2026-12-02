@@ -40,7 +40,8 @@ import type {
 import { OsEventBus, type OsEvents } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
 import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
-import { getAuthServices, retireSharedAdminCredential } from '../auth/services.js';
+import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
+import { ownerUserId } from '../auth/owner.js';
 import { getAppHostServices } from '../app-hosts/services.js';
 import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
 import { rekeyExecutionSeal } from '../security/installationSeal.js';
@@ -53,7 +54,6 @@ import { keymapRegistry } from '../keymap/index.js';
 import { createFlightTracker } from '../flight/index.js';
 import { DEFAULT_WORKSPACE_STATE } from '../types/workspace.js';
 import { migrateUserData } from '../users/userData.js';
-import { DEFAULT_OWNER_ID } from '../auth/identityContracts.js';
 import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
@@ -68,6 +68,8 @@ import { ClientSessionStore } from '../auth/ClientSessions.js';
 import { ApiKeyStore } from '../auth/ApiKeyStore.js';
 import { removeSetupTickets } from '../auth/setupTickets.js';
 import { ValkeyApprovalStore } from '../approvals/ValkeyApprovalStore.js';
+import { AdminAudit } from '../auth/AdminAudit.js';
+import { runUserIdMigrationAtBoot, userIdMigrationReidentifyRefusal } from '../auth/userIdMigration.js';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
 import { RuntimeRegistry } from '../runtimes/registry.js';
@@ -241,6 +243,28 @@ async function runHook(state: SystemState, hook: BootHook): Promise<void> {
   save(state);
 }
 
+/**
+ * D116 M2: resumes an unfinished user-id migration journal or runs the one the owner armed, before
+ * anything reads the owner's id (auth/userIdMigration.ts). Its own stores on the shared connection, so
+ * no composed service's boot work (`migrateIdentityRecords`) races it. Never blocks the boot.
+ */
+async function userIdMigrationStep(state: SystemState): Promise<void> {
+  const redis = () => defaultRedis();
+  const identityKeyFile = defaultIdentityKeyFile(state.opts.dataDir);
+  const r = await runUserIdMigrationAtBoot({
+    dataDir: state.opts.dataDir, redis,
+    users: new ValkeyUserStore({ identityKeyFile, redis }),
+    loginSessions: new LoginSessionStore({ identityKeyFile, redis }),
+    clientSessions: new ClientSessionStore({ redis }),
+    approvals: new ValkeyApprovalStore({ redis }),
+    audit: new AdminAudit(redis),
+  });
+  if (r.ran === 'none') return;
+  state.status.userIdMigration = { ...r, at: now() };
+  save(state);
+  (r.ran === 'failed' ? console.warn : console.log)(`[boot] D116 user-id migration: ${r.ran}${r.journal ? ` (${r.journal})` : ''}${r.error ? `: ${r.error}` : ''}`);
+}
+
 /** Steps 1–5; `first: false` is the soft restart (identity, KV and seeds are already up). */
 async function bootKernel(state: SystemState, { first }: { first: boolean }): Promise<void> {
   const { dataDir } = state.opts;
@@ -269,6 +293,11 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
       finally { await kv.close().catch(() => undefined); }
     } catch { /* treat as an existing install */ }
     st.kv.version = await valkeyVersion();
+    // D116 M1: the owner's id from the sealed owner index (written once: an existing owner keeps its id, a fresh
+    // installation reserves a UUIDv7 for its owner setup), before anything places or spawns the owner's state.
+    await userIdMigrationStep(state);
+    try { await loadOwnerId(getAuthServices()); }
+    catch (err) { console.warn(`[boot] the owner index could not be loaded: ${(err as Error).message}`); }
     await bootstrapKv({
       dataDir,
       deps: {
@@ -278,7 +307,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
           colorMode: ThemeManager.DEFAULT_COLOR_MODE,
         },
         workspaces: DEFAULT_WORKSPACE_STATE,
-        migrateUserData: (kv, dir) => migrateUserData(kv as never, { ownerId: DEFAULT_OWNER_ID, dataDir: dir }),
+        migrateUserData: (kv, dir) => migrateUserData(kv as never, { ownerId: ownerUserId(), dataDir: dir }),
       },
     });
     // D94: the install seed (policy, O2) and the bootstrap credentials (O3) into their stores; never blocks boot.
@@ -317,6 +346,13 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     catch (err) { console.warn(`[boot] context materialize failed: ${(err as Error).message}`); }
     try { await new VolumeStore(dataDir).ensureAll(); }
     catch (err) { console.warn(`[boot] context volumes ensure failed: ${(err as Error).message}`); }
+  }
+
+  if (!first) {
+    // Soft restart: an owner-armed user-id migration (D116 M2) runs here, every instance already stopped.
+    await userIdMigrationStep(state);
+    try { await loadOwnerId(getAuthServices()); }
+    catch (err) { console.warn(`[boot] the owner index could not be loaded: ${(err as Error).message}`); }
   }
 
   // 5. The app manager. R1: the Interface Registry first (the manager reads it as
@@ -527,12 +563,16 @@ const parkedKvDirs = (dataDir: string): string[] => {
  * old files only after the KV work is saved, so a run that stops half way is
  * simply run again. Refused, before anything changes, when the master key
  * comes from `AURA_CONTEXT_KEY` (the operator's key, not this system's to
- * rotate). Passwords stay: the copy's accounts sign in as before.
+ * rotate), and while the owner's user-id migration (D116 M2) is armed or
+ * not finalized (the ordering rule: finalize or roll back first).
+ * Passwords stay: the copy's accounts sign in as before.
  */
 export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DIR'] ?? '/data'): Promise<ReidentifyReport> {
   if (masterKeyFromEnv()) {
     throw new Error('AURA_CONTEXT_KEY is set: the Context master key is the operator\'s and reidentify cannot rotate it. Nothing was changed. Run it without AURA_CONTEXT_KEY (the copy then uses its own key file).');
   }
+  const userIdPending = userIdMigrationReidentifyRefusal(dataDir);
+  if (userIdPending) throw userIdPending;
   const kvDir = join(dataDir, 'kv');
   const holder = kvServerHolding(kvDir);
   if (holder !== null) throw new Error(`a Valkey (pid ${holder}) serves ${kvDir}: stop the shell first. Nothing was changed.`);

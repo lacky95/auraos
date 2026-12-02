@@ -24,7 +24,7 @@ import { issueSetupCode, SetupCodeRefused } from '../lib/setup-ticket.js';
 
 const HOST_ONLY = 'this is a host command. Run it from the host: docker exec -it aura-shell aura admin user …';
 
-interface UserRow { id: string; username: string; role: string; status: string; uid: number | null; gid: number | null; createdAt: number; grants: string[] }
+interface UserRow { id: string; username: string; role: string; status: string; uid: number | null; gid: number | null; createdAt: number; grants: string[]; linux?: { name: string | null; legacy: boolean; reason?: string } }
 
 function hostOnly(): void {
   if (inSandbox()) fail(HOST_ONLY);
@@ -95,6 +95,31 @@ export function registerAdminUsers(admin: Command): void {
       }))));
     });
 
+  user
+    .command('check')
+    .description('Host: accounts whose username is not a valid Linux name (D116): they use user-<uid> in sessions; rename recommended.')
+    .option('-o, --output <format>', 'json')
+    .action(async (opts: { output?: string }) => {
+      hostOnly();
+      const r = await call<{ users: UserRow[] }>('get', '/api/admin/users');
+      const flagged = r.users.filter((u) => u.linux && (u.linux.legacy || !u.linux.name));
+      if (opts.output === 'json') { console.log(JSON.stringify(flagged.map((u) => ({ id: u.id, username: u.username, linux: u.linux })), null, 2)); return; }
+      if (!flagged.length) { ok('every account\'s username is its Linux account name'); return; }
+      console.log(table(flagged.map((u) => ({
+        ID: u.id, USERNAME: u.username, 'LINUX NAME': u.linux?.name ?? color.yellow('none (sessions refused)'), REASON: u.linux?.reason ?? '-',
+      }))));
+      warn('These accounts keep working under the Linux name shown (never renamed automatically). Recommended: give them a new username.');
+    });
+
+  user
+    .command('rename <user> <new-username>')
+    .description('Host: rename an account (D116): id, uid, home folder, role and grants stay; new sessions use the new name.')
+    .action(async (ref: string, username: string) => {
+      hostOnly();
+      const r = await call<{ user: { username: string; previous: string }; changed: boolean }>('post', userPath(ref), { action: 'rename', username });
+      ok(r.changed ? `${r.user.previous} is now ${r.user.username} (new sessions use the new name)` : `${r.user.username}: no change`);
+    });
+
   for (const action of ['disable', 'enable'] as const) {
     user
       .command(`${action} <user>`)
@@ -136,8 +161,10 @@ export function registerAdminUsers(admin: Command): void {
       .action(async (ref: string, access: string, appId: string) => {
         hostOnly();
         if (access !== 'use' && access !== 'jump') fail('access is use or jump');
-        const r = await call<{ permission: string; changed: boolean; user: { username: string } }>('post', `${userPath(ref)}/grants`, { change, access, appId });
+        const r = await call<{ permission: string; changed: boolean; user: { username: string }; jumpSessionsEnded?: { ended: number; failed: number } }>('post', `${userPath(ref)}/grants`, { change, access, appId });
         ok(`${r.user.username}: ${change === 'grant' ? 'granted' : 'revoked'} ${r.permission}${r.changed ? '' : ' (no change)'}`);
+        // D116: a jump revoke ends the member's open sessions in that app.
+        if (r.jumpSessionsEnded) info(`jump sessions ended: ${r.jumpSessionsEnded.ended}`);
       });
   }
 }

@@ -104,24 +104,34 @@ const SERVER_ONLY_PREFIXES = ['npm_', 'ASTRO_', 'VITE_', 'PNPM_'];
 /**
  * A session's environment: the container's (the OS variables, the user's
  * context keys, `AURA_INSTANCE_TOKEN` for the `aura` CLI) without the
- * server's own (SERVER_ONLY_ENV), `HOME=/home/aura`, and the account's
- * `USER`/`LOGNAME` from the generated passwd (under the launcher, T2, the
- * launcher sets them from the session account: this server is not it). A denylist on purpose: the
+ * server's own (SERVER_ONLY_ENV), with the account's `HOME`, `USER` and
+ * `LOGNAME` from the generated passwd (D116: `pw_dir` is the home the kernel
+ * resolved; never a constant here). Under the launcher (T2) the launcher sets
+ * all three from the session account: this server is not it. Legacy root mode
+ * keeps the `HOME` the kernel gave the container. A denylist on purpose: the
  * container env also carries the user's context keys (stream C), which a
  * fixed allowlist would drop.
  */
-export function sessionEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function sessionEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  account: () => { username: string; homedir: string } = () => userInfo(),
+  uid: number = process.getuid?.() ?? 0,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined || SERVER_ONLY_ENV.has(k) || SERVER_ONLY_PREFIXES.some((p) => k.startsWith(p))) continue;
     env[k] = v;
   }
-  env['HOME'] = '/home/aura';
-  try {
-    const name = userInfo().username;
-    if (sessionLauncher(base)) { delete env['USER']; delete env['LOGNAME']; }   // the service's: the launcher sets the user's
-    else if (name && (process.getuid?.() ?? 0) !== 0) { env['USER'] = name; env['LOGNAME'] = name; }
-  } catch { /* no passwd entry: leave them */ }
+  if (sessionLauncher(base)) {
+    // The service's: the launcher sets the user's.
+    delete env['USER']; delete env['LOGNAME']; delete env['HOME'];
+  } else if (uid !== 0) {
+    try {
+      const a = account();
+      if (a.username) { env['USER'] = a.username; env['LOGNAME'] = a.username; }
+      if (a.homedir) env['HOME'] = a.homedir;
+    } catch { /* no passwd entry: leave them */ }
+  }
   env['AURA_TERM_LABEL'] = HOST_LABEL;
   return env;
 }

@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { DEFAULT_OWNER_ID, execAudit, getAppManager, getAuthServices, sessionCallerOf, type AuditInput, type JumpHomeMode, type RunRequest } from '@aura/core';
+import { ownerUserId, execAudit, getAppManager, getAuthServices, sessionCallerOf, type AuditInput, type JumpHomeMode, type RunRequest } from '@aura/core';
 import { errorResponse, jsonResponse } from '../../../../lib/appResponse.js';
 import { execCaller, execError, jsonBody } from '../../../../lib/instanceAuth.js';
 
@@ -41,7 +41,7 @@ export const POST: APIRoute = async ({ params, request, locals }) => {
   const target = { appId: instance.appId, instanceId };
   const argv0 = Array.isArray(body.cmd) && typeof body.cmd[0] === 'string' ? body.cmd[0].slice(0, 128) : null;
   try {
-    const run = sidecar ? { sidecar } : { caller: sessionCallerOf(caller.principal, caller.level, DEFAULT_OWNER_ID), ...(home ? { home } : {}) };
+    const run = sidecar ? { sidecar } : { caller: sessionCallerOf(caller.principal, caller.level, ownerUserId()), ...(home ? { home } : {}) };
     const r = await mgr.execBridge.run(instanceId, body, run);
     await audit(execAudit(caller.principal, 'instance.exec', target, { argv0, exitCode: r.exitCode, timedOut: r.timedOut, ...(home ? { home } : {}), ...(sidecar ? { sidecar } : {}) }));
     return jsonResponse(r);

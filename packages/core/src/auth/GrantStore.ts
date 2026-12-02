@@ -394,6 +394,35 @@ function field(permission: string, scope: GrantScope): string {
   return `${scopeKey(scope)}|${permission}`;
 }
 
+/**
+ * D116 M2 (the owner's `default` → UUIDv7): the grant hashes that name `fromId` as a user (the subject
+ * `grant:user:<fromId>`, or a `{kind:'user'}` scope of any subject), rewritten for `toId`, plus the
+ * index. Data in, data out: the user-id migration writes the result in its one transaction
+ * (system/userIdMigration.ts), so a grant never exists under both ids. Attributions are history: kept.
+ */
+export function rekeyUserGrants(
+  hashes: ReadonlyArray<{ key: string; fields: Readonly<Record<string, string>> }>, fromId: string, toId: string,
+): Array<{ from: string; key: string; fields: Record<string, string> }> {
+  const fromKey = grantKey({ kind: 'user', id: fromId });
+  const out: Array<{ from: string; key: string; fields: Record<string, string> }> = [];
+  for (const h of hashes) {
+    if (h.key === GRANT_INDEX_KEY || !h.key.startsWith(GRANT_PREFIX)) continue;
+    let changed = h.key === fromKey;
+    const fields: Record<string, string> = {};
+    for (const [f, raw] of Object.entries(h.fields)) {
+      let rec: GrantRecord;
+      try { rec = JSON.parse(raw) as GrantRecord; } catch { fields[f] = raw; continue; }
+      const subject = rec.subject?.kind === 'user' && rec.subject.id === fromId ? { ...rec.subject, id: toId } : rec.subject;
+      const scope = rec.scope?.kind === 'user' && rec.scope.id === fromId ? { ...rec.scope, id: toId } : rec.scope;
+      if (subject === rec.subject && scope === rec.scope) { fields[f] = raw; continue; }
+      changed = true;
+      fields[scope === rec.scope ? f : field(rec.permission, scope)] = JSON.stringify({ ...rec, subject, scope });
+    }
+    if (changed) out.push({ from: h.key, key: h.key === fromKey ? grantKey({ kind: 'user', id: toId }) : h.key, fields });
+  }
+  return out;
+}
+
 export class GrantStore {
   constructor(private readonly redis: () => Redis, private readonly now: () => number = Date.now) {}
 

@@ -113,7 +113,7 @@ const appHome = (inst, scope = 'global', user = 'default') => {
   return { kind: scope === 'global' ? 'app-global' : 'app-user', hostPath: join(dataDir, sub), volumeSubpath: sub, logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 };
 };
 const privateHome = (user) => ({
-  kind: 'private', hostPath: join(dataDir, 'aura', 'home', user), volumeSubpath: `aura/home/${user}`, logicalPath: '/home/aura', uid: 1000, gid: 1000, mode: 0o700,
+  kind: 'private', hostPath: join(dataDir, 'aura', 'home', user), volumeSubpath: `aura/home/${user}`, logicalPath: '/home/lukas', uid: 1000, gid: 1000, mode: 0o700,
 });
 
 /** The fixture apps. Each runs through both runners. */
@@ -160,7 +160,7 @@ const FIXTURES = [
     name: 'system-terminal-session-user',
     manifest: { id: 'com.aura.terminal', tools: ['*'], sandbox: 'container' },
     appDir: '/workspace/apps/com.aura.terminal',
-    ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas' }, home: privateHome('default') },
+    ctx: { owner: 'default', identity: { uid: 1000, gid: 1000, range: 'owner', userId: 'default', account: 'lukas', home: '/home/lukas' }, home: privateHome('default') },
     contextEnv: {},
     volumes: [],
     term: { name: `aura-${deriveScope(GOLDEN_SYSTEM_ID)}-term-default`, subnet: '172.30.0.0/16' },

@@ -1,5 +1,5 @@
 // Phase 5 stream T (D69): a Terminal instance is one user's session host.
-// The session env (never the server's lifecycle token, HOME=/home/aura), the
+// The session env (never the server's lifecycle token; HOME from the account, D116), the
 // per-session hook token, the explicit tmux socket per uid, and a real tmux
 // session's environment.
 import { test, after } from 'node:test';
@@ -31,19 +31,19 @@ test('hook token: per session, keyed from this start, constant-time check', () =
   assert.equal(hookTokenValid('com.aura.terminal-2#a1', `${a}x`), false);
 });
 
-test('session env: none of the server\'s own variables (the lifecycle token first), the user\'s context keys stay, HOME=/home/aura', () => {
+test('session env: none of the server\'s own variables (the lifecycle token first), the user\'s context keys stay, the kernel\'s HOME in root mode', () => {
   const env = tc.sessionEnv({
     AURA_LIFECYCLE_TOKEN: 'secret', AURA_RELAY_STRICT: 'strict', AURA_LISTEN_SUBNET: '172.30.0.0/16', AURA_SHELL_PEERS: 'x',
     PORT: '4001', APP_PORT: '4001', HOST: '172.30.0.3', NODE_ENV: 'production', npm_config_x: '1', ASTRO_NODE_AUTOSTART: 'disabled',
-    AURA_INSTANCE_TOKEN: 'aura1.x.y', OS_API_BASE: 'http://s:3000', PATH: '/aura/my-tools/bin:/usr/bin', LAKNERIO_KEY: 'v', HOME: '/root',
+    AURA_INSTANCE_TOKEN: 'aura1.x.y', OS_API_BASE: 'http://s:3000', PATH: '/aura/my-tools/bin:/usr/bin', LAKNERIO_KEY: 'v', HOME: '/home/lukas',
     TERM: 'xterm-256color', LANG: 'C.UTF-8',
-  });
+  }, () => ({ username: 'root', homedir: '/root' }), 0);
   for (const k of ['AURA_LIFECYCLE_TOKEN', 'AURA_RELAY_STRICT', 'AURA_LISTEN_SUBNET', 'AURA_SHELL_PEERS', 'PORT', 'APP_PORT', 'HOST', 'NODE_ENV', 'npm_config_x', 'ASTRO_NODE_AUTOSTART']) {
     assert.equal(env[k], undefined, k);
   }
   assert.equal(env.AURA_INSTANCE_TOKEN, 'aura1.x.y', 'the aura CLI acts as this instance');
   assert.equal(env.LAKNERIO_KEY, 'v', 'a context key the user was given');
-  assert.equal(env.HOME, '/home/aura');
+  assert.equal(env.HOME, '/home/lukas', 'root mode keeps the HOME the kernel resolved for the container');
   assert.equal(env.OS_API_BASE, 'http://s:3000');
   assert.ok(env.AURA_TERM_LABEL);
 });
@@ -68,7 +68,8 @@ test('a real session: its own hook token and id in its env, never the lifecycle 
   assert.match(out, /^AURA_TERM_SESSION=com\.aura\.terminal-9#a4$/m);
   const global = spawnSync('tmux', ['-L', process.env.AURA_TERM_TMUX_SOCKET, 'show-environment', '-g'], { encoding: 'utf-8' }).stdout;
   assert.doesNotMatch(out + global, /AURA_LIFECYCLE_TOKEN/, 'the server\'s lifecycle token never reaches a session');
-  assert.match(global, /^HOME=\/home\/aura$/m);
+  const home = tc.sessionEnv().HOME;
+  if (home) assert.ok(global.split('\n').includes(`HOME=${home}`), 'the session HOME (D116: from the account or the kernel, never a constant)');
   tc.tmuxKill(id);
 });
 
@@ -85,4 +86,9 @@ test('hook token: keyed from the token the server took from its one-time file (n
     delete globalThis[KEY];
     process.env.AURA_LIFECYCLE_TOKEN = saved;
   }
+});
+
+test('D116: a session user\'s HOME, USER and LOGNAME come from its passwd account (pw_dir), never a constant', () => {
+  const env = tc.sessionEnv({ HOME: '/home/aura', PATH: '/usr/bin' }, () => ({ username: 'anna', homedir: '/home/anna' }), 100000);
+  assert.deepEqual([env.HOME, env.USER, env.LOGNAME], ['/home/anna', 'anna', 'anna']);
 });

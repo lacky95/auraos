@@ -22,13 +22,15 @@ import type { InstanceLifecycle, InstanceLookupPort } from '../app-manager/lifec
 import type { SandboxExecOpts } from '../app-manager/SandboxRunner.js';
 import type { UserSessionsEnded } from '../auth/identityContracts.js';
 import type { AuthServices } from '../auth/services.js';
+import type { RootSessionPlan } from './ExecutionContexts.js';
+import type { SessionNetworkMode } from '../runtimes/ari.js';
 import type { GrantedContextDeps } from '../context/grantedContext.js';
 import type { HomeResolver, JumpHomeMode, ResolvedHome } from '../homes/types.js';
 import type { ExecutionApproval } from '../identity/execution.js';
 import type { RunAsOwnershipInput } from '../identity/runAsOwnership.js';
 import type { AppRunAs, SpawnIdentityProvider } from '../identity/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
-import type { RuntimeSessionInfo, RuntimeSessions } from '../runtimes/ari.js';
+import type { RuntimeModule, RuntimeSessionEnded, RuntimeSessionInfo, RuntimeSessions, SessionEndRequest } from '../runtimes/ari.js';
 import type { SourceModeInfo } from '../app-manager/contracts.js';
 import type { InstallationPort } from '../app-manager/lifecycle-types.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
@@ -66,10 +68,17 @@ export interface ExecutionContexts {
   instanceContext(instanceId: string): Promise<{ env: Record<string, string>; known: Set<string> }>;
   resolveAppHome(appId: string, opts?: { userId?: string }): Promise<AppHomeResolution>;
   appHomeOf(instanceId: string): Promise<ResolvedHome | null>;
-  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext>;
+  sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string; network?: SessionNetworkMode }): Promise<SessionContext>;
   openSessions(): RuntimeSessionInfo[];
-  endSession(sessionId: string): Promise<boolean>;
+  /** `reason` (D116 N15) defaults to `terminated`. */
+  endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean>;
+  /** D116 N14: the persisted session records reconciled after a kernel restart; the ended ones with reasons. */
+  reconcileSessions(): Promise<RuntimeSessionEnded[]>;
+  /** D116 N15: recently ended sessions with their reasons. */
+  endedSessions(): RuntimeSessionEnded[];
   endRootSessions(instanceId?: string): Promise<string[]>;
+  /** D116 J7: refuses a root session the runtime can't create (§4.1); else what its approval is bound to. */
+  rootSessionPlan(target: string, home: 'private' | 'root', network?: SessionNetworkMode): Promise<RootSessionPlan>;
   endUserSessions(userId: string): Promise<UserSessionsEnded>;
   installationRunAs(appId: string): Promise<InstallationRunAs | null>;
   execInApp(appId: string, argv: string[], opts?: SandboxExecOpts): Promise<ExecResultView>;
@@ -111,7 +120,7 @@ export interface SessionLifecyclePort {
   /** The runner of an instance's latched runtime (throws as `runnerOf`). */
   runnerOf(instanceId: string): Pick<SandboxRunner, 'capabilities' | 'isRunning' | 'exec'>;
   /** Every runtime module with the `sessions` group. */
-  sessionRuntimes(): Array<{ sessions: RuntimeSessions }>;
+  sessionRuntimes(): Array<Pick<RuntimeModule, 'descriptor' | 'capabilities' | 'featureOverrides' | 'runner'> & { sessions: RuntimeSessions }>;
   /** An app's serve state (appBuild `serveState`; builds after D4): the run-as input's `devServed`. */
   serveState(appDir: string, manifest: AppManifest): ServeState;
   /** The Home Resolver request of an app process (the lifecycle's `homeRequest`). */

@@ -133,7 +133,7 @@ export function installGate(
 function refusalAttribution(p: AccessPrincipal): core.AuditInput['by'] {
   if (p.kind === 'operator') return core.operatorAttribution();
   if (p.kind === 'user') return core.userAttribution(p);
-  if (p.kind === 'instance') return core.userAttribution({ userId: p.userId ?? core.DEFAULT_OWNER_ID });
+  if (p.kind === 'instance') return core.userAttribution({ userId: p.userId ?? core.ownerUserId() });
   return { kind: 'anonymous' };
 }
 

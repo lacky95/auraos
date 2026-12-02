@@ -14,7 +14,7 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 
 ## State it owns (`keys.ts`, rule `kv-owner`)
 
-- `usersess:`, `grant:`, `apikey:`, `audit:admin`, `user:policy:password`; `user:<id>:…` records (the `user:` space is shared: see the kernel file).
+- `usersess:`, `grant:`, `apikey:`, `audit:admin`, `user:policy:password`, `ident:owner` (D116 M1), `ident:user:alias:<legacyId>` and `ident:user-id-legacy:` (D116 M2); `<data>/aura/runtime/migration-user-id/` (M2 journal and armed run); `user:<id>:…` records (the `user:` space is shared: see the kernel file).
 - **Events:** `auth:sessionsRevoked`, `permissions:changed` (rule `event-owner`).
 
 ## Invariants (and the test that proves each)
@@ -23,6 +23,12 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 - The audit drops secret-named fields at any depth (`auth.test.mjs`).
 - Grants change only through `GrantStore` and are audited by the caller (`approvals.test.mjs`, `phase5-context.test.mjs`).
 - No password, code, token or hash in any audit `detail`.
+- **Usernames (D116 Q1-Q3):** one policy, `identity/usernamePolicy.ts` (leaf): `validateNewUsername` for setup, members, rename and IdP provisioning: Linux-compatible (`^[a-z_][a-z0-9_-]{0,31}$`), not reserved (system/admin/Aura names, `systemd-*`/`app-*`/`aura-*`, `user-<uid>`); refused clearly, never suffixed. Existing names: `LEGACY_USERNAME_PATTERN`. A reservation implies no privilege (`d116-username-policy.test.mjs`).
+- **Personal home path (D116 Q5/Q7):** assigned once (`/home/<username>`), MAC-bound (`ident:user:home:<id>`), indexed (`ident:home:<segment>`), never moved by a rename, never shared (`home-path-taken`); no `/home/aura` alias for personal sessions (`d116-user-identity.test.mjs`).
+- **Rename (D116 Q4/Q6):** `renameUser` / `renameOwnAccount` (fresh password), behind `POST /api/auth/username` and `aura admin user rename`: username only (Linux account name, USER/LOGNAME of new sessions); id, uid/gid, home path, grants, audit stay; the old name is free at once. Atomic (Lua), audited `auth.user-renamed`.
+- **User ids (D116 Q0):** new users get a UUIDv7 (`generateUserId`), opaque and immutable; older ids keep their form. No privilege derives from an id value.
+- **The owner (D116 M1):** the account the sealed owner index `ident:owner` names (subkey `owner-index`) whose MAC'd record says `role: 'owner'`; written once at boot (`ensureOwnerId` via `loadOwnerId`: an existing owner keeps its id, a fresh installation reserves a UUIDv7). Privilege checks ask the record (`getOwner`, `isOwner`); callers that only place the owner's state use `ownerUserId()` / `isOwnerUserId()` (leaf `auth/owner.ts`). Nothing compares against the literal `default` (`phase5-identity.test.mjs`, `identity.test.mjs`).
+- **User-id migration (D116 M2):** `userIdMigration.ts` moves the owner's `default` to a UUIDv7 at its `createdAt`; member `u…` ids stay. Read-only dry run first (`liveUserIdReport`; an unclassified key blocks); the owner arms the reviewed digest (`POST /api/admin/identity/user-id/migrate`, fresh, D124 `system.user-id.migrate`); the soft restart runs the journal at boot (crash resumes, failure rolls back): sessions/approvals revoked, one Valkey transaction (re-seal, old keys parked under `ident:user-id-legacy:`, grants via `GrantStore.rekeyUserGrants`, the sealed alias), storage renames. Audit rows are never rewritten. Exact rollback (`system.user-id.rollback`) until `aura admin user-id finalize` (`system.user-id.finalize`, fresh, validated, never a timer). **Ordering rule:** while a run is armed or unfinalized, `aura system reidentify` fails closed (`userIdMigrationReidentifyRefusal`, D105 `user-id-migration-unfinalized`); parked records are never re-sealed (`d116-user-id-run.test.mjs`).
 
 ## Tests
 

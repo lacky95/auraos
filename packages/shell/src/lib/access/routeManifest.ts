@@ -455,7 +455,26 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/auth/password': { methods: { POST: rule(OWNER, 'session', SWITCH_GUARD) } },
   '/api/auth/account': { methods: { GET: rule(OWNER, 'system', SWITCH_GUARD) } },
+  '/api/auth/username': {
+    methods: { POST: rule(['own-instance', 'owner'], 'session', { ...SWITCH_GUARD, memberPermissions: [], ...why(
+      'D116 Q4: a user renames their own account with their password: from the shell\'s own dialog (Settings → Account) or their own System Terminal (aura user rename). Any other instance is refused in the handler; members too (their own account only).') }) },
+  },
   '/api/auth/sessions/revoke-others': { methods: { POST: rule(OWNER, 'system', SWITCH_GUARD) } },
+  // D116 WP-S: a user's detachable sessions. The handler (lib/sessionsApi.ts) lets in only the user's own login or
+  // the user's own System Terminal (its owner), and S1: only the owner lists (`?all=1`) or ends another user's.
+  '/api/sessions': {
+    methods: on(['GET', 'HEAD'], rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
+      'D116 WP-S: your own detachable sessions (aura session ls), from your login or your own System Terminal; the owner may list every user\'s (S1). Any other instance is refused in the handler.') })),
+  },
+  '/api/sessions/[sessionId]': {
+    methods: { DELETE: rule(['own-instance', 'owner'], 'session', { memberPermissions: [], ...why(
+      'D116 WP-S: end one of your detachable sessions (aura session end); the owner ends anyone\'s (S1). Another user\'s session answers 404 like a missing one. Any other instance is refused in the handler.') }) },
+  },
+  // D116 §2.3/§2.4/§3 (J1–J7): the approval of one root jump. D124 future permission id `session.root.open`
+  // (Alpha: the owner, fresh; decided in ownerAction, lib/rootSessions.ts).
+  '/api/sessions/root': {
+    methods: { POST: ownerManages('A single-use grant for one root jump (`aura jump <target> --root [--root-home]`, `aura jump -m`; D124 future permission session.root.open): refused before anything is asked unless the target\'s runtime can run it (ARI sessions.identity.root and its prerequisites); approved with the password (fresh), bound to target, HOME, runtime configuration and a pre-made session id; never the Docker socket. Audited root.granted.') },
+  },
   '/api/auth/whoami': {
     methods: { GET: rule(['own-instance', 'app-permission', 'owner'], 'session', { memberPermissions: [], ...why(
       'Reflects only the caller: any verified one, API keys and members too. An anonymous caller gets 401 in enforce, which `aura whoami` reports as rejected.') }) },
@@ -559,11 +578,28 @@ const routes: RouteAccessManifest['routes'] = {
   // Phase 5 stream A (P5-3): the privilege review and the per-installation runAs flip.
   '/api/admin/identity/privilege-review': { methods: { GET: ownerManages('The app privilege review (P5-3): runAs, app identities and elevated needs; read-only, an owner view.') } },
   // Stream J.6 (P5-4, D55): the root tab's single-use grant (fresh approval), the open tabs, End.
+  // D116 D-2 A: `aura master` (alias `aura root`): HOME /root on the master operator home, no Private Home.
+  // D124: future permission id `system.master-session.open` (Alpha: the owner, fresh; the grant decides here, in ownerAction).
   '/api/admin/root': {
     methods: {
       GET: ownerManages('The open root tabs (`aura root`): never persisted; an owner view.'),
-      POST: ownerManages('A single-use grant for a root tab in the owner\'s own System Terminal: approved with the password (fresh); refused while the `aura-root` switch is disabled. Audited root.granted.'),
+      POST: ownerManages('A single-use grant for a master root session (`aura master`, alias `aura root`; D124 future permission system.master-session.open) in the owner\'s own System Terminal: HOME /root on the master operator home, no Private Home; approved with the password (fresh); refused while the `aura-root` switch is disabled. Audited root.granted.'),
       DELETE: ownerManages('Ends the root tabs of an instance (End): the session hangs up, the socket goes with its namespace.'),
+    },
+  },
+  // D116 M2: the owner's user-id migration (`aura admin user-id`). D124 future permission ids
+  // system.user-id.migrate|rollback|finalize (Alpha: the owner, fresh; decided in ownerAction).
+  '/api/admin/identity/user-id': { methods: { GET: ownerManages('The read-only dry-run report of the owner\'s user-id migration (default -> UUIDv7): key families, storage, blockers, digest; the armed run and journals (step states only). An owner view.') } },
+  '/api/admin/identity/user-id/migrate': {
+    methods: { POST: ownerManages('Arms the reviewed user-id migration report (its digest) and runs it in a soft restart: every app stops, every session is signed out (D124 future permission system.user-id.migrate; the owner, fresh). Journaled, audited.') },
+  },
+  '/api/admin/identity/user-id/rollback': {
+    methods: { POST: ownerManages('The exact rollback of an unfinalized user-id migration journal, in a soft restart (D124 future permission system.user-id.rollback; the owner, fresh). Audited.') },
+  },
+  '/api/admin/identity/user-id/finalize': {
+    methods: {
+      GET: ownerManages('The finalization report of a user-id migration journal (read-only checks): an owner view.'),
+      POST: ownerManages('`aura admin user-id finalize`: deletes the parked old keys once every check holds; ends the rollback window (D124 future permission system.user-id.finalize; the owner, fresh; never automatic). Audited.'),
     },
   },
   '/api/admin/apps/run-as': {

@@ -425,9 +425,11 @@ is the day-to-day command.
 
 ## Homes
 
-Every process sees its home at `/home/aura`, but which directory that is
-depends on who it belongs to (the kernel's Home Resolver decides; runtimes
-only mount it):
+An app process sees its home at `/home/aura`; your own sessions (your System
+Terminal, `aura jump --home private`) see your Private Home at
+`/home/<your username>` (being rolled out with D116; until then also
+`/home/aura`). Which directory that is depends on who it belongs to (the
+kernel's Home Resolver decides; runtimes only mount it):
 
 - **App Home**: an app's own home, per installation. `environmentScope:
   global` (the default) gives one App Home for everyone; `user` gives one per
@@ -475,8 +477,9 @@ between users wins. Inspect the app's processes with `--home app`. This is a
 limitation of the runtime, not of the session model: a permission-controlled,
 read-only view of an app's processes may come later through the diagnostics
 and runtime inspection mechanisms. PRoot apps have no sessions at all, and an
-app that still runs as root accepts only `--home app`. `aura root` opens a
-separate root tab in your own Terminal.
+app that still runs as root accepts only `--home app`. `aura master` (alias `aura root`)
+opens a separate master root session in your own Terminal: `/root` on the master
+operator home, never your Private Home.
 
 ## Scopes
 

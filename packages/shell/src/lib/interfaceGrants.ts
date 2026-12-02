@@ -167,7 +167,7 @@ async function asker(
   if (r.via !== 'instance-token' || !deps.isOwnerAgent(inst)) {
     return json({ error: 'not-your-app', message: 'An app asks only for itself.' }, 403);
   }
-  return { principal: p, consumer: forApp, userId: inst.userId ?? core.DEFAULT_OWNER_ID };
+  return { principal: p, consumer: forApp, userId: inst.userId ?? core.ownerUserId() };
 }
 
 // ── facts ───────────────────────────────────────────────────────────────────

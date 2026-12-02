@@ -34,7 +34,7 @@ test('T2: the tmux socket is the session user\'s (/run/aura-term/<session uid>),
 test('T2: the session env under the launcher names no service account (the launcher sets USER/LOGNAME/HOME)', () => {
   const env = tc.sessionEnv({ ...LAUNCH_ENV, USER: 'aura-terminal', LOGNAME: 'aura-terminal', PATH: '/usr/bin' });
   assert.notEqual(env.USER, 'aura-terminal');
-  assert.equal(env.HOME, '/home/aura');
+  assert.equal(env.HOME, undefined, 'the launcher sets HOME from the session account (D116: pw_dir)');
   assert.equal(env.AURA_TERM_LAUNCH, undefined);
 });
 

@@ -55,13 +55,14 @@ import { renderMarkdown } from '../../components/shell/notifications/MarkdownFie
 import { visibleText } from './visibleText.ts';
 
 interface Policy { minLength: number; requiredClasses: number; differFromUsername: boolean }
-type Mode = 'password' | 'policy';
+type Mode = 'password' | 'policy' | 'username';
 interface Waiter { ev: AuraChannelEvent; kind: ApprovalWaiterKind }
 interface ClientSession { lock?: string; headers?: () => Record<string, string>; onChange?: (fn: () => void) => unknown }
 
 const RESULT: Record<Mode, string> = {
   password: 'aura.account.password.result',
   policy: 'aura.account.policy.result',
+  username: 'aura.account.username.result',
 };
 
 /** The keys the dialog acts on; a synthetic one is swallowed (D17). */
@@ -106,13 +107,15 @@ function diff(from: Policy, to: Policy): string[] {
   return lines;
 }
 
-function errorText(data: { error?: string; rule?: string }, rules: Policy | null): string {
+function errorText(data: { error?: string; rule?: string; message?: string }, rules: Policy | null): string {
   switch (data.error) {
     case 'invalid-credentials': return 'The current password is wrong.';
     case 'rate-limited': return 'Too many attempts. Wait a minute and try again.';
     case 'login-required': return 'Your login session has ended. Sign in again.';
     case 'conflict': return 'The account changed meanwhile. Try again.';
     case 'invalid-policy': return 'Those rules are out of range.';
+    case 'invalid-username': case 'username-taken': case 'home-path-taken':
+      return typeof data.message === 'string' ? `${data.message.charAt(0).toUpperCase()}${data.message.slice(1)}.` : 'Choose another username.';
     case 'invalid-password':
       if (data.rule === 'length') return `The new password needs at least ${rules?.minLength ?? 'more'} characters.`;
       if (data.rule === 'classes') return `The new password needs ${rules ? types(rules.requiredClasses) : 'more character types'}.`;
@@ -165,7 +168,7 @@ export function initOwnerDialog(): void {
   const custom = $<HTMLInputElement>('aura-owner-password-custom');
   if (!dlg || !form || !current || !next || !confirm || !cancel || !submit) return;
 
-  let pending: { ev: AuraChannelEvent; mode: Mode; policy?: Policy } | null = null;
+  let pending: { ev: AuraChannelEvent; mode: Mode; policy?: Policy; username?: string } | null = null;
   /** The shell's own read of the rules, for the hint and the error text. */
   let rules: Policy | null = null;
 
@@ -630,7 +633,10 @@ export function initOwnerDialog(): void {
       if (!parsed) return refuse('invalid-policy');
       requested = parsed;
     }
-    pending = { ev, mode, ...(requested ? { policy: requested } : {}) };
+    // D116 Q4: the new username Settings asks for (the server's one policy decides; this only bounds it).
+    const username = mode === 'username' ? ev.data['username'] : undefined;
+    if (mode === 'username' && (typeof username !== 'string' || !username.trim() || username.length > 64)) return refuse('invalid-username');
+    pending = { ev, mode, ...(requested ? { policy: requested } : {}), ...(typeof username === 'string' ? { username: username.trim().toLowerCase() } : {}) };
     rules = await readPolicy();
     if (pending?.ev !== ev) return;
     if (!rules) {
@@ -642,7 +648,16 @@ export function initOwnerDialog(): void {
     error.hidden = true;
     changes.replaceChildren();
     setPasswordMode();
-    if (mode === 'policy' && requested) {
+    if (mode === 'username' && pending?.username) {
+      title.textContent = 'CHANGE USERNAME';
+      intro.textContent = 'Settings asks to change your username. Your id, home folder, files and permissions stay the same; new sessions use the new name. Enter your password to confirm:';
+      const li = document.createElement('li');
+      li.textContent = `New username: ${pending?.username}`;
+      changes.append(li);
+      changes.hidden = false;
+      newFields.hidden = true;
+      submit.textContent = 'CHANGE';
+    } else if (mode === 'policy' && requested) {
       const lines = diff(rules, requested);
       if (lines.length === 0) {
         pending = null;
@@ -691,6 +706,8 @@ export function initOwnerDialog(): void {
     if (req.mode === 'password') {
       if (next.value !== confirm.value) { showError('The new passwords do not match.'); next.focus(); return; }
       [url, method, body] = ['/api/auth/password', 'POST', { current: current.value, next: next.value }];
+    } else if (req.mode === 'username') {
+      [url, method, body] = ['/api/auth/username', 'POST', { current: current.value, username: req.username }];
     } else {
       [url, method, body] = ['/api/auth/password-policy', 'PUT', { current: current.value, policy: req.policy }];
     }
@@ -705,7 +722,7 @@ export function initOwnerDialog(): void {
     submit.disabled = false;
     if (pending !== req) return;
     if (r?.ok) { finish({ ok: true }); return; }
-    const data = (r ? await r.json().catch(() => ({})) : {}) as { error?: string; rule?: string };
+    const data = (r ? await r.json().catch(() => ({})) : {}) as { error?: string; rule?: string; message?: string };
     current.value = '';
     showError(r ? errorText(data, rules) : 'Could not reach AuraOS.');
     (data.error === 'invalid-password' ? next : current).focus();
@@ -822,6 +839,7 @@ export function initOwnerDialog(): void {
 
   onAuraChannel('aura.account.password.request', (ev) => { void open(ev, 'password'); });
   onAuraChannel('aura.account.policy.request', (ev) => { void open(ev, 'policy'); });
+  onAuraChannel('aura.account.username.request', (ev) => { void open(ev, 'username'); });
   onAuraChannel('aura.approval.request', (ev) => { void onAppRequest(ev, 'approval'); });
   onAuraChannel('aura.user.confirm.request', (ev) => { void onAppRequest(ev, 'confirm'); });
   cancel.addEventListener('click', dismiss);

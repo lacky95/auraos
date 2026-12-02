@@ -141,14 +141,14 @@ const CONTAINER_ID = 'c'.repeat(64);
 const owner = { user: { userId: 'u1', role: 'owner' } };
 
 /** A generated /etc/passwd line (identity/passwd.ts shape). */
-const accountLine = (uid) => `aura-user-${uid}:x:${uid}:${uid}::/home/aura:/bin/bash\n`;
+const accountLine = (uid) => `aura-user-${uid}:x:${uid}:${uid}::/home/u1:/bin/bash\n`;
 
 /** The kernel's decision as AppManager.sessionContext makes it (its own tests: phase5-homes). */
 function defaultContext(req) {
   if (req.mode === 'app') return { kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [], env: { HOME: '/home/aura' } };
   return {
-    kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? '/data/aura/home/u1' : null },
-    uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/aura', TMPDIR: '/run/aura-session' }, userId: req.caller.user.userId,
+    kind: 'user', home: { mode: req.mode, hostPath: req.mode === 'private' ? '/data/aura/home/u1' : null, path: '/home/u1' },
+    uid: 1000, gid: 1000, groups: [1000], env: { HOME: '/home/u1', TMPDIR: '/run/aura-session' }, userId: req.caller.user.userId,
     passwd: accountLine(1000),
   };
 }
@@ -220,10 +220,10 @@ test('TTY session: in the running app as the user, with the Private Home (D74, J
   assert.equal(e.spec.Cmd.length, 3);
   assert.match(e.spec.Cmd[0], /\/aura\/runtime\/session-broker\/aura-session-enter-[0-9a-f]{16}$/);
   const x = e.enter;
-  assert.deepEqual([x.v, x.kind, x.home, x.homePath, x.uid, x.gid, x.groups], [1, 'user', 'private', '/data/aura/home/u1', 1000, 1000, [1000]]);
+  assert.deepEqual([x.v, x.kind, x.home, x.homePath, x.homeTarget, x.uid, x.gid, x.groups], [1, 'user', 'private', '/data/aura/home/u1', '/home/u1', 1000, 1000, [1000]]);
   assert.deepEqual([x.container, x.pid, x.tty, x.cwd], [CONTAINER_ID, 777, true, '/workspace/apps/io.test.app']);
   assert.deepEqual(x.argv, DEFAULT_JUMP_ARGV);
-  assert.ok(x.env.includes('TERM=xterm-256color') && x.env.includes('HOME=/home/aura'));
+  assert.ok(x.env.includes('TERM=xterm-256color') && x.env.includes('HOME=/home/u1'));
   assert.ok(x.env.some((v) => /^AURA_SESSION=[0-9a-f-]{36}$/.test(v)));
   assert.ok(!x.env.some((v) => v.startsWith('EVIL=')), 'only the terminal env passes');
   assert.equal(x.socket, undefined, 'a user session never gets the Docker socket');
@@ -309,7 +309,7 @@ test('run: capped output, stdin, timeout; user is a sidecar\'s only', async (t) 
   const r = await bridge.run('io.test.app-1', { cmd: ['echo', 'hi'], stdin: 'abc', env: { FOO: 'bar', HOME: '/evil' } }, { caller: owner });
   assert.deepEqual(r, { exitCode: 0, stdout: 'ran echo hi\nstdin:abc', stderr: 'to stderr\n', truncated: false, timedOut: false });
   assert.ok(enterOf(eng).enter.env.includes('FOO=bar'));
-  assert.ok(enterOf(eng).enter.env.includes('HOME=/home/aura'), 'the kernel\'s keys are not the caller\'s');
+  assert.ok(enterOf(eng).enter.env.includes('HOME=/home/u1'), 'the kernel\'s keys are not the caller\'s');
   const big = await bridge.run('io.test.app-1', { cmd: ['big'] }, { caller: owner });
   assert.equal(big.truncated, true);
   assert.equal(big.stdout.length, 4 * 1024 * 1024);

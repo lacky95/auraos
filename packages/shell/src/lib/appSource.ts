@@ -148,7 +148,7 @@ async function patchInstallation(deps: AppSourceDeps, app: ScopedApp): Promise<{
 export function actingUser(principal: AccessPrincipal): string {
   if (principal.kind === 'user') return principal.userId;
   if (principal.kind === 'instance' && principal.userId) return principal.userId;
-  return core.APP_HOST_DEFAULT_USER;
+  return core.ownerUserId();
 }
 
 /** Where the active copy's release came from. A system app: the AuraOS checkout. */

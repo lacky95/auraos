@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import { color, fail, warn } from '../lib/format.js';
-import { shellUrl } from '../lib/client.js';
+import { api, shellUrl } from '../lib/client.js';
 import { inSandbox, isRunnerShellUrl, isTrustedShellUrl, resolveIdentity, shellFetch } from '../lib/identity.js';
 import { issueSetupCode, SetupCodeRefused, type SetupTicketInput } from '../lib/setup-ticket.js';
 import { registerSystemPatch } from './systemPatch.js';
@@ -127,14 +127,43 @@ export function registerIdentity(program: Command): void {
       return printCode({ purpose: 'reset', username: name });
     });
 
+  user
+    .command('rename <new-username>')
+    .description('Rename your own account (D116), confirmed with your password: id, home folder and permissions stay; new sessions use the new name.')
+    .action(async (username: string) => {
+      if (!process.stdin.isTTY) fail('aura user rename asks for your password: run it in a terminal');
+      const password = await readHidden('Your password: ');
+      if (!password) fail('cancelled');
+      let r: { username: string; changed: boolean };
+      try {
+        r = await api.post<{ username: string; changed: boolean }>('/api/auth/username', { username, current: password });
+      } catch (err) {
+        const e = err as Error & { body?: string };
+        let message = e.message;
+        try { const b = JSON.parse(e.body ?? '') as { error?: string; message?: string }; message = b.message ?? (b.error === 'invalid-credentials' ? 'the password is wrong' : b.error) ?? message; } catch { /* not JSON */ }
+        fail(message);
+      }
+      console.log(r.changed ? `Your username is now ${r.username}. New sessions use it; this one keeps its environment.` : `Your username is already ${r.username}.`);
+    });
+
   const system = program.command('system').description('This Aura\'s identity (host commands).');
   registerSystemPatch(system);
   system
     .command('reidentify')
-    .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped.')
+    .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped. Refused while the owner\'s user-id migration is armed or not finalized: run `aura admin user-id finalize` or `rollback` first.')
     .option('--yes', 'do not ask; for scripts (the test-instance copy runs it this way)')
     .action(async (opts: { yes?: boolean }) => {
       if (inSandbox()) fail('this is a host command. Run it from the host: docker exec -it aura-shell aura system reidentify');
+      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
+      const { reidentifyData, userIdMigrationReidentifyRefusal } = await import('@aura/core');
+      const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
+      const refusal = (err: unknown) => {
+        const e = err as Error & { body?: { hint?: string } };
+        return `reidentify: ${e.message}${e.body?.hint ? `\n  Fix: ${e.body.hint}` : ''}`;
+      };
+      // The ordering rule (D116 M2): asked before the prompt; reidentifyData checks it again.
+      const pending = userIdMigrationReidentifyRefusal(dataDir);
+      if (pending) fail(refusal(pending));
       if (!opts.yes) {
         if (!process.stdin.isTTY) fail('pass --yes to run without a prompt');
         process.stderr.write('A new systemId breaks every reference other systems hold to this one, and every session, API key and token of this /data stops working. Only for a COPY of /data, with the shell stopped. Type "reidentify": ');
@@ -142,13 +171,11 @@ export function registerIdentity(program: Command): void {
         process.stdin.pause();
         if (answer !== 'reidentify') fail('cancelled');
       }
-      // Loaded here: the kernel modules (Valkey, the stores) only for this command.
-      const { reidentifyData } = await import('@aura/core');
       let report: ReidentifyReport;
       try {
-        report = await reidentifyData(process.env['AURA_DATA_DIR'] ?? '/data');
+        report = await reidentifyData(dataDir);
       } catch (err) {
-        fail(`reidentify: ${(err as Error).message}`);
+        fail(refusal(err));
       }
       for (const line of reidentifyLines(report)) console.log(line);
       console.log('Start the shell for it to take effect.');
@@ -168,3 +195,30 @@ export function reidentifyLines(report: ReidentifyReport): string[] {
   ];
 }
 
+
+/** A line typed without echo (the password for `aura user rename`). */
+function readHidden(prompt: string): Promise<string> {
+  return new Promise((resolve) => {
+    const stdin = process.stdin;
+    process.stderr.write(prompt);
+    let value = '';
+    stdin.setRawMode(true);
+    stdin.resume();
+    const onData = (d: Buffer) => {
+      for (const ch of d.toString('utf8')) {
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') { done(value); return; }
+        if (ch === '\u0003') { done(''); return; }
+        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+        else value += ch;
+      }
+    };
+    const done = (v: string) => {
+      stdin.off('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stderr.write('\n');
+      resolve(v);
+    };
+    stdin.on('data', onData);
+  });
+}

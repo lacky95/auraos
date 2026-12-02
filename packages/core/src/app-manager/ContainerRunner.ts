@@ -21,11 +21,12 @@ import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromField
 import { RuntimeOwnershipError } from '../runtimes/types.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
-import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeWorkloadExec } from '../runtimes/ari.js';
+import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeSessionEnded, RuntimeSessionReconcile, RuntimeWorkloadExec, SessionEndRequest } from '../runtimes/ari.js';
 import { IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend, type FacilityProbe, type SidecarRuntimeFacts } from '../runtimes/index.js';
 // Value import, but MountManager imports ContainerRunner type-only, so there
 // is no runtime cycle.
 import { DEFAULT_BUILD_LIMITS, limitArgs } from '../runtimes/index.js';
+import { isUserEnvironment } from '../system/systemApps.js';
 import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
 import {
@@ -1085,7 +1086,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '-e', `AURA_APP_DATA_SUBPATH=${appDataSubpath}`,
       // HOME on the persistent volume (the App Home), so tools keep their
       // state across container respawns (spawn/homeArgs.ts).
-      ...containerHomeEnv(),
+      ...containerHomeEnv(ctx.home),
       // Terminal-capability env so TUI apps (claude, htop, vim, …) render
       // their rich versions. Without these, docker's default TERM=xterm
       // makes claude downgrade to a one-line greeting instead of the boxed
@@ -1926,9 +1927,24 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     return this.broker?.sessions() ?? [];
   }
 
-  /** Ends one open session (End of a root tab). */
-  endSession(sessionId: string): Promise<boolean> {
-    return this.broker?.end(sessionId) ?? Promise.resolve(false);
+  /** Ends one open session (End of a root tab, revocation; D116 N15 records the reason). */
+  endSession(sessionId: string, reason?: SessionEndRequest): Promise<boolean> {
+    return this.broker?.end(sessionId, reason) ?? Promise.resolve(false);
+  }
+
+  /** D116 WP-S: one client for an open detachable session (the kernel re-authorized the caller). */
+  attachSession(sessionId: string, size: { cols: number; rows: number }, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    return this.sessionBroker().broker.attach(sessionId, size, onOutput);
+  }
+
+  /** D116 N14: the persisted session records against what still runs (no broker is made for it, D78). */
+  reconcileSessions(): Promise<RuntimeSessionReconcile> {
+    return this.sessionBroker().broker.reconcile();
+  }
+
+  /** D116 N15: the sessions that ended recently, with their reasons. */
+  endedSessions(): RuntimeSessionEnded[] {
+    return this.sessionBroker().broker.ended();
   }
 
   /**
@@ -1957,6 +1973,44 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...spec, env: { ...env, ...spec.env }, cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
     }, { containerId: info.Id, pid: info.State.Pid, ...sessionHostTarget(info.Config?.Labels?.[SESSION_IDENTITY_LABEL]) }, onOutput);
   }
+
+  /**
+   * D116 §2.2 (D121 OQ-7): a session on the master target. The master is found by the ONE resolver (full
+   * systemId + verified ownership labels, exactly one running shell; never the name `aura-shell`); its
+   * failures pass through (D105, fail closed). The master runs without a seccomp filter of its own
+   * (compose: seccomp unconfined), so the session takes the filter of a running System Terminal of this
+   * installation (Docker's default profile for that container) instead: no session runs unfiltered, and none
+   * opens when no Terminal runs. That Terminal is the session user's own: `outbound` joins its network namespace
+   * (the reach the user already has, never the master's own loopback), `none` gets an empty one.
+   */
+  async openMasterSession(spec: SessionSpec, onOutput: (channel: 1 | 2, data: Buffer) => void): Promise<ExecSession> {
+    if (!spec.isolation) throw new ExecBridgeError(409, 'home-denied', 'a master session needs its isolation (masks, network)');
+    if (!this.ownedBy) throw new ExecBridgeError(409, 'broker-unavailable', 'the container runner has no ownership identity (D121): no master session');
+    if (!this.masterTarget) throw new ExecBridgeError(409, 'broker-unavailable', 'no master resolver was handed to the container runner: no master session');
+    const master = this.masterTarget();
+    if (!/^[0-9a-f]{64}$/.test(master.containerId) || master.pid < 2) throw new ExecBridgeError(409, 'not-running', 'the master has no running init');
+    const { engine, broker } = this.sessionBroker();
+    let donor: { containerId: string; pid: number } | null = null;
+    for (const [instanceId, c] of this.containers) {
+      if (!isUserEnvironment({ appId: c.appId })) continue;
+      const info = await engine.containerInspect(this.containerName(instanceId)).catch(() => null);
+      if (!info?.State?.Running || info.State.Paused || !info.State.Pid || !info.Id || !this.ownsInstanceContainer(instanceId, info.Config?.Labels)) continue;
+      // The session user's OWN Terminal: its network (D58: the user's private network + outgoing) is the reach `outbound` gives.
+      if (!spec.userId || !(info.Config?.Labels?.[TERM_NETWORK_CONTAINER_LABEL] ?? '').endsWith(`-term-${spec.userId}`)) continue;
+      donor = { containerId: info.Id, pid: info.State.Pid };
+      break;
+    }
+    if (!donor) {
+      throw new ExecBridgeError(409, 'capability-missing', 'capability-missing: seccomp (a master session takes the seccomp filter and the outbound network of your own running System Terminal; none runs: open your Terminal and retry)');
+    }
+    return broker.openSession({ ...spec, cwd: spec.cwd ?? '/' }, { containerId: master.containerId, pid: master.pid, master: { seccompFrom: donor } }, onOutput);
+  }
+
+  /**
+   * D116 §2.2 (D121 OQ-7): the ONE master resolver, handed in by the container module (runtimes/container
+   * `resolveMasterTarget` for this installation's systemId); null: no master sessions.
+   */
+  public masterTarget: (() => { containerId: string; pid: number }) | null = null;
 
   /** D121 (F8): `labels` verify as this installation's container of `instanceId` (owned, kind instance, same logical id). */
   private ownsInstanceContainer(instanceId: string, labels: Record<string, string> | null | undefined): boolean {

@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { reopenActivities, sessionInstances, type DesktopSnapshot, type RestoreReport } from '../src/lib/desktopSession.ts';
+import { holdForKernelRestart, reopenActivities, sessionInstances, type DesktopSnapshot, type RestoreReport } from '../src/lib/desktopSession.ts';
 
 type Inst = { instanceId: string; appId: string; state: string; inPool?: boolean; sandbox?: 'proot' | 'container' };
 const manifests: Record<string, { activityMode: string; componentType?: string }> = {
@@ -93,4 +93,52 @@ test('one respawner: the desktop session has no respawn path left', () => {
   const src = readFileSync(new URL('../src/lib/desktopSession.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /respawn: true|i\.respawn\b|RESPAWN_STATES|survivesShellRestart/);
   assert.match(src, /respawnedInstance\(oldId\)/);
+});
+
+test('D116 M2: the desktop writer holds still across a kernel restart and forgets the users written before', () => {
+  const kr = readFileSync(new URL('../src/lib/kernelRestart.ts', import.meta.url), 'utf8');
+  // held before the instances are killed (their events schedule no write), resumed after the restart, also on failure
+  assert.match(kr, /const resume = await holdForKernelRestart\(\);\s*try \{\s*for \(const inst of tracked\)/);
+  assert.match(kr, /await core\.restartKernel\(\);[\s\S]*\} finally \{ resume\(\); \}/);
+  const ds = readFileSync(new URL('../src/lib/desktopSession.ts', import.meta.url), 'utf8');
+  const hold = ds.slice(ds.indexOf('export async function holdForKernelRestart'), ds.indexOf('async function withKv'));
+  assert.match(hold, /st\.frozen = true;/);
+  assert.match(hold, /clearTimeout\(st\.timer\)/);
+  assert.match(hold, /await st\.writing/, 'an in-flight snapshot finishes before the user ids may change');
+  assert.match(hold, /st\.sweep\?\.running/, 'a running member sweep finishes too');
+  assert.match(hold, /writtenUsers\(\)\.clear\(\);/);
+  assert.match(ds, /new Set<string>\(\[localOwnerId\(\), \.\.\.writtenUsers\(\)\]\)/, 'the current owner always comes from core.ownerUserId()');
+});
+
+test('D116 M2: holdForKernelRestart waits for the in-flight snapshot, drops the pending one, and its resume forgets the users', async () => {
+  const key = Symbol.for('aura.desktopSession');
+  const gl = globalThis as Record<symbol, unknown>;
+  const saved = gl[key];
+  let fired = false;
+  let finished = false;
+  const st = {
+    autosave: false, frozen: false, bound: true, restore: null, restored: true, bootId: 'test', sweep: null,
+    timer: setTimeout(() => { fired = true; }, 60_000) as ReturnType<typeof setTimeout> | null,
+    writing: new Promise<void>((r) => setTimeout(() => { finished = true; r(); }, 30)) as Promise<void> | null,
+    users: new Set(['default']),
+  };
+  gl[key] = st;
+  try {
+    const resume = await holdForKernelRestart();
+    assert.equal(finished, true, 'the in-flight write finished before the restart may change the user ids');
+    assert.equal(st.timer, null, 'the pending write is dropped');
+    assert.equal(st.frozen, true);
+    assert.deepEqual([...st.users], ['default']);
+    resume();
+    assert.deepEqual([...st.users], [], 'the users written before are forgotten');
+    assert.equal(st.frozen, false);
+    assert.equal(fired, false);
+    st.frozen = true;
+    const resumeFrozen = await holdForKernelRestart();
+    resumeFrozen();
+    assert.equal(st.frozen, true, 'a writer frozen by someone else (a planned restart) stays frozen');
+  } finally {
+    if (st.timer) clearTimeout(st.timer);
+    gl[key] = saved;
+  }
 });

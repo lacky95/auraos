@@ -44,7 +44,7 @@ before(() => {
 });
 
 type P = Awaited<ReturnType<SystemPatchDeps['authenticate']>>;
-const TERMINAL = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', verification: 'verified', userId: core.DEFAULT_OWNER_ID } as unknown as P;
+const TERMINAL = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-1', verification: 'verified', userId: core.ownerUserId() } as unknown as P;
 const MEMBER = { kind: 'user', userId: 'm1', role: 'member', sessionId: 's', verification: 'verified' } as unknown as P;
 const OPERATOR = { kind: 'operator', verification: 'verified' } as unknown as P;
 
@@ -102,7 +102,7 @@ test('start binds a workspace into the calling Terminal; a member is refused; sa
   assert.equal(body.base.commit, commit);
   const m = mounts.get('com.aura.terminal-1')![0]!;
   assert.equal(m.targetAppId, core.SYSTEM_WORK_TARGET);
-  assert.equal(m.workspace, `aura/workspaces/${core.DEFAULT_OWNER_ID}/system/1`);
+  assert.equal(m.workspace, `aura/workspaces/${core.ownerUserId()}/system/1`);
   const ws = join(data, m.workspace!);
   writeFileSync(join(ws, 'packages/core/src/probe/probe.ts'), 'export const PROBE = "patched";\n');
   git(ws, 'commit', '-qam', 'probe: patched');

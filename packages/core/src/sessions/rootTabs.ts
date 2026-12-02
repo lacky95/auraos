@@ -10,8 +10,11 @@
  * capabilities, the user's Private Home and the Docker socket in the
  * session's own mount namespace only. Nothing outlives the session: a
  * Terminal or kernel restart ends it, and a new one needs a new approval.
+ *
+ * D116 §2.3/§2.4/§3: the same grants carry root jumps (`aura jump <target> --root [--root-home]`,
+ * `POST /api/sessions/root`): each grant is bound to its target, HOME, runtime configuration and session id.
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 export const ROOT_AUDIT_ACTIONS = { granted: 'root.granted', ended: 'root.ended', refused: 'root.refused' } as const;
 /** The D64 switch (security/options.ts): `disabled` refuses `aura root` (Zero Trust). */
@@ -19,28 +22,49 @@ export const AURA_ROOT_OPTION = 'aura-root';
 const GRANT_TTL_MS = 2 * 60_000;
 const GRANT_RE = /^[A-Za-z0-9_-]{32,64}$/;
 
-interface RootGrant { userId: string; instanceId: string; expiresAt: number }
+/**
+ * What one root grant is bound to (D116 §3): the exact target (an instance id or `master`), the HOME selection,
+ * the runtime and its root configuration digest at approval time, and the session it creates (its id is
+ * generated here, before approval, and becomes the session's id). Identity is always root.
+ */
+export interface RootBinding {
+  target: string;
+  home: 'master' | 'private' | 'root';
+  /** The master target's network mode (owner 2026-12-01 §1); absent for an instance target. */
+  network?: 'none' | 'outbound';
+  runtime: string;
+  /** The kernel's digest of the runtime's root feature and its prerequisites' facts (`rootSessionPlan`). */
+  config: string;
+  sessionId: string;
+}
+
+interface RootGrant extends RootBinding { userId: string; expiresAt: number }
 
 export class RootGrants {
   private readonly grants = new Map<string, RootGrant>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** A fresh single-use grant for this user's root tab in this instance. */
-  issue(userId: string, instanceId: string): { grant: string; expiresAt: number } {
+  /** A fresh single-use grant for this user's root session as bound (a new session id each time). */
+  issue(userId: string, binding: Omit<RootBinding, 'sessionId'>): { grant: string; expiresAt: number; sessionId: string } {
     this.prune();
     const grant = randomBytes(24).toString('base64url');
     const expiresAt = this.now() + GRANT_TTL_MS;
-    this.grants.set(grant, { userId, instanceId, expiresAt });
-    return { grant, expiresAt };
+    const sessionId = randomUUID();
+    this.grants.set(grant, { ...binding, sessionId, userId, expiresAt });
+    return { grant, expiresAt, sessionId };
   }
 
-  /** True once, for the user and instance it was issued for, before it expires. */
-  consume(grant: unknown, userId: string, instanceId: string): boolean {
-    if (typeof grant !== 'string' || !GRANT_RE.test(grant)) return false;
+  /**
+   * The binding, once, for the user, target and HOME it was issued for, before it expires; else null. A
+   * presented grant is spent whatever the outcome (no second try with another target: replay-safe).
+   */
+  consume(grant: unknown, userId: string, target: string, home: RootBinding['home'], network?: RootBinding['network']): RootBinding | null {
+    if (typeof grant !== 'string' || !GRANT_RE.test(grant)) return null;
     const g = this.grants.get(grant);
     this.grants.delete(grant);
-    return !!g && g.userId === userId && g.instanceId === instanceId && g.expiresAt > this.now();
+    if (!g || g.userId !== userId || g.target !== target || g.home !== home || g.network !== network || g.expiresAt <= this.now()) return null;
+    return { target: g.target, home: g.home, ...(g.network ? { network: g.network } : {}), runtime: g.runtime, config: g.config, sessionId: g.sessionId };
   }
 
   private prune(): void {

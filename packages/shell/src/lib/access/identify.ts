@@ -1,7 +1,7 @@
 import type {
   AccessPrincipal, AppInstance, AppManager, InstancePrincipal, OperatorPrincipal, Principal, UserPrincipal, UserRole,
 } from '@aura/core';
-import { DEFAULT_OWNER_ID, RELAY_CLAIM_HEADER, isForeignPrincipal } from '@aura/core';
+import { RELAY_CLAIM_HEADER, isForeignPrincipal, isOwnerUserId } from '@aura/core';
 // The file-only entry, as the CLI uses it: one subject rule on both sides.
 import { operatorRequestSubject } from '@aura/core/setup-tickets';
 import { localSystemId } from '@aura/core/system-identity';
@@ -518,8 +518,8 @@ export function isTrustedOwnerAgent(
   if (mgr.isTrustedSystemCopy(p.appId) !== true) return false;
   if (!opts.relayedForOwner && deputy(p.appId, mgr)) return false;
   const inst = mgr.getInstance(p.instanceId) as (AppInstance & { owner?: string; inPool?: boolean }) | undefined;
-  if (!inst || inst.appId !== p.appId || inst.inPool || inst.owner !== DEFAULT_OWNER_ID) return false;
-  return p.userId === undefined || p.userId === DEFAULT_OWNER_ID;
+  if (!inst || inst.appId !== p.appId || inst.inPool || !isOwnerUserId(inst.owner)) return false;
+  return p.userId === undefined || isOwnerUserId(p.userId);
 }
 
 /**
