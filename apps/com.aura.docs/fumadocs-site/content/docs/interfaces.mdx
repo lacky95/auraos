@@ -232,7 +232,10 @@ it (`app.use`; a member's Terminal agent no more than that member), the
 provider's own instance, and an app holding an interface grant, for exactly
 the declared MCP address. This follows from the manifest of the trusted
 system copy alone: a user-scope app, or a user copy shadowing a system app,
-is never a protected provider and never grantable.
+is never a protected provider and never grantable. Its windows are protected
+like the Terminal's: an app driving the desktop through an interface grant
+(for example the Aura Shell MCP) sees their names and titles, but cannot
+start, focus, close, reload or rename them.
 
 **The consumer declares it, then asks.** `consumes[]` is intent, not
 authorization:

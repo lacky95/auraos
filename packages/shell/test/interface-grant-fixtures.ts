@@ -53,6 +53,7 @@ export function world() {
     getInstancesByApp: (appId: string) => Object.values(instances).filter((i) => i.appId === appId),
     getAllInstances: () => Object.values(instances),
     getManifest: (id: string) => manifests[id],
+    getManifests: () => Object.values(manifests) as Array<{ id: string }>,
     getActivity: (id: string) => (id === 'act-term' ? { appId: 'com.aura.terminal', parentInstanceId: 'com.aura.terminal-1' }
       : id === 'act-other' ? { appId: 'com.other.app', parentInstanceId: 'com.other.app-1' } : undefined),
     isTrustedSystemCopy: (id: string) => scopes[id] === 'system',
