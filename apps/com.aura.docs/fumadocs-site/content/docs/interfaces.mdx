@@ -244,6 +244,17 @@ granted, and it names the tools no grant ever includes:
 Without `delegation` an interface is never grantable (the Terminal MCP, for
 example: Terminal sessions and shell commands stay yours alone).
 
+**A system app that offers `delegation` is a protected provider** (for
+example the Webviewer, `com.aura.webviewer/mcp`). Then no other app reaches
+its server by its own instance token, on any path (its MCP, its cached files,
+its history): authentication is not authorization. What still reaches it is
+you (your login, your System Terminal), a member using their own instance of
+it (`app.use`; a member's Terminal agent no more than that member), the
+provider's own instance, and an app holding an interface grant, for exactly
+the declared MCP address. This follows from the manifest of the trusted
+system copy alone: a user-scope app, or a user copy shadowing a system app,
+is never a protected provider and never grantable.
+
 **The consumer declares it, then asks.** `consumes[]` is intent, not
 authorization:
 
@@ -299,7 +310,10 @@ Interface grants lists every grant with its tools, expiry and status;
 ### For a provider: act as the caller
 
 A provider with `delegation` must send the shell's relay note back on its
-onward OS calls, so the kernel judges them as the caller. Wrap the handler:
+onward OS calls made for the caller, so the kernel judges them as the caller.
+(A provider whose tools only act on its own state and its own windows, like
+the Webviewer, makes no such call; once a tool calls the OS for the caller, it
+must wrap it as below.) Wrap the handler:
 
 ```ts
 import { withRelayContext } from '@aura/app-sdk/relay-context';   // server only

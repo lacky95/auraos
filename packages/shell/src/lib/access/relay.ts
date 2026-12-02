@@ -2,7 +2,7 @@ import type { AccessPrincipal, AppManager, InstancePrincipal, RelayGrant } from 
 import { DEFAULT_OWNER_ID } from '@aura/core';
 import { randomUUID } from 'node:crypto';
 import { OWNER_AGENT_APPS, OWNER_UPSTREAM_APPS, isTrustedOwnerAgent } from './identify.ts';
-import { declaresDelegation, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
+import { declaresDelegation, protectedProvider, registerRelayNote, releaseRelayNote } from './interfaceGrants.ts';
 import type { InterfaceGrantRef } from './types.ts';
 import { RELAY_SIGNER_KEY } from '../../../server/access-bridge.mjs';
 
@@ -56,6 +56,12 @@ function ownerLevelCaller(who: { userId?: string; caller: string }, mgr: RelaySi
   return isTrustedOwnerAgent(p, mgr as Parameters<typeof isTrustedOwnerAgent>[1]);
 }
 
+/** A protected provider (interfaceGrants.ts `protectedProvider`), on the signer's manager; false when it can't tell. */
+function protectedProviderOf(mgr: RelaySigner | null | undefined, appId: string): boolean {
+  if (!mgr?.isTrustedSystemCopy) return false;
+  try { return protectedProvider(appId, mgr as Parameters<typeof protectedProvider>[1]); } catch { return false; }
+}
+
 const isDeputy = (mgr: RelaySigner, appId: string): boolean => {
   try { return declaresDelegation(mgr.getManifest?.(appId) as Parameters<typeof declaresDelegation>[0]); } catch { return false; }
 };
@@ -86,7 +92,8 @@ export function relayCaller(principal: AccessPrincipal | { kind: 'operator' } | 
 
 /**
  * The `x-aura-relay` value for one forwarded call, or null: only to an
- * OWNER_UPSTREAM_APPS instance (the owner agents, the Console), and only when the instance's start has a key.
+ * OWNER_UPSTREAM_APPS instance (the owner agents, the Console) or a protected provider's (owner 2026-12-02 §2,
+ * interfaceGrants.ts `protectedProvider`), and only when the instance's start has a key.
  * `path` is what the upstream receives (with its query). Never throws.
  */
 export function relayClaimFor(
@@ -94,7 +101,7 @@ export function relayClaimFor(
   call: { appId: string | null | undefined; instanceId: string; method: string; path: string },
   who: { userId?: string; sid?: string; caller: string },
 ): string | null {
-  if (!call.appId || !OWNER_UPSTREAM_APPS.has(call.appId)) return null;
+  if (!call.appId || !(OWNER_UPSTREAM_APPS.has(call.appId) || protectedProviderOf(mgr, call.appId))) return null;
   try {
     const claim = mgr?.relayClaim?.(call.instanceId, {
       method: call.method, path: call.path,
@@ -134,7 +141,9 @@ export function relayGrantNoteFor(
   grant: InterfaceGrantRef,
   op: string,
 ): RelayNote | null {
-  if (!call.appId || call.appId !== grant.provider || !OWNER_AGENT_APPS.has(call.appId)) return null;
+  if (!call.appId || call.appId !== grant.provider) return null;
+  // An owner-agent provider, or a protected provider (owner 2026-12-02 §2: the trusted system copy offering delegation).
+  if (!OWNER_AGENT_APPS.has(call.appId) && !protectedProviderOf(mgr, call.appId)) return null;
   if (!/^[A-Za-z0-9._:/#-]{1,256}$/.test(op)) return null;
   try {
     const g: RelayGrant = {

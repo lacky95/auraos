@@ -5,7 +5,7 @@ import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../se
 import { getAppManager, operationalBlockOf, resolveProxyConfig, INTERFACE_PATH_KINDS, RELAY_CLAIM_HEADER } from '@aura/core';
 import type { AccessPrincipal } from '@aura/core';
 import { relayCaller, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../../../../lib/access/relay.ts';
-import { actingUser } from '../../../../lib/access/decide.ts';
+import { actingUser, liveProtectedProvider } from '../../../../lib/access/decide.ts';
 import { OWNER_AGENT_APPS, SESSION_HOST_APPS, bearerToken } from '../../../../lib/access/identify.ts';
 import { dropGrantNotes, interfaceGrantFor, recheckInterfaceGrant } from '../../../../lib/access/interfaceGrants.ts';
 import type { AccessVia, VerifiedIdentity } from '../../../../lib/access/types.ts';
@@ -106,12 +106,12 @@ const delegationDeps = () =>
 
 /**
  * D112: the interface grant an app instance's call to an owner-agent app's
- * server rides on, or null. In `enforce` the gate decided it
+ * or a protected provider's (owner 2026-12-02 §2) server rides on, or null. In `enforce` the gate decided it
  * (`locals.access.grant`); otherwise (`report`, or no verdict) the one
  * resolver is asked here, so the call is judged the same in every mode and
- * fails closed: an app instance reaches an owner-agent server ONLY by a
- * grant. Owner-level callers (the owner, the operator, an owner agent) are
- * not this path (`applies: false`).
+ * fails closed: an app instance reaches such a server ONLY by a grant.
+ * Owner-level callers (the owner, the operator, an owner agent), users, and
+ * a protected provider's own instance are not this path (`applies: false`).
  */
 async function delegatedCall(
   request: Request, access: VerifiedIdentity | undefined, target: string | null, path: string,
@@ -132,6 +132,7 @@ async function delegatedCall(
   }
   const p = who.principal;
   if (p.kind !== 'instance' || OWNER_AGENT_APPS.has(p.appId)) return { applies: false };
+  if (p.appId === target && !p.sidecar && !p.delegation) return { applies: false };
   return { applies: true, grant: await interfaceGrantFor(p, who.via, target, path) };
 }
 
@@ -164,12 +165,16 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
     });
   }
 
-  // D112: an app instance reaches an owner-agent app's server only by an interface grant, and its MCP
-  // request is checked before anything starts or is forwarded (decide H2 refuses it first in `enforce`).
-  const delegated = await delegatedCall(request, locals?.access, ownerAgentAppOf(id), `/${forwardPath}${reqUrl.search}`);
+  // D112: an app instance reaches an owner-agent app's or a protected provider's server only by an interface
+  // grant, and its MCP request is checked before anything starts or is forwarded (decide refuses it first in `enforce`).
+  const protectedApp = protectedAppOf(id);
+  const delegated = await delegatedCall(request, locals?.access, protectedApp, `/${forwardPath}${reqUrl.search}`);
   const grant = delegated.applies ? delegated.grant : null;
   if (delegated.applies && !grant) {
-    return jsonError(403, { error: 'owner-agent-upstream', message: `${id} is reachable for an app only through an interface grant.` });
+    return jsonError(403, {
+      error: protectedApp && OWNER_AGENT_APPS.has(protectedApp) ? 'owner-agent-upstream' : 'protected-upstream',
+      message: `${id} is reachable for an app only through an interface grant.`,
+    });
   }
   let plan: McpPlan | null = null;
   if (grant) {
@@ -368,14 +373,17 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
   }
 };
 
-/** The owner-agent app the proxy target `id` (an app id or one of its instance ids) belongs to, or null. */
-function ownerAgentAppOf(id: string): string | null {
-  if (OWNER_AGENT_APPS.has(id)) return id;
+/**
+ * The owner-agent app or protected provider (owner 2026-12-02 §2) the proxy
+ * target `id` (an app id or one of its instance ids) belongs to, or null.
+ */
+function protectedAppOf(id: string): string | null {
+  const isProtected = (appId: string) => OWNER_AGENT_APPS.has(appId) || liveProtectedProvider(appId);
   try {
-    const appId = getAppManager().getInstance(id)?.appId;
-    return appId && OWNER_AGENT_APPS.has(appId) ? appId : null;
+    const appId = getAppManager().getInstance(id)?.appId ?? id;
+    return isProtected(appId) ? appId : null;
   } catch {
-    return null;
+    return id;   // fails closed: no app manager, no bare app token
   }
 }
 
