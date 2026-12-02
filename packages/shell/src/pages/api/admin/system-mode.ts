@@ -13,7 +13,7 @@ import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
  *
- *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem, securityPolicyState }
+ *   GET             → { mode, configured, env, default, normalEnforced, release, workspaceMounts, accessEnforce, contextKeyProblem, securityPolicyState, weakened }
  *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
  *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
@@ -81,6 +81,15 @@ const differs = (t: WorkspaceTree): string[] => [
   ...(t.counts.localCommits ? [`${t.counts.localCommits} local commit(s) not in ${t.release?.ref ?? 'the release'}`] : []),
 ];
 
+/** D117.9: the weakened view's ids, or null when the policy can't be read (the Security line then says nothing new). */
+async function weakenedSecurityOptions(): Promise<string[] | null> {
+  try {
+    const read = await core.getAuthServices().securityPolicy.state();
+    return core.resolveSecurityOptions(read.policy, process.env, undefined, core.isPolicyFailedClosed(read.state) ? { failedClosed: read.state } : {})
+      .filter((o) => o.weakened).map((o) => o.id);
+  } catch { return null; }
+}
+
 export const GET: APIRoute = async ({ url }) => json({
   ...systemModeState(),
   workspaceMounts: workspaceMounts(),
@@ -89,6 +98,8 @@ export const GET: APIRoute = async ({ url }) => json({
   contextKeyProblem: (await core.contextKeyStatus()).problem,
   // D117.5: the security policy's state (ok, uninitialized, or failed closed: missing, tampered, unreadable).
   securityPolicyState: currentSecurityPolicyState() ?? null,
+  // D117.9: the ids of the security options weaker than their secure baseline (`aura status` counts them).
+  weakened: await weakenedSecurityOptions(),
   ...(url.searchParams.get('tree') === '1' ? { tree: workspaceTree() } : {}),
 });
 

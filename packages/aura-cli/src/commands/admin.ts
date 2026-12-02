@@ -383,6 +383,7 @@ interface SecurityOptionDto {
   id: string; title: string; description: string; type: string; values?: string[];
   default: unknown; value: unknown; source: string; effectiveSource: string; env?: string;
   writable: boolean; restartRequired: boolean; phase: string; invalidEnv?: boolean; envIgnored?: boolean;
+  weakened?: boolean; configured?: unknown;
 }
 
 const showValue = (v: unknown): string =>
@@ -404,8 +405,11 @@ function registerAdminSecurity(admin: Command): void {
     .alias('options')
     .description('Every security option: value, source (default, policy, env), and what it does.')
     .option('-o, --output <fmt>', 'json for the full records')
-    .action(async (opts: { output?: string }) => {
-      const { options, policy, runtimes } = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string } }>('/api/admin/security-options');
+    .option('--weakened', 'only the options weaker than their secure baseline (D117.9); open-by-decision defaults are listed after them')
+    .action(async (opts: { output?: string; weakened?: boolean }) => {
+      const r = await api.get<{ options: SecurityOptionDto[]; policy?: { state: string; recovery?: string }; runtimes?: { state: string; recovery?: string }; openByDecision?: string[] }>('/api/admin/security-options');
+      const { policy, runtimes } = r;
+      const options = opts.weakened ? r.options.filter((o) => o.weakened) : r.options;
       if (opts.output === 'json') { console.log(JSON.stringify(options, null, 2)); return; }
       // D117.5: a failed-closed configuration says so first, with its recovery.
       if (policy?.recovery) warn(policy.recovery);
@@ -415,11 +419,16 @@ function registerAdminSecurity(admin: Command): void {
         VALUE: o.invalidEnv ? color.yellow(`${showValue(o.value)} (invalid env)`)
           : o.envIgnored ? color.yellow(`${showValue(o.value)} (${o.env} ignored: may only make it stricter)`)
           : o.id === 'access-enforce' && o.value !== 'enforce' ? color.red(`${showValue(o.value)} (NOT ENFORCED)`)
+          : o.weakened ? color.yellow(`${showValue(o.value)} (weakened)`)
           : showValue(o.value),
         SOURCE: o.effectiveSource,
         SET: o.writable ? 'aura admin security set' : o.source === 'file' ? color.dim('own setting') : o.env ? `${o.env} on the host` : o.source === 'reserved' ? color.dim('not yet available') : color.dim('own setting'),
         TITLE: o.title,
       }))));
+      if (opts.weakened) {
+        if (!options.length) info('no option is weaker than its secure baseline');
+        if (r.openByDecision?.length) info(color.dim(`open by an owner decision (listed, not weakened): ${r.openByDecision.join(', ')}`));
+      }
     });
 
   security

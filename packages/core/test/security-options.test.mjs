@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import {
   FRESH_AUTH_REQUIRE_HTTPS, SECURITY_OPTIONS, SECURITY_POLICY_KEY, SecurityPolicyStore, parseOptionValue,
   parseSecurityPolicy, resolveSecurityOptions, securityOption, securityPolicyValue, SECURITY_CONTROL_ID,
-  securityEntryClass, securityOrder, failClosedValue, knownSecurityControlId,
+  securityEntryClass, securityOrder, failClosedValue, knownSecurityControlId, isWeakened,
 } from '../dist/index.js';
 import { lifecycleStrictMode, resetLifecycleStrictModeForTests } from '../dist/app-manager/lifecycleGate.js';
 import { failClosedPolicy } from '../dist/security/SecurityPolicyStore.js';
@@ -161,6 +161,37 @@ test('D117 contract: every entry is classified, ids follow the grammar, baseline
     if (o.class === 'domain-policy' && o.index) assert.equal(o.source, 'record', `${o.id}: indexed, never copied`);
     for (const d of o.dependsOn ?? []) assert.ok(knownSecurityControlId(d.id), `${o.id} depends on ${d.id}`);
   }
+});
+
+test('D117.9: failClosed is defined for every control and deployment entry that runs (Q3), explicitly', () => {
+  for (const o of SECURITY_OPTIONS) {
+    const cls = securityEntryClass(o);
+    if ((cls !== 'control' && cls !== 'deployment') || o.source === 'reserved') continue;
+    assert.ok(o.failClosed !== undefined || o.failClosedFrom !== undefined, `${o.id}: declare failClosed (or failClosedFrom)`);
+    assert.ok(o.secure !== undefined, `${o.id}: declare secure (the baseline the weakened view compares with)`);
+  }
+});
+
+// @security-test lifecycle-strict
+test('D117.9 weakened view (RQ11): weaker than secure, except open-by-decision defaults and approval-gated values', () => {
+  const by = (id) => securityOption(id);
+  const defaults = resolveSecurityOptions({}, {}, () => null);
+  const weak = defaults.filter((o) => o.weakened).map((o) => o.id);
+  for (const o of defaults) {
+    if (o.openByDecision) assert.equal(o.weakened, undefined, `${o.id}: open by decision ${o.openByDecision.decision}, listed, not weakened`);
+    if (['invariant', 'domain-policy'].includes(securityEntryClass(o)) || o.source === 'reserved') assert.equal(o.weakened, undefined, o.id);
+  }
+  assert.ok(weak.includes('lifecycle-strict'), 'warn (the default until RQ8) is shown as weakened');
+  assert.equal(isWeakened(by('lifecycle-strict'), 'strict'), false);
+  assert.equal(isWeakened(by('app-root-execution'), 'approve'), false, 'approval-gated = secure (RQ11)');
+  assert.equal(isWeakened(by('app-root-execution'), 'refuse'), false, 'stricter than secure');
+  assert.equal(isWeakened(by('access-enforce'), 'report'), true);
+  assert.equal(isWeakened(by('aura-root'), 'enabled'), false, 'the D55 open default');
+  assert.equal(isWeakened(by('fresh-auth-require-https'), false), false, 'the D63 open default');
+  const env = resolveSecurityOptions({}, { AURA_LIFECYCLE_STRICT: 'bogus' }, () => null).find((o) => o.id === 'lifecycle-strict');
+  assert.deepEqual([env.invalidEnv, env.configured, env.value, env.weakened], [true, 'bogus', 'warn', true], 'what the host holds but does not run');
+  const tight = resolveSecurityOptions({ 'access-enforce': 'enforce' }, { AURA_ACCESS_ENFORCE: 'off' }, () => null).find((o) => o.id === 'access-enforce');
+  assert.deepEqual([tight.value, tight.envIgnored, tight.configured, tight.weakened], ['enforce', true, 'off', undefined]);
 });
 
 test('D117 baselines: the secure value, the fail-closed value and the open defaults (classification §3, §5)', () => {

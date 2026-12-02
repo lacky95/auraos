@@ -268,6 +268,13 @@ test('route: GET lists every option with its effective value, for Settings direc
   assert.equal(option(r.body.options, 'lifecycle-strict').value, 'strict');
   assert.equal(option(r.body.options, 'fresh-auth-require-https').value, false);
   assert.equal(approvals.records.size, 0, 'a read asks nobody');
+  // D117.9: the weakened view and the open-by-decision defaults, by id.
+  assert.ok(!r.body.weakened.includes('lifecycle-strict'), 'strict from the host is not weakened');
+  assert.ok(!r.body.weakened.includes('fresh-auth-require-https') && r.body.openByDecision.includes('fresh-auth-require-https'));
+  env = { AURA_LIFECYCLE_STRICT: 'warn' };
+  const w = await read(await getSecurityOptions(req('GET'), deps()));
+  assert.ok(w.body.weakened.includes('lifecycle-strict'));
+  assert.equal(option(w.body.options, 'lifecycle-strict').weakened, true);
 });
 
 test('route: a change from Settings needs the owner\'s fresh approval (the password), in either direction', async () => {

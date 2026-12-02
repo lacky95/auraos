@@ -306,7 +306,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
   },
   {
     id: 'composition',
-    class: 'deployment', decisions: ['D76'], secure: 'desktop',
+    class: 'deployment', decisions: ['D76'], secure: 'desktop', failClosed: 'desktop',
     title: 'Build composition',
     description: 'desktop (default): the server layer plus the Web Shell (desktop pages, client bundle). server: the same '
       + 'kernel, API, App Hosts and WS proxy with no Web Shell (Headless, D76); Web Shell boot hooks (desktop session '
@@ -776,9 +776,9 @@ export interface EffectiveSecurityOption extends SecurityOption {
   invalidEnv?: true;
   /** `envStricterOnly`: a host value that was not applied (weaker than the stored value, or unknown). */
   envIgnored?: true;
-  /** D117: what the record, file or env holds when it is not what runs (env ignored, tamper). Filled from D117.9. */
+  /** D117.9: what the host holds when it is not what runs (an invalid env value, or one ignored as weaker). */
   configured?: SecurityOptionValue;
-  /** D117: the effective value is not `secure` (and not an open-by-decision default). Filled from D117.9. */
+  /** D117.9: the effective value is weaker than `secure` (and not an open-by-decision default; `isWeakened`). */
   weakened?: true;
   /** D117 (Q3): the configuration was missing after setup, tampered or unreadable, so `failClosed` runs. */
   failedClosed?: 'missing' | 'tampered' | 'unreadable';
@@ -809,7 +809,42 @@ export function resolveSecurityOptions(
     ? { ...o, effectiveSource: `failed-closed (${why})`, failedClosed: why } : o));
 }
 
+const sameValue = (a: SecurityOptionValue | undefined, b: SecurityOptionValue | undefined): boolean =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * D117.9 (the weakened view, RQ11): the effective value of a control or deployment entry is
+ * weaker than its `secure` baseline. Not weakened: an entry without `secure` (domain policy,
+ * invariants, operational), a reserved one, and an open-by-decision entry at its listed default
+ * (the owner decision keeps it open; it is listed as such). An approval-gated value is its
+ * `secure` itself (`app-root-execution` approve, RQ11).
+ */
+export function isWeakened(o: SecurityOption, value: SecurityOptionValue): boolean {
+  const cls = securityEntryClass(o);
+  if ((cls !== 'control' && cls !== 'deployment') || o.secure === undefined || o.source === 'reserved' || o.source === 'fixed') return false;
+  if (sameValue(value, o.secure)) return false;
+  if (o.openByDecision && sameValue(value, o.default)) return false;
+  // An ordered enum stricter than `secure` is not weaker.
+  const order = securityOrder(o);
+  if (order.length && typeof value === 'string' && typeof o.secure === 'string' && order.indexOf(value) > order.indexOf(o.secure)) return false;
+  return true;
+}
+
+/** D117.9: `weakened` and `configured` on one resolved entry. */
+function withView(o: EffectiveSecurityOption, env: Record<string, string | undefined>): EffectiveSecurityOption {
+  const raw = o.env ? (env[o.env] ?? '').trim() : '';
+  // What the host holds but does not run (an invalid or a weaker-only env value).
+  const configured = (o.invalidEnv || o.envIgnored) && raw !== '' ? { configured: raw } : {};
+  return { ...o, ...configured, ...(isWeakened(o, o.value) ? { weakened: true as const } : {}) };
+}
+
 function resolveEach(
+  policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
+): EffectiveSecurityOption[] {
+  return resolveRaw(policy, env, readFile).map((o) => withView(o, env));
+}
+
+function resolveRaw(
   policy: SecurityPolicy, env: Record<string, string | undefined>, readFile: SecurityOptionFileReader,
 ): EffectiveSecurityOption[] {
   return SECURITY_OPTIONS.map((o) => {

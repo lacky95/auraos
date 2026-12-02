@@ -166,5 +166,20 @@ listed so they are visible:
 | The root tab, with your password | `aura-root` enabled | D55 | In-OS break glass with a password, a banner and audit. |
 | Public fallback of the infrastructure config | `infra-public-fallback` allow | D94 | Without an infrastructure config AuraOS behaves as before. |
 
+## The weakened view
+
+`aura admin security list --weakened` shows only the controls and deployment
+entries whose effective value is weaker than their Zero Trust baseline
+(`secure`), and lists the open-by-decision defaults after them; `aura status`
+counts them on its **Security** line, and the API answers `weakened` and
+`openByDecision` (lists of ids). Not weakened: an open-by-decision default
+(above), an approval-gated value (`app-root-execution` approve, and
+`interface-grants` on: each use needs your password), a value stricter than
+`secure`, domain policies and invariants. A host value that is not applied (an
+invalid one, or one weaker than the stored record for an option the host may
+only tighten) is shown as `configured` beside the value that runs. Every control
+and deployment entry also declares its fail-closed value: what a missing,
+damaged or unreadable configuration means.
+
 A full **Security** page in Settings comes later; until then the HTTPS switch
 lives under Users & Identities → Global.

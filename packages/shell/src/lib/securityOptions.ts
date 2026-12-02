@@ -75,8 +75,12 @@ export async function getSecurityOptions(ctx: Ctx, deps: SecurityOptionsDeps = l
   if (actor instanceof Response) return actor;
   const read = await deps.store.state();
   const rt = await runtimesState(deps);
+  const options = resolved(read, deps.env);
   return json({
-    options: resolved(read, deps.env),
+    options,
+    // D117.9: the weakened view (weaker than `secure`), and the defaults kept open by an owner decision (listed, not weakened).
+    weakened: options.filter((o) => o.weakened).map((o) => o.id),
+    openByDecision: options.filter((o) => o.openByDecision && !o.weakened).map((o) => o.id),
     // D117.5: where the policy stands; anything failed closed is shown with its recovery.
     policy: { state: read.state, initialized: read.initialized,
       ...(core.isPolicyFailedClosed(read.state) ? { recovery: POLICY_RECOVERY(read.state) } : {}) },
