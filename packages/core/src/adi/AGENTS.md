@@ -1,0 +1,31 @@
+# core/src/adi (Presentation contracts): ADI
+
+The sector rules are in `packages/core/AGENTS.md`. This module is the Aura Desktop Interface contract: one graphical session served by a native desktop provider (outside AuraOS, e.g. Aura Native's Linux Desktop Connector). Never execution, which is ARI (ADR 0024); ADI, ASI and ARI share no types, and no permission in one implies another. Outside the kernel boundary (relocated after the alpha); the headless kernel never needs it.
+
+## Versions
+
+One `ADI_VERSION` (explicit in `core.ts`, never derived from the tables) and one SINCE per operation: each operation is sent with its introducing version, `presentation.apply` with a scene that uses `clip` at 3. No per-module versions.
+- **1:** `describe`, `session.info`.
+- **2:** presentation scenes and events (`presentation.apply`, `close`, `subscribe`).
+- **3:** native windows: full surface rects with `clip`, independent windows bound to activities (`bindWindow`), size hints, advisory window requests, `windowState`.
+- **4:** appearance: `appearance.apply`/`reset` carry the Theme Manager's resolved scheme, both tones' palettes as design tokens, accent and window-control ownership, answered with applied/restart-required/unsupported lists.
+
+The contract owner reserves the next version for a module before work starts, as a line here ("ADI 5: reserved for <module>, <date>"). None reserved.
+
+## Files
+
+- **`adi.ts`**: the public entry (`@aura/core/adi`) and the only file that names every module. It concatenates the module operation tables into one, derives `ADI_OPERATIONS`, `ADI_OPERATION_SINCE`, `ADI_CAPABILITY_KEYS`, `ADI_CAPABILITY_OF_OPERATION` from them, holds `adiRequestRefusal` and `asAdiDescribe` (they need the assembled tables), and re-exports each public name explicitly.
+- **`core.ts`**: version, interface name, request envelope, `describe`, refusal codes with categories, the operation-row shape.
+- **`session.ts`**, **`presentation.ts`**, **`appearance.ts`**: one module each: its capability keys, its operation table (`{ operation, since, capability }`), its shapes and validators, and a request check that `adiRequestRefusal` calls.
+
+All five are contract leaves (`pnpm arch` rule `contract-leaf`): at runtime they import only each other; module files import `core.ts`, never another module file. Plain JSON data only; refusals carry a `code` and a `category`.
+
+## Changing the contract
+
+- **An operation:** one row in its module's table plus its shapes and checks; bump `ADI_VERSION` (the reserved number) in `core.ts`.
+- **A module:** a new file with its table and capabilities, assembled in `adi.ts`, added to `CONTRACT_LEAVES` in `tools/dep-check.mjs`.
+- **The public surface** is pinned by `test/adi-exports.test.mjs` against `adi-exports.snapshot.json`. An intentional change goes into its `CHANGES` list with the reason; per-module subpaths (`@aura/core/adi/<module>`) only when a consumer needs one.
+
+## Tests
+
+`test/adi-contract.test.mjs` (core, session, the rules shared with ASI in `interface-contract-suite.mjs`), `adi-presentation.test.mjs`, `adi-appearance.test.mjs`, `adi-exports.test.mjs`; run with `node tools/run-tests.mjs --only=core`. The Shell's clients are in `packages/shell/src/lib/nativeConnectors.ts`, `nativeAppearance.ts`, `lib/presentation/`.
