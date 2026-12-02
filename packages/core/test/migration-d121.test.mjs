@@ -633,3 +633,27 @@ test('D121 O11 the image the switch job\'s helpers run carries getfattr (attr): 
   const base = /\nFROM [^\n]* AS base\n[\s\S]*?\n(?=FROM )/.exec(df)?.[0] ?? '';
   assert.match(base, /apt-get install[^&]*\n\s+attr \\\n/, 'the base stage (development and release images build on it) installs attr');
 });
+
+test('D121 O11 copy manifest: a Unix socket (a stopped server\'s endpoint, tar cannot copy it) is counted apart, not data', async () => {
+  const { MANIFEST_SCRIPT } = await import('../../../os/release/migrate-d121.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const { createServer } = await import('node:net');
+  const { chmodSync, copyFileSync, statSync, utimesSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'd121-man-'));
+  const a = join(root, 'a'); const b = join(root, 'b'); const bin = join(root, 'bin');
+  for (const d of [a, b, join(a, 'kv'), join(b, 'kv'), bin]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(a, 'kv', 'dump.rdb'), 'rdb');
+  copyFileSync(join(a, 'kv', 'dump.rdb'), join(b, 'kv', 'dump.rdb'));
+  const srv = createServer(); await new Promise((r) => srv.listen(join(a, 'kv', 'valkey.sock'), r)); // closing would unlink it
+  for (const p of ['kv/dump.rdb', 'kv', '.']) { const st = statSync(join(a, p)); utimesSync(join(b, p), st.atime, st.mtime); }
+  // A getfattr stand-in (no xattrs here): the helper image has the real one (attr).
+  writeFileSync(join(bin, 'getfattr'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'getfattr'), 0o755);
+  const man = (d) => JSON.parse(spawnSync(process.execPath, ['-e', MANIFEST_SCRIPT, d, '[]'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).stdout.trim());
+  const ma = man(a); const mb = man(b);
+  assert.equal(ma.sockets, 1);
+  assert.equal(mb.sockets, 0);
+  assert.equal(ma.entries, mb.entries);
+  assert.equal(ma.digest, mb.digest, 'the socket is not part of the verified data');
+  srv.close();
+  rmSync(root, { recursive: true, force: true });
+});

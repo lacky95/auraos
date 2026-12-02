@@ -273,13 +273,15 @@ const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
 /**
  * The verification manifest of a mounted volume (node in the helper): one line per entry (path, type, mode,
  * uid, gid, size, mtime ms, link target, hardlink group, sha256) plus the xattr/ACL dump (`getfattr`); the
- * digest of both. Missing `getfattr` fails: an unverified copy is a failed verification, never a pass (the image's
+ * digest of both. Unix sockets are runtime endpoints, not data: tar cannot copy them and their server recreates them
+ * (vm2 2026-12-02: a stopped Valkey's kv/valkey.sock made every real copy differ by one entry), so the manifest counts
+ * them apart and leaves them out. Missing `getfattr` fails: an unverified copy is a failed verification, never a pass (the image's
  * `attr` package provides it; vm2 2026-12-02: without it every real copy failed here).
  */
 export const MANIFEST_SCRIPT = String.raw`
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
 const root = process.argv[1], skip = JSON.parse(process.argv[2]);
-const lines = [], inodes = new Map();
+const lines = [], inodes = new Map(), sockets = [];
 const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); const b = Buffer.alloc(1 << 20); let n; while ((n = fs.readSync(fd, b, 0, b.length, null)) > 0) h.update(b.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
 const walk = (rel) => {
   const abs = path.join(root, rel); const st = fs.lstatSync(abs);
@@ -288,15 +290,16 @@ const walk = (rel) => {
   if (t === 'f') { const k = st.dev + ':' + st.ino; if (st.nlink > 1) { if (!inodes.has(k)) inodes.set(k, rel); extra = 'link=' + inodes.get(k) + ' '; } extra += hash(abs); }
   if (t === 'l') extra = 'to=' + fs.readlinkSync(abs);
   if (t === 'c' || t === 'b') extra = 'rdev=' + st.rdev;
+  if (t === 's') { sockets.push(rel); return; }
   lines.push([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' ? '' : Math.floor(st.mtimeMs), extra].join('\t'));
   if (t === 'd') for (const n of fs.readdirSync(abs).sort()) { const r = rel ? rel + '/' + n : n; if (!skip.some((s) => r === s || r.startsWith(s + '/') || r.startsWith(s + '.'))) walk(r); }
 };
 walk('');
 const xa = cp.spawnSync('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
 if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed') })); process.exit(0); }
-const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.')); }).sort();
+const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.includes(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); }).sort();
 const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0').update(blocks.join('\n\n')).digest('hex');
-console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length }));
+console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length, sockets: sockets.length }));
 `;
 
 export async function manifestOf(ops, plan, volume, step) {
