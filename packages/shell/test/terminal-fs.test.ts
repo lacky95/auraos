@@ -250,6 +250,23 @@ test('audit: paths and sizes, never contents; list/stat sampled; denials audited
   assert.equal(denied.audits[0]?.outcome, 'denied');
 });
 
+test('security review M-A: a caller without the grant is rate-limited first, and its denials are folded in the audit', async () => {
+  let t = 1_000;
+  const r = route({ grants: { [TX]: ['terminal.sessions.list'] }, now: () => t });
+  for (let i = 0; i < 50; i++) assert.equal((await r.call(TX, { op: 'read', path: `/x${i}` })).body.error, 'not-granted');
+  assert.equal(r.audits.length, 1, 'one entry for the window, not 50');
+  assert.equal(r.audits[0]!.outcome, 'denied');
+  t += 61_000;
+  await r.call(TX, { op: 'read', path: '/next' });
+  assert.equal(r.audits.length, 3, 'the folded 49, then the next window\'s first');
+  assert.deepEqual(r.audits[1]!.folded, { count: 49, firstAt: 1_000, lastAt: 1_000 });
+  assert.equal(r.audits[2]!.folded, undefined);
+  // the read budget runs out before anything more is audited
+  for (let i = 0; i < FS_RATES.readsPerMinute + 10; i++) await r.call(TX, { op: 'read', path: '/y' });
+  assert.equal((await r.call(TX, { op: 'read', path: '/z' })).body.error, 'rate-limited');
+  assert.ok(r.audits.length <= 4, `bounded: ${r.audits.length}`);
+});
+
 test('rates: reads and mutations per caller', async () => {
   let t = 1_000;
   const r = route({ now: () => t });

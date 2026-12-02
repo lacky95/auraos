@@ -25,6 +25,10 @@
  *     final component (`is-symlink`);
  *   - read/write refuse FIFOs, sockets and devices (`not-regular`) before
  *     opening them for I/O, so nothing blocks or reaches a device.
+ *   - nothing on a kernel pseudo-filesystem (procfs, sysfs, debugfs, cgroup,
+ *     …) is reached by any op (`pseudo-filesystem`): decided by fstatfs of
+ *     every opened path, so a symlinked directory or another mount of them
+ *     is refused too (another process's /proc/<pid>/environ holds tokens).
  * Destructive requests carry `expect` (the facts the owner approved, from an
  * earlier `plan`); they are re-checked here, with the parent dirfd held,
  * right before acting (`stale` on any drift, plan §3.5 step 4d).
@@ -46,6 +50,18 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/statfs.h>
+#include <linux/magic.h>
+/* Not in every linux/magic.h. */
+#ifndef CONFIGFS_MAGIC
+#define CONFIGFS_MAGIC 0x62656570
+#endif
+#ifndef FUSECTL_MAGIC
+#define FUSECTL_MAGIC 0x65735543
+#endif
+#ifndef MQUEUE_MAGIC
+#define MQUEUE_MAGIC 0x19800202
+#endif
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -414,10 +430,32 @@ static long b64dec(const char *s, size_t n, unsigned char **outp) {
 /* ── paths and resolution ───────────────────────────────────────────────── */
 
 static int openat2_ok = 1;
+
+/*
+ * Kernel pseudo-filesystems are never reached (security review H1): procfs exposes other processes' environ (the
+ * Terminal's tokens and injected secrets) as readable "regular" files, sysfs/debugfs/… kernel state. Decided by the
+ * filesystem type of what was OPENED (fstatfs), not by the path: a symlinked directory, a bind or another mount
+ * point of these leads to the same refusal. Every path open goes through o2, so every op is covered.
+ */
+static int pseudo_fs(int fd) {
+  struct statfs sf;
+  if (fstatfs(fd, &sf) < 0) return 1; /* unknown: refuse */
+  switch ((unsigned long)sf.f_type) {
+    case PROC_SUPER_MAGIC: case SYSFS_MAGIC: case DEBUGFS_MAGIC: case TRACEFS_MAGIC: case SECURITYFS_MAGIC:
+    case CGROUP_SUPER_MAGIC: case CGROUP2_SUPER_MAGIC: case BPF_FS_MAGIC: case PSTOREFS_MAGIC: case EFIVARFS_MAGIC:
+    case DEVPTS_SUPER_MAGIC: case BINFMTFS_MAGIC: case CONFIGFS_MAGIC: case FUSECTL_MAGIC: case MQUEUE_MAGIC:
+    case SELINUX_MAGIC: case SMACK_MAGIC: case NSFS_MAGIC: case PIPEFS_MAGIC: case SOCKFS_MAGIC: case ANON_INODE_FS_MAGIC:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 static int o2(int dirfd, const char *p, uint64_t flags, uint64_t mode, uint64_t resolve) {
   struct aura_open_how how = { flags | O_CLOEXEC, mode, resolve };
   long r = syscall(SYS_openat2, dirfd, p, &how, sizeof how);
   if (r < 0 && errno == ENOSYS) { openat2_ok = 0; fail_code("kernel-feature", "this kernel has no openat2 (Linux 5.6+): the filesystem API refuses rather than resolve paths less safely"); }
+  if (r >= 0 && pseudo_fs((int)r)) { close((int)r); fail_code("pseudo-filesystem", "kernel pseudo-filesystems (/proc, /sys, …) are not reached through the filesystem API"); }
   return (int)r;
 }
 

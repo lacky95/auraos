@@ -88,6 +88,13 @@ export const FS_RATES = Object.freeze({ readsPerMinute: 600, mutationsPerMinute:
 
 /** `list`/`stat` are audited once per (caller, session) in this window (§3.8, C8). */
 export const FS_SAMPLED_AUDIT_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * Denied requests are folded per (caller, error) and window (security review M-A): the first denial of a window is
+ * audited as it happens, the rest of that window as one entry with a count and the first and last time (the pattern of
+ * the host CLI's read-request tickets, setupTickets `drainCreatedEvents` fold), so no caller can flush the owner's
+ * audit trail (`audit:admin`, MAXLEN ~10 000) with refused calls.
+ */
+export const FS_DENIED_AUDIT_FOLD_MS = 60_000;
 
 // ── errors (D105, §3.7) ─────────────────────────────────────────────────────
 
@@ -123,6 +130,8 @@ export const FS_ERRORS = Object.freeze({
   'invalid-path': { category: 'invalid-input', status: 400 },
   'not-found': { category: 'not-found', status: 404 },
   'permission-denied': { category: 'permission-denied', status: 403 },
+  // a kernel pseudo-filesystem (procfs, sysfs, …): never reached through this API (another process's environ holds tokens)
+  'pseudo-filesystem': { category: 'permission-denied', status: 403 },
   'read-only': { category: 'permission-denied', status: 409 },
   exists: { category: 'conflict', status: 409 },
   'not-empty': { category: 'conflict', status: 409 },
@@ -148,7 +157,7 @@ export type FsErrorCode = keyof typeof FS_ERRORS;
 export const FS_HELPER_ERRORS: ReadonlySet<string> = new Set<FsErrorCode>([
   'invalid-input', 'invalid-path', 'not-found', 'permission-denied', 'read-only', 'exists', 'not-empty', 'rev-mismatch',
   'not-atomic', 'mount-point', 'is-directory', 'not-directory', 'is-symlink', 'not-regular', 'cross-device', 'too-large',
-  'no-space', 'quota-exceeded', 'too-many-entries', 'kernel-feature', 'stale', 'missing-input',
+  'no-space', 'quota-exceeded', 'too-many-entries', 'kernel-feature', 'stale', 'missing-input', 'pseudo-filesystem',
 ]);
 
 export const isFsErrorCode = (code: unknown): code is FsErrorCode =>
@@ -176,7 +185,14 @@ export type FsRequest = FsBase & (
   | { op: 'delete'; path: string; recursive?: boolean }
 );
 
-export type FsParseError = { error: 'bad-request' | 'missing-input' | 'invalid-path' | 'too-large'; message: string; missing?: string[] };
+export type FsParseError = { error: 'bad-request' | 'missing-input' | 'invalid-path' | 'too-large' | 'pseudo-filesystem'; message: string; missing?: string[] };
+
+/**
+ * The kernel pseudo-filesystems' usual mount points. An early refusal only: aura-fs refuses by the filesystem type of
+ * what it opened (fstatfs), whatever path or symlink led there; this keeps the obvious cases from reaching it at all.
+ */
+const PSEUDO_FS_ROOTS = ['/proc', '/sys', '/dev'];
+export const isPseudoFsPath = (p: string): boolean => PSEUDO_FS_ROOTS.some((r) => p === r || p.startsWith(`${r}/`));
 
 const REV_RE = /^(sha256:[0-9a-f]{64}|meta:\d{1,20}:\d{1,20}:\d{1,20})$/;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -245,6 +261,7 @@ export function parseFsRequest(raw: unknown): FsRequest | FsParseError {
   const path = (key: string): string | FsParseError => {
     if (raw[key] === undefined) return { error: 'missing-input', message: `${key} is required`, missing: [key] };
     const n = normalizeFsPath(raw[key]);
+    if (n && isPseudoFsPath(n)) return { error: 'pseudo-filesystem', message: `${key}: /proc, /sys and /dev are not reached through the filesystem API` };
     return n ?? { error: 'invalid-path', message: `${key} must be an absolute path or ~/…, without "..", NUL, at most ${FS_LIMITS.pathMaxBytes} bytes` };
   };
   const bool = (key: string): boolean | undefined | FsParseError => {

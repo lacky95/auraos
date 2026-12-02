@@ -60,6 +60,7 @@ const handle = createFsRoute({
       caller: e.caller, app: e.app, instance: e.instance, context: e.context, paths: e.paths, status: e.status,
       ...(e.bytes !== undefined ? { bytes: e.bytes } : {}), ...(e.entries !== undefined ? { entries: e.entries } : {}),
       ...(e.recursive ? { recursive: true } : {}), ...(e.approvalId ? { approvalId: e.approvalId } : {}), ...(e.error ? { error: e.error } : {}),
+      ...(e.folded ? { folded: e.folded } : {}),
     },
   }),
 });
