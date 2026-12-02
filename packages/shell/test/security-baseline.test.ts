@@ -77,3 +77,26 @@ test('an entry without a reason or owner is a tool error', async () => {
     assert.ok(lines.some((l) => /needs an "owner"/.test(l)));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// Exceptions audit F6: a container privilege beyond Docker's default fails the gate until an
+// allowlist entry (with its reason) covers it; comments, empty compose lists and tests never match.
+test('patterns/container-privilege flags privilege flags in scope; an allowlist entry covers one', async () => {
+  const root = fixture({
+    'r.ts': "const a = ['run', '--privileged', '--network', 'none'];\nconst b = ['--cap-add', c];\n// '--privileged' in a comment\n",
+    'ok.ts': "const a = ['run', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges'];\n",
+    'docker-compose.x.yml': '# cap_add:\n#   - SYS_ADMIN\nservices:\n  s:\n    cap_add: !reset []\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    security_opt:\n      - seccomp:unconfined\n',
+    'i.sh': 'docker run -v "$SOCK:/var/run/docker.sock" --pid=host img\n',
+    'out.ts': "const a = ['--privileged'];\n",
+  }, []);
+  try {
+    writeFileSync(join(root, 'tools/security-expected.json'), JSON.stringify({ containerPrivilegeScope: ['r.ts', 'ok.ts', 'docker-compose*.yml', 'i.sh'] }));
+    writeFileSync(join(root, 'tools/security-allowlist.yaml'), "- check: patterns/container-privilege\n  file: r.ts\n  match: \"'--cap-add', c\"\n  reason: A fixture entry for the container-privilege test.\n");
+    const { code, lines } = await run(root);
+    const r = JSON.parse(lines[0]!);
+    assert.equal(code, 1);
+    assert.deepEqual(r.findings.filter((f: { check: string }) => f.check === 'patterns/container-privilege')
+      .map((f: { file: string; line: number }) => `${f.file}:${f.line}`).sort(),
+    ['docker-compose.x.yml:7', 'docker-compose.x.yml:9', 'i.sh:1', 'i.sh:1', 'r.ts:1']);
+    assert.equal(r.allowlisted.length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
