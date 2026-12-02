@@ -553,7 +553,11 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     const got = devState(f);
     const norm = (x) => ({ ...x, env: x.env });
     assert.deepEqual(got.cs, start.cs, `R-a after ${DEV_STEPS[k - 1]}`);
-    assert.deepEqual(got.vs, start.vs, `R-a after ${DEV_STEPS[k - 1]}: volumes`);
+    const moved = k > DEV_STEPS.indexOf('checkout');
+    const legacyFiles = [...f.st.volumes.get('auraos-test_aura-app-data').files.keys()];
+    assert.equal(legacyFiles.includes('aura/boot/build-requested'), moved, `R-a after ${DEV_STEPS[k - 1]}: the legacy boot rebuilds the shared checkout's packages iff the checkout had moved`);
+    const noReq = (vs) => vs.map((v) => v.replace(/(^|,)aura\/boot\/build-requested(?=,|$)/, '').replace(/:,/, ':'));
+    assert.deepEqual(noReq(got.vs), noReq(start.vs), `R-a after ${DEV_STEPS[k - 1]}: volumes`);
     assert.deepEqual(got.ns, start.ns, `R-a after ${DEV_STEPS[k - 1]}: network`);
     assert.deepEqual([got.head, got.ref], [C0, 'refs/heads/main'], `R-a after ${DEV_STEPS[k - 1]}: the checkout is back (branch kept)`);
     assert.equal(norm(got).env, 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', `R-a after ${DEV_STEPS[k - 1]}: the .env exactly as before`);
