@@ -13,7 +13,7 @@ import { accessGate } from '../src/lib/access/enforce.ts';
 import { resolvePrincipal, type PrincipalDeps, type ResolvedPrincipal } from '../src/lib/access/identify.ts';
 import {
   DELEGABLE_UI_ACTIONS, MAX_GRANT_IN_FLIGHT, MAX_IN_FLIGHT_PER_GRANT, delegatedAppsListing, delegatedSnapshot, delegatedUiCommand, dropGrantNotes,
-  interfaceGrantCheck, isDelegated, registerRelayNote, relayNotesInFlight,
+  interfaceGrantCheck, isDelegated, protectedApps, registerRelayNote, relayNotesInFlight,
 } from '../src/lib/access/interfaceGrants.ts';
 import { installRelaySigner, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../src/lib/access/relay.ts';
 import { relayClaimOf, releaseRelayOf } from '../server/access-bridge.mjs';
@@ -21,6 +21,9 @@ import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 import type { InterfaceGrantRef } from '../src/lib/access/types.ts';
 import { uiCommandBroker } from '../src/lib/uiCommandBroker.ts';
 import { ADDRESS, CONSUMER, PERMISSION, SHELL, ctx, gateDeps, instancePrincipal, world, type World } from './interface-grant-fixtures.ts';
+
+/** The protected set of the fixture world (the owner agents; no other protected provider there). */
+const PROT = protectedApps(world().mgr as never);
 
 const SHELL_1 = `${SHELL}-1`;
 const SHELL_2 = `${SHELL}-2`;
@@ -288,20 +291,20 @@ test('the delegable set is exactly the reviewed list (adding one is a reviewed c
 
 test('ui/command: the action allowlist; lockScreen off, input and keyboard refused; nested commands refused', () => {
   for (const a of ['launchApp', 'focusWindow', 'closeWindow', 'snapshot', 'clock', 'switchWorkspace']) {
-    assert.equal(delegatedUiCommand(a, a === 'launchApp' ? { appId: 'com.other.app' } : {}), null, a);
+    assert.equal(delegatedUiCommand(a, a === 'launchApp' ? { appId: 'com.other.app' } : {}, PROT), null, a);
   }
   for (const a of ['sendKey', 'openKeyboard', 'closeKeyboard', 'setKeyboardPolicy', 'toggleProcessManager', 'someFutureAction']) {
-    assert.ok(delegatedUiCommand(a, {}), a);
+    assert.ok(delegatedUiCommand(a, {}, PROT), a);
     assert.equal(DELEGABLE_UI_ACTIONS.has(a), false, a);
   }
-  assert.ok(delegatedUiCommand('lockScreen', { mode: 'off' }));
-  assert.ok(delegatedUiCommand('lockScreen', {}));
-  assert.equal(delegatedUiCommand('lockScreen', { mode: 'on' }), null);
-  assert.ok(delegatedUiCommand('launchApp', { appId: 'com.aura.terminal' }));
-  assert.ok(delegatedUiCommand('launchApp', { appId: SHELL }));
-  assert.ok(delegatedUiCommand('launchApp', {}));
-  assert.ok(delegatedUiCommand('focusWindow', { viewId: 'v', action: 'sendKey' }));
-  assert.ok(delegatedUiCommand('snapshot', { commands: [] }));
+  assert.ok(delegatedUiCommand('lockScreen', { mode: 'off' }, PROT));
+  assert.ok(delegatedUiCommand('lockScreen', {}, PROT));
+  assert.equal(delegatedUiCommand('lockScreen', { mode: 'on' }, PROT), null);
+  assert.ok(delegatedUiCommand('launchApp', { appId: 'com.aura.terminal' }, PROT));
+  assert.ok(delegatedUiCommand('launchApp', { appId: SHELL }, PROT));
+  assert.ok(delegatedUiCommand('launchApp', {}, PROT));
+  assert.ok(delegatedUiCommand('focusWindow', { viewId: 'v', action: 'sendKey' }, PROT));
+  assert.ok(delegatedUiCommand('snapshot', { commands: [] }, PROT));
 });
 
 test('the broker: only the server sets a constraint; a caller-sent one is dropped', async () => {
@@ -342,7 +345,7 @@ test('snapshot for a delegated caller: names and titles visible, protected entri
     lockScreen: { active: false },
     futurePart: { anything: 'x' },
   };
-  const out = delegatedSnapshot(raw) as typeof raw;
+  const out = delegatedSnapshot(raw, PROT) as typeof raw;
   assert.deepEqual(out.desktop.windows[0], { ...raw.desktop.windows[0], protected: true }, 'every field visible, marked protected');
   assert.equal(out.desktop.windows[2]!.title, 'daemon');
   assert.equal((out.desktop.windows[2] as { protected?: boolean }).protected, true);
@@ -366,7 +369,7 @@ test('GET /api/apps for a delegated caller: names and titles visible, protected 
       activities: [{ activityId: 'a2', appId: 'com.other.app', title: 'Notes' }],
     },
   ];
-  const out = delegatedAppsListing(apps);
+  const out = delegatedAppsListing(apps, PROT);
   const text = JSON.stringify(out);
   for (const wiring of ['aura-x', 'aura-y', 'sidecarHosts', 'upstreamHost', 'upstreamNetwork', 'aura-net-app-7']) assert.ok(!text.includes(wiring), wiring);
   assert.deepEqual(out[0]!.instances[0], { instanceId: 'com.aura.terminal-1', appId: 'com.aura.terminal', state: 'running', sessionLabel: 'deploy', protected: true });
@@ -402,10 +405,10 @@ test('visible, never controllable: every control and content path on a protected
   // ui/command: focus, close, reload and rename of a protected window go out constrained (the desktop refuses them),
   // input and keys and lockScreen off are refused before they go out.
   for (const action of ['focusWindow', 'closeWindow', 'reloadWindow', 'renameWindow']) {
-    assert.equal(delegatedUiCommand(action, { viewId: 'term-view' }), null, `${action}: allowed only under the server constraint`);
+    assert.equal(delegatedUiCommand(action, { viewId: 'term-view' }, PROT), null, `${action}: allowed only under the server constraint`);
   }
   for (const [action, params] of [['sendKey', { key: 'Enter' }], ['typeText', { text: 'rm -rf' }], ['lockScreen', { mode: 'off' }]] as const) {
-    assert.notEqual(delegatedUiCommand(action, params), null, `${action} refused`);
+    assert.notEqual(delegatedUiCommand(action, params, PROT), null, `${action} refused`);
   }
 });
 

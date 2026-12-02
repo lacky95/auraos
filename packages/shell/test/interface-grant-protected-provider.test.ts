@@ -8,10 +8,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Authorizer, GrantStore, signRelayClaim, type AccessPrincipal, type GrantRecord, type InstancePrincipal, type UserPrincipal } from '@aura/core';
 import { createDecide, type DecideDeps } from '../src/lib/access/decide.ts';
 import { accessGate } from '../src/lib/access/enforce.ts';
-import { interfaceGrantCheck, protectedProvider, providerQualifies } from '../src/lib/access/interfaceGrants.ts';
+import {
+  delegatedAppsListing, delegatedSnapshot, delegatedUiCommand, interfaceGrantCheck, isProtectedApp, protectedApps, protectedProvider, providerQualifies, uiConstraint,
+} from '../src/lib/access/interfaceGrants.ts';
 import { relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../src/lib/access/relay.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
 import { SURFACE_MANIFEST } from '../src/lib/access/surfaceManifest.ts';
@@ -234,4 +237,42 @@ test('relay: a protected provider gets the grant note (else the proxy refuses th
   releaseRelayNote(claim);
   assert.equal(relayClaimFor(signer, { appId: 'io.ex.viewer', instanceId: 'io.ex.viewer-1', method: 'POST', path: MCP }, { caller: 'system' }), null);
   assert.equal(relayClaimFor(signer, { appId: CONSUMER, instanceId: `${CONSUMER}-1`, method: 'POST', path: '/x' }, { caller: 'system' }), null, 'an ordinary app: unchanged');
+});
+
+// ── delegated UI commands (P3/P4): a protected provider's windows are protected like an owner agent's ──
+
+test('the delegated-UI protected set = owner agents + protected providers, by the same manifest rule', () => {
+  const w = withWebviewer();
+  const prot = protectedApps(w.mgr as never)!;
+  for (const id of ['com.aura.terminal', 'com.aura.aurashelld', WV]) assert.equal(prot.has(id), true, id);
+  for (const id of ['io.ex.viewer', CONSUMER, 'com.other.app']) assert.equal(prot.has(id), false, id);
+  w.scopes[WV] = 'user';
+  assert.equal(protectedApps(w.mgr as never)!.has(WV), false, 'a user copy shadowing the Webviewer is not protected');
+});
+
+test('a consumer acting through aurashelld neither starts nor controls a Webviewer window; it still sees it, marked', () => {
+  const w = withWebviewer();
+  const prot = protectedApps(w.mgr as never);
+  assert.ok(delegatedUiCommand('launchApp', { appId: WV }, prot), 'launchApp of the Webviewer refused');
+  assert.equal(delegatedUiCommand('launchApp', { appId: 'io.ex.viewer' }, prot), null, 'an ordinary app still starts');
+  assert.ok(uiConstraint(prot)!.protectedApps.includes(WV), 'the desktop refuses focus/close/reload/rename of its windows (needView)');
+  const snap = delegatedSnapshot({ desktop: { windows: [
+    { viewId: 'wv', appId: WV, instanceId: WV_1, title: 'Bank' },
+    { viewId: 'wv2', instanceId: `${WV}-2`, title: 'by instance only' },
+    { viewId: 'v', appId: 'io.ex.viewer', instanceId: 'io.ex.viewer-1', title: 'Other' },
+  ] } }, prot) as { desktop: { windows: Array<{ title: string; protected?: boolean }> } };
+  assert.deepEqual(snap.desktop.windows.map((x) => [x.title, x.protected ?? false]), [['Bank', true], ['by instance only', true], ['Other', false]]);
+  const listing = delegatedAppsListing([{ manifest: { id: WV }, instances: [{ instanceId: WV_1 }], activities: [{ activityId: 'a', title: 'Bank' }] }], prot);
+  assert.equal((listing[0]!.activities[0] as { protected?: boolean }).protected, true);
+});
+
+test('fails closed: without the app manager every app is protected and the UI route refuses a delegated command', () => {
+  assert.equal(protectedApps(null), null);
+  assert.equal(protectedApps({ isTrustedSystemCopy: () => true, getManifests: () => { throw new Error('down'); } } as never), null);
+  assert.equal(uiConstraint(null), null);
+  assert.equal(isProtectedApp('io.ex.viewer', null), true);
+  assert.ok(delegatedUiCommand('launchApp', { appId: 'io.ex.viewer' }, null));
+  const route = readFileSync(new URL('../src/pages/api/os/ui/command.ts', import.meta.url), 'utf-8');
+  assert.match(route, /if \(!constraint\) return jsonResponse\(\{ error: 'unavailable'/);
+  assert.match(route, /delegatedUiCommand\(action, [^)]*, prot\)/);
 });

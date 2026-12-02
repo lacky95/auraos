@@ -481,15 +481,34 @@ export async function resolveRelayNote(
 
 // ── a delegated principal (P3/P4) ───────────────────────────────────────────
 
-/** The apps a delegated principal never acts on: the owner agents (the Terminal, aurashelld), the one existing classification. */
-export const PROTECTED_APPS: ReadonlySet<string> = OWNER_AGENT_APPS;
+/** What the protected set is read from: the app manager (a manifest list and the trusted-copy check). */
+export type ProtectedAppsSource = Parameters<typeof protectedProvider>[1] & { getManifests(): ReadonlyArray<{ id: string }> };
 
-/** Whether an app, or the app an instance id names, is protected. */
-export function isProtectedApp(appId: string | null | undefined): boolean {
-  return !!appId && PROTECTED_APPS.has(appId);
+/**
+ * The apps a delegated principal never acts on (P3/P4): the owner agents (the
+ * Terminal, aurashelld) and every protected provider (owner 2026-12-02 §2: the
+ * same manifest-derived rule that guards its upstream, `protectedProvider`), so
+ * a consumer acting through aurashelld controls no Webviewer window either.
+ * Null when the app manager can't answer: every caller then fails closed.
+ */
+export function protectedApps(mgr: ProtectedAppsSource | null = liveProtectedAppsSource()): ReadonlySet<string> | null {
+  if (!mgr) return null;
+  try {
+    return new Set([...OWNER_AGENT_APPS, ...mgr.getManifests().map((m) => m.id).filter((id) => protectedProvider(id, mgr))]);
+  } catch {
+    return null;
+  }
 }
-export function isProtectedInstanceId(instanceId: string | null | undefined): boolean {
-  return !!instanceId && [...PROTECTED_APPS].some((a) => isInstanceIdOf(instanceId, a));
+function liveProtectedAppsSource(): ProtectedAppsSource | null {
+  try { return core.getAppManager() as unknown as ProtectedAppsSource; } catch { return null; }
+}
+
+/** Whether an app, or the app an instance id names, is protected (every app is, when the set is unknown). */
+export function isProtectedApp(appId: string | null | undefined, prot: ReadonlySet<string> | null = protectedApps()): boolean {
+  return !!appId && (!prot || prot.has(appId));
+}
+export function isProtectedInstanceId(instanceId: string | null | undefined, prot: ReadonlySet<string> | null = protectedApps()): boolean {
+  return !!instanceId && (!prot || [...prot].some((a) => isInstanceIdOf(instanceId, a)));
 }
 
 /** The principal acts for a consumer under an interface grant (identify.ts set it from a verified note). */
@@ -522,20 +541,22 @@ const NESTED_KEYS = ['action', 'actions', 'command', 'commands', 'batch'];
  * is judged by the desktop's own view table (index.astro `needView`, with the
  * server-set constraint). Null when allowed, else the refusal message.
  */
-export function delegatedUiCommand(action: string, params: Record<string, unknown> | undefined): string | null {
+export function delegatedUiCommand(
+  action: string, params: Record<string, unknown> | undefined, prot: ReadonlySet<string> | null = protectedApps(),
+): string | null {
   if (!DELEGABLE_UI_ACTIONS.has(action)) return `"${action}" is not available to an app acting through an interface grant`;
   const p = params ?? {};
   if (NESTED_KEYS.some((k) => k in p)) return 'a command that names other commands is not available through an interface grant';
-  if (action === 'launchApp' && (typeof p['appId'] !== 'string' || isProtectedApp(p['appId']))) {
+  if (action === 'launchApp' && (typeof p['appId'] !== 'string' || isProtectedApp(p['appId'], prot))) {
     return 'this app cannot be started through an interface grant';
   }
   if (action === 'lockScreen' && p['mode'] !== 'on') return 'only locking the screen is available through an interface grant';
   return null;
 }
 
-/** The constraint the broker puts on a delegated `ui:command` (server-set; a caller-sent one is dropped). */
+/** The constraint the broker puts on a delegated `ui:command` (server-set; a caller-sent one is dropped); null when the set is unknown (refuse). */
 export interface UiConstraint { protectedApps: string[] }
-export const uiConstraint = (): UiConstraint => ({ protectedApps: [...PROTECTED_APPS] });
+export const uiConstraint = (prot: ReadonlySet<string> | null = protectedApps()): UiConstraint | null => (prot ? { protectedApps: [...prot] } : null);
 
 // ── discovery and listing (P3/P4, owner amendment: visible, not controllable) ─
 
@@ -545,10 +566,10 @@ const SNAPSHOT_PARTS = new Set(['desktop', 'lockScreen', 'statusBar', 'viewport'
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** Whether a listed object is (about) a protected app's window or instance. */
-function protectedEntry(o: Record<string, unknown>): boolean {
-  return isProtectedApp(typeof o['appId'] === 'string' ? o['appId'] : null)
-    || isProtectedInstanceId(typeof o['instanceId'] === 'string' ? o['instanceId'] : null)
-    || isProtectedInstanceId(typeof o['parentInstanceId'] === 'string' ? o['parentInstanceId'] : null);
+function protectedEntry(o: Record<string, unknown>, prot: ReadonlySet<string> | null): boolean {
+  return isProtectedApp(typeof o['appId'] === 'string' ? o['appId'] : null, prot)
+    || isProtectedInstanceId(typeof o['instanceId'] === 'string' ? o['instanceId'] : null, prot)
+    || isProtectedInstanceId(typeof o['parentInstanceId'] === 'string' ? o['parentInstanceId'] : null, prot);
 }
 
 /**
@@ -560,17 +581,17 @@ function protectedEntry(o: Record<string, unknown>): boolean {
  * (by app, instance or parent instance) is only marked `protected: true`, so
  * a caller can tell it will be refused. Generic: it walks the whole value.
  */
-function markProtected(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(markProtected);
+function markProtected(v: unknown, prot: ReadonlySet<string> | null): unknown {
+  if (Array.isArray(v)) return v.map((x) => markProtected(x, prot));
   if (!isRecord(v)) return v;
-  const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, markProtected(x)]));
-  return protectedEntry(v) ? { ...out, protected: true } : out;
+  const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, markProtected(x, prot)]));
+  return protectedEntry(v, prot) ? { ...out, protected: true } : out;
 }
 
 /** A `snapshot` result for a delegated principal: only the known parts, every protected entry marked (nothing hidden). */
-export function delegatedSnapshot(result: unknown): unknown {
+export function delegatedSnapshot(result: unknown, prot: ReadonlySet<string> | null = protectedApps()): unknown {
   if (!isRecord(result)) return result;
-  return Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, markProtected(x)]));
+  return Object.fromEntries(Object.entries(result).filter(([k]) => SNAPSHOT_PARTS.has(k)).map(([k, x]) => [k, markProtected(x, prot)]));
 }
 
 /**
@@ -579,9 +600,11 @@ export function delegatedSnapshot(result: unknown): unknown {
  * the shell's own wiring (upstream host and network, sidecar hosts) is left out for every
  * app (it is the WS proxy's and App Host router's, never a consumer's).
  */
-export function delegatedAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(apps: T[]): T[] {
+export function delegatedAppsListing<T extends { manifest: { id: string }; instances: unknown[]; activities: unknown[] }>(
+  apps: T[], protSet: ReadonlySet<string> | null = protectedApps(),
+): T[] {
   return apps.map((a) => {
-    const prot = isProtectedApp(a.manifest.id);
+    const prot = isProtectedApp(a.manifest.id, protSet);
     const instances = a.instances.map((i) => {
       if (!isRecord(i)) return i;
       // The shell's own wiring, never a consumer's: upstream host and network (R2's network topology), sidecar hosts.
