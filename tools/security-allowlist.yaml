@@ -63,3 +63,75 @@
   file: apps/com.aura.settings/src/pages/users.astro
   match: $('secrets-body').innerHTML = list.length ? list.map((c) =>
   reason: The D56 Secrets table (3b). Every dynamic value goes through esc() (name, label, last use, consumer appId and name, data attributes); used(c) adds only constant markup around those escaped values.
+
+# patterns/container-privilege (exceptions audit F6, ~/aura-work/selinux/EXCEPTIONS-AUDIT.md rows): every
+# container privilege beyond Docker's default, with the decision that needs it. A new site needs its own entry.
+- check: patterns/container-privilege
+  file: docker-compose*.yml
+  match: /var/run/docker.sock:/var/run/docker.sock
+  reason: Audit row 1, J.7/D55 - only the shell holds the Docker socket (sibling-container model; effectively host root, the accepted root of trust for the single-owner alpha). hardening/phase5/socket-removed proves no other container has it.
+
+- check: patterns/container-privilege
+  file: docker-compose*.yml
+  match: cap_add
+  reason: Audit row 2 (cap_add SYS_PTRACE), D117.7 - PRoot (ptrace) runs inside the shell; needed only while the proot runtime is on. Narrowing to proot-host (docker-compose.no-proot.yml) arrives with R3/R4 (F1).
+
+- check: patterns/container-privilege
+  file: docker-compose*.yml
+  match: seccomp:unconfined
+  reason: Audit row 2, D117.7 - PRoot's ptrace-based syscall translation in the shell; only with the proot runtime on (F1 narrows it via R3/R4 and diagnose/shell-hardening).
+
+- check: patterns/container-privilege
+  file: install.sh
+  match: /var/run/docker.sock
+  reason: Audit rows 19/20 - the release builder runner (--network none) and release-ctl host recovery are host-operator containers that start the shell; their inner build containers are --cap-drop ALL + NNP.
+
+- check: patterns/container-privilege
+  file: os/release-entry.sh
+  match: /var/run/docker.sock
+  reason: Audit row 20 - text of the printed host-recovery hint (release-ctl), not a spawn.
+
+- check: patterns/container-privilege
+  file: packages/core/src/updater/SelfUpdater.ts
+  match: /var/run/docker.sock
+  reason: Audit row 21 - the owner-approved updater recreates the shell (host-operator role); needs the daemon.
+
+- check: patterns/container-privilege
+  file: os/release/container.mjs
+  match: "'--cap-add', c"
+  reason: Audit row 22, D106 - throwaway build/check containers start from --cap-drop ALL + NNP and add back only the caller's named caps (check.mjs CHECK_CAPS, self-inspected before start).
+
+- check: patterns/container-privilege
+  file: packages/core/src/app-manager/ContainerRunner.ts
+  match: "'--privileged', '--network', 'none'"
+  reason: Audit row 8, D80 - the one-shot idmap boot probe; no network, fixed argv.
+
+- check: patterns/container-privilege
+  file: packages/core/src/runtimes/container/mounts.ts
+  match: "'--privileged', '--network', 'none'"
+  reason: Audit row 7, D80 - the throwaway (un)mount helper binds into host / with rshared propagation (the shell has no CAP_SYS_ADMIN); no network (F4), positional argv, fixed script.
+
+- check: patterns/container-privilege
+  file: packages/core/src/runtimes/container/sidecars.ts
+  match: spec.
+  reason: Audit row 10 - privileged / cap-add / device sidecars only for a template declaring them AND an owner grant sidecars.privileged (sidecar-spec.ts gate), never with a Private Home.
+
+- check: patterns/container-privilege
+  file: packages/core/src/runtimes/spawn/identityArgs.ts
+  match: "'--cap-add', 'SET"
+  reason: Audit row 15, D69/T2 - the Terminal session host starts from --cap-drop ALL + NNP and adds only SETUID/SETGID, dropped by its launcher.
+
+- check: patterns/container-privilege
+  file: packages/core/src/sessions/SessionBroker.ts
+  match: "'--privileged', '--pid=host', '--cgroupns=host', '--network', 'none'"
+  reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
+
+- check: patterns/container-privilege
+  file: packages/core/src/setup/approval.ts
+  match: sidecars.privileged
+  reason: Approval text describing the sidecars.privileged permission to the owner, not a spawn.
+
+- check: patterns/container-privilege
+  file: packages/shell/src/lib/approvals/display.ts
+  match: privileged
+  reason: Approval display text describing the sidecars.privileged permission and a privileged sidecar to the owner, not a spawn.

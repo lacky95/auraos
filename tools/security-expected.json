@@ -6,6 +6,8 @@
   "dockerScope": ["apps/**", "builders/**", "packages/app-sdk/**"],
   "dockerAllowed": ["packages/core/src/app-manager/**"],
 
+  "containerPrivilegeScope": ["packages/core/src/**", "packages/shell/src/**", "packages/shell/server/**", "packages/aura-cli/src/**", "os/**", "docker-compose*.yml", "install.sh"],
+
   "htmlSinkScope": ["packages/shell/**", "apps/com.aura.*/**", "os/**"],
 
   "trustHeaderDefinitions": ["packages/core/src/types/hostRules.ts", "packages/app-sdk/src/hostRules.ts"],

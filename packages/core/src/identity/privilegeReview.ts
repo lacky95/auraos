@@ -82,7 +82,7 @@ export function manifestPrivilegeNeeds(
   const out: PrivilegeNeed[] = [];
   const tools = m.tools ?? [];
   if (tools.includes('*') || tools.includes('docker')) {
-    out.push({ level: 'blocks', reason: 'holds the Docker socket (tools: docker or *): a non-root app can\'t use it; sidecars go through the OS (mode: os, P1)' });
+    out.push({ level: 'blocks', reason: 'lists tools: docker or *: no app is given the Docker socket (J.7), so the tool is unusable; sidecars go through the OS (mode: os, P1)' });
   }
   if (runtime.identity === 'none') {
     out.push({ level: 'blocks', reason: `its runtime (${runtime.id ?? 'unknown'}) can't enforce an app identity: an app start is refused (never run as root instead)` });

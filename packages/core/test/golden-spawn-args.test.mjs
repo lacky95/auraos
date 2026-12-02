@@ -367,6 +367,13 @@ test('build and provision container argv match golden/build-args.json (D106 limi
     'provision:default:astro': norm(runner.provisionAppArgs('io.golden.build', appDir, 'astro')),
     'provision:limits:raw': norm(runner.provisionAppArgs('io.golden.build', appDir, 'raw', { memoryBytes: 1073741824 })),
   };
+  // Exceptions audit F2: the build runs app-supplied code, confined at least like the install step of the same code.
+  for (const key of ['build:default', 'build:limits', 'provision:default:astro', 'provision:limits:raw']) {
+    const flat = out[key].join(' ');
+    assert.ok(flat.includes('--security-opt no-new-privileges'), `${key}: no-new-privileges`);
+    assert.ok(flat.includes('--cap-drop NET_RAW'), `${key}: no NET_RAW`);
+    assert.ok(!flat.includes('--privileged') && !flat.includes('--cap-add'), `${key}: no extra privilege`);
+  }
   if (!existsSync(BUILD_GOLDEN)) {
     writeFileSync(BUILD_GOLDEN, `${JSON.stringify(out, null, 2)}\n`);
     assert.fail(`recorded a new golden file at ${BUILD_GOLDEN}: review and commit it`);

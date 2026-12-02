@@ -10,10 +10,11 @@
  * the `--mount` block in `buildDockerArgs`). PocketBuilder therefore CANNOT
  * see the directories of the projects it creates through its own filesystem.
  *
- * It reaches them through the docker socket instead — the manifest declares
- * `tools: ["docker"]`, which is what makes the OS bind-mount
- * /var/run/docker.sock (same mechanism com.aura.whisper and com.aura.registry
- * use for their sibling containers). Two paths:
+ * It reached them through the docker socket — the manifest declares
+ * `tools: ["docker"]`, which USED to make the OS bind-mount
+ * /var/run/docker.sock. It no longer does: no app is given the Docker socket
+ * (J.7; the privilege review blocks `tools: docker`), so the paths below fail
+ * until this transport moves to an OS API. Two paths:
  *
  *   • project RUNNING  → `docker exec` straight into `aura-<instanceId>`,
  *                        where the project dir is already at
