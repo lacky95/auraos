@@ -14,11 +14,13 @@
  * Callers: `/api/sessions/fs` (the shell's gate only, middleware.ts) and the
  * quick commands (their own store file). Without the launcher (a server
  * started by hand as the user) `aura-fs` runs directly as that user; it
- * refuses to run as root.
+ * refuses to run as root. A session host (`AURA_SESSION_HOST=1`) without a
+ * launcher refuses (`kernel-feature`). The helper gets a minimal environment
+ * (`fsHelperEnv`) and at most `FS_MAX_IN_FLIGHT` run at a time.
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { asSessionUser, sessionEnv } from './tmux-control.ts';
+import { asSessionUser, sessionEnv, sessionLauncher } from './tmux-control.ts';
 
 /** Where the image puts the helper (Dockerfile, aura-base). */
 export const AURA_FS_BIN = '/usr/local/libexec/aura-fs';
@@ -34,15 +36,38 @@ const helperBin = (): string => process.env['AURA_FS_BIN'] || AURA_FS_BIN;
 /** Whether a request may take the long timeout: a recursive delete or its plan. */
 const isRecursive = (req: Record<string, unknown>): boolean => req['op'] === 'delete' && req['recursive'] === true;
 
+/** Helper runs at a time in this instance (review F5): each holds up to 8 MiB of answer here and in the shell. */
+export const FS_MAX_IN_FLIGHT = 4;
+let inFlight = 0;
+
+/** The variables the helper gets (review F6): no AURA_INSTANCE_TOKEN, no context keys, nothing in its /proc environ. */
+const FS_ENV_KEYS = ['HOME', 'USER', 'LOGNAME', 'PATH', 'AURA_TERM_LAUNCH_NAME'] as const;
+export function fsHelperEnv(base: Record<string, string> = sessionEnv()): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of FS_ENV_KEYS) if (typeof base[k] === 'string') env[k] = base[k];
+  return env;
+}
+
 export async function runFs(req: Record<string, unknown>, opts: { timeoutMs?: number } = {}): Promise<FsAnswer> {
   const bin = helperBin();
   if (!existsSync(bin)) return { ok: false, error: 'kernel-feature', message: 'this Terminal image has no aura-fs helper' };
+  // Review F10: a session host whose server is not the session user runs the helper only through the launcher,
+  // never as this server's uid (its files and /proc: the lifecycle token).
+  if (process.env['AURA_SESSION_HOST'] === '1' && !sessionLauncher()) {
+    return { ok: false, error: 'kernel-feature', message: 'this session host has no session launcher' };
+  }
+  if (inFlight >= FS_MAX_IN_FLIGHT) return { ok: false, error: 'rate-limited', message: `at most ${FS_MAX_IN_FLIGHT} filesystem operations run at a time in this Terminal` };
+  inFlight++;
+  try { return await spawnFs(bin, req, opts); } finally { inFlight--; }
+}
+
+function spawnFs(bin: string, req: Record<string, unknown>, opts: { timeoutMs?: number }): Promise<FsAnswer> {
   const timeoutMs = opts.timeoutMs ?? (isRecursive(req) ? RECURSIVE_TIMEOUT_MS : OP_TIMEOUT_MS);
   const c = asSessionUser(bin, []);
   return new Promise<FsAnswer>((resolve) => {
     let done = false;
     const finish = (a: FsAnswer) => { if (!done) { done = true; resolve(a); } };
-    const child = spawn(c.file, c.args, { env: sessionEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(c.file, c.args, { env: fsHelperEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
     const timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch { /* gone */ }
       finish({ ok: false, error: 'timeout', message: `the operation did not finish in ${timeoutMs / 1000} s` });

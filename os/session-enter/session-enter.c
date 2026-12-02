@@ -1749,8 +1749,16 @@ static int cmd_fs(const char *json) {
   }
   close(lfd);
   close(pn.pidfd);
+  /* A minimal environment for aura-fs (D115 Stage A review F6): HOME, USER, LOGNAME and PATH of the session spec,
+   * nothing else (no AURA_INSTANCE_TOKEN, no context keys): /proc/self/environ of the helper holds no secret. */
   const char *home = NULL;
-  for (char **e = sp.env; *e; e++) if (!strncmp(*e, "HOME=", 5)) home = *e + 5;
+  char *fs_env[5];
+  int fs_envn = 0;
+  for (char **e = sp.env; *e && fs_envn < 4; e++) {
+    if (!strncmp(*e, "HOME=", 5)) { home = *e + 5; fs_env[fs_envn++] = *e; }
+    else if (!strncmp(*e, "USER=", 5) || !strncmp(*e, "LOGNAME=", 8) || !strncmp(*e, "PATH=", 5)) fs_env[fs_envn++] = *e;
+  }
+  fs_env[fs_envn] = NULL;
   pid_t child = fork(); /* in the app's PID namespace: its /proc/self is the session's procfs */
   if (child < 0) die("fork");
   if (child == 0) {
@@ -1760,7 +1768,7 @@ static int cmd_fs(const char *json) {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (!home || chdir(home) < 0) { if (chdir("/") < 0) die("chdir"); }
     char *argv[] = { (char *)"aura-fs", NULL };
-    syscall(SYS_execveat, exe, "", argv, sp.env, AT_EMPTY_PATH);
+    syscall(SYS_execveat, exe, "", argv, fs_env, AT_EMPTY_PATH);
     die("exec aura-fs");
   }
   close(pn.cgroup_procs);
