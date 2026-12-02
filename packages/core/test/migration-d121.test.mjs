@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   DEV_STEPS, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName,
+  holderContainerGone,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
@@ -800,4 +801,19 @@ test('os/boot.sh: the install uses the data volume\'s store and metadata cache, 
   for (const e of [`pnpm_config_store_dir=${dir}/data/aura/pnpm-store`, `pnpm_config_cache_dir=${dir}/data/aura/pnpm-store/metadata-cache`,
     'pnpm_config_prefer_offline=true', 'pnpm_config_confirm_modules_purge=false']) assert.ok(own.run.includes(e), e);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 resume after a kill: the killed job\'s lock holder is proved gone by Docker (absent or stopped container), never a live one', async () => {
+  const C = 'c'.repeat(64);
+  const ops = (r) => ({ docker: async (args) => { assert.deepEqual(args.slice(0, 4), ['container', 'inspect', '-f', '{{.State.Running}}']); return r; } });
+  const self = { bootId: 'b', container: 'd'.repeat(64) };
+  const h = { jobId: 'j', at: 1, container: C };
+  assert.equal(await holderContainerGone(ops({ status: 1, stdout: '', stderr: 'Error: No such container: ' + C }), h, self), true, 'removed');
+  assert.equal(await holderContainerGone(ops({ status: 0, stdout: 'false\n', stderr: '' }), h, self), true, 'stopped (docker kill)');
+  assert.equal(await holderContainerGone(ops({ status: 0, stdout: 'true\n', stderr: '' }), h, self), false, 'running: never released');
+  assert.equal(await holderContainerGone(ops({ status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }), h, self), false, 'unknown: not proved');
+  const never = { docker: async () => { throw new Error('not asked'); } };
+  assert.equal(await holderContainerGone(never, { ...h, container: self.container }, self), false, 'its own container: the pid rule decides');
+  assert.equal(await holderContainerGone(never, { jobId: 'j', at: 1 }, self), false, 'an older holder without a container');
+  assert.equal(await holderContainerGone(never, { ...h, container: 'x' }, self), false, 'not a container id');
 });

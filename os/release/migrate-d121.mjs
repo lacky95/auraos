@@ -73,7 +73,7 @@ import { fileURLToPath } from 'node:url';
 import { throwawayArgs } from './container.mjs';
 import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import { assertReleaseId, layout, newJobId } from './layout.mjs';
-import { LockError, acquireLock } from './lock.mjs';
+import { LockError, acquireLock, readLock, selfIdentity } from './lock.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { run as runProc } from './proc.mjs';
 import { BOOT_STATUS, healthFromStatus } from './activate.mjs';
@@ -787,7 +787,7 @@ export async function run(dataDir, { id, planDigest, ops = dockerOps(), lock = t
   try { j = StepJournal.open(dir, id); } catch { j = StepJournal.create(dir, { kind: MIGRATION_KIND, id, planDigest: made.planDigest, steps: [...stepsOf(made.plan)] }); }
   // A finished job resumed again is a no-op (the mirror may have missed its last state).
   if (j.view().state === 'applied' || j.view().state === 'finalized') { await mirror(ops, made.plan, j.view()); return j.view(); }
-  const held = lock ? takeLock(dataDir, id) : null;
+  const held = lock ? await takeLock(dataDir, id, ops) : null;
   try {
     await removeStaleHelpers(ops, made.plan);
     const defs = steps(made.plan, ops, { journal: () => j.view(), dataDir, ...opts });
@@ -803,7 +803,7 @@ export async function rollback(dataDir, { id, ops = dockerOps(), lock = true, ..
   if (j.view().state === 'finalized') refuse('accepted', `migration ${id} is accepted and finalized: roll forward (a fix release); a D70 restore is the last resort`);
   const acc = await acceptanceOf(ops, made.plan, id);
   if (acc) refuse('accepted', `the owner accepted migration ${id} (${acc.acceptedAt}): no rollback after acceptance (roll forward; D70 restore as the last resort)`);
-  const held = lock ? takeLock(dataDir, id) : null;
+  const held = lock ? await takeLock(dataDir, id, ops) : null;
   try {
     await removeStaleHelpers(ops, made.plan);
     const defs = steps(made.plan, ops, { journal: () => j.view(), dataDir, ...opts });
@@ -890,9 +890,23 @@ export function status(dataDir) {
   });
 }
 
-function takeLock(dataDir, id) {
-  try { return acquireLock(layout(dataDir).lock, { jobId: newJobId(), by: `release.migrate-d121.${id}`, autoHeartbeat: true }); }
+async function takeLock(dataDir, id, ops) {
+  const file = layout(dataDir).lock;
+  // A killed job's ctl container (docker kill) is proved gone right away, so its resume does not wait out the
+  // heartbeat (STALE_MS). Only exactly that holder, and only when Docker says its container is absent or stopped.
+  const cur = readLock(file);
+  const gone = cur ? await holderContainerGone(ops, cur) : false;
+  const holderGone = (h) => gone && h.jobId === cur.jobId && h.at === cur.at && h.container === cur.container;
+  try { return acquireLock(file, { jobId: newJobId(), by: `release.migrate-d121.${id}`, autoHeartbeat: true, holderGone }); }
   catch (e) { if (e instanceof LockError) refuse('locked', e.message); throw e; }
+}
+
+/** The lock holder ran in another container that no longer runs (inspect: no such container, or not running). */
+export async function holderContainerGone(ops, h, self = selfIdentity()) {
+  if (typeof h?.container !== 'string' || !/^[0-9a-f]{64}$/.test(h.container) || h.container === self.container) return false;
+  const r = await ops.docker(['container', 'inspect', '-f', '{{.State.Running}}', h.container]);
+  if (r.status !== 0) return /no such (container|object)/i.test(r.stderr ?? ''); // any other error: not proved gone
+  return r.stdout.trim() === 'false';
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
