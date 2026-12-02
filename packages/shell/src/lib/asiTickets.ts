@@ -6,12 +6,16 @@
  *                                         gateway: the kernel decides for that
  *                                         instance and issues a single-use ticket
  *                                         (core `DecisionTickets`)
- *   POST /api/os/asi/redeem {ticket}      the owner's desktop session: spends the
- *                                         ticket and says whose it was
+ *   POST /api/os/asi/redeem               the owner's desktop session, naming the
+ *        {ticket, appId, instanceId,      sending window's app and instance and the
+ *         operation}                      operation: spends the ticket only when
+ *                                         it is theirs (and this user's)
  *
  * The Shell's AuraChannel handler (lib/asiChannel.ts) redeems the ticket an app
- * window sent and checks it names that window's app and the requested
- * operation before it asks the host. Only operations in the contract leaf's
+ * window sent, naming that window's app and instance (from the frame, never
+ * the message) and the requested operation, before it asks the host. A
+ * mismatch neither answers nor spends: a ticket sent from the wrong window
+ * stays usable by its owner. Only operations in the contract leaf's
  * permission table can be ticketed: there is no second list. Transport only;
  * the decision is core's (Authorizer), the route access manifest's row is the
  * edge check.
@@ -25,7 +29,8 @@ export interface AsiTicketDeps {
   tickets: {
     issue(principal: InstancePrincipal, permission: string, subject: string): Promise<
       { ok: true; ticket: string; expiresAt: number } | { ok: false; reason: string; message: string }>;
-    redeem(ticket: unknown): { appId: string; instanceId: string; userId?: string; subject: string; expiresAt: number } | null;
+    redeem(ticket: unknown, expected: { appId: string; subject: string; instanceId?: string; userId?: string }):
+      { appId: string; instanceId: string; userId?: string; subject: string; expiresAt: number } | null;
   };
   /** The desktop's own owner login session (not an app acting as the owner), or null. */
   ownerSession(request: Request): Promise<{ userId: string } | null>;
@@ -55,11 +60,12 @@ export async function redeemAsiTicket(request: Request, deps: AsiTicketDeps): Pr
   if (!owner) return json({ error: 'login-required' }, 401);
   let body: unknown;
   try { body = await request.json(); } catch { return json({ error: 'invalid-body' }, 400); }
-  const ticket = (body as { ticket?: unknown } | null)?.ticket;
-  const b = deps.tickets.redeem(ticket);
-  // Spent either way: a ticket of another user's instance is no ticket for this desktop.
-  if (!b || (b.userId !== undefined && b.userId !== owner.userId) || !isTicketableOperation(b.subject)) {
-    return json({ error: 'ticket-invalid' }, 404);
-  }
+  const { ticket, appId, instanceId, operation } = (body ?? {}) as Record<string, unknown>;
+  if (!isId(appId) || !isId(instanceId) || !isTicketableOperation(operation)) return json({ error: 'invalid-body' }, 400);
+  // Spent only when it is this app instance's, for this operation and this user's desktop.
+  const b = deps.tickets.redeem(ticket, { appId, instanceId, subject: operation, userId: owner.userId });
+  if (!b) return json({ error: 'ticket-invalid' }, 404);
   return json({ appId: b.appId, instanceId: b.instanceId, operation: b.subject });
 }
+
+const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256;

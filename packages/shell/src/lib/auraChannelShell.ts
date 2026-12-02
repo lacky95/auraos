@@ -23,6 +23,7 @@ import {
   APP_FRAME_SELECTOR,
   frameAppId,
   frameExpectedOrigin,
+  frameInstanceId,
   isAppHostOriginOf,
   isSystemHostFrame,
 } from './appFrame.ts';
@@ -36,6 +37,8 @@ export interface ChannelFrame<W = unknown, E = HTMLIFrameElement> {
   window: W;
   origin: string | null;
   appId: string | null;
+  /** The app instance the frame shows (appFrame `frameInstanceId`); null or absent when unknown. */
+  instanceId?: string | null;
   /** A frame of the app's `system` installation (appFrame `isSystemHostFrame`). */
   system: boolean;
   element: E;
@@ -232,6 +235,7 @@ function knownFrames(): ChannelFrame[] {
     window: element.contentWindow,
     origin: frameExpectedOrigin(element),
     appId: frameAppId(element),
+    instanceId: frameInstanceId(element),
     system: isSystemHostFrame(element),
     element,
   }));

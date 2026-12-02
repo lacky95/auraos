@@ -26,7 +26,7 @@ import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/Securit
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 11;
+export const AUTH_SERVICES_VERSION = 12;
 
 export interface AuthServices {
   version: number;

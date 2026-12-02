@@ -171,19 +171,25 @@ export type AsiCallResult = { ok: true; value: AsiDescribe | AsiOsInfo } | { ok:
  * The interface is fixed to `asi` and `operation` is one of the contract's;
  * nothing else can be sent through here. A host that only speaks an older
  * version (`unsupported-version`) is asked again at the operation's own
- * version; the answer is read by the contract's readers either way. Never
- * throws; without a host it refuses `provider-unavailable`.
+ * version; the answer is read by the contract's readers either way.
+ * `timeoutMs` bounds the whole call, retry included (each request at most
+ * `NATIVE_QUERY_TIMEOUT_MS`). Never throws; without a host, or without a
+ * well-formed refusal, it refuses `provider-unavailable` with a fixed
+ * message: the host's own failure text never reaches an app.
  */
 export async function asiCall(
   operation: AsiOperation, target: string | undefined, timeoutMs = NATIVE_QUERY_TIMEOUT_MS,
 ): Promise<AsiCallResult> {
   if (!isSupported()) return { ok: false, refusal: asiRefusal('provider-unavailable', 'no native host') };
+  const deadline = Date.now() + timeoutMs;
+  const budget = () => Math.min(NATIVE_QUERY_TIMEOUT_MS, deadline - Date.now());
   const fields = target === undefined ? {} : { target };
-  let a = await send({ interface: ASI_INTERFACE, version: ASI_VERSION, operation, ...fields }, timeoutMs);
+  let a = await send({ interface: ASI_INTERFACE, version: ASI_VERSION, operation, ...fields }, Math.max(0, budget()));
   if (!a.ok && asAsiRefusal(parseJson(a.text))?.code === 'unsupported-version' && ASI_OPERATION_SINCE[operation] < ASI_VERSION) {
-    a = await send(asiRequest(operation, fields), timeoutMs);
+    const ms = budget();
+    a = ms > 0 ? await send(asiRequest(operation, fields), ms) : { ok: false, code: -1, text: '' };
   }
-  if (!a.ok) return { ok: false, refusal: asAsiRefusal(parseJson(a.text)) ?? asiRefusal('provider-unavailable', a.text || TIMED_OUT) };
+  if (!a.ok) return { ok: false, refusal: asAsiRefusal(parseJson(a.text)) ?? asiRefusal('provider-unavailable', 'no ASI answer from the native host') };
   const value = operation === 'describe' ? asAsiDescribe(a.value) : asAsiOsInfo(a.value, target ?? '');
   return value ? { ok: true, value } : { ok: false, refusal: asiRefusal('invalid-request', `malformed ${operation} answer`) };
 }

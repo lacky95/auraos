@@ -186,6 +186,19 @@ export function frameAppId(frame: HTMLIFrameElement): string | null {
   return frame.dataset['auraAppId'] ?? null;
 }
 
+/**
+ * The app instance a host frame shows: the one its logical address names (set
+ * by the shell, never read from the app's document). Each instance has its own
+ * App Host slot and origin, so this is the instance the frame's App Host
+ * session, and so its gateway, speaks for.
+ */
+export function frameInstanceId(frame: HTMLIFrameElement): string | null {
+  const url = frame.dataset['auraFrameUrl'];
+  const appId = frameAppId(frame);
+  if (!isHostFrame(frame) || !url || !appId) return null;
+  return parseLogicalFrameUrl(url, appId)?.instanceId ?? null;
+}
+
 /** The origin a frame must be on, for both sending and receiving. */
 export function frameExpectedOrigin(frame: HTMLIFrameElement): string | null {
   return isHostFrame(frame) ? (frame.dataset['auraFrameOrigin'] ?? null) : null;

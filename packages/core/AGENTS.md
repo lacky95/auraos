@@ -65,7 +65,7 @@ presentation-contracts: theme layout keymap adi
 |---|---|---|
 | `user:<id>:…`, `user:policy:password`, `usersess:`, `grant:`, `audit:admin` | `auth` | the `user:` prefix has four owners: also `security` (`user:policy:security`), `runtimes` (`user:policy:runtimes`), `capabilities` (`user:capabilities:registry`) |
 | `approval:` | `approvals` | Lua compare-and-set; single use |
-| decision tickets (`auth/DecisionTickets.ts`) | `auth` | in memory only, ~30 s, spent once by the desktop session (ADR 0043) |
+| decision tickets (`auth/DecisionTickets.ts`) | `auth` | in memory only, ~30 s, at most 16 open per app; spent once, only by a redeem naming its app, instance, subject and user (ADR 0043) |
 | `context:*` | `context` | never readable through `/api/kv` |
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |
