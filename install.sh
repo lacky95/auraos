@@ -713,7 +713,10 @@ if [ "$MODE" = normal ]; then
   say "Building release $REL_VERSION ($REL_COMMIT) with the release builder (this takes a while)"
   # shellcheck disable=SC2086
   # shellcheck disable=SC2046
-  { brc=0; docker run --rm --network none --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
+  # The builder holds the Docker socket (= host root): like the shell and SelfUpdater's builder it runs unlabelled
+  # (`label=disable`, spc_t) on a labelling SELinux host, where container_t could not read the state dir's source
+  # mirror (vm7: admin_home_t, silenced by dontaudit; ADR-selinux F8) nor write the socket. No effect without SELinux.
+  { brc=0; docker run --rm --network none --security-opt label=disable --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
       -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \

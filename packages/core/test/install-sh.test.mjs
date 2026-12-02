@@ -291,7 +291,7 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.ok(sid && sc, id);
   assert.equal(sc, createHash('sha256').update(`aura-scope/1:${sid}`).digest('hex').slice(0, 8), 'OQ-3 scope');
   assert.match(id, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${sc}$`, 'm'));
-  assert.match(runner, new RegExp(`^docker run --rm --network none --name aura-${sc}-release-builder --label aura\\.system-id=${sid} .*-v \\S+:/var/run/docker\\.sock -v aura-${sc}-app-data:/data `));
+  assert.match(runner, new RegExp(`^docker run --rm --network none --security-opt label=disable --name aura-${sc}-release-builder --label aura\\.system-id=${sid} .*-v \\S+:/var/run/docker\\.sock -v aura-${sc}-app-data:/data `));
   assert.match(runner, new RegExp(`--data-root /data --data-volume aura-${sc}-app-data .*--expect-commit [0-9a-f]{40} .*--first-install`));
   assert.match(r.calls, new RegExp(`^docker volume create --label aura\\.system-id=${sid} --label aura\\.managed-by=auraos --label aura\\.kind=volume --label aura\\.logical=app-data --label aura\\.contract=1 --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data$`, 'm'));
   assert.match(r.calls, new RegExp(`^docker network create --driver bridge --label aura\\.system-id=${sid} .*--label aura\\.kind=network --label aura\\.logical=net .*aura-${sc}-net$`, 'm'));
