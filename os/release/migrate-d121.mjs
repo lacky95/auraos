@@ -596,6 +596,9 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         networkExisted: (await ops.docker(['network', 'inspect', plan.target.network])).status === 0,
         // The compose project's own networks that already existed (Developer: compose also makes `<project>_default`).
         projectNetworks: dev ? must(await ops.docker(['network', 'ls', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`]), 'listing the project networks').trim().split('\n').filter(Boolean) : [],
+        // The networks already labelled as this installation's (the new kernel makes more at its first boot: the
+        // Terminal's per-user networks, vm2 run 20261202-065931-vm2); R-a removes the ones it made.
+        ownedNetworks: must(await ops.docker(['network', 'ls', '--filter', `label=aura.system-id=${plan.systemId}`, '--format', '{{.Name}}']), 'listing the installation\'s networks').trim().split('\n').filter(Boolean),
       }),
       apply: async (p) => {
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
@@ -637,6 +640,17 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
             // Best effort: a leftover network never blocks the legacy installation's return (R-a must finish); the
             // e2e check lists any that stays.
             if (!had.has(n) && n !== plan.target.network) { const r = await ops.docker(['network', 'rm', n]); if (r.status !== 0) console.error(`migrate-d121: R-a left the project network ${n.slice(0, 12)}: ${(r.stderr || r.stdout).trim().slice(0, 200)}`); }
+          }
+        }
+        // Networks the new kernel made at its first boot (labelled with the NEW systemId, which nothing else carries):
+        // best effort, like the project's networks.
+        if (p.ownedNetworks) {
+          const had = new Set(p.ownedNetworks);
+          const ls = await ops.docker(['network', 'ls', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos', '--format', '{{.Name}}']);
+          for (const name of ls.status === 0 ? ls.stdout.trim().split('\n').filter(Boolean) : []) {
+            if (had.has(name) || name === plan.target.network) continue;
+            const r = await ops.docker(['network', 'rm', name]);
+            if (r.status !== 0) console.error(`migrate-d121: R-a left the network ${name}: ${(r.stderr || r.stdout).trim().slice(0, 200)}`);
           }
         }
         if (!p.networkExisted) {
