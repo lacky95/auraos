@@ -268,7 +268,10 @@ export async function resetSecurityOptions(
         message: 'The security configuration is failed closed (missing, tampered or unreadable): nothing is reset until it is reconfirmed.',
         hint: 'aura admin security reconfirm (your password).' }, 409);
     }
-    if (err instanceof core.SecurityOptionError) return json({ error: err.code, category: 'invalid-input', message: err.message }, 400);
+    // The target was checked above; a store refusal names only its code (D105: no raw error text).
+    if (err instanceof core.SecurityOptionError) {
+      return json({ error: err.code, category: 'invalid-input', message: 'The security configuration refused this reset.', hint: 'aura admin security lists every option and its id.' }, 400);
+    }
     throw err;
   }
   if (!result.ok) return json({ error: 'conflict', message: 'The security options changed meanwhile. Try again.' }, 409);
