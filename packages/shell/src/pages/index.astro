@@ -314,6 +314,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { isHostNestedSender, onAuraChannel, replyTo, senderAppId, setNativeRuntimeCheck } from '../lib/auraChannelShell.ts';
   import { openExternalTab } from '../lib/externalTab.ts';
   import { afterUserClose } from '../lib/lastWindowDialog.ts';
+  import * as nativeConnectors from '../lib/nativeConnectors.ts';
+  import { startNativePresentation, type NativePresentation } from '../lib/presentation/nativePresentation.ts';
 
   const layoutLog = createLogger('shell:layout');
   const iframeLog = createLogger('shell:iframe');
@@ -1466,6 +1468,120 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     },
   };
 
+  // ---- Native activities (Aura Native, ADI presentation) ----
+  // An activity of an app whose manifest names a `nativeApp` is shown as that
+  // native window when the native host supports ADI presentation: its slot
+  // keeps the chrome, the body stays empty (no iframe) and the native window
+  // is composed into it (lib/presentation/nativePresentation.ts). Everywhere
+  // else (any ordinary browser) the app's own web page loads as usual.
+  // Nothing native is persisted: the activity is an ordinary kernel activity.
+  let nativePresentation: NativePresentation | null = null;
+  /** appId → the manifest's nativeApp (null: a web app). Only filled while presentation is active. */
+  const nativeAppOfApp = new Map<string, string | null | 'pending'>();
+  function nativeAppOf(v: AppView): string | null {
+    if (!nativePresentation || !v.activityId) return null;
+    const known = nativeAppOfApp.get(v.appId);
+    if (known === undefined) {
+      nativeAppOfApp.set(v.appId, 'pending');
+      fetch(`/api/apps/${encodeURIComponent(v.appId)}/status`)
+        .then((r) => r.json())
+        .then((d: { manifest?: { nativeApp?: unknown } }) => {
+          const app = typeof d.manifest?.nativeApp === 'string' ? d.manifest.nativeApp : null;
+          nativeAppOfApp.set(v.appId, app);
+          if (app) renderLayout();
+        })
+        .catch(() => nativeAppOfApp.delete(v.appId));
+      return null;
+    }
+    return known === 'pending' ? null : known;
+  }
+  function viewOfActivity(activityId: string): AppView | undefined {
+    return views.find((v) => v.activityId === activityId);
+  }
+  function nativeIdOfView(viewId: string): string | null {
+    const v = views.find((x) => x.viewId === viewId);
+    return v && nativeAppOf(v) ? v.activityId ?? null : null;
+  }
+  /** The empty body of a native slot: solid background and a status line under the native window. */
+  function renderNativeBody(body: HTMLElement, app: string): void {
+    if (body.dataset['nativeBody'] === undefined) {
+      const ifr = body.querySelector('iframe');
+      if (ifr) { unobserveIframe(ifr); ifr.remove(); }
+      body.querySelector('[data-aura-skeleton]')?.remove();
+      body.dataset['nativeBody'] = '1';
+      body.style.background = 'var(--aura-color-bg)';
+      const status = document.createElement('div');
+      status.dataset['nativeStatus'] = '1';
+      status.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--aura-color-text-dim);font-family:var(--aura-font-mono);font-size:0.7rem;letter-spacing:0.1em;';
+      status.textContent = `STARTING NATIVE APP · ${app.toUpperCase()}`;
+      body.appendChild(status);
+    }
+  }
+  function setNativeStatus(activityId: string, text: string): void {
+    const slot = dynamicLayout.querySelector<HTMLElement>(`:scope > .app-slot[data-activity-id="${CSS.escape(activityId)}"]`);
+    const status = slot?.querySelector<HTMLElement>('[data-native-status]');
+    if (status) status.textContent = text;
+  }
+  async function startNativeActivities(): Promise<void> {
+    const found = await nativeConnectors.discover();
+    const support = nativeConnectors.presentationSupport(found.adi);
+    if (found.adi.status !== 'available' || !support.scene || !support.launch) return;
+    const target = found.adi.describe.target.id;
+    // Learn which installed apps are native before the first native render.
+    try {
+      const apps = await (await fetch('/api/apps')).json() as Array<{ manifest?: { id?: string; nativeApp?: unknown } }>;
+      for (const a of apps) {
+        if (a.manifest?.id) nativeAppOfApp.set(a.manifest.id, typeof a.manifest.nativeApp === 'string' ? a.manifest.nativeApp : null);
+      }
+    } catch { /* looked up per app on first render instead */ }
+    nativePresentation = startNativePresentation(target, {
+      nativeViews: () => views.flatMap((v) => {
+        const app = nativeAppOf(v);
+        if (!app || !v.activityId) return [];
+        return [{ id: v.activityId, app, slot: layoutHost.slotOf(v.viewId) }];
+      }),
+      mapped: (id, title) => {
+        setNativeStatus(id, '');
+        if (title) setNativeTitle(id, title);
+        // A window that is the focused activity when it appears takes the keyboard.
+        if (viewOfActivity(id)?.isFocused) nativePresentation?.setFocus(id);
+      },
+      title: (id, title) => setNativeTitle(id, title),
+      focusRequested: (id) => {
+        const v = viewOfActivity(id);
+        if (!v) return;
+        currentStrategy?.onActivate?.(v.viewId, layoutHost);
+        focusView_(v.viewId);
+      },
+      // The native application ended: close the activity through the normal
+      // path (kernel closeActivity, D101). A window the user closed natively
+      // counts as a user close.
+      ended: (id, reason) => {
+        const v = viewOfActivity(id);
+        if (v) closeView_(v.viewId, { user: reason === 'closed' });
+      },
+      launchFailed: (id, message) => setNativeStatus(id, `NATIVE APP FAILED · ${message}`),
+    });
+    renderLayout();
+  }
+  function setNativeTitle(activityId: string, title: string): void {
+    const idx = views.findIndex((v) => v.activityId === activityId);
+    if (idx < 0) return;
+    const updated = { ...views[idx]!, sessionLabel: title };
+    views = [...views.slice(0, idx), updated, ...views.slice(idx + 1)];
+    const slot = layoutHost.slotOf(updated.viewId);
+    if (slot) updateSlot(slot, updated);
+  }
+  if (nativeConnectors.isSupported()) void startNativeActivities();
+  // A pointer press in the Shell page (the native windows get theirs from the
+  // host): on a native slot's chrome it focuses that native window, anywhere
+  // else the keyboard belongs to the Shell.
+  document.addEventListener('pointerdown', (e) => {
+    if (!nativePresentation) return;
+    const slot = e.target instanceof Element ? e.target.closest<HTMLElement>('#dynamic-layout > .app-slot[data-view-id]') : null;
+    nativePresentation.setFocus(slot ? nativeIdOfView(slot.dataset['viewId']!) : null);
+  }, true);
+
   /** Label for the drag ghost: activity name › breadcrumb › id. */
   function slotDragTitle(slot: HTMLElement, viewId: string): string {
     return slot.querySelector('.slot-window-name')?.textContent?.trim()
@@ -1485,6 +1601,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const slot = frame?.closest<HTMLElement>('#dynamic-layout > .app-slot[data-view-id]');
     const viewId = slot?.dataset['viewId'];
     if (viewId && currentStrategy) currentStrategy.onActivate?.(viewId, layoutHost);
+    // An app frame took the pointer or focus: keyboard belongs to the Shell.
+    nativePresentation?.setFocus(null);
   }
   onAuraChannel('aura.pointerdown', (ev) => {
     activateViewOfFrame(ownerFrameOf(ev.source as Window | null));
@@ -2113,6 +2231,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     // Focusing an activity hidden by the layout's minimize brings it back too
     // (dock click, keyboard nav, workspace jump…).
     setParked(viewId, false);
+    nativePresentation?.setFocus(nativeIdOfView(viewId));
     views = views.map((v) =>
       v.viewId === viewId
         // un-minimize when focused, so clicking the app icon brings it back
@@ -2842,6 +2961,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
 
     const body = slot.querySelector('.slot-body') as HTMLElement | null;
     if (!body) return;
+    // A native activity: chrome + empty body, the native window goes there.
+    const nativeApp = nativeAppOf(v);
+    if (nativeApp) { renderNativeBody(body, nativeApp); return; }
     const hasIframe   = !!body.querySelector('iframe');
     const hasSkeleton = !!body.querySelector('[data-aura-skeleton]');
 

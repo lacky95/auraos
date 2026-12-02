@@ -1,0 +1,19 @@
+{
+  "id": "com.aura.native-terminal",
+  "originId": "3da985da-86dc-4ff6-9fca-8ebd7a66e5b2",
+  "name": "Terminal (native)",
+  "version": "0.1.0",
+  "auraContract": 1,
+  "description": "Development app for Aura Native: each window is the host's native terminal, composed into the Activity. Without a native host it shows a notice page.",
+  "icon": "NT",
+  "category": "utility",
+  "permissions": [],
+  "tools": ["node"],
+  "sandbox": "container",
+  "runtime": "raw",
+  "entrypoint": "entrypoint.sh",
+  "instanceMode": "single",
+  "activityMode": "multi",
+  "defaultLaunch": "new-activity",
+  "nativeApp": "foot"
+}

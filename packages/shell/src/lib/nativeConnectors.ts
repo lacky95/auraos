@@ -18,8 +18,8 @@
  * `@aura/core/adi` and `@aura/core/asi`; this module only transports them.
  */
 import {
-  ADI_INTERFACE, ADI_VERSION, adiRefusal, asAdiDescribe, asAdiRefusal,
-  type AdiDescribe, type AdiRefusal, type AdiSessionInfo,
+  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
+  type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
 } from '@aura/core/adi';
 import {
   ASI_INTERFACE, ASI_VERSION, asiRefusal, asAsiDescribe, asAsiRefusal,
@@ -31,6 +31,8 @@ export const NATIVE_QUERY_TIMEOUT_MS = 3000;
 
 interface QueryArgs {
   request: string;
+  /** Keep the query open: `onSuccess` runs once per message until it is cancelled or fails. */
+  persistent?: boolean;
   onSuccess: (response: string) => void;
   onFailure: (errorCode: number, errorMessage: string) => void;
 }
@@ -94,8 +96,13 @@ export interface NativeConnectors {
 
 const TIMED_OUT = 'no answer from the native host';
 
+/** An ADI request, sent with the version that introduced its operation (a version-1 provider keeps working). */
+function adiRequest(operation: AdiOperation, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { interface: ADI_INTERFACE, version: ADI_OPERATION_SINCE[operation], operation, ...fields };
+}
+
 async function describeAdi(timeoutMs: number): Promise<NativeConnectors['adi']> {
-  const a = await send({ interface: ADI_INTERFACE, version: ADI_VERSION, operation: 'describe' }, timeoutMs);
+  const a = await send(adiRequest('describe'), timeoutMs);
   if (a.ok) {
     const d = asAdiDescribe(a.value);
     return d ? { status: 'available', describe: d } : { status: 'refused', refusal: adiRefusal('invalid-request', 'malformed describe answer') };
@@ -126,7 +133,7 @@ export async function discover(timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<Nat
 
 /** `session.info` for the ADI target named by `describe`; null when refused or malformed. */
 export async function adiSessionInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<AdiSessionInfo | null> {
-  const a = await send({ interface: ADI_INTERFACE, version: ADI_VERSION, operation: 'session.info', target }, timeoutMs);
+  const a = await send(adiRequest('session.info', { target }), timeoutMs);
   if (!a.ok || !a.value || typeof a.value !== 'object') return null;
   const v = a.value as Partial<AdiSessionInfo>;
   if (v.target?.id !== target || typeof v.sessionType !== 'string' || !Array.isArray(v.outputs)) return null;
@@ -140,4 +147,90 @@ export async function asiOsInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT
   const v = a.value as Partial<AsiOsInfo>;
   if (v.target?.id !== target || typeof v.prettyName !== 'string' || typeof v.kernelRelease !== 'string') return null;
   return v as AsiOsInfo;
+}
+
+// ---- ADI presentation (ADI 2) ----------------------------------------------
+//
+// Used by the Shell's scene publisher (lib/presentation). Only meaningful when
+// `describe` reported the capabilities; `presentationSupport` reads them.
+
+/** Which presentation capabilities the ADI provider declared. */
+export interface PresentationSupport {
+  scene: boolean;
+  launch: boolean;
+}
+
+export function presentationSupport(adi: NativeConnectors['adi']): PresentationSupport {
+  if (adi.status !== 'available') return { scene: false, launch: false };
+  const c = adi.describe.capabilities;
+  return { scene: c['presentation.scene'] === 'supported', launch: c['presentation.launch'] === 'supported' };
+}
+
+export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AdiRefusal };
+
+function refusalOf(a: Extract<Answer, { ok: false }>): AdiRefusal {
+  return asAdiRefusal(parseJson(a.text)) ?? adiRefusal('provider-unavailable', a.text || TIMED_OUT);
+}
+
+/** `presentation.apply`: resolves once the provider reports the scene applied. */
+export async function presentationApply(target: string, scene: AdiScene, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<{ serial: number }>> {
+  const a = await send(adiRequest('presentation.apply', { target, scene }), timeoutMs);
+  if (!a.ok) return { ok: false, refusal: refusalOf(a) };
+  const serial = (a.value as { serial?: unknown } | null)?.serial;
+  if (typeof serial !== 'number') return { ok: false, refusal: adiRefusal('invalid-request', 'malformed apply answer') };
+  return { ok: true, value: { serial } };
+}
+
+/**
+ * `presentation.launch`, a TEMPORARY DEVELOPMENT operation: starts the
+ * provider's application `app` for the activity `id`. The permanent path is
+ * an ARI runtime provider (open decision D5).
+ */
+export async function presentationLaunch(target: string, id: string, app: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
+  const a = await send(adiRequest('presentation.launch', { target, id, app }), timeoutMs);
+  return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
+}
+
+/** `presentation.close`: asks the surface bound to `id` to close. */
+export async function presentationClose(target: string, id: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
+  const a = await send(adiRequest('presentation.close', { target, id }), timeoutMs);
+  return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
+}
+
+/**
+ * `presentation.subscribe`: one persistent query; `onEvent` runs for every
+ * well-formed event (malformed ones are dropped), `onEnd` once when the
+ * provider ends the stream or refuses it. Returns the cancel function. In an
+ * ordinary browser it ends at once with `provider-unavailable`.
+ */
+export function presentationSubscribe(
+  target: string,
+  onEvent: (event: AdiPresentationEvent) => void,
+  onEnd: (refusal: AdiRefusal) => void,
+): () => void {
+  const q = queryFn();
+  if (!q) { onEnd(adiRefusal('provider-unavailable', 'no native host')); return () => undefined; }
+  let ended = false;
+  let id = 0;
+  const end = (r: AdiRefusal) => { if (!ended) { ended = true; onEnd(r); } };
+  try {
+    id = q({
+      request: JSON.stringify(adiRequest('presentation.subscribe', { target })),
+      persistent: true,
+      onSuccess: (response) => {
+        if (ended) return;
+        const ev = asAdiPresentationEvent(parseJson(response));
+        if (ev) onEvent(ev);
+      },
+      onFailure: (code, text) => end(refusalOf({ ok: false, code, text })),
+    });
+  } catch {
+    end(adiRefusal('provider-unavailable', 'the native host refused the subscription'));
+  }
+  return () => {
+    if (ended) return;
+    ended = true;
+    const cancel = (window as { auraNativeQueryCancel?: unknown }).auraNativeQueryCancel;
+    if (typeof cancel === 'function' && id) (cancel as CancelFn)(id);
+  };
 }

@@ -76,6 +76,71 @@ test('no answer within the timeout counts as provider-unavailable and is cancell
   delete w.auraNativeQueryCancel;
 });
 
+test('presentation: support read from describe; a version-1 provider has none', async () => {
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
+  const r = await nc.discover();
+  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, launch: false });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
+    ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.launch': 'supported' } }
+    : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, launch: true });
+  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, launch: false });
+});
+
+test('presentation: apply, launch and close send version 2 with their fields; version-1 operations keep version 1', async () => {
+  const seen = fakeHost((req, a) => {
+    if (req.operation === 'presentation.apply') a.onSuccess(JSON.stringify({ serial: (req.scene as { serial: number }).serial }));
+    else if (req.operation === 'presentation.launch') refuse(a, 'unsupported-operation', 'no such app');
+    else a.onSuccess('{}');
+  });
+  const scene = { serial: 3, scale: 1, surfaces: [], patches: [], focus: null };
+  assert.deepEqual(await nc.presentationApply('sess-1', scene), { ok: true, value: { serial: 3 } });
+  const launched = await nc.presentationLaunch('sess-1', 'app#a1', 'foot');
+  assert.equal(launched.ok, false);
+  assert.equal(!launched.ok && launched.refusal.code, 'unsupported-operation');
+  assert.deepEqual(await nc.presentationClose('sess-1', 'app#a1'), { ok: true, value: {} });
+  assert.deepEqual(seen.map((s) => [s.operation, s.version, s.target]), [
+    ['presentation.apply', 2, 'sess-1'], ['presentation.launch', 2, 'sess-1'], ['presentation.close', 2, 'sess-1'],
+  ]);
+  assert.deepEqual([seen[1]!.id, seen[1]!.app], ['app#a1', 'foot']);
+  await nc.discover();
+  assert.ok(seen.slice(3).every((s) => s.version === 1), 'describe stays version 1');
+});
+
+test('presentation: subscribe is one persistent query; events are shape-checked; cancel ends it', async () => {
+  let args: (Args & { persistent?: boolean }) | null = null;
+  const cancelled: number[] = [];
+  w.auraNativeQueryCancel = (id: number) => { cancelled.push(id); };
+  fakeHost((_req, a) => { args = a; });
+  const events: unknown[] = [];
+  const ends: unknown[] = [];
+  const cancel = nc.presentationSubscribe('sess-1', (e) => events.push(e), (r) => ends.push(r));
+  assert.equal(args!.persistent, true);
+  assert.equal(JSON.parse(args!.request).operation, 'presentation.subscribe');
+  args!.onSuccess(JSON.stringify({ type: 'mapped', id: 'a#1', title: 'foot', width: 640, height: 400 }));
+  args!.onSuccess('not json');
+  args!.onSuccess(JSON.stringify({ type: 'focus-requested', id: 'a#1' }));
+  assert.deepEqual(events, [{ type: 'mapped', id: 'a#1', title: 'foot', width: 640, height: 400 }, { type: 'focus-requested', id: 'a#1' }]);
+  cancel();
+  assert.equal(cancelled.length, 1);
+  args!.onSuccess(JSON.stringify({ type: 'focus-requested', id: 'a#1' }));
+  assert.equal(events.length, 2, 'nothing after cancel');
+  assert.equal(ends.length, 0);
+  // A refusal ends the stream once.
+  fakeHost((_req, a) => { args = a; });
+  nc.presentationSubscribe('sess-1', () => undefined, (r) => ends.push(r));
+  refuse(args!, 'unauthorized-caller');
+  assert.equal((ends[0] as { code: string }).code, 'unauthorized-caller');
+  delete w.auraNativeQueryCancel;
+});
+
+test('presentation: without a host, subscribe ends at once and sends nothing', () => {
+  delete w.auraNativeQuery;
+  const ends: Array<{ code: string }> = [];
+  nc.presentationSubscribe('sess-1', () => undefined, (r) => ends.push(r));
+  assert.equal(ends[0]?.code, 'provider-unavailable');
+});
+
 test('info calls name the target and reject answers for another target', async () => {
   const seen = fakeHost((req, a) => {
     if (req.operation === 'session.info') a.onSuccess(JSON.stringify({ target: DESCRIBE.adi.target, sessionType: 'wayland', seat: 'seat0', sessionId: '3', outputs: [] }));
