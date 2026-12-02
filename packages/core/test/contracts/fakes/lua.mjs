@@ -22,10 +22,11 @@ function approvalCreate(s, [record, slot, pending], [json, recordTtl, id, slotTt
 }
 
 /** ValkeyApprovalStore.ts `SWAP`: compare-and-set of the raw record; queue and slot follow. */
-function approvalSwap(s, [record, slot, pending], [raw, next, ttl, id, leavesQueue, final, slotTtl]) {
+function approvalSwap(s, [record, slot, pending, expired], [raw, next, ttl, id, leavesQueue, final, slotTtl, expiredUndecided]) {
   if (s.get(record) !== raw) return 0;
   s.set(record, next, 'PX', ttl);
   if (leavesQueue === '1') s.zrem(pending, id);
+  if (expiredUndecided === '1') s.hset(expired, id, next);
   if (s.get(slot) === id) {
     if (final === '1') s.del(slot);
     else if (slotTtl !== '') s.pexpire(slot, slotTtl);
@@ -66,7 +67,7 @@ function setIfUnchanged(s, [key], [expected, next]) {
 
 export const APPROVAL_SCRIPTS = {
   '18216f04b64e432c1e75989cf861322559d944c6473c28b23b08d7cdda734d85': approvalCreate,
-  cc7fa6371a69fa86697c4ec5f0169728669dee3350462d5fc0c260d8f81dd87b: approvalSwap,
+  ef644df3593321ececd9f4d6db3ef9f250f047311303617b1e36f981ef636fc5: approvalSwap,
 };
 
 export const IDENTITY_SCRIPTS = {

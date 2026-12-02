@@ -79,10 +79,16 @@ export const SHELL_BOOT_HOOKS: readonly BootHook[] = [
   // capabilities.json against the toolchain init just restored from the volume mirror
   // (lib/capabilities.ts reconcileCapabilities); the owner's registry is read through KV.
   { name: 'capability-reconcile', layer: 'server', run: async () => { await (await import('./capabilities.js')).reconcileCapabilities(); } },
-  // D102: hold notices whose approval ended while the shell was down. Best effort.
+  // D102: hold notices whose approval ended while the shell was down. Best effort. Then (owner
+  // 2026-12-02) one notice per request that expired undecided, also while the shell was down,
+  // now and every 30 s (lib/approvals/expiryNotice.ts).
   {
     name: 'approval-hold-notices', layer: 'server',
-    run: async () => { const m = await import('./approvals/service.js'); await m.reconcileHoldNotices(m.liveApprovalDeps()); },
+    run: async () => {
+      const m = await import('./approvals/service.js');
+      m.startApprovalExpirySweeper(m.liveExpirySweepDeps());
+      await m.reconcileHoldNotices(m.liveApprovalDeps());
+    },
   },
   // D112: interface grants that expired while the shell was down are announced (event + audit) now,
   // then every 30 s (lib/interfaceGrants.ts). Best effort.

@@ -23,6 +23,7 @@ import type {
 } from '@aura/core';
 import { requesterLabel } from './display.ts';
 import { holdNoticeInput, liveHoldNoticeDeps, type HoldNoticeDeps } from './holdNotice.ts';
+import { expiredNoticeInput } from './expiryNotice.ts';
 
 /** The header a retried action names its approval in. Forwarded by the App Host gateway. */
 export const APPROVAL_HEADER = 'x-aura-approval';
@@ -154,7 +155,7 @@ export async function postHoldNotice(deps: ApprovalServiceDeps, record: Approval
   return record;
 }
 
-/** Remove a record's notice (approved, denied, cancelled, expired). Never an outcome notice (D102). */
+/** Remove a record's notice (approved, denied, cancelled). Never an outcome notice (D102); expiry: `announceExpiredApprovals`. */
 export async function endHoldNotice(deps: ApprovalServiceDeps, record: ApprovalRecord): Promise<void> {
   if (!deps.notices || !record.notice) return;
   try { await deps.notices.remove(record.notice); } catch { /* best effort; reconcile catches it */ }
@@ -174,6 +175,52 @@ export async function reconcileHoldNotices(deps: ApprovalServiceDeps): Promise<n
     removed += 1;
   }
   return removed;
+}
+
+// ── expiry notices (owner 2026-12-02) ───────────────────────────────────────
+
+/** How often the shell marks and announces requests that expired undecided. */
+export const EXPIRY_SWEEP_MS = 30_000;
+
+export interface ExpirySweepDeps {
+  store: Pick<ValkeyApprovalStore, 'listPending' | 'drainExpired'>;
+  notices?: Pick<HoldNoticeDeps, 'create' | 'remove'>;
+}
+
+/**
+ * Mark every pending request past its deadline (`listPending`), then post
+ * one expiry notice (expiryNotice.ts) per request that expired undecided,
+ * replacing its hold notice. Exactly once per request: the store hands each
+ * one out once and takes it back when the notice could not be created.
+ * Returns how many were announced.
+ */
+export async function announceExpiredApprovals(deps: ExpirySweepDeps): Promise<number> {
+  const notices = deps.notices;
+  if (!notices) return 0;
+  await deps.store.listPending(); // marks the expired ones nobody met
+  return deps.store.drainExpired(async (record) => {
+    if (record.notice) { try { await notices.remove(record.notice); } catch { /* reconcile removes it */ } }
+    await notices.create(expiredNoticeInput(record));
+  });
+}
+
+/** Sweep now (at boot: what expired while the shell was down) and every EXPIRY_SWEEP_MS. Returns the stop function. Never throws. */
+export function startApprovalExpirySweeper(deps: ExpirySweepDeps, intervalMs = EXPIRY_SWEEP_MS): () => void {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try { await announceExpiredApprovals(deps); } catch (err) { console.warn(`[approvals] expiry sweep failed: ${(err as Error).message}`); }
+    finally { running = false; }
+  };
+  void run();
+  const timer = setInterval(() => { void run(); }, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+export function liveExpirySweepDeps(): ExpirySweepDeps {
+  return { store: core.getAuthServices().approvals, notices: liveHoldNoticeDeps() };
 }
 
 // ── changes, for the dialog's long poll ─────────────────────────────────────

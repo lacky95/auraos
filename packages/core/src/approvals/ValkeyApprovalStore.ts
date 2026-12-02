@@ -2,11 +2,18 @@
  * `ApprovalStore` on Valkey (5.10, D17).
  *
  *   approval:<id>                  the record (JSON), kept APPROVAL_KEEP_MS past expiresAt
- *                                  so a polling requester still reads `expired`
+ *                                  so a polling requester still reads `expired`; a pending
+ *                                  one APPROVAL_UNSWEPT_KEEP_MS, so a request whose deadline
+ *                                  passed while the shell was down is still marked (and
+ *                                  announced) when it comes back
  *   approval:slot:<requester>      the requester's one open id (pending, held or approved
  *                                  and not yet used), until expiresAt; asking again for
  *                                  the same thing answers with it (D102 resume)
  *   approval:pending               pending ids by creation time, for the dialog queue
+ *   approval:expired               id → the record as it expired, for every request that
+ *                                  expired undecided (pending or held), written by the same
+ *                                  compare-and-set that marks it; `drainExpired` takes each
+ *                                  one exactly once (the shell's expiry notice)
  *   approval:blocked               appId → {at, by}: "Deny and block requests from this app"
  *   ratelimit:approval:<r>:<min>   creates per requester per minute
  *
@@ -34,8 +41,12 @@ const RECORD_PREFIX = 'approval:';
 const SLOT_PREFIX = 'approval:slot:';
 export const APPROVAL_PENDING_KEY = 'approval:pending';
 export const APPROVAL_BLOCKED_KEY = 'approval:blocked';
+/** Requests that expired undecided, until the shell has announced them (`drainExpired`). */
+export const APPROVAL_EXPIRED_KEY = 'approval:expired';
 /** How long a decided or expired record stays readable. */
 export const APPROVAL_KEEP_MS = 10 * 60 * 1000;
+/** How long a pending record nobody marked stays past its deadline (the shell was down). */
+export const APPROVAL_UNSWEPT_KEEP_MS = 24 * 60 * 60 * 1000;
 /** New requests one requester may create per minute (5.10 "No approval spam"). */
 export const APPROVAL_CREATES_PER_MINUTE = 6;
 /** Compare-and-set retries before a write gives up as `wrong-state`. */
@@ -55,10 +66,13 @@ return 1`;
 // ARGV[5]: '1' the record leaves the dialog queue (no longer pending).
 // ARGV[6]: '1' the record is final: its slot is freed. ARGV[7]: else the
 // slot's new TTL in ms ('' = unchanged), when it still points at this id.
+// ARGV[8]: '1' a pending record expires undecided: it goes to KEYS[4] for
+// its one expiry notice, in the same step that marks it.
 const SWAP = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 if ARGV[5] == '1' then redis.call('ZREM', KEYS[3], ARGV[4]) end
+if ARGV[8] == '1' then redis.call('HSET', KEYS[4], ARGV[4], ARGV[2]) end
 if redis.call('GET', KEYS[2]) == ARGV[4] then
   if ARGV[6] == '1' then redis.call('DEL', KEYS[2])
   elseif ARGV[7] ~= '' then redis.call('PEXPIRE', KEYS[2], ARGV[7]) end
@@ -128,7 +142,7 @@ export class ValkeyApprovalStore implements ApprovalStore {
     const record = newApprovalRecord(request, newApprovalId(), now);
     const won = await this.redis().eval(
       CREATE, 3, recordKey(record.id), slot, APPROVAL_PENDING_KEY,
-      JSON.stringify(record), String(record.expiresAt - now + APPROVAL_KEEP_MS), record.id,
+      JSON.stringify(record), String(record.expiresAt - now + APPROVAL_UNSWEPT_KEEP_MS), record.id,
       String(record.expiresAt - now), String(now), seen,
     );
     return won === 1 ? { ok: true, record } : { ok: false, reason: 'too-many-pending' };
@@ -199,6 +213,31 @@ export class ValkeyApprovalStore implements ApprovalStore {
     return this.apply(id, { type: 'consume', claim });
   }
 
+  /**
+   * Requests that expired undecided (pending or held, never approved,
+   * denied, cancelled or consumed), each handed to `announce` exactly once:
+   * claimed by HDEL before it is announced, put back when `announce` throws
+   * (the next drain retries). Marking happens wherever an expired pending
+   * record is met (`listPending`, any transition); call `listPending()` first
+   * to mark the ones nobody met. How many were announced.
+   */
+  async drainExpired(announce: (record: ApprovalRecord) => Promise<void>): Promise<number> {
+    const r = this.redis();
+    let done = 0;
+    for (const [id, raw] of Object.entries(await r.hgetall(APPROVAL_EXPIRED_KEY))) {
+      if ((await r.hdel(APPROVAL_EXPIRED_KEY, id)) !== 1) continue; // another drain has it
+      const record = parse(raw);
+      if (!record) continue;
+      try {
+        await announce(record);
+        done++;
+      } catch {
+        await r.hset(APPROVAL_EXPIRED_KEY, id, raw);
+      }
+    }
+    return done;
+  }
+
   // ── blocked apps ──────────────────────────────────────────────────────────
 
   async isBlocked(appId: string): Promise<boolean> {
@@ -257,10 +296,11 @@ export class ValkeyApprovalStore implements ApprovalStore {
       const final = FINAL_APPROVAL_STATES.has(next.state) ? '1' : '0';
       // Held or approved: the slot lives as long as the record's new deadline.
       const slotTtl = final === '0' && next.expiresAt !== record.expiresAt ? String(Math.max(1, next.expiresAt - now)) : '';
-      const ttl = Math.max(1, next.expiresAt - now + APPROVAL_KEEP_MS);
+      const ttl = Math.max(1, next.expiresAt - now + (next.state === 'pending' ? APPROVAL_UNSWEPT_KEEP_MS : APPROVAL_KEEP_MS));
+      const expiredUndecided = record.state === 'pending' && next.state === 'expired' ? '1' : '0';
       const swapped = await r.eval(
-        SWAP, 3, recordKey(id), slotKey(record.requester), APPROVAL_PENDING_KEY,
-        raw, JSON.stringify(next), String(ttl), id, leavesQueue, final, slotTtl,
+        SWAP, 4, recordKey(id), slotKey(record.requester), APPROVAL_PENDING_KEY, APPROVAL_EXPIRED_KEY,
+        raw, JSON.stringify(next), String(ttl), id, leavesQueue, final, slotTtl, expiredUndecided,
       );
       if (swapped === 1) return { ok: true, record: t.record };
     }

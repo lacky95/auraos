@@ -12,6 +12,7 @@ Sector rules: `packages/core/AGENTS.md`. The approval state machine and its stor
 ## State it owns (`keys.ts`, rule `kv-owner`)
 
 - `approval:<id>` records, written only by `ValkeyApprovalStore` (Lua compare-and-set). Other modules name an approval with `approvalRef(id)`.
+- `approval:expired`: the records that expired undecided (pending or held), written by the same compare-and-set that marks them; `drainExpired` hands each out once (D102 note, owner 2026-12-02: the shell posts one informational expiry notice per request, `shell lib/approvals/expiryNotice.ts`; lifetimes unchanged; never for approved, denied, cancelled or consumed). An unswept pending record is kept `APPROVAL_UNSWEPT_KEEP_MS` past its deadline so an expiry during shell downtime is still announced.
 - **Events:** none.
 
 ## Invariants (and the test that proves each)
