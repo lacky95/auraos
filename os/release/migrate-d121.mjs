@@ -298,7 +298,13 @@ const walk = (rel) => {
 };
 walk('');
 const xa = cp.spawnSync('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
-if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed') })); process.exit(0); }
+// getfattr -R reports a dangling symlink (pnpm's node_modules has many) as "No such file or directory" and exits 1 even
+// with -P; Linux keeps no user xattrs on a symlink. Those lines are accepted for paths the walk saw as symlinks, every
+// other error fails the verification (vm2 2026-12-02: the node-modules volume).
+const links = new Set(lines.filter((l) => l.split('\t')[1] === 'l').map((l) => l.split('\t')[0]));
+const xaErrors = String(xa.stderr || '').split('\n').filter((l) => l.trim()).filter((l) => { const m = /^getfattr: \.\/(.*): No such file or directory$/.exec(l); return !(m && links.has(m[1])); });
+if (!xa.error && xa.status === 1 && !xaErrors.length) xa.status = 0;
+if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed (exit ' + xa.status + '): ' + xaErrors.slice(-2).join(' | ').slice(0, 300)) })); process.exit(0); }
 const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.includes(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); }).sort();
 const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0').update(blocks.join('\n\n')).digest('hex');
 // Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).

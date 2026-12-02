@@ -667,3 +667,20 @@ test('D121 O11 copy manifest: a Unix socket (a stopped server\'s endpoint, tar c
   srv.close();
   rmSync(root, { recursive: true, force: true });
 });
+
+test('D121 O11 copy manifest: getfattr\'s "No such file" for a dangling symlink is accepted, any other getfattr error fails', async () => {
+  const { MANIFEST_SCRIPT } = await import('../../../os/release/migrate-d121.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const { chmodSync, symlinkSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'd121-xa-'));
+  const v = join(root, 'v'); const bin = join(root, 'bin');
+  mkdirSync(join(v, '.pnpm', 'node_modules'), { recursive: true }); mkdirSync(bin);
+  symlinkSync('../../gone', join(v, '.pnpm', 'node_modules', 'pkg'));
+  const fake = (msg) => { writeFileSync(join(bin, 'getfattr'), `#!/bin/sh\necho 'getfattr: ${msg}: No such file or directory' >&2\nexit 1\n`); chmodSync(join(bin, 'getfattr'), 0o755); };
+  const man = () => JSON.parse(spawnSync(process.execPath, ['-e', MANIFEST_SCRIPT, v, '[]'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).stdout.trim());
+  fake('./.pnpm/node_modules/pkg');
+  assert.match(man().digest ?? '', /^[0-9a-f]{64}$/, 'a dangling link only: verified');
+  fake('./.pnpm/node_modules');
+  assert.match(man().error ?? '', /^xattrs-unverifiable: getfattr failed \(exit 1\): getfattr: \.\/\.pnpm\/node_modules: No such file/, 'not a symlink: fails, naming it');
+  rmSync(root, { recursive: true, force: true });
+});
