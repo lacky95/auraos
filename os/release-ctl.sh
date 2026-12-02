@@ -80,7 +80,7 @@ import { join } from 'node:path';
 import { COMPLETE_MARKER, RELEASE_RECORD, assertReleaseId, layout, newJobId } from '/os/release/layout.mjs';
 import { LockError, acquireLock, lockStatus } from '/os/release/lock.mjs';
 import { writeFileDurable } from '/os/release/durable.mjs';
-import { writePointer } from '/os/release/activate.mjs';
+import { activationSecurity, writePointer } from '/os/release/activate.mjs';
 
 const DATA = process.env.AURA_DATA_DIR ?? '/data';
 const L = layout(DATA);
@@ -242,17 +242,19 @@ function switchTo(target, why) {
   if (!ptr?.current) die(1, `no release pointer at ${L.pointer}: nothing is installed`);
   if (target === ptr.current) die(1, `release ${target} is already current`);
   if (!complete(target)) die(1, `release ${target} is not complete (no .complete or release.json): never served`);
-  const cur = record(ptr.current);
-  if (cur?.meta?.signed && cur.meta.securityUpdate && !flags.has('--force-insecure')) {
-    die(3, `the current release ${ptr.current} is a signed security update${cur.meta.severity ? ` (${cur.meta.severity})` : ''}: `
-      + `switching to ${target} may reintroduce what it fixed. Pass --force-insecure to do it anyway.`);
+  // D71 (8.SR M-B): the same rule as every other activation path (activate.mjs activationSecurity): going back past
+  // a newer signed security update. This is the host operator's break-glass: --force-insecure overrides it, named
+  // on stderr with the advisories (a critical fix included, which no kernel path ever overrides).
+  const sec = activationSecurity(DATA, { to: target });
+  if (!sec.allowed && !flags.has('--force-insecure')) {
+    die(3, `${sec.reason} Pass --force-insecure to do it anyway (host recovery only).`);
   }
   const jobId = newJobId();
   let lock;
   try { lock = acquireLock(L.lock, { jobId, by: `release-ctl.${why}`, autoHeartbeat: false }); }
   catch (e) { if (e instanceof LockError) die(2, e.message); throw e; }
   try {
-    if (flags.has('--force-insecure')) console.error(`release-ctl: --force-insecure: leaving a security update (job ${jobId})`);
+    if (!sec.allowed) console.error(`release-ctl: --force-insecure: going back past ${sec.critical ? 'a CRITICAL ' : 'a '}signed security update, bringing back ${sec.advisories.join(', ')} (job ${jobId})`);
     // A rollback clears `previous` (a second one has no target, like the updater's activate.mjs revert);
     // `use` keeps the release it left as previous.
     writePointer(DATA, { current: target, previous: why === 'rollback' ? null : ptr.current, jobId });

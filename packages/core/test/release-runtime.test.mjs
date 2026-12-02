@@ -268,6 +268,7 @@ test('release-ctl refuses: a held lock, an incomplete or unknown release, a bad 
   r = s.run('release-ctl.sh', ['rollback', '--force-insecure']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(s.pointer().current, A);
+  assert.match(r.stderr, /--force-insecure: going back past a signed security update, bringing back security update 0\.2\.0/, 'the break-glass names what comes back (8.SR M-B)');
 });
 
 test('release-ctl status lists the pointer, the lock and the releases', () => {
