@@ -148,7 +148,7 @@ const USERS = { default: { uid: 1000, gid: 1000, account: 'alice', homePath: '/h
  * sessionContext of the sessions module (stream D6; AppManager delegates to it) over fake ports:
  * the real resolver over a temp data dir, the real D70 identity and app.jump reads over fake auth services.
  */
-function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [], seal, record = {} } = {}) {
+function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId = 'io.test.app', owner = 'default', grants = [], seal, record = {}, manifest = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-sessions-'));
   const inst = { appId, instanceId: `${appId}-1`, owner, runAs: instRunAs, ...(instRunAs === 'app' ? { uid: 200001, gid: 200001 } : { uid: 0, gid: 0 }) };
   const unused = (name) => () => { throw new Error(`${name} is not used by sessionContext`); };
@@ -167,7 +167,7 @@ function manager({ runAs = 'app', instRunAs = runAs, runtime = CONTAINER, appId 
       start: unused('start'), stop: unused('stop'), resolveRuntime: unused('resolveRuntime'),
     },
     catalog: {
-      getManifest: (id) => (id === appId ? { id: appId, environmentScope: 'global' } : undefined),
+      getManifest: (id) => (id === appId ? { id: appId, environmentScope: 'global', ...manifest } : undefined),
       effectiveManifest: unused('effectiveManifest'), sourceModeOf: () => null, getScopeRegistry: unused('getScopeRegistry'),
       ensureInstallation: async () => ({ installation: { installationId: 'inst-1', runAs, ...record } }),
     },
@@ -302,9 +302,14 @@ test('D117 R4: the one read point refuses an execution identity whose seal does 
   await assert.rejects(m.ctx('private', OWNER), (e) => e.code === 'app-identity-unsealed');
   const ok = manager({ seal: { verify: () => ({ ok: true, runAs: 'app', typeReview: false, generation: 1 }) } });
   assert.equal((await ok.sessions.installationRunAs('io.test.app')).runAs, 'app');
-  // Owner decision pending (system runAs option A): an UNSEALED verified system installation keeps today's identity.
-  const sys = manager({ seal: bad, record: { scope: 'system', source: { kind: 'system' } } });
-  assert.equal((await sys.sessions.installationRunAs('io.test.app')).runAs, 'app');
+  // Owner decision 2026-12-02 §1: no exemption for built-in apps. An unsealed verified system installation is refused;
+  // `undeclared` when its shipped manifest declares no systemIdentity (never root by default).
+  const sys = manager({ seal: { verify: () => ({ ok: false, problem: 'missing' }) }, record: { scope: 'system', source: { kind: 'system' } } });
+  await assert.rejects(sys.sessions.installationRunAs('io.test.app'), (e) => e.code === 'app-identity-unsealed' && e.problem === 'undeclared');
+  const sysDeclared = manager({ seal: { verify: () => ({ ok: false, problem: 'missing' }) }, record: { scope: 'system', source: { kind: 'system' } },
+    manifest: { systemIdentity: { runAs: 'root', reason: 'r' } } });
+  await assert.rejects(sysDeclared.sessions.installationRunAs('io.test.app'), (e) => e.code === 'app-identity-unsealed' && e.problem === 'missing',
+    'declared but not sealed yet: refused until the boot migration seals it');
   const sysForged = manager({ seal: bad, record: { scope: 'system', source: { kind: 'system' }, executionSeal: { v: 1, generation: 9, mac: 'x' } } });
   await assert.rejects(sysForged.sessions.installationRunAs('io.test.app'), (e) => e.code === 'app-identity-unsealed', 'a present seal is always checked');
 });
