@@ -19,7 +19,10 @@ export const POST: APIRoute = async ({ request, url }) => {
     return jsonResponse({ error: 'terminal-only' }, 403);
   }
   try {
-    return jsonResponse({ id, dropped: await forgetSessionGrants(id) });
+    // D115 §3.11 step 4: a jump it hosted is no longer linked to it (the fs gate then refuses that Terminal
+    // with context-unknown until the jump ends; never a guess).
+    const unbound = core.getAppManager().execBridge.unbindTerminalSession(instanceId, id);
+    return jsonResponse({ id, dropped: await forgetSessionGrants(id), unbound });
   } catch (err) {
     return jsonResponse({ error: 'unavailable', message: (err as Error).message }, 503);
   }

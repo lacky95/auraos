@@ -48,6 +48,7 @@ import type { SidecarInfo } from '../types/instance.js';
 import type { SandboxRunner } from '../app-manager/SandboxRunner.js';
 import type { OutputStream } from '../app-manager/outputLog.js';
 import type { RuntimeExecSession, RuntimeLogs, RuntimeWorkloads, SessionSpec } from '../runtimes/ari.js';
+import type { FsJumpSessionView } from './fsContracts.js';
 
 export const EXEC_SUBPROTOCOL = 'aura.exec.v1';
 
@@ -86,6 +87,13 @@ export interface SessionCaller {
   user?: { userId: string; role: 'owner' | 'member' };
   /** A root tab: the shell checked an approved, live root grant for this user and instance (J.6). */
   root?: boolean;
+  /**
+   * D115 §3.11: the System Terminal instance whose identity opened the session (the bridge's verified
+   * caller, never a claim), and, when the shell attested it with that instance, the Terminal session that
+   * hosts it. Only interactive sessions are recorded (`interactiveSessionsOf`).
+   */
+  via?: { instanceId: string };
+  terminalBinding?: { terminalInstance: string; terminalSession: string; boundAt: number };
 }
 
 /** The validated first frame of a session. */
@@ -103,6 +111,12 @@ export interface SessionOpen {
   sidecar?: string;
   /** A root tab (J.6): the single-use grant `POST /api/admin/root` issued; the shell consumes it. */
   root?: string;
+  /**
+   * D115 §3.11: the Terminal session the client runs in, `{id: $AURA_TERM_SESSION, proof:
+   * $AURA_TERM_HOOK_TOKEN}`, interactive only. A claim, never proof by itself: the shell attests it with
+   * the calling Terminal instance (`/api/sessions/attest`) and drops it otherwise. Never in the session env.
+   */
+  terminalSession?: { id: string; proof: string };
 }
 
 /** A session's process, its stdio streamed (the ARI shape). */
@@ -163,6 +177,12 @@ const ENV_VALUE = /^[A-Za-z0-9_.:@+-]{0,64}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Keys a caller never sets in a session: the kernel's. */
 const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'AURA_SESSION', 'PATH', 'SHELL']);
+/**
+ * D115 (SR-FS-11): a Terminal session's own variables (its id, label and per-session token) never reach a
+ * session's environment, whatever a caller sends.
+ */
+const RESERVED_ENV_PREFIX = 'AURA_TERM_';
+const reservedEnv = (k: string): boolean => RESERVED_ENV.has(k) || k.startsWith(RESERVED_ENV_PREFIX);
 const HOME_MODES: readonly JumpHomeMode[] = ['private', 'app', 'ephemeral'];
 /** An interactive jump without argv: bash if the image has it, else sh. */
 export const DEFAULT_JUMP_ARGV = ['sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash -i || exec sh -i'];
@@ -197,6 +217,16 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
   if (f['root'] !== undefined && (!isRootGrantToken(f['root']) || f['sidecar'] !== undefined || (f['home'] !== undefined && f['home'] !== 'private'))) {
     throw bad('root: a root grant, into the instance itself, with the Private Home');
   }
+  let terminalSession: { id: string; proof: string } | undefined;
+  const ts = f['terminalSession'];
+  if (ts !== undefined) {
+    const t = (ts && typeof ts === 'object' ? ts : {}) as Record<string, unknown>;
+    if (f['kind'] !== 'jump' || typeof t['id'] !== 'string' || typeof t['proof'] !== 'string'
+      || !/^[A-Za-z0-9_.:@#-]{1,256}$/.test(t['id']) || !/^[A-Za-z0-9_-]{1,200}$/.test(t['proof'])) {
+      throw bad('terminalSession: {id, proof} of the Terminal session, for an interactive jump');
+    }
+    terminalSession = { id: t['id'], proof: t['proof'] };
+  }
   const env: Record<string, string> = {};
   const rawEnv = (f['env'] && typeof f['env'] === 'object' ? f['env'] : {}) as Record<string, unknown>;
   for (const key of SESSION_ENV) {
@@ -212,6 +242,7 @@ export function parseSessionOpen(frame: unknown): SessionOpen {
     ...(typeof f['cwd'] === 'string' ? { cwd: f['cwd'] } : {}),
     ...(typeof f['sidecar'] === 'string' ? { sidecar: f['sidecar'] } : {}),
     ...(typeof f['root'] === 'string' ? { root: f['root'] } : {}),
+    ...(terminalSession ? { terminalSession } : {}),
   };
 }
 
@@ -257,6 +288,40 @@ interface SidecarTarget { workload: string; label: string }
 
 export class ExecBridge {
   constructor(private readonly deps: ExecBridgeDeps) {}
+
+  /**
+   * D115 §3.11: the open interactive sessions (jumps, root tabs, sidecar jumps) a session host opened,
+   * by session id. In memory: a shell restart forgets them, so a session that survives one comes back
+   * unrecorded (decision ED-2 (a); D116 WP-S re-attests on reattach).
+   */
+  private readonly interactive = new Map<string, FsJumpSessionView>();
+
+  /** The open interactive sessions `callerInstance` opened (the fs gate's context rule reads them). */
+  interactiveSessionsOf(callerInstance: string): FsJumpSessionView[] {
+    return [...this.interactive.values()].filter((v) => v.callerInstance === callerInstance).map((v) => ({ ...v }));
+  }
+
+  /** A Terminal session ended: whatever it hosted is no longer linked to it (it stays recorded, unbound). */
+  unbindTerminalSession(terminalInstance: string, terminalSession: string): number {
+    let n = 0;
+    for (const v of this.interactive.values()) {
+      if (v.binding?.terminalInstance === terminalInstance && v.binding.terminalSession === terminalSession) { delete v.binding; n++; }
+    }
+    return n;
+  }
+
+  private track(session: ExecSession, open: SessionOpen, caller: SessionCaller, facts: Omit<FsJumpSessionView, 'callerInstance' | 'binding'>): ExecSession {
+    if (open.kind !== 'jump' || !caller.via) return session;
+    const view: FsJumpSessionView = {
+      ...facts, callerInstance: caller.via.instanceId,
+      // A binding names the instance that opened it, or it binds nothing.
+      ...(caller.terminalBinding && caller.terminalBinding.terminalInstance === caller.via.instanceId ? { binding: { ...caller.terminalBinding } } : {}),
+    };
+    this.interactive.set(view.sessionId, view);
+    const forget = () => { this.interactive.delete(view.sessionId); };
+    session.exited.then(forget, forget);
+    return session;
+  }
 
   /** A sidecar of the instance: its workload, entered with the image's own user. */
   private sidecarTarget(instanceId: string, sidecar: string): SidecarTarget {
@@ -305,7 +370,7 @@ export class ExecBridge {
       throw engineError(err);
     }
     const env = { ...ctx.env };
-    for (const [k, v] of Object.entries(open.env)) if (!RESERVED_ENV.has(k)) env[k] = v;
+    for (const [k, v] of Object.entries(open.env)) if (!reservedEnv(k)) env[k] = v;
     const cwd = open.cwd ?? ctx.cwd;
     const sessionId = randomUUID();
     env['AURA_SESSION'] = sessionId;
@@ -323,21 +388,25 @@ export class ExecBridge {
     if (open.sidecar) {
       const t = this.sidecarTarget(instanceId, open.sidecar);
       const exec = this.workloadExec(instanceId);
+      let session: ExecSession;
       try {
-        return await exec(t.workload, {
+        session = await exec(t.workload, {
           argv: open.argv ?? DEFAULT_JUMP_ARGV, tty: open.tty, env: open.env, cols: open.cols, rows: open.rows,
           ...(open.cwd ? { workdir: open.cwd } : {}),
         }, onOutput);
       } catch (err) {
         throw engineError(err);
       }
+      return this.track(session, open, caller, { sessionId: randomUUID(), instanceId, kind: 'sidecar', home: null, uid: null });
     }
     const spec = await this.sessionSpec(instanceId, open, caller);
+    let session: ExecSession;
     try {
-      return await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
+      session = await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
     } catch (err) {
       throw engineError(err);
     }
+    return this.track(session, open, caller, { sessionId: spec.sessionId, instanceId, kind: spec.kind, home: spec.home.mode, uid: spec.uid });
   }
 
   /**

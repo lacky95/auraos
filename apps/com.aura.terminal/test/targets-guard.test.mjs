@@ -164,9 +164,9 @@ test('killsShell and settleKey', () => {
   assert.notEqual(settleKey(['a']), settleKey(['b']));
 });
 
-test('summarizeScreen: Claude Code running as node is recognised', () => {
+test('summarizeScreen: a CLI running as node is "node", whatever its screen shows (D96: no product recognition)', () => {
   const screen = ['✻ Waiting for 2 background agents to finish', '', '──────────────── project ─', '❯ check the debug', '─────────────────────────'];
-  assert.equal(summarizeScreen({ command: 'node', mode: 'normal', screen, cursor: { x: 0, y: 3 } }).program, 'claude');
+  assert.equal(summarizeScreen({ command: 'node', mode: 'normal', screen, cursor: { x: 0, y: 3 } }).program, 'node');
   assert.equal(summarizeScreen({ command: 'node', mode: 'normal', screen: ['server listening'], cursor: { x: 0, y: 0 } }).program, 'node');
 });
 

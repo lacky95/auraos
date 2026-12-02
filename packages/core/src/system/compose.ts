@@ -179,14 +179,16 @@ export function createAuthServices(): AuthServices {
   void auditCreatedTickets().catch((err) => console.warn(`[auth] ticket audit failed: ${(err as Error).message}`));
   // I.2 / stream I: v1 → v2 owner record, the username index, the accounts' Linux identities (once, idempotent).
   void migrateIdentityRecords(svc);
-  // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal (once, idempotent).
+  // Phase 6 rename: grants of notifications.desktopModal → notifications.systemModal; retired permissions'
+  // grants are removed (D96 RC1: terminal.agent.transcript.read). Once, idempotent.
   void grants.migrateLegacy().then(async (moved) => {
     for (const m of moved) {
       const short = (p: string) => p.replace(/^notifications\./, '');
-      console.log(`[auth] migrated grant ${short(m.from)} → ${short(m.to)} for ${m.subject.kind}:${m.subject.id}`);
+      const what = m.to ? `migrated grant ${short(m.from)} → ${short(m.to)}` : `removed the grant of the retired permission ${m.from}`;
+      console.log(`[auth] ${what} for ${m.subject.kind}:${m.subject.id}`);
       await audit.record({ by: { kind: 'system' }, action: 'grant.migrated', detail: {
         subject: `${m.subject.kind}:${m.subject.id}`, from: m.from, to: m.to,
-        message: `migrated grant ${short(m.from)} → ${short(m.to)}`,
+        message: what,
       } }).catch(() => undefined);
     }
   }).catch((err) => console.warn(`[auth] grant migration failed: ${(err as Error).message}`));

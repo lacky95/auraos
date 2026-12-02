@@ -280,7 +280,7 @@ const BUSY_HINT = /\b(esc|escape|ctrl\+c|\^c)\s+to\s+interrupt\b/i;
 function identify(v: Pick<ScreenLike, 'command' | 'title' | 'screen'>): { program: string; role: ProgramRole | null } {
   const cmd = String(v.command ?? '').trim().toLowerCase();
   if (isShellCommand(cmd)) return { program: 'shell', role: null };
-  return programLabel(cmd, v.title ?? '', v.screen);
+  return programLabel(cmd);
 }
 
 /** Best guess at the program owning the pane: `shell`, a label from tui-profiles.ts, else the foreground command. */
@@ -288,22 +288,18 @@ export function programOf(v: Pick<ScreenLike, 'command' | 'title' | 'screen'>): 
   return identify(v).program;
 }
 
-/** Two derived facts of a screen, never its rows (D96). */
+/** A derived fact of a screen, never its rows (D96: generic, no product). */
 export interface ScreenFacts {
   /** A program says it is working and how to stop it ("esc to interrupt"). */
   busy: boolean;
-  /** The agent CLI in the foreground (a `prompt-tui` profile's label), else null. */
-  agent: string | null;
 }
 
 /**
  * What the shell's `GET /api/terminal/sessions/screen` hands an app holding
- * `terminal.screen.read`: this app owns the PTY and the program profiles, so
- * the product strings stay here and the shell only forwards `{busy, agent}`.
+ * `terminal.screen.read`: only `{busy}`; the rows never leave this app there.
  */
-export function screenFacts(v: Pick<ScreenLike, 'command' | 'title' | 'screen'>): ScreenFacts {
-  const { program, role } = identify(v);
-  return { busy: v.screen.some((l) => BUSY_HINT.test(l)), agent: role === 'prompt-tui' ? program : null };
+export function screenFacts(v: Pick<ScreenLike, 'screen'>): ScreenFacts {
+  return { busy: v.screen.some((l) => BUSY_HINT.test(l)) };
 }
 
 /** The text after the prompt on the cursor row (`user@host:~$ ls -l` → `ls -l`). */

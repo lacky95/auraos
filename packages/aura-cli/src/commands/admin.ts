@@ -41,9 +41,10 @@ const DEPRECATED_FEATURES: Record<string, string> = {
   'notifications.desktopModal': 'notifications.systemModal',
 };
 
-/** The owner's Terminal grants (D25, 5.16), by their full name. */
+/** The owner's Terminal grants (D25, 5.16; D115 the filesystem API), by their full name. */
 const TERMINAL_GRANTS: readonly string[] = [
-  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read',
+  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input',
+  'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
 ];
 
 export function notifPermission(name: string): string {

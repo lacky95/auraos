@@ -17,9 +17,6 @@
  *   terminal.sessions.input privileged, separate (5.16 programmatic input): with
  *                           the list grant, type text and keys into a listed
  *                           session, as the owner; audited (lib/terminalInput.ts).
- *   terminal.agent.transcript.read  privileged, separate: with the list grant,
- *                           the raw Claude Code transcript of a listed session's
- *                           agent, found by the shell (lib/terminalTranscript.ts).
  *
  * The System Terminal itself (system scope) keeps full control. A caller that
  * is not a verified app (the owner's desktop, the CLI, an agent, anyone who
@@ -103,8 +100,18 @@ export function createTerminalAccess(deps) {
   const mayReadScreens = (appId) => holdsListAnd(appId, 'terminal.screen.read');
   /** Whether `appId` may type into the sessions it may list (both grants). */
   const maySendInput = (appId) => holdsListAnd(appId, 'terminal.sessions.input');
-  /** Whether `appId` may read the agent transcript of the sessions it may list (both grants). */
-  const mayReadTranscripts = (appId) => holdsListAnd(appId, 'terminal.agent.transcript.read');
+
+  /**
+   * D115: whether `appId` holds every one of `permissions` (the filesystem API: the list grant and the
+   * op's `terminal.fs.*` grants, core `fsPermissionsFor`). Each must be privileged and granted. Fails closed.
+   */
+  async function holdsAll(appId, permissions) {
+    if (!Array.isArray(permissions) || permissions.length === 0) return false;
+    for (const p of permissions) {
+      try { if (!(await authorize(appId, p))) return false; } catch { return false; }
+    }
+    return true;
+  }
 
   /**
    * Whether `appId` may show and close this one session: its app grant, plus
@@ -122,7 +129,7 @@ export function createTerminalAccess(deps) {
     }
   }
 
-  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession };
+  return { isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession, holdsAll };
 }
 
 const core = () => import('@aura/core');
@@ -207,7 +214,7 @@ const live = createTerminalAccess({
   sessionLife: (sessionId) => instanceLife(terminalSessionInstance(sessionId)),
 });
 export const {
-  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayReadTranscripts, mayUseSession,
+  isSystemTerminal, holdsEmbedGrant, holdsListGrant, mayReadScreens, maySendInput, mayUseSession, holdsAll,
 } = live;
 
 /**

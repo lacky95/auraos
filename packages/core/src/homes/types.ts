@@ -29,6 +29,20 @@ export type HomeKind = 'app-global' | 'app-user' | 'private' | 'ephemeral';
 
 export const LOGICAL_HOME_PATH = '/home/aura' as const;
 
+/**
+ * D96 (dep-check `product-home-path`): the home entries generic
+ * infrastructure may name. Everything else in a home (a tool's dot-dir, a
+ * product's settings file, a sub-dir of `.config` or `.local/share`) belongs
+ * to the tool that made it; the kernel, the shell and the system apps never
+ * read or write it by name. Prefixes, home-relative.
+ */
+export const GENERIC_HOME_ENTRIES = [
+  '.aura', '.local/bin', '.local/share/aura', '.config/aura', '.cache/aura',
+  // The settings of the System Terminal (its quick commands).
+  '.config/aura-terminal',
+  '.bashrc', '.profile', '.bash_profile', '.bash_logout', '.inputrc', '.hushlogin',
+] as const;
+
 export interface HomeRequest {
   /**
    * The installation the process belongs to. Null only while the spawn seam

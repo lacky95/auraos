@@ -50,7 +50,7 @@ Simple by default. Modular by design. Replaceable by contract. Language-independ
 11. **Explicit composition:** wiring happens in one composition root (`bootSystem()`, Phase 6), not inside domain modules.
 12. **Security, authorization and lifecycle invariants are preserved** by every change; a refactor never weakens one.
 13. **Shared foundations stay minimal:** types, logger, the bus primitive, error codes. No grab-bag.
-14. **Agent-aware but agent-agnostic (owner):** product knowledge (Claude, Codex, their paths, env vars and config formats) belongs in apps, integrations and adapters (the home seed, `.aura/adapters/`, the Terminal's hook writer), never in generic kernel contracts or shell infrastructure. Adding a new agent, app or service must not need a kernel or shell change. Reuse the existing mechanisms (Interface Registry, capability registry, approvals, home seed); no speculative adapter framework. `pnpm arch` rule `agent-agnostic`.
+14. **Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96):** "AuraOS must remain fully functional regardless of whether Claude Code, Codex or any other AI agent product exists. The core system defines generic contracts. Integrations consume those contracts and must not dictate the core architecture. Agent-aware. Agent-agnostic. Vendor-independent. No hardcoded coding agents in the kernel or core distribution." Moving product logic into another core package, adapter or layer is no fix. A new agent, app or service needs no kernel or shell change. `pnpm arch` rule `agent-agnostic`.
 
 ## Replaceability and language independence
 

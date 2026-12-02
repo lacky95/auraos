@@ -27,7 +27,7 @@ interface Rig {
   session: { inputs: string[]; resizes: number[][]; signals: string[]; eof: boolean; closed: boolean };
 }
 
-async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null }): Promise<Rig> {
+async function rig(t: { after(fn: () => void): void }, who: { principal: Principal; reason: string | null }, extra: Record<string, unknown> = {}): Promise<Rig> {
   const audits: Rig['audits'] = [];
   const opened: Rig['opened'] = [];
   const session = { inputs: [] as string[], resizes: [] as number[][], signals: [] as string[], eof: false, closed: false };
@@ -61,6 +61,7 @@ async function rig(t: { after(fn: () => void): void }, who: { principal: Princip
     audit: async (_p: unknown, action: string, _t: unknown, detail: Record<string, unknown>, outcome?: string) => { audits.push({ action, detail, ...(outcome ? { outcome } : {}) }); },
     report: () => {},
     follow: () => () => {},
+    ...extra,
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -296,4 +297,56 @@ test('dev parity: astro.config attaches every server attachShellServers does (th
   const calls = [...body.matchAll(/(attach\w+)\(httpServer\)/g)].map((m) => m[1]).filter((n) => n !== 'attachShellServers');
   assert.ok(calls.includes('attachExecBridge'), 'attachShellServers attaches the exec bridge');
   for (const name of calls) assert.match(dev, new RegExp(`${name}\\(server\\.httpServer\\)`), `astro.config attaches ${name}`);
+});
+
+// ── D115 §3.11 (owner Q6 (b)): the hardened Terminal-session binding ─────────────────────────────
+
+const TERM: Principal = { kind: 'instance', appId: 'com.aura.terminal', instanceId: 'com.aura.terminal-2', userId: 'u1', verification: 'verified' };
+const TS = 'com.aura.terminal-2#a1';
+
+function bindingDeps(opts: { system?: boolean; owner?: string; attested?: string[] } = {}) {
+  const asked: Array<[string, string, string]> = [];
+  return {
+    asked,
+    deps: {
+      isSystemTerminal: async (appId: string) => appId === 'com.aura.terminal' && opts.system !== false,
+      instanceOwner: async () => opts.owner ?? 'u1',
+      attest: async (instanceId: string, id: string, proof: string) => { asked.push([instanceId, id, proof]); return (opts.attested ?? ['good']).includes(proof); },
+    },
+  };
+}
+
+async function jumpWith(t: { after(fn: () => void): void }, principal: Principal, claim: unknown, opts: Parameters<typeof bindingDeps>[0] = {}) {
+  const b = bindingDeps(opts);
+  const r = await rig(t, { principal, reason: 'owner' }, b.deps);
+  await connect(r.url, '/api/instances/com.acme.notes-1/session', [open(claim ? { terminalSession: claim } : {})], { then: [stdin('exit\n')] });
+  return { r, asked: b.asked, caller: r.opened[0]?.caller ?? {}, req: r.opened[0]?.req ?? {} };
+}
+
+test('D115: a System Terminal jump with its session\'s own token is bound; the proof goes nowhere else', async (t) => {
+  const { caller, req, asked, r } = await jumpWith(t, TERM, { id: TS, proof: 'good' });
+  assert.deepEqual(caller['via'], { instanceId: 'com.aura.terminal-2' });
+  assert.equal((caller['terminalBinding'] as Record<string, unknown>)?.['terminalSession'], TS);
+  assert.deepEqual(asked, [['com.aura.terminal-2', TS, 'good']], 'the shell asked that same instance');
+  assert.equal(req['terminalSession'], undefined, 'not handed to the session');
+  assert.equal(r.audits.find((a) => a.action === 'session.opened')?.detail['bound'], true);
+  assert.ok(!JSON.stringify(r.audits).includes('good'), 'never audited');
+});
+
+test('D115 SR-FS-10: a forged, foreign or other user\'s claim leaves the jump unbound (it still opens)', async (t) => {
+  const wrong = await jumpWith(t, TERM, { id: TS, proof: 'forged' });
+  assert.deepEqual(wrong.caller['via'], { instanceId: 'com.aura.terminal-2' });
+  assert.equal(wrong.caller['terminalBinding'], undefined);
+  const foreign = await jumpWith(t, TERM, { id: 'com.aura.terminal-5#a1', proof: 'good' });
+  assert.equal(foreign.caller['terminalBinding'], undefined, 'another instance\'s session (SR-FS-8)');
+  assert.deepEqual(foreign.asked, [], 'not even asked');
+  const otherUser = await jumpWith(t, TERM, { id: TS, proof: 'good' }, { owner: 'u2' });
+  assert.equal(otherUser.caller['terminalBinding'], undefined, 'D69: not the session user\'s own Terminal');
+  const notSystem = await jumpWith(t, TERM, { id: TS, proof: 'good' }, { system: false });
+  assert.equal(notSystem.caller['via'], undefined, 'a same-id copy is no System Terminal');
+  const app = await jumpWith(t, owner, { id: TS, proof: 'good' });
+  assert.equal(app.caller['via'], undefined, 'the owner\'s login is no Terminal instance');
+  assert.equal(app.caller['terminalBinding'], undefined);
+  const none = await jumpWith(t, TERM, null);
+  assert.deepEqual(none.caller['via'], { instanceId: 'com.aura.terminal-2' }, 'an old CLI: recorded unbound');
 });

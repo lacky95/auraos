@@ -41,6 +41,8 @@ export { IntentError } from './activities/IntentResolver.js';
 export {
   APP_ID_PATTERN, newOriginId, isOriginId, setOriginIdInFile, type ManifestPatch, rewriteAppIdentity, scanInstalledIdentities,
 } from './app-manager/AppIdentity.js';
+// D115: the Terminal filesystem API contract (a leaf: data, types, pure functions).
+export * from './sessions/fsContracts.js';
 export * from './permissions/index.js';
 export * from './content/index.js';
 export * from './interfaces/index.js';
