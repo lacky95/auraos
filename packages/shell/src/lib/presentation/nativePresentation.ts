@@ -21,10 +21,29 @@
  *     rendered DOM: nothing is persisted;
  *   - routes provider events back to the desktop through `host`.
  *
+ * ADI 3 (`windows`, only when the provider declares `presentation.windows`):
+ *   - scene surfaces keep their full rect and carry `clip` (a window dragged
+ *     past the desktop edge moves its content out instead of shrinking it);
+ *   - `size-hints` and the window's own requests (move, resize, maximize,
+ *     minimize, fullscreen) go to the host, which hands them to the Layout
+ *     Manager; the Layout Manager stays authoritative. Afterwards, and for
+ *     every surface once it is mapped (also after a reload), the state the
+ *     Layout Manager shows it in is reported with `presentation.windowState`
+ *     whenever it differs from what was last sent. `window-menu-requested`
+ *     is ignored for now (no Shell window menu yet);
+ *   - an independent window (`window-opened`) becomes a new activity of the
+ *     same app (`host.openWindowActivity`, the kernel opens it), then
+ *     `presentation.bindWindow`. While such an activity is being opened no
+ *     native activity is started (its view must be bound, not started); a
+ *     window that closes before it is bound closes the new activity again.
+ *     Without ADI 3 none of this is sent and old providers behave as before.
+ *
  * Coordinates are top-level Shell CSS pixels (after page zoom).
  */
 import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
-import { presentationApply, presentationClose, presentationSubscribe } from '../nativeConnectors.ts';
+import {
+  presentationApply, presentationBindWindow, presentationClose, presentationSubscribe, presentationWindowState,
+} from '../nativeConnectors.ts';
 import type { DevLaunch } from './devLauncher.ts';
 import { browserEnv, clipAncestors, compareStacking, discoverAbove, type AboveCandidates, type OcclusionEnv } from './occlusion.ts';
 import { measureFrame, visibleRect, type NativeFrameInput } from './frame.ts';
@@ -52,6 +71,31 @@ export interface NativePresentationHost {
   ended(id: string, reason: string): void;
   /** No window for this activity: not started (no launcher) or the start failed. */
   notRunning(id: string, message: string): void;
+
+  // ---- ADI 3 (optional: a host without them ignores the events) ----
+  /** The window's minimum and maximum content size in surface pixels (0 = unconstrained). */
+  sizeHints?(id: string, hints: NativeSizeHints): void;
+  /** The window asked to be moved, resized, maximized, minimized or made fullscreen (advisory). */
+  windowRequest?(id: string, request: NativeWindowRequest): void;
+  /** How the Layout Manager shows the activity now, or null when it has no view. */
+  windowState?(id: string): NativeWindowState | null;
+  /**
+   * Open a new activity of the same app as activity `ownerId` for an
+   * independent window; resolves to its activity id, or null when none was
+   * opened (the window then stays with its owner).
+   */
+  openWindowActivity?(ownerId: string, title: string): Promise<string | null>;
+}
+
+export interface NativeSizeHints { minWidth: number; minHeight: number; maxWidth: number; maxHeight: number }
+export interface NativeWindowState { maximized: boolean; fullscreen: boolean }
+export type NativeWindowRequest = Extract<AdiPresentationEvent, {
+  type: 'move-requested' | 'resize-requested' | 'pointer-drag-ended' | 'maximize-requested' | 'minimize-requested' | 'fullscreen-requested';
+}>;
+
+export interface NativePresentationOptions {
+  /** The provider declared ADI 3 `presentation.windows`. */
+  windows?: boolean;
 }
 
 export interface NativePresentation {
@@ -61,6 +105,12 @@ export interface NativePresentation {
   setFocus(id: string | null): void;
   /** Schedule a scene check on the next frame. */
   request(): void;
+  /**
+   * How much larger the activity's slot is than its native surface (chrome,
+   * borders, edge zones) in top-level CSS px, from the last published scene;
+   * null when the surface was not shown yet.
+   */
+  chromeOf(id: string): { w: number; h: number } | null;
 }
 
 /** The selector of a native slot's body (set by the desktop on the empty body). */
@@ -77,7 +127,9 @@ export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
 export function startNativePresentation(
   target: string, host: NativePresentationHost, launch: DevLaunch | null, env: OcclusionEnv = browserEnv(),
+  opts: NativePresentationOptions = {},
 ): NativePresentation {
+  const windows = !!opts.windows;
   const launched = new Set<string>();
   const failed = new Set<string>();
   /** Surfaces the provider reports mapped (its replay on subscribe, then live). */
@@ -95,6 +147,16 @@ export function startNativePresentation(
   // A transition whose element is removed never ends: stop sampling after this.
   let transitionsUntil = 0;
   let observer: MutationObserver | null = null;
+  // ADI 3 windows: announced independent windows not bound yet (window ref →
+  // owner activity and title), those waiting for the replay to settle, the
+  // number of activities being opened for them, and the activity ids bound
+  // (or being bound) to one, until their `mapped` arrives.
+  const unbound = new Map<string, { owner: string; title: string }>();
+  const queued: string[] = [];
+  let opening = 0;
+  const binding = new Set<string>();
+  /** The last `presentation.windowState` sent per mapped id. */
+  const stateSent = new Map<string, string>();
 
   const log = (...a: unknown[]) => console.warn('[presentation]', ...a);
 
@@ -102,20 +164,82 @@ export function startNativePresentation(
   const onEvent = (ev: AdiPresentationEvent): void => {
     switch (ev.type) {
       case 'applied': return;
-      case 'mapped': mapped.add(ev.id); host.mapped(ev.id, ev.title); if (settled) sync(); else request(); return;
+      case 'mapped':
+        mapped.add(ev.id);
+        binding.delete(ev.id);
+        stateSent.delete(ev.id);   // report the Layout Manager's state to this (possibly adopted) window
+        host.mapped(ev.id, ev.title);
+        if (settled) sync(); else request();
+        return;
       case 'title': host.title(ev.id, ev.title); return;
       case 'focus-requested': setFocus(ev.id); host.focusRequested(ev.id); return;
       case 'unmapped':
         mapped.delete(ev.id);
         closing.delete(ev.id);
         launched.delete(ev.id);
+        binding.delete(ev.id);
+        stateSent.delete(ev.id);
         if (focus === ev.id) focus = null;
         host.ended(ev.id, ev.reason);
         request();
         return;
+      // ---- ADI 3 ----
+      case 'size-hints':
+        if (windows) host.sizeHints?.(ev.id, { minWidth: ev.minWidth, minHeight: ev.minHeight, maxWidth: ev.maxWidth, maxHeight: ev.maxHeight });
+        return;
+      case 'move-requested': case 'resize-requested': case 'pointer-drag-ended': case 'minimize-requested':
+        if (windows) host.windowRequest?.(ev.id, ev);
+        return;
+      case 'maximize-requested': case 'fullscreen-requested':
+        if (!windows) return;
+        host.windowRequest?.(ev.id, ev);
+        // Confirm what the Layout Manager decided, even when nothing changed.
+        stateSent.delete(ev.id);
+        request();
+        return;
+      case 'window-menu-requested': return;   // no Shell window menu yet
+      case 'window-opened':
+        if (!windows || !host.openWindowActivity) return;
+        unbound.set(ev.window, { owner: ev.id, title: ev.title });
+        if (settled) void openForWindow(ev.window); else queued.push(ev.window);
+        return;
+      case 'window-closed': unbound.delete(ev.window); return;
     }
   };
-  const settle = (): void => { if (!settled) { settled = true; sync(); } };
+  const settle = (): void => {
+    if (settled) return;
+    settled = true;
+    sync();
+    for (const w of queued.splice(0)) void openForWindow(w);
+  };
+
+  /** An independent window becomes a new activity of its owner's app, then is bound to it. */
+  async function openForWindow(window: string): Promise<void> {
+    const entry = unbound.get(window);
+    if (!entry || !host.activityExists(entry.owner)) return;   // gone, or its owner is closing: it stays where it is
+    opening++;
+    let id: string | null = null;
+    try { id = await host.openWindowActivity!(entry.owner, entry.title); } catch { id = null; } finally { opening--; }
+    if (!id) { sync(); return; }
+    if (!unbound.has(window)) {
+      // Closed while the activity was being opened: nothing to bind, close it again.
+      host.ended(id, 'closed-unbound');
+      sync();
+      return;
+    }
+    unbound.delete(window);
+    binding.add(id);
+    launched.add(id);
+    failed.delete(id);
+    const r = await presentationBindWindow(target, window, id);
+    if (!r.ok) {
+      log('bindWindow refused:', r.refusal.code, r.refusal.message);
+      binding.delete(id);
+      launched.delete(id);
+      host.ended(id, 'closed-unbound');
+    }
+    sync();
+  }
   presentationSubscribe(target, onEvent, (r) => { log('event stream ended:', r.code, r.message); settle(); });
   setTimeout(settle, REPLAY_SETTLE_MS);
 
@@ -124,8 +248,12 @@ export function startNativePresentation(
     if (!settled) return;
     const views = host.nativeViews();
     const ids = new Set(views.map((v) => v.id));
+    for (const id of [...binding]) { if (host.activityExists(id)) ids.add(id); else binding.delete(id); }
     const plan = planSync([...ids], host.activityExists, { launched, failed, mapped, closing });
     for (const id of plan.adopt) { launched.add(id); failed.delete(id); }
+    // An activity opened for an independent window must be bound, not started:
+    // start nothing while one is being opened (sync runs again afterwards).
+    if (opening > 0) plan.launch = [];
     for (const id of plan.launch) {
       const app = views.find((v) => v.id === id)!.app;
       if (!launch) { failed.add(id); host.notRunning(id, 'native application not running'); continue; }
@@ -212,13 +340,27 @@ export function startNativePresentation(
     const natives = [...hidden.map((id) => ({ id, body: null, above: [] })), ...measureFrame(inputs, all, env.rectOf)];
     const b = document.body;
     const scale = b && b.offsetWidth > 0 ? Math.round((b.getBoundingClientRect().width / b.offsetWidth) * 1000) / 1000 : 1;
-    return buildScene(natives, focus, serial + 1, scale || 1);
+    return buildScene(natives, focus, serial + 1, scale || 1, { clip: windows });
+  }
+
+  /** ADI 3: tell every mapped window how the Layout Manager shows it, when that changed. */
+  function reportWindowStates(): void {
+    if (!windows || !host.windowState) return;
+    for (const id of mapped) {
+      const st = host.windowState(id);
+      if (!st) continue;
+      const key = `${st.maximized ? 1 : 0}${st.fullscreen ? 1 : 0}`;
+      if (stateSent.get(id) === key) continue;
+      stateSent.set(id, key);
+      void presentationWindowState(target, id, st).then((r) => { if (!r.ok) log('windowState refused:', r.refusal.code, r.refusal.message); });
+    }
   }
 
   function tick(): void {
     frame = 0;
     if (!settled) return;
     const scene = measure();
+    reportWindowStates();
     const active = host.nativeViews().length > 0;
     observe(active);
     if (scene && !sameScene(last, scene)) {
@@ -277,5 +419,14 @@ export function startNativePresentation(
     serial += 1;
     void presentationApply(target, { serial, scale: last?.scale ?? 1, surfaces: [], patches: [], focus: null });
   });
-  return { sync, setFocus, request };
+  function chromeOf(id: string): { w: number; h: number } | null {
+    const surface = last?.surfaces.find((x) => x.id === id && x.visible);
+    const slot = host.nativeViews().find((v) => v.id === id)?.slot;
+    if (!surface || !slot) return null;
+    const r = env.rectOf(slot);
+    if (!(r.width > 0 && r.height > 0)) return null;
+    return { w: Math.max(0, Math.round(r.width) - surface.rect.width), h: Math.max(0, Math.round(r.height) - surface.rect.height) };
+  }
+
+  return { sync, setFocus, request, chromeOf };
 }

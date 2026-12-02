@@ -18,7 +18,7 @@
  * `@aura/core/adi` and `@aura/core/asi`; this module only transports them.
  */
 import {
-  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
+  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, adiSceneNeedsVersion3, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
   type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
 } from '@aura/core/adi';
 import {
@@ -194,7 +194,7 @@ export async function asiCall(
   return value ? { ok: true, value } : { ok: false, refusal: asiRefusal('invalid-request', `malformed ${operation} answer`) };
 }
 
-// ---- ADI presentation (ADI 2) ----------------------------------------------
+// ---- ADI presentation (ADI 2 and 3) ---------------------------------------
 //
 // Used by the Shell's scene publisher (lib/presentation). Only meaningful when
 // `describe` reported the capabilities; `presentationSupport` reads them.
@@ -202,11 +202,19 @@ export async function asiCall(
 /** Which presentation capabilities the ADI provider declared. */
 export interface PresentationSupport {
   scene: boolean;
+  /**
+   * ADI 3 native windows: the window events, `presentation.bindWindow` and
+   * `presentation.windowState`, and scene surfaces with a full rect plus
+   * `clip`. False for an ADI 2 provider, which keeps getting clipped rects.
+   */
+  windows: boolean;
 }
 
 export function presentationSupport(adi: NativeConnectors['adi']): PresentationSupport {
-  if (adi.status !== 'available') return { scene: false };
-  return { scene: adi.describe.capabilities['presentation.scene'] === 'supported' };
+  if (adi.status !== 'available') return { scene: false, windows: false };
+  const scene = adi.describe.capabilities['presentation.scene'] === 'supported';
+  const windows = scene && adi.describe.version >= 3 && adi.describe.capabilities['presentation.windows'] === 'supported';
+  return { scene, windows };
 }
 
 export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AdiRefusal };
@@ -215,9 +223,15 @@ function refusalOf(a: Extract<Answer, { ok: false }>): AdiRefusal {
   return asAdiRefusal(parseJson(a.text)) ?? adiRefusal('provider-unavailable', a.text || TIMED_OUT);
 }
 
-/** `presentation.apply`: resolves once the provider reports the scene applied. */
+/**
+ * `presentation.apply`: resolves once the provider reports the scene
+ * applied. A scene with ADI 3 fields (`clip`) is sent with version 3; the
+ * caller only builds one for an ADI 3 provider (`PresentationSupport.windows`).
+ */
 export async function presentationApply(target: string, scene: AdiScene, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<{ serial: number }>> {
-  const a = await send(adiRequest('presentation.apply', { target, scene }), timeoutMs);
+  const request = adiRequest('presentation.apply', { target, scene });
+  if (adiSceneNeedsVersion3(scene)) request['version'] = 3;
+  const a = await send(request, timeoutMs);
   if (!a.ok) return { ok: false, refusal: refusalOf(a) };
   const serial = (a.value as { serial?: unknown } | null)?.serial;
   if (typeof serial !== 'number') return { ok: false, refusal: adiRefusal('invalid-request', 'malformed apply answer') };
@@ -227,6 +241,20 @@ export async function presentationApply(target: string, scene: AdiScene, timeout
 /** `presentation.close`: asks the surface bound to `id` to close. */
 export async function presentationClose(target: string, id: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
   const a = await send(adiRequest('presentation.close', { target, id }), timeoutMs);
+  return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
+}
+
+/** `presentation.bindWindow` (ADI 3): make an announced independent window the main window of activity `id`. */
+export async function presentationBindWindow(target: string, window: string, id: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
+  const a = await send(adiRequest('presentation.bindWindow', { target, window, id }), timeoutMs);
+  return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
+}
+
+/** `presentation.windowState` (ADI 3): how the Layout Manager shows activity `id` (its window's own controls follow). */
+export async function presentationWindowState(
+  target: string, id: string, state: { maximized: boolean; fullscreen: boolean }, timeoutMs = NATIVE_QUERY_TIMEOUT_MS,
+): Promise<PresentationResult<Record<string, never>>> {
+  const a = await send(adiRequest('presentation.windowState', { target, id, maximized: state.maximized, fullscreen: state.fullscreen }), timeoutMs);
   return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
 }
 

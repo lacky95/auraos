@@ -13,6 +13,13 @@
  *
  * Coordinates: integer CSS pixels of the top-level Shell page (after its
  * zoom). See `@aura/core/adi` for the wire contract.
+ *
+ * Clipping: a native body partly outside what the Shell paints (a window
+ * dragged past the desktop edge) is clipped. For an ADI 3 provider the
+ * surface keeps its full rect and the shown part travels as `clip`, so the
+ * native content moves out with its window; an ADI 2 provider gets the shown
+ * part as the rect (its content shrinks to it). Patches are always clipped
+ * to the shown part.
  */
 import type { AdiRect, AdiScene, AdiScenePatch, AdiSceneSurface } from '@aura/core/adi';
 
@@ -22,8 +29,10 @@ export type Rect = AdiRect;
 export interface NativeSlotMeasure {
   /** The activity id the native surface is bound to. */
   id: string;
-  /** The slot body in top-level CSS px, or null when it is not painted (other workspace, minimized). */
+  /** The shown part of the slot body in top-level CSS px, or null when it is not painted (other workspace, minimized, scrolled out). */
   body: Rect | null;
+  /** The full, unclipped body when it differs from `body` (partly clipped). */
+  full?: Rect;
   /** Rects of Shell elements painted above this body (unclipped). */
   above: Rect[];
 }
@@ -93,17 +102,24 @@ export function clipAll(rects: Rect[], body: Rect): Rect[] {
   return out;
 }
 
+export interface SceneOptions {
+  /** ADI 3: full rects plus `clip` instead of clipped rects. */
+  clip?: boolean;
+}
+
 /**
  * Build the scene. `natives` is bottom-to-top (stacking order of their
  * slots); `focus` is the focused activity id or null.
  */
-export function buildScene(natives: NativeSlotMeasure[], focus: string | null, serial: number, scale: number): AdiScene {
+export function buildScene(natives: NativeSlotMeasure[], focus: string | null, serial: number, scale: number, opts: SceneOptions = {}): AdiScene {
   const surfaces: AdiSceneSurface[] = [];
   const patches: AdiScenePatch[] = [];
   natives.forEach((n, i) => {
     const z = 2 * (i + 1);
     const visible = !!n.body && n.body.width > 0 && n.body.height > 0;
-    surfaces.push({ id: n.id, rect: visible ? n.body! : { x: 0, y: 0, width: 0, height: 0 }, z: visible ? z : 0, visible });
+    if (!visible) surfaces.push({ id: n.id, rect: { x: 0, y: 0, width: 0, height: 0 }, z: 0, visible });
+    else if (opts.clip && n.full) surfaces.push({ id: n.id, rect: n.full, clip: n.body!, z, visible });
+    else surfaces.push({ id: n.id, rect: n.body!, z, visible });
     if (visible) for (const rect of clipAll(n.above, n.body!)) patches.push({ rect, z: z + 1 });
   });
   const focused = focus !== null && surfaces.some((s) => s.id === focus && s.visible) ? focus : null;

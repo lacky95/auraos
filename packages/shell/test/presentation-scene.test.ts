@@ -30,6 +30,23 @@ test('buildScene: z interleaves natives and their patches bottom to top; hidden 
   assert.equal(adiSceneProblem(s), null, 'a valid ADI scene');
 });
 
+test('buildScene: a clipped native keeps its full rect plus `clip` only with the ADI 3 option; patches stay inside the clip', () => {
+  const natives = [{
+    id: 'a#1', body: { x: 0, y: 28, width: 300, height: 300 }, full: { x: -100, y: 28, width: 400, height: 300 },
+    above: [{ x: -100, y: 40, width: 200, height: 20 }],
+  }];
+  const v3 = buildScene(natives, null, 1, 1, { clip: true });
+  assert.deepEqual(v3.surfaces, [{ id: 'a#1', rect: { x: -100, y: 28, width: 400, height: 300 }, clip: { x: 0, y: 28, width: 300, height: 300 }, z: 2, visible: true }]);
+  assert.deepEqual(v3.patches, [{ rect: { x: 0, y: 40, width: 100, height: 20 }, z: 3 }]);
+  assert.equal(adiSceneProblem(v3, 3), null);
+  assert.notEqual(adiSceneProblem(v3, 2), null, 'an ADI 2 provider must not get it');
+  const v2 = buildScene(natives, null, 1, 1);
+  assert.deepEqual(v2.surfaces, [{ id: 'a#1', rect: { x: 0, y: 28, width: 300, height: 300 }, z: 2, visible: true }], 'ADI 2: the shown part only');
+  assert.equal(adiSceneProblem(v2, 2), null);
+  const unclipped = buildScene([{ id: 'b', body: { x: 0, y: 0, width: 10, height: 10 }, above: [] }], null, 1, 1, { clip: true });
+  assert.equal('clip' in unclipped.surfaces[0]!, false, 'no clip when nothing is clipped');
+});
+
 test('buildScene: focus on a hidden or unknown native is null', () => {
   const natives = [{ id: 'a', body: null, above: [] }];
   assert.equal(buildScene(natives, 'a', 1, 1).focus, null);

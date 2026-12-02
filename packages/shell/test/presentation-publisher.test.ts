@@ -13,24 +13,41 @@ import { dom, resetDom } from './dom.ts';
 const { startNativePresentation, REPLAY_SETTLE_MS } = await import('../src/lib/presentation/nativePresentation.ts');
 type Env = import('../src/lib/presentation/occlusion.ts').OcclusionEnv;
 type R = { x: number; y: number; width: number; height: number };
-type Scene = { surfaces: Array<{ id: string; rect: R; z: number; visible: boolean }>; patches: Array<{ rect: R; z: number }> };
+type Scene = { surfaces: Array<{ id: string; rect: R; clip?: R; z: number; visible: boolean }>; patches: Array<{ rect: R; z: number }> };
 const w = dom as unknown as Record<string, unknown>;
 
-/** Fake host bridge: answers apply with its serial, keeps the subscription open, records scenes. */
-function fakeHost(): Scene[] {
-  const scenes: Scene[] = [];
+type Req = Record<string, unknown>;
+/** Fake host bridge: answers apply with its serial, keeps the subscription open, records scenes and requests. */
+function fakeHost(answer: (req: Req) => string | null = () => '{}'): Scene[] & { requests: Req[]; emit: (ev: unknown) => void } {
+  const scenes = [] as unknown as Scene[] & { requests: Req[]; emit: (ev: unknown) => void };
+  scenes.requests = [];
+  let stream: ((r: string) => void) | null = null;
+  scenes.emit = (ev) => stream!(JSON.stringify(ev));
   let id = 0;
-  w.auraNativeQuery = (a: { request: string; onSuccess: (r: string) => void }) => {
+  w.auraNativeQuery = (a: { request: string; onSuccess: (r: string) => void; onFailure: (c: number, m: string) => void }) => {
     const req = JSON.parse(a.request);
+    scenes.requests.push(req);
     if (req.operation === 'presentation.apply') { scenes.push(req.scene); a.onSuccess(JSON.stringify({ serial: req.scene.serial })); }
+    else if (req.operation === 'presentation.subscribe') stream = a.onSuccess;
+    else {
+      const out = answer(req);
+      if (out === null) a.onFailure(400, JSON.stringify({ code: 'invalid-request', message: 'no' }));
+      else a.onSuccess(out);
+    }
     return ++id;
   };
   return scenes;
 }
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, REPLAY_SETTLE_MS + 50));
+  await new Promise((r) => dom.requestAnimationFrame(() => r(undefined)));
+};
+const frame = () => new Promise((r) => dom.requestAnimationFrame(() => r(undefined)));
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 const contains = (r: R, x: number, y: number) => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 
-test('live layout: a native window hanging below the desktop area is clipped to it (not drawn over the dock); its edge zone insets it; an unregistered popup is a patch', async () => {
+async function hangingWindow(windows: boolean): Promise<Scene> {
   resetDom(`<div id="desktop"><div id="dynamic-layout">
       <div id="slot" class="app-slot" data-view-id="n#1" style="z-index: 11">
         <div id="chrome"></div><div id="body" class="slot-body" data-native-body="1"></div>
@@ -70,13 +87,144 @@ test('live layout: a native window hanging below the desktop area is clipped to 
     nativeViews: () => [{ id: 'n#1', app: 'foot', slot: slot as HTMLElement }],
     activityExists: () => true,
     mapped: () => undefined, title: () => undefined, focusRequested: () => undefined, ended: () => undefined, notRunning: () => undefined,
-  }, null, env);
-  await new Promise((r) => setTimeout(r, REPLAY_SETTLE_MS + 50));
-  await new Promise((r) => dom.requestAnimationFrame(() => r(undefined)));
+  }, null, env, { windows });
+  await settle();
   assert.ok(scenes.length >= 1, 'a scene was published');
-  const s = scenes.at(-1)!;
+  const applies = scenes.requests.filter((r) => r.operation === 'presentation.apply');
+  assert.ok(applies.every((r) => r.version === (windows ? 3 : 2)), 'apply version follows the scene shape');
+  delete w.auraNativeQuery;
+  return scenes.at(-1)!;
+}
+
+test('live layout (ADI 2 provider): a native window hanging below the desktop area is clipped to it (not drawn over the dock); its edge zone insets it; an unregistered popup is a patch', async () => {
+  const s = await hangingWindow(false);
   assert.deepEqual(s.surfaces, [{ id: 'n#1', rect: { x: 440, y: 372, width: 652, height: 365 }, z: 2, visible: true }],
     'clipped to the desktop area (bottom 737, not 787), right edge zone inset');
   assert.deepEqual(s.patches, [{ rect: { x: 440, y: 600, width: 160, height: 100 }, z: 3 }], 'the popup; the dock is outside the visible window');
+});
+
+test('live layout (ADI 3 provider): the hanging window keeps its full rect and is clipped by `clip`; patches stay inside the clip', async () => {
+  const s = await hangingWindow(true);
+  assert.deepEqual(s.surfaces, [{
+    id: 'n#1', rect: { x: 440, y: 372, width: 652, height: 415 }, clip: { x: 440, y: 372, width: 652, height: 365 }, z: 2, visible: true,
+  }], 'full body (bottom 787) moves out with the window; shown only down to 737');
+  assert.deepEqual(s.patches, [{ rect: { x: 440, y: 600, width: 160, height: 100 }, z: 3 }]);
+});
+
+// ---- ADI 3: native window events ----------------------------------------------------------
+
+function windowsFixture(opts: { windows: boolean; answer?: (req: Req) => string | null; existing?: string[] }) {
+  resetDom(`<div id="dynamic-layout"><div id="slot" class="app-slot" data-view-id="v1" style="z-index: 11">
+    <div id="chrome"></div><div id="body" class="slot-body" data-native-body="1"></div></div></div>`);
+  const slot = dom.document.getElementById('slot') as unknown as HTMLElement;
+  const body = dom.document.getElementById('body') as unknown as Element;
+  const rects = new Map<Element, R>([[slot as unknown as Element, { x: 100, y: 100, width: 402, height: 331 }], [body, { x: 101, y: 129, width: 400, height: 301 }]]);
+  const env: Env = {
+    hitTest: () => [], rectOf: (el) => rects.get(el) ?? { x: 0, y: 0, width: 0, height: 0 },
+    styleOf: () => ({ backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', borderTopWidth: '0px', display: 'block', visibility: 'visible', opacity: '1', zIndex: 'auto' }) as never,
+    viewport: () => ({ width: 1280, height: 800 }), query: () => [],
+  };
+  const host = fakeHost(opts.answer);
+  const log: unknown[][] = [];
+  const views = [{ id: 'a#1', app: 'calc', slot }];
+  const existing = new Set(['a#1', ...(opts.existing ?? [])]);
+  const state = new Map<string, { maximized: boolean; fullscreen: boolean }>();
+  let nextId = 2;
+  const launches: string[] = [];
+  const p = startNativePresentation('sess-1', {
+    nativeViews: () => views,
+    activityExists: (id) => existing.has(id),
+    mapped: (id) => log.push(['mapped', id]), title: () => undefined, focusRequested: () => undefined,
+    ended: (id, reason) => { log.push(['ended', id, reason]); existing.delete(id); const i = views.findIndex((v) => v.id === id); if (i >= 0) views.splice(i, 1); },
+    notRunning: () => undefined,
+    sizeHints: (id, h) => log.push(['sizeHints', id, h]),
+    windowRequest: (id, r) => log.push(['request', id, r.type]),
+    windowState: (id) => state.get(id) ?? { maximized: false, fullscreen: false },
+    openWindowActivity: async (owner, title) => {
+      log.push(['open', owner, title]);
+      await tick();
+      const id = `a#${nextId++}`;
+      existing.add(id);
+      views.push({ id, app: 'calc', slot });
+      document.dispatchEvent(new (dom as unknown as { Event: typeof Event }).Event('aura:views.changed'));
+      return id;
+    },
+  }, async (id) => { launches.push(id); return null; }, env, { windows: opts.windows });
+  return { host, log, state, launches, p, views };
+}
+
+test('ADI 3: an independent window becomes a new activity of the same app and is bound to it; never started by the launcher', async () => {
+  const f = windowsFixture({ windows: true });
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  // Replayed before the stream settled: handled once it settles.
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w1', title: 'Prefs', appHint: '' });
+  await settle();
+  await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'open'), [['open', 'a#1', 'Prefs']]);
+  const binds = f.host.requests.filter((r) => r.operation === 'presentation.bindWindow');
+  assert.deepEqual(binds.map((r) => [r.version, r.window, r.id, r.target]), [[3, 'w1', 'a#2', 'sess-1']]);
+  assert.deepEqual(f.launches, [], 'the bound activity is not started');
+  // Its mapped follows; no close is sent for it.
+  f.host.emit({ type: 'mapped', id: 'a#2', title: 'Prefs', width: 300, height: 200 });
+  await frame();
+  assert.equal(f.host.requests.filter((r) => r.operation === 'presentation.close').length, 0);
+  delete w.auraNativeQuery;
+});
+
+test('ADI 3: a window closed before it is bound closes the new activity; a refused bind closes it too; window-closed forgets', async () => {
+  const f = windowsFixture({ windows: true, answer: (req) => (req.operation === 'presentation.bindWindow' ? null : '{}') });
+  await settle();
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w1', title: 'A', appHint: 'x' });
+  f.host.emit({ type: 'window-closed', window: 'w1' });
+  await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'ended'), [['ended', 'a#2', 'closed-unbound']]);
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w2', title: 'B', appHint: '' });
+  await tick(); await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] === 'ended').at(-1), ['ended', 'a#3', 'closed-unbound'], 'bind refused');
+  assert.equal(f.host.requests.filter((r) => r.operation === 'presentation.bindWindow').length, 1);
+  assert.deepEqual(f.launches.filter((id) => id !== 'a#1'), [], 'only the owner (never mapped here) is started');
+  delete w.auraNativeQuery;
+});
+
+test('ADI 3: size hints and window requests go to the host; window state is reported on map and on change', async () => {
+  const f = windowsFixture({ windows: true });
+  await settle();
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  f.host.emit({ type: 'size-hints', id: 'a#1', minWidth: 360, minHeight: 616, maxWidth: 0, maxHeight: 0 });
+  for (const ev of [
+    { type: 'move-requested', id: 'a#1', x: 5, y: 6 }, { type: 'resize-requested', id: 'a#1', edges: 'bottom-right', x: 5, y: 6 },
+    { type: 'pointer-drag-ended', id: 'a#1' }, { type: 'minimize-requested', id: 'a#1' },
+    { type: 'window-menu-requested', id: 'a#1', x: 1, y: 2 },
+  ]) f.host.emit(ev);
+  assert.deepEqual(f.log.filter((e) => e[0] === 'sizeHints'), [['sizeHints', 'a#1', { minWidth: 360, minHeight: 616, maxWidth: 0, maxHeight: 0 }]]);
+  assert.deepEqual(f.log.filter((e) => e[0] === 'request').map((e) => e[2]),
+    ['move-requested', 'resize-requested', 'pointer-drag-ended', 'minimize-requested'], 'the window menu is ignored for now');
+  await frame(); await tick();
+  const states = () => f.host.requests.filter((r) => r.operation === 'presentation.windowState').map((r) => [r.id, r.maximized, r.fullscreen, r.version]);
+  assert.deepEqual(states(), [['a#1', false, false, 3]], 'reported once the window is mapped');
+  f.state.set('a#1', { maximized: true, fullscreen: false });
+  f.host.emit({ type: 'maximize-requested', id: 'a#1', maximized: true });
+  await frame(); await tick();
+  assert.deepEqual(states().at(-1), ['a#1', true, false, 3]);
+  // A request the Layout Manager does not follow is still confirmed.
+  f.host.emit({ type: 'fullscreen-requested', id: 'a#1', fullscreen: true });
+  await frame(); await tick();
+  assert.deepEqual(states().at(-1), ['a#1', true, false, 3]);
+  assert.equal(states().length, 3);
+  // chrome around the surface, for the size limits
+  assert.deepEqual(f.p.chromeOf('a#1'), { w: 2, h: 30 });
+  delete w.auraNativeQuery;
+});
+
+test('ADI 2 provider: window events are ignored, nothing ADI 3 is sent', async () => {
+  const f = windowsFixture({ windows: false });
+  await settle();
+  f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
+  f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w1', title: 'Prefs', appHint: '' });
+  f.host.emit({ type: 'size-hints', id: 'a#1', minWidth: 360, minHeight: 616, maxWidth: 0, maxHeight: 0 });
+  f.host.emit({ type: 'maximize-requested', id: 'a#1', maximized: true });
+  await frame(); await tick(); await tick();
+  assert.deepEqual(f.log.filter((e) => e[0] !== 'mapped'), []);
+  assert.ok(f.host.requests.every((r) => r.version !== 3));
   delete w.auraNativeQuery;
 });

@@ -79,12 +79,38 @@ test('no answer within the timeout counts as provider-unavailable and is cancell
 test('presentation: support read from describe; a version-1 provider has none', async () => {
   fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
   const r = await nc.discover();
-  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false });
+  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, windows: false });
   fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
     ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true });
-  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false });
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false });
+  assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, windows: false });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
+    ? { ...DESCRIBE.adi, version: 3, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported' } }
+    : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true });
+});
+
+test('presentation (ADI 3): bindWindow and windowState send version 3; a scene with clip is applied at version 3', async () => {
+  const seen = fakeHost((req, a) => {
+    if (req.operation === 'presentation.apply') a.onSuccess(JSON.stringify({ serial: (req.scene as { serial: number }).serial }));
+    else a.onSuccess('{}');
+  });
+  assert.deepEqual(await nc.presentationBindWindow('sess-1', 'w7', 'app#a2'), { ok: true, value: {} });
+  assert.deepEqual(await nc.presentationWindowState('sess-1', 'app#a2', { maximized: true, fullscreen: false }), { ok: true, value: {} });
+  const rect = { x: -100, y: 0, width: 300, height: 200 };
+  const clipped = { serial: 4, scale: 1, surfaces: [{ id: 'app#a2', rect, clip: { x: 0, y: 0, width: 200, height: 200 }, z: 2, visible: true }], patches: [], focus: null };
+  await nc.presentationApply('sess-1', clipped);
+  await nc.presentationApply('sess-1', { ...clipped, surfaces: [{ id: 'app#a2', rect, z: 2, visible: true }] });
+  assert.deepEqual(seen.map((s) => [s.operation, s.version]), [
+    ['presentation.bindWindow', 3], ['presentation.windowState', 3], ['presentation.apply', 3], ['presentation.apply', 2],
+  ]);
+  assert.deepEqual([seen[0]!.window, seen[0]!.id], ['w7', 'app#a2']);
+  assert.deepEqual([seen[1]!.id, seen[1]!.maximized, seen[1]!.fullscreen], ['app#a2', true, false]);
+  // A refusal comes back as data.
+  fakeHost((_req, a) => refuse(a, 'invalid-request'));
+  const r = await nc.presentationBindWindow('sess-1', 'gone', 'app#a3');
+  assert.equal(!r.ok && r.refusal.code, 'invalid-request');
 });
 
 test('presentation: apply and close send version 2 with their fields; version-1 operations keep version 1', async () => {

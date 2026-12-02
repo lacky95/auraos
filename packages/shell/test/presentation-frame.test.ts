@@ -46,6 +46,25 @@ test('per frame: slots above, cached overlays and own chrome, with no hit testin
   assert.ok(scene.patches.every((p) => p.rect.x + p.rect.width <= 754));
 });
 
+test('per frame: a body partly outside its clipping ancestor reports the shown part and the full (inset) body', () => {
+  const l = layout();
+  const clip = dom.document.getElementById('dynamic-layout') as unknown as Element;
+  const rects = new Map<Element, R>([
+    [clip, { x: 0, y: 0, width: 800, height: 600 }], [l.native, { x: -151, y: 100, width: 402, height: 331 }],
+    [l.body, { x: -150, y: 129, width: 400, height: 301 }], [l.edge, { x: 244, y: 139, width: 6, height: 281 }],
+  ]);
+  const rectOf = (el: Element) => rects.get(el) ?? { x: 0, y: 0, width: 0, height: 0 };
+  const m = measureFrame([{ id: 'n', slot: l.native, body: l.body, others: [], own: [l.edge], clips: [clip] }], l.slots, rectOf)[0]!;
+  assert.deepEqual(m.full, { x: -150, y: 129, width: 394, height: 301 }, 'whole body, right edge zone inset');
+  assert.deepEqual(m.body, { x: 0, y: 129, width: 244, height: 301 }, 'what the desktop area shows of it');
+  rects.set(l.body, { x: 10, y: 129, width: 400, height: 301 });
+  rects.set(l.edge, { x: 404, y: 139, width: 6, height: 281 });
+  const inside = measureFrame([{ id: 'n', slot: l.native, body: l.body, others: [], own: [l.edge], clips: [clip] }], l.slots, rectOf)[0]!;
+  assert.equal(inside.full, undefined, 'not clipped: no separate full rect');
+  rects.set(l.body, { x: -900, y: 129, width: 400, height: 301 });
+  assert.equal(measureFrame([{ id: 'n', slot: l.native, body: l.body, others: [], own: [], clips: [clip] }], l.slots, rectOf)[0]!.body, null, 'fully clipped: not shown');
+});
+
 test('per frame: raising a window (inline z-index) reorders at once, without rediscovery', () => {
   const l = layout();
   assert.ok(compareSlots(l.web, l.native) > 0);
