@@ -31,8 +31,8 @@ import type {
   AccessPrincipal, ApprovalRecord, GrantRecord, GrantScope, GrantSubject, InstancePrincipal, InterfaceGrantAsk,
   InterfaceGrantFacts,
 } from '@aura/core';
-import { isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
-import { providerQualifies } from './access/interfaceGrants.ts';
+import { OWNER_UPSTREAM_APPS, SESSION_HOST_APPS, isTrustedOwnerAgent, type ResolvedPrincipal } from './access/identify.ts';
+import { isGrantInterface, providedEntries, providerQualifies, type ProviderFacts } from './access/interfaceGrants.ts';
 import { countContractSignal } from './access/contractSignals.ts';
 import { interfaceGrantDisplay, expiryText, requesterReason, DEFAULT_GRANT_EXPIRY, type ProviderTool } from './approvals/display.ts';
 import {
@@ -46,7 +46,7 @@ export const SWEEP_INTERVAL_MS = 30_000;
 /** The parts of a manifest this reads. */
 export interface GrantManifest {
   consumes?: ReadonlyArray<{ name: string; kind: string; appId?: string }>;
-  provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; delegation?: { never?: readonly string[] } }>;
+  provides?: ReadonlyArray<{ name: string; kind: string; address?: string; description?: string; access?: string; delegation?: { never?: readonly string[] } }>;
 }
 
 export interface InterfaceGrantDeps extends ApprovalServiceDeps {
@@ -54,6 +54,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
   grants: {
     get(subject: GrantSubject, permission: string, scope: GrantScope, opts?: core.GrantListOptions): Promise<GrantRecord | null>;
     grant(subject: GrantSubject, permission: string, opts: Parameters<core.GrantStore['grant']>[2]): Promise<unknown>;
+    /** The owner's revoke and the app's own release (`releaseInterfaceGrant`): the removed record, or null. */
+    revoke(subject: GrantSubject, permission: string, scope: GrantScope): Promise<GrantRecord | null>;
   };
   /** The install scope and installation an app grant of `appId` counts for now (S1). */
   appBinding(appId: string): Promise<core.AppGrantBinding>;
@@ -65,6 +67,8 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
    * trusted system copy of an owner-agent app that is not a session host).
    */
   grantableProvider(appId: string): boolean;
+  /** Whether `appId` is its active trusted system copy (`delegation` counts only there). Absent: `grantableProvider` answers. */
+  trustedCopy?(appId: string): boolean;
   /** A trusted owner agent (the System Terminal's CLI): it may ask for another app (`for`). */
   isOwnerAgent(p: InstancePrincipal): boolean;
   /** The `interface-grants` security option (P5). A read error is off (fail closed). */
@@ -83,8 +87,15 @@ export interface InterfaceGrantDeps extends ApprovalServiceDeps {
 export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
   const svc = core.getAuthServices();
   const mgr = () => core.getAppManager();
+  // D113: the provides are the manifest's and the runtime registrations (an `access: grant` interface opened at runtime).
   const manifest = (appId: string): GrantManifest | null => {
-    try { return (mgr().getManifest(appId) as GrantManifest | undefined) ?? null; } catch { return null; }
+    try {
+      const m = mgr();
+      const declared = (m.getManifest(appId) as GrantManifest | undefined) ?? null;
+      const provides = providedEntries(appId, m as unknown as ProviderFacts);
+      if (!declared && !provides?.length) return null;
+      return { ...(declared ?? {}), provides: provides ?? [] };
+    } catch { return null; }
   };
   return {
     ...liveApprovalDeps(),
@@ -95,7 +106,10 @@ export function liveInterfaceGrantDeps(): InterfaceGrantDeps {
     },
     manifest,
     grantableProvider: (appId) => {
-      try { return providerQualifies(appId, mgr()); } catch { return false; }
+      try { return providerQualifies(appId, mgr() as unknown as ProviderFacts); } catch { return false; }
+    },
+    trustedCopy: (appId) => {
+      try { return mgr().isTrustedSystemCopy(appId) === true; } catch { return false; }
     },
     isOwnerAgent: (p) => {
       try { return isTrustedOwnerAgent(p, mgr()); } catch { return false; }
@@ -185,7 +199,7 @@ function providedEntry(deps: Pick<InterfaceGrantDeps, 'manifest'>, provider: str
  * trusted system copy, the security option), read fresh on every call.
  */
 export async function grantFacts(
-  deps: Pick<InterfaceGrantDeps, 'enabled' | 'appBinding' | 'manifest' | 'grantableProvider' | 'now'>,
+  deps: Pick<InterfaceGrantDeps, 'enabled' | 'appBinding' | 'manifest' | 'grantableProvider' | 'now' | 'trustedCopy'>,
   consumer: string, provider: string, name: string,
 ): Promise<InterfaceGrantFacts> {
   const entry = providedEntry(deps, provider, name);
@@ -200,7 +214,10 @@ export async function grantFacts(
     declared: core.consumesInterface(deps.manifest(consumer)?.consumes, provider, name),
     provider: {
       installationId: providerBinding?.installationId ?? null,
-      delegable: grantable && !!entry?.delegation,
+      // The kernel resolver's own rule (D113 `isGrantInterface`): `access: grant`, or `delegation` on a trusted system copy.
+      delegable: grantable && isGrantInterface(entry ? { address: '', ...entry } : null, provider, {
+        isTrustedSystemCopy: (id) => (deps.trustedCopy ? deps.trustedCopy(id) : deps.grantableProvider(id)),
+      }),
       never: entry?.delegation?.never ?? [],
     },
   };
@@ -291,7 +308,9 @@ export async function requestInterfaceGrant(request: Request, deps: InterfaceGra
       consumer: consumerName, provider: deps.appName(provider) ?? provider,
       ...(entry?.description ? { description: entry.description } : {}),
     }, offered, by, {
-      ownerAgent: true,
+      // The fixed owner-agent warning for the owner agents, the Terminal and the Console (decision B); an ordinary
+      // app's `access: grant` interface acts as that app, not as you.
+      ownerAgent: OWNER_UPSTREAM_APPS.has(provider) || SESSION_HOST_APPS.has(provider),
       replaces: current?.tools ? { tools: current.tools, expiresAt: current.expiresAt } : null,
       ...(reason ? { reason } : {}),
     }),
@@ -355,6 +374,59 @@ export async function interfaceGrantStatus(request: Request, deps: InterfaceGran
     tools: verdict.tools,
     expiresAt: record && verdict.state !== 'none' ? record.expiresAt ?? null : null,
   });
+}
+
+// ── releasing its own grant (owner 2026-12-02 "SMG track 2 decisions" 2) ───
+
+/**
+ * DELETE /api/interfaces/grants?appId=&name=: the calling app gives up ITS
+ * OWN interface grant for one provider interface (`osClient.interfaces.release`).
+ *   - own only: the subject is the verified calling app (its own instance
+ *     token or its page through the App Host gateway, never a sidecar) and
+ *     the user that instance acts for; there is no subject parameter, and
+ *     `for` is refused (no release on another app's behalf);
+ *   - bound to the calling installation: a record of another installation of
+ *     the same app id is left alone (answered as nothing to release);
+ *   - idempotent: nothing to release is `{ok: true, released: false}`, the
+ *     same answer whatever another app holds (no information leak);
+ *   - the same revoke as the owner's (GrantStore `revoke` → `permissions:changed`):
+ *     open MCP sessions, streams and in-flight relay notes bound to the grant
+ *     end at once (mcpDelegation.ts `followGrantChanges`, the grant follower);
+ *   - audited `interface.grant-released` (actor: the app; on behalf of no one);
+ *   - it only ever removes: no escalation, no transfer, no new grant.
+ */
+// @security-control inv.interface-grant-release
+export async function releaseInterfaceGrant(request: Request, deps: InterfaceGrantDeps): Promise<Response> {
+  const r = await deps.resolve(request);
+  if (r.rejected) return json({ error: 'invalid-credential' }, 401);
+  const q = new URL(request.url).searchParams;
+  if (q.has('for')) return json({ error: 'not-your-app', message: 'An app releases only its own interface grants.' }, 403);
+  const who = await asker(r, undefined, deps);
+  if (who instanceof Response) return who;
+  const { consumer, userId } = who;
+  const provider = q.get('appId') ?? '';
+  const name = q.get('name') ?? '';
+  if (!APP_ID_RE.test(provider) || !IFACE_RE.test(name)) return json({ error: 'invalid-interface', message: 'appId is the provider app id, name its interface name' }, 400);
+  const permission = core.interfaceUsePermission(provider, name);
+  const scope = core.userScope(userId);
+  const subject = appSubject(consumer);
+  const [record, binding] = await Promise.all([
+    deps.grants.get(subject, permission, scope, { includeExpired: true }).catch(() => null),
+    deps.appBinding(consumer),
+  ]);
+  // Only this installation's grant (S1): an older installation's record is not the caller's to act on.
+  if (!record || !binding.installationId || record.installationId !== binding.installationId) return json({ ok: true, released: false });
+  const removed = await deps.grants.revoke(subject, permission, scope);
+  if (!removed) return json({ ok: true, released: false });
+  const inst = who.principal as InstancePrincipal;
+  await audit(deps, {
+    by: { kind: 'system' }, action: 'interface.grant-released', target: core.grantAuditTarget(consumer, permission), outcome: 'ok',
+    detail: {
+      actor: `app:${consumer}`, actorInstance: inst.instanceId, onBehalfOf: null, consumer, consumerInstallation: binding.installationId,
+      provider, interface: name, tools: removed.tools ?? [], user: userId, ...(removed.approval ? { approval: removed.approval } : {}),
+    },
+  });
+  return json({ ok: true, released: true });
 }
 
 // ── applying the owner's choice (the approve request) ───────────────────────

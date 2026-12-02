@@ -4,7 +4,7 @@ import { Authorizer } from '@aura/core';
 import type { AccessPrincipal, GrantRecord, InstancePrincipal } from '@aura/core';
 import type { GateDeps } from '../src/lib/access/enforce.ts';
 import { isTrustedOwnerAgent } from '../src/lib/access/identify.ts';
-import { interfaceGrantForInput, protectedProvider, type InterfaceGrantDeps } from '../src/lib/access/interfaceGrants.ts';
+import { interfaceGrantForInput, openInterfaceAt, protectedProvider, type InterfaceGrantDeps } from '../src/lib/access/interfaceGrants.ts';
 import type { ObserverManager } from '../src/lib/access/observer.ts';
 import type { AccessVia } from '../src/lib/access/types.ts';
 
@@ -47,7 +47,10 @@ export function world() {
     return rec;
   };
   const state = { enabled: true, now: 1_000_000, relayKeys: {} as Record<string, Buffer> };
+  /** D113: runtime registrations (POST /api/interfaces), as the registry lists them. */
+  const runtime: Array<{ appId: string; name: string; kind: string; address: string; access?: string; source: 'runtime' }> = [];
   const mgr = {
+    interfaces: { list: (f: { appId?: string } = {}) => runtime.filter((r) => !f.appId || r.appId === f.appId) },
     tokens: { hasNonce: () => false, verify: () => null },
     getInstance: (id: string) => instances[id],
     getInstancesByApp: (appId: string) => Object.values(instances).filter((i) => i.appId === appId),
@@ -74,7 +77,7 @@ export function world() {
     declared: (id: string) => declared[id],
     appBinding: async (id: string) => ({ scope: scopes[id], installationId: installations[id] ?? null }),
   });
-  return { manifests, scopes, installations, instances, records, grant, state, mgr, grantDeps, authorizer };
+  return { manifests, scopes, installations, instances, records, grant, state, mgr, grantDeps, authorizer, runtime };
 }
 
 export type World = ReturnType<typeof world>;
@@ -89,6 +92,7 @@ export function gateDeps(w: World, who: { principal: AccessPrincipal; via: Acces
     interfaceGrant: (input) => interfaceGrantForInput(input, w.grantDeps),
     trustedProvider: (appId) => appId === SHELL && w.scopes[appId] === 'system',
     protectedProvider: (appId) => protectedProvider(appId, w.mgr),
+    openInterface: (appId, path) => openInterfaceAt(appId, path, w.mgr),
     mgr: () => w.mgr as unknown as ObserverManager,
     services: () => null,
     redisReady: () => false,

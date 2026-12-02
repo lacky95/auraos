@@ -514,6 +514,13 @@ export interface InterfaceGrantRef {
   approval?: string;
   /** One grant record (consumer, permission, user): interfaceGrants.ts `grantKey`. */
   key: string;
+  /**
+   * D113 F8, a delegation chain: the consumer above is a forwarder serving a
+   * call under a grant of its own interface; this names the original caller
+   * (its app, instance and its grant `interface.use:<consumer>/<name>`), which
+   * holds that grant now (interfaceGrants.ts `chainGrantCheck`).
+   */
+  onBehalfOf?: { app: string; instanceId: string; permission: string };
 }
 
 /**

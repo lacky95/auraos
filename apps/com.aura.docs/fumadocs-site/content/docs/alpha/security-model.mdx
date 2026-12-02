@@ -73,8 +73,18 @@ These are planned for the beta. Until then, treat them as not provided:
   own mirrors works; per-app and per-user mTLS, vault-backed infrastructure
   credentials and **enforced egress policies** are beta. The permissions
   `network.internet` and `network.local` are declarations only.
-- **Governed interfaces and MCP.** An interface's `permission` is advisory;
-  per-interface authorization and MCP tool governance are beta.
+- **Governed interfaces and MCP.** An interface's `permission` is advisory.
+  What the alpha has: any app can mark an MCP interface `access: grant`, and
+  another app then reaches it only with an interface grant you approved with
+  your password (the tools you tick, an expiry, revocable, every call checked
+  and audited; `inv.interface-access-grant`). The shell relays such calls only
+  with its signed claim naming the caller (`inv.interface-relay-mandatory`),
+  and a forwarding app gets only the intersection of its caller's grant and
+  its own (`inv.interface-delegation-chain`). The Terminal's and the Console's
+  MCP can be granted that way (decision B), never their PTY or sessions.
+  Not covered: what a forwarding app does with its own external credentials
+  or files (trusted code), REST and WebSocket interfaces (MCP only), and
+  central tool classification and change review, which are beta.
 - **Apps that drive other apps.** `apps.interact` is beta.
 - **Apps can reach each other directly on the app network.** Every app and
   sidecar container shares the `aura-net` network (PRoot apps share the
@@ -82,7 +92,9 @@ These are planned for the beta. Until then, treat them as not provided:
   `http://<app>:<port>/…` directly, without the shell: no App Host session,
   no `apps.view` grant and no interface grant is checked on that path. The
   shell's checks apply only to traffic through the shell. An app's own HTTP
-  API must therefore authenticate its callers itself. Per-app network
+  API must therefore authenticate its callers itself; an `access: grant`
+  interface does so with the shell's relay claim (`grantedRelayServes` in the
+  app SDK), and its direct address is never handed out. Per-app network
   isolation is beta.
 - **Apps providing system services** (replacing the Interface Registry, events,
   the scheduler) are beta; their permission namespace is reserved.

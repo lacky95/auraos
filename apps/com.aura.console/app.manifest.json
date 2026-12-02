@@ -25,6 +25,7 @@
       "kind": "http/mcp",
       "address": "/mcp/logs",
       "version": "1",
+      "access": "grant",
       "description": "Query the logs the Console collected from the shell and every app iframe: tail/search by level, source (appId) and text, a per-source overview, and wait for the next matching line."
     }
   ]

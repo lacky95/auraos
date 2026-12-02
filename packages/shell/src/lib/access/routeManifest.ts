@@ -93,10 +93,10 @@ const CONTEXT_Q31 = decide(5,
   'Holds secrets and is never public. The Settings app manages it from an app context today; Q31 gives other apps only keys approved per instance.');
 
 const PROXY_ACCESS = why(
-  'D89 B6: the owner, and any app instance by its own token (the agent clients\' MCP entries the home seed writes send `Bearer ${AURA_INSTANCE_TOKEN}` by reference, B5; the Terminal\'s session calls and session hooks send it too). An address is no caller any more (D28 removed), and a gateway call or an API key stays refused. An owner agent\'s upstream (Terminal, aurashelld) takes the owner only (decide.ts), and a Terminal instance only its own user (D69). D112: an app instance by its own token holding an interface grant (interface.use:<provider>/<name>, approved by the owner) reaches exactly that interface\'s declared address of a protected provider that offers it for delegation (never a session host: the Terminal\'s PTY, MCP and sessions stay owner-only), over GET, POST or DELETE; the proxy then checks each MCP message against the granted tools.');
+  'D89 B6: the owner, and any app instance by its own token (the agent clients\' MCP entries the home seed writes send `Bearer ${AURA_INSTANCE_TOKEN}` by reference, B5; the Terminal\'s session calls and session hooks send it too). An address is no caller any more (D28 removed), and a gateway call or an API key stays refused. An owner agent\'s upstream (Terminal, aurashelld) takes the owner only (decide.ts), and a Terminal instance only its own user (D69). D112: an app instance by its own token holding an interface grant (interface.use:<provider>/<name>, approved by the owner) reaches exactly that interface\'s declared address of a protected provider that offers it for delegation, over GET, POST or DELETE; the proxy then checks each MCP message against the granted tools. D113: any app may mark an http/mcp interface `access: grant` (it is then reached only that way; the app\'s other `open` interfaces keep their exact addresses open), and the Terminal\'s and the Console\'s MCP are grantable too (owner decision B; their PTY, sessions and other routes stay owner-only). A forwarder\'s onward call carrying the relay note of a call it serves under a grant (`relay-delegation`) reaches only another grant interface, and only when both grants count (decide.ts, interfaceGrants.ts `chainGrantCheck`).');
 
-/** D89 B6: the credentials a machine call through /api/proxy may present (no gateway claim, no API key). */
-const PROXY_CREDENTIALS = ['login-session', 'operator-ticket', 'instance-token'] as const;
+/** D89 B6: the credentials a machine call through /api/proxy may present (no gateway claim, no API key); D113 F8: a forwarder's relay note, for a grant chain only (decide.ts). */
+const PROXY_CREDENTIALS = ['login-session', 'operator-ticket', 'instance-token', 'relay-delegation'] as const;
 
 /** I.2 (D82): a member opens and uses its own instance of an app the owner granted it (`app.use`). */
 const MEMBER_USES_APP = ['app.use:<installationId>'] as const;
@@ -951,7 +951,10 @@ const routes: RouteAccessManifest['routes'] = {
   // grant from its own instance (server token, or its page through the gateway), never a sidecar; the System Terminal's
   // CLI names the consumer with `for`. The handler checks all of it; the owner approves in the shell's dialog.
   '/api/interfaces/grants': {
-    methods: { GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }) },
+    methods: {
+      GET: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app\'s own interface grant (D112): state, tools, expiry; another app only for the owner\'s System Terminal CLI (`for`).') }),
+      DELETE: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('The calling app releases its OWN interface grant (owner 2026-12-02 SMG track 2 decision 2): the subject is the verified caller, never a parameter (`for` refused); idempotent; audited; open sessions on it end like an owner revoke. Only ever removes.') }),
+    },
   },
   '/api/interfaces/grants/requests': {
     methods: { POST: rule(INSTANCE, 'system', { credentials: ['instance-token', 'gateway'], ...why('An app asks the owner for one interface of another app (D112): a fresh `interface.grant` approval; it must declare it in consumes[]. Never a sidecar; never a token in the answer.') }) },

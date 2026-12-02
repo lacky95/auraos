@@ -3,6 +3,7 @@
 // store. Against an in-memory approval store that applies core's own
 // transitions and an in-memory grant store; the subset and expiry checks are
 // core's `validateChoice`, run by the approve route against the record.
+// @security-test inv.interface-grant-release
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '@aura/core';
@@ -12,7 +13,7 @@ import type {
 } from '@aura/core';
 import { decideApproval, type ApprovalRouteDeps, type RouteCtx } from '../src/lib/approvals/routes.ts';
 import {
-  collectInterfaceGrant, interfaceGrantStatus, prepareInterfaceGrant, requestInterfaceGrant, sweepInterfaceGrants, writeInterfaceGrant,
+  collectInterfaceGrant, interfaceGrantStatus, prepareInterfaceGrant, releaseInterfaceGrant, requestInterfaceGrant, sweepInterfaceGrants, writeInterfaceGrant,
   type GrantManifest, type InterfaceGrantDeps,
 } from '../src/lib/interfaceGrants.ts';
 import { credentialDisplay, confirmDisplay, OWNER_AGENT_GRANT_RISK, type ProviderTool } from '../src/lib/approvals/display.ts';
@@ -78,6 +79,14 @@ class MemoryGrants {
     this.m.set(this.key(s, p, o.scope!), record);
     return { record, changed: true };
   }
+  /** The real GrantStore's revoke emits `permissions:changed` (the follower ends open sessions); here: count calls. */
+  revoked: string[] = [];
+  async revoke(s: GrantSubject, p: string, sc: GrantScope) {
+    this.revoked.push(this.key(s, p, sc));
+    const r = this.m.get(this.key(s, p, sc)) ?? null;
+    this.m.delete(this.key(s, p, sc));
+    return r;
+  }
 }
 
 const CONSUMER = 'io.example.chat';
@@ -109,6 +118,8 @@ let manifests: Record<string, GrantManifest>;
 let bindings: Record<string, core.AppGrantBinding>;
 let undeclared: string[];
 let installed: Set<string>;
+/** D113: the providers `providerQualifies` would accept (the trusted owner-upstream apps, and an app with an `access: grant` interface). */
+let grantable: Set<string>;
 
 function deps(): InterfaceGrantDeps & ApprovalRouteDeps {
   const d: InterfaceGrantDeps & ApprovalRouteDeps = {
@@ -134,7 +145,7 @@ function deps(): InterfaceGrantDeps & ApprovalRouteDeps {
     grants,
     appBinding: async (id) => bindings[id] ?? { scope: undefined, installationId: null },
     manifest: (id) => manifests[id] ?? null,
-    grantableProvider: (id) => id === PROVIDER || id === 'com.aura.terminal',
+    grantableProvider: (id) => grantable.has(id),
     isOwnerAgent: (p) => p.appId === 'com.aura.terminal' && !p.sidecar,
     enabled: async () => enabled,
     providerTools: async () => tools,
@@ -169,6 +180,7 @@ beforeEach(() => {
   };
   undeclared = [];
   installed = new Set([CONSUMER, PROVIDER, 'com.aura.terminal', 'io.example.spy']);
+  grantable = new Set([PROVIDER, 'com.aura.terminal']);
 });
 
 const req = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`http://shell.test${path}`, {
@@ -239,7 +251,8 @@ test('request validation: undeclared, unknown or never tool, not delegable, swit
   assert.equal(never.body.error, 'tool-not-delegable');
   assert.equal((await ask({ appId: PROVIDER, name: IFACE, tools: [] })).body.error, 'invalid-tools');
 
-  // The Terminal MCP declares no delegation: never grantable (Q3), without naming it.
+  // A Terminal MCP that is not `access: grant` (and offers no delegation) is not grantable, without naming it
+  // (D113: the shipped Terminal manifest declares access: grant, owner decision B; see the test below).
   manifests[CONSUMER] = { consumes: [{ name: 'terminal', kind: 'http/mcp', appId: 'com.aura.terminal' }] };
   const term = await ask({ appId: 'com.aura.terminal', name: 'terminal' });
   assert.equal(term.status, 403);
@@ -270,6 +283,82 @@ test('request validation: undeclared, unknown or never tool, not delegable, swit
   bindings[CONSUMER] = { scope: 'user', installationId: null };
   assert.equal((await ask()).body.error, 'no-installation');
   assert.equal(store.records.size, 0, 'no refused request leaves an approval');
+});
+
+test('D113 decision B: the Terminal and Console MCPs (access: grant) are asked for with the password (fresh), tool by tool, with the owner-agent warning; an ordinary app\'s grant interface too, without it', async () => {
+  manifests['com.aura.terminal'] = { provides: [{ name: 'terminal', kind: 'http/mcp', access: 'grant' }] };
+  manifests['com.aura.console'] = { provides: [{ name: 'logs', kind: 'http/mcp', access: 'grant' }] };
+  manifests['io.example.gw'] = { provides: [{ name: 'agg', kind: 'http/mcp', access: 'grant' }] };
+  bindings['com.aura.console'] = { scope: 'system', installationId: 'inst-con-1' };
+  bindings['io.example.gw'] = { scope: 'user', installationId: 'inst-gw-1' };
+  grantable = new Set([PROVIDER, 'com.aura.terminal', 'com.aura.console', 'io.example.gw']);
+  const cases: Array<[string, string, boolean]> = [['com.aura.terminal', 'terminal', true], ['com.aura.console', 'logs', true], ['io.example.gw', 'agg', false]];
+  for (const [provider, name, ownerAgentWarning] of cases) {
+    manifests[CONSUMER] = { consumes: [{ name, kind: 'http/mcp', appId: provider }] };
+    const r = await ask({ appId: provider, name, tools: ['list_windows'] });
+    assert.equal(r.status, 202, provider);
+    assert.equal(r.body.level, 'fresh', `${provider}: the owner's password, never a one-click approval`);
+    assert.deepEqual(r.body.display.choices.items.map((i: { id: string }) => i.id), ['list_windows'], 'tool-level selection');
+    if (ownerAgentWarning) assert.deepEqual(r.body.display.highRisk, [OWNER_AGENT_GRANT_RISK], `${provider}: the fixed owner-agent warning`);
+    else assert.equal(r.body.display.highRisk, undefined, `${provider}: an ordinary app's interface acts as that app`);
+    store.records.clear();
+  }
+  // Without access: grant (and without delegation) the same app is not grantable.
+  manifests['io.example.gw'] = { provides: [{ name: 'agg', kind: 'http/mcp' }] };
+  manifests[CONSUMER] = { consumes: [{ name: 'agg', kind: 'http/mcp', appId: 'io.example.gw' }] };
+  assert.equal((await ask({ appId: 'io.example.gw', name: 'agg' })).body.error, 'not-delegable');
+});
+
+// ── releasing its own grant (owner 2026-12-02 SMG track 2 decision 2) ───────
+
+async function release(as: Principal = CHAT, query = `appId=${PROVIDER}&name=${IFACE}`, how = 'instance-token') {
+  caller = as;
+  via = how;
+  return read(await releaseInterfaceGrant(req('DELETE', `/api/interfaces/grants?${query}`), deps()));
+}
+const seed = (subject: string, user = 'default', installationId = 'inst-chat-1') => grants.m.set(
+  grants.key({ kind: 'app', id: subject }, PERMISSION, core.userScope(user)),
+  { subject: { kind: 'app', id: subject }, permission: PERMISSION, scope: core.userScope(user), installationId, tools: ['list_windows'], approval: 'apr_x' } as unknown as GrantRecord,
+);
+
+test('release: an app gives up its own grant (revoke → open sessions end), audited with the app as actor; idempotent', async () => {
+  seed(CONSUMER);
+  const r = await release();
+  assert.deepEqual([r.status, r.body], [200, { ok: true, released: true }]);
+  assert.equal(held(), null, 'gone');
+  assert.deepEqual(grants.revoked, [grants.key({ kind: 'app', id: CONSUMER }, PERMISSION, core.userScope('default'))],
+    'the GrantStore revoke (its permissions:changed ends open MCP sessions and streams, as for the owner\'s revoke)');
+  const row = audits.find((a) => a.action === 'interface.grant-released');
+  assert.ok(row, 'audited');
+  assert.equal(row!.detail?.['actor'], `app:${CONSUMER}`);
+  assert.equal(row!.detail?.['onBehalfOf'], null);
+  assert.ok(!JSON.stringify(row).match(/aura1\.|agr1\./), 'no token in the audit');
+  const again = await release();
+  assert.deepEqual([again.status, again.body], [200, { ok: true, released: false }], 'idempotent');
+  assert.equal(audits.filter((a) => a.action === 'interface.grant-released').length, 1, 'nothing released, nothing audited');
+});
+
+test('release: never another app\'s grant (no subject parameter, `for` refused, the same answer as nothing held), no sidecar, no other installation', async () => {
+  seed(CONSUMER);
+  const spy = await release(SPY);
+  assert.deepEqual([spy.status, spy.body], [200, { ok: true, released: false }], 'another app: a no-op, no information');
+  assert.ok(held(), 'the consumer\'s grant is untouched');
+  const forOther = await release(SPY, `appId=${PROVIDER}&name=${IFACE}&for=${CONSUMER}`);
+  assert.equal(forOther.status, 403, 'for is refused');
+  const term = await release(TERMINAL, `appId=${PROVIDER}&name=${IFACE}&for=${CONSUMER}`);
+  assert.equal(term.status, 403, 'not even the owner\'s Terminal CLI releases another app\'s grant (that is the owner\'s revoke)');
+  assert.ok(held());
+  assert.equal((await release(CHAT_SIDECAR)).status, 403, 'a sidecar never');
+  assert.equal((await release(CHAT, 'appId=bad&name=x')).status, 400);
+  // Another user's instance of the same app releases that user's grant only.
+  const bob = await release(CHAT_BOB);
+  assert.deepEqual(bob.body, { ok: true, released: false });
+  assert.ok(held(), 'the owner\'s grant stays');
+  // A record of another installation of the same app id is not the caller's (S1).
+  bindings[CONSUMER] = { scope: 'user', installationId: 'inst-chat-2' };
+  assert.deepEqual((await release()).body, { ok: true, released: false });
+  assert.ok(held());
+  assert.equal(grants.revoked.length, 0, 'no revoke at all');
 });
 
 test('the System Terminal CLI asks for another app (`for`), for the owner', async () => {
