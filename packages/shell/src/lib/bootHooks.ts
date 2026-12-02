@@ -53,6 +53,11 @@ export const SHELL_BOOT_HOOKS: readonly BootHook[] = [
   // Before the apps: the `aura-base` image every container app runs from (built in the
   // background when missing; container spawns wait for it) and the onboarding card.
   {
+    // D117.9 / RQ7: what changed in the effective security state since the last boot, audited (security.effective-changed).
+    name: 'security-effective-diff', layer: 'server', phase: 'beforeApps',
+    run: async (ctx) => { await (await import('./securityBootDiff.ts')).auditEffectiveSecurityState({ dataDir: ctx.dataDir }); },
+  },
+  {
     name: 'onboarding', layer: 'server', phase: 'beforeApps',
     run: async (ctx) => {
       onboarding = await startOnboarding({
