@@ -434,8 +434,8 @@ export function announceShutdown(event: OsEvents['os:shuttingDown']): void {
  * One kernel shutdown sequence (D77): the hooks (the desktop save; Web Shell
  * first), the reconciler, the notification sweeper, the KV connection and
  * the embedded Valkey; `status.json` gets `stoppedAt`. Container workloads
- * keep running and are adopted at the next boot; the PRoot respawn record
- * is frozen first (5b RS). Bounded by SHUTDOWN_BUDGET_MS.
+ * keep running and are adopted at the next boot; the respawn record (what
+ * ran, brought back if it is gone by then) is frozen first (5b RS). Bounded by SHUTDOWN_BUDGET_MS.
  */
 export function shutdownSystem(reason: ShutdownReason = 'stop'): Promise<void> {
   const state = (globalThis as G)[SYSTEM_KEY];
@@ -453,7 +453,7 @@ export function shutdownSystem(reason: ShutdownReason = 'stop'): Promise<void> {
           catch (err) { console.warn(`[boot] shutdown hook ${h.name} failed: ${(err as Error).message}`); }
         }
       })(), SHUTDOWN_HOOKS_MS);
-      // The respawn record keeps what ran on non-surviving runtimes (no-op if a hook already froze it).
+      // The respawn record keeps what ran (no-op if a hook already froze it).
       OsEventBus.emit('os:shuttingDown', { restore: true, graceMs: 0 });
       try { getAppManager().dispose(); } catch { /* never booted */ }
       try { getNotificationService().stop(); } catch { /* not started */ }

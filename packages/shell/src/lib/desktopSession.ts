@@ -12,15 +12,15 @@
  *   • Freeze — a planned restart (POST /api/admin/restart) flushes and then
  *     freezes the snapshot: the shutdown itself (instances stopping, activities
  *     purged) must not overwrite what is to be restored.
- *   • Restore — after AppManager.init() (container apps are re-adopted, with
- *     the same instance ids) every saved activity is reopened: on the adopted
- *     instance with its old id when possible, else on a freshly started
- *     instance of its app. The app gets `restore: { previousActivityId,
- *     state }` in onActivityCreate. Instances on a runtime that does not
- *     survive a restart (PRoot) are started again by the kernel at init
- *     (5b RS, core runtimes/respawn.ts), with or without a desktop; a
- *     window maps to the respawned instance (`respawnedInstance`), so
- *     nothing is started twice. Workspace members, layout data and the
+ *   • Restore — after AppManager.init() (after a kernel restart container
+ *     apps are re-adopted, with the same instance ids) every saved activity
+ *     is reopened: on the adopted instance with its old id when possible,
+ *     else on a freshly started instance of its app. The app gets
+ *     `restore: { previousActivityId, state }` in onActivityCreate. Instances
+ *     that are not running any more (PRoot ones; containers a host or Docker
+ *     restart removed) are started again by the kernel at init (5b RS, core
+ *     runtimes/respawn.ts), with or without a desktop; a window maps to the
+ *     respawned instance (`respawnedInstance`), so nothing is started twice. Workspace members, layout data and the
  *     shell's per-activity state are remapped to the new ids
  *     (lib/workspaceRemap.ts); members that no longer exist are pruned.
  *   • Auto-save starts only after the restore: the empty desktop of a fresh
@@ -188,7 +188,7 @@ async function writeSnapshots(reason: DesktopSnapshot['reason']): Promise<Deskto
   return merged;
 }
 
-/** The instances a snapshot keeps: shown on a workspace, or parent of a window (the kernel respawns PRoot ones itself, 5b RS). */
+/** The instances a snapshot keeps: shown on a workspace, or parent of a window (the kernel respawns what ran itself, 5b RS). */
 export function sessionInstances(
   mgr: Pick<Mgr, 'getAllInstances' | 'getManifest'>, members: Set<string>, withWindows: Set<string>, userId?: string,
 ): SessionInstance[] {
