@@ -594,6 +594,24 @@ function patternRules(expected) {
       },
     },
     {
+      // Exceptions audit F6: every place AuraOS asks Docker for more than a default container is a
+      // reviewed exception. A new site fails until it has an allowlist entry whose reason names its decision.
+      id: 'container-privilege',
+      scope: (f) => matchesAny(f, expected.containerPrivilegeScope) && (CODE_EXT.test(f) || /\.(?:sh|ya?ml)$/.test(f)),
+      what: 'container privilege beyond Docker\'s default (privileged, added caps, devices, host namespaces, unconfined profiles, Docker socket bind): allowlist it with the decision that needs it',
+      find(text) {
+        const re = new RegExp([
+          String.raw`--privileged\b`, String.raw`\bprivileged:\s*true\b`,
+          String.raw`--cap-add\b`, String.raw`\bcap_add:\s*(?:\[\s*[^\]\s]|\n\s*-)`,
+          String.raw`--device\b`, String.raw`\bdevices:\s*\n\s*-`,
+          String.raw`--(?:pid|ipc|uts|userns|cgroupns|network|net)(?:=|['"\`]\s*,\s*['"\`]|\s+)host\b`, String.raw`\b(?:pid|ipc|network_mode|userns_mode|cgroup):\s*['"]?host\b`,
+          String.raw`\b(?:seccomp|apparmor)[:=]unconfined\b`, String.raw`\blabel[:=]disable\b`,
+          String.raw`docker\.sock\s*:\s*/`, String.raw`:/var/run/docker\.sock\b`, String.raw`source=[^,'"\`\s]*docker\.sock\b`,
+        ].join('|'), 'g');
+        return [...text.matchAll(re)].map((m) => [m.index, m[0].replace(/\s+/g, ' ')]);
+      },
+    },
+    {
       id: 'eval', scope: (f) => CODE_EXT.test(f),
       what: 'eval / new Function runs strings as code',
       find(text) {
@@ -613,7 +631,9 @@ function checkPatterns(ctx) {
     if (!inScope.length) continue;
     const raw = readText(join(ctx.root, f));
     if (raw === null) continue;
-    const text = stripComments(raw, /\.(?:astro|html|vue|svelte)$/.test(f));
+    // Shell and YAML: blank `#` comment lines first (keeping the newlines), so comments never match.
+    const hashed = /\.(?:sh|bash|ya?ml)$/.test(f) ? raw.replace(/^[ \t]*#.*$/gm, (l) => ' '.repeat(l.length)) : raw;
+    const text = stripComments(hashed, /\.(?:astro|html|vue|svelte)$/.test(f));
     const lines = raw.split('\n');
     for (const rule of inScope) {
       for (const [index, detail] of rule.find(text)) {

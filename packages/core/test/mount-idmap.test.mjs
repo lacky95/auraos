@@ -52,6 +52,8 @@ function world(t, { probe = { ok: true }, devMode = false, owners = {}, dropIdma
     const script = args[args.indexOf('-euc') + 1];
     const rest = args.slice(args.indexOf('_') + 1);
     helper.push({ script, args, rest });
+    // Exceptions audit F4: the privileged (un)mount helper never gets a network.
+    assert.deepEqual(args.slice(0, 5), ['run', '--rm', '--privileged', '--network', 'none'], 'the mount helper runs without a network');
     const dest = rest[0];
     if (script.includes('idmap-bind')) {
       assert.ok(args.includes(`/helper/aura-session-enter:${IDMAP_HELPER_PATH}:ro`), 'the launcher is bound read-only');

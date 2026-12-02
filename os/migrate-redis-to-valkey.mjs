@@ -41,6 +41,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { recoverRunArgs } from './kv-recover-args.mjs';
 
 const SOCKET = '/data/kv/valkey.sock';
 
@@ -157,11 +158,14 @@ if (!file && mode !== 'recover') {
  *
  * The shell's own image ships no Redis binary — that was the point of the
  * switch — but AuraOS already drives the host docker daemon to spawn sibling
- * app containers, so it can borrow one for the length of this call:
+ * app containers, so it can borrow one for the length of this call
+ * (argv: os/kv-recover-args.mjs):
  *
- *   --volumes-from aura-shell   the quarantine dir lives in the aura-app-data
- *                               volume, so this mounts it without having to
- *                               resolve the compose-prefixed volume name
+ *   --mount <quarantine dir>    only the quarantine dir, as a subpath of the
+ *                               volume the shell has /data on (found from the
+ *                               shell's own mounts) — never --volumes-from the
+ *                               shell, which would lend the socket and
+ *                               /workspace too (exceptions audit F3)
  *   --network container:...     shares the shell's netns, so the temp Redis
  *                               is reachable on 127.0.0.1 with nothing exposed
  *   --user 0:0 + --entrypoint   the quarantined files are root-owned, and the
@@ -171,10 +175,12 @@ if (!file && mode !== 'recover') {
  *                               the keys and then exits on "Permission denied".
  *                               --user alone is not enough: the image's
  *                               entrypoint re-drops to `redis` via gosu, so we
- *                               invoke redis-server directly to keep uid 0.
+ *                               invoke redis-server directly to keep uid 0
+ *                               (with no capabilities and no-new-privileges).
  *
  * The container is removed on the way out, including on failure. The Redis
- * image is pulled only here, only once, and never becomes part of the OS.
+ * image (pinned by digest) is pulled only here, only once, and never becomes
+ * part of the OS.
  */
 async function recover(quarantineDir) {
   const shell = process.env.AURA_SHELL_HOSTNAME ?? 'aura-shell';
@@ -192,17 +198,12 @@ async function recover(quarantineDir) {
   console.log(`[migrate] recovering from ${quarantineDir}`);
 
   execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore' });
-  execFileSync('docker', [
-    'run', '-d', '--name', name,
-    '--user', '0:0', '--entrypoint', 'redis-server',
-    '--volumes-from', shell,
-    '--network', `container:${shell}`,
-    'redis:8',
-    '--bind', '127.0.0.1', '--port', String(port),
-    '--dir', quarantineDir, '--appendonly', 'yes',
+  const mounts = JSON.parse(execFileSync('docker', ['inspect', '-f', '{{json .Mounts}}', shell], { encoding: 'utf8' }));
+  execFileSync('docker', recoverRunArgs({
+    name, shell, mounts, quarantineDir, port, dataVolume: process.env.AURA_APP_DATA_VOLUME ?? '',
     // Capture rather than inherit: `docker run -d` echoes the container id, and
     // this runs under the shell's boot log where a bare hash reads as noise.
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }), { stdio: ['ignore', 'pipe', 'pipe'] });
 
   try {
     let old = null;
