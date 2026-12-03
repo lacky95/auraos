@@ -290,7 +290,8 @@ test('app.setup.apply: requested by the Terminal, on hold, never duplicated, gra
   const rec = await approvals.get(r.approvalId);
   assert.deepEqual(rec.requester, { kind: 'instance', appId: 'com.aura.terminal', instanceId: TERMINAL.instanceId, userId: 'default' });
   assert.equal(rec.action, 'app.setup.apply');
-  assert.equal(rec.class, 'deferrable');
+  // D139 (G-A): the profile adds a Context key, which an install asks the password for: forced + fresh.
+  assert.deepEqual([rec.class, rec.level], ['forced', 'fresh']);
   assert.deepEqual(rec.payload.adds, { permissions: ['plain.read', 'priv.mount'], tools: ['git'], context: ['API_KEY'], homePrivate: false, homePrivateSidecars: [] });
   assert.equal(rec.payloadHash, payloadHash(rec.payload));
   assert.equal(rec.payload.configDigest, (await w.svc.plan(w.appId)).configDigest, 'bound to the digests');

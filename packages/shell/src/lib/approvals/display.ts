@@ -8,21 +8,23 @@
  * approval is created and where it is consumed, so the hashes can only match
  * for the same request.
  */
-import { CONSUMES_ALL_REVIEW_TEXT, EXPIRY_OPTIONS, isCredentialName, normaliseInject, SENSITIVE_APPS } from '@aura/core';
+import {
+  CONSUMES_ALL_REVIEW_TEXT, EXPIRY_OPTIONS, isCredentialName, isHighRiskPermission, isHighRiskTool, normaliseInject, SENSITIVE_APPS,
+} from '@aura/core';
 import { visibleText } from './visibleText.ts';
 import type {
   ApprovalChoiceItem, ApprovalDisplay, ApprovalExplanation, ApprovalLevel, ApprovalRequester, ApprovalRisk, ExpiryOption, InstallBinding,
   InterfaceGrantAsk, PermissionDiff,
 } from '@aura/core';
 
-/** Tools and permissions that hand over the host or its container runtime: `fresh` (5.10). */
-const RISKY_TOOLS: ReadonlySet<string> = new Set(['docker', '*']);
-const RISKY_PERMISSIONS: ReadonlySet<string> = new Set(['sidecars.privileged', 'sidecars.anyImage']);
-
-/** A tool whose grant needs the password (D9): docker, or every tool. */
-export const isRiskyTool = (tool: string): boolean => RISKY_TOOLS.has(tool);
-/** A permission that lets an app start privileged or arbitrary sidecar images. */
-export const isRiskyPermission = (permission: string): boolean => RISKY_PERMISSIONS.has(permission);
+/**
+ * Tools and permissions whose grant needs the password (5.10, D9, D139): the one list in core
+ * auth/privileged.ts, read alike by the install review, the admin grant and manifest edit, and
+ * the setup approval (core `setupApplyClass`). Tools: docker, every tool (`*`), all except the
+ * named ones (`#`). Permissions: install-risk or GrantStore-privileged.
+ */
+export const isRiskyTool = (tool: string): boolean => isHighRiskTool(tool);
+export const isRiskyPermission = (permission: string): boolean => isHighRiskPermission(permission);
 
 const MAX_REASON = 300;
 const MAX_LINE = 400;
@@ -110,6 +112,7 @@ export function installRisks(
     else if (p === 'apps.mount') add(`Permission: ${p}`, 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).', permAdded(p));
     else if (p === 'sidecars.mounts') add(`Permission: ${p}`, 'Its sidecars may get other apps\' files mounted at runtime.', permAdded(p));
     else if (p === 'apps.port') add(`Permission: ${p}`, 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.', permAdded(p));
+    else if (isHighRiskPermission(p)) add(`Permission: ${p}`, 'A privileged permission: only the owner grants it, and it reaches beyond the app itself (credentials, other apps, interfaces or OS-wide state).', permAdded(p));
   }
   if ((binding.context ?? []).length) {
     const added = newInstall ? binding.context : (diff.contextAdded ?? []);

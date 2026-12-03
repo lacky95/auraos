@@ -41,6 +41,10 @@ import type { Redis } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { describeReadScope, normalizeReadScope, type ReadGrant } from '../notifications/index.js';
 import { APP_ACCESS_PERMISSIONS, isAppAccessPermission } from './appAccess.js';
+import {
+  PRIVILEGED_PERMISSIONS, KV_OS_WRITE_PERMISSION_RE, CREDENTIAL_READ_PERMISSION_RE, HOME_PRIVATE_PERMISSION_RE, CONTEXT_READ_PERMISSION_RE,
+  HOME_INHERIT_SIDECAR_PERMISSION_RE, CONTEXT_KEY_GRANT_PERMISSION_RE, INTERFACE_USE_PERMISSION_RE, isPrivilegedPermission,
+} from './privileged.js';
 import { isProtectedContextKey } from '../security/contracts.js';
 import {
   OS_SCOPE, type AppGrantBinding, type ChangeAttribution, type GrantScope, type LegacyAdminAttribution, type GrantSubject, type GrantSubjectKind,
@@ -60,28 +64,12 @@ async function casField(r: Redis, key: string, f: string, expected: string, next
   return (await r.eval(CAS_FIELD, 1, key, f, expected, next)) === 1;
 }
 
-/**
- * Permissions that only take effect when the owner grants them.
- * `notifications.read` (phase 5) additionally carries a read scope
- * (`GrantRecord.read`): which senders, and whether secret items count.
- */
-export const PRIVILEGED_PERMISSIONS = [
-  'notifications.locked', 'notifications.popup', 'notifications.read', 'notifications.systemModal',
-  // The owner's System Terminal (D25, D29, 5.16). `terminal.embed`: create
-  // Terminal sessions and show and close the ones it created (each is also
-  // granted per session). `terminal.sessions.list`: read every session's metadata.
-  // `terminal.screen.read`: programmatic screen access (5.16), with the list
-  // grant: whether a listed session's program says it is busy.
-  // `terminal.sessions.input`: programmatic input (5.16), with the list grant:
-  // type text and keys into a listed session, as the owner.
-  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read',
-  'terminal.sessions.input',
-  // The Terminal filesystem API (D115, sessions/fsContracts.ts TERMINAL_FS_PERMISSIONS), each
-  // with the list grant: read (list, stat, read), write (create, edit, mkdir), move, and delete
-  // (delete and every destructive class: replace, truncate, a replacing move). Independent of
-  // input, screen and embed. Destructive ops also need the owner's approval each time.
-  'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
-] as const;
+// The privileged permissions and their patterns live in the leaf `privileged.ts` (with the
+// high-risk approval items, D139): one definition every approval path reads.
+export {
+  PRIVILEGED_PERMISSIONS, KV_OS_WRITE_PERMISSION_RE, CREDENTIAL_READ_PERMISSION_RE, HOME_PRIVATE_PERMISSION_RE, CONTEXT_READ_PERMISSION_RE,
+  HOME_INHERIT_SIDECAR_PERMISSION_RE, CONTEXT_KEY_GRANT_PERMISSION_RE, INTERFACE_USE_PERMISSION_RE, isPrivilegedPermission,
+};
 /**
  * Deprecated permission names → their current name. Accepted by grant /
  * revoke / get (and the Authorizer for manifest permissions[]) so nothing
@@ -110,14 +98,6 @@ export type PrivilegedPermission = typeof PRIVILEGED_PERMISSIONS[number];
 export const GRANTABLE_PERMISSIONS: readonly string[] = [...PRIVILEGED_PERMISSIONS, ...APP_ACCESS_PERMISSIONS];
 
 /**
- * Writing an OS-wide KV topic (`/api/kv/os/<topic>`: the theme, keymap, lock
- * screen, notification settings, ...): one family of privileged permissions,
- * one per topic. Declaring it only requests it; the owner grants it. The
- * owner acting through system Settings (D45) is the owner and needs none.
- */
-export const KV_OS_WRITE_PERMISSION_RE = /^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/;
-
-/**
  * A user's app permissions (I.2, C7): `app.use:<installationId>` and
  * `app.jump:<installationId>`, granted to a `user` subject only. Same pattern
  * as `credential.read:<NAME>`: one grant per installation.
@@ -132,7 +112,6 @@ export const appJumpPermission = (installationId: string): string => `app.jump:$
  * owner's `fresh` approval and revocable. Never OS-wide. A handle alone
  * never reads a value.
  */
-export const CREDENTIAL_READ_PERMISSION_RE = /^credential\.read:[A-Z_][A-Z0-9_]{0,63}$/;
 export const credentialReadPermission = (name: string): string => `credential.read:${name}`;
 /** The grant scope of one user's vault. */
 export const userScope = (userId: string): GrantScope => ({ kind: 'user', id: userId });
@@ -147,9 +126,9 @@ export const userScope = (userId: string): GrantScope => ({ kind: 'user', id: us
  * `app.setup.apply` approval (core setup/homeEnvironment.ts
  * `grantHomePrivate`), never by an install or update approval. The names are
  * setup/contracts.ts `HOME_PRIVATE_PERMISSION` / `homePrivateSidecarPermission`
- * (sidecar names: sidecar-spec.ts `SIDECAR_NAME_RE`).
+ * (sidecar names: sidecar-spec.ts `SIDECAR_NAME_RE`). The pattern:
+ * privileged.ts `HOME_PRIVATE_PERMISSION_RE`.
  */
-export const HOME_PRIVATE_PERMISSION_RE = /^home\.private(\.sidecar:[a-z][a-z0-9-]{0,47})?$/;
 
 /**
  * A key of the system Context reaching an app (stream C, Q7): one grant per
@@ -158,7 +137,6 @@ export const HOME_PRIVATE_PERMISSION_RE = /^home\.private(\.sidecar:[a-z][a-z0-9
  * the owner's install or update approval, by the owner directly, or by the
  * Phase 5 migration.
  */
-export const CONTEXT_READ_PERMISSION_RE = /^context\.read:[A-Z_][A-Z0-9_]{0,127}$/;
 export const contextReadPermission = (key: string): string => `context.read:${key}`;
 
 /**
@@ -169,7 +147,6 @@ export const contextReadPermission = (key: string): string => `context.read:${ke
  * only, never implicitly. The sidecar must also be verifiably non-root and
  * unable to escalate (runtimes/spawn/identityArgs.ts `SidecarHomeError`).
  */
-export const HOME_INHERIT_SIDECAR_PERMISSION_RE = /^home\.inherit\.sidecar:[a-z][a-z0-9-]{0,47}$/;
 export const homeInheritSidecarPermission = (template: string): string => `home.inherit.sidecar:${template}`;
 
 /**
@@ -187,7 +164,6 @@ export const homeInheritSidecarPermission = (template: string): string => `home.
 export const CONTEXT_KEY_GRANT_PREFIX = 'context.key:';
 /** An exact key, or a prefix ending in `_` plus `*` (2+ characters before the `_`): no bare `*`. */
 export const CONTEXT_KEY_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
-export const CONTEXT_KEY_GRANT_PERMISSION_RE = /^context\.key:(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
 export const contextKeyGrantPermission = (selector: string): string => `${CONTEXT_KEY_GRANT_PREFIX}${selector}`;
 export type ContextKeyGrantMode = 'exact' | 'existing' | 'future';
 export interface ContextKeyGrant {
@@ -210,14 +186,6 @@ export function contextKeyGrantCovers(record: Pick<GrantRecord, 'permission' | '
   return record.context?.mode === 'existing' && (record.context.keys ?? []).includes(key);
 }
 
-export function isPrivilegedPermission(p: string): boolean {
-  return (PRIVILEGED_PERMISSIONS as readonly string[]).includes(p) || KV_OS_WRITE_PERMISSION_RE.test(p)
-    || CREDENTIAL_READ_PERMISSION_RE.test(p) || CONTEXT_READ_PERMISSION_RE.test(p) || HOME_PRIVATE_PERMISSION_RE.test(p)
-    || HOME_INHERIT_SIDECAR_PERMISSION_RE.test(p)
-    || isAppAccessPermission(p) || CONTEXT_KEY_GRANT_PERMISSION_RE.test(p)
-    || INTERFACE_USE_PERMISSION_RE.test(p);
-}
-
 /**
  * D112: an app's use of one protected interface of another app
  * (`interface.use:<providerAppId>/<interfaceName>`, e.g.
@@ -227,7 +195,6 @@ export function isPrivilegedPermission(p: string): boolean {
  * provider binding (`interface`), the approved tools and an expiry; whether it
  * counts is `interfaceGrantCounts()` (auth/interfaceGrants.ts).
  */
-export const INTERFACE_USE_PERMISSION_RE = /^interface\.use:([a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+)\/([a-z][a-z0-9-]{0,127})$/;
 export const interfaceUsePermission = (providerAppId: string, interfaceName: string): string =>
   `interface.use:${providerAppId}/${interfaceName}`;
 /** The provider and interface an `interface.use:` permission names, or null. */

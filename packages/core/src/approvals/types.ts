@@ -148,7 +148,8 @@ export type ApprovalClass = (typeof APPROVAL_CLASSES)[number];
  *                      `grantDigest` and `configDigest` (setup/contracts.ts);
  *                      its class is the strictest contained part
  *                      (`setupApplyClass`): forced with the Private Home, a
- *                      home sidecar or root, else deferrable. A change of
+ *                      home sidecar, root or any item install/admin asks the
+ *                      password for (D139), else deferrable. A change of
  *                      plain values only needs no approval at all
  */
 export const APPROVAL_ACTIONS = [

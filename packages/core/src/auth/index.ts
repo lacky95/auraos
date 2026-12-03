@@ -3,6 +3,9 @@ export * from './keys.js';
 export * from './identityContracts.js';
 export * from './GrantStore.js';
 export * from './appAccess.js';
+export {
+  HIGH_RISK_TOOLS, INSTALL_RISK_PERMISSIONS, INSTALL_RISK_PERMISSION_PREFIXES, isHighRiskTool, isInstallRiskPermission, isHighRiskPermission,
+} from './privileged.js';
 export * from './interfaceGrants.js';
 export * from './ApiKeyStore.js';
 export * from './identityKey.js';

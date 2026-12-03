@@ -18,8 +18,10 @@
  * app is `ready` by derivation and has no record.
  *
  * Contract leaf (dep-check `contract-leaf`): no runtime import of another
- * core module; type-only imports are free.
+ * core module except another declared leaf (auth/privileged.ts); type-only
+ * imports are free.
  */
+import { isHighRiskPermission, isHighRiskTool } from '../auth/privileged.js';
 import type { ConfigField, ConfigValue, ConfigValues } from '../config/schema.js';
 import type { AuraErrorBody, ErrorCategory } from '../errors/contracts.js';
 import type {
@@ -386,12 +388,20 @@ export interface SetupApplyPayload {
 /**
  * The class of an `app.setup.apply` request: the strictest contained part.
  * Forced (and the handler asks `fresh`) with the Private Home, a home
- * sidecar or root; deferrable otherwise. Derived from the server-built
- * payload, never chosen by the requester.
+ * sidecar or root, and with every item installing the app or an admin grant
+ * would ask the password for (D139: a profile never lowers that level;
+ * the one list is auth/privileged.ts): a high-risk tool (docker, `*`, `#`),
+ * a high-risk permission (install-risk or GrantStore-privileged) or any
+ * Context key. The same holds when an approval grants a revoked item again
+ * (D15b `--resume`: the revoked items are in the payload's `adds`).
+ * Deferrable otherwise. Derived from the server-built payload, never chosen
+ * by the requester.
  */
 export function setupApplyClass(payload: unknown): 'forced' | 'deferrable' {
   const adds = (payload && typeof payload === 'object' ? (payload as { adds?: Partial<SetupApplyPayload['adds']> }).adds : undefined) ?? {};
-  const forced = adds.homePrivate === true || (Array.isArray(adds.homePrivateSidecars) && adds.homePrivateSidecars.length > 0) || adds.runAsRoot === true;
+  const some = (v: unknown, risky: (s: string) => boolean): boolean => Array.isArray(v) && v.some((x) => typeof x !== 'string' || risky(x));
+  const forced = adds.homePrivate === true || (Array.isArray(adds.homePrivateSidecars) && adds.homePrivateSidecars.length > 0) || adds.runAsRoot === true
+    || some(adds.tools, isHighRiskTool) || some(adds.permissions, isHighRiskPermission) || (Array.isArray(adds.context) && adds.context.length > 0);
   return forced ? 'forced' : 'deferrable';
 }
 
