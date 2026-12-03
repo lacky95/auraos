@@ -826,3 +826,31 @@ test('O3: the installation-scoped names of names.ts equal the resolver\'s physic
     assert.throws(() => names.sharedNetworkName(bad)); assert.throws(() => names.composeProjectName(bad)); assert.throws(() => names.imageRepository(bad, 'shell'));
   }
 });
+
+import { parse as parseYaml } from 'yaml';
+test('O3: every resource of the Developer docker-compose.yml is owned (labels), no service on the unlabelled default network; a fresh install has no scope collision', () => {
+  // R4 RC4 L4 rehearsal (e2e d121-inventory-dry-run): the build-only aura-base service was unlabelled, so compose's
+  // aura-<scope>-aura-base-1 (and its aura-<scope>_default network) were ambiguous under the installation's own scope.
+  const ROOT = new URL('../../../', import.meta.url).pathname;
+  const env = (s) => s.replace(/\$\{AURA_SYSTEM_ID(?::\?[^}]*)?\}/g, OWN);
+  const compose = parseYaml(env(readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8')));
+  const labelsOf = (x) => Object.fromEntries(Object.entries(x?.labels ?? {}).map(([k, v]) => [k, String(v)]));
+  const groups = [['service', compose.services], ['network', compose.networks], ['volume', compose.volumes]];
+  for (const [group, entries] of groups) {
+    for (const [name, def] of Object.entries(entries ?? {})) {
+      assert.equal(classifyOwnership(labelsOf(def), OWN).class, 'owned', `${group} ${name}: labelled as this installation's`);
+      if (group === 'service') assert.ok(def.network_mode === 'none' || Object.keys(def.networks ?? {}).length > 0, `service ${name}: a named network or none, never compose's default`);
+    }
+  }
+  // The resolver over a fresh install: the exited aura-base container carries the compose labels → no collision.
+  const d = daemon();
+  const base = compose.services['aura-base'];
+  const baseName = `aura-${deriveScope(OWN)}-aura-base-1`;
+  d.containers.push({ Id: 'ab'.repeat(32), Name: `/${baseName}`, Config: { Labels: { ...labelsOf(base), 'com.docker.compose.service': 'aura-base' } },
+    State: { Status: 'exited' }, Mounts: [], NetworkSettings: { Networks: { none: {} } } });
+  const { res } = resolverOn(d);
+  assert.deepEqual(res.collisions().filter((c) => c.resource.name.includes('aura-base')), []);
+  // ...and unlabelled (the defect) it is one.
+  d.containers.at(-1).Config.Labels = { 'com.docker.compose.service': 'aura-base' };
+  assert.ok(resolverOn(d).res.collisions().some((c) => c.resource.name === baseName));
+});

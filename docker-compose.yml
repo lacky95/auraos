@@ -22,6 +22,17 @@ services:
     pull_policy: build
     command: ["true"]
     restart: "no"
+    # D121 O3: compose names this container aura-<scope>-aura-base-1, so it carries the installation's labels like
+    # every other resource here; unlabelled it is an ambiguous resource under the installation's own physical scope
+    # (a scope collision: `aura runtime adopt` refuses every item). It needs no network: without one compose
+    # creates no unlabelled aura-<scope>_default network for it.
+    network_mode: none
+    labels:
+      aura.system-id: ${AURA_SYSTEM_ID:?run make up (it writes .env with the installation identity)}
+      aura.managed-by: auraos
+      aura.kind: builder
+      aura.logical: aura-base
+      aura.contract: "1"
 
   aura-os:
     build:
