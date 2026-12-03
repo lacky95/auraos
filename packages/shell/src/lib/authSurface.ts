@@ -771,6 +771,8 @@ export async function authWhoami(ctx: AuthContext, deps: AuthSurfaceDeps = defau
 
 export interface AuthPageHeaders { nonce: string; headers: Record<string, string> }
 
+export interface AuthPageOptions { probeOrigin?: string | null }
+
 /** An exact `http(s)://host[:port]` origin, nothing else (no path, wildcard or keyword). */
 const PROBE_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
 
@@ -780,9 +782,10 @@ const PROBE_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
  * the sign-in page's setup bar may reach, its App Hosts address probe
  * (signInBar.ts); anything that is not an exact http(s) origin is ignored.
  */
-export function authPageHeaders(opts: { probeOrigin?: string | null } = {}): AuthPageHeaders {
+export function authPageHeaders(opts?: AuthPageOptions): AuthPageHeaders {
   const nonce = randomBytes(16).toString('base64');
-  const probe = opts.probeOrigin && PROBE_ORIGIN_RE.test(opts.probeOrigin) ? ` ${opts.probeOrigin}` : '';
+  const origin = opts?.probeOrigin;
+  const probe = origin && PROBE_ORIGIN_RE.test(origin) ? ` ${origin}` : '';
   return {
     nonce,
     headers: {

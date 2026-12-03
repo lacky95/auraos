@@ -35,14 +35,20 @@
       "within": "export function authPageHeaders(",
       "require": [
         "`default-src 'none'`", "`script-src 'nonce-${nonce}'`", "`base-uri 'none'`", "`form-action 'none'`",
-        "`frame-ancestors 'none'`", "'X-Frame-Options': 'DENY'", "'Cross-Origin-Opener-Policy': 'same-origin'"
+        "`frame-ancestors 'none'`", "'X-Frame-Options': 'DENY'", "'Cross-Origin-Opener-Policy': 'same-origin'",
+        "`connect-src 'self'${probe}`", "origin && PROBE_ORIGIN_RE.test(origin) ? ` ${origin}` : ''"
       ],
       "forbid": ["unsafe-inline", "unsafe-eval", "*"]
     },
     {
       "id": "auth-pages-send-headers",
-      "files": ["packages/shell/src/desktop-pages/login.astro", "packages/shell/src/desktop-pages/setup.astro"],
+      "files": ["packages/shell/src/desktop-pages/setup.astro"],
       "require": ["authPageHeaders()"]
+    },
+    {
+      "id": "login-page-send-headers",
+      "file": "packages/shell/src/desktop-pages/login.astro",
+      "require": ["authPageHeaders({ probeOrigin: bar.probeOrigin })"]
     },
     {
       "id": "session-cookie-flags",
