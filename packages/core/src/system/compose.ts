@@ -448,7 +448,10 @@ async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | n
     runtimeFeatures(id) {
       try {
         if (!mgr.runtimes.get(id) || (record && !mgr.runtimes.isEnabled(id, record))) return null;
-        return Object.fromEntries(mgr.runtimes.featuresOf(id, record).map((f) => [f.id, f.support]));
+        // D114 A3: the full feature (support and constraints), so a scoped constraint
+        // (`resources.limits` `instances: 'unsupported'`) refuses instead of reading as met.
+        return Object.fromEntries(mgr.runtimes.featuresOf(id, record)
+          .map((f) => [f.id, { support: f.support, ...(f.constraints ? { constraints: { ...f.constraints } } : {}) }]));
       } catch { return null; }
     },
     defaultRuntime: () => record?.default ?? 'container',

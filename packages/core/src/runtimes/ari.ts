@@ -869,16 +869,29 @@ export interface ResourceLimits {
 export const RESOURCE_LIMIT_KEYS = Object.freeze(['cpus', 'memoryBytes', 'pids'] as const);
 
 /**
- * The parts of `limits` a runtime does NOT enforce, by its `resources.limits`
- * feature: the feature itself unsupported, or a requested limit whose
- * constraint is not `supported` (conditional counts as not enforced).
+ * The workload a limit is for (D114 A3, G2): `build` (build, provision and
+ * check workloads) or `instance` (an app instance). A runtime declares an
+ * unsupported scope in the feature's constraints (`instances: 'unsupported'`);
+ * an absent scope constraint counts as `supported`, like the per-key ones.
+ */
+export type ResourceLimitScope = 'build' | 'instance';
+export const RESOURCE_LIMITS_FEATURE = 'resources.limits';
+/** The `resources.limits` constraint that says whether app instances are limited (D114 A3). */
+export const INSTANCE_LIMITS_CONSTRAINT = 'instances';
+
+/**
+ * The parts of `limits` a runtime does NOT enforce for a workload of `scope`,
+ * by its `resources.limits` feature: the feature itself unsupported, the scope
+ * not supported (`instance`: constraint `instances`), or a requested limit
+ * whose constraint is not `supported` (conditional counts as not enforced).
  * Named `resources.limits.<key>`. Requested limits are mandatory (D106):
  * any part missing refuses the whole workload; partial enforcement is a refusal.
  */
-export function unenforcedLimits(features: readonly RuntimeFeature[], limits: ResourceLimits): string[] {
-  const f = features.find((x) => x.id === 'resources.limits');
+export function unenforcedLimits(features: readonly RuntimeFeature[], limits: ResourceLimits, scope: ResourceLimitScope = 'build'): string[] {
+  const f = features.find((x) => x.id === RESOURCE_LIMITS_FEATURE);
+  const scoped = scope !== 'instance' || (f?.constraints?.[INSTANCE_LIMITS_CONSTRAINT] ?? 'supported') === 'supported';
   return RESOURCE_LIMIT_KEYS.filter((k) => limits[k] !== undefined
-    && (f?.support !== 'supported' || (f.constraints?.[k] ?? 'supported') !== 'supported')).map((k) => `resources.limits.${k}`);
+    && (f?.support !== 'supported' || !scoped || (f.constraints?.[k] ?? 'supported') !== 'supported')).map((k) => `resources.limits.${k}`);
 }
 
 /** The network isolation a workload may require (D107): its instance's own network only. */

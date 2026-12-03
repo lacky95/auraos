@@ -207,8 +207,12 @@ export interface Resolution {
  * state, so `resolveEffective()` stays pure and testable.
  */
 export interface ResolverPorts {
-  /** The ARI features of a runtime id (`support` per feature id); null when the runtime is unknown or disabled. */
-  runtimeFeatures(runtimeId: string): Readonly<Record<string, 'supported' | 'conditional' | 'unsupported'>> | null;
+  /**
+   * The ARI features of a runtime id, per feature id; null when the runtime is unknown or disabled.
+   * The composition passes each full feature (support and constraints, D114 A3) so a scoped
+   * constraint (`resources.limits` `instances`) is evaluated; a bare support value has no constraint.
+   */
+  runtimeFeatures(runtimeId: string): Readonly<Record<string, ResolverFeature>> | null;
   /** The default runtime id (Runtime Settings) for an app that names none. */
   defaultRuntime(): string;
   /** Does a counting grant authorize this request for the installation (and user)? */
@@ -218,6 +222,10 @@ export interface ResolverPorts {
   /** A D64 policy value (`app-private-home`, `app-root-execution`, …). */
   policy(optionId: string): string | boolean | null;
 }
+
+/** One ARI feature as the resolver reads it: its support, or the feature with its constraints (ari.ts `RuntimeFeature`). */
+export type ResolverFeature = 'supported' | 'conditional' | 'unsupported'
+  | { support: 'supported' | 'conditional' | 'unsupported'; constraints?: Readonly<Record<string, string | number | boolean>> };
 
 /** A privileged request the resolver asks `isAuthorized` about. */
 export type AuthorizationRequest =
