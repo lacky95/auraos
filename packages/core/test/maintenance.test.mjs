@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInstanceUpdate, UPDATE_HOOK_TIMEOUT_MS } from '../dist/app-manager/instanceUpdate.js';
 import { callMaintenanceHook } from '../dist/app-manager/lifecycleClient.js';
+import { lifecyclePath } from '../dist/types/manifest.js';
 import { newLifecycleToken } from '../dist/app-manager/lifecycleGate.js';
 import { ProotRunner } from '../dist/app-manager/ProotRunner.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -148,8 +149,9 @@ async function server(handler) {
 test('callMaintenanceHook: JSON answer; 404 → null; non-2xx and timeout throw; token and x-aura-maintenance sent', async () => {
   const s = await server((req, res) => {
     if (req.url.endsWith('/onUpdate')) { res.end('{"migrated":2}'); return; }
-    if (req.url.endsWith('/onSetup')) { res.statusCode = 404; res.end(); return; }
-    if (req.url.endsWith('/onValidate')) { res.statusCode = 500; res.end('{"ok":false,"error":"bad"}'); return; }
+    // The D108 hooks at the routes the app contract publishes (app-sdk setup.ts), not under their hook names.
+    if (req.url === '/api/lifecycle/setup') { res.statusCode = 404; res.end(); return; }
+    if (req.url === '/api/lifecycle/validate') { res.statusCode = 500; res.end('{"ok":false,"error":"bad"}'); return; }
     // onMigrateConfig: never answers in time
   });
   const dest = { host: '127.0.0.1', port: s.port, token: 'tok', unbound: () => null };
@@ -228,4 +230,20 @@ test('startMaintenance: setup runs with the engine (7c INT; an unknown app is no
   assert.deepEqual([reserved.ok, reserved.error.error, reserved.error.category], [false, 'maintenance-unavailable', 'unsupported-operation']);
   const unknown = await mgr.startMaintenance('org.mt.none', { reason: 'update' });
   assert.deepEqual([unknown.ok, unknown.error.error, unknown.error.category], [false, 'not-found', 'not-found']);
+});
+
+// R4 RC5 L4 (d108/fail-closed and the other hook rows): the kernel called /api/lifecycle/onSetup while the app
+// contract (app-sdk setup.ts, docs "App setup and profiles") serves /api/lifecycle/setup: every SDK app answered
+// 404, read as "serves no onSetup", and never became ready.
+test('callMaintenanceHook: the D108 setup hooks go to their published routes (SETUP_HOOKS), onUpdate under its name', async () => {
+  const s = await server((req, res) => res.end('{"ok":true}'));
+  const dest = { host: '127.0.0.1', port: s.port, token: 'tok', unbound: () => null };
+  try {
+    for (const hook of ['onSetup', 'onValidate', 'onMigrateConfig', 'onUpdate']) {
+      await callMaintenanceHook(TRAITS, 'a-1', dest, hook, {}, { timeoutMs: 2000, reason: 'setup' });
+    }
+    assert.deepEqual(s.seen.map((x) => x.url),
+      ['/api/lifecycle/setup', '/api/lifecycle/validate', '/api/lifecycle/migrate-config', '/api/lifecycle/onUpdate']);
+    assert.equal(lifecyclePath('health'), '/api/lifecycle/health', 'the other lifecycle routes are unchanged');
+  } finally { await s.close(); }
 });

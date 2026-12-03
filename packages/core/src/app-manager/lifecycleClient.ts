@@ -19,6 +19,7 @@
  * app-manager at runtime, D97, and the gate helpers live here).
  */
 import { lifecyclePath } from '../types/manifest.js';
+import { SETUP_HOOKS } from '../setup/contracts.js';
 import {
   classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, type HealthIdentityClass,
 } from './lifecycleGate.js';
@@ -116,6 +117,14 @@ export async function callOptionalHook(
 }
 
 /**
+ * Where a maintenance hook is served: the D108 setup hooks at the routes their contract publishes
+ * (setup/contracts.ts `SETUP_HOOKS`, the app-sdk handlers), every other one under its own name (`onUpdate`).
+ */
+const MAINTENANCE_ROUTES: Readonly<Record<string, string>> = Object.freeze({
+  onSetup: SETUP_HOOKS.setup, onValidate: SETUP_HOOKS.validate, onMigrateConfig: SETUP_HOOKS.migrateConfig,
+});
+
+/**
  * A maintenance hook (D108 A3, stream M: `onUpdate`; 7c: `onSetup`, ...),
  * called inside a maintenance start with its own timeout and the reason in
  * `x-aura-maintenance`. Optional like every maintenance hook: an app that
@@ -130,7 +139,7 @@ export async function callMaintenanceHook(
   if (!dest) throw new Error(`${traits.name} ${instanceId} is not running; ${hook} not sent`);
   const why = dest.unbound();
   if (why) throw new Error(`${traits.name} ${instanceId}: ${why}; ${hook} not sent`);
-  const res = await fetch(lifecycleUrl(dest.host, dest.port, hook), {
+  const res = await fetch(lifecycleUrl(dest.host, dest.port, MAINTENANCE_ROUTES[hook] ?? hook), {
     method: 'POST',
     headers: lifecycleHeaders(dest.token, { 'Content-Type': 'application/json', 'x-aura-maintenance': opts.reason }),
     body: JSON.stringify(body ?? {}),
