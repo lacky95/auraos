@@ -49,7 +49,8 @@
  *     the activity's native area for occlusion (scene.ts: Shell UI above the
  *     activity is patched over its dialogs; overlays stay above popups, slot
  *     chrome does not cut them); discovery also samples them. The modal
- *     state goes to `host.modalChanged` (frame hint);
+ *     state is kept only here (`isModal`); `host.modalChanged` says it
+ *     changed, and the frame hint follows it (`applyModalHint`);
  *   - `requestClose(id)`: a user close of a native activity asks the app
  *     (`presentation.close`) and keeps the activity until `unmapped`, so a
  *     confirmation the app shows stays visible in it;
@@ -113,7 +114,7 @@ export interface NativePresentationHost {
   openWindowActivity?(ownerId: string, title: string, opener?: string): Promise<string | null>;
 
   // ---- ADI 4 hierarchy (optional) ----
-  /** A modal dialog started (true) or stopped (false) blocking the activity. */
+  /** A modal dialog started (true) or stopped (false) blocking the activity; `isModal(id)` already says so. */
   modalChanged?(id: string, modal: boolean): void;
 }
 
@@ -173,6 +174,25 @@ export const SLOT_SELECTOR = '#dynamic-layout > .app-slot[data-view-id]';
 export const RUNTIME_START_MS = 25_000;
 
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
+
+/**
+ * The modal hint on a native activity's frame (ADI 4 hierarchy):
+ * `data-native-modal` on the slot (dimmed chrome) and the close button titled
+ * "asks the application"; its title is restored when the modal state ends.
+ * `modal` is `NativePresentation.isModal(id)`, the only modal state.
+ */
+export function applyModalHint(slot: HTMLElement, modal: boolean): void {
+  slot.toggleAttribute('data-native-modal', modal);
+  const close = slot.querySelector<HTMLButtonElement>('.slot-close-btn');
+  if (!close) return;
+  if (modal) {
+    if (close.dataset['titleBeforeModal'] === undefined) close.dataset['titleBeforeModal'] = close.title;
+    close.title = 'The application is asking something: close asks the application';
+  } else if (close.dataset['titleBeforeModal'] !== undefined) {
+    close.title = close.dataset['titleBeforeModal']!;
+    delete close.dataset['titleBeforeModal'];
+  }
+}
 
 export function startNativePresentation(
   target: string, host: NativePresentationHost, launch: DevLaunch | null, env: OcclusionEnv = browserEnv(),

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dom, resetDom } from './dom.ts';
 
-const { startNativePresentation, REPLAY_SETTLE_MS } = await import('../src/lib/presentation/nativePresentation.ts');
+const { startNativePresentation, applyModalHint, REPLAY_SETTLE_MS } = await import('../src/lib/presentation/nativePresentation.ts');
 type Env = import('../src/lib/presentation/occlusion.ts').OcclusionEnv;
 type R = { x: number; y: number; width: number; height: number };
 type Scene = { surfaces: Array<{ id: string; rect: R; clip?: R; z: number; visible: boolean }>; patches: Array<{ rect: R; z: number }> };
@@ -286,6 +286,14 @@ test('ADI 4 hierarchy: child-surfaces drive the modal hint and the native area; 
   f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: true, surfaces: [dialog] });   // unchanged: no second hint
   assert.deepEqual(f.log.filter((e) => e[0] === 'modal'), [['modal', 'a#1', true]]);
   assert.equal(f.p.isModal('a#1'), true);
+  // The frame hint follows isModal (the only modal state).
+  const slot = dom.document.createElement('div') as unknown as HTMLElement;
+  slot.innerHTML = '<button class="slot-close-btn" title="Close"></button>';
+  const closeBtn = slot.querySelector('button')!;
+  applyModalHint(slot, f.p.isModal('a#1'));
+  assert.equal(slot.hasAttribute('data-native-modal'), true);
+  assert.match(closeBtn.title, /asks the application/);
+  applyModalHint(slot, f.p.isModal('a#1'));   // re-render: the original title is kept
   // A user close asks the app and keeps the activity (no `ended` until unmapped).
   assert.equal(f.p.requestClose('a#1'), true);
   await tick();
@@ -296,6 +304,9 @@ test('ADI 4 hierarchy: child-surfaces drive the modal hint and the native area; 
   f.host.emit({ type: 'child-surfaces', id: 'a#1', modal: false, surfaces: [] });
   assert.deepEqual(f.log.filter((e) => e[0] === 'modal').at(-1), ['modal', 'a#1', false]);
   assert.equal(f.p.closeRequested('a#1'), false);
+  applyModalHint(slot, f.p.isModal('a#1'));
+  assert.equal(slot.hasAttribute('data-native-modal'), false);
+  assert.equal(closeBtn.title, 'Close', 'the title before the modal state is restored');
   assert.equal(f.p.requestClose('a#9'), false, 'not mapped: the caller closes it itself');
   // opener on window-opened
   f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w5', title: 'New', appHint: '', opener: 'a#1' });

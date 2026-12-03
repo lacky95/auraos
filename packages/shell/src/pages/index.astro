@@ -315,7 +315,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { openExternalTab } from '../lib/externalTab.ts';
   import { afterUserClose } from '../lib/lastWindowDialog.ts';
   import * as nativeConnectors from '../lib/nativeConnectors.ts';
-  import { startNativePresentation, type NativePresentation, type NativeSizeHints, type NativeWindowRequest } from '../lib/presentation/nativePresentation.ts';
+  import { startNativePresentation, applyModalHint, type NativePresentation, type NativeSizeHints, type NativeWindowRequest } from '../lib/presentation/nativePresentation.ts';
   import { devLauncher } from '../lib/presentation/devLauncher.ts';
   import { selectionFromDocument, startNativeAppearance } from '../lib/nativeAppearance.ts';
 
@@ -1482,27 +1482,15 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   let nativePresentation: NativePresentation | null = null;
   /** The provider declared ADI 3 native windows (close asks the app, see userCloseView_). */
   let nativeWindows = false;
-  /** ADI 4 hierarchy: activity ids a modal dialog blocks (frame hint, data-native-modal). */
-  const nativeModal = new Set<string>();
   /** ADI 4 hierarchy: activity id of a window's own activity → the activity it was opened from (placement hint). */
   const nativeOpener = new Map<string, string>();
   function openerViewOf(v: AppView): string | undefined {
     const opener = v.activityId ? nativeOpener.get(v.activityId) : undefined;
     return opener ? viewOfActivity(opener)?.viewId : undefined;
   }
-  /** The modal hint on a native activity's frame: dimmed title bar, close asks the app. */
+  /** The modal hint on a native activity's frame; the modal state lives only in nativePresentation (isModal). */
   function applyNativeModal(slot: HTMLElement, activityId: string): void {
-    const modal = nativeModal.has(activityId);
-    slot.toggleAttribute('data-native-modal', modal);
-    const close = slot.querySelector<HTMLButtonElement>('.slot-close-btn');
-    if (!close) return;
-    if (modal) {
-      if (close.dataset['titleBeforeModal'] === undefined) close.dataset['titleBeforeModal'] = close.title;
-      close.title = 'The application is asking something: close asks the application';
-    } else if (close.dataset['titleBeforeModal'] !== undefined) {
-      close.title = close.dataset['titleBeforeModal']!;
-      delete close.dataset['titleBeforeModal'];
-    }
+    applyModalHint(slot, nativePresentation?.isModal(activityId) ?? false);
   }
   /**
    * A USER close (title bar, a layout's close control). A native window
@@ -1676,7 +1664,6 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       // path (kernel closeActivity, D101). A window the user closed natively
       // counts as a user close.
       ended: (id, reason) => {
-        nativeModal.delete(id);
         nativeOpener.delete(id);
         const v = viewOfActivity(id);
         if (v) closeView_(v.viewId, { user: reason === 'closed' });
@@ -1707,8 +1694,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         return id;
       },
       // ---- ADI 4 hierarchy (only called when the provider declares presentation.hierarchy) ----
-      modalChanged: (id, modal) => {
-        if (modal) nativeModal.add(id); else nativeModal.delete(id);
+      modalChanged: (id) => {
         const slot = dynamicLayout.querySelector<HTMLElement>(`:scope > .app-slot[data-activity-id="${CSS.escape(id)}"]`);
         if (slot) applyNativeModal(slot, id);
       },
