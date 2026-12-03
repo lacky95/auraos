@@ -285,6 +285,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { osEvents } from '../lib/osEvents.ts';
   import { registerUiCommand, registerSnapshotPart, invokeLocal, startUiCommandListener } from '../lib/uiCommands.ts';
   import { markLaunchedHere } from '../lib/launchOrigin.ts';
+  import { launchActivity, errorOf } from '../lib/launchFlow.ts';
   import { beginWindowDrag, handOffActivityDrag, registerDropTarget, setLayoutDragPolicy, getLayoutDragPolicy } from '../lib/windowDrag.ts';
   import { dragPolicyFor } from '../lib/layoutDragPolicies.ts';
   import { shellLayoutFor } from '../lib/layout/registry.ts';
@@ -1958,8 +1959,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
 
       // Activities not supported → original 1:1 instance/view behavior
       if (manifest.activityMode === 'none') {
-        const res = await fetch(`/api/apps/${appId}/start`, { method: 'POST' });
-        if (!res.ok) { console.error(`Failed to start ${appId}`); pending.drop(); return; }
+        // `notify=refusal`: a refused start shows a toast with the reason (lib/startRefusal.ts).
+        const res = await fetch(`/api/apps/${encodeURIComponent(appId)}/start?notify=refusal`, { method: 'POST' });
+        if (!res.ok) { console.warn(`[shell] ${appId} did not start: ${(await errorOf(res)).message}`); pending.drop(); return; }
         const { instanceId, instance } = await res.json();
 
         // If a view for this instance is already open, drop the placeholder and focus it.
@@ -1989,62 +1991,51 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         return;
       }
 
-      // activityMode='multi' branch
+      // activityMode='multi' branch (lib/launchFlow.ts): reuse a live instance
+      // or start one; a window exists only after its instance started. A
+      // refused start drops the placeholder, and its toast says why.
       const wantNewInstance =
         manifest.instanceMode === 'multi' && manifest.defaultLaunch === 'new-instance';
-
-      let targetInstanceId: string | null = null;
-      let targetInstanceState = 'creating';
-
-      if (!wantNewInstance) {
-        const apps = await (await fetch('/api/apps')).json() as Array<{ manifest: { id: string }; instances: Array<{ instanceId: string; state: string; inPool?: boolean }> }>;
-        // Skip warm-pool members — opening an activity directly on them
-        // would bypass claimFromPool and leave the AppManager thinking the
-        // instance is still idle. The fall-through below calls /start which
-        // does claim properly.
-        const inst = apps.find((a) => a.manifest.id === appId)?.instances?.find((i) => !i.inPool);
-        if (inst) { targetInstanceId = inst.instanceId; targetInstanceState = inst.state; }
-      }
-
-      if (!targetInstanceId) {
-        const res = await fetch(`/api/apps/${appId}/start`, { method: 'POST' });
-        if (!res.ok) { console.error(`Failed to start ${appId}`); pending.drop(); return; }
-        const { instanceId, instance } = await res.json();
-        targetInstanceId = instanceId;
-        targetInstanceState = instance?.state ?? 'creating';
-      }
-      // The start response is untyped JSON: if it came back without an
-      // instanceId we would otherwise carry a null through the activity call
-      // and build a view pointing at "null".
-      if (!targetInstanceId) {
-        console.error(`No instance id for ${appId} — cannot open an activity`);
+      type OpenedActivity = { path: string; title?: string; minimizable?: boolean };
+      const outcome = await launchActivity<OpenedActivity>(wantNewInstance, {
+        instances: async () => {
+          const apps = await (await fetch('/api/apps')).json() as Array<{ manifest: { id: string }; instances: Array<{ instanceId: string; state: string; inPool?: boolean }> }>;
+          return apps.find((a) => a.manifest.id === appId)?.instances ?? [];
+        },
+        start: async () => {
+          const res = await fetch(`/api/apps/${encodeURIComponent(appId)}/start?notify=refusal`, { method: 'POST' });
+          if (!res.ok) return { ok: false, ...(await errorOf(res)) };
+          const { instanceId, instance } = await res.json() as { instanceId?: string; instance?: { state?: string } };
+          return { ok: true, instanceId: instanceId ?? '', state: instance?.state ?? 'creating' };
+        },
+        openActivity: async (instanceId) => {
+          markActivityOpenStart(appId);
+          try {
+            const actRes = await fetch(`/api/instances/${encodeURIComponent(instanceId)}/activities`, { method: 'POST' });
+            if (!actRes.ok) return { ok: false, ...(await errorOf(actRes)) };
+            const { activityId, activity } = await actRes.json() as { activityId: string; activity: OpenedActivity };
+            return { ok: true, activityId, activity };
+          } finally {
+            markActivityOpenEnd(appId);
+          }
+        },
+      });
+      if (!outcome.ok) {
+        console.warn(`[shell] ${appId}: ${outcome.stage === 'start' ? 'did not start' : 'opened no window'}: ${outcome.message}`);
         pending.drop();
         return;
       }
-
-      // Open the activity, replacing the placeholder with the real activity view.
-      markActivityOpenStart(appId);
-      try {
-        const actRes = await fetch(`/api/instances/${encodeURIComponent(targetInstanceId)}/activities`, { method: 'POST' });
-        if (!actRes.ok) {
-          console.error(`Failed to open activity on ${targetInstanceId}`, await actRes.text());
-          pending.drop();
-          return;
-        }
-        const { activityId, activity } = await actRes.json() as { activityId: string; activity: { path: string; title?: string; minimizable?: boolean } };
-        // Activity must declare itself minimizable AND parent app must be a
-        // background service — the OS already enforces the second condition
-        // server-side (openActivity strips minimizable=true when the app
-        // isn't backgroundable), but we mirror the check here so the chrome
-        // matches the server's view either way.
-        const minimizable = !!activity.minimizable && !!manifest.backgroundService;
-        const real = buildView(appId, activity.title ?? manifest.name, targetInstanceId, activityId, activity.path ?? '/', targetInstanceState, minimizable);
-        pendingAutoFocusViewIds.add(real.viewId);
-        markLaunchedHere(real.viewId);
-        pending.replaceWith(real);
-      } finally {
-        markActivityOpenEnd(appId);
-      }
+      const { activity } = outcome;
+      // Activity must declare itself minimizable AND parent app must be a
+      // background service — the OS already enforces the second condition
+      // server-side (openActivity strips minimizable=true when the app
+      // isn't backgroundable), but we mirror the check here so the chrome
+      // matches the server's view either way.
+      const minimizable = !!activity.minimizable && !!manifest.backgroundService;
+      const real = buildView(appId, activity.title ?? manifest.name, outcome.instanceId, outcome.activityId, activity.path ?? '/', outcome.instanceState, minimizable);
+      pendingAutoFocusViewIds.add(real.viewId);
+      markLaunchedHere(real.viewId);
+      pending.replaceWith(real);
     } catch (err) {
       console.error('[shell] launch failed', err);
       pending.drop();

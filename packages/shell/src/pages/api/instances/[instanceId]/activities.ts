@@ -91,6 +91,11 @@ export const POST: APIRoute = async ({ params, request }) => {
     return jsonResponse({ activityId: activity.activityId, activity });
   } catch (err) {
     const msg = String(err);
+    // The instance's start was refused or failed, or it is going away
+    // (AppManager.openActivity): no activity; the caller starts the app again.
+    if ((err as { code?: unknown })?.code === 'instance-not-running') {
+      return errorResponse(409, { error: 'instance-not-running', category: 'conflict', message: (err as Error).message, target: inst.appId });
+    }
     if (flight && /system\.overlay/.test(msg)) return errorResponse(msg, 403);
     if (flight && /flight limit/.test(msg)) return errorResponse(msg, 409);
     return errorResponse(msg, 500);

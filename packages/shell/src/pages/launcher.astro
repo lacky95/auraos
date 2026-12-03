@@ -14,7 +14,8 @@ const apps = getAppManager().getManifests();
 
 <script>
   window.auraLaunchApp = async (appId: string) => {
-    await fetch(`/api/apps/${appId}/start`, { method: 'POST' });
+    // A refusal shows its toast on the desktop (lib/startRefusal.ts).
+    await fetch(`/api/apps/${encodeURIComponent(appId)}/start?notify=refusal`, { method: 'POST' });
     window.location.href = '/';
   };
 </script>
