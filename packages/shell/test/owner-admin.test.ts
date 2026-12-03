@@ -176,7 +176,10 @@ test('levels (D9): password for privileged grants, Docker or every tool, privile
   assert.equal(manifestEditLevel({ action: 'set-tools', tools: ['git'] }), 'session');
   assert.equal(manifestEditLevel({ action: 'add-permission', permission: 'sidecars.privileged' }), 'fresh');
   assert.equal(manifestEditLevel({ action: 'add-permission', permission: 'terminal.embed' }), 'fresh');
-  assert.equal(manifestEditLevel({ action: 'add-permission', permission: 'apps.mount' }), 'session');
+  // D139 (G-A): apps.mount is high-risk at install, so an admin edit adding it asks the password too.
+  assert.equal(manifestEditLevel({ action: 'add-permission', permission: 'apps.mount' }), 'fresh');
+  assert.equal(manifestEditLevel({ action: 'add-permission', permission: 'network.internet' }), 'session');
+  assert.equal(manifestEditLevel({ action: 'add-tool', tool: '#' }), 'fresh');
   assert.equal(manifestEditLevel({ action: 'remove-tool', tool: 'docker' }), 'session');
   assert.equal(manifestEditLevel({ action: 'remove-permission', permission: 'sidecars.privileged' }), 'session');
 });
