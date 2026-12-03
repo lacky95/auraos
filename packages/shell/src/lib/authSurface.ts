@@ -20,7 +20,7 @@ import type {
 } from '@aura/core';
 import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { authenticate } from './auth.js';
-import type { CallerPrincipal } from './access/identify.js';
+import { bearerToken, type CallerPrincipal } from './access/identify.js';
 import { isTrustedProxy } from '../../server/host-policy.mjs';
 import { membersAllowed } from '../../server/access-mode.mjs';
 
@@ -613,7 +613,7 @@ export async function authRenameUsername(ctx: AuthContext, deps: AuthSurfaceDeps
     if (!result.ok) return result.reason === 'invalid' || result.reason === 'rate-limited' || result.reason === 'conflict' ? credentialRefused(result.reason) : json({ error: result.reason }, 404);
     return json({ ok: true, username: result.user.username, changed: result.changed });
   };
-  if (/^bearer\s/i.test(ctx.request.headers.get('authorization') ?? '')) {
+  if (bearerToken(ctx.request) !== null) {
     const p = await authenticate(ctx.request);
     if (p instanceof Response) return p;
     const userId = await terminalUser(p);
