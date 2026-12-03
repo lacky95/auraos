@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { getAppManager } from '@aura/core';
-import type { FlightState } from '@aura/core';
+import { ACTIVITY_PRESENTS, type ActivityPresents, type FlightState } from '@aura/core';
 import { loadFlightMemory, rememberedFlight } from '../../../../lib/flight/memory.js';
 import { jsonResponse, errorResponse } from '../../../../lib/appResponse.js';
 import { bumpMru } from '../../../../lib/appMru.js';
@@ -43,14 +43,18 @@ export const POST: APIRoute = async ({ params, request }) => {
     }, 409);
   }
 
-  // Body shape: `{ data?, stackParent? }`. Tolerate the legacy form where the
+  // Body shape: `{ data?, stackParent?, presents? }`. Tolerate the legacy form where the
   // whole body IS the data bag — only treat top-level `data`/`stackParent`
   // keys specially when both shapes coexist, callers can be on either side
   // during the rollout.
   const body = await request.json().catch(() => undefined) as
-    | (Record<string, unknown> & { data?: Record<string, unknown>; stackParent?: string; presentation?: string; flight?: Partial<FlightState>; path?: string; title?: string })
+    | (Record<string, unknown> & { data?: Record<string, unknown>; stackParent?: string; presentation?: string; flight?: Partial<FlightState>; path?: string; title?: string; presents?: unknown })
     | undefined;
   const stackParent = typeof body?.stackParent === 'string' ? body.stackParent : undefined;
+  // `presents: 'existing-window'`: the activity is for a window the instance
+  // already has (a native app's own second window); its runtime starts
+  // nothing for it (types/activity.ts ActivityPresents). Unknown values: ignored.
+  const presents = (ACTIVITY_PRESENTS as readonly unknown[]).includes(body?.presents) ? body!.presents as ActivityPresents : undefined;
   // `presentation: 'flight'` opens a free-flight activity (needs system.overlay).
   const flight = body?.presentation === 'flight'
     ? ((body.flight && typeof body.flight === 'object') ? body.flight : {})
@@ -72,14 +76,14 @@ export const POST: APIRoute = async ({ params, request }) => {
   }
   const data = (body && typeof body.data === 'object' && body.data !== null)
     ? body.data
-    : body; // legacy: whole body is the data bag
+    : presents ? undefined : body; // legacy: whole body is the data bag (not when it names `presents`)
   // The verified caller's user (D46): the hook gets it, and a claimed pool member becomes theirs.
   const userId = (await requestUserId(request)) ?? undefined;
   try {
     const activity = await mgr.openActivity(
       instanceId,
       data,
-      { ...(stackParent ? { stackParent } : {}), ...(flight ? { flight } : {}), ...(stackParent || flight) && path ? { path } : {}, ...(userId ? { userId } : {}) },
+      { ...(stackParent ? { stackParent } : {}), ...(flight ? { flight } : {}), ...(stackParent || flight) && path ? { path } : {}, ...(userId ? { userId } : {}), ...(presents ? { presents } : {}) },
     );
     // Opening an activity is a "user is using this app now" signal. Cold
     // launches bump MRU in /api/apps/<id>/start, but reusing an

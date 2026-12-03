@@ -1694,13 +1694,15 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         return { maximized: max, fullscreen: max && maximizedFull };
       },
       // An independent window of a native app becomes a new activity of the
-      // same app instance (the kernel opens it), bound to that window.
+      // same app instance (the kernel opens it), bound to that window. The
+      // activity says it presents an existing window, so the app's runtime
+      // starts nothing for it (no second launch taking the activity id).
       // ADI 4: `opener` (the activity the user worked in) is a placement hint
       // for the Layout Manager (LayoutViewInfo.openerViewId).
       openWindowActivity: async (ownerId, title, opener) => {
         const owner = viewOfActivity(ownerId);
         if (!owner?.instanceId) return null;
-        const id = await openActivityOnInstance(owner.instanceId, owner.appId, title || owner.title, owner.lifecycleState || 'resumed');
+        const id = await openActivityOnInstance(owner.instanceId, owner.appId, title || owner.title, owner.lifecycleState || 'resumed', undefined, { presents: 'existing-window' });
         if (id) { nativeOpener.set(id, opener && viewOfActivity(opener) ? opener : ownerId); renderLayout(); }
         return id;
       },
@@ -2198,15 +2200,19 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     else        pendingActivityOpens.set(appId, n);
   }
 
-  /** Open an explicit activity on an existing instance. Honors the path the app returns from onActivityCreate. Resolves to the new activity id, or null. */
-  async function openActivityOnInstance(instanceId: string, appId: string, name: string, lifecycleState: string, data?: Record<string, unknown>): Promise<string | null> {
+  /**
+   * Open an explicit activity on an existing instance. Honors the path the app returns from onActivityCreate. Resolves to the new activity id, or null.
+   * `presents: 'existing-window'`: the activity is for a window the instance already has (the hook says so; its runtime starts nothing for it).
+   */
+  async function openActivityOnInstance(instanceId: string, appId: string, name: string, lifecycleState: string, data?: Record<string, unknown>, opts?: { presents?: 'existing-window' }): Promise<string | null> {
     const pending = pushPendingView(appId, name);
     markActivityOpenStart(appId);
     try {
+      const body = opts?.presents ? { ...(data ? { data } : {}), presents: opts.presents } : data;
       const res = await fetch(`/api/instances/${encodeURIComponent(instanceId)}/activities`, {
         method:  'POST',
-        headers: data ? { 'Content-Type': 'application/json' } : undefined,
-        body:    data ? JSON.stringify(data) : undefined,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body:    body ? JSON.stringify(body) : undefined,
       });
       if (!res.ok) { console.error(`Failed to open activity on ${instanceId}`, await res.text()); pending.drop(); return null; }
       const { activityId, activity } = await res.json() as { activityId: string; activity: { path: string; title?: string; minimizable?: boolean } };
