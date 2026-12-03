@@ -331,3 +331,37 @@ test('no secret value in the DOM or a request: secrets are vault handles, `ask` 
   assert.deepEqual(opened, ['apr_password']);
   w2.dispose();
 });
+
+test('what the owner typed survives asking for a secret (the redraw keeps it); NEXT sends it', async () => {
+  // R4 RC6 triage (e2e d108/setup-only-flow): the owner typed the host, then pressed ENTER SECRET…; the redraw
+  // rendered the plan's (empty) value again, NEXT answered "host: required" and the setup never got through.
+  const body = windowBody();
+  const fields: FieldView[] = [
+    { name: 'smtpHost', field: { type: 'string', title: 'SMTP host', required: true } },
+    { name: 'password', field: { type: 'secret', title: 'SMTP password', required: true, secret: { source: 'ask' } }, hasSecret: false },
+  ];
+  const api = fakeFetch({
+    [`GET ${BASE}`]: [() => json(state())],
+    [`GET ${BASE}/plan`]: [() => json(plan({ fields }))],
+    [`POST ${BASE}/plan`]: [() => json(plan({ fields }))],
+    [`GET ${BASE}/secrets`]: [() => json([])],
+  });
+  const opened: string[] = [];
+  const w = mountSetupWindow(body, { appId: APP, appName: 'Mailer', launch: null, onReady: () => undefined }, {
+    fetch: api.fetch, openApproval: (id) => opened.push(id), askSecret: async (_app, field) => ({ approvalId: `apr_${field}` }),
+  });
+  await tick();
+  const host = (): HTMLInputElement | null => w.element.querySelector('[data-setting="smtpHost"]');
+  assert.ok(host(), 'the host field');
+  host()!.value = 'smtp.typed.example';
+  click(w.element, 'ask-secret');
+  await tick();
+  assert.deepEqual(opened, ['apr_password']);
+  assert.equal(host()?.value, 'smtp.typed.example', 'the typed value is still there after the redraw');
+  click(w.element, 'next');
+  await tick();
+  const sent = api.calls.filter((c) => c.method === 'POST' && c.url === `${BASE}/plan`);
+  assert.ok(sent.length >= 1);
+  assert.deepEqual((sent.at(-1)!.body as { values?: unknown }).values, { smtpHost: 'smtp.typed.example' });
+  w.dispose();
+});

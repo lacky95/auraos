@@ -171,6 +171,11 @@ export function mountSetupWindow(body: HTMLElement, opts: SetupWindowOptions, de
 
   const draw = (): void => {
     if (disposed) return;
+    // Keep what the owner typed on the values step across the redraw (asking for a secret redraws the view).
+    if (form && model.phase === 'edit' && model.step === 'values' && root.querySelector('[data-wizard-step="values"]')) {
+      model.draft = form.read();
+      model.secrets = { ...model.secrets, ...form.secrets() };
+    }
     form = renderWizard(root, model, {
       onProfile: (id) => { model.profile = id; void replan(); },
       onNext: (input) => void next(input),

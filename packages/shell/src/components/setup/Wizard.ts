@@ -61,6 +61,11 @@ export interface WizardModel {
   /** The review step applies as a repair (`repair-required`). */
   repair: boolean;
   busy: boolean;
+  /**
+   * The plain values typed into the values step that the engine has not seen yet. A redraw (asking for a
+   * secret, a busy state) renders them again instead of the plan's, so typing is never lost.
+   */
+  draft?: Record<string, unknown>;
 }
 
 export interface WizardCallbacks {
@@ -208,7 +213,11 @@ export function renderWizard(root: HTMLElement, model: WizardModel, on: WizardCa
       if (model.step === 'profile') {
         renderProfileSelector(section, { profiles: plan.profiles, selected: model.profile, disabled: model.busy }, { onSelect: (id) => on.onProfile(id) });
       } else if (model.step === 'values') {
-        form = renderFieldViews(section, plan.fields, {
+        const draft = model.draft;
+        const fields = draft
+          ? plan.fields.map((f) => (f.field.type !== 'secret' && Object.prototype.hasOwnProperty.call(draft, f.name) ? { ...f, value: draft[f.name] } : f))
+          : plan.fields;
+        form = renderFieldViews(section, fields as typeof plan.fields, {
           profile: model.profile,
           disabled: model.busy,
           secrets: { handles: model.handles, bound: model.secrets, onAsk: (name: string) => on.onAskSecret(name) } satisfies SecretFieldOptions,
