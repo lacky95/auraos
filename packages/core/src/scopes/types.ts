@@ -15,8 +15,14 @@ export interface ScopeDefinition {
 /** In-memory only — NOT persisted to app.manifest.json. */
 export interface ScopedManifest extends AppManifest {
   scopeId: ScopeId;
-  /** Absolute path: <scope.appsDir>/<appId> */
+  /** Absolute path: <scope.appsDir>/<appId> (for a provided manifest: where a directory copy would be; it need not exist). */
   appDir:  string;
+  /**
+   * Set when the manifest was supplied by a runtime provider's catalog
+   * (AppRegistry provided manifests, ADR 0052 of the native host) instead of
+   * a scope directory: the id of that runtime. Absent for directory manifests.
+   */
+  providedBy?: string;
 }
 
 /** Passed to runner.spawn() so scope-aware paths flow from AppManager. */

@@ -28,10 +28,20 @@
  *   ones: an instance the kernel stops or kills is forgotten silently, as
  *   the built-in runners do.
  *
+ * - Catalog (wire feature `catalog`, catalog.ts; ADR 0052 of the native
+ *   host): a provider may publish the apps it offers. Each complete snapshot
+ *   is validated and projected through the whitelist and handed to the
+ *   composition point (`deps.catalog`), which puts it into the AppRegistry
+ *   as provided manifests. While the provider is away its entries stay
+ *   (the runtime reports `unavailable`, starts are refused) for a grace
+ *   period (CATALOG_GRACE_MS), then they are withdrawn; the last snapshot is
+ *   persisted so a kernel restart keeps them for that grace period too.
+ *
  * State owned here: `<dataDir>/aura/runtimes/remote/<runtime>/` —
  * `provider.json` (the enrollment: public key, namespace, declared
  * descriptor and capabilities; 0600; deleting it revokes the provider at the
- * next start) and `instances.json` (the mirror).
+ * next start), `instances.json` (the mirror) and `catalog.json` (the last
+ * accepted catalog snapshot, validated entries, 0600).
  */
 import { createPublicKey, randomBytes, verify } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -41,11 +51,13 @@ import type { InstanceSpawnContext, SandboxRunner } from '../../app-manager/Sand
 import type { RuntimeAdoption, RuntimeHealth, RuntimeModule, RuntimeSurvivor } from '../ari.js';
 import type { RuntimeCapabilities } from '../types.js';
 import {
-  enrollSubject, parseProviderMessage, REMOTE_PROTOCOL_VERSION, signedMessage,
+  enrollSubject, parseProviderMessage, REMOTE_CATALOG_MAX_ENTRIES, REMOTE_FEATURES, REMOTE_PROTOCOL_VERSION, signedMessage,
   type KernelMessage, type RemoteDeclaredCapabilities, type RemoteDescriptor, type RemoteHealth, type RemoteInstance, type RemoteMethod,
 } from './protocol.js';
+import { CATALOG_GRACE_MS, parseCatalogEntry, projectCatalog, type RemoteCatalogEntry } from './catalog.js';
 
 export * from './protocol.js';
+export * from './catalog.js';
 
 /** One provider connection as the server layer hands it in (a WebSocket, in tests a pair of queues). */
 export interface RemoteConnection {
@@ -83,6 +95,14 @@ export interface RemoteHubDeps {
   callTimeoutMs?: number;
   /** Until the provider's `auth` (default 10 s). */
   handshakeTimeoutMs?: number;
+  /**
+   * A runtime's catalog changed: the projected manifests (raw, for the
+   * AppRegistry to parse), or null when they are withdrawn (grace period over).
+   * Called at construction for a persisted catalog too.
+   */
+  catalog?(runtime: string, manifests: Record<string, unknown>[] | null): void;
+  /** How long a disconnected provider's catalog stays (default CATALOG_GRACE_MS). */
+  catalogGraceMs?: number;
 }
 
 const RUNTIME_DIR = /^[a-z][a-z0-9-]{1,31}$/;
@@ -144,10 +164,23 @@ export class RemoteRuntime {
   private readonly queued: Array<{ method: RemoteMethod; params: Record<string, unknown> }> = [];
   private readonly pending = new Map<number, Pending>();
   private seq = 0;
+  /** The catalog snapshot being received (parts so far), and the last applied gen of this connection. */
+  private catalogPart: { gen: number; next: number; entries: unknown[] } | null = null;
+  private catalogGen = 0;
+  /** Validated entries of the catalog in effect (null: none published). */
+  private catalogEntries: RemoteCatalogEntry[] | null = null;
+  private catalogTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly hub: RemoteHubDeps, enrollment: RemoteEnrollment) {
     this.enrollment = enrollment;
     for (const i of this.loadMirror()) this.mirror.set(i.instanceId, i);
+    // A persisted catalog: in the catalog again, for the grace period, until the provider is back.
+    const saved = this.loadCatalog();
+    if (saved) {
+      this.catalogEntries = saved;
+      this.publishCatalog();
+      this.startCatalogGrace();
+    }
     const self = this;
     const descriptor = {
       id: enrollment.runtime, version: enrollment.descriptor.version, ari: 1,
@@ -309,6 +342,9 @@ export class RemoteRuntime {
     }
     this.conn = conn;
     this.providerHealth = null;
+    this.catalogPart = null;
+    this.catalogGen = 0;
+    this.stopCatalogGrace();
     let stated = false;
     conn.onMessage((text) => {
       if (this.conn !== conn) return;
@@ -323,6 +359,7 @@ export class RemoteRuntime {
         case 'state': stated = true; this.reconcile(m.instances, m.health); break;
         case 'health': this.providerHealth = m.health; break;
         case 'exit': this.exited(m.instanceId, m.code); break;
+        case 'catalog': this.catalogFrame(m); break;
         case 'result': {
           const p = this.pending.get(m.id);
           if (!p) break;
@@ -348,8 +385,82 @@ export class RemoteRuntime {
       p.reject(new RemoteCallError('unavailable', `the provider of runtime ${this.id} went away`));
       this.pending.delete(id);
     }
+    this.catalogPart = null;
     // Instances stay: unknown, not exited, until the provider is back.
     this.log('info', `provider of runtime ${this.id} disconnected (${why}); ${this.mirror.size} instance(s) unknown until it is back`);
+    // So do its catalog entries, for the grace period.
+    if (this.catalogEntries) this.startCatalogGrace();
+  }
+
+  // ── catalog ─────────────────────────────────────────────────────────────────
+
+  /** One catalog frame: parts collected in order, the snapshot applied on `last`. A broken sequence is dropped, never half-applied. */
+  private catalogFrame(m: { gen: number; part: number; last: boolean; entries: unknown[] }): void {
+    if (m.gen <= this.catalogGen) { this.log('warn', `runtime ${this.id}: catalog gen ${m.gen} is not newer than ${this.catalogGen}: ignored`); return; }
+    if (m.part === 0) this.catalogPart = { gen: m.gen, next: 0, entries: [] };
+    const p = this.catalogPart;
+    if (!p || p.gen !== m.gen || p.next !== m.part) {
+      this.log('warn', `runtime ${this.id}: catalog gen ${m.gen} part ${m.part} out of order: snapshot dropped`);
+      this.catalogPart = null;
+      return;
+    }
+    p.entries.push(...m.entries);
+    p.next++;
+    if (p.entries.length > REMOTE_CATALOG_MAX_ENTRIES) {
+      this.log('warn', `runtime ${this.id}: catalog gen ${m.gen} has more than ${REMOTE_CATALOG_MAX_ENTRIES} entries: snapshot dropped`);
+      this.catalogPart = null;
+      return;
+    }
+    if (!m.last) return;
+    this.catalogPart = null;
+    this.catalogGen = m.gen;
+    const valid: RemoteCatalogEntry[] = [];
+    const refused: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of p.entries) {
+      const r = parseCatalogEntry(raw, this.namespace);
+      if ('error' in r) refused.push(r.error);
+      else if (seen.has(r.entry.id)) refused.push(`${r.entry.id}: duplicate id`);
+      else { seen.add(r.entry.id); valid.push(r.entry); }
+    }
+    if (refused.length) this.log('warn', `runtime ${this.id}: ${refused.length} catalog entr${refused.length === 1 ? 'y' : 'ies'} refused: ${refused.slice(0, 5).join('; ')}`);
+    this.catalogEntries = valid;
+    this.saveCatalog();
+    this.publishCatalog();
+    this.log('info', `runtime ${this.id}: catalog gen ${m.gen}: ${valid.length} app(s)`);
+  }
+
+  /** The catalog in effect as raw manifests, to the composition point. */
+  private publishCatalog(): void {
+    if (!this.hub.catalog) return;
+    const manifests = this.catalogEntries ? projectCatalog(this.catalogEntries, this.id, this.namespace).manifests : null;
+    try { this.hub.catalog(this.id, manifests); } catch (err) {
+      this.log('warn', `runtime ${this.id}: the catalog could not be applied: ${(err as Error).message}`);
+    }
+  }
+
+  private startCatalogGrace(): void {
+    this.stopCatalogGrace();
+    const ms = this.hub.catalogGraceMs ?? CATALOG_GRACE_MS;
+    this.catalogTimer = setTimeout(() => {
+      this.catalogTimer = null;
+      if (this.conn || !this.catalogEntries) return;
+      this.log('info', `runtime ${this.id}: provider away for ${Math.round(ms / 1000)} s: its ${this.catalogEntries.length} catalog app(s) are withdrawn`);
+      this.catalogEntries = null;
+      rmSync(join(this.dir, 'catalog.json'), { force: true });
+      this.publishCatalog();
+    }, ms);
+    this.catalogTimer.unref?.();
+  }
+
+  private stopCatalogGrace(): void {
+    if (this.catalogTimer) clearTimeout(this.catalogTimer);
+    this.catalogTimer = null;
+  }
+
+  /** The validated entries of the catalog in effect (null: none); for diagnostics and tests. */
+  catalog(): RemoteCatalogEntry[] | null {
+    return this.catalogEntries ? this.catalogEntries.map((e) => ({ ...e })) : null;
   }
 
   /** The provider's full instance list: adopt what both know, end what it lost, stop what the kernel never started. */
@@ -393,6 +504,22 @@ export class RemoteRuntime {
       writePrivate(join(this.dir, 'instances.json'), { v: 1, instances: [...this.mirror.values()] });
     } catch (err) {
       this.log('warn', `runtime ${this.id}: the instance record could not be written: ${(err as Error).message}`);
+    }
+  }
+
+  private loadCatalog(): RemoteCatalogEntry[] | null {
+    const v = readJson(join(this.dir, 'catalog.json')) as { entries?: unknown } | null;
+    if (!v || !Array.isArray(v.entries)) return null;
+    // Re-validated: the file is ours, but the whitelist may have changed since.
+    return v.entries.flatMap((e) => { const r = parseCatalogEntry(e, this.namespace); return 'entry' in r ? [r.entry] : []; });
+  }
+
+  private saveCatalog(): void {
+    try {
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      writePrivate(join(this.dir, 'catalog.json'), { v: 1, entries: this.catalogEntries ?? [] });
+    } catch (err) {
+      this.log('warn', `runtime ${this.id}: the catalog could not be written: ${(err as Error).message}`);
     }
   }
 
@@ -525,7 +652,7 @@ export class RemoteRuntimeHub {
     }
     // Attached first: the provider's `state` may follow `ready` at once.
     r.attach(conn, hello);
-    try { conn.send(JSON.stringify({ op: 'ready', runtime: r.id })); } catch { /* its close detaches it */ }
+    try { conn.send(JSON.stringify({ op: 'ready', runtime: r.id, features: [...REMOTE_FEATURES] })); } catch { /* its close detaches it */ }
     this.deps.audit?.('runtime.remote.connected', r.id, 'ok', {});
   }
 }

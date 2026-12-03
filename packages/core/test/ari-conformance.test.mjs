@@ -114,6 +114,34 @@ describeRuntime('remote (mock provider over the wire)', connectedRemoteModule, {
   },
 });
 
+// Catalog row (wire feature `catalog`, ADR 0052 of the native host): a remote provider's catalog reaches the
+// kernel only through the whitelist. Every provided manifest names the provider's own runtime, asks for no
+// permission or privileged execution, carries the provider's opaque entry reference and stays in its namespace.
+test('[ARI remote (mock provider over the wire)] catalog: published entries are projected through the whitelist (sandbox forced, no grants, namespace)', async () => {
+  const { enrolledHub, providerKey, connectionPair, mockRemoteProvider, MOCK_RUNTIME, MOCK_NAMESPACE } = await import('./ari-conformance/remote-mock.mjs');
+  const { AppManifestSchema } = await import('../dist/index.js');
+  const key = providerKey();
+  let published = null;
+  const { hub } = enrolledHub(key, { catalog: (_rt, ms) => { published = ms; } });
+  const { kernel, provider } = connectionPair();
+  hub.accept(kernel, { claimOperatorCode: async () => false });
+  mockRemoteProvider(provider, key, { catalog: [
+    { id: `${MOCK_NAMESPACE}.k.app`, name: 'App', entry: 'opaque-1', permissions: ['storage.write'] },
+    { id: `${MOCK_NAMESPACE}.k.ok`, name: 'Ok', entry: 'opaque-2', activityMode: 'multi' },
+    { id: 'com.elsewhere.app', name: 'Elsewhere', entry: 'opaque-3' },
+  ] });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(Array.isArray(published), 'the catalog reached the composition point');
+  assert.deepEqual(published.map((m) => m.id), [`${MOCK_NAMESPACE}.k.ok`], 'refused: a permission request, an id outside the namespace');
+  for (const raw of published) {
+    const m = AppManifestSchema.parse(raw);
+    assert.equal(m.sandbox, MOCK_RUNTIME);
+    assert.deepEqual(m.permissions, []);
+    assert.equal(m.execution, undefined);
+    assert.equal(m.runtimeEntry, 'opaque-2');
+  }
+});
+
 // ── Rows over the built-ins' sources and golden argv (5b E) ─────────────────
 
 test('[ARI built-ins] D89: a start with a workload token injects AURA_INSTANCE_TOKEN in every runtime column (golden argv)', () => {

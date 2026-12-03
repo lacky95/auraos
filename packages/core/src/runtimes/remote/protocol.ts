@@ -13,10 +13,19 @@
  *   provider → hello {v, runtime, namespace, key, descriptor, capabilities}
  *   kernel   → challenge {nonce, enrolled}
  *   provider → auth {sig, enrollCode?}     sig = Ed25519 over `signedMessage(runtime, nonce)`
- *   kernel   → ready {runtime}
+ *   kernel   → ready {runtime, features}
  *   provider → state {instances, health}   (first frame after ready)
  * Then: kernel → call {id, method, params}; provider → result {id, ok, value | error};
  * provider → exit {instanceId, code} | health {health} | state {…} at any time.
+ *
+ * Catalog (feature `catalog`, additive; ADR 0052 of the native host): a
+ * provider whose `ready` lists the feature may publish the apps it offers,
+ * `catalog {gen, part, last, entries}`, after its first `state` and again on
+ * every change. One snapshot is every frame of one `gen` (strictly
+ * increasing per connection), parts 0, 1, … in order, applied on `last`; it
+ * replaces the previous one. Entries are untrusted: the kernel projects them
+ * through a whitelist (catalog.ts). A provider never sends it to a kernel
+ * that did not list the feature.
  *
  * Enrollment (ADR 0058): an unenrolled key is accepted once, with a one-time
  * host-operator code minted for subject `enrollSubject(runtime)`
@@ -74,6 +83,11 @@ export interface RemoteHealth {
   checks: Array<{ id: string; ok: boolean; detail?: string }>;
 }
 
+/** What this kernel's `ready` lists: the optional wire features it accepts. */
+export const REMOTE_FEATURES = ['catalog'] as const;
+/** Most entries one catalog snapshot may hold (all parts together). */
+export const REMOTE_CATALOG_MAX_ENTRIES = 1024;
+
 export type RemoteMethod = 'spawn' | 'stop' | 'forceKill' | 'lifecycle' | 'removeAllOf';
 
 export type ProviderMessage =
@@ -83,11 +97,13 @@ export type ProviderMessage =
   | { op: 'result'; id: number; ok: true; value: unknown }
   | { op: 'result'; id: number; ok: false; error: { code: string; message: string } }
   | { op: 'exit'; instanceId: string; code: number | null }
-  | { op: 'health'; health: RemoteHealth };
+  | { op: 'health'; health: RemoteHealth }
+  /** `entries` are raw: validated and projected by catalog.ts. */
+  | { op: 'catalog'; gen: number; part: number; last: boolean; entries: unknown[] };
 
 export type KernelMessage =
   | { op: 'challenge'; nonce: string; enrolled: boolean }
-  | { op: 'ready'; runtime: string }
+  | { op: 'ready'; runtime: string; features: string[] }
   | { op: 'call'; id: number; method: RemoteMethod; params: Record<string, unknown> }
   | { op: 'error'; code: RemoteErrorCode; message: string };
 
@@ -167,6 +183,12 @@ export function parseProviderMessage(text: string): ProviderMessage | null {
     case 'health': {
       const h = health(m['health']);
       return h ? { op: 'health', health: h } : null;
+    }
+    case 'catalog': {
+      const { gen, part, last, entries } = m as { gen?: unknown; part?: unknown; last?: unknown; entries?: unknown };
+      if (!Number.isSafeInteger(gen) || (gen as number) < 1 || !Number.isSafeInteger(part) || (part as number) < 0) return null;
+      if (typeof last !== 'boolean' || !Array.isArray(entries) || entries.length > REMOTE_CATALOG_MAX_ENTRIES) return null;
+      return { op: 'catalog', gen: gen as number, part: part as number, last, entries };
     }
     default:
       return null;

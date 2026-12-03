@@ -338,6 +338,8 @@ export class AppManager {
   private disabled = new Set<string>();
   /** Set once the boot migration ran, so discovery events can sync hosts. */
   private appHostsReady = false;
+  /** `init` derived intents, keymap and interfaces from the manifests once (provided catalogs refresh them from then on). */
+  private manifestsDerived = false;
   /** Apps currently being uninstalled — suppresses warm-pool refill so we can
    *  kill every instance without the reconciler respawning them. */
   private readonly uninstalling = new Set<string>();
@@ -448,6 +450,8 @@ export class AppManager {
     this.remoteRuntimes = new RemoteRuntimeHub({
       dir: defaultRemoteRuntimeDir(opts.dataDir),
       register: (module) => this.runtimes.register(module),
+      // A provider's catalog (ADR 0052 of the native host): provided manifests in the user scope, projected and whitelisted by the hub.
+      catalog: (runtime, manifests) => this.applyProvidedCatalog(runtime, manifests),
       audit: (action, runtime, outcome, detail) => {
         void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: `runtime:${runtime}`, outcome, detail })
           .catch(() => undefined);
@@ -620,6 +624,8 @@ export class AppManager {
       for (const m of this.registry.getAll()) await this.blockForeignHosts(m.id);
       await this.settleAdoptedSlots();
       this.appHostsReady = true;
+      // Provided manifests have no directory for the migration's scan: their installations here.
+      for (const m of this.registry.getAll()) if (m.providedBy) await this.syncAppHost(m.id);
       console.log(`[AppManager] app hosts: ${apps} installation(s) checked`);
     } catch (err) {
       console.warn(`[AppManager] app host migration failed: ${(err as Error).message}`);
@@ -4172,11 +4178,24 @@ export class AppManager {
   }
 
   /**
+   * A runtime provider's catalog changed (runtimes/remote, `deps.catalog`):
+   * into the AppRegistry as provided manifests of the user scope, then the
+   * derived projections (intents, keymap, interfaces). Before `init` only the
+   * registry is filled; `init` derives everything once.
+   */
+  private applyProvidedCatalog(runtime: string, manifests: Record<string, unknown>[] | null): void {
+    const change = this.registry.setProvided({ runtime, scopeId: 'user' }, manifests);
+    if (!this.manifestsDerived) return;
+    if (change.installed.length + change.removed.length + change.changed.length > 0) this.refreshManifestDerived();
+  }
+
+  /**
    * Rebuild everything derived from manifests. One method so the set can never
    * drift again: these were previously refreshed by hand at two call sites,
    * and any route that forgot one left it silently stale.
    */
   private refreshManifestDerived(): void {
+    this.manifestsDerived = true;
     const all = this.registry.getAll();
     this.intents.reload(all);
     keymapRegistry.reloadFromManifests(all);

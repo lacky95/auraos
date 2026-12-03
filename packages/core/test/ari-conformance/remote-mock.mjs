@@ -55,8 +55,17 @@ export function providerKey() {
 export function mockRemoteProvider(conn, key, opts = {}) {
   const runtime = opts.runtime ?? MOCK_RUNTIME;
   const instances = opts.instances ?? new Map();   // instanceId → { appId, ref, tokenNonce, owner, env, hooks: [] }
-  const log = { calls: [], errors: [], ready: false };
+  const log = { calls: [], errors: [], ready: false, features: null };
   let seq = 0;
+  let gen = 0;
+  /** Publishes a catalog snapshot (feature `catalog`), split into `parts` frames. */
+  const publish = (entries, { parts = 1 } = {}) => {
+    gen++;
+    const size = Math.max(1, Math.ceil(entries.length / parts));
+    for (let p = 0; p < parts; p++) {
+      send({ op: 'catalog', gen, part: p, last: p === parts - 1, entries: entries.slice(p * size, (p + 1) * size) });
+    }
+  };
   const send = (m) => conn.send(JSON.stringify(m));
   const health = opts.health ?? { status: 'ok', checks: [{ id: 'mock', ok: true }] };
   const survivors = () => [...instances].map(([instanceId, i]) => ({
@@ -87,7 +96,10 @@ export function mockRemoteProvider(conn, key, opts = {}) {
       send({ op: 'auth', sig: key.sign(signedMessage(runtime, m.nonce)), ...(!m.enrolled && opts.enrollCode ? { enrollCode: opts.enrollCode } : {}) });
     } else if (m.op === 'ready') {
       log.ready = true;
+      log.features = m.features ?? null;
       send({ op: 'state', instances: survivors(), health });
+      // A provider with a catalog publishes it only to a kernel that lists the feature.
+      if (opts.catalog && (m.features ?? []).includes('catalog')) publish(opts.catalog);
     } else if (m.op === 'error') {
       log.errors.push(m.code);
     } else if (m.op === 'call') {
@@ -105,18 +117,20 @@ export function mockRemoteProvider(conn, key, opts = {}) {
     descriptor: { title: 'Mock remote', description: 'reference remote provider (tests only)', version: '0.1.0' },
     capabilities: { isolation: 'remote', identity: 'none', readOnlyBinds: true },
   });
-  return { instances, log, exit, conn };
+  return { instances, log, exit, conn, publish };
 }
 
 /** A hub in a fresh directory with `key` enrolled for the mock runtime (no operator code needed). */
-export function enrolledHub(key, { dir = mkdtempSync(join(tmpdir(), 'aura-remote-')), register = () => {}, callTimeoutMs } = {}) {
+export function enrolledHub(key, { dir = mkdtempSync(join(tmpdir(), 'aura-remote-')), register = () => {}, callTimeoutMs, catalog, catalogGraceMs } = {}) {
   mkdirSync(join(dir, MOCK_RUNTIME), { recursive: true });
   writeFileSync(join(dir, MOCK_RUNTIME, 'provider.json'), JSON.stringify({
     runtime: MOCK_RUNTIME, key: key.key, namespace: MOCK_NAMESPACE, enrolledAt: 'now',
     descriptor: { title: 'Mock remote', description: 'reference remote provider (tests only)', version: '0.1.0' },
     capabilities: { isolation: 'remote', identity: 'none', readOnlyBinds: true },
   }), { mode: 0o600 });
-  const hub = new RemoteRuntimeHub({ dir, register, log: () => {}, ...(callTimeoutMs ? { callTimeoutMs } : {}) });
+  const hub = new RemoteRuntimeHub({
+    dir, register, log: () => {}, ...(callTimeoutMs ? { callTimeoutMs } : {}), ...(catalog ? { catalog } : {}), ...(catalogGraceMs ? { catalogGraceMs } : {}),
+  });
   return { hub, dir };
 }
 

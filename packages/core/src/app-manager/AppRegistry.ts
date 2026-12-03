@@ -3,11 +3,40 @@ import { join } from 'node:path';
 import chokidar from 'chokidar';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
-import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
+import type { ScopeDefinition, ScopeId, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 
+/** A runtime provider's catalog as a manifest source (ADR 0052 of the native host). */
+export interface ProvidedSource {
+  /** The runtime whose provider supplies it (becomes `providedBy`). */
+  runtime: string;
+  /** The scope its apps are installed in (installations are per app and scope). */
+  scopeId: ScopeId;
+}
+
+/** What `setProvided` changed: app ids that appeared, disappeared, or changed in place. */
+export interface ProvidedChange { installed: string[]; removed: string[]; changed: string[] }
+
+/**
+ * The app catalog: one manifest per app id, from two kinds of source.
+ *
+ * - **Scope directories** (`<appsDir>/<id>/app.manifest.json`, watched): the
+ *   higher-priority scope wins (user > global > system).
+ * - **Provided manifests** (`setProvided`): a runtime provider's catalog,
+ *   already projected through the kernel's whitelist (runtimes/remote/
+ *   catalog.ts), held in memory, installed in the source's scope.
+ *
+ * Precedence for one id: a provided manifest wins over directory manifests
+ * only when the best directory manifest names the providing runtime as its
+ * `sandbox` (a stale copy of that runtime's own app, e.g. a hand-made or
+ * generated manifest); any other directory manifest wins, so a provider can
+ * never replace an app that runs elsewhere. Each shadowing is logged. Two
+ * providers offering one id: the first keeps it.
+ */
 export class AppRegistry {
   private manifests = new Map<string, ScopedManifest>();
+  /** runtime → its provided manifests by id. */
+  private readonly provided = new Map<string, Map<string, ScopedManifest>>();
   /** Scopes sorted ascending by priority (0=system, 1=global, 2=user). */
   private readonly scopes: ScopeDefinition[];
   /** Decides which manifest `hosts[]` take effect, however the app arrived. */
@@ -73,6 +102,8 @@ export class AppRegistry {
     try {
       const raw = JSON.parse(readFileSync(manifestPath, 'utf-8'));
       const base = AppManifestSchema.parse(raw);
+      // A provider offers this id: the precedence rule decides (and logs).
+      if (this.providedEntry(base.id)) { this.resolve(base.id); return; }
       const candidate = this.guarded({
         ...base,
         scopeId: scope.id,
@@ -99,6 +130,7 @@ export class AppRegistry {
     // Find if this scope was the winner for the appId in this path.
     const appId = this.appIdFromPath(manifestPath, scope);
     if (!appId) return;
+    if (this.providedEntry(appId)) { this.resolve(appId); return; }
     const current = this.manifests.get(appId);
     if (!current || current.scopeId !== scope.id) return;
 
@@ -151,6 +183,7 @@ export class AppRegistry {
    * `/api/admin/manifest-edit` after a direct file write.
    */
   public reloadFromDisk(appId: string): void {
+    if (this.providedEntry(appId)) { this.resolve(appId, { quiet: true }); return; }
     // Re-scan all scope dirs for this appId and re-apply priority merge.
     this.manifests.delete(appId);
     const candidates: ScopedManifest[] = [];
@@ -167,6 +200,94 @@ export class AppRegistry {
     // Pick the highest-priority candidate.
     const winner = candidates.sort((a, b) => this.scopePriority(b.scopeId) - this.scopePriority(a.scopeId))[0]!;
     this.manifests.set(appId, this.guarded(winner));
+  }
+
+  // ── provided manifests ───────────────────────────────────────────────────────
+
+  /**
+   * Replace a runtime provider's catalog: `manifests` are raw manifests (each
+   * parsed with AppManifestSchema; an invalid one is skipped and logged), or
+   * null to withdraw them all. Every id must start with its namespace; the
+   * caller (runtimes/remote) has already forced `sandbox` and the whitelist.
+   * Emits `app:installed` / `app:removed` like a directory change; answers
+   * what changed (empty: nothing to refresh).
+   */
+  setProvided(source: ProvidedSource, manifests: readonly unknown[] | null): ProvidedChange {
+    const scope = this.scopes.find((s) => s.id === source.scopeId);
+    if (!scope) throw new Error(`setProvided: unknown scope ${source.scopeId}`);
+    const before = this.provided.get(source.runtime) ?? new Map<string, ScopedManifest>();
+    const next = new Map<string, ScopedManifest>();
+    for (const raw of manifests ?? []) {
+      try {
+        const base = AppManifestSchema.parse(raw);
+        if (base.sandbox !== source.runtime) throw new Error(`sandbox must be ${source.runtime}`);
+        const other = [...this.provided].find(([rt, map]) => rt !== source.runtime && map.has(base.id));
+        if (other) { console.warn(`[AppRegistry] ${base.id}: offered by runtimes ${other[0]} and ${source.runtime}; ${other[0]} keeps it`); continue; }
+        next.set(base.id, { ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id), providedBy: source.runtime });
+      } catch (err) {
+        const id = raw && typeof raw === 'object' && typeof (raw as { id?: unknown }).id === 'string' ? (raw as { id: string }).id : '?';
+        console.warn(`[AppRegistry] provided manifest ${id} of runtime ${source.runtime} refused: ${(err as Error).message.slice(0, 300)}`);
+      }
+    }
+    if (next.size) this.provided.set(source.runtime, next); else this.provided.delete(source.runtime);
+    const change: ProvidedChange = { installed: [], removed: [], changed: [] };
+    for (const id of new Set([...before.keys(), ...next.keys()])) {
+      const was = this.manifests.get(id);
+      const a = before.get(id), b = next.get(id);
+      if (a && b && JSON.stringify(a) === JSON.stringify(b)) continue;
+      this.resolve(id);
+      const now = this.manifests.get(id);
+      if (!was && now) change.installed.push(id);
+      else if (was && !now) change.removed.push(id);
+      else if (was !== now) change.changed.push(id);
+    }
+    return change;
+  }
+
+  /** The provided manifest for `appId`, from whichever runtime offers it. */
+  private providedEntry(appId: string): ScopedManifest | undefined {
+    for (const map of this.provided.values()) {
+      const m = map.get(appId);
+      if (m) return m;
+    }
+    return undefined;
+  }
+
+  /** The best valid directory manifest of `appId` across all scopes (highest priority), read from disk. */
+  private directoryEntry(appId: string): ScopedManifest | null {
+    return this.findLowerScopeEntry(appId, Number.POSITIVE_INFINITY);
+  }
+
+  /**
+   * Re-decide the winner for one id from its directory manifests and any
+   * provided one (precedence: class comment), and emit what changed:
+   * `app:installed` when it appears or its source changes (scope or
+   * provider), `app:removed` when it disappears.
+   */
+  private resolve(appId: string, opts: { quiet?: boolean } = {}): void {
+    const was = this.manifests.get(appId);
+    const dir = this.directoryEntry(appId);
+    const prov = this.providedEntry(appId);
+    let winner: ScopedManifest | null = dir;
+    if (prov && (!dir || dir.sandbox === prov.providedBy)) {
+      winner = prov;
+      if (dir) console.log(`[AppRegistry] ${appId}: the catalog of runtime ${prov.providedBy} supersedes the directory manifest in scope ${dir.scopeId} (same runtime)`);
+    } else if (prov && dir) {
+      console.warn(`[AppRegistry] ${appId}: runtime ${prov.providedBy} offers this id, but the directory manifest in scope ${dir.scopeId} runs on ${dir.sandbox ?? 'the default runtime'}: the directory manifest wins`);
+    }
+    if (!winner) {
+      if (!was) return;
+      this.manifests.delete(appId);
+      if (!opts.quiet) OsEventBus.emit('app:removed', { appId });
+      console.log(`[AppRegistry] Removed: ${appId}`);
+      return;
+    }
+    this.manifests.set(appId, winner);
+    const sourceOf = (m: ScopedManifest) => `${m.scopeId}|${m.providedBy ?? ''}`;
+    if (!opts.quiet && (!was || sourceOf(was) !== sourceOf(winner))) {
+      OsEventBus.emit('app:installed', { appId });
+      console.log(`[AppRegistry] Loaded: ${appId} (scope=${winner.scopeId}${winner.providedBy ? `, provided by runtime ${winner.providedBy}` : ''})`);
+    }
   }
 
   getAll(): ScopedManifest[] {
