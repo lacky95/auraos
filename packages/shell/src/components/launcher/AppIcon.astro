@@ -1,15 +1,19 @@
 ---
 import type { AppManifest } from '@aura/core';
+import { appGlyph, appIconImage } from '../../lib/appIcon.ts';
 
 interface Props {
   app: AppManifest;
 }
 const { app } = Astro.props;
-const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
+const glyph = appGlyph(app);
+const image = appIconImage(app);
 ---
 <button class="app-icon" data-app-id={app.id} title={app.description ?? app.name}>
   <div class="icon-box">
-    <span class="initial" data-len={glyph.length}>{glyph}</span>
+    {image
+      ? <img class="image" src={image} alt="" draggable="false" decoding="async" />
+      : <span class="initial" data-len={glyph.length}>{glyph}</span>}
   </div>
   <span class="name">{app.name}</span>
   <span class="id">{app.id}</span>
@@ -45,6 +49,12 @@ const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
     align-items: center;
     justify-content: center;
     background: var(--aura-color-surface-2);
+  }
+
+  .image {
+    width: 40px;
+    height: 40px;
+    object-fit: contain;
   }
 
   .initial {

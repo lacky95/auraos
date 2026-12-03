@@ -1,16 +1,22 @@
 import type { APIRoute } from 'astro';
 import { getAppManager } from '@aura/core';
 import { jsonResponse, publicInstance } from '../../../lib/appResponse.js';
+import { availabilityOf } from '../../../lib/appAvailability.js';
 
 /**
  * Returns every installed app with its manifest, running instances and
  * any open activities (flat lists; the UI does the nesting).
- * No health probe — frequent endpoint.
+ * No health probe — frequent endpoint. `availability` only for apps whose
+ * start can depend on an owner approval or a provider (lib/appAvailability.ts):
+ * `{status: 'needs-owner-approval' | 'unavailable', message}` or `{status: 'ready'}`.
  */
-export const GET: APIRoute = () => {
+export const GET: APIRoute = async () => {
   const mgr = getAppManager();
-  const apps = mgr.getManifests().map((manifest) => ({
+  const manifests = mgr.getManifests();
+  const availability = await availabilityOf(manifests);
+  const apps = manifests.map((manifest) => ({
     manifest,
+    ...(availability.has(manifest.id) ? { availability: availability.get(manifest.id) } : {}),
     // Surface the enable flag alongside the manifest so the shell + CLI can
     // filter (Dock, Launcher, `aura app list`) without a second round-trip
     // to /api/admin/apps/enabled. Default is true for any app missing from

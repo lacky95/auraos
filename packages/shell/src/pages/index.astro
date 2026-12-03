@@ -1473,7 +1473,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   };
 
   // ---- Native activities (Aura Native, ADI presentation) ----
-  // An activity of an app whose manifest names a `nativeApp` is shown as that
+  // An activity of an app whose manifest names a `nativeApp`, or a
+  // `runtimeEntry` (an app a runtime provider supplies to the catalog, ADR 0052
+  // of the native host; its runtime starts its window), is shown as that
   // native window when the native host supports ADI presentation: its slot
   // keeps the chrome, the body stays empty (no iframe) and the native window
   // is composed into it (lib/presentation/nativePresentation.ts). Everywhere
@@ -1517,6 +1519,14 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   /** appId → the manifest's `sandbox` (runtime id), and the runtimes that start native windows themselves (remote ARI). */
   const sandboxOfApp = new Map<string, string>();
   const remoteRuntimeIds = new Set<string>();
+  /** Apps whose window their runtime starts because the manifest carries a `runtimeEntry`. */
+  const runtimeEntryApps = new Set<string>();
+  /** The native application of a manifest: `nativeApp`, else its `runtimeEntry`; null for a web app. */
+  function nativeAppOfManifest(id: string, m: { nativeApp?: unknown; runtimeEntry?: unknown } | undefined): string | null {
+    if (typeof m?.nativeApp === 'string') return m.nativeApp;
+    if (typeof m?.runtimeEntry === 'string') { runtimeEntryApps.add(id); return m.runtimeEntry; }
+    return null;
+  }
   function nativeAppOf(v: AppView): string | null {
     if (!nativePresentation || !v.activityId) return null;
     const known = nativeAppOfApp.get(v.appId);
@@ -1524,8 +1534,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       nativeAppOfApp.set(v.appId, 'pending');
       fetch(`/api/apps/${encodeURIComponent(v.appId)}/status`)
         .then((r) => r.json())
-        .then((d: { manifest?: { nativeApp?: unknown; sandbox?: unknown } }) => {
-          const app = typeof d.manifest?.nativeApp === 'string' ? d.manifest.nativeApp : null;
+        .then((d: { manifest?: { nativeApp?: unknown; runtimeEntry?: unknown; sandbox?: unknown } }) => {
+          const app = nativeAppOfManifest(v.appId, d.manifest);
           if (typeof d.manifest?.sandbox === 'string') sandboxOfApp.set(v.appId, d.manifest.sandbox);
           nativeAppOfApp.set(v.appId, app);
           if (app) renderLayout();
@@ -1633,9 +1643,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     } catch { /* none known */ }
     // Learn which installed apps are native before the first native render.
     try {
-      const apps = await (await fetch('/api/apps')).json() as Array<{ manifest?: { id?: string; nativeApp?: unknown; sandbox?: unknown } }>;
+      const apps = await (await fetch('/api/apps')).json() as Array<{ manifest?: { id?: string; nativeApp?: unknown; runtimeEntry?: unknown; sandbox?: unknown } }>;
       for (const a of apps) {
-        if (a.manifest?.id) nativeAppOfApp.set(a.manifest.id, typeof a.manifest.nativeApp === 'string' ? a.manifest.nativeApp : null);
+        if (a.manifest?.id) nativeAppOfApp.set(a.manifest.id, nativeAppOfManifest(a.manifest.id, a.manifest));
         if (a.manifest?.id && typeof a.manifest.sandbox === 'string') sandboxOfApp.set(a.manifest.id, a.manifest.sandbox);
       }
     } catch { /* looked up per app on first render instead */ }
@@ -1643,7 +1653,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       nativeViews: () => views.flatMap((v) => {
         const app = nativeAppOf(v);
         if (!app || !v.activityId) return [];
-        const startedBy = remoteRuntimeIds.has(sandboxOfApp.get(v.appId) ?? '') ? { startedBy: 'runtime' as const } : {};
+        const startedBy = runtimeEntryApps.has(v.appId) || remoteRuntimeIds.has(sandboxOfApp.get(v.appId) ?? '') ? { startedBy: 'runtime' as const } : {};
         return [{ id: v.activityId, app, slot: layoutHost.slotOf(v.viewId), ...startedBy }];
       }),
       activityExists: (id) => views.some((v) => v.activityId === id),

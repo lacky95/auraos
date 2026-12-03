@@ -21,7 +21,11 @@ const mgr = getAppManager();
 // show up here — only the `componentType: 'service'` apps are filtered.
 const apps: AppManifest[] = mgr.getManifests().filter((m) => m.componentType !== 'service');
 const enabledMap: Record<string, boolean> = mgr.getEnabledState();
+// Apps that can't start now say why on their tile (an owner approval, a provider away): lib/appAvailability.ts.
+const availability = await availabilityOf(apps);
 import Icon from '../ui/Icon.astro';
+import { appGlyph, appIconImage } from '../../lib/appIcon.ts';
+import { availabilityOf } from '../../lib/appAvailability.ts';
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
   <header class="lo-header">
@@ -34,13 +38,21 @@ import Icon from '../ui/Icon.astro';
   <input id="lo-search" class="lo-search" type="text" placeholder="SEARCH APPS..." autocomplete="off" />
   <div id="lo-grid" class="lo-grid">
     {apps.map(app => {
-      const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
+      const glyph = appGlyph(app);
+      const image = appIconImage(app);
       const enabled = enabledMap[app.id] !== false;
+      const avail = availability.get(app.id);
+      const blocked = avail && avail.status !== 'ready' ? avail : null;
       return (
-        <button class="lo-app" data-app-id={app.id} data-enabled={String(enabled)} title={app.name}>
-          <span class="lo-app-initial" data-len={glyph.length}>{glyph}</span>
+        <button class="lo-app" data-app-id={app.id} data-enabled={String(enabled)}
+          data-availability={blocked ? blocked.status : undefined}
+          title={blocked ? `${app.name}: ${blocked.message}` : app.name}>
+          {image
+            ? <img class="lo-app-img" src={image} alt="" draggable="false" decoding="async" />
+            : <span class="lo-app-initial" data-len={glyph.length}>{glyph}</span>}
           <span class="lo-app-name">{app.name}</span>
           <span class="lo-app-id">{app.id}</span>
+          {blocked && <span class="lo-app-state">{blocked.status === 'needs-owner-approval' ? 'NEEDS OWNER APPROVAL' : 'UNAVAILABLE'}</span>}
         </button>
       );
     })}
@@ -285,6 +297,22 @@ import Icon from '../ui/Icon.astro';
     line-height: 1;
     font-weight: 500;
   }
+  .lo-app-img {
+    /* An image icon (manifest iconImage, a PNG): the glyph's place, same height budget. */
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    image-rendering: auto;
+  }
+  /* An app that can't start now (lib/appAvailability.ts): dimmed, with its reason on the tile and in the title. */
+  .lo-app[data-availability] .lo-app-img,
+  .lo-app[data-availability] .lo-app-initial { opacity: 0.55; }
+  .lo-app-state {
+    font-size: 0.5rem;
+    letter-spacing: 0.04em;
+    color: var(--aura-color-warning);
+    text-align: center;
+  }
   .lo-app-name {
     font-size: var(--aura-font-size-xs);
     text-transform: uppercase;
@@ -408,6 +436,7 @@ import Icon from '../ui/Icon.astro';
 
 <script>
   import { markBarReady } from '../../lib/bootTimeline.ts';
+  import { appIconNode } from '../../lib/appIcon.ts';
   import { claimEarlyClicks } from '../../lib/earlyClicks.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
   import { registerUiCommand, registerSnapshotPart } from '../../lib/uiCommands.ts';
@@ -891,8 +920,9 @@ import Icon from '../ui/Icon.astro';
     const r = await fetch('/api/apps');
     if (!r.ok) throw new Error(`/api/apps returned ${r.status}`);
     const apps = (await r.json() as Array<{
-      manifest: { id: string; name: string; icon?: string; componentType?: 'activity' | 'service' };
+      manifest: { id: string; name: string; icon?: string; iconImage?: string; componentType?: 'activity' | 'service' };
       enabled: boolean;
+      availability?: { status: 'ready' | 'needs-owner-approval' | 'unavailable'; message?: string };
     }>)
       // Services are headless — see the SSR filter at the top of this
       // file for the rationale.
@@ -903,21 +933,21 @@ import Icon from '../ui/Icon.astro';
     // Manifest names and icons are app-supplied: text nodes, never markup.
     grid.replaceChildren(...apps.map((a) => {
       const m = a.manifest;
-      const glyph = (m.icon ?? m.name.charAt(0)).toUpperCase();
+      const blocked = a.availability && a.availability.status !== 'ready' ? a.availability : null;
       const btn = document.createElement('button');
       btn.className = 'lo-app';
       btn.dataset['appId'] = m.id;
       btn.dataset['enabled'] = String(a.enabled);
-      btn.title = m.name;
+      btn.title = blocked ? `${m.name}: ${blocked.message ?? ''}` : m.name;
+      if (blocked) btn.dataset['availability'] = blocked.status;
       const span = (cls: string, text: string) => {
         const el = document.createElement('span');
         el.className = cls;
         el.textContent = text;
         return el;
       };
-      const initial = span('lo-app-initial', glyph);
-      initial.dataset['len'] = String(glyph.length);
-      btn.append(initial, span('lo-app-name', m.name), span('lo-app-id', m.id));
+      btn.append(appIconNode(m, 'lo-app-initial', 'lo-app-img'), span('lo-app-name', m.name), span('lo-app-id', m.id));
+      if (blocked) btn.append(span('lo-app-state', blocked.status === 'needs-owner-approval' ? 'NEEDS OWNER APPROVAL' : 'UNAVAILABLE'));
       return btn;
     }));
     // The rebuild replaces every tile, so the `hidden` flags the search box

@@ -4,6 +4,7 @@ import ProcessManager from './ProcessManager.astro';
 import Icon from '../ui/Icon.astro';
 import NotificationButton from './notifications/NotificationButton.astro';
 import KeyboardButton from './keyboard/KeyboardButton.astro';
+import { appGlyph, appIconImage } from '../../lib/appIcon.ts';
 
 interface Props {
   apps: AppManifest[];
@@ -52,7 +53,8 @@ const { apps, enabledMap = {} } = Astro.props;
   <div class="separator"></div>
   <div id="dock-items" class="dock-items">
     {apps.map(app => {
-      const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
+      const glyph = appGlyph(app);
+      const image = appIconImage(app);
       const enabled = enabledMap[app.id] !== false;
       return (
         <button
@@ -62,7 +64,9 @@ const { apps, enabledMap = {} } = Astro.props;
           title={app.name}
           onclick={`window.auraLaunchApp('${app.id}')`}
         >
-          <span class="app-initial" data-len={glyph.length}>{glyph}</span>
+          {image
+            ? <img class="app-icon-img" src={image} alt="" draggable="false" decoding="async" />
+            : <span class="app-initial" data-len={glyph.length}>{glyph}</span>}
           <span class="app-label">{app.name}</span>
         </button>
       );
@@ -261,6 +265,18 @@ const { apps, enabledMap = {} } = Astro.props;
     font-weight: 500;
   }
 
+  /* An image icon (manifest iconImage, a PNG) in place of the glyph. */
+  .dock-item .app-icon-img {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+  }
+  .dock-overflow-img {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+  }
+
   .dock-item .app-label {
     font-size: var(--aura-font-size-xs);
     text-transform: uppercase;
@@ -386,6 +402,7 @@ const { apps, enabledMap = {} } = Astro.props;
 <script>
   import { markBarReady } from '../../lib/bootTimeline.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
+  import { appIconNode } from '../../lib/appIcon.ts';
   const keyDispatcher = getKeyDispatcher();
 
   // Inline `onclick="window.auraToggleLauncher()"` runs at click time, but it
@@ -542,7 +559,7 @@ const { apps, enabledMap = {} } = Astro.props;
           ]);
           if (!appsRes.ok || !mruRes.ok) return;
           const apps = await appsRes.json() as Array<{
-            manifest: { id: string; name: string; icon?: string; componentType?: 'activity' | 'service' };
+            manifest: { id: string; name: string; icon?: string; iconImage?: string; componentType?: 'activity' | 'service' };
             enabled: boolean;
           }>;
           const mru = (await mruRes.json()).mru as Record<string, number>;
@@ -562,17 +579,13 @@ const { apps, enabledMap = {} } = Astro.props;
           const frag = document.createDocumentFragment();
           for (const a of top5) {
             const m = a.manifest;
-            const glyph = (m.icon ?? m.name.charAt(0)).toUpperCase();
             const btn = document.createElement('button');
             btn.className = 'dock-item';
             btn.dataset['appId']   = m.id;
             btn.dataset['enabled'] = String(a.enabled);
             btn.title = m.name;
             btn.onclick = () => (window as any).auraLaunchApp?.(m.id);
-            const initial = document.createElement('span');
-            initial.className = 'app-initial';
-            initial.dataset['len'] = String(glyph.length);
-            initial.textContent = glyph;
+            const initial = appIconNode(m, 'app-initial', 'app-icon-img');
             const label = document.createElement('span');
             label.className = 'app-label';
             label.textContent = m.name;
@@ -613,16 +626,25 @@ const { apps, enabledMap = {} } = Astro.props;
         const id    = el.dataset['appId'] ?? '';
         const name  = el.title || id;
         const glyph = el.querySelector<HTMLElement>('.app-initial')?.textContent ?? '?';
+        const image = el.querySelector<HTMLImageElement>('img.app-icon-img');
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'dock-overflow-item';
         btn.setAttribute('role', 'menuitem');
         btn.dataset['appId'] = id;
         btn.title = name;
-        const gl = document.createElement('span');
-        gl.className = 'dock-overflow-glyph';
-        gl.dataset['len'] = String(glyph.length);
-        gl.textContent = glyph;
+        let gl: HTMLElement;
+        if (image) {
+          gl = document.createElement('img');
+          (gl as HTMLImageElement).src = image.src;
+          (gl as HTMLImageElement).alt = '';
+          gl.className = 'dock-overflow-img';
+        } else {
+          gl = document.createElement('span');
+          gl.className = 'dock-overflow-glyph';
+          gl.dataset['len'] = String(glyph.length);
+          gl.textContent = glyph;
+        }
         const nm = document.createElement('span');
         nm.className = 'dock-overflow-name';
         nm.textContent = name;
