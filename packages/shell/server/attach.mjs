@@ -402,6 +402,9 @@ export async function attachSio(httpServer) {
   const EVENT_TYPES = [
     'app:stateChanged', 'app:crashed', 'app:installed', 'app:removed',
     'app:enabledChanged', 'app:mruChanged',
+    // An owner decision on an installation record (run-as, host-account
+    // approval): the Launcher reads whether apps can start again. Shell only.
+    'app:installationChanged',
     'activity:opened', 'activity:closed', 'activity:focus',
     'activity:navigated', 'activity:breadcrumbChanged',
     // Free-flight activities (lib/flight).

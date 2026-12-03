@@ -26,6 +26,7 @@ const availability = await availabilityOf(apps);
 import Icon from '../ui/Icon.astro';
 import { appGlyph, appIconImage } from '../../lib/appIcon.ts';
 import { availabilityOf } from '../../lib/appAvailability.ts';
+import { availabilityLabel } from '../../lib/launcherAvailability.ts';
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
   <header class="lo-header">
@@ -52,7 +53,7 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
             : <span class="lo-app-initial" data-len={glyph.length}>{glyph}</span>}
           <span class="lo-app-name">{app.name}</span>
           <span class="lo-app-id">{app.id}</span>
-          {blocked && <span class="lo-app-state">{blocked.status === 'needs-owner-approval' ? 'NEEDS OWNER APPROVAL' : 'UNAVAILABLE'}</span>}
+          {blocked && <span class="lo-app-state">{availabilityLabel(blocked.status)}</span>}
         </button>
       );
     })}
@@ -437,6 +438,7 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
 <script>
   import { markBarReady } from '../../lib/bootTimeline.ts';
   import { appIconNode } from '../../lib/appIcon.ts';
+  import { AVAILABILITY_EVENTS, applyCatalogAvailability, applyTileAvailability, type CatalogEntry } from '../../lib/launcherAvailability.ts';
   import { claimEarlyClicks } from '../../lib/earlyClicks.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
   import { registerUiCommand, registerSnapshotPart } from '../../lib/uiCommands.ts';
@@ -471,6 +473,9 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
     // keyboard: focus now, so the first keystrokes after opening aren't lost.
     if (matchMedia('(pointer: coarse)').matches) focusAfterSlideIn();
     else search.focus({ preventScroll: true });
+    // Whether each app can start now changes with owner decisions made
+    // elsewhere (`aura admin apps host-account`): read it again on every open.
+    refreshAvailability();
   }
   let slideInWait: (() => void) | null = null;
   function focusAfterSlideIn() {
@@ -769,7 +774,7 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
     } else {
       // Fallback for pages that don't define the rich in-place launcher
       // (e.g. standalone routes). POST the start, then go home.
-      void fetch(`/api/apps/${appId}/start`, { method: 'POST' }).finally(() => {
+      void fetch(`/api/apps/${encodeURIComponent(appId)}/start?notify=refusal`, { method: 'POST' }).finally(() => {
         window.location.href = '/';
       });
     }
@@ -898,6 +903,9 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
   // Transport is socket.io via osEvents (same channel the desktop already
   // uses for app:* / activity:* / workspaces:* updates).
   import('../../lib/osEvents.ts').then(({ osEvents }) => {
+    // An owner decision on an installation (approval given or revoked): the
+    // tiles' availability is read again (lib/launcherAvailability.ts).
+    osEvents.subscribe([...AVAILABILITY_EVENTS], () => refreshAvailability());
     osEvents.subscribe(['app:enabledChanged', 'app:installed', 'app:removed'], (ev: any) => {
       if (ev.type === 'app:enabledChanged' && typeof ev.appId === 'string' && typeof ev.enabled === 'boolean') {
         const tile = grid.querySelector<HTMLElement>(`.lo-app[data-app-id="${CSS.escape(ev.appId)}"]`);
@@ -913,11 +921,41 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
   });
 
   /**
+   * Read /api/apps again and apply each app's availability to its tile in
+   * place (search, focus and scroll untouched); a tile the grid lacks means
+   * the catalog changed, so the grid is rebuilt. Coalesced: one fetch in
+   * flight, one more after it when asked meanwhile. A failure leaves the
+   * tiles as they are (the next open retries).
+   */
+  let availabilityBusy = false;
+  let availabilityAgain = false;
+  function refreshAvailability(): void {
+    if (availabilityBusy) { availabilityAgain = true; return; }
+    availabilityBusy = true;
+    void (async () => {
+      try {
+        do {
+          availabilityAgain = false;
+          const r = await fetch('/api/apps', { cache: 'no-store' });
+          if (!r.ok) throw new Error(`/api/apps returned ${r.status}`);
+          const apps = (await r.json() as Array<CatalogEntry & { manifest: { componentType?: string } }>)
+            .filter((a) => a.manifest.componentType !== 'service');
+          if (applyCatalogAvailability(grid, apps).length) await rebuildGrid();
+        } while (availabilityAgain);
+      } catch (err) {
+        console.warn(`[launcher] availability refresh failed: ${(err as Error).message}`);
+      } finally {
+        availabilityBusy = false;
+      }
+    })();
+  }
+
+  /**
    * Reload the launcher tiles from /api/apps. Only used on install/remove
    * (the much rarer event) — enable/disable just flips an attribute above.
    */
   async function rebuildGrid(): Promise<void> {
-    const r = await fetch('/api/apps');
+    const r = await fetch('/api/apps', { cache: 'no-store' });
     if (!r.ok) throw new Error(`/api/apps returned ${r.status}`);
     const apps = (await r.json() as Array<{
       manifest: { id: string; name: string; icon?: string; iconImage?: string; componentType?: 'activity' | 'service' };
@@ -933,13 +971,10 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
     // Manifest names and icons are app-supplied: text nodes, never markup.
     grid.replaceChildren(...apps.map((a) => {
       const m = a.manifest;
-      const blocked = a.availability && a.availability.status !== 'ready' ? a.availability : null;
       const btn = document.createElement('button');
       btn.className = 'lo-app';
       btn.dataset['appId'] = m.id;
       btn.dataset['enabled'] = String(a.enabled);
-      btn.title = blocked ? `${m.name}: ${blocked.message ?? ''}` : m.name;
-      if (blocked) btn.dataset['availability'] = blocked.status;
       const span = (cls: string, text: string) => {
         const el = document.createElement('span');
         el.className = cls;
@@ -947,7 +982,7 @@ import { availabilityOf } from '../../lib/appAvailability.ts';
         return el;
       };
       btn.append(appIconNode(m, 'lo-app-initial', 'lo-app-img'), span('lo-app-name', m.name), span('lo-app-id', m.id));
-      if (blocked) btn.append(span('lo-app-state', blocked.status === 'needs-owner-approval' ? 'NEEDS OWNER APPROVAL' : 'UNAVAILABLE'));
+      applyTileAvailability(btn, m.name, a.availability);
       return btn;
     }));
     // The rebuild replaces every tile, so the `hidden` flags the search box
