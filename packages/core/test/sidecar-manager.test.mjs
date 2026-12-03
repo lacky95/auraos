@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SidecarManager, ImageAuthError } from '../dist/app-manager/SidecarManager.js';
-import { containerSidecars } from '../dist/runtimes/container/sidecars.js';
+import { containerSidecars, execRefusedHint } from '../dist/runtimes/container/sidecars.js';
 import { deriveScope } from '../dist/runtimes/container/ownership.js';
 import { resolvePullCredential, sealedLoginValue } from '../dist/nexus/RegistryAuth.js';
 import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
@@ -227,6 +227,16 @@ test('a runtime that dies on boot fails the spawn with its logs and is removed',
   await assert.rejects(mgr.spawn(INST, { template: 'box' }, { instanceId: INST }), /exited right after start:\nboom: config missing/);
   assert.equal(d.containers.size, 0);
   assert.equal(tokens.hasNonce(INST, 'box'), false);
+});
+
+test('an exec refused under no-new-privileges (file capabilities in the image) is named, never weakened', () => {
+  // Open WebUI's open-terminal: /app/entrypoint.sh runs a script whose interpreter /usr/local/bin/python3-ot has
+  // cap_setgid=ep; under --cap-drop ALL + no-new-privileges execve answers EPERM (vm4, R4 RC6 triage).
+  const words = '/app/entrypoint.sh: /usr/local/bin/x: /usr/local/bin/python3-ot: bad interpreter: Operation not permitted\n/app/entrypoint.sh: line 184: /usr/local/bin/x: Success';
+  assert.match(execRefusedHint(words), /exec refused: .*file capabilities .*never grants .*--cap-drop ALL, no-new-privileges.*setcap -r/);
+  assert.match(execRefusedHint('exec /usr/bin/foo: operation not permitted'), /exec refused/);
+  assert.equal(execRefusedHint('boom: config missing'), '');
+  assert.equal(execRefusedHint('open /data/x: permission denied'), '');
 });
 
 /** A template with a readiness path, and a fetch that never sees it ready. */

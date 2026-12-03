@@ -304,6 +304,19 @@ function notOwned(ref: string, found: RuntimeWorkloadState & { id: string }, sys
 const isOwned = (tags: Readonly<Record<string, string>>, systemId: string, kind: RuntimeResourceKind): boolean =>
   classifyOwnership(tags, systemId, { expectKind: kind }).class === 'owned';
 
+/**
+ * A sidecar whose program or script interpreter carries file capabilities with the effective bit (`setcap …=ep`)
+ * cannot be executed under `--cap-drop ALL` + `no-new-privileges` (execve answers EPERM: the shell says "bad
+ * interpreter: Operation not permitted"). AuraOS never grants them; the image must drop them. Named so the
+ * owner and the app's author see why, not just the words (Open WebUI's open-terminal `python3-ot cap_setgid=ep`).
+ */
+export function execRefusedHint(words: string): string {
+  return /(bad interpreter|exec[^\n]*): Operation not permitted|operation not permitted[^\n]*exec/i.test(words)
+    ? '\nexec refused: a program or interpreter in the image carries file capabilities (getcap), which AuraOS never grants'
+      + ' to a sidecar (--cap-drop ALL, no-new-privileges); remove them in the image (setcap -r <file>)'
+    : '';
+}
+
 async function lastWords(ref: string): Promise<string> {
   const logs = await docker(['logs', '--tail', '20', ref]);
   return (logs.stdout + logs.stderr).trim();
@@ -427,7 +440,7 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       if (!after || after.state !== 'running') {
         const words = await lastWords(ref);
         await docker(['rm', '-f', id]);
-        throw new Error(`${ref} exited right after start:\n${words || '(no output)'}`);
+        throw new Error(`${ref} exited right after start:\n${words || '(no output)'}${execRefusedHint(words)}`);
       }
     },
     async attachInstance(instanceId) {
