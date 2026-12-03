@@ -169,7 +169,14 @@ Optional: `sandbox`, `environmentScope`, `maxInstances`,
 `keepRunningOnBuild`, `warmPool`, `viewConfig`,
 `preferredLayout`, `themeStrategy`, `theme`, `keymapActions`,
 `dataProvider`, `provides`, `consumes`, `context`, `services`, `serverPort`,
-`icon`, `entrypoint`, `nativeApp`.
+`icon`, `iconImage`, `entrypoint`, `runtimeEntry`, `nativeApp`.
+
+- `iconImage: "data:image/png;base64,…"`: an image icon for the Launcher and
+  dock, PNG only (at most 48 KiB, each side at most 256 px); `icon` (the 1–3
+  character glyph) stays the fallback. No SVG: rasterize it first.
+- `runtimeEntry: "<ref>"`: an opaque reference only the app's runtime
+  (`sandbox`) interprets. Runtime providers set it on the apps they supply to
+  the catalog; such an app has no web page of its own.
 
 - `nativeApp: "<id>"` (temporary development field, Aura Native, pending
   decision D5): the app's window is a native application the desktop host

@@ -1,4 +1,5 @@
 export * from './manifest.js';
+export * from './iconImage.js';
 export * from './lifecycle.js';
 export * from './instance.js';
 export * from './activity.js';

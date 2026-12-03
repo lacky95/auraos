@@ -1,5 +1,6 @@
 import { HOST_NAME_RE, RESERVED_HOST_NAMES, isValidHostName } from '../app-hosts/appHosts.js';
 import { z } from 'zod';
+import { ICON_IMAGE_MAX_URL, isIconImage } from './iconImage.js';
 
 /**
  * Permission strings. Accepts built-in well-known values (storage.read, etc.) AND
@@ -360,6 +361,16 @@ export const AppManifestSchema = z.object({
    * Falls back to `name.charAt(0).toUpperCase()` when omitted.
    */
   icon: z.string().min(1).max(3).optional(),
+  /**
+   * An image icon beside the glyph (ADR 0052 of the native host): a PNG data
+   * URL (`data:image/png;base64,…`, at most 48 KiB, each side ≤ 256 px;
+   * types/iconImage.ts). PNG only: vector icons are rasterized by whoever
+   * supplies the manifest, AuraOS never takes an SVG. Launcher and dock show
+   * it in an <img>; the glyph `icon` stays the fallback.
+   */
+  iconImage: z.string().max(ICON_IMAGE_MAX_URL).refine(isIconImage, {
+    message: 'iconImage must be a PNG data URL (data:image/png;base64,…) of at most 48 KiB, each side at most 256 px',
+  }).optional(),
   entrypoint: z.string().default('entrypoint.sh'),
   serverPort: z.number().int().min(1024).max(65535).optional(),
   /**
@@ -638,6 +649,19 @@ export const AppManifestSchema = z.object({
    * process, never the native application's isolation (it runs as the host
    * user, unconfined); no permission governs it yet.
    */
+  /**
+   * An opaque entry reference interpreted only by the app's runtime
+   * (`sandbox`): which of the runtime's own entries this app is. A runtime
+   * provider that supplies its catalog (AppRegistry provided manifests) sets
+   * it; the kernel validates its shape and never reads it otherwise. An app
+   * with a `runtimeEntry` has no web page of its own: its windows come from
+   * the runtime's host (a client with a presentation provider shows them,
+   * every other client says the app runs on the host). Replaces the
+   * temporary `nativeApp` for apps a provider projects.
+   */
+  runtimeEntry: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._@+:,=~\/-]{0,199}$/, {
+    message: 'runtimeEntry must be an opaque reference of 1-200 characters (letters, digits and ._@+:,=~/-)',
+  }).optional(),
   nativeApp: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'nativeApp must be a lowercase application id (letters, digits, dot, dash, underscore; at most 64)' }).optional(),
   /**
    * Per-app keymap action declarations. Each entry surfaces a remappable
