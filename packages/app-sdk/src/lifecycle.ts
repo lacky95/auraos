@@ -124,6 +124,11 @@ export interface ActivityCreateRequest {
    * same as `previousActivityId` when the OS could keep it.
    */
   restore?: ActivityRestore;
+  /**
+   * `'existing-window'`: the activity shows a window this instance already
+   * opened by itself; open nothing new for it (core `ActivityPresents`).
+   */
+  presents?: 'existing-window';
 }
 
 export interface ActivityRestore {
@@ -160,7 +165,7 @@ export function createActivityCreateHandler(
   return ({ request }) => runActivityCreate(request, impl);
 }
 
-/** `onActivityCreate`: body `{ activityId, data?, intent?, restore?, userId? }` → `{ ok, path?, title?, … }`. */
+/** `onActivityCreate`: body `{ activityId, data?, intent?, restore?, userId?, presents? }` → `{ ok, path?, title?, … }`. */
 export async function runActivityCreate(
   request: Request,
   impl?: (req: ActivityCreateRequest) => ActivityCreateResult | Promise<ActivityCreateResult>,
@@ -177,8 +182,9 @@ export async function runActivityCreate(
     ? { previousActivityId: r.previousActivityId, state: r.state ?? null }
     : undefined;
   const userId = typeof body.userId === 'string' && body.userId ? body.userId : undefined;
+  const presents = body.presents === 'existing-window' ? body.presents : undefined;
   try {
-    const result = impl ? await impl({ activityId, ...(data ? { data } : {}), ...(intent ? { intent } : {}), ...(restore ? { restore } : {}), ...(userId ? { userId } : {}) }) : {};
+    const result = impl ? await impl({ activityId, ...(data ? { data } : {}), ...(intent ? { intent } : {}), ...(restore ? { restore } : {}), ...(userId ? { userId } : {}), ...(presents ? { presents } : {}) }) : {};
     const out: ActivityCreateResult & { ok: boolean } = { ok: true, ...result };
     console.log(`[${APP_ID()}] onActivityCreate ${activityId}`);
     return json(out);
