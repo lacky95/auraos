@@ -361,6 +361,7 @@ test('a Private Home: forced, password; granted through the home port; without t
   await approvals.approve(r.approvalId, OPERATOR);
   assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
   assert.equal(home.granted.length, 1);
+  w.stopped.length = 0;
 
   // Revocation: blocked, stopped, the desired home stays private; re-authorization: ready, no values asked.
   const digest = (await w.summary()).configDigest;

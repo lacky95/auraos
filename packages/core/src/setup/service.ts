@@ -785,10 +785,12 @@ export class SetupService implements SetupEngine {
     // Execution starts (decision 13): the previous configuration is no longer kept, and an app that ran
     // with one stops, so its hooks never run beside it and a failure leaves it stopped in `setup-failed`.
     this.previous.delete(ctx.installationId);
-    if (s.configDigest) {
-      this.effective.delete(ctx.appId);
-      await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
-    }
+    if (s.configDigest) this.effective.delete(ctx.appId);
+    // Also on a first setup: an instance that runs although the app was never ready (adopted from before the setup
+    // gate, e.g. an app that gained `setup` with an update) would refuse the maintenance start ("<app> runs: a
+    // maintenance start needs it stopped first") and the setup would end setup-failed. Nothing of a not-ready app may
+    // run (the gate), so stopping it changes nothing the owner relies on.
+    await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
     const prev = s.state;
     const summary = await this.deps.states.transition(ctx.installationId, s, 'initializing', { step: 'init', attempt: 1, ...(approvalId ? { approvalId } : { approvalId: null }) });
     this.emit(ctx, prev, summary);

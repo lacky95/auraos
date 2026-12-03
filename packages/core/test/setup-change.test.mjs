@@ -263,6 +263,8 @@ test('update: setup.version renames migrate the stored values; the new digest is
 test('update: a new required field gives repair-required (stopped, gate refuses); the repair with the value → ready', async () => {
   const w = await world(renamer({ version: 1, fields: { host: { type: 'string', title: 'Host', required: true } } }));
   assert.equal((await w.svc.apply(w.appId, { values: { host: 'h' } }, OWNER)).status, 'ready');
+  assert.deepEqual(w.stopped, [w.appId], 'the first init stops whatever ran of the not-ready app');
+  w.stopped.length = 0;
   w.manifest = renamer({ version: 1, fields: { host: { type: 'string', title: 'Host', required: true }, port: { type: 'integer', title: 'Port', required: true } } });
   const o = await w.svc.onManifestChanged(w.appId);
   assert.deepEqual([o.status, o.error.error, o.error.fieldErrors], ['repair-required', 'config-invalid', { port: 'required' }]);
@@ -412,6 +414,7 @@ test('revokeHomePrivate: the user revokes their own Private Home grant → block
   const r = await w.svc.apply(w.appId, { profile: 'private' }, OWNER);
   await approvals.approve(r.approvalId, OPERATOR);
   assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  w.stopped.length = 0;
   assert.deepEqual(await w.svc.homePrivateGrants(w.appId, OWNER), [{ permission: 'home.private' }]);
   assert.deepEqual(await w.svc.homePrivateGrants(w.appId, { kind: 'user', userId: 'someone' }), [], 'only the acting user\'s own grants');
 

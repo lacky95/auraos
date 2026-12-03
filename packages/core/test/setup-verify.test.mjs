@@ -34,6 +34,7 @@ async function privateOwui(o = {}) {
   await w.svc.settled();
   assert.ok(['ready', 'initializing'].includes(done.status), JSON.stringify(done.error));
   assert.equal((await w.summary()).state, 'ready');
+  w.stopped.length = 0;
   w.instances = [{ instanceId: `${w.appId}-1`, owner: 'default', runAs: 'user' }];
   w.sessions = [{ sessionId: 'sess-1', instanceId: `${w.appId}-1` }];
   return w;
@@ -160,6 +161,26 @@ test('item 4: an interrupted onSetup is called again with the same digest (next 
   await old.settled();
   const after = await w.summary();
   assert.deepEqual([after.state, after.updatedAt], ['ready', s.updatedAt], 'the stale run changed nothing');
+});
+
+test('item 4: a first setup of an app that runs although never ready (adopted from before the gate): stopped, then initialized', async () => {
+  // Like LifecycleEngine.startMaintenance: refused while an instance of the app runs.
+  let running = true;
+  const inner = fakeStarter({ onSetup: () => ({ ok: true }) });
+  const starter = {
+    calls: inner.calls,
+    startMaintenance: (appId, opts) => (running
+      ? { ok: false, error: { error: 'app-running', category: 'conflict', target: appId, message: `${appId} runs: a maintenance start needs it stopped first` } }
+      : inner.startMaintenance(appId, opts)),
+  };
+  const w = await world(h, hooked(), { starter });
+  const stopWorkloads = w.deps.stopWorkloads;
+  w.deps.stopWorkloads = async (id) => { running = false; return stopWorkloads(id); };
+  const r = await w.svc.apply(w.appId, { profile: 'p' }, OWNER);
+  await w.svc.settled();
+  const s = await w.summary();
+  assert.equal(s.state, 'ready', JSON.stringify([r.status, s.error]));
+  assert.ok(w.stopped.includes(w.appId), 'the leftover instance is stopped before the maintenance start');
 });
 
 test('item 4: a failed init never becomes ready (no retry of an explicit failure, not on restart); the attempt cap gives setup-failed', async () => {
