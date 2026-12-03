@@ -1,8 +1,8 @@
 import { join } from 'node:path';
-import { auraErrorOf, getAppManager, lifecyclePath, RELAY_CLAIM_HEADER, sourceClosedBody } from '@aura/core';
+import { auraErrorOf, declaresSetup, getAppManager, lifecyclePath, RELAY_CLAIM_HEADER, sourceClosedBody } from '@aura/core';
 import { releaseReadOnlyFailure } from './releaseReadOnly.ts';
 import { relayClaimFor, type RelaySigner } from './access/relay.ts';
-import type { AppManifest, AppInstance, AuraErrorBody } from '@aura/core';
+import type { AppManifest, AppInstance, AuraErrorBody, SetupErrorBody } from '@aura/core';
 
 export interface AppHealth {
   /** Process is alive (kill -0 PID succeeds). null = no PID known. */
@@ -42,6 +42,11 @@ export interface InstanceDTO {
 export interface AppDTO {
   manifest: AppManifest;
   instances: InstanceDTO[];
+  /**
+   * D108: an app that declares setup or profiles: its operational state and, when it is not ready,
+   * the persisted reason (D15/D15b amendment: a revoked grant names itself and how to recover; names only).
+   */
+  setup?: { state: string; error?: SetupErrorBody };
 }
 
 const HEALTH_TIMEOUT_MS = 1000;
@@ -124,7 +129,15 @@ export async function buildAppDTO(appId: string): Promise<AppDTO | null> {
   const instances = await Promise.all(
     mgr.getInstancesByApp(appId).map((inst) => probeHealth(inst).then((health) => ({ instance: publicInstance(inst, mgr), health }))),
   );
-  return { manifest, instances };
+  // D15/D15b amendment: `aura describe app` shows why a blocked app can't start.
+  let setup: AppDTO['setup'];
+  if (declaresSetup(manifest)) {
+    try {
+      const st = await mgr.setup?.state(appId);
+      setup = st ? { state: st.state, ...(st.state !== 'ready' && st.error ? { error: st.error } : {}) } : { state: 'unknown' };
+    } catch { setup = { state: 'unknown' }; }
+  }
+  return { manifest, instances, ...(setup ? { setup } : {}) };
 }
 
 /** The runtime of an instance in the instance view (5b G): `{id, source, capabilities}`, its effective capabilities. */

@@ -17,10 +17,7 @@ import { GrantStore, isPrivilegedPermission, userScope, appGrantCounts } from '.
 import { OS_SCOPE } from '../dist/auth/types.js';
 import { pinAuthServices } from '../dist/auth/services.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
-import { homeEnvironmentPort, privateHomeForSpawn, setupPermissionAuthorized } from '../dist/system/compose.js';
-import * as composeMod from '../dist/system/compose.js';
-// D15b repro: RC7 has no setupToolAuthorized; its tool rule (approval or manifest) stands in until the fix lands.
-const toolAuthorized = composeMod.setupToolAuthorized ?? ((tool, s) => s.approved.includes(tool) || s.manifestTools.includes(tool));
+import { homeEnvironmentPort, privateHomeForSpawn, setupGrantAuthorized, setupPermissionAuthorized, setupToolAuthorized as toolAuthorized } from '../dist/system/compose.js';
 import { CredentialVault, SetupConfigStore, SetupStateMachine, SetupService } from '../dist/index.js';
 
 export const SRC = { kind: 'oci', ref: 'reg.example/apps/x:1.0.0' };
@@ -98,6 +95,8 @@ export async function world(h, manifest, o = {}) {
     appId, installationId, manifest, features: { ...ALL, ...(o.features ?? {}) }, policy: { 'app-private-home': 'grant', ...(o.policy ?? {}) },
     vault: new CredentialVault({ kv: memoryKv(), key: randomBytes(32) }),
     events: [], audits: [], stopped: [], creates: 0, starter: o.starter ?? null,
+    // D15/D15b amendment: the owner notifications the engine sends (compose: NotificationService, pinned).
+    notifications: [],
     // The owner's settings-overlay revokes (`permissions.remove`), as AppRegistry.revokedPermissions reads them.
     overlayRevoked: new Set(),
     // D15b: the overlay's capability revokes (`tools.remove`), as AppRegistry.revokedTools reads them.
@@ -147,7 +146,7 @@ export async function world(h, manifest, o = {}) {
             case 'permission': return setupPermissionAuthorized(r.permission, { approved: q.approved.permissions, held, revoked: w.overlayRevoked });
             case 'tool': return toolAuthorized(r.tool, { approved: q.approved.tools, manifestTools: q.manifest.tools, revoked: w.overlayRevokedTools });
             case 'context': return held.has(`context.read:${r.key}`);
-            case 'grant': return held.has(r.grant) || q.approved.permissions.includes(r.grant);
+            case 'grant': return setupGrantAuthorized(r.grant, { approved: q.approved.permissions, held, revoked: w.overlayRevoked });
             case 'home-private': return homeAuth.get('') === true;
             case 'home-private-sidecar': return homeAuth.get(r.sidecar) === true;
             default: return false;
@@ -177,6 +176,7 @@ export async function world(h, manifest, o = {}) {
     home: w.home,
     maintenance: () => w.starter,
     stopWorkloads: async (id) => { w.stopped.push(id); },
+    notifyOwner: async (n) => { w.notifications.push(n); },
     audit: async (e) => { w.audits.push(e); },
     emit: (e) => { w.events.push(e); },
     appIds: () => [appId],

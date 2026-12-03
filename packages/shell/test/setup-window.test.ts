@@ -365,3 +365,35 @@ test('what the owner typed survives asking for a secret (the redraw keeps it); N
   assert.deepEqual((sent.at(-1)!.body as { values?: unknown }).values, { smtpHost: 'smtp.typed.example' });
   w.dispose();
 });
+
+// ── D15/D15b amendment: the persisted reason of a block by a revocation ─────
+
+test('blocked by a revoked capability: the window names it, why the app is stopped and both ways back (names only)', async () => {
+  const body = windowBody();
+  const revoked = {
+    code: 'setup-requirement-revoked', revokedAt: '2026-12-03T22:00:00.000Z', revokedBy: 'operator', changeSetup: `aura app setup ${APP}`,
+    items: [{ kind: 'capability', name: 'jq', regrant: `aura grant caps ${APP} jq` }],
+  };
+  const error = {
+    error: 'setup-blocked', category: 'needs-setup', state: 'blocked', missing: ['tool:jq'],
+    message: `capability jq was revoked by operator; ${APP}'s setup requires it, so it is stopped and can't start`,
+    hint: `allow it again (aura grant caps ${APP} jq) or change its setup (aura app setup ${APP})`, revoked,
+  };
+  const api = fakeFetch({
+    [`GET ${BASE}`]: [() => json(state({ state: 'blocked', profile: 'power', error: error as never }))],
+    [`GET ${BASE}/plan`]: [() => json(plan({ state: state({ state: 'blocked' }), approval: null }))],
+  });
+  const w = mountSetupWindow(body, { appId: APP, appName: 'Mailer', launch: null, onReady: () => undefined }, { fetch: api.fetch });
+  await tick();
+  assert.equal(w.element.dataset['phase'], 'blocked');
+  const box = w.element.querySelector('[data-revoked]') as HTMLElement | null;
+  assert.ok(box, 'the revocation is shown');
+  assert.equal(box.dataset['revoked'], 'capability:jq');
+  const text = w.element.textContent ?? '';
+  assert.match(text, /Revoked capability jq \(by operator at 2026-12-03T22:00:00\.000Z\)/);
+  assert.match(text, /can't start/);
+  const codes = [...w.element.querySelectorAll('code')].map((c) => c.textContent);
+  assert.deepEqual(codes, [`aura grant caps ${APP} jq`, `aura app setup ${APP}`], 'allow it again, or change the setup');
+  assert.equal(w.element.querySelector('button[data-action="approve"]'), null, 'never a control that grants');
+  w.dispose();
+});

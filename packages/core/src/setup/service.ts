@@ -135,6 +135,17 @@ const isEmptyProposal = (p: SetupProposal): boolean =>
   p.profile === undefined && !Object.keys(p.values ?? {}).length && !Object.keys(p.secrets ?? {}).length && !Object.keys(p.overrides ?? {}).length;
 
 /** Which state answers which gate code (§3.1). */
+/**
+ * The start refusal of a blocked app from its persisted reason: a revocation (D15/D15b amendment)
+ * names what was revoked and how to recover, also in `details.revoked`; anything else as before.
+ */
+function blockedGate(appId: string, error: SetupErrorBody | undefined, name: string = appId): OperationalBlock {
+  const message = `${name} is blocked${error ? `: ${error.message}` : ''}`;
+  if (!error?.revoked) return setupGateBlock(appId, 'setup-blocked', 'blocked', message, `re-authorize it (aura app setup ${appId} --resume) or change its setup`);
+  const b = setupGateBlock(appId, 'setup-blocked', 'blocked', message, error.hint ?? `re-authorize it, or change its setup (${error.revoked.changeSetup})`);
+  return { ...b, details: { ...b.details, revoked: error.revoked } };
+}
+
 function gateCodeOf(state: OperationalState): 'setup-required' | 'setup-blocked' | 'repair-required' {
   if (state === 'blocked') return 'setup-blocked';
   if (state === 'repair-required') return 'repair-required';
@@ -772,6 +783,8 @@ export class SetupService implements SetupEngine {
       if (this.deps.grants.grantable(permission)) await this.deps.grants.grantPermission({ ...g, permission });
       else await this.deps.grants.restorePermission?.({ appId: ctx.appId, permission });
     }
+    // D15b: approving a capability again is the owner granting it again (drops a standing revoke).
+    for (const tool of payload.adds.tools) await this.deps.grants.restoreTool?.({ appId: ctx.appId, tool });
     for (const key of payload.adds.context) await this.deps.grants.grantContext({ ...g, key });
     if (payload.adds.homePrivate || payload.adds.homePrivateSidecars.length) {
       if (!this.deps.home) throw fail('setup-failed', `the Private Home of ${ctx.appId} cannot be granted on this AuraOS (no home environment module)`, { target: ctx.appId });
@@ -870,22 +883,28 @@ export class SetupService implements SetupEngine {
   // ── blocked (D107 rule for every counted requirement, decision 10) ────────
 
   /** Re-check the authorization of a ready or blocked app: block it (stop, never reconfigure) or unblock it. */
-  async recheck(appId: string): Promise<void> {
+  async recheck(appId: string, opts: { by?: string } = {}): Promise<void> {
     const first = await this.ctx(appId).catch(() => null);
     if (!first?.declares || (first.state !== 'ready' && first.state !== 'blocked')) return;
-    await this.serial(first.installationId, async () => this.recheckLocked(await this.ctx(appId)));
+    await this.serial(first.installationId, async () => this.recheckLocked(await this.ctx(appId), opts.by));
   }
 
-  private async recheckLocked(ctx: Ctx): Promise<void> {
+  private async recheckLocked(ctx: Ctx, by?: string): Promise<void> {
     if (!ctx.summary || (ctx.state !== 'ready' && ctx.state !== 'blocked')) return;
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
-    const d = blockingDecision(ctx.summary, r);
+    const d = blockingDecision(ctx.summary, r, { appId: ctx.appId, at: this.now().toISOString(), ...(by ? { by } : {}) });
     if (d.kind === 'block') {
+      // Enforcement first (D15/D15b amendment: never waits for reporting): the state, the gate, the stop.
       const s = await this.deps.states.transition(ctx.installationId, ctx.summary, 'blocked', { error: d.error });
       this.effective.delete(ctx.appId);
-      this.blocks.set(ctx.appId, setupGateBlock(ctx.appId, 'setup-blocked', 'blocked', `${ctx.appId} is blocked: ${d.error.message}`, `re-authorize it (aura app setup ${ctx.appId} --resume) or change its setup`));
+      this.blocks.set(ctx.appId, blockedGate(ctx.appId, d.error));
       this.emit(ctx, ctx.summary.state, s);
       await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
+      // The persisted state is the source; the owner notification only points at it (best effort, not awaited).
+      if (d.error.revoked && this.deps.notifyOwner) {
+        void this.deps.notifyOwner({ appId: ctx.appId, title: `${this.deps.appName(ctx.appId) ?? ctx.appId} was stopped: a required grant was revoked`, text: `${d.error.message}. ${d.error.hint ?? ''}`.trim() })
+          .catch((err: unknown) => console.warn(`[setup] notifying the owner about ${ctx.appId} failed: ${(err as Error).message}`));
+      }
       if (d.privateHomeLost && this.deps.home) {
         await this.deps.home.privateHomeTeardown({ appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, reason: d.error.message, code: d.error.error })
           .catch((err) => console.warn(`[setup] Private Home teardown of ${ctx.appId} failed: ${(err as Error).message}`));
@@ -990,6 +1009,8 @@ export class SetupService implements SetupEngine {
       // Decision 13: while a reconfiguration waits (not executed), the running app keeps its validated configuration.
       const keepRunning = (ctx.state === 'configuring' || ctx.state === 'awaiting-approval')
         && this.previous.has(ctx.installationId) && this.effective.get(appId)?.configDigest === ctx.summary?.configDigest;
+      // D15/D15b amendment: a block by a revocation carries its persisted reason (what, how to recover).
+      if (ctx.state === 'blocked' && ctx.summary?.error?.revoked) return decide({ ok: false, block: blockedGate(appId, ctx.summary.error, name) });
       return decide({ ok: false, block: setupGateBlock(appId, code, ctx.state, message, `open it on the desktop, or run aura app setup ${appId}${ctx.state === 'setup-required' ? '' : ' --resume'}`) }, keepRunning);
     }
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
@@ -1164,7 +1185,7 @@ export class SetupService implements SetupEngine {
         detail: { user: userId, permissions: revoked, cause: 'user' },
       });
       // D107: a revoked Private Home blocks the app (workloads stopped, sessions ended), never App Home.
-      await this.recheck(appId);
+      await this.recheck(appId, { by: updatedByOf(actor) });
     }
     return { revoked, state: await this.state(appId) };
   }

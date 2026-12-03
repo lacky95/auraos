@@ -6,7 +6,7 @@ import {
   readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit,
 } from '@aura/core';
 import { appInstallHomes, liveCapabilityDeps, placeGrantedCapabilities, resolveRegistry } from '../../../lib/capabilities.ts';
-import { auditOwner, manifestEditLevel, ownerAction } from '../../../lib/approvals/admin.ts';
+import { auditOwner, manifestEditLevel, ownerAction, type OwnerActor } from '../../../lib/approvals/admin.ts';
 
 /**
  * An app's grants (tools[], services[].tools, permissions[]): `aura cap
@@ -203,7 +203,7 @@ export const POST: APIRoute = async (ctx) => {
       }
       // D108: a ready (or blocked) setup counts the edit now: a revoked permission blocks the app.
       // (A failed re-check is retried by the engine's periodic pass.)
-      if (changed) await mgr.setup?.recheck(appId).catch((err: unknown) => console.warn(`[manifest-edit] setup re-check of ${appId} failed: ${(err as Error).message}`));
+      if (changed) await recheckSetup(mgr, appId, admin);
       return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), reloaded: true });
     } catch (err) {
       // The file is written but the running registry still has the old value,
@@ -259,7 +259,10 @@ export const POST: APIRoute = async (ctx) => {
   const tools = listOf(manifest['tools']);
   // Order-insensitive: a no-op reorder (set-tools) changes nothing.
   const toolEdit: OverlayEdit = action === 'set-tools' ? { action, tools: setTools! } : { action: action as 'add-tool' | 'remove-tool', tool: tool! };
-  const r = editManifestOverlay(overlay, base, toolEdit);
+  // D15b: what a ready setup's approved profile adds beyond the manifest is held too; `aura revoke caps`
+  // of it records a standing revoke the setup engine counts (the app becomes blocked), never a no-op.
+  const heldTools = listOf(mgr.effectiveManifest(appId)?.tools).filter((t) => !tools.includes(t));
+  const r = editManifestOverlay(overlay, base, toolEdit, { tools: heldTools });
   const changed = r.changed;
   const nextTools = changed ? listOf(applyManifestOverlay(base, r.overlay)['tools']) : tools;
 
@@ -285,6 +288,8 @@ export const POST: APIRoute = async (ctx) => {
       const placement = await placeGrantedCapabilities(appId, tools, nextTools, { ...liveCapabilityDeps(), homes: () => appInstallHomes(appId, mgr) })
         .catch((err: Error) => ({ placed: [], failed: [{ name: '*', error: err.message }] }));
       const refreshed = mgr.refreshInstanceTools(appId);
+      // D15b: a ready (or blocked) setup counts the edit now: a revoked capability blocks the app.
+      await recheckSetup(mgr, appId, admin);
       return json({ ok: true, appId, action, tool, changed, tools: nextTools, refreshed,
         ...(placement.placed.length ? { placedInAppHome: placement.placed } : {}), ...(placement.failed.length ? { placementFailed: placement.failed } : {}) });
     } catch (err) {
@@ -296,6 +301,16 @@ export const POST: APIRoute = async (ctx) => {
 
   return json({ ok: true, appId, action, tool, changed: false, tools });
 };
+
+/**
+ * D108 (D15/D15b): re-check the app's setup after a grant edit, naming who made it (the persisted
+ * blocked reason says who revoked what). A failed re-check is retried by the engine's periodic pass.
+ */
+async function recheckSetup(mgr: { setup?: { recheck(appId: string, opts?: { by?: string }): Promise<void> } | null }, appId: string, admin: OwnerActor): Promise<void> {
+  const by = admin.by.kind === 'user' ? `user:${admin.by.userId}` : admin.by.kind;
+  await mgr.setup?.recheck(appId, { by })
+    .catch((err: unknown) => console.warn(`[manifest-edit] setup re-check of ${appId} failed: ${(err as Error).message}`));
+}
 
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 

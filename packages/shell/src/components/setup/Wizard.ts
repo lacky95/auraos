@@ -26,6 +26,8 @@ export interface WizardProblem {
   missing?: string[];
   suggest?: string[];
   fieldErrors?: Record<string, string>;
+  /** D15/D15b amendment: what the owner revoked (names only) and how to allow it again or change the setup. */
+  revoked?: { items: Array<{ kind: string; name: string; regrant: string }>; revokedAt?: string; revokedBy?: string; changeSetup: string };
 }
 
 /**
@@ -112,6 +114,22 @@ function problemBox(doc: Document, p: WizardProblem): HTMLElement {
   if (p.hint) box.append(el(doc, 'p', 'wz-problem-hint', p.hint));
   if (p.missing?.length) box.append(el(doc, 'p', 'wz-problem-hint', `Missing: ${p.missing.join(', ')}`));
   if (p.suggest?.length) box.append(el(doc, 'p', 'wz-problem-hint', `Could work instead: ${p.suggest.join(', ')}`));
+  if (p.revoked) {
+    // D15/D15b amendment: which grant was revoked, and the two ways back (allow it again, or change the setup).
+    const r = el(doc, 'div', 'wz-revoked');
+    r.dataset['revoked'] = p.revoked.items.map((i) => `${i.kind}:${i.name}`).join(' ');
+    const when = [p.revoked.revokedBy ? `by ${p.revoked.revokedBy}` : '', p.revoked.revokedAt ? `at ${p.revoked.revokedAt}` : ''].filter(Boolean).join(' ');
+    for (const i of p.revoked.items) {
+      r.append(el(doc, 'p', 'wz-problem-text', `Revoked ${i.kind} ${i.name}${when ? ` (${when})` : ''}: the app's setup requires it, so it was stopped and can't start.`));
+      const again = el(doc, 'p', 'wz-problem-hint', 'Allow it again: ');
+      again.append(el(doc, 'code', 'wz-code', i.regrant));
+      r.append(again);
+    }
+    const change = el(doc, 'p', 'wz-problem-hint', 'Or change its setup: ');
+    change.append(el(doc, 'code', 'wz-code', p.revoked.changeSetup));
+    r.append(change);
+    box.append(r);
+  }
   return box;
 }
 

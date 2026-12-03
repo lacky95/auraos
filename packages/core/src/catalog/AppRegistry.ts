@@ -260,6 +260,28 @@ export class AppRegistry {
   }
 
   /**
+   * D108 (D15b): the Aura CLI capabilities the owner revoked in the overlay (`tools.remove`),
+   * standing revokes of tools only a ready setup's profile adds included. Throws on an invalid
+   * overlay (callers fail closed).
+   */
+  revokedTools(id: string): string[] {
+    const dir = this.opts.overlayAppsDir;
+    if (!dir) return [];
+    return [...(readManifestOverlay(dir, id)?.tools?.remove ?? [])];
+  }
+
+  /** D15b: an approved `app.setup.apply` that adds `tool` drops a standing revoke of it. True when one was dropped. */
+  dropToolRevoke(id: string, tool: string): boolean {
+    const dir = this.opts.overlayAppsDir;
+    if (!dir) return false;
+    const overlay = readManifestOverlay(dir, id);
+    const ops = overlay?.tools;
+    if (!overlay || !ops?.remove.includes(tool)) return false;
+    writeManifestOverlay(dir, id, { ...overlay, tools: { add: ops.add, remove: ops.remove.filter((t) => t !== tool) } });
+    return true;
+  }
+
+  /**
    * Returns the system scope's appsDir for backward-compatible callers
    * (Nexus preview, installed.ts fallback ref) that predate scopes.
    */

@@ -142,6 +142,20 @@ function problemOf(body: unknown, status: number): WizardProblem {
   if (isRecord(b['fieldErrors'])) {
     out.fieldErrors = Object.fromEntries(Object.entries(b['fieldErrors']).filter((e): e is [string, string] => typeof e[1] === 'string'));
   }
+  // D15/D15b amendment: the persisted reason of a block by a revocation (names and commands only).
+  const rv = isRecord(b['revoked']) ? b['revoked'] : isRecord(b['details']) && isRecord(b['details']['revoked']) ? b['details']['revoked'] : null;
+  if (rv && Array.isArray(rv['items']) && typeof rv['changeSetup'] === 'string') {
+    const items = rv['items'].filter(isRecord)
+      .filter((i) => typeof i['kind'] === 'string' && typeof i['name'] === 'string' && typeof i['regrant'] === 'string')
+      .map((i) => ({ kind: i['kind'] as string, name: i['name'] as string, regrant: i['regrant'] as string }));
+    if (items.length) {
+      out.revoked = {
+        items, changeSetup: rv['changeSetup'],
+        ...(typeof rv['revokedAt'] === 'string' ? { revokedAt: rv['revokedAt'] } : {}),
+        ...(typeof rv['revokedBy'] === 'string' ? { revokedBy: rv['revokedBy'] } : {}),
+      };
+    }
+  }
   return out;
 }
 

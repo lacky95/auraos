@@ -308,6 +308,7 @@ test('item 5 (revocation): the owner revokes a plain permission only the approve
   assert.equal(blocked.state, 'blocked', 'the grantDigest is unchanged, but the owner\'s revoke wins over the approval');
   assert.equal(blocked.error.error, 'setup-blocked');
   assert.ok((blocked.error.missing ?? []).some((m) => /apps\.mount/.test(m)), JSON.stringify(blocked.error));
+  assert.deepEqual(blocked.error.revoked.items, [{ kind: 'permission', name: 'apps.mount', regrant: `aura grant perms ${w.appId} apps.mount` }], 'D15 amendment: the persisted reason');
   assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
   assert.equal((await w.svc.check(w.appId, w.manifest, { installationId: w.installationId })).ok, false, 'the gate refuses');
   assert.ok(!w.svc.manifestView(w.appId, w.manifest).permissions.includes('apps.mount'), 'the authorization view drops it');
@@ -354,25 +355,69 @@ test('item 5 (D15b): the owner revokes a capability only the approved profile ad
   assert.ok(w.svc.manifestView(w.appId, w.manifest).tools.includes('git'), 'held through the setup approval');
   // `aura revoke caps <app> git`: the settings overlay records a standing revoke; the route re-checks now.
   w.overlayRevokedTools.add('git');
-  await w.svc.recheck(w.appId);
+  await w.svc.recheck(w.appId, { by: 'operator' });
   const blocked = await w.summary();
   assert.equal(blocked.state, 'blocked', 'the owner\'s revoke wins over the approval');
   assert.equal(blocked.error.error, 'setup-blocked');
   assert.ok((blocked.error.missing ?? []).some((m) => /git/.test(m)), JSON.stringify(blocked.error));
   assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
-  assert.equal((await w.svc.check(w.appId, w.manifest, { installationId: w.installationId })).ok, false, 'the gate refuses');
+  // D15/D15b amendment: the persisted reason names the capability, who and when, and both ways back.
+  const { revokedAt, ...reason } = blocked.error.revoked;
+  assert.ok(!Number.isNaN(Date.parse(revokedAt)), 'revokedAt is a time');
+  assert.deepEqual(reason, {
+    code: 'setup-requirement-revoked', revokedBy: 'operator', changeSetup: `aura app setup ${w.appId}`,
+    items: [{ kind: 'capability', name: 'git', regrant: `aura grant caps ${w.appId} git` }],
+  });
+  assert.match(blocked.error.message, /capability git was revoked by operator.*can't start/);
+  assert.match(blocked.error.hint, new RegExp(`aura grant caps ${w.appId} git.*aura app setup ${w.appId}`));
+  const gate = await w.svc.check(w.appId, w.manifest, { installationId: w.installationId });
+  assert.equal(gate.ok, false, 'the gate refuses');
+  assert.deepEqual([gate.block.error, gate.block.details.revoked], ['setup-blocked', blocked.error.revoked], 'the start refusal carries the reason');
+  assert.match(gate.block.hint, /aura grant caps/);
+  assert.equal(w.svc.knownBlock(w.appId).details.revoked.items[0].name, 'git');
+  assert.equal(w.notifications.length, 1, 'one pinned owner notification');
+  assert.match(w.notifications[0].title, /stopped: a required grant was revoked/);
+  assert.match(w.notifications[0].text, /capability git/);
+  assert.ok(w.audits.some((a) => a.action === 'app.setup.blocked'), 'audited');
+  assert.ok(w.events.some((e) => e.state === 'blocked' && e.previous === 'ready'), 'the existing app:setup-state event');
   assert.ok(!w.svc.manifestView(w.appId, w.manifest).tools.includes('git'), 'the authorization view (its /aura/my-tools) drops it');
   assert.equal((await w.record()).profile, 'power', 'the intended profile stays');
   // No automatic re-grant: a restart and a periodic pass keep it blocked.
   const svc = w.restart();
   await svc.recover();
   await svc.recheck(w.appId);
-  assert.equal((await w.summary()).state, 'blocked');
+  const still = await w.summary();
+  assert.equal(still.state, 'blocked');
+  assert.deepEqual(still.error.revoked, blocked.error.revoked, 'the reason persists across a restart');
+  const again = await svc.check(w.appId, w.manifest, { installationId: w.installationId });
+  assert.deepEqual(again.block.details.revoked, blocked.error.revoked, 'the gate after a restart reads the persisted reason');
   // `aura grant caps <app> git`: the standing revoke goes; the approval counts again.
   w.overlayRevokedTools.delete('git');
   await svc.recheck(w.appId);
   const s = await w.summary();
   assert.deepEqual([s.state, s.configDigest, s.grantDigest], ['ready', ready.configDigest, ready.grantDigest]);
+  assert.equal(s.error, undefined, 'ready again: no reason left');
+  assert.equal((await svc.check(w.appId, w.manifest, { installationId: w.installationId })).ok, true);
+});
+
+test('item 5 (D15b amendment): recovery by changing the setup: a profile without the revoked capability → ready', async () => {
+  const m = profiled([{ id: 'power', title: 'Power', overlay: { tools: ['jq'] } }, { id: 'lite', title: 'Lite', overlay: {} }]);
+  const w = await world(h, m);
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  w.overlayRevokedTools.add('jq');
+  await w.svc.recheck(w.appId);
+  const blocked = await w.summary();
+  assert.equal(blocked.state, 'blocked');
+  assert.deepEqual(blocked.error.revoked.items, [{ kind: 'capability', name: 'jq', regrant: `aura grant caps ${w.appId} jq` }]);
+  // `aura app setup <app> --profile lite`: nothing revoked is needed any more; the revoke stays (no re-grant).
+  const done = await w.svc.apply(w.appId, { profile: 'lite' }, OWNER);
+  const fin = done.status === 'on-hold' ? (await h.approvals.approve(done.approvalId, OPERATOR), await w.svc.resume(w.appId, OWNER)) : done;
+  await w.svc.settled?.();
+  assert.equal((await w.summary()).state, 'ready', JSON.stringify(fin));
+  assert.equal(w.overlayRevokedTools.has('jq'), true, 'never granted again automatically');
+  assert.ok(!w.svc.manifestView(w.appId, w.manifest).tools.includes('jq'));
 });
 
 test('item 5 (D15b): a new setup approval that adds a revoked capability is the owner granting it again', async () => {
@@ -419,6 +464,7 @@ test('item 5 (revocation): a context key the approved profile adds: revoking its
   const blocked = await w.summary();
   assert.equal(blocked.state, 'blocked');
   assert.ok((blocked.error.missing ?? []).some((m) => /API_KEY/.test(m)), JSON.stringify(blocked.error));
+  assert.deepEqual(blocked.error.revoked.items, [{ kind: 'context', name: 'API_KEY', regrant: `aura grant ctx ${w.appId} API_KEY` }], 'the reason names the key (never its value)');
   assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
   assert.ok(!w.svc.manifestView(w.appId, w.manifest).context.includes('API_KEY'), 'the key is no longer granted through the view');
   await h.grants.grant({ kind: 'app', id: w.appId }, 'context.read:API_KEY', { by: { kind: 'operator' }, installationId: w.installationId, appScope: 'user' });

@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getAppManager, operationalBlock } from '@aura/core';
+import { getAppManager, operationalBlock, type SetupErrorBody } from '@aura/core';
 import { jsonResponse, publicInstance } from '../../../lib/appResponse.js';
 import { setupStates } from '../../../lib/setup/service.ts';
 import { delegatedAppsListing, isDelegated } from '../../../lib/access/interfaceGrants.ts';
@@ -22,7 +22,9 @@ import { delegatedAppsListing, isDelegated } from '../../../lib/access/interface
 export const GET: APIRoute = async ({ locals }) => {
   const mgr = getAppManager();
   const manifests = mgr.getManifests();
-  const setup = await setupStates(manifests);
+  // D15/D15b amendment: a blocked app carries its persisted reason (`setupBlocked`, names only).
+  const blocked = new Map<string, SetupErrorBody>();
+  const setup = await setupStates(manifests, undefined, blocked);
   const apps = manifests.map((manifest) => ({
     manifest,
     // Surface the enable flag alongside the manifest so the shell + CLI can
@@ -33,6 +35,7 @@ export const GET: APIRoute = async ({ locals }) => {
     // The start gate (D48 newer Aura contract, D108 setup/profiles): listed, never started. Its message, else null.
     incompatible: operationalBlock(manifest)?.message ?? null,
     ...(setup.has(manifest.id) ? { setupState: setup.get(manifest.id) } : {}),
+    ...(blocked.has(manifest.id) ? { setupBlocked: blocked.get(manifest.id) } : {}),
     // `sidecarCount` comes from the reconciler's cache — no backend call, so
     // this stays cheap. Details + usage: /api/instances/<id>/sidecars.
     instances:  mgr.getInstancesByApp(manifest.id).map((inst) => ({

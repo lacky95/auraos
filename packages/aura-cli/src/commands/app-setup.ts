@@ -67,7 +67,12 @@ export function errorLines(b: SetupErrorBody): string[] {
   if (b.manifestField) out.push(`  manifest: ${b.manifestField}`);
   if (b.policy) out.push(`  policy: ${b.policy}`);
   if (b.suggest?.length) out.push(`  available profiles: ${b.suggest.join(', ')} (choose one with --profile)`);
-  if (b.hint) out.push(`  ${b.hint}`);
+  if (b.revoked) {
+    // D15/D15b amendment: what was revoked (names only) and the two ways back.
+    const when = [b.revoked.revokedBy ? `by ${b.revoked.revokedBy}` : '', `at ${b.revoked.revokedAt}`].filter(Boolean).join(' ');
+    for (const i of b.revoked.items) out.push(`  revoked ${i.kind} ${i.name} (${when}); allow it again: ${i.regrant}`);
+    out.push(`  or change its setup: ${b.revoked.changeSetup}`);
+  } else if (b.hint) out.push(`  ${b.hint}`);
   return out;
 }
 

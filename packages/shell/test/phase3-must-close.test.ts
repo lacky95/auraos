@@ -289,9 +289,10 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     permissions: { hasPermission: () => true },
     // D108: com.acme.profiled runs a ready setup whose approved profile adds notifications.send and the capability jq (D15b).
     effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'notifications.send'], tools: ['jq'] } : undefined),
-    setup: { recheck: async (id: string) => { rechecked.push(id); } },
+    setup: { recheck: async (id: string, opts?: { by?: string }) => { rechecked.push(id); recheckBy.push(opts?.by); } },
   };
   const rechecked: string[] = [];
+  const recheckBy: Array<string | undefined> = [];
   await withGlobals({ [MANAGER]: mgr, [AUTH_SERVICES]: auth }, async () => {
     const call = async (body: unknown) => {
       const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', body, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
@@ -348,6 +349,8 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     assert.equal(r.body['changed'], true, JSON.stringify(r.body));
     assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
     assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
+    // D15/D15b amendment: the re-check names who made the edit (the persisted blocked reason says who revoked it).
+    assert.deepEqual(recheckBy.slice(-2), ['operator', 'operator']);
     // A corrupt overlay is refused, not overwritten.
     writeFileSync(join(dataDir, 'aura/overlay/apps/com.acme.notes.json'), '{');
     r = await call({ appId: 'com.acme.notes', action: 'add-tool', tool: 'x' });

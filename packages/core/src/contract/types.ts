@@ -15,7 +15,7 @@
  */
 
 import type { AuraErrorBody, ErrorCategory } from '../errors/contracts.js';
-import type { OperationalState } from '../setup/contracts.js';
+import type { OperationalState, SetupRevocation } from '../setup/contracts.js';
 
 /** The contract this AuraOS implements. The SDK exports the same value (`AURA_CONTRACT`). */
 export const AURA_CONTRACT = 1;
@@ -112,7 +112,8 @@ export interface OperationalBlock extends AuraErrorBody {
   target: string;
   /** `needs-setup`: the operational state, also at the top level like a setup body (setup/contracts.ts `SetupErrorBody.state`). */
   state?: OperationalState;
-  details: { state: OperationalBlockState };
+  /** `revoked`: a block caused by the owner revoking a required grant (D15/D15b amendment; names only). */
+  details: { state: OperationalBlockState; revoked?: SetupRevocation };
 }
 
 /**

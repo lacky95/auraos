@@ -37,7 +37,8 @@ import { createAppHostRegistry } from '../app-hosts/AppHostRegistry.js';
 import { AppHostLifecycle } from '../app-hosts/lifecycle.js';
 import { systemIdentityAt } from '../security/systemIdentity.js';
 import { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
-import { installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
+import { getNotificationService, installNotificationDeps, type NotificationAuthorizer } from '../notifications/NotificationService.js';
+import { SYSTEM_CALLER } from '../notifications/types.js';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { MaintenanceStarter } from '../app-manager/maintenance.js';
@@ -392,6 +393,31 @@ export function setupPermissionAuthorized(
   return s.approved.includes(permission) || (isPrivilegedPermission(permission) && s.held.has(canonicalPermission(permission)));
 }
 
+/**
+ * D108 (D15b): does an Aura CLI capability (`tool` requirement, or an explicit `capability` one)
+ * count as authorized? The owner's revoke in the settings overlay (`revoked`; null = unreadable)
+ * wins over the setup approval (`approved`) exactly as for permissions; otherwise the approval or
+ * the app's own `tools[]` (markers included) grant it. Exported for the engine's tests.
+ */
+export function setupToolAuthorized(
+  tool: string, s: { approved: readonly string[]; manifestTools: readonly string[]; revoked: ReadonlySet<string> | null },
+): boolean {
+  if (!s.revoked || s.revoked.has(tool)) return false;
+  return s.approved.includes(tool) || toolsGrant([...s.manifestTools], tool);
+}
+
+/**
+ * D108 (D15): an explicit `grant` requirement naming a permission: the owner's overlay revoke wins
+ * over the setup approval too (a privileged one is decided by its GrantStore record, which a
+ * revoke removes). Exported for the engine's tests.
+ */
+export function setupGrantAuthorized(
+  grant: string, s: { approved: readonly string[]; held: ReadonlySet<string>; revoked: ReadonlySet<string> | null },
+): boolean {
+  if (!s.revoked || s.revoked.has(grant)) return false;
+  return s.held.has(canonicalPermission(grant)) || s.approved.includes(grant);
+}
+
 /** The resolver ports of one resolution: every read done up front (ResolverPorts are synchronous). */
 async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | null, q: ResolverPortsQuery): Promise<ResolverPorts> {
   const auth = getAuthServices();
@@ -402,6 +428,9 @@ async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | n
   // never authorized through the setup approval. An unreadable overlay fails closed.
   let revoked: Set<string> | null;
   try { revoked = new Set(mgr.registry.revokedPermissions(q.appId)); } catch { revoked = null; }
+  // D15b: the same for the Aura CLI capabilities (`aura revoke caps`).
+  let revokedTools: Set<string> | null;
+  try { revokedTools = new Set(mgr.registry.revokedTools(q.appId)); } catch { revokedTools = null; }
   let record = null;
   try { record = await mgr.runtimeSettings.get(); } catch { record = null; }
   let policy: Awaited<ReturnType<typeof auth.securityPolicy.get>> | null = null;
@@ -426,9 +455,9 @@ async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | n
     isAuthorized(req) {
       switch (req.kind) {
         case 'permission': return setupPermissionAuthorized(req.permission, { approved: q.approved.permissions, held, revoked });
-        case 'tool': return q.approved.tools.includes(req.tool) || toolsGrant(q.manifest.tools, req.tool);
+        case 'tool': return setupToolAuthorized(req.tool, { approved: q.approved.tools, manifestTools: q.manifest.tools, revoked: revokedTools });
         case 'context': return held.has(contextReadPermission(req.key));
-        case 'grant': return held.has(canonicalPermission(req.grant)) || q.approved.permissions.includes(req.grant);
+        case 'grant': return setupGrantAuthorized(req.grant, { approved: q.approved.permissions, held, revoked });
         case 'home-private': return homeAuth.get('') === true;
         case 'home-private-sidecar': return homeAuth.get(req.sidecar) === true;
         default: return false;
@@ -437,7 +466,7 @@ async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | n
     capability(name) {
       let installed = false;
       try { installed = existsSync(join(mirror, toolBinaryName(name))); } catch { installed = false; }
-      return { installed, granted: toolsGrant(q.manifest.tools, name) || q.approved.tools.includes(name) };
+      return { installed, granted: setupToolAuthorized(name, { approved: q.approved.tools, manifestTools: q.manifest.tools, revoked: revokedTools }) };
     },
     policy(id) {
       if (!policy) return null;
@@ -596,6 +625,9 @@ export function createSetupEngine(manager: AppManager | (() => AppManager), opts
       restorePermission: async ({ appId, permission }) => {
         if (at().registry.dropPermissionRevoke(appId, permission)) at().reloadManifest(appId);
       },
+      restoreTool: async ({ appId, tool }) => {
+        if (at().registry.dropToolRevoke(appId, tool)) at().reloadManifest(appId);
+      },
       // P8: the user's own Private Home grants (scope = their user id), revoked by that user only.
       revokeHomePrivate: async ({ appId, userId, permission }) =>
         HOME_PRIVATE_PERMISSION_RE.test(permission) && (await auth().grants.revoke({ kind: 'app', id: appId }, permission, userScope(userId))) !== null,
@@ -611,6 +643,10 @@ export function createSetupEngine(manager: AppManager | (() => AppManager), opts
     },
     stopWorkloads: (appId) => at().stopAll(appId, { reason: 'user' }),
     audit: async (e) => { await auth().audit.record(e); },
+    // D15/D15b amendment: a revocation that stopped an app reaches the owner as a pinned notification (names only).
+    notifyOwner: async ({ title, text }) => {
+      await getNotificationService().create({ title: title.slice(0, 200), text: text.slice(0, 4000), priority: 'high', pinned: true }, SYSTEM_CALLER);
+    },
     emit: (e) => { OsEventBus.emit('app:setup-state', e); },
     appIds: () => at().registry.getAll().map((m) => m.id),
   });

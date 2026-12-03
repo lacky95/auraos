@@ -34,7 +34,7 @@ export {
   type SetupApprovalItem,
 } from './approval.js';
 export { runSetupHooks, migrateConfig, needsHooks, appWords, SetupHookError, NO_MAINTENANCE_HINT, type RunSetupHooksInput } from './hooks.js';
-export { blockingDecision, BlockingWatcher, type BlockingDecision, type BlockingWatcherDeps } from './blocking.js';
+export { blockingDecision, BlockingWatcher, revokedItem, revocationOf, type BlockingCause, type BlockingDecision, type BlockingWatcherDeps } from './blocking.js';
 export type {
   ApprovedRequests, HomeEnvironmentPort, ResolverPortsQuery, SetupAdds, SetupAppManifest, SetupApprovals, SetupEngine, SetupEngineDeps,
   SetupGate, SetupGateDecision, SetupGrantWriter,

@@ -107,6 +107,8 @@ export interface SetupGrantWriter {
    * settings overlay), since this approval is the owner granting it again. Absent: nothing to drop.
    */
   restorePermission?(g: { appId: string; permission: string }): Promise<void>;
+  /** D15b: the same for an Aura CLI capability the approved payload adds (`aura revoke caps` standing revoke). */
+  restoreTool?(g: { appId: string; tool: string }): Promise<void>;
   /**
    * P8: revoke one `home.private[.sidecar:<n>]` grant of the app in `userId`'s
    * own scope (the user revokes their own Private Home; the admin grants
@@ -143,6 +145,12 @@ export interface SetupEngineDeps {
   /** Stop every workload of the app (its instances and, with them, their sidecars). */
   stopWorkloads(appId: string): Promise<void>;
   audit(entry: AuditInput): Promise<void>;
+  /**
+   * D15/D15b amendment: a persistent owner notification that a required grant was revoked and the
+   * app stopped (names only). Best effort and never awaited by enforcement; the persisted setup
+   * state is the source. Absent: no notification.
+   */
+  notifyOwner?(n: { appId: string; title: string; text: string }): Promise<void>;
   /** `app:setup-state` (a kernel event; only the engine emits it). */
   emit(event: SetupStateEvent): void;
   /** The ids of the installed apps (recovery and the blocking re-check). */

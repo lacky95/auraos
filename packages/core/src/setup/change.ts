@@ -292,7 +292,7 @@ export interface SetupChangeContract {
    * `/api/admin/manifest-edit`): re-check the ready or blocked app now (blocking.ts), not at
    * the next periodic pass. A lost authorization blocks it; a restored one unblocks it.
    */
-  recheck(appId: string): Promise<void>;
+  recheck(appId: string, opts?: { by?: string }): Promise<void>;
 }
 
 /** What the update re-resolution did. */

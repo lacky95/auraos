@@ -321,6 +321,32 @@ export interface SetupErrorBody {
   target?: string;
   /** field → why (`config-invalid`), never the value. */
   fieldErrors?: Record<string, string>;
+  /** D15/D15b (owner amendment): the required grants the owner revoked, when that is why the app is blocked. */
+  revoked?: SetupRevocation;
+}
+
+/**
+ * Why a ready app became `blocked` when the owner revoked something its setup requires (owner
+ * decision D15/D15b + amendment, 2026-12-03): persisted with the blocked state (the summary's
+ * `error`), carried by the start refusal (`details.revoked`) and shown by the setup window and
+ * the CLI. Names only, never a value (a context key by its name). No automatic re-grant: the
+ * owner re-authorizes (`regrant`) or changes the setup (`changeSetup`).
+ */
+export interface SetupRevocation {
+  code: 'setup-requirement-revoked';
+  items: Array<{
+    /** `permission` / `capability` (an Aura CLI tool) / `context` (a key, by name) / `grant` (Private Home). */
+    kind: 'permission' | 'capability' | 'context' | 'grant';
+    name: string;
+    /** The command that grants it again. */
+    regrant: string;
+  }>;
+  /** When the engine enforced the revocation (ISO time). */
+  revokedAt: string;
+  /** Who revoked it, when known (`owner`, `operator`, a user id). */
+  revokedBy?: string;
+  /** Change the setup instead (the wizard / `aura app setup`). */
+  changeSetup: string;
 }
 
 export function setupError(error: SetupErrorCode, message: string, extra: Omit<SetupErrorBody, 'error' | 'category' | 'message'> = {}): SetupErrorBody {

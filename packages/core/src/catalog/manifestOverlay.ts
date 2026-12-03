@@ -188,10 +188,12 @@ const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.lengt
  * revoke (`permissions.remove` naming an item the base does not declare): the registry's
  * manifest is unchanged by it, the setup engine counts it as unauthorized (`blocked`), and a
  * later add drops it again. Without it a revoke of such a permission would be a silent no-op.
+ * `heldBeyondManifest.tools` (D15b): the same for the Aura CLI capabilities a profile adds
+ * (`aura revoke caps`; `tools.remove` naming a tool the base does not declare).
  */
 export function editManifestOverlay(
   overlay: ManifestOverlay | null, base: Record<string, unknown>, edit: OverlayEdit,
-  heldBeyondManifest: { permissions?: readonly string[] } = {},
+  heldBeyondManifest: { permissions?: readonly string[]; tools?: readonly string[] } = {},
 ): { overlay: ManifestOverlay; changed: boolean } {
   const cur: ManifestOverlay = overlay ?? { v: 1 };
   const before = applyManifestOverlay(base, cur);
@@ -202,6 +204,20 @@ export function editManifestOverlay(
     case 'add-tool':
     case 'remove-tool': {
       const want = edit.action === 'add-tool';
+      const ops = cur.tools ?? empty;
+      if (!want && !strings(before['tools']).includes(edit.tool)) {
+        // D15b: a capability only the approved setup gives (not the manifest): a standing revoke.
+        if (!(heldBeyondManifest.tools ?? []).includes(edit.tool) || ops.remove.includes(edit.tool)) {
+          return { overlay: cur, changed: false };
+        }
+        next.tools = { add: ops.add.filter((x) => x !== edit.tool), remove: [...ops.remove, edit.tool] };
+        break;
+      }
+      if (want && ops.remove.includes(edit.tool) && !strings(base['tools']).includes(edit.tool)) {
+        // Granting it again drops the standing revoke; the setup approval counts again.
+        next.tools = { add: ops.add, remove: ops.remove.filter((x) => x !== edit.tool) };
+        break;
+      }
       if (strings(before['tools']).includes(edit.tool) === want) return { overlay: cur, changed: false };
       next.tools = setItem(cur.tools ?? empty, strings(base['tools']), edit.tool, want);
       break;

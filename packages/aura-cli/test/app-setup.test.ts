@@ -12,7 +12,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Command } from 'commander';
 import { AppManifestSchema } from '@aura/core';
-import { EXIT_INVALID_INPUT, EXIT_NEEDS_SETUP, registerAppSetup } from '../src/commands/app-setup.js';
+import { errorLines, EXIT_INVALID_INPUT, EXIT_NEEDS_SETUP, registerAppSetup } from '../src/commands/app-setup.js';
 import { EXIT_ON_HOLD } from '../src/lib/approval.js';
 import { issueText, lintSetup } from '../src/lib/apphost-lint.js';
 import { setupStateCell } from '../src/lib/resources.js';
@@ -404,4 +404,21 @@ test('get apps SETUP column: - without setup, the state otherwise', () => {
   assert.equal(setupStateCell(undefined), '-');
   assert.match(setupStateCell('ready'), /ready/);
   assert.match(setupStateCell('blocked'), /blocked/);
+});
+
+test('D15/D15b amendment: a block by a revocation names the revoked grant, who and when, and both ways back (names only)', () => {
+  const lines = errorLines({
+    error: 'setup-blocked', category: 'needs-setup', state: 'blocked', missing: ['permission:notifications.send'],
+    message: 'permission notifications.send was revoked by operator; com.e2e.profiles\'s setup requires it, so it is stopped and can\'t start',
+    hint: 'allow it again (aura grant perms com.e2e.profiles notifications.send) or change its setup (aura app setup com.e2e.profiles)',
+    revoked: {
+      code: 'setup-requirement-revoked', revokedAt: '2026-12-03T22:00:00.000Z', revokedBy: 'operator', changeSetup: 'aura app setup com.e2e.profiles',
+      items: [{ kind: 'permission', name: 'notifications.send', regrant: 'aura grant perms com.e2e.profiles notifications.send' }],
+    },
+  });
+  const text = lines.join('\n');
+  assert.match(lines[0]!, /notifications\.send was revoked by operator/);
+  assert.match(text, /revoked permission notifications\.send \(by operator at 2026-12-03T22:00:00\.000Z\); allow it again: aura grant perms com\.e2e\.profiles notifications\.send/);
+  assert.match(text, /or change its setup: aura app setup com\.e2e\.profiles/);
+  assert.match(text, /missing: permission:notifications\.send/);
 });
