@@ -53,7 +53,7 @@ import {
   requestEdge,
 } from './host-policy.mjs';
 import { manifestHostSignInAllowed, manifestHostSlot, resolveManifestHost } from './manifest-hosts.mjs';
-import { stripCookies, stripShellCredentials } from './shell-credentials.mjs';
+import { duplicateCredentialHeaders, stripCookies, stripShellCredentials } from './shell-credentials.mjs';
 import { EMBEDDER_PARAM, SESSION_HOST_APPS } from './terminal-embed.mjs';
 
 export { SAME_ORIGIN_HEADER, classifyHost } from './host-policy.mjs';
@@ -1138,6 +1138,12 @@ export function createAppHostRouter({
             countSurfaceEvent('shell-origin');
             log('cross-origin', req.method, String(req.url ?? '').split('?', 1)[0]);
             refuse(event, rest[0], 403, 'Forbidden', 'This request came from another site.');
+            return true;
+          }
+          // One credential per slot: a repeated Authorization or X-Aura-Authorization is refused, never guessed.
+          if (duplicateCredentialHeaders(req.rawHeaders)) {
+            log('duplicate-credential', req.method, String(req.url ?? '').split('?', 1)[0]);
+            refuse(event, rest[0], 400, 'Bad Request', 'Send Authorization and X-Aura-Authorization at most once each.');
             return true;
           }
           if (event === 'request') observeHttpSurface(req, rest[0]);

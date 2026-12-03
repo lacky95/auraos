@@ -77,6 +77,20 @@ In order:
 4. **Forward.** The `/api/proxy/<id>` prefix is stripped, so the agents' MCP at
    `/api/proxy/com.aura.docs/mcp` reaches Docs as `/mcp`. The shell stamps `X-Aura-App-Id` and
    `X-Aura-Instance-Id` and streams the body.
+
+**Credentials (`server/shell-credentials.mjs`, one rule for the proxy, `/api/data`
+and WebSocket upgrades).** The caller names its AuraOS credential in
+`X-Aura-Authorization` (canonical) or, legacy, in `Authorization` alone. The app
+never receives either: `X-Aura-Authorization` is always removed, a legacy
+`Authorization` too, and an AuraOS token is removed from any header slot in any
+scheme. Only beside `X-Aura-Authorization` is `Authorization` the app's own
+credential, forwarded unchanged. Both slots naming an AuraOS credential is *401*;
+either header sent twice is *400* at the shell's edge. The identity headers
+(`X-Aura-App-Id`, `-Instance-Id`, `-Activity-Id`, `-Source-App-Id`,
+`-Source-Permission-Mode`) a caller sends are dropped; the shell sets them from
+what it verified. Other `x-aura-*` headers are the apps' own and pass. On an App
+Host the shell never reads `Authorization`, so an app's own login there passes
+as before.
 5. **Identity gate.** If the response carries an `X-Aura-App-Id` that doesn't
    match the resolved instance, the body is dropped and the caller gets *502*
    (port-squat protection).

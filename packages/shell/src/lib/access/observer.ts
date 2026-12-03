@@ -9,7 +9,7 @@ import { userSessionOf, sessionCookieToken } from '../authSurface.ts';
 import { createDecide, freshAuthRequiresHttps, liveInstallationOf, liveInstanceOwner, liveTrustedProvider, liveProtectedProvider, liveOpenInterface, type DecideDeps } from './decide.ts';
 import { interfaceGrantForInput } from './interfaceGrants.ts';
 import {
-  isTrustedOwnerAgent, normalizePeer, resolvePrincipal, type AppHostSession, type PrincipalDeps,
+  AURA_AUTHORIZATION_HEADER, isTrustedOwnerAgent, normalizePeer, resolvePrincipal, type AppHostSession, type PrincipalDeps,
 } from './identify.ts';
 import { refererProxyId } from './legacyReferer.ts';
 import { followSocket } from '../streamSession.ts';
@@ -155,7 +155,7 @@ const first = (v: unknown): string | undefined => {
 
 const WEB_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 /** The only headers the resolver reads. */
-const IDENTITY_HEADERS = ['authorization', 'cookie', GATEWAY_IDENTITY_HEADER, 'referer', 'x-aura-instance-id'];
+const IDENTITY_HEADERS = ['authorization', AURA_AUTHORIZATION_HEADER, 'cookie', GATEWAY_IDENTITY_HEADER, 'referer', 'x-aura-instance-id'];
 
 /** What a `.mjs` server hands over, as a web Request with the identity headers only. All of it is checked. */
 export function requestFromFacts(facts: SurfaceFacts): Request | null {

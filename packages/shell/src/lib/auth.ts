@@ -79,7 +79,9 @@ function refusal(rejected: { reason: CredentialRejection; instanceId?: string })
     case 'api-key-invalid':
       return unauthorized('invalid-api-key', 'invalid or revoked API key');
     case 'unsupported-scheme':
-      return errorResponse('unsupported Authorization header — send Authorization: Bearer $AURA_INSTANCE_TOKEN (or an API key / login session), or no Authorization at all', 401);
+      return errorResponse('unsupported Authorization header — send X-Aura-Authorization: Bearer $AURA_INSTANCE_TOKEN (or an API key / login session; plain Authorization works too when the app needs none of its own), or no credential at all', 401);
+    case 'credential-ambiguous':
+      return errorResponse('ambiguous credentials — send the AuraOS credential in X-Aura-Authorization only, and Authorization only for the called app\'s own credential', 401);
     case 'instance-not-running':
       return errorResponse(`token belongs to ${rejected.instanceId}, which is not running`, 401);
     case 'operator-ticket-invalid':
