@@ -97,6 +97,23 @@ export type McpCheck =
   | { ok: false; reason: McpRefusalReason; response: Response; tool?: string };
 
 const ALLOWED_REQUESTS = new Set(['initialize', 'ping', 'tools/list', 'tools/call']);
+
+/**
+ * Discovery a granted caller's client makes after `initialize` (MCP clients list resources and prompts too) that the
+ * grant does not cover (tools only): the shell answers it itself with an empty list, never the provider's. Any other
+ * request outside ALLOWED_REQUESTS: -32601 Method not found. Both HTTP 200 (a 403 reads as "access denied" to a
+ * client such as ChatGPT's connector, live 2026-12-03); nothing is forwarded either way.
+ */
+const LOCAL_EMPTY: Readonly<Record<string, Record<string, unknown[]>>> = {
+  'resources/list': { resources: [] },
+  'resources/templates/list': { resourceTemplates: [] },
+  'prompts/list': { prompts: [] },
+};
+type LocalAnswer = { jsonrpc: '2.0'; id: unknown; result?: unknown; error?: { code: number; message: string } };
+function localAnswer(id: unknown, method: string): LocalAnswer {
+  const empty = Object.prototype.hasOwnProperty.call(LOCAL_EMPTY, method) ? LOCAL_EMPTY[method] : undefined;
+  return empty ? { jsonrpc: '2.0', id, result: { ...empty } } : { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } };
+}
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 
 /** A JSON-RPC id as a map key: `1` and `"1"` are different ids. */
@@ -182,6 +199,9 @@ export async function checkMcpRequest(request: Request, grant: GrantRef, session
   plan.body = text;
   const granted = new Set(grant.tools);
   const methods: string[] = [];
+  /** Requests the shell answers itself (outside the allowlist), and the ids of the ones it would forward. */
+  const local: LocalAnswer[] = [];
+  const forwardable: unknown[] = [];
   for (const m of messages) {
     if (!isObject(m) || m['jsonrpc'] !== '2.0') return refuse('invalid-request', rpcError(400, -32600, 'Invalid Request'));
     const id = m['id'];
@@ -204,7 +224,13 @@ export async function checkMcpRequest(request: Request, grant: GrantRef, session
     if (plan.ids.has(key)) return refuse('invalid-request', rpcError(400, -32600, 'Invalid Request: duplicate id'));
     plan.ids.add(key);
     const replyId = batch ? null : id;
-    if (!ALLOWED_REQUESTS.has(name)) return refuse('method-refused', rpcError(403, -32601, 'Method not available to a granted caller', replyId));
+    if (!ALLOWED_REQUESTS.has(name)) {
+      // Never forwarded. The shell answers it itself, MCP-conformant (a client's discovery after initialize must not
+      // read as "access denied"): an empty list for resources/prompts, else -32601 Method not found.
+      local.push(localAnswer(id, name));
+      continue;
+    }
+    forwardable.push(id);
     methods.push(name);
     if (name === 'initialize') plan.initialize = true;
     if (name === 'tools/list') plan.lists.add(key);
@@ -217,6 +243,15 @@ export async function checkMcpRequest(request: Request, grant: GrantRef, session
       }
       plan.calls.set(key, tool);
     }
+  }
+  if (local.length) {
+    // Nothing is forwarded: a request the shell answers itself is never sent on (and a batch mixing it with forwarded
+    // methods gets those answered "send separately"), HTTP 200 with the JSON-RPC answers. Audited as method-refused.
+    const answers: LocalAnswer[] = [
+      ...local,
+      ...forwardable.map((fid) => ({ jsonrpc: '2.0' as const, id: fid, error: { code: -32600, message: 'Send this request on its own: this batch mixes it with methods AuraOS answers itself' } })),
+    ];
+    return refuse('method-refused', json(200, batch ? answers : answers[0]));
   }
   // P2: one note names its operation. The tools of a batch, in order, once each (relay.ts: `tools/call:<a>#<b>`).
   const called = [...new Set(plan.calls.values())];
