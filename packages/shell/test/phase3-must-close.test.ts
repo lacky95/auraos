@@ -11,7 +11,7 @@ import { kvEventAllowed } from '../src/lib/access/kvAccess.ts';
 import { explicitTargetRefusal } from '../src/lib/intentTarget.ts';
 import { followSession, followSocket, streamSessionOf } from '../src/lib/streamSession.ts';
 import { followIdentity } from '../server/access-bridge.mjs';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { operatorRequestSubject } from '@aura/core/setup-tickets';
@@ -261,6 +261,7 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
   for (const [id, m] of Object.entries({
     'com.aura.settings': { tools: ['git'], permissions: ['apps.read'], services: [{ name: 'db', image: 'x' }] },
     'com.acme.notes': { tools: [] },
+    'com.acme.profiled': { permissions: ['apps.read'] },
   })) {
     mkdirSync(appDir(id), { recursive: true });
     manifests[id] = `${JSON.stringify({ id, name: id, version: '1.0.0', ...m }, null, 2)}\n`;
@@ -286,7 +287,11 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     getInstance: () => undefined,
     getInstancesByApp: () => [],
     permissions: { hasPermission: () => true },
+    // D108: com.acme.profiled runs a ready setup whose approved profile adds notifications.send.
+    effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'notifications.send'] } : undefined),
+    setup: { recheck: async (id: string) => { rechecked.push(id); } },
   };
+  const rechecked: string[] = [];
   await withGlobals({ [MANAGER]: mgr, [AUTH_SERVICES]: auth }, async () => {
     const call = async (body: unknown) => {
       const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', body, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
@@ -316,6 +321,20 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     }
     assert.ok(reloaded.includes('com.aura.settings') && reloaded.includes('com.acme.notes'));
     assert.ok(audited.some((e) => e.action === 'manifest.add-permission'));
+    // D108: an app without a setup: a permission it lacks stays a no-op, and nothing it didn't change is re-checked.
+    rechecked.length = 0;
+    r = await call({ appId: 'com.acme.notes', action: 'remove-permission', permission: 'notifications.send' });
+    assert.deepEqual([r.status, r.body['changed']], [200, false]);
+    assert.deepEqual(rechecked, []);
+    // A permission only the ready setup's profile gives: a standing revoke, the setup re-checked at once.
+    r = await call({ appId: 'com.acme.profiled', action: 'remove-permission', permission: 'notifications.send' });
+    assert.deepEqual([r.status, r.body['changed'], r.body['permissions']], [200, true, ['apps.read']], JSON.stringify(r.body));
+    assert.deepEqual(overlay('com.acme.profiled'), { v: 1, permissions: { add: [], remove: ['notifications.send'] } });
+    assert.deepEqual(rechecked, ['com.acme.profiled']);
+    r = await call({ appId: 'com.acme.profiled', action: 'add-permission', permission: 'notifications.send' });
+    assert.equal(r.body['changed'], true);
+    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
+    assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
     // A corrupt overlay is refused, not overwritten.
     writeFileSync(join(dataDir, 'aura/overlay/apps/com.acme.notes.json'), '{');
     r = await call({ appId: 'com.acme.notes', action: 'add-tool', tool: 'x' });
