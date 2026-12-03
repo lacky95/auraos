@@ -287,6 +287,12 @@ export interface SetupChangeContract {
    * (an install or update landed) calls it too.
    */
   onManifestChanged(appId: string): Promise<ManifestChangeOutcome>;
+  /**
+   * The owner changed a grant outside the GrantStore (a settings-overlay permission edit,
+   * `/api/admin/manifest-edit`): re-check the ready or blocked app now (blocking.ts), not at
+   * the next periodic pass. A lost authorization blocks it; a restored one unblocks it.
+   */
+  recheck(appId: string): Promise<void>;
 }
 
 /** What the update re-resolution did. */

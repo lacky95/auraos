@@ -61,6 +61,33 @@ test('edit: ops relative to the base; no-ops change nothing; add after remove ca
   assert.deepEqual(applyManifestOverlay(m, r.overlay).permissions, []);
 });
 
+test('D108: revoking a permission only a ready setup holds records a standing revoke; granting it again drops it', () => {
+  const m = base({ permissions: ['apps.read'] });
+  // Without it held beyond the manifest: unchanged behaviour (a no-op), with or without the argument.
+  assert.deepEqual(editManifestOverlay(null, m, { action: 'remove-permission', permission: 'notifications.send' }), { overlay: { v: 1 }, changed: false });
+  assert.deepEqual(editManifestOverlay(null, m, { action: 'remove-permission', permission: 'notifications.send' }, { permissions: [] }), { overlay: { v: 1 }, changed: false });
+  // Held through the setup approval: recorded.
+  const held = { permissions: ['notifications.send'] };
+  let r = editManifestOverlay(null, m, { action: 'remove-permission', permission: 'notifications.send' }, held);
+  assert.deepEqual([r.changed, r.overlay], [true, { v: 1, permissions: { add: [], remove: ['notifications.send'] } }]);
+  assert.deepEqual(parseManifestOverlay(JSON.parse(JSON.stringify(r.overlay))), r.overlay, 'a valid overlay document');
+  assert.deepEqual(applyManifestOverlay(m, r.overlay).permissions, ['apps.read'], 'the manifest itself is unchanged');
+  // Again: a no-op.
+  assert.equal(editManifestOverlay(r.overlay, m, { action: 'remove-permission', permission: 'notifications.send' }, held).changed, false);
+  // Granting it again drops the standing revoke and adds nothing to the manifest.
+  r = editManifestOverlay(r.overlay, m, { action: 'add-permission', permission: 'notifications.send' }, held);
+  assert.deepEqual([r.changed, r.overlay], [true, { v: 1 }]);
+  assert.deepEqual(applyManifestOverlay(m, r.overlay).permissions, ['apps.read']);
+  // A base permission keeps the old behaviour (remove, then add cancels).
+  r = editManifestOverlay(null, m, { action: 'remove-permission', permission: 'apps.read' }, held);
+  assert.deepEqual(r.overlay.permissions, { add: [], remove: ['apps.read'] });
+  r = editManifestOverlay(r.overlay, m, { action: 'add-permission', permission: 'apps.read' }, held);
+  assert.deepEqual(r.overlay, { v: 1 });
+  // A plain add of something neither declared nor revoked: as before.
+  r = editManifestOverlay(null, m, { action: 'add-permission', permission: 'apps.mount' }, held);
+  assert.deepEqual(r.overlay.permissions, { add: ['apps.mount'], remove: [] });
+});
+
 test('edit: service tools; a template without tools gains its own list and keeps it after a removal', () => {
   const m = base({ services: [{ name: 'db', image: 'x' }] });
   let r = editManifestOverlay(null, m, { action: 'add-service-tool', service: 'db', tool: 'psql' });
@@ -120,6 +147,16 @@ test('AppRegistry applies the overlay for every scope; an invalid overlay refuse
   reg.reloadFromDisk('com.aura.sys');
   assert.deepEqual(reg.getById('com.aura.sys').tools, ['git']);
   assert.deepEqual(JSON.parse(readFileSync(join(scopes[0].appsDir, 'com.aura.sys', 'app.manifest.json'), 'utf8')).tools, ['git']);
+  // D108: the owner's revokes as the setup engine reads them (standing ones included); an invalid overlay throws.
+  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, permissions: { add: [], remove: ['notifications.send'] } });
+  assert.deepEqual(reg.revokedPermissions('io.user.app'), ['notifications.send']);
+  assert.deepEqual(reg.revokedPermissions('com.aura.sys'), []);
+  assert.throws(() => reg.revokedPermissions('io.user.bad'));
+  assert.equal(reg.dropPermissionRevoke('io.user.app', 'apps.mount'), false);
+  assert.equal(reg.dropPermissionRevoke('io.user.app', 'notifications.send'), true);
+  assert.deepEqual(reg.revokedPermissions('io.user.app'), []);
+  assert.equal(existsSync(join(overlayApps, 'io.user.app.json')), false, 'an empty overlay is deleted');
+  assert.deepEqual(new AppRegistry(scopes).revokedPermissions('io.user.app'), [], 'no overlay dir: nothing revoked');
 });
 
 test('capability registry overlay: release entries win, owner entries added, rewritten in place', () => {

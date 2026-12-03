@@ -99,6 +99,24 @@ test('a new approval changes the grant time (old credentials end) and emits perm
   }
 });
 
+test('an OS-wide revoke that drops only narrower grants still emits permissions:changed (watchers re-check)', async () => {
+  const sub = { kind: 'app', id: 'com.example.narrow' };
+  await grants.grant(sub, 'apps.view', { by: BY, scope: appTargetScope('com.example.t1', 'inst-t1'), installationId: 'inst-n1' });
+  const seen = [];
+  const on = (ev) => seen.push(ev);
+  OsEventBus.on('permissions:changed', on);
+  try {
+    assert.equal(await grants.revoke(sub, 'apps.view'), null, 'no OS-wide record existed');
+    assert.equal(await grants.get(sub, 'apps.view', appTargetScope('com.example.t1', '')), null, 'the narrower grant is gone');
+    assert.deepEqual(seen, [{ subjectKind: 'app', subjectId: 'com.example.narrow', permission: 'apps.view', change: 'revoked' }]);
+    seen.length = 0;
+    assert.equal(await grants.revoke(sub, 'apps.view'), null);
+    assert.deepEqual(seen, [], 'nothing dropped: nothing announced');
+  } finally {
+    OsEventBus.off('permissions:changed', on);
+  }
+});
+
 test('revoke: one target, then every target', async () => {
   const s1 = appTargetScope('com.example.one', 'o1');
   const s2 = appTargetScope('com.example.two', 'o2');

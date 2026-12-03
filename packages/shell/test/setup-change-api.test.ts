@@ -116,6 +116,7 @@ function fakeChange(): { ch: SetupChangeContract; calls: Array<{ op: string; pro
     homePrivateGrants: async (_a, actor) => { calls.push({ op: 'homePrivate', actor }); return [{ permission: 'home.private' }]; },
     revokeHomePrivate: async (_a, actor, o) => { calls.push({ op: 'revoke', actor, ...(o?.sidecar !== undefined ? { sidecar: o.sidecar } : {}) }); return { revoked: ['home.private'], state: view({ state: 'blocked' }) }; },
     onManifestChanged: async () => { throw new Error('not a route'); },
+    recheck: async () => { throw new Error('not a route'); },
   };
   return { ch, calls };
 }

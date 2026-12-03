@@ -7,7 +7,7 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { operationalBlock, type OperationalBlock } from '../contract/types.js';
-import { applyManifestOverlay, readManifestOverlay } from './manifestOverlay.js';
+import { applyManifestOverlay, readManifestOverlay, writeManifestOverlay } from './manifestOverlay.js';
 import { systemIdentityRefusal } from '../security/systemIdentity.js';
 
 export interface AppRegistryOptions {
@@ -231,6 +231,32 @@ export class AppRegistry {
 
   getScopeId(id: string): ScopedManifest['scopeId'] | undefined {
     return this.manifests.get(id)?.scopeId;
+  }
+
+  /**
+   * D108: the permissions the owner revoked in the app's settings overlay (`permissions.remove`),
+   * read now. It includes standing revokes of permissions the base does not declare (a ready
+   * setup's profile adds), which the manifest alone can't show. Throws on an invalid overlay
+   * (callers fail closed).
+   */
+  revokedPermissions(id: string): string[] {
+    const dir = this.opts.overlayAppsDir;
+    if (!dir) return [];
+    return [...(readManifestOverlay(dir, id)?.permissions?.remove ?? [])];
+  }
+
+  /**
+   * D108: an approved `app.setup.apply` that adds `permission` is the owner granting it again:
+   * drop a standing revoke of it from the overlay and reload the app's manifest. True when one was dropped.
+   */
+  dropPermissionRevoke(id: string, permission: string): boolean {
+    const dir = this.opts.overlayAppsDir;
+    if (!dir) return false;
+    const overlay = readManifestOverlay(dir, id);
+    const ops = overlay?.permissions;
+    if (!overlay || !ops?.remove.includes(permission)) return false;
+    writeManifestOverlay(dir, id, { ...overlay, permissions: { add: ops.add, remove: ops.remove.filter((p) => p !== permission) } });
+    return true;
   }
 
   /**

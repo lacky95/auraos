@@ -163,7 +163,11 @@ export const POST: APIRoute = async (ctx) => {
   // the shell restarted.
   if (PERMISSION_ACTIONS.has(action)) {
     const perm = body.permission!;
-    const r = editManifestOverlay(overlay, base, { action: action as 'add-permission' | 'remove-permission', permission: perm });
+    // D108: what a ready setup's approved profile adds beyond the manifest is held too; a revoke of it
+    // is recorded (a standing revoke the setup engine counts: the app becomes blocked), never a no-op.
+    const declared = listOf(manifest['permissions']);
+    const heldBeyondManifest = listOf(mgr.effectiveManifest(appId)?.permissions).filter((p) => !declared.includes(p));
+    const r = editManifestOverlay(overlay, base, { action: action as 'add-permission' | 'remove-permission', permission: perm }, { permissions: heldBeyondManifest });
     const changed = r.changed;
     const next = listOf(applyManifestOverlay(base, r.overlay)['permissions']);
 
@@ -197,6 +201,9 @@ export const POST: APIRoute = async (ctx) => {
       if (changed && perm === 'apps.mount' && action !== 'add-permission') {
         for (const i of mgr.getInstancesByApp(appId)) mgr.mounts.revokeConsumer(i.instanceId);
       }
+      // D108: a ready (or blocked) setup counts the edit now: a revoked permission blocks the app.
+      // (A failed re-check is retried by the engine's periodic pass.)
+      if (changed) await mgr.setup?.recheck(appId).catch((err: unknown) => console.warn(`[manifest-edit] setup re-check of ${appId} failed: ${(err as Error).message}`));
       return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), reloaded: true });
     } catch (err) {
       // The file is written but the running registry still has the old value,

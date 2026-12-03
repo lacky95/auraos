@@ -103,6 +103,11 @@ export interface SetupGrantWriter {
   /** Is this permission one the GrantStore holds (privileged)? Plain ones are covered by the approval's digest. */
   grantable(permission: string): boolean;
   /**
+   * A plain permission the approved payload adds: drop the owner's standing revoke of it (the
+   * settings overlay), since this approval is the owner granting it again. Absent: nothing to drop.
+   */
+  restorePermission?(g: { appId: string; permission: string }): Promise<void>;
+  /**
    * P8: revoke one `home.private[.sidecar:<n>]` grant of the app in `userId`'s
    * own scope (the user revokes their own Private Home; the admin grants
    * route can't). True when a grant was removed. Absent: refused (503-like).
