@@ -181,7 +181,10 @@ export function parseProposal(raw: unknown, secrets: ReadonlySet<string>): Setup
     for (const [k, val] of Object.entries(v)) {
       if (!core.FIELD_NAME_RE.test(k)) { fieldErrors[k] = 'not a field name'; continue; }
       if (secrets.has(k)) { fieldErrors[k] = 'a secret field: pass its vault handle in secrets, never a value'; continue; }
-      if (!isConfigValue(val)) { fieldErrors[k] = 'must be a boolean, number, string or list of strings'; continue; }
+      // null clears a stored value (the engine deletes it): e.g. a value of another profile that the chosen one
+      // does not declare, which is refused as an unknown field and never dropped silently.
+      if (val === null) { values[k] = null; continue; }
+      if (!isConfigValue(val)) { fieldErrors[k] = 'must be a boolean, number, string, list of strings, or null to clear it'; continue; }
       values[k] = val;
     }
     out.values = values;

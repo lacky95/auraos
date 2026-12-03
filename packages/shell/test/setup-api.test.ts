@@ -208,6 +208,12 @@ test('body: secrets only as vault handles; a value for a secret field (base or p
   }
   assert.equal(calls.length, 0);
   assert.deepEqual(parseProposal({ secrets: { teamKey: HANDLE } }, new Set(['teamKey'])), { secrets: { teamKey: HANDLE } });
+  // null clears a stored value (the engine deletes it); a secret field still never takes a value or null here.
+  assert.deepEqual(parseProposal({ profile: 'standard', values: { label: null } }, new Set()), { profile: 'standard', values: { label: null } });
+  const nulled = parseProposal({ values: { teamKey: null } }, new Set(['teamKey'])) as { fieldErrors?: Record<string, string> };
+  assert.ok(nulled.fieldErrors?.['teamKey'], 'a secret field is cleared through its handle, not a value');
+  const objectValue = parseProposal({ values: { label: { a: 1 } } }, new Set()) as { fieldErrors?: Record<string, string> };
+  assert.ok(objectValue.fieldErrors?.['label']);
 });
 
 test('resume takes no proposal; an unknown app is 404', async () => {
