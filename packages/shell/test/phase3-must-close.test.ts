@@ -287,8 +287,8 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     getInstance: () => undefined,
     getInstancesByApp: () => [],
     permissions: { hasPermission: () => true },
-    // D108: com.acme.profiled runs a ready setup whose approved profile adds notifications.send.
-    effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'notifications.send'] } : undefined),
+    // D108: com.acme.profiled runs a ready setup whose approved profile adds notifications.send and the capability jq (D15b).
+    effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'notifications.send'], tools: ['jq'] } : undefined),
     setup: { recheck: async (id: string) => { rechecked.push(id); } },
   };
   const rechecked: string[] = [];
@@ -333,6 +333,19 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     assert.deepEqual(rechecked, ['com.acme.profiled']);
     r = await call({ appId: 'com.acme.profiled', action: 'add-permission', permission: 'notifications.send' });
     assert.equal(r.body['changed'], true);
+    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
+    assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
+    // D15b: the same for a capability only the profile gives (`aura revoke caps`): a standing revoke, re-checked at once.
+    rechecked.length = 0;
+    r = await call({ appId: 'com.acme.notes', action: 'remove-tool', tool: 'jq' });
+    assert.deepEqual([r.status, r.body['changed']], [200, false], 'an app without a setup: unchanged (a no-op)');
+    assert.deepEqual(rechecked, []);
+    r = await call({ appId: 'com.acme.profiled', action: 'remove-tool', tool: 'jq' });
+    assert.deepEqual([r.status, r.body['changed']], [200, true], JSON.stringify(r.body));
+    assert.deepEqual(overlay('com.acme.profiled'), { v: 1, tools: { add: [], remove: ['jq'] } });
+    assert.deepEqual(rechecked, ['com.acme.profiled']);
+    r = await call({ appId: 'com.acme.profiled', action: 'add-tool', tool: 'jq' });
+    assert.equal(r.body['changed'], true, JSON.stringify(r.body));
     assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
     assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
     // A corrupt overlay is refused, not overwritten.

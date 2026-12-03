@@ -88,6 +88,31 @@ test('D108: revoking a permission only a ready setup holds records a standing re
   assert.deepEqual(r.overlay.permissions, { add: ['apps.mount'], remove: [] });
 });
 
+test('D108 (D15b): revoking a capability only a ready setup holds records a standing revoke; granting it again drops it', () => {
+  const m = base({ tools: ['git'] });
+  // Without it held beyond the manifest: unchanged behaviour (a no-op).
+  assert.deepEqual(editManifestOverlay(null, m, { action: 'remove-tool', tool: 'jq' }), { overlay: { v: 1 }, changed: false });
+  assert.deepEqual(editManifestOverlay(null, m, { action: 'remove-tool', tool: 'jq' }, { tools: [] }), { overlay: { v: 1 }, changed: false });
+  // Held through the setup approval (`aura revoke caps <app> jq`): recorded, never a silent no-op.
+  const held = { tools: ['jq'] };
+  let r = editManifestOverlay(null, m, { action: 'remove-tool', tool: 'jq' }, held);
+  assert.deepEqual([r.changed, r.overlay], [true, { v: 1, tools: { add: [], remove: ['jq'] } }]);
+  assert.deepEqual(parseManifestOverlay(JSON.parse(JSON.stringify(r.overlay))), r.overlay, 'a valid overlay document');
+  assert.deepEqual(applyManifestOverlay(m, r.overlay).tools, ['git'], 'the manifest itself is unchanged');
+  assert.equal(editManifestOverlay(r.overlay, m, { action: 'remove-tool', tool: 'jq' }, held).changed, false, 'again: a no-op');
+  // `aura grant caps <app> jq`: drops the standing revoke, adds nothing to the manifest.
+  r = editManifestOverlay(r.overlay, m, { action: 'add-tool', tool: 'jq' }, held);
+  assert.deepEqual([r.changed, r.overlay], [true, { v: 1 }]);
+  // A base tool keeps the old behaviour (remove, then add cancels).
+  r = editManifestOverlay(null, m, { action: 'remove-tool', tool: 'git' }, held);
+  assert.deepEqual(r.overlay.tools, { add: [], remove: ['git'] });
+  r = editManifestOverlay(r.overlay, m, { action: 'add-tool', tool: 'git' }, held);
+  assert.deepEqual(r.overlay, { v: 1 });
+  // A plain add of a tool neither declared nor revoked: as before.
+  r = editManifestOverlay(null, m, { action: 'add-tool', tool: 'rg' }, held);
+  assert.deepEqual(r.overlay.tools, { add: ['rg'], remove: [] });
+});
+
 test('edit: service tools; a template without tools gains its own list and keeps it after a removal', () => {
   const m = base({ services: [{ name: 'db', image: 'x' }] });
   let r = editManifestOverlay(null, m, { action: 'add-service-tool', service: 'db', tool: 'psql' });
@@ -157,6 +182,16 @@ test('AppRegistry applies the overlay for every scope; an invalid overlay refuse
   assert.deepEqual(reg.revokedPermissions('io.user.app'), []);
   assert.equal(existsSync(join(overlayApps, 'io.user.app.json')), false, 'an empty overlay is deleted');
   assert.deepEqual(new AppRegistry(scopes).revokedPermissions('io.user.app'), [], 'no overlay dir: nothing revoked');
+  // D15b: the same for capabilities (`tools.remove`).
+  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, tools: { add: [], remove: ['jq'] } });
+  assert.deepEqual(reg.revokedTools('io.user.app'), ['jq']);
+  assert.deepEqual(reg.revokedTools('com.aura.sys'), []);
+  assert.throws(() => reg.revokedTools('io.user.bad'));
+  assert.equal(reg.dropToolRevoke('io.user.app', 'git'), false);
+  assert.equal(reg.dropToolRevoke('io.user.app', 'jq'), true);
+  assert.deepEqual(reg.revokedTools('io.user.app'), []);
+  assert.equal(existsSync(join(overlayApps, 'io.user.app.json')), false, 'an empty overlay is deleted');
+  assert.deepEqual(new AppRegistry(scopes).revokedTools('io.user.app'), [], 'no overlay dir: nothing revoked');
 });
 
 test('capability registry overlay: release entries win, owner entries added, rewritten in place', () => {

@@ -18,6 +18,9 @@ import { OS_SCOPE } from '../dist/auth/types.js';
 import { pinAuthServices } from '../dist/auth/services.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
 import { homeEnvironmentPort, privateHomeForSpawn, setupPermissionAuthorized } from '../dist/system/compose.js';
+import * as composeMod from '../dist/system/compose.js';
+// D15b repro: RC7 has no setupToolAuthorized; its tool rule (approval or manifest) stands in until the fix lands.
+const toolAuthorized = composeMod.setupToolAuthorized ?? ((tool, s) => s.approved.includes(tool) || s.manifestTools.includes(tool));
 import { CredentialVault, SetupConfigStore, SetupStateMachine, SetupService } from '../dist/index.js';
 
 export const SRC = { kind: 'oci', ref: 'reg.example/apps/x:1.0.0' };
@@ -97,6 +100,8 @@ export async function world(h, manifest, o = {}) {
     events: [], audits: [], stopped: [], creates: 0, starter: o.starter ?? null,
     // The owner's settings-overlay revokes (`permissions.remove`), as AppRegistry.revokedPermissions reads them.
     overlayRevoked: new Set(),
+    // D15b: the overlay's capability revokes (`tools.remove`), as AppRegistry.revokedTools reads them.
+    overlayRevokedTools: new Set(),
     // The kernel the home adapter sees: running instances and open sessions (fakes).
     instances: [], sessions: [], instanceStops: [], sessionsEnded: [],
   };
@@ -140,7 +145,7 @@ export async function world(h, manifest, o = {}) {
         isAuthorized: (r) => {
           switch (r.kind) {
             case 'permission': return setupPermissionAuthorized(r.permission, { approved: q.approved.permissions, held, revoked: w.overlayRevoked });
-            case 'tool': return q.approved.tools.includes(r.tool) || q.manifest.tools.includes(r.tool);
+            case 'tool': return toolAuthorized(r.tool, { approved: q.approved.tools, manifestTools: q.manifest.tools, revoked: w.overlayRevokedTools });
             case 'context': return held.has(`context.read:${r.key}`);
             case 'grant': return held.has(r.grant) || q.approved.permissions.includes(r.grant);
             case 'home-private': return homeAuth.get('') === true;
@@ -148,7 +153,7 @@ export async function world(h, manifest, o = {}) {
             default: return false;
           }
         },
-        capability: (n) => ({ installed: true, granted: q.manifest.tools.includes(n) || q.approved.tools.includes(n) }),
+        capability: (n) => ({ installed: true, granted: toolAuthorized(n, { approved: q.approved.tools, manifestTools: q.manifest.tools, revoked: w.overlayRevokedTools }) }),
         policy: (id) => (id in w.policy ? w.policy[id] : null),
       };
     },
@@ -166,6 +171,7 @@ export async function world(h, manifest, o = {}) {
       grantable: (p) => isPrivilegedPermission(p),
       // The settings overlay's standing revokes (compose: AppRegistry.dropPermissionRevoke).
       restorePermission: async ({ permission }) => { w.overlayRevoked?.delete(permission); },
+      restoreTool: async ({ tool }) => { w.overlayRevokedTools?.delete(tool); },
     },
     readGranted: async () => false,
     home: w.home,

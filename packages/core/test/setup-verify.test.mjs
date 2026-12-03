@@ -343,6 +343,90 @@ test('item 5 (revocation): an unreadable settings overlay fails closed for a pro
   assert.notEqual(done.status, 'ready', 'never ready without being able to read the owner\'s revokes');
 });
 
+// D15b (owner 2026-12-03): the same strict rule for the Aura CLI capabilities a profile adds.
+test('item 5 (D15b): the owner revokes a capability only the approved profile adds: blocked, never silently kept; granting it again: ready with the same digests', async () => {
+  const w = await world(h, power());
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  const ready = await w.summary();
+  assert.ok(!w.manifest.tools.includes('git'), 'the base does not declare it');
+  assert.ok(w.svc.manifestView(w.appId, w.manifest).tools.includes('git'), 'held through the setup approval');
+  // `aura revoke caps <app> git`: the settings overlay records a standing revoke; the route re-checks now.
+  w.overlayRevokedTools.add('git');
+  await w.svc.recheck(w.appId);
+  const blocked = await w.summary();
+  assert.equal(blocked.state, 'blocked', 'the owner\'s revoke wins over the approval');
+  assert.equal(blocked.error.error, 'setup-blocked');
+  assert.ok((blocked.error.missing ?? []).some((m) => /git/.test(m)), JSON.stringify(blocked.error));
+  assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
+  assert.equal((await w.svc.check(w.appId, w.manifest, { installationId: w.installationId })).ok, false, 'the gate refuses');
+  assert.ok(!w.svc.manifestView(w.appId, w.manifest).tools.includes('git'), 'the authorization view (its /aura/my-tools) drops it');
+  assert.equal((await w.record()).profile, 'power', 'the intended profile stays');
+  // No automatic re-grant: a restart and a periodic pass keep it blocked.
+  const svc = w.restart();
+  await svc.recover();
+  await svc.recheck(w.appId);
+  assert.equal((await w.summary()).state, 'blocked');
+  // `aura grant caps <app> git`: the standing revoke goes; the approval counts again.
+  w.overlayRevokedTools.delete('git');
+  await svc.recheck(w.appId);
+  const s = await w.summary();
+  assert.deepEqual([s.state, s.configDigest, s.grantDigest], ['ready', ready.configDigest, ready.grantDigest]);
+});
+
+test('item 5 (D15b): a new setup approval that adds a revoked capability is the owner granting it again', async () => {
+  const w = await world(h, power());
+  w.overlayRevokedTools.add('git');
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  const done = await w.svc.resume(w.appId, OWNER);
+  assert.equal(done.status, 'ready', JSON.stringify(done.error));
+  assert.equal(w.overlayRevokedTools.has('git'), false, 'the consumed approval dropped the standing revoke');
+});
+
+test('item 5 (D15b): an unreadable settings overlay fails closed for a profile\'s capability', async () => {
+  const w = await world(h, power());
+  w.overlayRevokedTools = null;
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  const done = await w.svc.resume(w.appId, OWNER);
+  assert.notEqual(done.status, 'ready', 'never ready without being able to read the owner\'s revokes');
+});
+
+test('item 5 (D15b): an app without setup or profiles is unchanged by the tool rule (golden)', async () => {
+  const plain = AppManifestSchema.parse({ id: 'com.example.plain', ...BASE, tools: ['git'] });
+  const w = await world(h, plain);
+  assert.equal(w.svc.manifestView(w.appId, plain), plain, 'no setup: the manifest itself');
+  w.overlayRevokedTools.add('jq');
+  await w.svc.recheck(w.appId);
+  assert.equal((await w.summary())?.state ?? null, null, 'no record, no state: ready by derivation');
+});
+
+// Coordinator 2026-12-03 (tests only): revocation takes effect for the profile fields `context` and
+// `ownerEnvironmentSidecars` (the latter: item 2 above, `home.private.sidecar:terminal revoked`).
+test('item 5 (revocation): a context key the approved profile adds: revoking its grant blocks the app; granting it again: ready', async () => {
+  const w = await world(h, profiled([{ id: 'ctx', title: 'Ctx', overlay: { context: ['API_KEY'] } }]));
+  const r = await w.svc.apply(w.appId, { profile: 'ctx' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  const ready = await w.summary();
+  assert.ok(w.svc.manifestView(w.appId, w.manifest).context.includes('API_KEY'));
+  await h.grants.revoke({ kind: 'app', id: w.appId }, 'context.read:API_KEY');
+  await w.svc.recheck(w.appId);
+  const blocked = await w.summary();
+  assert.equal(blocked.state, 'blocked');
+  assert.ok((blocked.error.missing ?? []).some((m) => /API_KEY/.test(m)), JSON.stringify(blocked.error));
+  assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
+  assert.ok(!w.svc.manifestView(w.appId, w.manifest).context.includes('API_KEY'), 'the key is no longer granted through the view');
+  await h.grants.grant({ kind: 'app', id: w.appId }, 'context.read:API_KEY', { by: { kind: 'operator' }, installationId: w.installationId, appScope: 'user' });
+  await w.svc.recheck(w.appId);
+  const s = await w.summary();
+  assert.deepEqual([s.state, s.configDigest, s.grantDigest], ['ready', ready.configDigest, ready.grantDigest]);
+});
+
 // ── item 6: owner decision 13 ───────────────────────────────────────────────
 
 const twoProfiles = (over = {}) => profiled([
