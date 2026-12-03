@@ -57,6 +57,13 @@ for (const [label, lose, restore] of [
       await lose(w);
       const s = await until(async () => ((await w.summary()).state === 'blocked' ? w.summary() : null));
       assert.ok(s, 'blocked');
+      // D15/D15b amendment: a revoked Private Home grant names itself (kind grant) and how to re-authorize; a policy is no revocation.
+      const grant = label.split(' ')[0];
+      if (grant.startsWith('home.private')) {
+        assert.ok(s.error.revoked.items.some((i) => i.kind === 'grant' && i.name === grant && i.regrant === `aura app setup ${w.appId} --resume`), JSON.stringify(s.error.revoked));
+      } else {
+        assert.equal(s.error.revoked, undefined, 'a D64 policy change is not reported as a revocation');
+      }
       assert.equal(s.configDigest, before.configDigest, 'the digests stay those of the ready configuration');
       assert.deepEqual(w.stopped, [w.appId], 'the engine stops the workloads (instances with their sidecars)');
       await until(() => w.sessionsEnded.length > 0);

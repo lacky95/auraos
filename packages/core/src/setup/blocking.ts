@@ -52,10 +52,13 @@ export function revokedItem(appId: string, key: string): RevokedItem | null {
 /** The persisted reason of a block caused by lost grants (every lost authorization of a ready app was revoked). */
 export function revocationOf(lost: readonly SetupErrorBody[], cause: BlockingCause): SetupRevocation | null {
   const items: RevokedItem[] = [];
+  // A D64 policy turned off also makes the Private Home grants count as missing: that is the policy, not a revocation.
+  const policyOff = lost.some((b) => b.error === 'policy-refused');
   for (const b of lost) {
     if (b.error !== 'requirement-unauthorized') continue;
     for (const m of b.missing ?? []) {
       const item = typeof m === 'string' ? revokedItem(cause.appId, m) : null;
+      if (item && policyOff && item.kind === 'grant') continue;
       if (item && !items.some((i) => i.kind === item.kind && i.name === item.name)) items.push(item);
     }
   }
