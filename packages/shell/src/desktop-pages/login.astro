@@ -1,14 +1,19 @@
 ---
 import AuthLayout from '../layouts/AuthLayout.astro';
 import { authPageHeaders, loginReturnPath } from '../lib/authSurface.js';
+import { signInBar } from '../lib/desktop/signInBar.ts';
 import LoginKeyboard from '../components/shell/keyboard/LoginKeyboard.astro';
+import LoginSetupBar from '../components/shell/LoginSetupBar.astro';
 
-const gate = authPageHeaders();
 // The page the desktop sent the browser here from (desktopSignIn); only a path on this origin.
 const next = loginReturnPath(Astro.url.searchParams.get('next')) ?? '/';
+// Limited IP mode: the desktop's bar and switch, before the sign-in (signInBar.ts).
+const bar = signInBar(Astro, next);
+const gate = authPageHeaders({ probeOrigin: bar.probeOrigin });
 for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers.set(name, value);
 ---
 <AuthLayout title="Sign in" nonce={gate.nonce}>
+  <LoginSetupBar nonce={gate.nonce} bar={bar} />
   <h1>Sign in to AuraOS</h1>
   <form id="login" method="post" novalidate data-next={next}>
     <label>Username <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
@@ -32,10 +37,22 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
         'invalid-credentials': 'Wrong username or password.',
         'rate-limited': 'Too many attempts. Wait a minute and try again.',
       };
+      // Limited IP mode (LoginSetupBar): while the App Hosts address is probed or the
+      // countdown runs, the sign-in happens there, so the password is not posted here.
+      const bar = document.getElementById('aura-setup-bar');
+      const switchSettled = () => new Promise((resolve) => {
+        if (!bar || bar.dataset.switch !== 'pending') { resolve(); return; }
+        bar.addEventListener('aura-setup-bar-settled', () => resolve(), { once: true });
+      });
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
         error.textContent = '';
         button.disabled = true;
+        await switchSettled();
+        if (bar && bar.dataset.switch === 'countdown' && bar.dataset.target) {
+          location.replace(bar.dataset.target);
+          return;
+        }
         try {
           const res = await fetch('/api/auth/login', {
             method: 'POST',

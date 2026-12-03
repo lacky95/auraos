@@ -1,0 +1,120 @@
+---
+/**
+ * The desktop's setup bar (AppHostSetupBar.astro) on the sign-in page: on an
+ * IP address (Limited IP mode) the same notice shows on arrival, and when the
+ * App Hosts address answers the probe the page moves to the sign-in there
+ * after the same countdown, unless the owner stays ("Stay on this address",
+ * the desktop's session flag). Without an answer the bar shows the guide and
+ * the sign-in works here, as before.
+ *
+ * The plan is made on the server (lib/desktop/signInBar.ts) because the
+ * sign-in page's CSP runs only nonce'd inline scripts; this script applies it
+ * only on the exact address it was made for. While the probe is pending or the
+ * countdown runs, a submitted sign-in moves to the App Hosts address instead
+ * of posting the password here (login.astro reads `data-switch`).
+ */
+import { escapeJsonForScript } from '@aura/ui/lib/utils';
+import { AUTO_SWITCH_SECONDS, IP_MODE_TEXT, SETUP_BAR_STAY_KEY } from '../../lib/desktop/setupBar.ts';
+import type { SignInBar } from '../../lib/desktop/signInBar.ts';
+
+interface Props {
+  nonce: string;
+  bar: SignInBar;
+}
+const { nonce, bar } = Astro.props;
+const config = bar.plan.show
+  ? { host: bar.host, protocol: bar.protocol, plan: bar.plan, seconds: AUTO_SWITCH_SECONDS, stayKey: SETUP_BAR_STAY_KEY, text: IP_MODE_TEXT }
+  : null;
+---
+{config && (
+  <div id="aura-setup-bar" role="status" data-switch="none" hidden>
+    <strong id="aura-setup-bar-title"></strong>
+    <span id="aura-setup-bar-text"></span>
+    <a id="aura-setup-bar-link" hidden></a>
+    <button type="button" id="aura-setup-bar-stay" class="sb-stay" hidden>Stay on this address</button>
+  </div>
+  <script type="application/json" id="aura-setup-bar-plan" set:html={escapeJsonForScript(config)}></script>
+  <style is:inline nonce={nonce}>
+    #aura-setup-bar {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+      padding: 6px 12px; font: 0.75rem/1.4 ui-monospace, monospace;
+      background: var(--aura-color-warning); color: var(--aura-color-bg);
+    }
+    #aura-setup-bar a { color: inherit; font-weight: 700; text-decoration: underline; overflow-wrap: anywhere; }
+    #aura-setup-bar .sb-stay {
+      width: auto; padding: 1px 8px; font: inherit; color: inherit; cursor: pointer;
+      background: transparent; border: 1px solid currentColor;
+    }
+    body.sb-shown { padding-top: 72px; }
+  </style>
+  <script is:inline nonce={nonce}>
+    (() => {
+      const bar = document.getElementById('aura-setup-bar');
+      const cfg = JSON.parse(document.getElementById('aura-setup-bar-plan').textContent || 'null');
+      if (!bar || !cfg) return;
+      // 5.7: only on the address the plan was made for, as the browser sees it.
+      if (location.host !== cfg.host || location.protocol !== cfg.protocol) return;
+      const title = document.getElementById('aura-setup-bar-title');
+      const text = document.getElementById('aura-setup-bar-text');
+      const link = document.getElementById('aura-setup-bar-link');
+      const stayBtn = document.getElementById('aura-setup-bar-stay');
+      const plan = cfg.plan;
+      // The sign-in there (with the validated next), and this page's fragment: it belongs to next.
+      const target = plan.kind === 'link' ? plan.href + location.hash : null;
+      const settle = (state, to) => {
+        bar.dataset.switch = state;
+        if (to) bar.dataset.target = to; else delete bar.dataset.target;
+        bar.dispatchEvent(new Event('aura-setup-bar-settled'));
+      };
+      const paint = (kind) => {
+        title.textContent = cfg.text.title;
+        if (kind === 'link') {
+          text.textContent = cfg.text.link;
+          link.href = target;
+          link.textContent = cfg.text.linkLabel.replace('{address}', plan.address);
+          link.hidden = false;
+        } else {
+          text.textContent = cfg.text.guide;
+          link.removeAttribute('href');
+          link.hidden = true;
+        }
+        bar.hidden = false;
+        document.body.classList.add('sb-shown');
+      };
+      if (!target) { paint('guide'); return; }
+      let stay = false;
+      try { stay = sessionStorage.getItem(cfg.stayKey) === '1'; } catch { /* moves as the desktop does */ }
+      bar.dataset.switch = 'pending';
+      // setupBar.ts probeAppHostAddress: any answer proves the name resolves and the server is reachable.
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 4000);
+      fetch(plan.probeUrl, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: ctl.signal })
+        .then(() => true, () => false)
+        .then((ok) => {
+          clearTimeout(timer);
+          if (!ok) { paint('guide'); settle('none'); return; }
+          paint('link');
+          if (stay) { settle('none'); return; }
+          let left = cfg.seconds;
+          const tick = () => { text.textContent = cfg.text.countdown.replace('{s}', String(left)); };
+          tick();
+          stayBtn.hidden = false;
+          settle('countdown', target);
+          const countdown = setInterval(() => {
+            left -= 1;
+            if (left > 0) { tick(); return; }
+            clearInterval(countdown);
+            location.replace(target);
+          }, 1000);
+          stayBtn.addEventListener('click', () => {
+            clearInterval(countdown);
+            try { sessionStorage.setItem(cfg.stayKey, '1'); } catch { /* the bar stays anyway */ }
+            stayBtn.hidden = true;
+            paint('link');
+            settle('none');
+          }, { once: true });
+        });
+    })();
+  </script>
+)}

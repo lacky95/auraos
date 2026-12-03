@@ -250,7 +250,9 @@ test('both auth pages set their headers before rendering anything', () => {
   for (const page of ['setup', 'login']) {
     const src = fs.readFileSync(path.join(root, `src/desktop-pages/${page}.astro`), 'utf8');
     const front = src.split('---')[1]!;
-    assert.ok(front.includes('authPageHeaders()'), page);
+    assert.ok(front.includes('authPageHeaders('), page);
+    // Headers first: nothing is rendered before them (login computes its bar plan, which renders nothing).
+    assert.ok(front.indexOf('authPageHeaders(') < front.indexOf('Astro.response.headers.set'), page);
     assert.ok(!src.includes('OSLayout'), page);
     assert.ok(!/(?:src|href)="https?:/.test(src), `${page}: no third-party asset`);
   }
@@ -796,4 +798,54 @@ test('revoke-others from the shell needs the login cookie and the exact Origin',
 
 test('the Users & Identities route files delegate to the surface', () => {
   for (const route of [policyRoute, policyPutRoute, passwordRoute, accountRoute, revokeOthersRoute]) assert.equal(typeof route, 'function');
+});
+
+// ── the sign-in across the IP switch (owner, 2026-12-03; LoginSetupBar) ──────
+
+test('IP switch: a sign-in is bound to the exact origin it is posted on, and the cookie to that host', async () => {
+  const f = await withOwner();
+  const at = (host: string, origin: string) => post({ username: 'lukas', password: PASSWORD }, { host, origin });
+  // Limited IP mode signs in where the App Hosts address can't be reached (D10): unchanged.
+  const ip = await authLogin(at('192.168.1.20:3000', 'http://192.168.1.20:3000'), f.deps());
+  assert.equal(ip.status, 200);
+  const nip = await authLogin(at('192-168-1-20.nip.io:3000', 'http://192-168-1-20.nip.io:3000'), f.deps());
+  assert.equal(nip.status, 200);
+  // The cookie is host-only (no Domain): one address's session never signs in the other.
+  for (const res of [ip, nip]) assert.ok(!/;\s*domain=/i.test(res.headers.get('set-cookie') ?? ''));
+  // Never across: a page on one address can't post a sign-in to the other.
+  for (const [host, origin] of [
+    ['192.168.1.20:3000', 'http://192-168-1-20.nip.io:3000'],
+    ['192-168-1-20.nip.io:3000', 'http://192.168.1.20:3000'],
+    ['127.0.0.1:3000', 'http://os.aura.localhost:3000'],
+    ['os.aura.localhost:3000', 'http://127.0.0.1:3000'],
+    ['127-0-0-1.nip.io:3000', 'http://127.0.0.1:3000'],
+  ]) {
+    const res = await authLogin(at(host!, origin!), f.deps());
+    assert.equal(res.status, 403, `${host} <- ${origin}`);
+    assert.equal(res.headers.get('set-cookie'), null);
+  }
+});
+
+test('session flows end on the sign-in with next: expired or revoked, signed out, signed in again', async () => {
+  const f = await withOwner();
+  const nip = (url: string, cookie?: string): AuthContext => ({
+    clientAddress: '192.168.1.50',
+    request: new Request(url, { headers: { host: '192-168-1-20.nip.io:3000', ...(cookie ? { cookie } : {}) } }),
+  });
+  const login = await authLogin(post({ username: 'lukas', password: PASSWORD }), f.deps());
+  const cookie = `aura_session=${tokenOf(login)}`;
+  assert.equal(await desktopSignIn(nip('http://192-168-1-20.nip.io:3000/launcher?ws=2', cookie), f.deps()), null, 'signed in: the desktop renders');
+  // Expired or revoked (the store no longer verifies it): back to the sign-in, keeping the page.
+  f.sessions.clear();
+  const expired = await desktopSignIn(nip('http://192-168-1-20.nip.io:3000/launcher?ws=2', cookie), f.deps());
+  assert.equal(expired?.status, 303);
+  assert.equal(expired?.headers.get('location'), `/login?next=${encodeURIComponent('/launcher?ws=2')}`);
+  // Signed out: the cookie is cleared and the desktop asks again.
+  const again = await authLogin(post({ username: 'lukas', password: PASSWORD }), f.deps());
+  const out = await authLogout(post({}, { cookie: `aura_session=${tokenOf(again)}` }), f.deps());
+  assert.equal(out.status, 200);
+  assert.match(out.headers.get('set-cookie') ?? '', /Max-Age=0/);
+  assert.equal((await desktopSignIn(nip('http://192-168-1-20.nip.io:3000/', `aura_session=${tokenOf(again)}`), f.deps()))?.headers.get('location'), '/login');
+  // A cookie of another address (before the switch) is no session here.
+  assert.equal((await desktopSignIn(nip('http://192-168-1-20.nip.io:3000/', 'aura_session=aura-sess1.other.mac'), f.deps()))?.headers.get('location'), '/login');
 });

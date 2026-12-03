@@ -20,7 +20,7 @@
 <script>
   import { APP_FRAME_SANDBOX } from '../../lib/appFrame.ts';
   import {
-    AUTO_SWITCH_SECONDS, SETUP_BAR_STAY_KEY, autoSwitchTarget, cookieProbeUrl, isWebKitBrowser, planCookieFallback,
+    AUTO_SWITCH_SECONDS, IP_MODE_TEXT, SETUP_BAR_STAY_KEY, autoSwitchTarget, cookieProbeUrl, isWebKitBrowser, planCookieFallback,
     planSetupBar, probeAppHostAddress, probeAppHostCookie, settleSetupBar, shouldAutoSwitch, type SetupBarPlan,
   } from '../../lib/desktop/setupBar.ts';
 
@@ -40,7 +40,7 @@
     if (!text || !stayBtn) return;
     const target = autoSwitchTarget(plan.href, location.search, location.hash);
     let left = AUTO_SWITCH_SECONDS;
-    const tick = () => { text.textContent = `Apps open on this installation's app address. Switching in ${left} s…`; };
+    const tick = () => { text.textContent = IP_MODE_TEXT.countdown.replace('{s}', String(left)); };
     tick();
     stayBtn.hidden = false;
     const timer = setInterval(() => {
@@ -60,18 +60,18 @@
   function paint(plan: SetupBarPlan): void {
     if (!bar || !title || !text || !link || !plan.show) return;
     const cookies = plan.reason === 'cookies';
-    title.textContent = cookies ? 'Apps blocked in this browser.' : 'Limited IP mode.';
+    title.textContent = cookies ? 'Apps blocked in this browser.' : IP_MODE_TEXT.title;
     if (plan.kind === 'link') {
       text.textContent = cookies
         ? "This browser doesn't keep app sign-ins on this address. Switch to this Aura installation's other app address; you sign in once more there."
-        : "Apps can't open from an IP address. Switch to this Aura installation's app address.";
+        : IP_MODE_TEXT.link;
       link.href = autoSwitchTarget(plan.href, location.search, location.hash);
-      link.textContent = `Open Aura with App Hosts: ${plan.address}`;
+      link.textContent = IP_MODE_TEXT.linkLabel.replace('{address}', plan.address);
       link.hidden = false;
     } else {
       text.textContent = cookies
         ? "This browser doesn't keep app sign-ins on this address, and no other app address could be reached. Point a DNS name at this server and open Aura there. See Reaching AuraOS in Aura Docs."
-        : "Apps can't open from this address, and no app address could be reached. Point a DNS name at this server and open Aura there. See App Hosts in Aura Docs.";
+        : IP_MODE_TEXT.guide;
       link.removeAttribute('href');
       link.hidden = true;
     }
