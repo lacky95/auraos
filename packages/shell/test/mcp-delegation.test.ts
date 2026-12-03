@@ -77,15 +77,44 @@ test('allowed: initialize, ping, client notifications, tools/list, a granted too
   assert.ok(r.ok && r.plan.initialize);
 });
 
-test('an unknown or non-tool method is refused, whatever it is called', async () => {
-  for (const method of ['resources/list', 'resources/read', 'prompts/list', 'prompts/get', 'completion/complete',
+test('an unknown or non-tool method is never forwarded: the shell answers it itself (HTTP 200, MCP-conformant), audited as refused', async () => {
+  // Live 2026-12-03: ChatGPT's connector lists resources and prompts after initialize; a 403 read as "access denied".
+  for (const method of ['resources/read', 'prompts/get', 'completion/complete',
     'logging/setLevel', 'tasks/get', 'sampling/createMessage', 'tools/delete', 'aura/escape', 'TOOLS/CALL', '']) {
     const r = await refusal(rpc(method, 9));
     assert.equal(r.reason, 'method-refused', method);
-    assert.equal(r.status, 403);
+    assert.equal(r.status, 200, `${method}: a JSON-RPC answer, not an HTTP refusal`);
     assert.equal(r.body.error.code, -32601);
+    assert.equal(r.body.error.message, 'Method not found');
     assert.equal(r.body.id, 9, 'answered on its id');
+    assert.equal(r.body.result, undefined, 'no data');
   }
+  for (const [method, result] of [
+    ['resources/list', { resources: [] }], ['resources/templates/list', { resourceTemplates: [] }], ['prompts/list', { prompts: [] }],
+  ] as const) {
+    const r = await refusal(rpc(method, 'x'));
+    assert.deepEqual([r.reason, r.status, r.body], ['method-refused', 200, { jsonrpc: '2.0', id: 'x', result }], `${method}: empty, never the provider's`);
+  }
+});
+
+test('the ChatGPT connector sequence: initialize, initialized, tools/list forwarded; resources/prompts listed empty by the shell', async () => {
+  const fwd = async (body: unknown) => { const r = await check(body); assert.ok(r.ok, JSON.stringify(body)); };
+  await fwd(rpc('initialize', 0, { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'openai-mcp', version: '1.0.0' } }));
+  await fwd(rpc('notifications/initialized'));
+  await fwd(rpc('tools/list', 1));
+  for (const [method, key] of [['resources/list', 'resources'], ['resources/templates/list', 'resourceTemplates'], ['prompts/list', 'prompts']] as const) {
+    const r = await refusal(rpc(method, 2));
+    assert.equal(r.status, 200, method);
+    assert.deepEqual(r.body.result[key], [], method);
+  }
+  // A batch mixing a local answer with a forwardable request: nothing forwarded, each element answered.
+  const mixed = await refusal([rpc('tools/list', 1), rpc('resources/list', 2), rpc('prompts/get', 3)]);
+  assert.equal(mixed.status, 200);
+  assert.ok(Array.isArray(mixed.body));
+  const byId = Object.fromEntries((mixed.body as unknown as Array<{ id: number }>).map((a) => [a.id, a]));
+  assert.deepEqual((byId[2] as Record<string, unknown>)['result'], { resources: [] });
+  assert.equal(((byId[3] as Record<string, any>)['error']).code, -32601);
+  assert.equal(((byId[1] as Record<string, any>)['error']).code, -32600, 'the forwardable one: send it on its own');
 });
 
 test('notifications vs requests: a request named like a notification, a call sent as a notification', async () => {
@@ -119,7 +148,6 @@ test('tools/call: an ungranted, a never-delegable (not in the effective set), a 
 
 test('JSON-RPC batch smuggling: one refused element refuses the whole batch, nothing is forwarded in part', async () => {
   const cases: Array<[unknown[], string]> = [
-    [[rpc('tools/list', 1), rpc('resources/read', 2, { uri: 'file:///etc/shadow' })], 'method-refused'],
     [[rpc('tools/call', 1, { name: 'focus_window' }), rpc('tools/call', 2, { name: 'stop_process' })], 'tool-not-granted'],
     [[rpc('ping', 1), rpc('tools/call', undefined, { name: 'stop_process' })], 'method-refused'],
     [[rpc('ping', 1), { jsonrpc: '2.0', id: 9, result: {} }], 'client-response'],
@@ -135,6 +163,10 @@ test('JSON-RPC batch smuggling: one refused element refuses the whole batch, not
     assert.equal(r.reason, reason, JSON.stringify(batch).slice(0, 160));
     assert.equal(r.body.id, null, 'a batch refusal names no id');
   }
+  // A non-tool method in a batch: nothing forwarded either; the shell answers each element (no provider data).
+  const smuggled = await refusal([rpc('tools/list', 1), rpc('resources/read', 2, { uri: 'file:///etc/shadow' })]);
+  assert.equal(smuggled.reason, 'method-refused');
+  assert.ok(Array.isArray(smuggled.body) && !JSON.stringify(smuggled.body).includes('"result"'), 'no result at all');
   // All allowed: forwarded whole, the list id remembered for the filter; one call names the note's operation.
   const ok = await check([rpc('tools/list', 1), rpc('ping', 2), rpc('notifications/initialized'), rpc('tools/call', 3, { name: 'list_windows' })]);
   assert.ok(ok.ok);
@@ -761,7 +793,9 @@ test('the proxy route: granted callers are checked and filtered in every access 
       }
       // Refused before anything is forwarded.
       const n = received.length;
-      assert.equal((await call([rpc('tools/list', 1), rpc('resources/read', 2)], { access: { principal: consumer, via: 'instance-token', grant: ref } })).status, 403);
+      // A non-tool method: answered by the shell itself (200, JSON-RPC), never forwarded.
+      assert.equal((await call([rpc('tools/list', 1), rpc('resources/read', 2)], { access: { principal: consumer, via: 'instance-token', grant: ref } })).status, 200);
+      assert.equal((await call(rpc('resources/list', 3), { access: { principal: consumer, via: 'instance-token', grant: ref } })).status, 200);
       assert.equal((await call(rpc('tools/call', 1, { name: 'stop_process' }), { access: { principal: consumer, via: 'instance-token' } })).status, 403);
       assert.equal(received.length, n, 'nothing forwarded');
       // A grant for another provider never reaches this one.
