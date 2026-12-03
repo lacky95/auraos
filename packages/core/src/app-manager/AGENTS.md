@@ -30,6 +30,7 @@ The sector rules are in `packages/core/AGENTS.md`. This module is the kernel's l
 - **Collaborators are passed in.** Don't fetch them from `globalThis` or import a sibling module's `services.ts`. The auth services arrive as `opts.auth` from the composition point (5b K removed the `AppManager ↔ auth/services` cycle).
 - **Every spawn mints a workload token** (D89). A container without one is never adopted.
 - **How a spawn runs is decided in `spawnContext`, from leaf decisions in `identity/`:** the root request (`execution.ts`), the host account (`hostAccount.ts`, ADR 0078: a `host-account` runtime starts only a declared and owner-approved installation), then the runtime's identity capability. Each refusal throws a coded error; none falls back.
+- **An activity opens only on an instance that can host one** (`canHostActivity` in `types/lifecycle.ts`): never on one whose start was refused or failed (`error`) or that is going away; `openActivity` throws `instance-not-running` and the caller starts the app again, so a refused start leaves no empty window.
 
 ## State
 

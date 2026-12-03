@@ -133,3 +133,17 @@ test('Finding A: an activity opened on a pool member of another identity is refu
   assert.deepEqual(stopped, ['a.multi-1']);
   assert.deepEqual(m.calls, [], 'no onAssign');
 });
+
+test('an instance whose start was refused or failed (error) or that is going away opens no activity: coded, no hook, nothing claimed', async () => {
+  for (const state of ['error', 'destroying', 'destroyed']) {
+    const m = fake([manifest('a.multi', { activityMode: 'multi', instanceMode: 'multi' })],
+      [{ instanceId: 'a.multi-1', appId: 'a.multi', state, error: 'host-account-not-approved' }]);
+    m.allocateActivityId = () => { throw new Error('no activity may be allocated'); };
+    await assert.rejects(m.openActivity('a.multi-1', undefined, { userId: 'u-caller' }), (err) => {
+      assert.equal(err.code, 'instance-not-running');
+      assert.match(err.message, new RegExp(`a\\.multi-1 is ${state}.*start a\\.multi again`));
+      return true;
+    });
+    assert.deepEqual(m.calls, [], `${state}: no lifecycle hook`);
+  }
+});

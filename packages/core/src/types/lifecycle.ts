@@ -32,6 +32,15 @@ export const VALID_TRANSITIONS: Record<AppLifecycleState, AppLifecycleState[]> =
   error:      ['creating', 'destroying', 'installed'],
 };
 
+/**
+ * Whether an instance in `state` can host a new activity: not one whose start
+ * was refused or failed (`error`) or that is going away. A launch that finds
+ * only such an instance starts the app again.
+ */
+export function canHostActivity(state: AppLifecycleState): boolean {
+  return state !== 'error' && state !== 'destroying' && state !== 'destroyed';
+}
+
 /** @deprecated Use `AppInstance` from './instance.js'. Retained for backward-compat type imports. */
 export interface AppLifecycleRecord {
   appId: string;

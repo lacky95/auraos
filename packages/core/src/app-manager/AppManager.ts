@@ -16,7 +16,7 @@ import { mkdirSync, readdirSync, readFileSync, lstatSync, writeFileSync, chmodSy
 import { join, dirname, basename } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
-import type { AppLifecycleState } from '../types/lifecycle.js';
+import { canHostActivity, type AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
 import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState, FlightRect, FlightBadge, FlightAction, FlightEdge, FlightEdgeSize, FlightMode } from '../types/activity.js';
 import { cleanNotice, patchOpensFlight, noticeClearsOnOpen } from './flight-notice.js';
@@ -3603,6 +3603,12 @@ export class AppManager {
     | { activity: null; hookAnswered: true; rejected?: IntentRejection; result?: Record<string, unknown> }> {
     const inst = this.instances.get(instanceId);
     if (!inst) throw new Error(`Instance not found: ${instanceId}`);
+    // An instance whose start was refused or failed (or that is going away)
+    // hosts no window: an activity there would stay empty until the
+    // reconciler dropped it. The caller starts the app again instead.
+    if (!canHostActivity(inst.state)) {
+      throw Object.assign(new Error(`${instanceId} is ${inst.state}${inst.error ? ` (${inst.error})` : ''}: it opens no activity; start ${inst.appId} again`), { code: 'instance-not-running' });
+    }
     const manifest = this.registry.getById(inst.appId);
     if (!manifest) throw new Error(`Manifest gone for ${inst.appId}`);
     // Services are headless by contract — refusing openActivity here is the
