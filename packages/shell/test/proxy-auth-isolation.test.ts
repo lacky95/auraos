@@ -21,6 +21,7 @@ import { mkdtempSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// @ts-expect-error ws has no type declarations in this workspace
 import { WebSocket, WebSocketServer } from 'ws';
 import { InstanceTokens } from '@aura/core';
 import { AURA_AUTHORIZATION_HEADER, bearerToken, resolvePrincipal } from '../src/lib/access/identify.ts';
