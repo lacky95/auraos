@@ -21,7 +21,7 @@ import {
 } from '../dist/identity/hostAccount.js';
 import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
 import { buildPrivilegeReview, manifestPrivilegeNeeds } from '../dist/identity/privilegeReview.js';
-import { parseProviderMessage } from '../dist/index.js';
+import { parseProviderMessage, OsEventBus, canHostActivity } from '../dist/index.js';
 import { remoteCapabilities } from '../dist/runtimes/remote/index.js';
 
 const TMP = mkdtempSync(join(tmpdir(), 'aura-hostacct-'));
@@ -103,6 +103,36 @@ test('record: setHostAccount records and removes the approval, compare-and-set, 
   assert.equal((await reg.setHostAccount(inst.installationId, null, DIGEST)).ok, true);
   assert.equal((await reg.getInstallation(inst.installationId)).hostAccount, undefined);
   assert.equal((await reg.setHostAccount('nope', APPROVAL, null)).ok, false);
+});
+
+test('event: app:installationChanged after each committed approval, revoke and run-as flip; none for a refused or unchanged one', async () => {
+  const reg = createAppHostRegistry(r);
+  const inst = await reg.createInstallation({ appId: 'org.h.app', originId: null, scope: 'user', source: SRC, runAs: 'app' });
+  const seen = [];
+  const on = (ev) => seen.push(ev);
+  OsEventBus.on('app:installationChanged', on);
+  try {
+    await reg.setHostAccount(inst.installationId, APPROVAL, DIGEST);           // stale: refused
+    await reg.setHostAccount(inst.installationId, APPROVAL, null);             // approved
+    await reg.setRunAs(inst.installationId, 'app', 'app');                     // unchanged: no commit
+    await reg.setRunAs(inst.installationId, 'root', 'app');                    // flipped
+    await reg.setHostAccount(inst.installationId, null, DIGEST);               // revoked
+  } finally { OsEventBus.off('app:installationChanged', on); }
+  const id = inst.installationId;
+  assert.deepEqual(seen, [
+    { appId: 'org.h.app', installationId: id, change: 'host-account' },
+    { appId: 'org.h.app', installationId: id, change: 'run-as' },
+    { appId: 'org.h.app', installationId: id, change: 'host-account' },
+  ]);
+  // A listener's failure never fails the owner's write.
+  const bad = () => { throw new Error('listener'); };
+  OsEventBus.on('app:installationChanged', bad);
+  try { assert.equal((await reg.setHostAccount(id, APPROVAL, null)).ok, true); } finally { OsEventBus.off('app:installationChanged', bad); }
+});
+
+test('lifecycle: an instance whose start was refused or failed, or that is going away, hosts no activity', () => {
+  for (const s of ['error', 'destroying', 'destroyed']) assert.equal(canHostActivity(s), false, s);
+  for (const s of ['creating', 'created', 'starting', 'started', 'resuming', 'resumed', 'pausing', 'paused', 'stopping', 'stopped']) assert.equal(canHostActivity(s), true, s);
 });
 
 test('remote wire: a provider may declare host-account; an unknown identity model is refused', () => {

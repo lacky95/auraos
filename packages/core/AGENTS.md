@@ -67,7 +67,7 @@ presentation-contracts: theme layout keymap adi
 | `approval:` | `approvals` | Lua compare-and-set; single use |
 | decision tickets (`auth/DecisionTickets.ts`) | `auth` | in memory only, ~30 s, at most 16 open per app; spent once, only by a redeem naming its app, instance, subject and user (ADR 0043) |
 | `context:*` | `context` | never readable through `/api/kv` |
-| `apphost:*`, `hosts:` | `app-hosts` | |
+| `apphost:*`, `hosts:` | `app-hosts` | emits `app:installationChanged` after a committed owner decision on an installation record (run-as, host-account approval) |
 | `notif:*` | `notifications` | |
 | `os:sidecars` | `app-manager` (`SidecarManager`) | editable through `/api/kv/os/sidecars` |
 | `<dataDir>/aura/runtimes/remote/` | `runtimes` (`remote/`) | remote provider enrollments, instance mirrors and the last accepted catalog snapshot (`catalog.json`); deleting a runtime's directory revokes it at the next start |

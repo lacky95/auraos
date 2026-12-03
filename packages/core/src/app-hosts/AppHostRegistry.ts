@@ -16,11 +16,16 @@
  * compare-and-set over all the keys it depends on, retrying on a lost race. A
  * label key is only ever created or turned into a tombstone, never deleted, so
  * a retired name can't be allocated again.
+ *
+ * Events: `app:installationChanged` after a committed owner decision on an
+ * installation record (`setRunAs`, `setHostAccount`), so a catalog showing
+ * whether an app may start reads it again.
  */
 import { randomUUID } from 'node:crypto';
 import type { ExecutionApproval } from '../identity/execution.js';
 import type { HostAccountApproval } from '../identity/hostAccount.js';
 import type { Redis } from '@aura/kv-store';
+import { OsEventBus } from '../ipc/OsEventBus.js';
 import type {
   AllocateAppHostInput, AppHostLabelTombstone, AppHostRecord, AppHostRegistry, AppHostResolution,
   AppHostSlotAssignment, AppInstallation, AppInstanceScope, AppRunAsMigration, AppSourceFingerprint, ReactivateAppHostInput,
@@ -163,6 +168,14 @@ export interface AppHostStore extends AppHostRegistry {
 export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRegistryOpts = {}): AppHostStore {
   const redis = typeof kv === 'function' ? kv : () => kv;
   const now = opts.now ?? Date.now;
+
+  /**
+   * `app:installationChanged` after a committed owner decision (this module
+   * owns the record and the event). Listeners never fail the write.
+   */
+  function installationChanged(inst: AppInstallation, change: 'run-as' | 'host-account'): void {
+    try { OsEventBus.emit('app:installationChanged', { appId: inst.appId, installationId: inst.installationId, change }); } catch { /* a listener's fault */ }
+  }
 
   async function commit(guards: Guard[], writes: Write[]): Promise<boolean> {
     const keys: string[] = [];
@@ -307,6 +320,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
       );
+      if (ok) installationChanged(next, 'run-as');
       return ok ? { ok: true, installation: next } : { ok: false, installation: (await readInstallation(id))?.value ?? null };
     },
 
@@ -342,6 +356,7 @@ export function createAppHostRegistry(kv: Redis | (() => Redis), opts: AppHostRe
         [{ key: installKey(id), expect: cur.raw }],
         [{ op: 'set', key: installKey(id), value: JSON.stringify(next) }],
       );
+      if (ok) installationChanged(next, 'host-account');
       return ok ? { ok: true, installation: next } : { ok: false, installation: (await readInstallation(id))?.value ?? null };
     },
 

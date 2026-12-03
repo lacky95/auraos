@@ -69,6 +69,14 @@ export interface OsEvents {
   'app:removed': { appId: string };
   /** A user toggled an app's enable state (Settings → Apps or `aura enable/disable app`). */
   'app:enabledChanged': { appId: string; enabled: boolean };
+  /**
+   * An owner decision on an app's installation record changed (core
+   * app-hosts `AppHostRegistry`, the record's owner): its run-as identity or
+   * its host-account approval. What may start can differ from now on, so a
+   * catalog that shows whether an app can start reads it again. No decision
+   * content: the reader asks the owner of the record.
+   */
+  'app:installationChanged': { appId: string; installationId: string; change: 'run-as' | 'host-account' };
   /** A user launched an app — dock uses this to re-order its MRU tiles live. */
   'app:mruChanged': { appId: string; at: number };
   /** restored: reopened by the desktop-session restore after an OS restart, not by a user or an app. */
