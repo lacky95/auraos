@@ -2142,16 +2142,25 @@ export class LifecycleEngine {
     // Close all activities first (purely OS-side cleanup — app's onDestroy will run anyway)
     this.activities.purgeActivitiesOfInstance(instanceId);
 
-    this.transition(instanceId, appId, 'pausing', port);
-    await this.runnerOf(instanceId).callLifecycle(instanceId, 'onPause', { reason }).catch(() => undefined);
-    this.transition(instanceId, appId, 'paused', port);
+    // D108 A3: a maintenance start ends at `created` (healthy, nothing served, no onCreate ran), and its session
+    // finishes with a stop. There is nothing of the app's lifecycle to pause, stop or destroy: it is only taken
+    // down. (created → pausing is no transition: the refusal left the process running and the record behind, so
+    // the next maintenance start was refused "<app> runs" and the next start failed created → creating.)
+    const neverServed = this.fsm.get(instanceId) === 'created';
+    if (neverServed) {
+      this.fsm.set(instanceId, 'stopped');
+    } else {
+      this.transition(instanceId, appId, 'pausing', port);
+      await this.runnerOf(instanceId).callLifecycle(instanceId, 'onPause', { reason }).catch(() => undefined);
+      this.transition(instanceId, appId, 'paused', port);
 
-    this.transition(instanceId, appId, 'stopping', port);
-    await this.runnerOf(instanceId).callLifecycle(instanceId, 'onStop', { reason }).catch(() => undefined);
-    this.transition(instanceId, appId, 'stopped', port);
+      this.transition(instanceId, appId, 'stopping', port);
+      await this.runnerOf(instanceId).callLifecycle(instanceId, 'onStop', { reason }).catch(() => undefined);
+      this.transition(instanceId, appId, 'stopped', port);
+    }
 
     this.transition(instanceId, appId, 'destroying', null);
-    await this.runnerOf(instanceId).callLifecycle(instanceId, 'onDestroy', { reason }).catch(() => undefined);
+    if (!neverServed) await this.runnerOf(instanceId).callLifecycle(instanceId, 'onDestroy', { reason }).catch(() => undefined);
     // Detach cross-app mounts BEFORE the container goes: a live bind under the
     // instance's data dir pins the source filesystem and would outlive it.
     // A restart keeps the DECLARATIONS (like a crash): the restarted instance

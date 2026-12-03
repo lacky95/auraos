@@ -247,3 +247,33 @@ test('callMaintenanceHook: the D108 setup hooks go to their published routes (SE
     assert.equal(lifecyclePath('health'), '/api/lifecycle/health', 'the other lifecycle routes are unchanged');
   } finally { await s.close(); }
 });
+
+// R4 RC7 L4 (20261203-181446-vm4: d108/openwebui-cli "profile use personal", d108/setup-only-flow "second open"):
+// a maintenance start ends at lifecycle state `created` (D108 A3: healthy, nothing served), and every setup hook
+// run finishes it with `stop`. stop() walked created → pausing, which the lifecycle refuses: the throw left the
+// process running and the record in `created`, so the next maintenance start was refused ("<app> runs") and the
+// next start answered 500 "Invalid lifecycle transition: created → creating".
+test('stop of a maintenance instance that never served (lifecycle created): stopped and gone, no lifecycle hooks', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mt-stop-'));
+  const mgr = composeAppManager({ appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') });
+  const eng = mgr.lifecycle;
+  const id = 'org.mt.maint';
+  const runner = eng.runtimes.require('container').runner;
+  const calls = [];
+  const orig = { isRunning: runner.isRunning, callLifecycle: runner.callLifecycle, kill: runner.kill, getPort: runner.getPort };
+  runner.isRunning = (i) => i === id || orig.isRunning.call(runner, i);
+  runner.getPort = (i) => (i === id ? null : orig.getPort.call(runner, i));
+  runner.callLifecycle = async (i, hook) => { if (i === id) { calls.push(hook); return undefined; } return orig.callLifecycle.call(runner, i, hook); };
+  runner.kill = async (i, o) => { if (i === id) { calls.push('kill'); return; } return orig.kill.call(runner, i, o); };
+  try {
+    eng.instances.set(id, { instanceId: id, appId: id, sandbox: 'container', state: 'created', pid: 1, port: null, startedAt: new Date(), inPool: false, maintenance: 'setup' });
+    eng.fsm.set(id, 'created');
+    await eng.stop(id, { reason: 'user' });
+    assert.deepEqual(calls, ['kill'], 'the process goes; no onPause/onStop/onDestroy for an instance that never ran onCreate');
+    assert.equal(eng.instances.has(id), false, 'the record is gone');
+    assert.equal(eng.fsm.get(id), 'installed', 'a new start begins from the start (installed → creating)');
+  } finally {
+    Object.assign(runner, orig);
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
