@@ -6,7 +6,7 @@
  * it via the `X-Aura-Activity-Id` header on every proxied request.
  *
  * Apps MAY implement these optional lifecycle hooks:
- *   POST /api/lifecycle/onActivityCreate                 — body: { activityId, data?, intent? }
+ *   POST /api/lifecycle/onActivityCreate                 — body: { activityId, data?, intent?, presents? }
  *                                                          may return { path, title, metadata }
  *   POST /api/lifecycle/onActivityDestroy/[activityId]
  *   POST /api/lifecycle/onIntent                         — body: { intent, newInstance }
@@ -24,6 +24,18 @@
  *     `newInstance` is false when the instance was already running. The reply
  *     body is ignored; a 404 just means the app doesn't consume intents.
  */
+/**
+ * `onActivityCreate`'s optional `presents`: what the new activity shows.
+ * `'existing-window'`: a window the instance ALREADY has (the app opened it
+ * by itself; the desktop gives it an activity of its own and attaches it).
+ * The app, and a runtime that starts one workload or window per activity
+ * (e.g. a remote ARI provider), must not start or open anything for such an
+ * activity: the window is already there. Absent: an ordinary new activity.
+ * Plain data, forwarded unchanged through every runtime (ARI lifecycle body).
+ */
+export type ActivityPresents = 'existing-window';
+export const ACTIVITY_PRESENTS: readonly ActivityPresents[] = ['existing-window'];
+
 export interface AppActivity {
   /** Format: `${parentInstanceId}#a${counter}`, e.g. "com.aura.notepad#a3". */
   activityId: string;

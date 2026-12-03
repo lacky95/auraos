@@ -18,9 +18,9 @@ import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import { canHostActivity, type AppLifecycleState } from '../types/lifecycle.js';
 import type { AppInstance, ResourceUsage, SidecarInfo } from '../types/instance.js';
-import type { AppActivity, ActivityCloseResult, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState, FlightRect, FlightBadge, FlightAction, FlightEdge, FlightEdgeSize, FlightMode } from '../types/activity.js';
+import type { AppActivity, ActivityCloseResult, ActivityPresents, ActivityRestoreSeed, FlightPatch, FlightNotice, FlightState, FlightRect, FlightBadge, FlightAction, FlightEdge, FlightEdgeSize, FlightMode } from '../types/activity.js';
 import { cleanNotice, patchOpensFlight, noticeClearsOnOpen } from './flight-notice.js';
-import { ACTIVITY_STATE_MAX_BYTES, FLIGHT_MODES } from '../types/activity.js';
+import { ACTIVITY_PRESENTS, ACTIVITY_STATE_MAX_BYTES, FLIGHT_MODES } from '../types/activity.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { AppRegistry } from './AppRegistry.js';
 import { toolsTrackInstalledCaps } from '../capabilities/tool-allowlist.js';
@@ -3580,11 +3580,16 @@ export class AppManager {
    * `path` (where the iframe should land) and `title`.
    *
    * Apps without the hook get activities transparently (default path `/`).
+   *
+   * `opts.presents: 'existing-window'`: the activity is opened for a window
+   * the instance already has (the desktop attaches it afterwards); forwarded
+   * as the hook's `presents`, so neither the app nor its runtime starts
+   * anything for it (types/activity.ts `ActivityPresents`).
    */
   async openActivity(
     instanceId: string,
     data?: Record<string, unknown>,
-    opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
+    opts?: { stackParent?: string; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string; presents?: ActivityPresents },
   ): Promise<AppActivity> {
     // No `intent` in opts ⇒ never declined/window-less, so always an activity.
     return (await this.openActivityAndReport(instanceId, data, opts)).activity as AppActivity;
@@ -3598,7 +3603,7 @@ export class AppManager {
   private async openActivityAndReport(
     instanceId: string,
     data?: Record<string, unknown>,
-    opts?: { stackParent?: string; intent?: Intent; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string },
+    opts?: { stackParent?: string; intent?: Intent; restore?: ActivityRestoreSeed; flight?: Partial<FlightState>; path?: string; userId?: string; presents?: ActivityPresents },
   ): Promise<{ activity: AppActivity; hookAnswered: boolean; rejected?: undefined; result?: Record<string, unknown> }
     | { activity: null; hookAnswered: true; rejected?: IntentRejection; result?: Record<string, unknown> }> {
     const inst = this.instances.get(instanceId);
@@ -3671,6 +3676,7 @@ export class AppManager {
       ...(opts?.intent ? { intent: intentPayload(opts.intent) } : {}),
       ...(restore ? { restore: { previousActivityId: restore.previousActivityId, state: restore.savedState ?? null } } : {}),
       ...(flightReq ? { presentation: 'flight' } : {}),
+      ...(opts?.presents && ACTIVITY_PRESENTS.includes(opts.presents) ? { presents: opts.presents } : {}),
     });
     // Only an INTENT launch may be declined or handled window-less: a plain
     // openActivity (launcher, "+ new window") always gets its window.

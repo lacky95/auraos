@@ -54,7 +54,7 @@ export function providerKey() {
  */
 export function mockRemoteProvider(conn, key, opts = {}) {
   const runtime = opts.runtime ?? MOCK_RUNTIME;
-  const instances = opts.instances ?? new Map();   // instanceId → { appId, ref, tokenNonce, owner, env, hooks: [] }
+  const instances = opts.instances ?? new Map();   // instanceId → { appId, ref, tokenNonce, owner, env, hooks: [], started?: activity ids a window was started for }
   const log = { calls: [], errors: [], ready: false, features: null };
   let seq = 0;
   let gen = 0;
@@ -84,7 +84,12 @@ export function mockRemoteProvider(conn, key, opts = {}) {
       const i = instances.get(p.instanceId);
       if (!i) throw Object.assign(new Error(`no instance ${p.instanceId}`), { code: 'not-found' });
       i.hooks.push(p.hook);
-      return p.hook === 'onActivityCreate' ? { title: `window of ${p.body?.activityId}` } : {};
+      if (p.hook !== 'onActivityCreate') return {};
+      // The reference behaviour: one window started per activity, none for an
+      // activity that presents a window the instance already has.
+      if (p.body?.presents === 'existing-window') return {};
+      (i.started ??= []).push(p.body?.activityId);
+      return { title: `window of ${p.body?.activityId}` };
     },
     stop: (p) => { exit(p.instanceId, 0); return null; },
     forceKill: (p) => { const had = instances.has(p.instanceId); exit(p.instanceId, 137); return { killed: had }; },

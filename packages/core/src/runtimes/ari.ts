@@ -576,6 +576,12 @@ export function groupMismatch(module: Pick<RuntimeModule, RuntimeGroupName>, fea
  * descriptor, capabilities, health, endpoint and lifecycle hooks, over
  * today's `SandboxRunner` for the instance operations (5b CR/PR move the
  * built-ins into `runtimes/<id>/` behind full `AuraRuntime` adapters).
+ *
+ * Lifecycle hook bodies (`runner.callOptionalLifecycle`) are the app's hook
+ * bodies, forwarded as plain data. A runtime that starts a workload or window
+ * per activity on `onActivityCreate` starts none when the body's `presents`
+ * is `'existing-window'` (types/activity.ts `ActivityPresents`): that
+ * activity shows a window the instance already has.
  */
 export interface RuntimeModule extends Pick<AuraRuntime,
   'descriptor' | 'capabilities' | 'health' | 'endpoint' | 'migrateSettings' | 'enable' | 'disable' | 'applySettings'> {

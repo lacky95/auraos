@@ -88,6 +88,14 @@ export const REMOTE_FEATURES = ['catalog'] as const;
 /** Most entries one catalog snapshot may hold (all parts together). */
 export const REMOTE_CATALOG_MAX_ENTRIES = 1024;
 
+/**
+ * `lifecycle` params: `{ instanceId, hook, body }`, `body` the app hook's
+ * body as plain data, unchanged (`onActivityCreate`: `{ activityId, data?,
+ * userId?, intent?, restore?, presentation?, presents? }`, types/activity.ts).
+ * A provider that starts one workload per activity starts none when
+ * `body.presents` is `'existing-window'`: the activity is opened for a window
+ * the instance already has (additive; an older provider ignores it).
+ */
 export type RemoteMethod = 'spawn' | 'stop' | 'forceKill' | 'lifecycle' | 'removeAllOf';
 
 export type ProviderMessage =

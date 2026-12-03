@@ -142,6 +142,19 @@ test('[ARI remote (mock provider over the wire)] catalog: published entries are 
   }
 });
 
+test('[ARI remote (mock provider over the wire)] onActivityCreate: the body is forwarded as plain data with an additive presents; the reference provider starts no window for presents: existing-window', async () => {
+  const m = connectedRemoteModule();
+  const mock = m._mock;
+  await m.runner.spawn('org.k.app-1', 'org.k.app', 0, { id: 'org.k.app' }, { instanceToken: { token: 'tok-1', nonce: 'n-1' }, env: {} });
+  const plainBody = { activityId: 'org.k.app-1#a1', userId: 'u1' };
+  const adoptBody = { activityId: 'org.k.app-1#a2', userId: 'u1', presents: 'existing-window' };
+  assert.deepEqual(await m.runner.callOptionalLifecycle('org.k.app-1', 'onActivityCreate', plainBody), { title: 'window of org.k.app-1#a1' });
+  assert.deepEqual(await m.runner.callOptionalLifecycle('org.k.app-1', 'onActivityCreate', adoptBody), {});
+  const sent = mock.log.calls.filter((c) => c.method === 'lifecycle').map((c) => c.params);
+  assert.deepEqual(sent.map((p) => p.body), [plainBody, adoptBody], 'bodies unchanged, presents included');
+  assert.deepEqual(mock.instances.get('org.k.app-1').started, ['org.k.app-1#a1'], 'one window, for the ordinary activity only');
+});
+
 // ── Rows over the built-ins' sources and golden argv (5b E) ─────────────────
 
 test('[ARI built-ins] D89: a start with a workload token injects AURA_INSTANCE_TOKEN in every runtime column (golden argv)', () => {

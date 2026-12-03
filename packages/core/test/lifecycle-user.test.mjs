@@ -88,6 +88,23 @@ test('onActivityCreate carries the user', async () => {
   assert.equal(call.body.userId, 'u-caller');
 });
 
+test('onActivityCreate carries presents: existing-window only when asked (an activity for a window the instance already has)', async () => {
+  const m = fake([manifest('a.multi', { activityMode: 'multi', instanceMode: 'multi' })],
+    [{ instanceId: 'a.multi-1', appId: 'a.multi', owner: 'u-owner' }]);
+  let n = 0;
+  m.allocateActivityId = () => `a.multi-1#a${++n}`;
+  m.assertMayFly = () => {};
+  m.activityNum = () => n;
+  for (const opts of [{ presents: 'existing-window' }, {}, { presents: 'bogus' }]) {
+    try { await m.openActivity('a.multi-1', undefined, opts); } catch { /* the window bookkeeping is not faked */ }
+  }
+  const bodies = m.calls.filter((c) => c.hook === 'onActivityCreate').map((c) => c.body);
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[0].presents, 'existing-window');
+  assert.ok(!('presents' in bodies[1]), 'an ordinary activity: no presents');
+  assert.ok(!('presents' in bodies[2]), 'an unknown value is not forwarded');
+});
+
 test('a warm-pool claim makes the instance the user\'s and calls onAssign', async () => {
   const m = fake([manifest('a.pool', { instanceMode: 'multi', warmPool: 1 })],
     [{ instanceId: 'a.pool-1', appId: 'a.pool', inPool: true }]);
