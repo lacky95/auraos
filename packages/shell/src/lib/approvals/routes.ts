@@ -45,7 +45,7 @@
  */
 import * as core from '@aura/core';
 import type { AccessPrincipal, ApprovalAction, ApprovalRecord } from '@aura/core';
-import type { CallerPrincipal } from '../access/identify.ts';
+import { AURA_AUTHORIZATION_HEADER, type CallerPrincipal } from '../access/identify.ts';
 import { freshAuthPath, type FreshAuthPath } from '../access/decide.ts';
 import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import {
@@ -178,7 +178,7 @@ async function freshVia(scheme: string, deps: ApprovalRouteDeps): Promise<FreshA
 
 /** The owner, directly in the shell's own document (no app, no bearer). */
 const isShellDocumentRequest = (request: Request) =>
-  !request.headers.has('authorization') && !request.headers.has(GATEWAY_IDENTITY_HEADER);
+  !request.headers.has('authorization') && !request.headers.has(AURA_AUTHORIZATION_HEADER) && !request.headers.has(GATEWAY_IDENTITY_HEADER);
 
 // ── GET /api/approvals ──────────────────────────────────────────────────────
 
@@ -291,7 +291,7 @@ export async function decideApproval(
   }
 
   // The owner, in the shell's own document. Never a token or a key.
-  if (request.headers.has('authorization')) return refusal('not-a-decider');
+  if (request.headers.has('authorization') || request.headers.has(AURA_AUTHORIZATION_HEADER)) return refusal('not-a-decider');
   if (request.headers.has(GATEWAY_IDENTITY_HEADER)) return refusal('not-a-decider');
   const shell = await deps.shellOwner(ctx);
   if ('error' in shell) return json({ error: shell.error }, shell.status);

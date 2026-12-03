@@ -126,6 +126,7 @@ Humans browse the same registry in Settings → Interfaces.
 **Calls to the shell carry your session credential, by reference, never by value.** `$AURA_INSTANCE_TOKEN` is the credential AuraOS gives this session (each app instance, this Terminal included, has its own); it is not the internal lifecycle token the shell uses to drive an app. Every call through the shell (`$OS_API_BASE/api/proxy/…`, `$OS_API_BASE/api/…`) sends `Authorization: Bearer $AURA_INSTANCE_TOKEN`. Calls without it are refused once release 5-main is in.
 - A client config names the *variable*, never its value: a config is read by every process that shares its home, so a token written there would let all of them act as you, while the reference gives each process its own identity. Never print the token or paste it into a file.
 - `curl`: `-H "Authorization: Bearer $AURA_INSTANCE_TOKEN"` (double quotes: expanded in your shell, never stored).
+- When the app you call through `/api/proxy` checks a credential of its own in `Authorization` (an API or ETAPI token), send yours as `X-Aura-Authorization: Bearer $AURA_INSTANCE_TOKEN` and the app's as `Authorization`. AuraOS forwards only the app's; your credential never reaches an app, whichever header carries it. `X-Aura-Authorization` is the canonical header; never send both headers with an AuraOS token, or either one twice (refused).
 <!-- /aura:section mcp-token-by-reference -->
 
 Your own app can show up in the registry too: add `provides[]` to its manifest (see the docs page "Interfaces").

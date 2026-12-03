@@ -917,8 +917,11 @@ test('stripShellCredentials: bearers', () => {
     stripShellCredentials(obj, 'ws-proxy');
     assert.deepEqual(obj, {});
   }
+  // The app's own: on its App Host as is; on a caller surface only beside X-Aura-Authorization (proxy-auth-isolation.test.ts).
   for (const value of ['Bearer app-token', 'Bearer aura1x', 'Basic Zm9v']) {
-    assert.equal(stripShellCredentials(new Headers({ authorization: value }), 'data').get('authorization'), value);
+    assert.equal(stripShellCredentials(new Headers({ authorization: value }), 'app-hosts-http').get('authorization'), value);
+    assert.equal(stripShellCredentials(new Headers({ authorization: value }), 'data').get('authorization'), null);
+    assert.equal(stripShellCredentials(new Headers({ authorization: value, 'x-aura-authorization': 'Bearer aura1.a.b' }), 'data').get('authorization'), value);
   }
 });
 

@@ -240,7 +240,7 @@ one source, and the access is the same for every caller.
 |---|---|
 | **Find it** | `aura get iface` (`-a <app>`, `-o json`), `GET $OS_API_BASE/api/interfaces?kind=mcp`, or the registry's own MCP server (`com.aura.settings`, `/mcp/interfaces`) |
 | **Endpoint** | `$OS_API_BASE` + the entry's `url` (an MCP server: streamable HTTP) |
-| **Credential** | `Authorization: Bearer $AURA_INSTANCE_TOKEN` |
+| **Credential** | `X-Aura-Authorization: Bearer $AURA_INSTANCE_TOKEN` (or `Authorization: …` when the app needs no credential of its own) |
 
 `AURA_INSTANCE_TOKEN` is the **session credential**: AuraOS hands every app
 instance (each Terminal included) its own, and the shell names the caller by
@@ -256,6 +256,20 @@ Any MCP client that can send a header read from the environment connects the
 same way: the endpoint above, and `Authorization: Bearer $AURA_INSTANCE_TOKEN`
 with the variable stored as a reference. How a client stores that reference is
 the client's own business; AuraOS ships no client-specific helper.
+
+**Two credentials, two headers.** Some apps check a credential of their own
+(an API token, an ETAPI token, a board secret) in `Authorization`. Send the
+AuraOS credential in `X-Aura-Authorization` and the app's in `Authorization`:
+
+```
+X-Aura-Authorization: Bearer $AURA_INSTANCE_TOKEN    ← AuraOS, never forwarded
+Authorization: Bearer <the app's own token>          ← forwarded unchanged
+```
+
+`X-Aura-Authorization` is the canonical header. A plain `Authorization`
+without it keeps working as the AuraOS credential, and is then never
+forwarded either. Both naming an AuraOS credential, or either header sent
+twice, is refused (*401*, *400*): AuraOS never guesses which one you meant.
 
 ---
 

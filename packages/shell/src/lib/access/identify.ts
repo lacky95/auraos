@@ -149,6 +149,8 @@ export type CredentialRejection =
   | 'credential-invalid'
   | 'instance-not-running'
   | 'operator-ticket-invalid'
+  /** X-Aura-Authorization together with an Authorization that carries an AuraOS credential too. */
+  | 'credential-ambiguous'
   /** D112 (P2): a relay note that doesn't verify, isn't in flight, or no longer matches a live grant. */
   | 'delegation-invalid';
 
@@ -222,11 +224,35 @@ const rejected = (reason: CredentialRejection, instanceId?: string): ResolvedPri
 });
 const unverified = (): ResolvedPrincipal => seen(ANONYMOUS, 'unverified');
 
-/** The bearer token; '' for an Authorization header of another shape, null without one. */
-export function bearerToken(request: Request): string | null {
+/**
+ * The canonical header a caller presents its AuraOS credential in. With it,
+ * `Authorization` is the called app's own credential: never read as the
+ * caller's, forwarded unchanged (server/shell-credentials.mjs, which never
+ * forwards this one).
+ */
+export const AURA_AUTHORIZATION_HEADER = 'x-aura-authorization';
+
+/** An AuraOS credential anywhere in a header value, in any scheme (server/shell-credentials.mjs strips the same). */
+const AURA_CREDENTIAL = /(?:^|[\s,])(?:aura1\.|aura_k1_|aura-sess1\.|aura-admin1\.)/i;
+const bearerOf = (header: string): string => /^Bearer\s+(\S+)\s*$/i.exec(header)?.[1] ?? '';
+
+/**
+ * The AuraOS credential a request presents: `X-Aura-Authorization`, else a
+ * legacy `Authorization`. `ambiguous` when X-Aura-Authorization comes with an
+ * `Authorization` that carries an AuraOS credential too: refused, never
+ * guessed. A repeated header arrives joined (`a, b`) and is no bearer.
+ */
+function auraCredential(request: Request): { token: string | null; ambiguous?: true } {
+  const namespaced = request.headers.get(AURA_AUTHORIZATION_HEADER);
   const header = request.headers.get('authorization');
-  if (header === null || header.trim() === '') return null;
-  return /^Bearer\s+(\S+)\s*$/i.exec(header)?.[1] ?? '';
+  if (namespaced === null) return { token: header === null || header.trim() === '' ? null : bearerOf(header) };
+  if (header !== null && AURA_CREDENTIAL.test(header)) return { token: '', ambiguous: true };
+  return { token: bearerOf(namespaced) };
+}
+
+/** The caller's bearer token (`auraCredential`); '' for a header of another shape or an ambiguous pair, null without one. */
+export function bearerToken(request: Request): string | null {
+  return auraCredential(request).token;
 }
 
 /**
@@ -400,6 +426,9 @@ async function resolveNoted(request: Request, token: string | null, note: string
  *   Bearer aura_k1_…         → apiKey
  *   Bearer aura-sess1.…      → user (a live password session of an enabled user; role from the record)
  *   any other Authorization  → rejected
+ * The bearer is X-Aura-Authorization's when present (then Authorization is the
+ * called app's and never read here), else Authorization's (legacy); both
+ * carrying an AuraOS credential → rejected (`credential-ambiguous`).
  *   X-Aura-Operator: <code>  → operator (the host CLI's one-time ticket for this request)
  *   login cookie             → user; expired, revoked or unreadable → anonymous
  *   nothing                  → anonymous
@@ -414,7 +443,8 @@ export async function resolvePrincipal(
     const { appId, instanceId, userId, sid, role } = opts.appHost;
     return seen(userPrincipal(userId, sid, role, { appId, ...(instanceId ? { instanceId } : {}) }), 'app-host');
   }
-  const token = bearerToken(request);
+  const { token, ambiguous } = auraCredential(request);
+  if (ambiguous) return rejected('credential-ambiguous');
   const note = request.headers.get(RELAY_CLAIM_HEADER);
   if (note !== null) return resolveNoted(request, token, note, deps);
   if (gatewayClaimOf(request) !== null) return resolveGateway(request, deps);
