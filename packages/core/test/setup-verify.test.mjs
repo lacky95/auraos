@@ -261,6 +261,55 @@ test('item 5: restart while blocked: stays blocked (gate refuses) until re-autho
   assert.deepEqual([s.state, s.configDigest, s.grantDigest], ['ready', ready.configDigest, ready.grantDigest]);
 });
 
+test('item 5 (revocation): the owner revokes a plain permission only the approved profile adds: blocked, never silently kept; granting it again: ready with the same digests', async () => {
+  const w = await world(h, power());
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  const ready = await w.summary();
+  assert.ok(w.svc.manifestView(w.appId, w.manifest).permissions.includes('apps.mount'), 'held through the setup approval');
+  // `aura revoke perms <app> apps.mount`: the settings overlay records a standing revoke; the route re-checks now.
+  w.overlayRevoked.add('apps.mount');
+  await w.svc.recheck(w.appId);
+  const blocked = await w.summary();
+  assert.equal(blocked.state, 'blocked', 'the grantDigest is unchanged, but the owner\'s revoke wins over the approval');
+  assert.equal(blocked.error.error, 'setup-blocked');
+  assert.ok((blocked.error.missing ?? []).some((m) => /apps\.mount/.test(m)), JSON.stringify(blocked.error));
+  assert.ok(w.stopped.includes(w.appId), 'workloads stopped');
+  assert.equal((await w.svc.check(w.appId, w.manifest, { installationId: w.installationId })).ok, false, 'the gate refuses');
+  assert.ok(!w.svc.manifestView(w.appId, w.manifest).permissions.includes('apps.mount'), 'the authorization view drops it');
+  assert.equal((await w.record()).profile, 'power', 'the intended profile stays');
+  // A restart keeps it blocked (the overlay persists).
+  const svc = w.restart();
+  await svc.recover();
+  assert.equal((await w.summary()).state, 'blocked');
+  // `aura grant perms <app> apps.mount`: the standing revoke goes; the approval counts again.
+  w.overlayRevoked.delete('apps.mount');
+  await svc.recheck(w.appId);
+  const s = await w.summary();
+  assert.deepEqual([s.state, s.configDigest, s.grantDigest], ['ready', ready.configDigest, ready.grantDigest]);
+});
+
+test('item 5 (revocation): a new setup approval that adds a revoked plain permission is the owner granting it again', async () => {
+  const w = await world(h, power());
+  w.overlayRevoked.add('apps.mount');
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  const done = await w.svc.resume(w.appId, OWNER);
+  assert.equal(done.status, 'ready', JSON.stringify(done.error));
+  assert.equal(w.overlayRevoked.has('apps.mount'), false, 'the consumed approval dropped the standing revoke');
+});
+
+test('item 5 (revocation): an unreadable settings overlay fails closed for a profile\'s plain permission', async () => {
+  const w = await world(h, power());
+  w.overlayRevoked = null;
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  const done = await w.svc.resume(w.appId, OWNER);
+  assert.notEqual(done.status, 'ready', 'never ready without being able to read the owner\'s revokes');
+});
+
 // ── item 6: owner decision 13 ───────────────────────────────────────────────
 
 const twoProfiles = (over = {}) => profiled([

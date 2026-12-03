@@ -768,7 +768,10 @@ export class SetupService implements SetupEngine {
     const d = rec.decidedBy;
     const by: ChangeAttribution = d?.kind === 'user' ? { kind: 'user', userId: d.userId } : { kind: 'operator' };
     const g = { appId: ctx.appId, installationId: ctx.installationId, by };
-    for (const permission of payload.adds.permissions) if (this.deps.grants.grantable(permission)) await this.deps.grants.grantPermission({ ...g, permission });
+    for (const permission of payload.adds.permissions) {
+      if (this.deps.grants.grantable(permission)) await this.deps.grants.grantPermission({ ...g, permission });
+      else await this.deps.grants.restorePermission?.({ appId: ctx.appId, permission });
+    }
     for (const key of payload.adds.context) await this.deps.grants.grantContext({ ...g, key });
     if (payload.adds.homePrivate || payload.adds.homePrivateSidecars.length) {
       if (!this.deps.home) throw fail('setup-failed', `the Private Home of ${ctx.appId} cannot be granted on this AuraOS (no home environment module)`, { target: ctx.appId });

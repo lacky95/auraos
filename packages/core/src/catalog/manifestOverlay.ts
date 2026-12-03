@@ -182,9 +182,16 @@ const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.lengt
  * Apply one grant change to an app's overlay, relative to its base manifest (the installed
  * `app.manifest.json`). `changed` compares the effective manifests before and after; an edit
  * that changes nothing returns the overlay as it was.
+ *
+ * `heldBeyondManifest` (D108): the permissions the app holds beyond its manifest, i.e. the
+ * plain permissions a `ready` setup's approved profile adds. Removing one records a standing
+ * revoke (`permissions.remove` naming an item the base does not declare): the registry's
+ * manifest is unchanged by it, the setup engine counts it as unauthorized (`blocked`), and a
+ * later add drops it again. Without it a revoke of such a permission would be a silent no-op.
  */
 export function editManifestOverlay(
   overlay: ManifestOverlay | null, base: Record<string, unknown>, edit: OverlayEdit,
+  heldBeyondManifest: { permissions?: readonly string[] } = {},
 ): { overlay: ManifestOverlay; changed: boolean } {
   const cur: ManifestOverlay = overlay ?? { v: 1 };
   const before = applyManifestOverlay(base, cur);
@@ -212,6 +219,20 @@ export function editManifestOverlay(
     case 'add-permission':
     case 'remove-permission': {
       const want = edit.action === 'add-permission';
+      const ops = cur.permissions ?? empty;
+      if (!want && !strings(before['permissions']).includes(edit.permission)) {
+        // D108: a permission only the approved setup gives (not the manifest): a standing revoke.
+        if (!(heldBeyondManifest.permissions ?? []).includes(edit.permission) || ops.remove.includes(edit.permission)) {
+          return { overlay: cur, changed: false };
+        }
+        next.permissions = { add: ops.add.filter((x) => x !== edit.permission), remove: [...ops.remove, edit.permission] };
+        break;
+      }
+      if (want && ops.remove.includes(edit.permission) && !strings(base['permissions']).includes(edit.permission)) {
+        // Granting it again drops the standing revoke; the setup approval counts again.
+        next.permissions = { add: ops.add, remove: ops.remove.filter((x) => x !== edit.permission) };
+        break;
+      }
       if (strings(before['permissions']).includes(edit.permission) === want) return { overlay: cur, changed: false };
       next.permissions = setItem(cur.permissions ?? empty, strings(base['permissions']), edit.permission, want);
       break;

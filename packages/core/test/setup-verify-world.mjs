@@ -17,7 +17,7 @@ import { GrantStore, isPrivilegedPermission, userScope, appGrantCounts } from '.
 import { OS_SCOPE } from '../dist/auth/types.js';
 import { pinAuthServices } from '../dist/auth/services.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
-import { homeEnvironmentPort, privateHomeForSpawn } from '../dist/system/compose.js';
+import { homeEnvironmentPort, privateHomeForSpawn, setupPermissionAuthorized } from '../dist/system/compose.js';
 import { CredentialVault, SetupConfigStore, SetupStateMachine, SetupService } from '../dist/index.js';
 
 export const SRC = { kind: 'oci', ref: 'reg.example/apps/x:1.0.0' };
@@ -95,6 +95,8 @@ export async function world(h, manifest, o = {}) {
     appId, installationId, manifest, features: { ...ALL, ...(o.features ?? {}) }, policy: { 'app-private-home': 'grant', ...(o.policy ?? {}) },
     vault: new CredentialVault({ kv: memoryKv(), key: randomBytes(32) }),
     events: [], audits: [], stopped: [], creates: 0, starter: o.starter ?? null,
+    // The owner's settings-overlay revokes (`permissions.remove`), as AppRegistry.revokedPermissions reads them.
+    overlayRevoked: new Set(),
     // The kernel the home adapter sees: running instances and open sessions (fakes).
     instances: [], sessions: [], instanceStops: [], sessionsEnded: [],
   };
@@ -137,7 +139,7 @@ export async function world(h, manifest, o = {}) {
         defaultRuntime: () => 'container',
         isAuthorized: (r) => {
           switch (r.kind) {
-            case 'permission': return q.approved.permissions.includes(r.permission) || (isPrivilegedPermission(r.permission) && held.has(r.permission));
+            case 'permission': return setupPermissionAuthorized(r.permission, { approved: q.approved.permissions, held, revoked: w.overlayRevoked });
             case 'tool': return q.approved.tools.includes(r.tool) || q.manifest.tools.includes(r.tool);
             case 'context': return held.has(`context.read:${r.key}`);
             case 'grant': return held.has(r.grant) || q.approved.permissions.includes(r.grant);
@@ -162,6 +164,8 @@ export async function world(h, manifest, o = {}) {
       grantPermission: async ({ permission, installationId: i, by }) => { await h.grants.grant({ kind: 'app', id: appId }, permission, { by, installationId: i, appScope: 'user' }); },
       grantContext: async ({ key, installationId: i, by }) => { await h.grants.grant({ kind: 'app', id: appId }, `context.read:${key}`, { by, installationId: i, appScope: 'user' }); },
       grantable: (p) => isPrivilegedPermission(p),
+      // The settings overlay's standing revokes (compose: AppRegistry.dropPermissionRevoke).
+      restorePermission: async ({ permission }) => { w.overlayRevoked?.delete(permission); },
     },
     readGranted: async () => false,
     home: w.home,

@@ -379,12 +379,29 @@ function setupRequester(mgr: AppManager, actor: SetupActor): ApprovalRequester {
   return { kind: 'user', userId: actor.kind === 'user' ? actor.userId : ownerUserId(), ...system };
 }
 
+/**
+ * D108: does a `permission` requirement of a setup count as authorized? An owner's revoke in the
+ * settings overlay (`revoked`; null = the overlay is unreadable) wins over everything: a plain
+ * permission a profile adds is otherwise covered by the setup approval (`approved`), a privileged
+ * one only by its GrantStore grant (`held`). Exported for the engine's tests.
+ */
+export function setupPermissionAuthorized(
+  permission: string, s: { approved: readonly string[]; held: ReadonlySet<string>; revoked: ReadonlySet<string> | null },
+): boolean {
+  if (!s.revoked || s.revoked.has(permission)) return false;
+  return s.approved.includes(permission) || (isPrivilegedPermission(permission) && s.held.has(canonicalPermission(permission)));
+}
+
 /** The resolver ports of one resolution: every read done up front (ResolverPorts are synchronous). */
 async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | null, q: ResolverPortsQuery): Promise<ResolverPorts> {
   const auth = getAuthServices();
   const binding = await mgr.appGrantBinding(q.appId);
   const held = new Set((await auth.grants.listFor({ kind: 'app', id: q.appId }))
     .filter((g) => g.scope.kind === OS_SCOPE.kind && appGrantCounts(g, binding)).map((g) => g.permission));
+  // The owner's revokes in the app's settings overlay (also of a permission only a profile adds):
+  // never authorized through the setup approval. An unreadable overlay fails closed.
+  let revoked: Set<string> | null;
+  try { revoked = new Set(mgr.registry.revokedPermissions(q.appId)); } catch { revoked = null; }
   let record = null;
   try { record = await mgr.runtimeSettings.get(); } catch { record = null; }
   let policy: Awaited<ReturnType<typeof auth.securityPolicy.get>> | null = null;
@@ -408,7 +425,7 @@ async function setupResolverPorts(mgr: AppManager, home: HomeEnvironmentPort | n
     defaultRuntime: () => record?.default ?? 'container',
     isAuthorized(req) {
       switch (req.kind) {
-        case 'permission': return q.approved.permissions.includes(req.permission) || (isPrivilegedPermission(req.permission) && held.has(canonicalPermission(req.permission)));
+        case 'permission': return setupPermissionAuthorized(req.permission, { approved: q.approved.permissions, held, revoked });
         case 'tool': return q.approved.tools.includes(req.tool) || toolsGrant(q.manifest.tools, req.tool);
         case 'context': return held.has(contextReadPermission(req.key));
         case 'grant': return held.has(canonicalPermission(req.grant)) || q.approved.permissions.includes(req.grant);
@@ -576,6 +593,9 @@ export function createSetupEngine(manager: AppManager | (() => AppManager), opts
         await auth().grants.grant({ kind: 'app', id: appId }, contextReadPermission(key), { by, installationId, ...(appScope ? { appScope } : {}) });
       },
       grantable: (p) => isPrivilegedPermission(p),
+      restorePermission: async ({ appId, permission }) => {
+        if (at().registry.dropPermissionRevoke(appId, permission)) at().reloadManifest(appId);
+      },
       // P8: the user's own Private Home grants (scope = their user id), revoked by that user only.
       revokeHomePrivate: async ({ appId, userId, permission }) =>
         HOME_PRIVATE_PERMISSION_RE.test(permission) && (await auth().grants.revoke({ kind: 'app', id: appId }, permission, userScope(userId))) !== null,

@@ -600,6 +600,9 @@ export class GrantStore {
     if (narrower.length) await r.hdel(key, ...narrower);
     if (!prev) {
       if (narrower.length && (await r.hlen(key)) === 0) await r.multi().del(key).srem(GRANT_INDEX_KEY, key).exec();
+      // Narrower grants were dropped without an OS-wide one: the change is announced all the same
+      // (watchers such as the setup engine's BlockingWatcher re-check now).
+      if (narrower.length) this.emit({ subjectKind: subject.kind, subjectId: subject.id, permission, change: 'revoked' });
       return null;
     }
     await r.hdel(key, field(permission, scope));
