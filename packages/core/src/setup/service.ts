@@ -853,6 +853,10 @@ export class SetupService implements SetupEngine {
     }
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
     if (!r.effective) return this.failRun(ctx, s, refusalOf(r.blocking), r);
+    // The interrupted run's maintenance instance survives a kernel restart (containers are adopted) and would refuse
+    // the retry's maintenance start ("<app> runs: a maintenance start needs it stopped first"): an initializing app
+    // runs nothing else (the gate admits only its own maintenance start), so whatever runs is that leftover: stop it.
+    await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} before the retry failed: ${(err as Error).message}`));
     const next = await this.deps.states.progress(ctx.installationId, s, { attempt: s.attempt + 1, step: 'init' });
     // A retried onSetup is the same call (idempotent, decision 8), with the next attempt number.
     return this.startInit(this.withSummary(ctx, next), next, r, ctx.summary?.configDigest ? 'reconfigure' : 'setup');

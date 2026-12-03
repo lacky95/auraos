@@ -130,13 +130,25 @@ test('item 4: an interrupted onSetup is called again with the same digest (next 
   assert.equal(r.status, 'initializing');
   const old = w.svc;
   // The kernel dies while onSetup runs; the new kernel retries.
-  const second = fakeStarter({ onSetup: () => ({ ok: true }) });
+  // The interrupted run's maintenance instance survives the restart (adopted): like LifecycleEngine.startMaintenance,
+  // the retry's start is refused while it runs ("<app> runs: a maintenance start needs it stopped first").
+  let leftover = true;
+  const second0 = fakeStarter({ onSetup: () => ({ ok: true }) });
+  const second = {
+    calls: second0.calls,
+    startMaintenance: (appId, opts) => (leftover
+      ? { ok: false, error: { error: 'app-running', category: 'conflict', target: appId, message: `${appId} runs: a maintenance start needs it stopped first` } }
+      : second0.startMaintenance(appId, opts)),
+  };
   w.starter = second;
+  const stopWorkloads = w.deps.stopWorkloads;
+  w.deps.stopWorkloads = async (id) => { leftover = false; return stopWorkloads(id); };
   const svc = w.restart();
   await svc.recover();
   await svc.settled();
   const s = await w.summary();
-  assert.equal(s.state, 'ready');
+  assert.equal(s.state, 'ready', JSON.stringify(s.error));
+  assert.ok(w.stopped.includes(w.appId), 'the leftover maintenance instance is stopped before the retry');
   const a = first.calls.find((c) => c[0] === 'onSetup')[1];
   const b = second.calls.find((c) => c[0] === 'onSetup')[1];
   assert.equal(b.configDigest, a.configDigest, 'the same configuration');
