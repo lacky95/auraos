@@ -724,6 +724,8 @@ export function loginReturnPath(raw: unknown): string | null {
   let u: URL;
   try { u = new URL(raw, RETURN_BASE); } catch { return null; }
   if (u.origin !== RETURN_BASE) return null;
+  // Dot segments resolve before this point: `/..//evil.example` and `/%2e//evil.example` become `//evil.example`.
+  if (u.pathname.startsWith('//')) return null;
   if (u.pathname === '/login' || u.pathname === '/setup' || u.pathname.startsWith('/api/')) return null;
   return `${u.pathname}${u.search}${u.hash}`;
 }

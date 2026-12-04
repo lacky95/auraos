@@ -229,6 +229,30 @@ test('the login redirect keeps the page it was asked for, as a same-origin path 
   ]) assert.equal(loginReturnPath(bad), null, String(bad));
 });
 
+test('next: open-redirect vectors never leave this origin', () => {
+  const vectors = [
+    'https://evil.example/', 'http:evil.example', '//evil.example', '///evil.example', '/\\evil.example', '\\\\evil.example',
+    '/\t/evil.example', '/\n/evil.example', '/\r//evil.example', ' /x', 'javascript:alert(1)', 'data:text/html,x',
+    '%2F%2Fevil.example', '%2f%2fevil.example', '/%2F%2Fevil.example', '/%5Cevil.example', '/%5c%5cevil.example',
+    '/..//evil.example', '/./\\evil.example', '/x/../\\evil.example', '/%0d%0aLocation:%20//evil.example',
+    '/ //evil.example', '/@evil.example', '/x?u=https://evil.example', '/#//evil.example',
+    '/login', '/login?next=//evil.example', '/LOGIN/../login', '/setup', '/api/auth/login', '/api/../api/auth/session',
+    '', null, undefined, 42, ['/'], { toString: () => '/' }, `/${'a'.repeat(2100)}`,
+  ];
+  for (const raw of vectors) {
+    const ok = loginReturnPath(raw);
+    if (ok === null) continue;
+    // What survives is a path: it resolves on this origin and on any other one alike.
+    assert.equal(new URL(ok, 'http://aura.test').origin, 'http://aura.test', String(raw));
+    assert.equal(new URL(ok, 'http://10.0.0.5:3000').origin, 'http://10.0.0.5:3000', String(raw));
+    assert.ok(ok.startsWith('/') && !ok.startsWith('//') && !ok.includes('\\'), String(raw));
+  }
+  // Regression: dot segments that resolve to a protocol-relative `//host` (open redirect before this fix).
+  for (const bad of ['/..//evil.example', '/.//evil.example', '/%2e%2e//evil.example', '/%2e//evil.example', '/x/..//evil.example']) {
+    assert.equal(loginReturnPath(bad), null, bad);
+  }
+});
+
 test('the sign-in page returns to the validated next, with the fragment the browser kept', () => {
   const src = fs.readFileSync(path.join(root, 'src/pages/login.astro'), 'utf8');
   assert.match(src, /const next = loginReturnPath\(Astro\.url\.searchParams\.get\('next'\)\) \?\? '\/';/);
