@@ -75,7 +75,7 @@ esac`);
   // The health probe answers; an anonymous owner-route probe is refused (401) unless STUB_ANON says otherwise.
   put('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
   // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
-  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
+  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; echo "$1 AURA_BIND=\${AURA_BIND-} AURA_PROOT_HOST=\${AURA_PROOT_HOST-}" >> ${dir}/ctl-env.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
   // os/release/builder.mjs (run with node): gc --held-by / build --held-by are logged; build "builds" FIRST_ID.
   writeFileSync(join(dir, 'builder'), `const fs = require('fs'); const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(dir, 'builder.log'))}, a.join(' ') + '\\n');
@@ -117,8 +117,11 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
   const job = JSON.parse(readFileSync(jobFile, 'utf8'));
   const logOf = (n) => (existsSync(join(bin, n)) ? readFileSync(join(bin, n), 'utf8') : '');
   const ctl = logOf('ctl.log');
-  return { status, job, ctl, builderLog: logOf('builder.log'), dockerLog: logOf('docker.log'), step: (k) => job.steps.find((s) => s.key === k), log: readFileSync(join(work, 'job.log'), 'utf8') };
+  return { status, job, ctl, ctlEnv: logOf('ctl-env.log'), builderLog: logOf('builder.log'), dockerLog: logOf('docker.log'), step: (k) => job.steps.find((s) => s.key === k), log: readFileSync(join(work, 'job.log'), 'utf8') };
 }
+
+/** A Developer checkout whose .env records the D117.6/7 deployment decisions (os/developer-env.sh). */
+const devWs = (text = 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\n') => { const ws = tmp('aura-relscript-ws-'); writeFileSync(join(ws, '.env'), text); return ws; };
 
 const pointer = (data) => JSON.parse(readFileSync(LAYOUT.layout(data).pointer, 'utf8'));
 
@@ -238,7 +241,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
-  const ws = tmp('aura-relscript-ws-');
+  const ws = devWs();
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), sourceUrl: 'https://example.invalid/aura.git' } });
   assert.equal(r.status, 0, r.log);
   assert.equal(r.job.phase, 'done');
@@ -250,6 +253,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'normal');
   assert.match(r.dockerLog, /^rm -f aura-shell$/m, 'the stopped Developer container goes');
   assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
+  assert.equal(r.ctlEnv.trim(), 'up AURA_BIND=127.0.0.1 AURA_PROOT_HOST=false', 'the checkout\'s recorded decisions reach compose.env (D117.6/7)');
   assert.equal(A.readWritesHeld(data), null);
   assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
 });
@@ -259,7 +263,7 @@ test('to-normal fails before accepting writes: back to the Developer layout with
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
-  const ws = tmp('aura-relscript-ws-');
+  const ws = devWs();
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
   assert.equal(r.status, 1);
   assert.equal(r.job.phase, 'rolled-back', r.log);
@@ -273,12 +277,32 @@ test('to-normal fails before accepting writes: back to the Developer layout with
 
 test('to-normal: a failed build changes nothing (no pointer, the Developer container never stopped)', () => {
   const data = tmp('aura-relscript-dev-');
-  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: '' }, extra: { workDir: tmp('aura-ws-'), headCommit: 'h'.repeat(40) } });
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: '' }, extra: { workDir: devWs(), headCommit: 'h'.repeat(40) } });
   assert.equal(r.status, 1);
   assert.equal(r.step('build').status, 'failed');
   assert.equal(r.step('stop').status, 'pending');
   assert.equal(existsSync(LAYOUT.layout(data).pointer), false);
 });
+
+// D117.6/7: release-ctl.sh refuses a first install that names no binding (never all interfaces by default), so the
+// switch hands over the checkout's recorded decisions; a checkout without them is refused before anything changes
+// (vm4 run 20261205-110020-vm4, hardening/phase6/mode-switch: "no port binding chosen for this install").
+for (const [what, text] of [['no .env', null], ['no AURA_BIND', 'AURA_PROOT_HOST=true\n'], ['no AURA_PROOT_HOST', 'AURA_BIND=0.0.0.0\n']]) {
+  test(`to-normal: a checkout with ${what} is refused before the build; nothing stopped, no pointer, release-ctl never called`, () => {
+    const data = tmp('aura-relscript-dev-');
+    const CID = 'main-cccccccccccc-33333333';
+    putRelease(data, CID);
+    const ws = text === null ? tmp('aura-relscript-ws-') : devWs(text);
+    const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+    assert.equal(r.status, 1);
+    assert.equal(r.step('build').status, 'failed');
+    assert.equal(r.step('stop').status, 'pending', 'the Developer shell never stopped');
+    assert.equal(r.builderLog, '', 'nothing built');
+    assert.equal(r.ctl, '', 'release-ctl.sh never ran');
+    assert.equal(existsSync(LAYOUT.layout(data).pointer), false);
+    assert.match(r.log, /records no AURA_BIND\/AURA_PROOT_HOST \(D117\.6\/7\)/);
+  });
+}
 
 // ── access-enforcement incident (2026-11-30): the release must enforce, or it rolls back before writes ──
 test('release: a release whose shell does not enforce its access policy rolls back before accepting writes', () => {
