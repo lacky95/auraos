@@ -226,9 +226,13 @@ export function readPermissionTables() {
   const grants = read(SRC.grants);
   const privileged = new Set(stringArray(read(SRC.privileged), 'PRIVILEGED_PERMISSIONS').map((s) => s.value));
   const aliases = stringRecord(grants, 'LEGACY_PERMISSION_ALIASES');
-  const familyNames = [...grants.matchAll(/^export const ([A-Z_]+_PERMISSION_RE)\b/gm)].map((m) => m[1]);
+  // The grant families live in auth/privileged.ts since G-A (f738b509); USER_APP_PERMISSION_RE stays in GrantStore.ts.
+  const famSrc = [read(SRC.privileged), grants];
+  const defined = (text) => [...text.matchAll(/^export const ([A-Z_]+_PERMISSION_RE)\b/gm)].map((m) => m[1]);
+  const familyNames = famSrc.flatMap(defined);
   sameSet('GrantStore *_PERMISSION_RE', familyNames, GRANT_FAMILIES);
-  const families = familyNames.map((name) => ({ name, pattern: regexConst(grants, name), doc: docBefore(grants, name) }));
+  const home = (name) => famSrc.find((text) => defined(text).includes(name));
+  const families = familyNames.map((name) => ({ name, pattern: regexConst(home(name), name), doc: docBefore(home(name), name) }));
   const routes = read(SRC.routes);
   return { builtin, reserved, enforced, privileged, aliases, families, routes };
 }
