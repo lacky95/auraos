@@ -212,7 +212,7 @@ function gitShim(fake) {
 case " $* " in *" ls-remote "*)
   printf 'gitenv NO_PROXY=%s no_proxy=%s http.proxy=%s\\n' "\${NO_PROXY-<unset>}" "\${no_proxy-<unset>}" "$('${real}' config --global http.proxy 2>/dev/null)" >> '${fake.log}'
   if [ -n "\${FAKE_GIT_FAIL:-}" ]; then
-    echo "fatal: unable to access 'https://gituser:GIT-CANARY-pw@git.corp.example/aura.git/': Failed to connect to proxy.corp.example port 3128" >&2
+    echo "fatal: unable to access 'https://${CANARY.git}@git.corp.example/aura.git/': Failed to connect to proxy.corp.example port 3128" >&2
     exit 128
   fi ;;
 esac
