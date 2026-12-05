@@ -84,13 +84,18 @@ for (const m of methods) {
   });
 }
 
-test(`${label} setEnabled: the catalog flips the state; the (re)start or stop of the app is the facade's callback`, async () => {
-  const { mgr, calls } = facade({ 'catalog.setEnabled': () => ({ persisted: true }) });
-  assert.deepEqual(await mgr.setEnabled('a.b', false), { persisted: true });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].path, 'catalog.setEnabled');
-  assert.deepEqual(calls[0].args.slice(0, 2), ['a.b', false]);
-  assert.equal(typeof calls[0].args[2], 'function');
+test(`${label} setEnabled: the catalog flips the state; its callback is the supervisor's onEnabledChanged (D9 S4), nothing else`, async () => {
+  for (const enabled of [false, true]) {
+    const { mgr, calls } = facade({ 'catalog.setEnabled': () => ({ persisted: true }), 'supervisor.onEnabledChanged': () => undefined });
+    assert.deepEqual(await mgr.setEnabled('a.b', enabled), { persisted: true });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, 'catalog.setEnabled');
+    assert.deepEqual(calls[0].args.slice(0, 2), ['a.b', enabled]);
+    assert.equal(typeof calls[0].args[2], 'function');
+    await calls[0].args[2]();
+    assert.deepEqual(calls.slice(1).map((c) => [c.path, ...c.args]), [['supervisor.onEnabledChanged', 'a.b', enabled]],
+      'the facade decides nothing: no start, stop or refill of its own');
+  }
 });
 
 test(`${label} listInterfaces / resolveInterface: the catalog view, upstream filled from the lifecycle for live entries`, () => {

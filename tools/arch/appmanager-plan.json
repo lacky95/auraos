@@ -56,7 +56,7 @@
     "getEnabledState": { "module": "catalog", "basis": "plan", "via": "delegate" },
     "setEnabledState": { "module": "catalog", "basis": "plan", "via": "delegate" },
     "forgetEnabledState": { "module": "catalog", "basis": "inferred", "via": "delegate", "note": "enable state (os:app-enabled)" },
-    "setEnabled": { "module": "catalog", "basis": "plan", "via": "coordination", "note": "persist in catalog, then stop the app's instances through lifecycle (today one body)" },
+    "setEnabled": { "module": "catalog", "basis": "plan", "via": "coordination", "note": "persist in catalog; its callback is supervisor.onEnabledChanged (D9 S4: start/stop/refill policy in the supervisor)" },
     "init": { "module": "facade", "basis": "plan", "via": "coordination", "note": "§3.3: the boot-order golden as module calls (COMPOSITION.md)" },
     "dispose": { "module": "facade", "basis": "inferred", "via": "coordination", "note": "stops the supervisor's reconciler timer" },
     "start": { "module": "app-manager", "basis": "plan", "via": "coordination", "note": "§3.3: catalog.manifest -> lifecycle.start -> interfaces writer" },

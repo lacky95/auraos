@@ -97,6 +97,49 @@ test(`${label} stopService: unknown is a no-op, a non-service is refused, a serv
   assert.deepEqual(calls, [['stop', 'a.svc', undefined]]);
 });
 
+test(`${label} onEnabledChanged(true): a service starts, else an autoStart app; a multi app's pool refills (D9 S4)`, async (t) => {
+  quiet(t);
+  const { sup, calls } = setup({ manifests: [
+    app('a.svc', { componentType: 'service' }), app('a.auto', { autoStart: true }), app('a.plain'),
+    app('a.multi', { instanceMode: 'multi', warmPool: 2 }),
+  ] });
+  await sup.onEnabledChanged('a.svc', true);
+  await sup.onEnabledChanged('a.auto', true);
+  await sup.onEnabledChanged('a.plain', true);
+  await sup.onEnabledChanged('a.multi', true);
+  await sup.onEnabledChanged('unknown', true);
+  await tick();
+  assert.deepEqual(calls, [['spawnService', 'a.svc', { userId: undefined }], ['start', 'a.auto', undefined],
+    ['spawnPoolMember', 'a.multi'], ['spawnPoolMember', 'a.multi']]);
+});
+
+test(`${label} onEnabledChanged(true) negative: an app the start gate refuses is not started or pooled (A2); a failed start is logged, never thrown`, async (t) => {
+  quiet(t);
+  const gated = app('a.setup', { componentType: 'service', setup: { fields: [] } });
+  const blocked = setup({ manifests: [gated, app('a.pool', { instanceMode: 'multi', warmPool: 1, setup: { fields: [] } })] });
+  await blocked.sup.onEnabledChanged('a.setup', true);
+  await blocked.sup.onEnabledChanged('a.pool', true);
+  await tick();
+  assert.deepEqual(blocked.calls, [], 'without a setup engine an app declaring setup is skipped');
+  const failing = setup({ manifests: [app('a.auto', { autoStart: true })] });
+  failing.ports.lifecycle.start = async () => { throw new Error('boom'); };
+  await failing.sup.onEnabledChanged('a.auto', true);
+  await tick();
+});
+
+test(`${label} onEnabledChanged(false): every instance of the app stops (pool members too); a failed stop does not stop the rest`, async (t) => {
+  quiet(t);
+  const { sup, calls, ports } = setup({ manifests: [app('a.multi', { instanceMode: 'multi', warmPool: 1 })], instances: [
+    { instanceId: 'a.multi-1', appId: 'a.multi' }, { instanceId: 'a.multi-p', appId: 'a.multi', inPool: true },
+    { instanceId: 'a.multi-2', appId: 'a.multi' }, { instanceId: 'other-1', appId: 'other' },
+  ] });
+  const stop = ports.lifecycle.stop;
+  ports.lifecycle.stop = async (id, opts) => { if (id === 'a.multi-1') { calls.push(['stop-failed', id]); throw new Error('busy'); } return stop(id, opts); };
+  await sup.onEnabledChanged('a.multi', false);
+  assert.deepEqual(calls, [['stop-failed', 'a.multi-1'], ['stop', 'a.multi-p', undefined], ['stop', 'a.multi-2', undefined]]);
+  assert.equal(calls.some((c) => c[1] === 'other-1'), false, 'another app is untouched');
+});
+
 test(`${label} countPool answers the lifecycle's pool membership`, () => {
   const { sup } = setup({ instances: [
     { instanceId: 'm1', appId: 'a.multi', inPool: true }, { instanceId: 'm2', appId: 'a.multi', inPool: true },
