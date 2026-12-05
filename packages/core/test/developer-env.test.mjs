@@ -204,7 +204,7 @@ test('B4 IPv6 check: AURA_BIND6 only as the counterpart of AURA_BIND and only wi
   assert.match(ck('AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nAURA_BIND6=::\n').out, /does not add docker-compose\.ipv6\.yml/);
   assert.match(ck(`AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n${cf}`).out, /adds docker-compose\.ipv6\.yml but AURA_BIND6 is not recorded/);
   const ov = readFileSync(join(ROOT, 'docker-compose.ipv6.yml'), 'utf8');
-  assert.match(ov, /- "\[\$\{AURA_BIND6:\?[^}]+\}\]:3000:3000"/, 'the overlay requires AURA_BIND6 (no default)');
+  assert.match(ov, /- "\[\$\{AURA_BIND6:\?[^}]+\}\]:\$\{AURA_PORT:-3000\}:3000"/, 'the overlay requires AURA_BIND6 (no default); port 3000 unless AURA_PORT (Normal layout)');
 });
 
 test('check: missing, invalid or inconsistent settings fail (PRoot off without the overlay keeps SYS_PTRACE)', () => {

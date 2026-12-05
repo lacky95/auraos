@@ -177,8 +177,15 @@ function deploymentDecisions(prev) {
   if (proot !== 'true' && proot !== 'false') die(1, `refusing AURA_PROOT_HOST=${JSON.stringify(proot)}: true or false`);
   if (existing && !prev.AURA_BIND) console.log(`release-ctl: recorded this install's port binding: ${bind === '0.0.0.0' ? 'all interfaces' : bind} (D117.6)`);
   if (existing && !prev.AURA_PROOT_HOST) console.log(`release-ctl: recorded this install's PRoot setting: ${proot === 'true' ? 'on (weakened: the shell runs with SYS_PTRACE and seccomp unconfined)' : 'off'} (D117.7)`);
-  return { AURA_BIND: bind, AURA_PROOT_HOST: proot };
+  // The IPv6 counterpart (docker-compose.ipv6.yml): only ever given explicitly (a Developer install that published on
+  // IPv6 too, handed over by the to-normal switch) or recorded; never a default, never wider than the IPv4 decision.
+  const bind6 = process.env.AURA_BIND6 || prev.AURA_BIND6 || '';
+  if (bind6 && bind6 !== ipv6Counterpart(bind)) die(1, `refusing AURA_BIND6=${JSON.stringify(bind6)}: only the IPv6 counterpart of AURA_BIND=${bind} (:: with 0.0.0.0, ::1 with 127.0.0.1)`);
+  return { AURA_BIND: bind, AURA_PROOT_HOST: proot, ...(bind6 ? { AURA_BIND6: bind6 } : {}) };
 }
+
+/** The IPv6 address with the same exposure as an IPv4 bind (all interfaces, loopback); none for one address. */
+const ipv6Counterpart = (bind) => ({ '0.0.0.0': '::', '127.0.0.1': '::1' })[bind] ?? null;
 
 function writeEnv(id) {
   const rec = record(id);
@@ -217,7 +224,11 @@ function composeUp(id, env) {
     if (docker(['network', 'create', '--driver', 'bridge', ...ownLabels(ident, 'network', 'net'), net]).status !== 0) die(1, `cannot create ${net}`);
   } else if (held.stdout.trim() !== ident.systemId) die(3, `${net} exists but is not this installation's network (runtime-ownership-collision)`);
   const noProot = join(L.release(id), NO_PROOT_FILE);
+  // The IPv6 counterpart publishes through the release's own overlay; a release without it never drops it silently.
+  const ipv6 = join(L.release(id), 'docker-compose.ipv6.yml');
+  if (env.AURA_BIND6 && !existsSync(ipv6)) die(1, `release ${id} has no docker-compose.ipv6.yml but this install publishes on IPv6 too (AURA_BIND6=${env.AURA_BIND6}): not started`);
   const files = ['-f', file, ...(env.AURA_PROOT_HOST === 'false' && existsSync(noProot) ? ['-f', noProot] : []),
+    ...(env.AURA_BIND6 ? ['-f', ipv6] : []),
     ...(existsSync(COMPOSE_INFRA) ? ['-f', COMPOSE_INFRA] : [])];
   const r = docker(['compose', '-p', env.COMPOSE_PROJECT_NAME, '--env-file', COMPOSE_ENV, ...files, 'up', '-d', '--no-build', '--force-recreate', 'aura-os'], { stdio: 'inherit' });
   if (r.status !== 0) die(1, `docker compose up of release ${id} failed`);

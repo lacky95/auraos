@@ -617,8 +617,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'aura/release/compose.env, Developer layout the checkout\'s .env; D117.6). loopback: this host only; address: one '
       + 'interface; all-interfaces: every network the host is on (pre-D117.6 installs, recorded as such); unknown: nothing '
       + 'recorded. Chosen at install (install.sh --bind); an unparsable bind refuses the install or update. A Developer '
-      + 'install from before D117.6 that published on IPv6 too keeps it (AURA_BIND6, docker-compose.ipv6.yml), only as '
-      + 'the counterpart of AURA_BIND (:: with 0.0.0.0, ::1 with 127.0.0.1), so the class is the same.',
+      + 'install from before D117.6 that published on IPv6 too keeps it (AURA_BIND6, docker-compose.ipv6.yml), also '
+      + 'after the Developer to Normal switch (compose.env), only as the counterpart of AURA_BIND (:: with 0.0.0.0, ::1 '
+      + 'with 127.0.0.1), so the class is the same.',
     type: 'enum', values: ['unknown', 'all-interfaces', 'address', 'loopback'], default: 'unknown', source: 'deployment',
     probe: 'recorded AURA_BIND', restartRequired: true, change: 'fresh', since: '2026-12-02', phase: 'R4 (D117.9)',
   },

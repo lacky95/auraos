@@ -78,7 +78,7 @@ esac`);
   // The health probe answers; an anonymous owner-route probe is refused (401) unless STUB_ANON says otherwise.
   put('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
   // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
-  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; echo "$1 AURA_BIND=\${AURA_BIND-} AURA_PROOT_HOST=\${AURA_PROOT_HOST-}" >> ${dir}/ctl-env.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
+  put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; echo "$1 AURA_BIND=\${AURA_BIND-} AURA_PROOT_HOST=\${AURA_PROOT_HOST-} AURA_BIND6=\${AURA_BIND6-}" >> ${dir}/ctl-env.log; [ "$1" = up ] && ${dir}/boot; exit 0`);
   // os/release/builder.mjs (run with node): gc --held-by / build --held-by are logged; build "builds" FIRST_ID.
   writeFileSync(join(dir, 'builder'), `const fs = require('fs'); const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(dir, 'builder.log'))}, a.join(' ') + '\\n');
@@ -256,7 +256,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'normal');
   assert.match(r.dockerLog, /^rm -f shell-cid$/m, 'the stopped Developer container goes, by its id, after it verified as this installation\'s shell');
   assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
-  assert.equal(r.ctlEnv.trim(), 'up AURA_BIND=127.0.0.1 AURA_PROOT_HOST=false', 'the checkout\'s recorded decisions reach compose.env (D117.6/7)');
+  assert.equal(r.ctlEnv.trim(), 'up AURA_BIND=127.0.0.1 AURA_PROOT_HOST=false AURA_BIND6=', 'the checkout\'s recorded decisions reach compose.env (D117.6/7)');
   assert.equal(A.readWritesHeld(data), null);
   assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
 });
@@ -326,6 +326,34 @@ for (const [what, text] of [['no .env', null], ['no AURA_BIND', 'AURA_PROOT_HOST
     assert.equal(r.ctl, '', 'release-ctl.sh never ran');
     assert.equal(existsSync(LAYOUT.layout(data).pointer), false);
     assert.match(r.log, /records no AURA_BIND\/AURA_PROOT_HOST \(D117\.6\/7\)/);
+  });
+}
+
+// B4 on Developer -> Normal: a checkout that publishes on IPv6 too hands its AURA_BIND6 over (the Normal layout keeps
+// both families), only as the exact counterpart of AURA_BIND; any other pairing is refused before anything changes.
+test('to-normal: the IPv6 counterpart is handed over with the binding (B4: both families kept)', () => {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = devWs('AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nAURA_BIND6=::\nCOMPOSE_FILE=docker-compose.yml:docker-compose.ipv6.yml\n');
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, STUB_SID: SID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), systemId: SID } });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.ctlEnv.trim(), 'up AURA_BIND=0.0.0.0 AURA_PROOT_HOST=true AURA_BIND6=::');
+});
+for (const [bind, bind6] of [['127.0.0.1', '::'], ['10.0.0.5', '::'], ['0.0.0.0', '::1'], ['127.0.0.1', 'fe80::1']]) {
+  test(`to-normal: AURA_BIND6=${bind6} with AURA_BIND=${bind} (not its counterpart, never wider) is refused before the build`, () => {
+    const data = tmp('aura-relscript-dev-');
+    const CID = 'main-cccccccccccc-33333333';
+    putRelease(data, CID);
+    const ws = devWs(`AURA_BIND=${bind}\nAURA_PROOT_HOST=true\nAURA_BIND6=${bind6}\n`);
+    const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+    assert.equal(r.status, 1);
+    assert.equal(r.step('build').status, 'failed');
+    assert.equal(r.step('stop').status, 'pending', 'the Developer shell never stopped');
+    assert.equal(r.builderLog, '', 'nothing built');
+    assert.equal(r.ctl, '', 'release-ctl.sh never ran');
+    assert.match(r.log, /not the IPv6 counterpart of AURA_BIND/);
   });
 }
 

@@ -1584,14 +1584,14 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # reads the pointer), else "up" (a recreate from the release's own compose file).
 # Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
 # image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
-# Developer → Normal also hands over the deployment decisions the checkout's .env records (DEV_BIND, DEV_PROOT).
+# Developer → Normal also hands over the deployment decisions the checkout's .env records (DEV_BIND, DEV_PROOT, DEV_BIND6).
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
     docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
       -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" \
-      -e AURA_BIND="$DEV_BIND" -e AURA_PROOT_HOST="$DEV_PROOT" "$TO_IMAGE" /os/release-ctl.sh "$@"
+      -e AURA_BIND="$DEV_BIND" -e AURA_PROOT_HOST="$DEV_PROOT" -e AURA_BIND6="$DEV_BIND6" "$TO_IMAGE" /os/release-ctl.sh "$@"
   elif [ "$MODE" = "to-normal" ]; then
-    AURA_BIND="$DEV_BIND" AURA_PROOT_HOST="$DEV_PROOT" "$RELEASE_CTL" "$@"
+    AURA_BIND="$DEV_BIND" AURA_PROOT_HOST="$DEV_PROOT" AURA_BIND6="$DEV_BIND6" "$RELEASE_CTL" "$@"
   else
     "$RELEASE_CTL" "$@"
   fi
@@ -1674,6 +1674,14 @@ if [ "$MODE" = "to-normal" ]; then
     step build failed "no recorded deployment decisions"
     fail "the checkout's .env records no AURA_BIND/AURA_PROOT_HOST (D117.6/7): run os/developer-env.sh record --dir <checkout>, then switch again; the Developer layout is unchanged"
   fi
+  # The IPv6 counterpart, when the checkout publishes on IPv6 too (B4): handed over as well, only as the exact counterpart
+  # of AURA_BIND (release-ctl.sh checks it again); anything else refused here, before anything changes.
+  DEV_BIND6=$(sed -n 's/^AURA_BIND6=//p' "$WS/.env" 2>/dev/null | tail -1)
+  case "$DEV_BIND/$DEV_BIND6" in
+    */|0.0.0.0/::|127.0.0.1/::1) ;;
+    *) step build failed "AURA_BIND6 is not the counterpart of AURA_BIND"
+       fail "the checkout's .env records AURA_BIND6=$DEV_BIND6, which is not the IPv6 counterpart of AURA_BIND=$DEV_BIND (:: with 0.0.0.0, ::1 with 127.0.0.1): fix the .env (os/developer-env.sh check), then switch again; the Developer layout is unchanged" ;;
+  esac
   say building "building ${'$'}{HEAD_COMMIT:0:12} as the first release (the checkout keeps running)"
   B=$(node "$BUILDER" build --data-root "$DATA" --data-volume "$VOL" --fetch-from "$WS" --channel main --ref refs/heads/main \
       --expect-commit "$HEAD_COMMIT" --composition "$COMPOSITION" --job "$ID" --held-by "$ID" \

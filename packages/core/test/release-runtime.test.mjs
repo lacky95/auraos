@@ -214,6 +214,42 @@ test('D117.6/D117.7: a fresh install names its binding (never a fallback to all 
   assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${B}/docker-compose.release.yml -f ${w.data}/releases/${B}/docker-compose.no-proot.yml up -d`));
 });
 
+// B4 in the Normal layout: the IPv6 counterpart the Developer -> Normal switch hands over is recorded and published through
+// the release's docker-compose.ipv6.yml; never a default, never wider than AURA_BIND, never dropped silently.
+test('B4: AURA_BIND6 only as the counterpart of AURA_BIND; recorded, published through the release\'s IPv6 overlay', () => {
+  const w = world({ fresh: true });
+  const ov = join(w.data, 'releases', B, 'docker-compose.ipv6.yml');
+  // Refused: not the counterpart (wider, or another family member), nothing written.
+  for (const [bind, bind6] of [['127.0.0.1', '::'], ['10.0.0.5', '::'], ['0.0.0.0', '::1'], ['0.0.0.0', 'all']]) {
+    const r = w.run('release-ctl.sh', ['up'], { AURA_BIND: bind, AURA_PROOT_HOST: 'true', AURA_BIND6: bind6 });
+    assert.notEqual(r.status, 0, `${bind}/${bind6}`);
+    assert.match(r.stderr, /refusing AURA_BIND6/, `${bind}/${bind6}`);
+    assert.equal(existsSync(join(w.data, 'aura', 'release', 'compose.env')), false, 'nothing written on a refusal');
+  }
+  // A release without the overlay never drops IPv6 silently.
+  let r = w.run('release-ctl.sh', ['up'], { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true', AURA_BIND6: '::' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /has no docker-compose\.ipv6\.yml but this install publishes on IPv6 too/);
+  writeFileSync(ov, 'services: {}\n');
+  r = w.run('release-ctl.sh', ['up'], { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true', AURA_BIND6: '::' });
+  assert.equal(r.status, 0, r.stderr);
+  const env = readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8');
+  assert.match(env, /^AURA_BIND6=::$/m);
+  assert.match(w.dockerLog(), new RegExp(`-f ${w.data}/releases/${B}/docker-compose.release.yml -f ${ov} up -d`));
+  // Recorded: a later up keeps it without being told again.
+  r = w.run('release-ctl.sh', ['up']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(w.data, 'aura', 'release', 'compose.env'), 'utf8'), /^AURA_BIND6=::$/m);
+  // A loopback install keeps loopback on IPv6 too; an install without AURA_BIND6 gets no overlay.
+  const l = world({ fresh: true });
+  writeFileSync(join(l.data, 'releases', B, 'docker-compose.ipv6.yml'), 'services: {}\n');
+  assert.equal(l.run('release-ctl.sh', ['up'], { AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'true' }).status, 0);
+  assert.doesNotMatch(l.dockerLog(), /docker-compose\.ipv6\.yml/, 'IPv4 only unless AURA_BIND6 is given');
+  assert.doesNotMatch(readFileSync(join(l.data, 'aura', 'release', 'compose.env'), 'utf8'), /AURA_BIND6/);
+  const overlay = readFileSync(join(ROOT, 'docker-compose.ipv6.yml'), 'utf8');
+  assert.match(overlay, /- "\[\$\{AURA_BIND6:\?[^}]+\}\]:\$\{AURA_PORT:-3000\}:3000"/, 'the overlay requires AURA_BIND6 and follows AURA_PORT');
+});
+
 test('D117.6/D117.7: the Normal compose files publish on the recorded address and drop ptrace without PRoot', () => {
   const c = readFileSync(join(ROOT, 'docker-compose.release.yml'), 'utf8');
   // 8.SR L-C: unset never means all interfaces or PRoot on: compose refuses (release-ctl.sh records both before every up).
