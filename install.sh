@@ -77,6 +77,7 @@ PROOT_HOST=false
 KEEP_CREDS=0
 ACCEPT_SHIPPED=0
 TRUSTED_KEYS=
+BKEYMOUNTS=
 NODE_IMAGE=${AURA_INSTALL_NODE_IMAGE:-node:22.23.5-bookworm}
 MIN_DOCKER=26.0.0      # volume-subpath mounts (sibling containers)
 MIN_COMPOSE=2.24.4     # additional_contexts and build secrets in the rendered overrides
@@ -424,7 +425,9 @@ if [ "$CHANNEL" = signed ]; then
     KEYARGS= PINS=
     for k in $TRUSTED_KEYS; do
       if [ -f "$k" ]; then
-        k=$(abspath "$k"); hmount "$(dirname "$k")" ro
+        # The helper gets the key's directory; the release builder (which reads the same --key path) gets
+        # exactly the key file, read-only (BKEYMOUNTS), nothing broader.
+        k=$(abspath "$k"); hmount "$(dirname "$k")" ro; BKEYMOUNTS="$BKEYMOUNTS -v $k:$k:ro"
         id=$(helper fingerprint "$k" 2>/dev/null | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
         [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key (PEM)"
         KEYARGS="$KEYARGS --key $k"; PINS="$PINS --pin $id"
@@ -708,7 +711,7 @@ if [ "$MODE" = normal ]; then
   # shellcheck disable=SC2046
   { brc=0; docker run --rm --network none --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
-      -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" \
+      -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" $BKEYMOUNTS "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \
       --channel "$CHANNEL" --maturity "$MATURITY" --ref "$BREF" --expect-commit "$REL_COMMIT" $KEYARGS \
       --infra "$TMP/infra.json" --first-install $SERIES_ARGS 2>&1 >"$TMP/build.json" || brc=$?; echo "$brc" > "$TMP/.brc"; } | redact | sed 's/^/  /' | tee -a "$LOG"
