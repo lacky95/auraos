@@ -60,7 +60,8 @@
 // reverse tool (OQ-5 (a)). Legacy resources stay until the A4 cleanup (OQ-6 (a)).
 //
 // CLI (JSON on stdout; exit 0 ok, 1 failed, 3 refused, 64 usage):
-//   migrate-d121.mjs plan     --data D --inventory F --release R      the plan from an approved D-4 inventory
+//   migrate-d121.mjs plan     --data D --inventory F --release R      the plan from an approved D-4 inventory (refused below
+//                                                                    the target's supported upgrade floor: floor.mjs, code min-from)
 //   migrate-d121.mjs run      --data D --id J --plan-digest P         run or resume (holds the activation lock)
 //   migrate-d121.mjs status   --data D [--id J]
 //   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted
@@ -77,6 +78,7 @@ import { LockError, acquireLock, readLock, selfIdentity } from './lock.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { run as runProc } from './proc.mjs';
 import { BOOT_STATUS, healthFromStatus } from './activate.mjs';
+import { FloorError, effectiveFloor, floorRefusal, packageVersion, treeFloor } from './floor.mjs';
 
 export const MIGRATION_KIND = 'd121-switch';
 /** Relative to a data root (legacy: the journal; new: its mirror, the report, the kernel's acceptance record). */
@@ -144,7 +146,8 @@ export function developerSource(shellInspect) {
 /**
  * The switch plan from a D-4 inventory (`release-ctl.sh inventory -o json`): only the CLAIM (adoptable items
  * with evidence) moves; ambiguous resources nothing references are listed, never touched (OQ-13).
- * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, await inspect(id) }.
+ * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, await inspect(id),
+ *        fromVersion (the legacy source's version), minFrom (the target's supported upgrade floor, floor.mjs) }.
  */
 export function planFrom(inventory, ctx) {
   const inv = Array.isArray(inventory?.inventories) ? inventory.inventories.find((i) => i.runtime === 'container') : inventory;
@@ -169,6 +172,9 @@ export function planFrom(inventory, ctx) {
     if (dev.dirty) refuse('checkout-dirty', `the checkout ${dev.checkout} has uncommitted changes in tracked files: commit them into the target (the window's OWNER_WIP capture) first (R-a could not restore them); nothing changed`);
     if (!dev.fastForward) refuse('not-fast-forward', `${ctx.releaseRecord.commit.slice(0, 12)} is not a fast-forward of the checkout's HEAD ${dev.head.slice(0, 12)} (Developer Mode updates fast-forward only)`);
   }
+  // The supported upgrade floor (owner D9 D #2): the one check of every upgrade path (floor.mjs); before anything moves.
+  const floor = floorRefusal({ from: ctx.fromVersion ?? null, to: ctx.releaseRecord?.version ?? ctx.release, minFrom: ctx.minFrom ?? null });
+  if (floor) refuse(floor.code, floor.message);
   const scope = inv.scope;
   const idOf = (ref) => String(ref).replace(/^container:/, '');
 
@@ -925,10 +931,12 @@ export async function checkoutFacts(ops, dir, target) {
   const hasTarget = COMMIT.test(target ?? '') && (await g(['cat-file', '-e', `${target}^{commit}`])).status === 0;
   const fastForward = hasTarget && (await g(['merge-base', '--is-ancestor', head, target])).status === 0;
   const composeFile = hasTarget ? (await g(['show', `${target}:docker-compose.yml`])).stdout : null;
+  // The source's version (the supported upgrade floor): the checkout HEAD's package.json; null when unreadable.
+  const version = packageVersion((await g(['show', 'HEAD:package.json'])).stdout ?? '');
   // Tracked uncommitted changes (read-only: no index refresh). The checkout step refuses them anyway; refusing at
   // plan time keeps a dirty checkout from costing a quiesce + R-a (the window captures owner work first, OWNER_WIP).
   const dirty = (await g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'])).stdout.trim() !== '';
-  return { head, ref, hasTarget, fastForward, composeFile, dirty };
+  return { head, ref, hasTarget, fastForward, composeFile, dirty, version };
 }
 
 function flag(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
@@ -965,8 +973,15 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
           const src = shells.length === 1 ? developerSource(shells[0]) : null;
           if (src) developer = { ...src, ...await checkoutFacts(ops, src.checkout, releaseRecord?.commit) };
         }
+        // The supported upgrade floor: the target release's (its record's meta and its tree), the source's version
+        // (the Developer checkout's package.json, else the legacy current release's record).
+        let minFrom;
+        try { minFrom = effectiveFloor(releaseRecord?.meta?.minFrom ?? null, treeFloor(relDir)); }
+        catch (e) { if (e instanceof FloorError) refuse(e.code, `release ${release}: ${e.message}`); throw e; }
+        const fromVersion = developer ? developer.version
+          : (() => { try { return JSON.parse(readFileSync(join(layout(dataDir).release(ptr.current), 'release.json'), 'utf8')).version ?? null; } catch { return null; } })();
         const made = planFrom(inventory, {
-          release, releaseRecord, legacyCurrent: ptr?.current ?? null, composeEnv, developer,
+          release, releaseRecord, legacyCurrent: ptr?.current ?? null, composeEnv, developer, fromVersion, minFrom,
           composeFile: developer ? null : readFileSync(join(relDir, 'docker-compose.release.yml'), 'utf8'),
           imageId: (await inspect(ops, 'image', releaseRecord?.images?.shell ?? ''))?.Id ?? null,
           inspect: (cid) => inspected.get(cid) ?? null,

@@ -38,7 +38,7 @@ export interface PlannedRestartOpts {
 }
 export type PlannedRestartResult =
   | { ok: true; job: unknown; activities: number }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: string };
 
 const GRACE_MS = 1_500;
 const dataDir = () => process.env['AURA_DATA_DIR'] ?? '/data';
@@ -108,7 +108,7 @@ export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<Pla
   if (!res.ok) {
     unfreeze();
     await clearFlags().catch(() => undefined);
-    return { ok: false, error: res.reason ?? 'the restart could not start' };
+    return { ok: false, error: res.reason ?? 'the restart could not start', ...('code' in res && res.code ? { code: res.code } : {}) };
   }
   console.log(`[planned-restart] ${opts.mode ?? 'restart'}: saved ${activities} activities, restore=${restore}`);
   return { ok: true, job: res.job, activities };

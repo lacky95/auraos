@@ -347,3 +347,48 @@ test('hold-lock: one job holds the system lock; a second is refused with the hol
   await new Promise((r) => p.once('exit', r));
   assert.equal(existsSync(L.lock), false, 'released on SIGTERM');
 });
+
+// Owner D9 D #2 = C (option A): the supported upgrade floor, one check (os/release/floor.mjs) on every path.
+const FLOOR = (minFrom) => JSON.stringify({ minFrom });
+const floorInstall = (from, to, floor) => install({
+  a: { record: { version: from } },
+  b: { files: { 'package.json': '{"name":"aura"}\n', 'os/release/upgrade-floor.json': FLOOR(floor) }, record: { version: to } },
+});
+
+test('upgrade floor (Normal activation): a source below the target tree\'s floor is refused; at and above it pass', () => {
+  for (const [from, ok] of [['0.0.69', false], ['0.0.62', false], ['0.0.70-rc.1', false], ['0.0.70', true], ['0.0.72', true], ['0.1.0-alpha.1', true]]) {
+    const { data, b } = floorInstall(from, '0.1.0-alpha.2', '0.0.70');
+    const p = A.preflight(data, { id: b.id, channel: 'main', measureDisk: false });
+    const refusal = p.blockers.find((x) => x.code === 'min-from');
+    assert.equal(Boolean(refusal), !ok, `${from}: ${JSON.stringify(p.blockers)}`);
+    if (refusal) {
+      assert.match(refusal.message, new RegExp(`runs AuraOS ${from.replace(/\./g, '\\.')}; AuraOS 0\\.1\\.0-alpha\\.2 updates only from AuraOS 0\\.0\\.70 or later`));
+      assert.match(refusal.message, /Update to AuraOS 0\.0\.70 or later first.*Nothing was changed\./);
+      assert.deepEqual([refusal.from, refusal.minFrom], [from, '0.0.70']);
+    }
+  }
+});
+
+test('upgrade floor (Normal activation): an unreadable source version or an invalid floor file refuses; a rollback is no upgrade', () => {
+  let { data, b } = floorInstall(null, '0.1.0-alpha.2', '0.0.70');
+  assert.ok(A.preflight(data, { id: b.id, channel: 'main', measureDisk: false }).blockers.some((x) => x.code === 'min-from' && /cannot be read/.test(x.message)));
+  ({ data, b } = floorInstall('0.0.72', '0.1.0-alpha.2', 'not-a-version'));
+  assert.ok(A.preflight(data, { id: b.id, channel: 'main', measureDisk: false }).blockers.some((x) => x.code === 'invalid-floor'));
+  // b older than the running a: a rollback, which the D71 security rule governs, not the floor.
+  ({ data, b } = floorInstall('0.1.0', '0.0.71', '0.0.70'));
+  assert.ok(!A.preflight(data, { id: b.id, channel: 'main', measureDisk: false }).blockers.some((x) => x.code === 'min-from'));
+});
+
+test('upgrade floor helper: the higher of meta and tree applies; this revision declares R1 = 0.0.70; no bypass', async () => {
+  const F = await import(join(ROOT, 'os/release/floor.mjs'));
+  assert.equal(F.effectiveFloor(null, undefined), null);
+  assert.equal(F.effectiveFloor('0.0.70', '0.0.66'), '0.0.70');
+  assert.equal(F.effectiveFloor('0.0.66', '0.1.0-alpha.1'), '0.1.0-alpha.1');
+  assert.throws(() => F.effectiveFloor('x'), (e) => e.code === 'invalid-floor');
+  assert.equal(F.floorRefusal({ from: '0.0.1', to: '1.0.0', minFrom: null }), null, 'no floor declared: nothing to enforce');
+  assert.equal(F.treeFloor(ROOT), '0.0.70', 'the shipped floor is R1');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(ROOT, F.FLOOR_FILE), 'utf8'))).sort(), ['about', 'commit', 'minFrom', 'release']);
+  for (const src of ['os/release/floor.mjs', 'os/release/activate.mjs', 'os/release/migrate-d121.mjs', 'packages/core/src/updater/SelfUpdater.ts']) {
+    assert.doesNotMatch(readFileSync(join(ROOT, src), 'utf8'), /skip[-_]?floor|no[-_]?floor|AURA_\w*FLOOR\w*|ignore[-_]?min[-_]?from/i, `${src}: no bypass`);
+  }
+});

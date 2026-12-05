@@ -133,7 +133,7 @@ function fakeDocker() {
     if (a0 === 'status') return ok(g.dirty ? ' M package.json\n' : '');
     if (a0 === 'cat-file') return g.has.has(args[2].replace('^{commit}', '')) ? ok() : no();
     if (a0 === 'merge-base') return (args[2] === C0 && args[3] === C1) || args[2] === args[3] ? ok() : no('');
-    if (a0 === 'show') return ok(COMPOSE);
+    if (a0 === 'show') return ok(args[1] === 'HEAD:package.json' ? (g.pkg ?? '{"name":"aura","version":"0.0.72"}') : COMPOSE);
     if (a0 === 'merge' || a0 === 'checkout' || a0 === 'reset') { if (g.dirty) return no('local changes'); g.head = args.at(-1); if (a0 === 'checkout') g.ref = null; return ok(); }
     throw new Error(`fake git: unhandled ${args.join(' ')}`);
   };
@@ -846,4 +846,56 @@ test('Redis→Valkey recovery container: only the quarantine dir, pinned image, 
   assert.throws(() => quarantineMount(mounts, '/data'), /not below/);
   assert.throws(() => quarantineMount(mounts, '/data/../etc/x'), /on no mount/);
   assert.throws(() => quarantineMount(mounts, '/data/kv.redis-x,readonly=false'), /comma/);
+});
+
+// Owner D9 D #2 = C (option A): the D121 switch refuses a source below the target's supported upgrade floor, at plan
+// time (before anything moves), with the shared check (os/release/floor.mjs) and code min-from; no bypass.
+const floorCtx = (f, extra) => ({
+  release: 'r2', releaseRecord: { version: '0.1.0-alpha.2', images: { shell: 'aura-shell:r2', base: 'aura-base:r2' } }, legacyCurrent: 'r1',
+  composeEnv: { COMPOSE_PROJECT_NAME: 'aura', AURA_APP_DATA_VOLUME: 'aura_aura-app-data' }, composeFile: COMPOSE, imageId: IMG,
+  inspect: (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0], ...extra,
+});
+
+test('D121 upgrade floor (Normal layout plan): below the floor or an unreadable source refuses; at and above it plan', () => {
+  const f = legacy();
+  for (const [fromVersion, ok] of [['0.0.69', false], ['0.0.62', false], [null, false], ['0.0.70', true], ['0.0.72', true]]) {
+    const run1 = () => planFrom(inventory(), floorCtx(f, { fromVersion, minFrom: '0.0.70' }));
+    if (ok) assert.ok(run1().planDigest, `${fromVersion} plans`);
+    else {
+      assert.throws(run1, (e) => e.code === 'min-from' && e.exit === 3 && /updates only from AuraOS 0\.0\.70 or later/.test(e.message) && /Nothing was changed/.test(e.message), `${fromVersion} refused`);
+      if (fromVersion) assert.throws(run1, new RegExp(`runs AuraOS ${fromVersion.replace(/\./g, '\\.')}`));
+    }
+  }
+  assert.ok(planFrom(inventory(), floorCtx(f, { fromVersion: '0.0.1', minFrom: null })).planDigest, 'a target without a floor: nothing to enforce');
+});
+
+test('D121 upgrade floor (Developer layout): the checkout HEAD\'s package.json is the source version; below the floor refuses', async () => {
+  const f = legacyDev();
+  const ins = (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0];
+  const plan = async () => {
+    const developer = { ...developerSource(ins('shell0')), ...await checkoutFacts(f.ops, f.co, C1) };
+    return planFrom(inventoryDev(), {
+      release: 'r2', releaseRecord: { version: '0.1.0-alpha.2', commit: C1, images: { shell: 'aura-shell:r2' } }, legacyCurrent: null,
+      composeEnv: {}, imageId: IMG, inspect: ins, minFrom: '0.0.70', developer, fromVersion: developer.version,
+    });
+  };
+  assert.equal((await checkoutFacts(f.ops, f.co, C1)).version, '0.0.72');
+  assert.ok((await plan()).planDigest, '0.0.72 (live) plans');
+  f.st.git.pkg = '{"name":"aura","version":"0.0.66"}';
+  await assert.rejects(plan(), (e) => e.code === 'min-from' && /runs AuraOS 0\.0\.66/.test(e.message));
+  f.st.git.pkg = '{"name":"aura"}';
+  await assert.rejects(plan(), (e) => e.code === 'min-from' && /cannot be read/.test(e.message));
+  f.st.git.pkg = '{"name":"aura","version":"0.0.70"}';
+  assert.ok((await plan()).planDigest, 'at the floor: plans');
+});
+
+test('D121 upgrade floor (CLI plan): the target release tree\'s floor file applies; an invalid one refuses (exit 3, JSON)', async () => {
+  const F = await import(new URL('../../../os/release/floor.mjs', import.meta.url).href);
+  const dir = mkdtempSync(join(tmpdir(), 'd121-floor-'));
+  mkdirSync(join(dir, 'os/release'), { recursive: true });
+  writeFileSync(join(dir, F.FLOOR_FILE), JSON.stringify({ minFrom: '0.0.70' }));
+  assert.equal(F.treeFloor(dir), '0.0.70');
+  writeFileSync(join(dir, F.FLOOR_FILE), '{"minFrom":"latest"}');
+  assert.throws(() => F.treeFloor(dir), (e) => e.code === 'invalid-floor');
+  assert.equal(F.treeFloor(join(dir, 'nothing')), null);
 });

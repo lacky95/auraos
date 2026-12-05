@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { SelfUpdater, UPDATE_BRANCH_RE, UPDATE_JOB_ID_RE } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import { plannedRestart } from '../../../lib/plannedRestart.js';
+import { errorResponse } from '../../../lib/appResponse.ts';
 
 /**
  * Self-update control surface for Settings → About.
@@ -84,7 +85,7 @@ export const POST: APIRoute = async (ctx) => {
   }
   if (body.dryRun) {
     const res = updater().start({ mode: body.mode, branch: body.branch, dryRun: true });
-    if (!res.ok) return json({ ok: false, error: res.reason }, 409);
+    if (!res.ok) return res.code === 'min-from' ? floorRefused(res.reason) : json({ ok: false, error: res.reason }, 409);
     return json({ ok: true, job: res.job }, 202);
   }
   const mode = body.mode ?? 'update';
@@ -100,6 +101,14 @@ export const POST: APIRoute = async (ctx) => {
   // it back after (lib/plannedRestart.ts).
   const res = await plannedRestart({ mode, branch, restore });
   await auditOwner(actor, 'os.self-update', { outcome: res.ok ? 'ok' : 'failed', detail: { mode, branch: branch ?? null, restore } });
-  if (!res.ok) return json({ ok: false, error: res.error }, 409);
+  if (!res.ok) return res.code === 'min-from' ? floorRefused(res.error) : json({ ok: false, error: res.error }, 409);
   return json({ ok: true, job: res.job, activities: res.activities }, 202);
 };
+
+/** The supported upgrade floor refusal (owner D9 D #2): the D105 body, code `min-from`; nothing was changed. */
+function floorRefused(message: string): Response {
+  return errorResponse(409, {
+    error: 'min-from', message, category: 'unsupported-operation',
+    hint: 'Update to the floor release (or later) first, then update again; there is no override.',
+  });
+}

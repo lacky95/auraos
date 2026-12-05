@@ -222,7 +222,19 @@ export interface UpdatePreflight {
   latestSubject?: string;
   /** Tracked files with uncommitted changes (first few), when not clean. */
   dirtyFiles: string[];
+  /**
+   * The supported upgrade floor refusal (owner D9 D #2, os/release/floor.mjs, D105 code `min-from`): the fetched
+   * revision updates only from its floor or later, and this checkout is below it (its message is also a blocker).
+   */
+  floor?: UpgradeFloorRefusal;
 }
+
+/** The floor refusal os/release/floor.mjs reports (one check on every upgrade path). */
+export interface UpgradeFloorRefusal { code: string; message: string; from: string | null; minFrom: string | null }
+
+/** Where the shared floor check lives in a checkout (os/release/floor.mjs; data: os/release/upgrade-floor.json). */
+export const UPGRADE_FLOOR_SCRIPT = 'os/release/floor.mjs';
+export const UPGRADE_FLOOR_FILE = 'os/release/upgrade-floor.json';
 
 interface DockerMount { Type?: string; Name?: string; Destination?: string }
 
@@ -261,6 +273,32 @@ const shq = (w: string): string => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.repla
 /** The Developer-Mode refusal of local commits (D4/5.2, D36: no rebase). */
 export const developerAheadMessage = (ahead: number, branch: string): string =>
   `Developer Mode: ${ahead} local commit(s) are not on ${branch}; the owner manages git (push or move them, then update). The updater only fast-forwards.`;
+
+/**
+ * The supported upgrade floor for a Developer-Mode update (owner D9 D #2): the shared check of the checkout
+ * (`node <ws>/os/release/floor.mjs check-env`, the same code the Normal activation and the D121 switch run; no
+ * second implementation). `texts`: this checkout's and the fetched revision's package.json and the fetched floor
+ * file ('' when it has none). Null when the update is supported; the refusal otherwise. A checkout without the
+ * check, or a check that does not answer, refuses (fail closed): it never lets an update through unchecked.
+ */
+export function upgradeFloorCheck(ws: string, texts: { FROM_PKG: string; TO_PKG: string; TO_FLOOR: string }): UpgradeFloorRefusal | null {
+  const script = join(ws, UPGRADE_FLOOR_SCRIPT);
+  const refused = (message: string): UpgradeFloorRefusal => ({ code: 'min-from', message, from: null, minFrom: null });
+  if (!existsSync(script)) return refused(`The upgrade floor check (${UPGRADE_FLOOR_SCRIPT}) is not in this checkout: refused rather than update unchecked. Nothing was changed.`);
+  let stdout = '';
+  try {
+    stdout = execFileSync(process.execPath, [script, 'check-env'], {
+      env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', ...texts }, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, encoding: 'utf-8',
+    });
+  } catch (err) {
+    stdout = String((err as { stdout?: unknown }).stdout ?? '');
+  }
+  let r: { ok?: boolean; code?: string; message?: string; from?: string | null; minFrom?: string | null } | null = null;
+  try { r = JSON.parse(stdout.trim().split('\n').pop() ?? '') as typeof r; } catch { /* below */ }
+  if (r?.ok === true) return null;
+  if (!r || typeof r.message !== 'string') return refused('The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.');
+  return { code: r.code ?? 'min-from', message: r.message, from: r.from ?? null, minFrom: r.minFrom ?? null };
+}
 
 const UPDATER_NAME = 'aura-updater';
 /** A docker container name the scripts may embed (the shell's own, from docker inspect). */
@@ -576,6 +614,12 @@ export class SelfUpdater {
       if (out.behind > 0) out.latestSubject = git('log', '-1', '--format=%s', 'FETCH_HEAD');
       // Developer Mode updates fast-forward only (D36: no rebase of local commits, owner question i).
       if (out.ahead > 0) out.blockers.push(developerAheadMessage(out.ahead, branch));
+      // The supported upgrade floor of the fetched revision (owner D9 D #2): the one check in os/release/floor.mjs.
+      if (out.behind > 0) {
+        const show = (spec: string): string => { try { return git('show', spec); } catch { return ''; } };
+        const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show('FETCH_HEAD:package.json'), TO_FLOOR: show(`FETCH_HEAD:${UPGRADE_FLOOR_FILE}`) });
+        if (floor) { out.floor = floor; out.blockers.push(floor.message); }
+      }
     } catch (err) {
       out.blockers.push(`Could not reach ${remote.fetchUrl} (${branch}): ${(err as Error).message.split('\n')[0]}`);
     }
@@ -586,7 +630,7 @@ export class SelfUpdater {
    * Launch the updater. Returns the job id immediately — the work outlives
    * this process, so there is nothing to await.
    */
-  start(opts: StartOptions = {}): { ok: true; job: UpdateJob } | { ok: false; reason: string } {
+  start(opts: StartOptions = {}): { ok: true; job: UpdateJob } | { ok: false; reason: string; code?: string } {
     const mode: UpdateMode = opts.mode ?? 'update';
     if (mode === 'to-normal') return this.startToNormal(opts);
     if (RELEASE_MODES.has(mode)) return this.startRelease(mode, opts);
@@ -606,6 +650,7 @@ export class SelfUpdater {
       // pre-flight result can be minutes stale, and a dirty tree that appeared
       // in between must not get rebuilt over.
       const pre = this.preflight(branch);
+      if (pre.floor) return { ok: false, reason: pre.floor.message, code: pre.floor.code };
       if (pre.blockers.length) return { ok: false, reason: pre.blockers[0]! };
     }
 
@@ -1216,6 +1261,18 @@ LOCAL_AHEAD=$(g rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo 0)
 if [ "$LOCAL_AHEAD" != "0" ]; then
   step forward failed "$LOCAL_AHEAD local commit(s)"
   fail "Developer Mode: $LOCAL_AHEAD local commit(s) are not on $BRANCH; the owner manages git (push or move them, then update). Nothing was changed."
+fi
+# The supported upgrade floor of the fetched revision (owner D9 D #2, D105 code min-from): the shared check
+# (os/release/floor.mjs, the same as the Normal activation and the D121 switch), on what was actually fetched.
+# A refusal, or a check that does not run, leaves the checkout exactly as it was. No bypass.
+if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
+  FLOOR_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" TO_PKG="$(g show FETCH_HEAD:package.json 2>/dev/null)" \\
+    TO_FLOOR="$(g show FETCH_HEAD:${UPGRADE_FLOOR_FILE} 2>/dev/null)" node "$WS/${UPGRADE_FLOOR_SCRIPT}" check-env 2>/dev/null)
+  if [ $? -ne 0 ]; then
+    FLOOR_MSG=$(printf '%s' "$FLOOR_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{m=JSON.parse(s.trim().split("\\n").pop()).message||""}catch{}process.stdout.write(m||"The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.")})')
+    step forward failed "min-from"
+    fail "min-from: $FLOOR_MSG"
+  fi
 fi
 if ! g merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOGFILE" | tail -4; then
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
