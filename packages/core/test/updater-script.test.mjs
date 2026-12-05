@@ -52,6 +52,9 @@ esac`);
   write('git', `
 case "$*" in
   *"rev-parse --git-dir"*)     echo .git ;;
+  *"show HEAD:package.json"*)  cat "$STUB_WORK/stub-from-pkg.json" ;;   # the upgrade floor (owner D9 D #2)
+  *"show FETCH_HEAD:package.json"*) cat "$STUB_WORK/stub-to-pkg.json" ;;
+  *"show FETCH_HEAD:os/release/upgrade-floor.json"*) [ -f "$STUB_WORK/stub-floor.json" ] && cat "$STUB_WORK/stub-floor.json" || exit 128 ;;
   *"status --porcelain"*)      : ;;                       # clean tree
   *"rev-parse --abbrev-ref"*)  echo main ;;
   *"rev-parse HEAD"*)          [ -f /tmp/rebased ] && echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
@@ -70,11 +73,21 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
+  // The checkout's shared upgrade floor check (owner D9 D #2): os/release/floor.mjs and what it imports, and the
+  // texts the stub git shows for HEAD and the fetched revision (`floor` null: the fetched revision has no floor file).
+  if (floorCheck) {
+    mkdirSync(join(work, 'os', 'release'), { recursive: true });
+    copyFileSync(new URL('../../../os/release/floor.mjs', import.meta.url), join(work, 'os/release/floor.mjs'));
+    copyFileSync(new URL('../../../os/release-verify.mjs', import.meta.url), join(work, 'os/release-verify.mjs'));
+  }
+  writeFileSync(join(work, 'stub-from-pkg.json'), JSON.stringify({ name: 'aura', ...(from ? { version: from } : {}) }));
+  writeFileSync(join(work, 'stub-to-pkg.json'), JSON.stringify({ name: 'aura', version: '0.1.0-alpha.2' }));
+  if (floor) writeFileSync(join(work, 'stub-floor.json'), JSON.stringify({ minFrom: floor }));
   // D117.6/D117.7: a checkout with os/developer-env.sh (devEnv: the .env it starts with, '' = none).
   if (devEnv !== null) {
-    mkdirSync(join(work, 'os'));
+    mkdirSync(join(work, 'os'), { recursive: true });
     copyFileSync(new URL('../../../os/developer-env.sh', import.meta.url), join(work, 'os/developer-env.sh'));
     if (devEnv) writeFileSync(join(work, '.env'), devEnv);
   }
@@ -97,7 +110,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   const script = renderUpdaterScript({
     jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
     ...(shellContainer ? { shellContainer } : {}),
-    ...(devEnv !== null ? { workDir: work } : {}),
+    workDir: work,
   });
   const scriptFile = join(work, 'run.sh');
   writeFileSync(scriptFile, script);
@@ -111,7 +124,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   try {
     execFileSync('bash', [scriptFile], {
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-      env: { ...process.env, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_DOCKER_LOG: dockerLog, ...(shellContainer ? { STUB_SHELL: shellContainer } : {}), STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_DOCKER_LOG: dockerLog, STUB_WORK: work, ...(shellContainer ? { STUB_SHELL: shellContainer } : {}), STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env, PATH: `${bin}:${process.env.PATH}` },
     });
   } catch (err) {
     status = err.status ?? 1;
@@ -170,6 +183,33 @@ test('Developer Mode update: fast-forward only; local commits refuse and change 
   assert.equal(step('forward').status, 'failed');
   assert.match(job.log.join('\n'), /2 local commit\(s\).*the owner manages git/);
   assert.equal(step('build').status, 'pending', 'nothing was built');
+});
+
+// Owner D9 D #2 = C (option A): the Developer-mode update checks the fetched revision's supported upgrade floor
+// (os/release/floor.mjs, the shared check) after the fetch and before the fast-forward; no bypass.
+test('Developer Mode update: below the fetched revision\'s upgrade floor refuses (min-from) and changes nothing', () => {
+  for (const from of ['0.0.69', '0.0.62', null]) {
+    const r = runMode('update', { from });
+    assert.equal(r.status, 1, `${from}: refused`);
+    assert.equal(r.job.phase, 'failed');
+    assert.equal(r.step('forward').status, 'failed');
+    assert.match(r.job.log.join('\n'), /min-from: .*updates only from AuraOS 0\.0\.70 or later/);
+    if (from) assert.match(r.job.log.join('\n'), new RegExp(`runs AuraOS ${from.replace(/\./g, '\\.')}`));
+    assert.equal(r.job.toRev, undefined, 'never fast-forwarded');
+    assert.equal(r.step('build').status, 'pending', 'nothing was built');
+  }
+  for (const from of ['0.0.70', '0.1.0-alpha.1']) assert.equal(runMode('update', { from }).step('forward').status, 'done', `${from}: at or above the floor`);
+  assert.equal(runMode('update', { from: '0.0.1', floor: null }).step('forward').status, 'done', 'a revision without a floor: nothing to enforce');
+});
+
+test('Developer Mode update: the floor check fails closed (a checkout without it, an invalid floor file)', () => {
+  let r = runMode('update', { floorCheck: false });
+  assert.equal(r.status, 1);
+  assert.match(r.job.log.join('\n'), /min-from: The upgrade floor check gave no answer/);
+  r = runMode('update', { floor: 'latest' });
+  assert.equal(r.status, 1);
+  assert.match(r.job.log.join('\n'), /upgrade floor is unreadable/);
+  assert.equal(r.job.toRev, undefined);
 });
 
 // ── access-enforcement incident (2026-11-30): every compose file, and the gate ──
