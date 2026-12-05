@@ -2098,8 +2098,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   /** D121 F7: refuses while a volume this runtime mounts into workloads is unresolved (fail closed, never a guessed name). */
+  // The node_modules volume only where a workload mounts it: the Developer layout's checkout tree. A Normal-layout
+  // release mounts its own node_modules from the data volume (systemTreeNodeModules) and its shell has no such volume
+  // (docker-compose.release.yml), so requiring it refused every spawn on a fresh Normal install (lane run
+  // 20261205-143743-vm6). The app-data volume is required in both layouts; still no fallback name for either.
   private requireVolumes(what: string): void {
-    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
+    const needsNodeModules = this.systemTree?.kind !== 'release';
+    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', needsNodeModules && !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
     if (missing.length) {
       throw new Error(`${what}: the shell's ${missing.join(' and ')} volume is unknown (not discovered from its own mounts); set the override. No fallback name is used (D121)`);
     }
