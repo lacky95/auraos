@@ -293,8 +293,9 @@ export function upgradeFloorCheck(ws: string, texts: { FROM_PKG: string; TO_PKG:
   } catch (err) {
     stdout = String((err as { stdout?: unknown }).stdout ?? '');
   }
-  let r: { ok?: boolean; code?: string; message?: string; from?: string | null; minFrom?: string | null } | null = null;
-  try { r = JSON.parse(stdout.trim().split('\n').pop() ?? '') as typeof r; } catch { /* below */ }
+  type Answer = { ok?: boolean; code?: string; message?: string; from?: string | null; minFrom?: string | null };
+  const parse = (): Answer | null => { try { return JSON.parse(stdout.trim().split('\n').pop() ?? '') as Answer; } catch { return null; } };
+  const r = parse();
   if (r?.ok === true) return null;
   if (!r || typeof r.message !== 'string') return refused('The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.');
   return { code: r.code ?? 'min-from', message: r.message, from: r.from ?? null, minFrom: r.minFrom ?? null };
