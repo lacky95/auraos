@@ -581,6 +581,30 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
   }
 });
 
+test('Q6 Developer layout: the legacy base keeps its own tag through the window; R-a moves aura-base back and drops it; a legacy base gone anyway never stops R-a', async () => {
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  const keep = `aura-base:${made.id.replace(/^d121-/, 'd121-legacy-')}`;
+  assert.deepEqual([...f.st.images.get(BASE0)].sort(), [keep], 'the build moved aura-base; the legacy base is still tagged (never dangling)');
+  assert.ok(f.st.log.indexOf(`tag ${BASE0} ${keep}`) < f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l)), 'pinned before the build');
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.deepEqual([...f.st.images.get(BASE0)], ['aura-base'], 'R-a: aura-base back on the legacy base, the keep tag gone');
+  // vm6 run 20261205-111049-vm6: the legacy base was removed during the window. R-a still finishes; aura-base is
+  // untagged (the legacy kernel builds its own base), never left on the target's.
+  const g = legacyDev();
+  const s = await setupDev(g);
+  await run(s.dir, { id: s.made.id, planDigest: s.made.planDigest, ops: g.ops, ...opts });
+  g.st.images.delete(BASE0);
+  const errs = []; const ce = console.error; console.error = (m) => errs.push(String(m));
+  try { assert.equal((await rollback(s.dir, { id: s.made.id, ops: g.ops, ...opts })).state, 'rolled-back'); } finally { console.error = ce; }
+  assert.equal(g.st.images.get(BASE1).has('aura-base'), false, 'not the target\'s base');
+  assert.equal(g.st.containers.get('shell0').running, true, 'the legacy shell runs again');
+  assert.ok(errs.some((m) => /legacy base image .* is gone; aura-base untagged/.test(m)), errs.join('\n'));
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+  rmSync(s.dir, { recursive: true, force: true }); rmSync(g.co, { recursive: true, force: true });
+});
+
 /** A legacy Developer shell created from these compose files (its `config_files` label, compose's order). */
 function withComposeFiles(f, names) {
   for (const n of names) if (!n.startsWith('/')) writeFileSync(join(f.co, n), 'services: {}\n');

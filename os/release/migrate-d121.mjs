@@ -38,8 +38,9 @@
 //                  install.sh writes them; other keys kept) instead of compose.env/pointer; the captured .env is
 //                  restored by R-a
 //   build          `docker compose build aura-base aura-os` of the checkout (replaces retag-images: a Developer shell
-//                  image is the checkout's `development` stage, `aura-<scope>-shell:dev`); revert = untag it and move
-//                  the shared `aura-base` tag back to the image it named before
+//                  image is the checkout's `development` stage, `aura-<scope>-shell:dev`); the legacy base image keeps
+//                  its own tag `aura-base:d121-legacy-<job>` first; revert = untag the shell and move the shared
+//                  `aura-base` tag back to the legacy base (gone anyway: untagged, never left on the target's base)
 //   first-boot     `docker compose -p aura-<scope> --project-directory <checkout> up -d --no-build aura-os`
 // Every Developer compose call uses each compose file the legacy shell was created from, in its order (its
 // `config_files` label: a host docker-compose.override.yml is kept), plus the overlays the .env's COMPOSE_FILE adds for
@@ -96,6 +97,8 @@ const COMMIT = /^[0-9a-f]{40}$/;
 export const VOLATILE = Object.freeze([MIGRATION_DIR, 'aura/release/lock']);
 /** The shared base image tag the checkout's compose builds (docker-compose.yml `aura-base: image:`). */
 export const BASE_TAG = 'aura-base';
+/** The legacy base image's own tag while a switch job may roll back (its job id: `d121-<12 hex>`). */
+export const legacyBaseTag = (jobId) => `${BASE_TAG}:${String(jobId).replace(/[^a-zA-Z0-9_.-]/g, '-').replace(/^d121-/, 'd121-legacy-')}`;
 const WORKLOAD_KINDS = new Set(['instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater']);
 const EVIDENCE_ID = /^(instance-record|runtime-dir|warm-pool|respawn-record):([a-zA-Z0-9][a-zA-Z0-9._-]*)$/;
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
@@ -567,7 +570,11 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       // Developer only: the checkout's images (aura-base, then the shell's `development` stage), as `make up` builds them.
       // `base`: the image the shared `aura-base` tag named before the build (the legacy installation's apps run from it).
       capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null, base: (await inspect(ops, 'image', BASE_TAG))?.Id ?? null }),
-      apply: async () => {
+      apply: async (p) => {
+        // The legacy base keeps a tag of its own for the rollback window (`aura-base:d121-legacy-<job>`): once the build
+        // moves `aura-base`, it would be a dangling image any prune removes (vm6 run 20261205-111049-vm6: gone by R-a).
+        // It stays after a switch that is kept, as the legacy rollback reference, until the legacy cleanup (A4).
+        if (p.base && (await inspect(ops, 'image', p.base))) must(await ops.docker(['tag', p.base, legacyBaseTag(journal().id)]), 'keeping the legacy base image');
         const c = compose();
         must(await ops.docker([...c.args, 'build', 'aura-base', 'aura-os'], { timeoutMs: 3_600_000, env: c.env }), 'building the shell image of the checkout');
         const id = (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null;
@@ -577,12 +584,19 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
       revert: async (p) => {
         // The scoped tag this job made goes. The build (or the new kernel's first boot) moved the shared `aura-base` tag
         // to the target's base image: it goes back to the image it named before, so the legacy installation's apps start
-        // from their own base again (R4 deploy package Q6; images are never removed, only the tag moves back).
+        // from their own base again (R4 deploy package Q6; images are never removed, only tags move). Never blocks R-a: a
+        // legacy base that is gone anyway leaves `aura-base` untagged, so the legacy kernel builds its own base at boot
+        // (as with no image at all), never runs its apps on the target's.
         if (p.tagged === null && await inspect(ops, 'image', plan.target.shellImage)) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
+        const keep = legacyBaseTag(journal().id);
         if (p.base && (await inspect(ops, 'image', BASE_TAG))?.Id !== p.base) {
-          if (!await inspect(ops, 'image', p.base)) throw new Error(`the legacy base image ${p.base.slice(7, 19)} is gone: ${BASE_TAG} cannot be restored`);
-          must(await ops.docker(['tag', p.base, BASE_TAG]), `restoring ${BASE_TAG}`);
+          if (await inspect(ops, 'image', p.base)) must(await ops.docker(['tag', p.base, BASE_TAG]), `restoring ${BASE_TAG}`);
+          else {
+            const r = await ops.docker(['rmi', '--no-prune', BASE_TAG]);
+            console.error(`migrate-d121: R-a: the legacy base image ${p.base.slice(7, 19)} is gone; ${BASE_TAG} ${r.status === 0 ? 'untagged: the legacy kernel builds its base again at boot' : `could not be untagged (${(r.stderr || r.stdout).trim().slice(0, 200)}): remove the tag by hand`}`);
+          }
         }
+        if ((await inspect(ops, 'image', keep))?.Id === p.base) await ops.docker(['rmi', '--no-prune', keep]);
       },
     },
     {
