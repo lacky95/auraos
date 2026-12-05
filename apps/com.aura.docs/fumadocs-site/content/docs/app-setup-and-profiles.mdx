@@ -133,6 +133,12 @@ complete: it is what `aura dev validate`, Nexus and the install approval see.
 - **The overlay allowlist.** An overlay may set only `instanceScope`,
   `environmentScope`, `homeEnvironment`, `sandbox`, `services`, `permissions`,
   `tools`, `context` and `resources`. Anything else is a manifest error.
+- **`resources` must be enforced.** A profile's `resources` (the app
+  instance's memory and CPUs) need a runtime that limits app instances. No
+  runtime in this release does (the container runtime limits builds only), so
+  such a profile is refused with `requirement-unsupported`
+  (`resources.limits.instances`), never run without its limits. A sidecar's
+  `limits` (`services.<name>.limits`) are applied.
 - **No images, no identity.** A profile cannot add a sidecar image or a
   sidecar template (its `services` entries must name existing `services[]`
   templates, and may set only `env`, `home`, `network`, `limits` and

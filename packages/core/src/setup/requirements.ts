@@ -21,6 +21,7 @@
  */
 import { conditionHolds, type ConfigValues } from '../config/schema.js';
 import { requirementsOf, type RequirementsManifest } from '../runtimes/requirements.js';
+import { INSTANCE_LIMITS_CONSTRAINT, RESOURCE_LIMITS_FEATURE } from '../runtimes/ari.js';
 import type { RuntimeCapability } from '../runtimes/types.js';
 import type { SetupRequirement } from '../types/setupManifest.js';
 import {
@@ -87,7 +88,17 @@ function check(r: SetupRequirement, ctx: { runtime: string; features: ReturnType
     if (!ctx.features) {
       return setupError('requirement-unsupported', `runtime ${ctx.runtime} is not installed or is disabled, so feature ${r.feature} can't be provided${why}`, { ...at, missing: [r.feature] });
     }
-    const support = ctx.features[r.feature] ?? 'unsupported';
+    const entry = ctx.features[r.feature] ?? 'unsupported';
+    const support = typeof entry === 'string' ? entry : entry.support;
+    // D114 A3 (G1/G2): a setup's `resources.limits` is the configured app's own limits, so it is met
+    // only where the runtime enforces limits for app instances (constraint `instances`, ari.ts
+    // `unenforcedLimits(…, 'instance')`); a runtime enforcing them for builds only refuses.
+    if (support === 'supported' && r.feature === RESOURCE_LIMITS_FEATURE && typeof entry !== 'string'
+      && (entry.constraints?.[INSTANCE_LIMITS_CONSTRAINT] ?? 'supported') !== 'supported') {
+      return setupError('requirement-unsupported',
+        `runtime ${ctx.runtime} enforces resource limits for build workloads only, not for app instances, so the requested app resources can't be enforced${why}: `
+        + 'they are never ignored, so this configuration is refused', { ...at, missing: [`${RESOURCE_LIMITS_FEATURE}.${INSTANCE_LIMITS_CONSTRAINT}`] });
+    }
     if (support === 'supported') return null;
     return setupError('requirement-unsupported', support === 'conditional'
       ? `runtime ${ctx.runtime} supports feature ${r.feature} only conditionally (not enforced), which does not meet a requirement${why}`
