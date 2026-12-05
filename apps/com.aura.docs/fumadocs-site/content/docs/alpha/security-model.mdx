@@ -100,8 +100,8 @@ These are planned for the beta. Until then, treat them as not provided:
   the scheduler) are beta; their permission namespace is reserved.
 - **Security policy profiles** (presets over the security options) come after
   the beta.
-- **Not every rule refuses yet.** A permission outside the enforced set is
-  still auto-granted with a warning, and the route access manifest refuses
+- **Not every rule refuses yet.** Every permission is enforced (an undeclared
+  or unknown one is refused, no auto-grant), but the route access manifest refuses
   server-side calls only when the security option `access-enforce` is
   `enforce`: the default of a new installation; an upgraded installation keeps
   its mode, `report` unless you set it (calls through the App Host gateway are

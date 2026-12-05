@@ -48,7 +48,7 @@ export const ALL: APIRoute = async ({ params, request, locals }) => {
   try {
     const headers = stripShellCredentials(new Headers(request.headers), 'data');
     headers.set('X-Aura-Source-App-Id', sourceAppId);
-    headers.set('X-Aura-Source-Permission-Mode', 'auto-granted-mvp');
+    headers.set('X-Aura-Source-Permission-Mode', 'enforced');
     headers.delete('host');
 
     const upstream = await fetch(targetUrl, {

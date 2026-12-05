@@ -21,7 +21,8 @@
  * activation, at registry load (listed `incompatible`, never started) and by
  * `aura dev validate` (an error). Everything else here is reported only.
  */
-import { closestPermission, isKnownPermission, type AppManifest } from '../types/manifest.js';
+import { type AppManifest } from '../types/manifest.js';
+import { closestPermission, isKnownPermission } from '../capabilities/permissionDefinitions.js';
 import { toolsGrant } from '../capabilities/tool-allowlist.js';
 import { AURA_CONTRACT, contractRefusal, type ContractStatus } from './types.js';
 

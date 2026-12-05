@@ -2,9 +2,11 @@
 // fakes only. Two halves of one contract:
 //
 //   the manifest gate    `PermissionManager.hasPermission(source, permission)`
-//                        (permissions/): `system` always; a declared permission;
-//                        an undeclared ENFORCED one is denied; any other
-//                        undeclared one is the MVP auto-grant (logged)
+//                        (permissions/): `system` always; a declared permission
+//                        a declaration decides; everything else is denied and
+//                        logged: an unknown name (declared or not), an
+//                        undeclared one, a grant-bearing one (D9 batch K: no
+//                        MVP auto-grant)
 //   the owner's grants   `GrantStore` (auth/GrantStore.ts, the state and the
 //                        `permissions:changed` event of permissions): grant,
 //                        revoke, get, listFor, listAll, revokeAll,
@@ -61,11 +63,12 @@ export function runPermissionsContract(factory, fakes, { gaps = {} } = {}) {
     off();
   });
 
-  contractCase('gate-declared', 'gate: a permission the app declares is allowed', async () => {
+  contractCase('gate-declared', 'gate: a permission the app declares is allowed when a declaration decides it', async () => {
     const { gate, ports, off } = setup();
-    ports.catalog.set('com.example.a', manifest('com.example.a', ['apps.mount', 'custom.thing']));
+    ports.catalog.set('com.example.a', manifest('com.example.a', ['apps.mount', 'storage.read', 'data:com.example.p:notes.read']));
     assert.equal(gate.hasPermission('com.example.a', 'apps.mount'), true);
-    assert.equal(gate.hasPermission('com.example.a', 'custom.thing'), true);
+    assert.equal(gate.hasPermission('com.example.a', 'storage.read'), true);
+    assert.equal(gate.hasPermission('com.example.a', 'data:com.example.p:notes.read'), true, 'a declared family member');
     off();
   });
 
@@ -80,14 +83,45 @@ export function runPermissionsContract(factory, fakes, { gaps = {} } = {}) {
     off();
   });
 
-  contractCase('gate-mvp', 'gate: an undeclared, not enforced permission is the MVP auto-grant (logged, still true)', async () => {
+  contractCase('gate-unknown', 'gate: an unknown permission is denied, declared or not, and logged as one structured D105 refusal', async () => {
     const { gate, ports, off } = setup();
-    ports.catalog.set('com.example.a', manifest('com.example.a'));
+    ports.catalog.set('com.example.a', manifest('com.example.a', ['custom.thing']));
     const warned = [];
     const warn = console.warn;
     console.warn = (...a) => warned.push(a.join(' '));
-    try { assert.equal(gate.hasPermission('com.example.a', 'some.unenforced'), true); } finally { console.warn = warn; }
-    assert.equal(warned.length, 1, 'the auto-grant is logged once per check');
+    try {
+      assert.equal(gate.hasPermission('com.example.a', 'custom.thing'), false, 'declared, unknown');
+      assert.equal(gate.hasPermission('com.example.a', 'some.unenforced'), false, 'undeclared, unknown');
+      assert.equal(gate.hasPermission('com.example.a', 'apps.mounts'), false, 'a near miss');
+    } finally { console.warn = warn; }
+    assert.equal(warned.length, 3, 'each refusal is logged once');
+    const body = JSON.parse(warned[2].replace(/^\[Permission\] DENY /, ''));
+    assert.equal(body.error, 'access-denied');
+    assert.equal(body.category, 'not-grantable');
+    assert.equal(body.permission, 'apps.mounts');
+    assert.deepEqual(body.suggest, ['apps.mount']);
+    off();
+  });
+
+  contractCase('gate-no-auto-grant', 'gate: a defined permission the app does not declare is denied (no MVP auto-grant)', async () => {
+    const { gate, ports, off } = setup();
+    ports.catalog.set('com.example.a', manifest('com.example.a'));
+    await quiet(() => {
+      for (const p of ['storage.read', 'storage.write', 'network.internet', 'network.local', 'system.clipboard', 'system.overlay', 'system.theme.broadcast', 'ipc.broadcast']) {
+        assert.equal(gate.hasPermission('com.example.a', p), false, p);
+      }
+    });
+    off();
+  });
+
+  contractCase('gate-grant-bearing', 'gate: a declaration never decides a grant-bearing permission (it only requests it)', async () => {
+    const { gate, ports, off } = setup();
+    ports.catalog.set('com.example.a', manifest('com.example.a', ['notifications.popup', 'terminal.embed', 'apps.view', 'context.read:GH_TOKEN', 'system.kv.os.theme.write']));
+    await quiet(() => {
+      for (const p of ['notifications.popup', 'terminal.embed', 'apps.view', 'context.read:GH_TOKEN', 'system.kv.os.theme.write', 'app.use:inst-1']) {
+        assert.equal(gate.hasPermission('com.example.a', p), false, p);
+      }
+    });
     off();
   });
 
@@ -153,7 +187,12 @@ export function runPermissionsContract(factory, fakes, { gaps = {} } = {}) {
       return err.status;
     };
     assert.equal(await status(() => grants.grant(APP, 'apps.mount', { by: BY, installationId: INST })), 400, 'manifest permissions are not grantable');
-    assert.equal(await status(() => grants.grant(APP, 'whatever', { by: BY, installationId: INST })), 400);
+    await quiet(async () => {
+      assert.equal(await status(() => grants.grant(APP, 'whatever', { by: BY, installationId: INST })), 400, 'an unknown name');
+      for (const near of ['notifications.popups', 'context.read:lower', 'system.kv.os..write', 'credential.read:', 'interface.use:Bad/x', 'home.private.sidecar:', 'apps.interact', 'terminal.agent.transcript.read']) {
+        assert.equal(await status(() => grants.grant(APP, near, { by: BY, installationId: INST })), 400, `near miss / reserved / retired: ${near}`);
+      }
+    });
     assert.equal(await status(() => grants.grant(APP, PRIV, { by: BY })), 409, 'an app grant needs its installation');
     assert.equal(await status(() => grants.grant({ kind: 'app', id: '../x' }, PRIV, { by: BY, installationId: INST })), 400, 'invalid subject id');
     assert.equal(await status(() => grants.grant({ kind: 'robot', id: 'r' }, PRIV, { by: BY })), 400, 'unknown subject kind');

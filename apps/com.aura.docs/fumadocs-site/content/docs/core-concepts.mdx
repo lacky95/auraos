@@ -331,8 +331,8 @@ enforced in every mode. Read the report with `aura admin access-report` (an
 owner view; `--days` up to 14). A change applies to the next request, no
 restart.
 
-Most permissions are still **auto-granted** (logged as "would deny in v2").
-The ones in `ENFORCED_PERMISSIONS` really answer 403 when undeclared:
+Every permission is enforced: undeclared, it answers 403, and a name AuraOS
+does not define is refused everywhere (no auto-grant). Among them:
 
 | Permission | Guards |
 |---|---|

@@ -167,7 +167,7 @@ test('AppManager runner selection: a latched runtime id that is not installed is
 });
 
 test('R10: system.provider.* is reserved; no built-in or grantable permission is in it', async () => {
-  const { RESERVED_PERMISSION_NAMESPACES, BUILTIN_PERMISSIONS } = await import('../dist/types/manifest.js');
+  const { RESERVED_PERMISSION_NAMESPACES, BUILTIN_PERMISSIONS } = await import('../dist/capabilities/permissionDefinitions.js');
   const { GRANTABLE_PERMISSIONS } = await import('../dist/auth/GrantStore.js');
   assert.deepEqual([...RESERVED_PERMISSION_NAMESPACES], ['system.provider.']);
   for (const p of [...BUILTIN_PERMISSIONS, ...GRANTABLE_PERMISSIONS]) {

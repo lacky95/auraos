@@ -417,6 +417,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/sessions/fsContracts.ts',
   // D139 / 5-main item 3: the privileged permissions and the high-risk approval items (install, admin, setup).
   'core/src/auth/privileged.ts',
+  // D129 / D9 batch K: the canonical permission definition registry (manifest validation, grants, the gate, docs).
+  'core/src/capabilities/permissionDefinitions.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);

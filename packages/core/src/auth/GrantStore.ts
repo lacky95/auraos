@@ -45,6 +45,9 @@ import {
   PRIVILEGED_PERMISSIONS, KV_OS_WRITE_PERMISSION_RE, CREDENTIAL_READ_PERMISSION_RE, HOME_PRIVATE_PERMISSION_RE, CONTEXT_READ_PERMISSION_RE,
   HOME_INHERIT_SIDECAR_PERMISSION_RE, CONTEXT_KEY_GRANT_PERMISSION_RE, INTERFACE_USE_PERMISSION_RE, isPrivilegedPermission,
 } from './privileged.js';
+import {
+  LEGACY_PERMISSION_ALIASES, RETIRED_PERMISSIONS, USER_APP_PERMISSION_RE, canonicalPermission, isDefinedPermission, logPermissionRefusal, unknownPermissionError,
+} from '../capabilities/permissionDefinitions.js';
 import { isProtectedContextKey } from '../security/contracts.js';
 import {
   OS_SCOPE, type AppGrantBinding, type ChangeAttribution, type GrantScope, type LegacyAdminAttribution, type GrantSubject, type GrantSubjectKind,
@@ -70,26 +73,11 @@ export {
   PRIVILEGED_PERMISSIONS, KV_OS_WRITE_PERMISSION_RE, CREDENTIAL_READ_PERMISSION_RE, HOME_PRIVATE_PERMISSION_RE, CONTEXT_READ_PERMISSION_RE,
   HOME_INHERIT_SIDECAR_PERMISSION_RE, CONTEXT_KEY_GRANT_PERMISSION_RE, INTERFACE_USE_PERMISSION_RE, isPrivilegedPermission,
 };
-/**
- * Deprecated permission names → their current name. Accepted by grant /
- * revoke / get (and the Authorizer for manifest permissions[]) so nothing
- * breaks mid-migration; `migrateLegacy()` rewrites stored grants once.
- */
-export const LEGACY_PERMISSION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
-  'notifications.desktopModal': 'notifications.systemModal',
-});
-/**
- * Retired permission names: the feature they granted is gone, so a stored
- * grant of one grants nothing and `migrateLegacy()` removes it once (with an
- * audit entry). The value says why.
- */
-export const RETIRED_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
-  'terminal.agent.transcript.read': 'D96 RC1: the Terminal transcript route is removed',
-});
-/** The current name of a (possibly deprecated) permission. */
-export function canonicalPermission(p: string): string {
-  return LEGACY_PERMISSION_ALIASES[p] ?? p;
-}
+// Deprecated names (`LEGACY_PERMISSION_ALIASES`, `canonicalPermission`: accepted by grant / revoke / get and
+// the Authorizer; `migrateLegacy()` rewrites stored grants once) and retired names (`RETIRED_PERMISSIONS`: a
+// stored grant grants nothing; `migrateLegacy()` removes it once, audited) are defined in the permission
+// registry (capabilities/permissionDefinitions.ts, D129).
+export { LEGACY_PERMISSION_ALIASES, RETIRED_PERMISSIONS, canonicalPermission, USER_APP_PERMISSION_RE };
 export const NOTIFICATIONS_READ_PERMISSION = 'notifications.read';
 export const TERMINAL_EMBED_PERMISSION = 'terminal.embed';
 export const TERMINAL_SESSIONS_LIST_PERMISSION = 'terminal.sessions.list';
@@ -99,10 +87,9 @@ export const GRANTABLE_PERMISSIONS: readonly string[] = [...PRIVILEGED_PERMISSIO
 
 /**
  * A user's app permissions (I.2, C7): `app.use:<installationId>` and
- * `app.jump:<installationId>`, granted to a `user` subject only. Same pattern
- * as `credential.read:<NAME>`: one grant per installation.
+ * `app.jump:<installationId>`, granted to a `user` subject only
+ * (`USER_APP_PERMISSION_RE`, the registry's class `user-grant`).
  */
-export const USER_APP_PERMISSION_RE = /^app\.(use|jump):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const appUsePermission = (installationId: string): string => `app.use:${installationId}`;
 export const appJumpPermission = (installationId: string): string => `app.jump:${installationId}`;
 
@@ -409,6 +396,12 @@ export class GrantStore {
     permission = canonicalPermission(permission);
     if (!SUBJECT_KINDS.includes(subject.kind)) throw new GrantError(400, `subject kind must be one of ${SUBJECT_KINDS.join(', ')}`);
     if (typeof subject.id !== 'string' || !SUBJECT_ID.test(subject.id)) throw new GrantError(400, 'invalid subject id');
+    // D9 batch K: a name the permission registry does not define is refused before anything else (never stored).
+    if (!isDefinedPermission(permission)) {
+      const body = unknownPermissionError(permission, `${subject.kind} ${subject.id}`);
+      logPermissionRefusal(body);
+      throw new GrantError(400, `${body.message}${body.hint ? ` (${body.hint})` : ''}`);
+    }
     // I.2: a user holds its app permissions and nothing else; nobody else holds them.
     const userApp = USER_APP_PERMISSION_RE.test(permission);
     if (subject.kind === 'user' || userApp) {

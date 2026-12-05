@@ -161,13 +161,17 @@ test('decide: own-instance checks the specific target', async () => {
   assert.deepEqual(await d(input(inst('com.a.app'), rule, { instanceId: 'com.b.app-1' })), { outcome: 'deny', reason: 'wrong-target' });
 });
 
-test('decide: an MVP auto-grant is surfaced, and Authorizer answers are unchanged', async () => {
-  const az = authorizer({ 'com.a.app': ['declared.perm'] });
+test('decide: no MVP auto-grant (D9 K): an unknown or undeclared permission is refused, a declared one allowed', async () => {
+  const az = authorizer({ 'com.a.app': ['storage.read', 'custom.thing'] });
   const d = createDecide({ authorizer: az });
   const rule = (p: string): AccessRule => ({ allow: ['app-permission'], target: 'notification', permissions: [p] });
-  assert.deepEqual(await d(input(inst('com.a.app'), rule('some.unenforced'))), { outcome: 'allow', reason: 'auto-granted' });
-  assert.deepEqual(await d(input(inst('com.a.app'), rule('declared.perm'))), { outcome: 'allow', reason: 'app-permission' });
-  assert.equal((await az.authorize(inst('com.a.app') as never, 'some.unenforced')).allow, true);
+  assert.equal((await d(input(inst('com.a.app'), rule('some.unenforced')))).outcome, 'deny', 'unknown: never auto-granted');
+  assert.equal((await d(input(inst('com.a.app'), rule('storage.write')))).outcome, 'deny', 'defined, undeclared: denied (was an auto-grant)');
+  assert.deepEqual(await d(input(inst('com.a.app'), rule('storage.read'))), { outcome: 'allow', reason: 'app-permission' });
+  assert.equal((await d(input(inst('com.a.app'), rule('custom.thing')))).outcome, 'deny', 'declared but unknown: denied');
+  const unknown = await az.authorize(inst('com.a.app') as never, 'some.unenforced');
+  assert.equal(unknown.allow, false);
+  assert.equal(unknown.missing, 'not-grantable');
   assert.deepEqual(await d(input(inst('com.a.app'), rule('data:x:<unfilled>'))), { outcome: 'deny', reason: 'missing-permission' });
 });
 

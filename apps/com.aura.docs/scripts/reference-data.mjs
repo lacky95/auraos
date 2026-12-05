@@ -145,28 +145,6 @@ export const EXIT_TEXT = {
   'EXIT_INVALID_INPUT': '`aura app setup|config|profile`: invalid values, an unknown profile or field (`invalid-request`).',
 };
 
-/** Words for a permission beyond its source comment (the comment is the main text when it exists). */
-export const PERMISSION_NOTES = {
-  'storage.read': 'Read your app\'s values with `osClient.storage` (per user by default, `.shared` for all users).',
-  'storage.write': 'Write your app\'s values with `osClient.storage`.',
-  'network.internet': 'Declares that the app reaches the internet. Informational in the alpha: not enforced.',
-  'network.local': 'Declares that the app reaches the local network. Informational in the alpha: not enforced.',
-  'system.clipboard': 'Clipboard access through the OS. Auto-granted in the alpha.',
-  'system.overlay': 'Open free-flight activities (`presentation: flight`, manifest `flight`).',
-  'system.theme.broadcast': 'Broadcast theme changes to the OS. Auto-granted in the alpha.',
-  'ipc.broadcast': 'Broadcast on the OS event bus. Auto-granted in the alpha.',
-};
-
-/** The grant families of core auth/GrantStore.ts (every `export const *_PERMISSION_RE`), by their names as people write them. */
-export const GRANT_FAMILIES = {
-  CONTEXT_READ_PERMISSION_RE: 'context.read:<KEY>',
-  CREDENTIAL_READ_PERMISSION_RE: 'credential.read:<NAME>',
-  HOME_PRIVATE_PERMISSION_RE: 'home.private, home.private.sidecar:<name>',
-  HOME_INHERIT_SIDECAR_PERMISSION_RE: 'home.inherit.sidecar:<template>',
-  KV_OS_WRITE_PERMISSION_RE: 'system.kv.os.<topic>.write',
-  USER_APP_PERMISSION_RE: 'app.use:<installationId>, app.jump:<installationId>',
-};
-
 /** Words for an `AuraErrorBody` field that has no doc comment of its own. */
 export const FIELD_NOTES = {
   holder: 'Who has to hold what is missing: `caller` (its own manifest), `target` (the app the call acts on) or `owner-grant` (declared, not granted yet).',
