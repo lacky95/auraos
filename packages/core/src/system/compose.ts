@@ -80,7 +80,7 @@ import { createExecutionSealPort, migrateExecutionSeals, EXECUTION_SEAL_AUDIT_AC
 import type { ApprovalRequester } from '../approvals/types.js';
 import type { ResolverPorts, SetupActor } from '../setup/contracts.js';
 import type { HomeEnvironmentPort, ResolverPortsQuery, SetupEngine } from '../setup/ports.js';
-import { SetupService } from '../setup/service.js';
+import { SetupEngineError, SetupService } from '../setup/service.js';
 import {
   grantHomePrivate, homePrivateAuthorized, loadHomePrivateFacts, privateHomeSpawnPort, privateHomeTeardown,
   type HomePrivateFactsDeps, type HomePrivateFactsInput, type PrivateHomeSpawnPort, type PrivateHomeTeardownInput,
@@ -363,16 +363,24 @@ function setupStore(): SetupConfigStore {
   return sharedSetupStore;
 }
 
-/** The approval requester of a setup actor: exactly what `approvalRequester()` records for that principal, so it can poll its request. */
-function setupRequester(mgr: AppManager, actor: SetupActor): ApprovalRequester {
+/**
+ * The approval requester of a setup actor: exactly what `approvalRequester()` records for that principal, so it can poll its request.
+ * CAP-AUDIT (D9 S5): a Terminal actor's app comes from its live instance only. An instance the kernel no longer
+ * knows is refused (`setup-blocked`), never attributed to a default app: the audit names who really asked.
+ * Exported for the provenance tests.
+ */
+export function setupRequester(mgr: Pick<AppManager, 'getInstance'> & { tokens: Pick<AppManager['tokens'], 'lifetimeId'> }, actor: SetupActor): ApprovalRequester {
   let system: { systemId?: string } = {};
   try { system = { systemId: localSystemId() }; } catch { /* no system identity: none on the principal either */ }
   if (actor.kind === 'terminal') {
     const inst = mgr.getInstance(actor.instanceId);
+    if (!inst) {
+      throw new SetupEngineError(setupError('setup-blocked', `the requesting instance ${actor.instanceId} is not running; ask again from a running Terminal`));
+    }
     let lifetime: string | null = null;
     try { lifetime = mgr.tokens.lifetimeId(actor.instanceId); } catch { lifetime = null; }
     return {
-      kind: 'instance', appId: inst?.appId ?? 'com.aura.terminal', instanceId: actor.instanceId, userId: actor.userId,
+      kind: 'instance', appId: inst.appId, instanceId: actor.instanceId, userId: actor.userId,
       ...(lifetime ? { lifetime } : {}), ...system,
     };
   }
