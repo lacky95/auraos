@@ -62,6 +62,19 @@ export function planSetupBar(input: SetupBarInput): SetupBarPlan {
   return linkPlan(input, 'address', address);
 }
 
+/**
+ * What the bar says for reason `address` (Limited IP mode), on the desktop
+ * (AppHostSetupBar.astro) and on the sign-in page (LoginSetupBar.astro) alike.
+ * `{s}` is the countdown, `{address}` the App Hosts address.
+ */
+export const IP_MODE_TEXT = {
+  title: 'Limited IP mode.',
+  link: "Apps can't open from an IP address. Switch to this Aura installation's app address.",
+  linkLabel: 'Open Aura with App Hosts: {address}',
+  countdown: "Apps open on this installation's app address. Switching in {s} s…",
+  guide: "Apps can't open from this address, and no app address could be reached. Point a DNS name at this server and open Aura there. See App Hosts in Aura Docs.",
+} as const;
+
 /** Session flag: the owner chose to stay on this address for this tab. */
 export const SETUP_BAR_STAY_KEY = 'aura.setupBar.stay';
 

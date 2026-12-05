@@ -771,12 +771,21 @@ export async function authWhoami(ctx: AuthContext, deps: AuthSurfaceDeps = defau
 
 export interface AuthPageHeaders { nonce: string; headers: Record<string, string> }
 
+export interface AuthPageOptions { probeOrigin?: string | null }
+
+/** An exact `http(s)://host[:port]` origin, nothing else (no path, wildcard or keyword). */
+const PROBE_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
+
 /**
  * `form-action 'none'`: the forms submit through fetch, so a page whose script
- * failed can't post a password anywhere.
+ * failed can't post a password anywhere. `probeOrigin`: the one other origin
+ * the sign-in page's setup bar may reach, its App Hosts address probe
+ * (signInBar.ts); anything that is not an exact http(s) origin is ignored.
  */
-export function authPageHeaders(): AuthPageHeaders {
+export function authPageHeaders(opts?: AuthPageOptions): AuthPageHeaders {
   const nonce = randomBytes(16).toString('base64');
+  const origin = opts?.probeOrigin;
+  const probe = origin && PROBE_ORIGIN_RE.test(origin) ? ` ${origin}` : '';
   return {
     nonce,
     headers: {
@@ -785,7 +794,7 @@ export function authPageHeaders(): AuthPageHeaders {
         `default-src 'none'`,
         `script-src 'nonce-${nonce}'`,
         `style-src 'self' 'nonce-${nonce}'`,
-        `connect-src 'self'`,
+        `connect-src 'self'${probe}`,
         `img-src 'self'`,
         `base-uri 'none'`,
         `form-action 'none'`,
@@ -814,8 +823,15 @@ export function loginReturnPath(raw: unknown): string | null {
   let u: URL;
   try { u = new URL(raw, RETURN_BASE); } catch { return null; }
   if (u.origin !== RETURN_BASE) return null;
+  // Dot segments resolve before this point: `/..//evil.example` and `/%2e//evil.example` become `//evil.example`.
+  if (u.pathname.startsWith('//')) return null;
   if (u.pathname === '/login' || u.pathname === '/setup' || u.pathname.startsWith('/api/')) return null;
   return `${u.pathname}${u.search}${u.hash}`;
+}
+
+/** `/login`, carrying `next` (a `loginReturnPath` result) unless it is `/` or missing. */
+export function loginPath(next: string | null): string {
+  return next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login';
 }
 
 /**
@@ -829,7 +845,7 @@ export function loginLocation(request: Request): string {
     const u = new URL(request.url);
     next = loginReturnPath(`${u.pathname}${u.search}`);
   } catch { /* no usable URL: plain /login */ }
-  return next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login';
+  return loginPath(next);
 }
 
 /**
