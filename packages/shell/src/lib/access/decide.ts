@@ -217,7 +217,7 @@ async function memberHolds(
     if (!installationId) return 'missing-permission';
     concrete.push(permission.replace(INSTALLATION_PLACEHOLDER, installationId));
   }
-  return (await checkPermissions(deps, p as Principal, concrete, true)).ok ? null : 'missing-permission';
+  return (await checkPermissions(deps, p as Principal, concrete)).ok ? null : 'missing-permission';
 }
 
 /**
