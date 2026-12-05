@@ -47,13 +47,15 @@ function run(args, { bin = fakeDocker() } = {}) {
 const envOf = (dir) => readFileSync(join(dir, '.env'), 'utf8');
 const values = (dir) => Object.fromEntries(envOf(dir).split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)));
 
-test('record: an install from before keeps exactly what its running shell has (all interfaces, PRoot on), logged', () => {
+test('record: an install from before keeps exactly what its running shell has (all interfaces on IPv4 and IPv6, PRoot on), logged', () => {
   const dir = tmp();
   const r = run(['record', '--dir', dir]);
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(values(dir), { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true' });
-  assert.match(envOf(dir), /^# \d{4}-\d\d-\d\dT[\d:]+Z recorded from the running container aura-shell: port all interfaces \(0\.0\.0\.0\), PRoot on/m);
-  assert.match(r.out, /recorded port all interfaces \(0\.0\.0\.0\), PRoot on \(weakened/);
+  // "3000:3000" (HostIp empty) = IPv4 0.0.0.0 AND IPv6 :: (R4 deploy package B4): both families are kept.
+  assert.deepEqual(values(dir), { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true', AURA_BIND6: '::', COMPOSE_FILE: 'docker-compose.yml:docker-compose.ipv6.yml' });
+  assert.match(envOf(dir), /^# \d{4}-\d\d-\d\dT[\d:]+Z recorded from the running container aura-shell: port all interfaces \(0\.0\.0\.0\), PRoot on .*, IPv6 :: as well/m);
+  assert.match(r.out, /recorded port all interfaces \(0\.0\.0\.0\), PRoot on \(weakened.*IPv6 :: as well/);
+  assert.equal(run(['check', '--dir', dir]).status, 0);
   assert.doesNotMatch(envOf(dir) + r.out, /do-not-print|SECRET_TOKEN/, 'no other env value is read into the file or the log');
   assert.equal(statSync(join(dir, '.env')).mode & 0o777, 0o644);
   // Idempotent: a second run changes nothing.
@@ -78,6 +80,11 @@ test('record refuses when it cannot tell: no container, an ambiguous or IPv6-onl
     [{ exists: false }, /no container aura-shell to read the current settings from/],
     [{ bindings: ['3000/tcp|127.0.0.1|3000', '3000/tcp|10.0.0.5|3000'] }, /cannot tell the port binding/],
     [{ bindings: ['3000/tcp|::|3000'] }, /cannot tell the port binding/],
+    // An IPv6 binding wider than the IPv4 one (or another address): never recorded (no widening).
+    [{ bindings: ['3000/tcp|127.0.0.1|3000', '3000/tcp|::|3000'] }, /cannot tell the IPv6 port binding .*not the counterpart of 127\.0\.0\.1/],
+    [{ bindings: ['3000/tcp|10.0.0.5|3000', '3000/tcp|::|3000'] }, /cannot tell the IPv6 port binding/],
+    [{ bindings: ['3000/tcp||3000', '3000/tcp|::1|3000'] }, /cannot tell the IPv6 port binding/],
+    [{ bindings: ['3000/tcp|0.0.0.0|3000', '3000/tcp|::|8080'] }, /cannot tell the IPv6 port binding/],
     [{ bindings: ['3000/tcp||8080'] }, /cannot tell the port binding/],
     [{ bindings: [] }, /cannot tell the port binding/],
   ]) {
@@ -140,6 +147,64 @@ test('PRoot off with a docker-compose.override.yml in use: COMPOSE_FILE keeps it
   writeFileSync(join(dir, 'docker-compose.override.yml'), 'services: {}\n');
   assert.equal(run(['write', '--dir', dir, '--bind', '127.0.0.1', '--proot', 'false']).status, 0);
   assert.equal(values(dir).COMPOSE_FILE, 'docker-compose.yml:docker-compose.no-proot.yml:docker-compose.override.yml');
+});
+
+test('B4 IPv6: an explicit 0.0.0.0 publish stays IPv4 only; a loopback shell on ::1 too keeps ::1; an override stays last', () => {
+  const d1 = tmp();
+  assert.equal(run(['record', '--dir', d1], { bin: fakeDocker({ bindings: ['3000/tcp|0.0.0.0|3000'] }) }).status, 0);
+  assert.deepEqual(values(d1), { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true' }, 'no IPv6 evidence: none recorded (never a default)');
+  const d2 = tmp();
+  writeFileSync(join(d2, 'docker-compose.override.yml'), 'services: {}\n');
+  const r2 = run(['record', '--dir', d2], { bin: fakeDocker({ bindings: ['3000/tcp|127.0.0.1|3000', '3000/tcp|::1|3000'], env: ['AURA_USE_PROOT=false'] }) });
+  assert.equal(r2.status, 0, r2.out);
+  assert.deepEqual(values(d2), { AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'false', AURA_BIND6: '::1',
+    COMPOSE_FILE: 'docker-compose.yml:docker-compose.no-proot.yml:docker-compose.ipv6.yml:docker-compose.override.yml' });
+  // write (a fresh install) never adds IPv6.
+  const d3 = tmp();
+  assert.equal(run(['write', '--dir', d3, '--bind', '0.0.0.0', '--proot', 'true']).status, 0);
+  assert.doesNotMatch(envOf(d3), /AURA_BIND6|COMPOSE_FILE/);
+});
+
+test('B4 IPv6: AURA_BIND/AURA_PROOT_HOST recorded before (an earlier deploy): record adds the IPv6 counterpart from the shell, once', () => {
+  const dir = tmp();
+  writeFileSync(join(dir, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n');
+  const r = run(['record', '--dir', dir]);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(values(dir), { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true', AURA_BIND6: '::', COMPOSE_FILE: 'docker-compose.yml:docker-compose.ipv6.yml' });
+  const before = envOf(dir);
+  assert.equal(run(['record', '--dir', dir]).status, 0);
+  assert.equal(envOf(dir), before, 'idempotent');
+  // No shell to read: as recorded (IPv4 only), not an error.
+  const d2 = tmp();
+  writeFileSync(join(d2, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n');
+  assert.equal(run(['record', '--dir', d2], { bin: fakeDocker({ exists: false }) }).status, 0);
+  assert.equal(envOf(d2), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n');
+  // The shell binds another IPv4 address than recorded: nothing added (the recorded decision stands).
+  const d3 = tmp();
+  writeFileSync(join(d3, '.env'), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=true\n');
+  assert.equal(run(['record', '--dir', d3]).status, 0);
+  assert.equal(envOf(d3), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=true\n');
+  // A recorded COMPOSE_FILE without the overlay is never rewritten: refused, nothing changed.
+  const d4 = tmp();
+  writeFileSync(join(d4, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=false\nCOMPOSE_FILE=docker-compose.yml:docker-compose.no-proot.yml\n');
+  const r4 = run(['record', '--dir', d4]);
+  assert.equal(r4.status, 1, r4.out);
+  assert.match(r4.out, /records COMPOSE_FILE=.*add docker-compose\.ipv6\.yml to it/);
+  assert.equal(envOf(d4), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=false\nCOMPOSE_FILE=docker-compose.yml:docker-compose.no-proot.yml\n');
+});
+
+test('B4 IPv6 check: AURA_BIND6 only as the counterpart of AURA_BIND and only with its overlay (never more exposure)', () => {
+  const dir = tmp();
+  const ck = (text) => { writeFileSync(join(dir, '.env'), text); return run(['check', '--dir', dir]); };
+  const cf = 'COMPOSE_FILE=docker-compose.yml:docker-compose.ipv6.yml\n';
+  assert.equal(ck(`AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nAURA_BIND6=::\n${cf}`).status, 0);
+  assert.equal(ck(`AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=true\nAURA_BIND6=::1\n${cf}`).status, 0);
+  assert.match(ck(`AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=true\nAURA_BIND6=::\n${cf}`).out, /not the IPv6 counterpart of AURA_BIND=127\.0\.0\.1/);
+  assert.match(ck(`AURA_BIND=10.0.0.5\nAURA_PROOT_HOST=true\nAURA_BIND6=::\n${cf}`).out, /not the IPv6 counterpart/);
+  assert.match(ck('AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nAURA_BIND6=::\n').out, /does not add docker-compose\.ipv6\.yml/);
+  assert.match(ck(`AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\n${cf}`).out, /adds docker-compose\.ipv6\.yml but AURA_BIND6 is not recorded/);
+  const ov = readFileSync(join(ROOT, 'docker-compose.ipv6.yml'), 'utf8');
+  assert.match(ov, /- "\[\$\{AURA_BIND6:\?[^}]+\}\]:3000:3000"/, 'the overlay requires AURA_BIND6 (no default)');
 });
 
 test('check: missing, invalid or inconsistent settings fail (PRoot off without the overlay keeps SYS_PTRACE)', () => {

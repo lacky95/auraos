@@ -43,7 +43,8 @@ export function parseEnvFile(text: string): Record<string, string> {
 }
 
 /** The compose files a deploy uses that AuraOS does not ship (an extra override, the X1 incident's path). */
-const SHIPPED_COMPOSE = new Set(['docker-compose.yml', 'docker-compose.release.yml', 'docker-compose.no-proot.yml']);
+// docker-compose.ipv6.yml: the IPv6 counterpart of AURA_BIND (AURA_BIND6, os/developer-env.sh check: same exposure).
+const SHIPPED_COMPOSE = new Set(['docker-compose.yml', 'docker-compose.release.yml', 'docker-compose.no-proot.yml', 'docker-compose.ipv6.yml']);
 
 /** The class of a recorded bind address. */
 export function bindClass(bind: string | undefined): 'loopback' | 'address' | 'all-interfaces' | 'unknown' {

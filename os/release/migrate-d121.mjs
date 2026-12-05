@@ -38,8 +38,12 @@
 //                  install.sh writes them; other keys kept) instead of compose.env/pointer; the captured .env is
 //                  restored by R-a
 //   build          `docker compose build aura-base aura-os` of the checkout (replaces retag-images: a Developer shell
-//                  image is the checkout's `development` stage, `aura-<scope>-shell:dev`)
+//                  image is the checkout's `development` stage, `aura-<scope>-shell:dev`); revert = untag it and move
+//                  the shared `aura-base` tag back to the image it named before
 //   first-boot     `docker compose -p aura-<scope> --project-directory <checkout> up -d --no-build aura-os`
+// Every Developer compose call uses each compose file the legacy shell was created from, in its order (its
+// `config_files` label: a host docker-compose.override.yml is kept), plus the overlays the .env's COMPOSE_FILE adds for
+// the recorded deployment decisions (os/developer-env.sh: no-PRoot, IPv6), inserted after docker-compose.yml.
 //
 // Every step runs on the shared step journal (D116 M-f: `system/stepJournal.ts`, one mechanism, own
 // kind/dir/plan/finalize) at /data/aura/runtime/migration-d121/<id>.json on the LEGACY volume (it survives
@@ -90,6 +94,8 @@ export const DISK_FACTOR_PCT = 120;
 const COMMIT = /^[0-9a-f]{40}$/;
 /** Never part of a copy or a manifest: they change while the job runs (its own journal, the activation lock). */
 export const VOLATILE = Object.freeze([MIGRATION_DIR, 'aura/release/lock']);
+/** The shared base image tag the checkout's compose builds (docker-compose.yml `aura-base: image:`). */
+export const BASE_TAG = 'aura-base';
 const WORKLOAD_KINDS = new Set(['instance', 'sidecar', 'forwarder', 'helper', 'session-broker', 'builder', 'updater']);
 const EVIDENCE_ID = /^(instance-record|runtime-dir|warm-pool|respawn-record):([a-zA-Z0-9][a-zA-Z0-9._-]*)$/;
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
@@ -138,7 +144,52 @@ export function developerSource(shellInspect) {
   if (!project || !checkout || !checkout.startsWith('/') || data?.Type !== 'volume' || !data.Name) return null;
   if (ws?.Type !== 'bind' || ws.Source !== checkout) return null;
   const nm = at('/workspace/node_modules');
-  return { project, checkout, dataVolume: data.Name, nodeModulesVolume: nm?.Type === 'volume' ? nm.Name : null };
+  // The compose files the legacy shell was created from, in compose's order (`com.docker.compose.project.config_files`,
+  // comma-separated host paths): the checkout's docker-compose.yml and every host-side overlay (live: the owner's
+  // docker-compose.override.yml; owner R3c rule "preserve existing host-side Compose overrides"). Absent label: compose's
+  // default file only. planFrom validates them.
+  const listed = String(labels['com.docker.compose.project.config_files'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return {
+    project, checkout, dataVolume: data.Name, nodeModulesVolume: nm?.Type === 'volume' ? nm.Name : null,
+    composeFiles: listed.length ? listed : [join(checkout, 'docker-compose.yml')],
+  };
+}
+
+/**
+ * B3 (R4 deploy package): the legacy shell's compose files must all be kept through the switch, so each must be a file
+ * of the checkout (the ctl container mounts only the checkout, at its host path) and the list must contain the
+ * checkout's docker-compose.yml. Anything else refuses the plan (nothing changed): an overlay is never dropped silently.
+ */
+export function assertComposeFiles(files, checkout) {
+  const base = join(checkout, 'docker-compose.yml');
+  if (!Array.isArray(files) || !files.length) refuse('compose-files', 'the legacy shell names no compose file');
+  for (const f of files) {
+    if (typeof f !== 'string' || !f.startsWith(`${checkout}/`) || f.split('/').includes('..') || !/\.ya?ml$/.test(f)) {
+      refuse('compose-files', `the legacy shell's compose file ${JSON.stringify(f)} is not a compose file inside the checkout ${checkout}: it would be lost by the switch; move it into the checkout (e.g. docker-compose.override.yml) and recreate the shell first`);
+    }
+  }
+  if (!files.includes(base)) refuse('compose-files', `the legacy shell was not created from ${base} (${files.join(', ')})`);
+  if (new Set(files).size !== files.length) refuse('compose-files', `the legacy shell names a compose file twice (${files.join(', ')})`);
+}
+
+/**
+ * The Developer target's `-f` list: the legacy shell's compose files in their recorded order, with the overlays the
+ * checkout's .env adds for its recorded deployment decisions (`COMPOSE_FILE`, written by os/developer-env.sh: the
+ * no-PRoot and IPv6 overlays) that are not listed yet inserted right after docker-compose.yml, so a host override stays
+ * last (it keeps the final word, as before the switch). Every file must exist.
+ */
+export function targetComposeFiles(plan, dotenv, exists = existsSync) {
+  const co = plan.legacy.checkout;
+  const recorded = plan.legacy.composeFiles ?? [join(co, 'docker-compose.yml')];
+  const cf = /^COMPOSE_FILE=(.*)$/m.exec([...String(dotenv ?? '').split('\n')].reverse().join('\n'))?.[1]?.trim() ?? '';
+  const fromEnv = cf.split(/[:]/).map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith('/') ? s : join(co, s)));
+  const extra = fromEnv.filter((f) => !recorded.includes(f));
+  const at = recorded.indexOf(join(co, 'docker-compose.yml')) + 1;
+  const files = [...recorded.slice(0, at), ...extra, ...recorded.slice(at)];
+  assertComposeFiles(files, co);
+  const missing = files.filter((f) => !exists(f));
+  if (missing.length) throw new Error(`compose file(s) missing in the checkout: ${missing.join(', ')} (every file the legacy shell was created from is kept)`);
+  return files;
 }
 
 /**
@@ -168,6 +219,7 @@ export function planFrom(inventory, ctx) {
     if (!dev.hasTarget) refuse('target-commit-missing', `the checkout ${dev.checkout} does not have ${ctx.releaseRecord.commit.slice(0, 12)}: fetch it first (no working tree change)`);
     if (dev.dirty) refuse('checkout-dirty', `the checkout ${dev.checkout} has uncommitted changes in tracked files: commit them into the target (the window's OWNER_WIP capture) first (R-a could not restore them); nothing changed`);
     if (!dev.fastForward) refuse('not-fast-forward', `${ctx.releaseRecord.commit.slice(0, 12)} is not a fast-forward of the checkout's HEAD ${dev.head.slice(0, 12)} (Developer Mode updates fast-forward only)`);
+    assertComposeFiles(dev.composeFiles, dev.checkout);
   }
   const scope = inv.scope;
   const idOf = (ref) => String(ref).replace(/^container:/, '');
@@ -202,7 +254,7 @@ export function planFrom(inventory, ctx) {
     ...(dev ? { layout: 'developer' } : {}),
     legacy: {
       project: legacyProject, dataVolume: legacyVolume, current: ctx.legacyCurrent ?? null, shell: { id: idOf(shell.ref), name: shell.name },
-      ...(dev ? { checkout: dev.checkout, commit: dev.head, ref: dev.ref ?? null } : {}),
+      ...(dev ? { checkout: dev.checkout, commit: dev.head, ref: dev.ref ?? null, composeFiles: dev.composeFiles } : {}),
     },
     target: {
       project: `aura-${scope}`, dataVolume: `aura-${scope}-app-data`, network: `aura-${scope}-net`, imageId: ctx.imageId,
@@ -373,11 +425,13 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
 
   const dev = plan.layout === 'developer';
   // The compose invocation of the target: the release's compose file with the job's env file (Normal), or the
-  // checkout's own compose project with its .env (Developer; AURA_HOST_WORKSPACE as install.sh passes it).
+  // checkout's own compose project with its .env (Developer; AURA_HOST_WORKSPACE as install.sh passes it), from every
+  // compose file the legacy shell was created from (B3: a host override is kept) plus the .env's decision overlays.
   const compose = () => {
     if (dev) {
       const co = plan.legacy.checkout;
-      return { args: ['compose', '-p', plan.target.project, '--project-directory', co, '--env-file', dotenvPath(plan), '-f', join(co, 'docker-compose.yml')], env: { AURA_HOST_WORKSPACE: co } };
+      const files = targetComposeFiles(plan, readDotenv(plan)?.text ?? '');
+      return { args: ['compose', '-p', plan.target.project, '--project-directory', co, '--env-file', dotenvPath(plan), ...files.flatMap((f) => ['-f', f])], env: { AURA_HOST_WORKSPACE: co } };
     }
     const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
     writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
@@ -511,7 +565,8 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
     {
       id: 'build',
       // Developer only: the checkout's images (aura-base, then the shell's `development` stage), as `make up` builds them.
-      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null }),
+      // `base`: the image the shared `aura-base` tag named before the build (the legacy installation's apps run from it).
+      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null, base: (await inspect(ops, 'image', BASE_TAG))?.Id ?? null }),
       apply: async () => {
         const c = compose();
         must(await ops.docker([...c.args, 'build', 'aura-base', 'aura-os'], { timeoutMs: 3_600_000, env: c.env }), 'building the shell image of the checkout');
@@ -520,8 +575,14 @@ sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
         return { ref: plan.target.shellImage, id };
       },
       revert: async (p) => {
-        // Only the scoped tag this job made; aura-base is the legacy installation's too and stays.
+        // The scoped tag this job made goes. The build (or the new kernel's first boot) moved the shared `aura-base` tag
+        // to the target's base image: it goes back to the image it named before, so the legacy installation's apps start
+        // from their own base again (R4 deploy package Q6; images are never removed, only the tag moves back).
         if (p.tagged === null && await inspect(ops, 'image', plan.target.shellImage)) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
+        if (p.base && (await inspect(ops, 'image', BASE_TAG))?.Id !== p.base) {
+          if (!await inspect(ops, 'image', p.base)) throw new Error(`the legacy base image ${p.base.slice(7, 19)} is gone: ${BASE_TAG} cannot be restored`);
+          must(await ops.docker(['tag', p.base, BASE_TAG]), `restoring ${BASE_TAG}`);
+        }
       },
     },
     {

@@ -1,0 +1,10 @@
+# D117.6 IPv6 counterpart (R4 deploy package B4): the shell's port 3000 also on IPv6, at AURA_BIND6, the IPv6
+# counterpart of AURA_BIND (`::` with 0.0.0.0, `::1` with 127.0.0.1; os/developer-env.sh check refuses any other
+# pairing, so this never exposes more than the IPv4 decision). An install from before D117.6 published "3000:3000"
+# (all interfaces, IPv4 and IPv6); `os/developer-env.sh record` reads that from its shell and names this file in the
+# checkout's .env COMPOSE_FILE together with AURA_BIND6, so the switch keeps both families. A fresh install does not
+# use it (IPv4 only, as recorded).
+services:
+  aura-os:
+    ports:
+      - "[${AURA_BIND6:?the checkout's .env names docker-compose.ipv6.yml but records no AURA_BIND6 (os/developer-env.sh)}]:3000:3000"

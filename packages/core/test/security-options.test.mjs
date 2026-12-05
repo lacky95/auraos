@@ -270,6 +270,9 @@ test('D117.9 deployment entries: probed from what the install recorded, shown (n
   const fresh = deploymentProbeValues({ layout: 'normal', recorded: { AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'false' }, contextKeyOrigin: 'none' });
   assert.deepEqual(fresh, { 'deploy.port-binding': 'loopback', 'deploy.shell-hardening': 'hardened', 'deploy.compose-files': [], 'deploy.context-key-origin': 'none' });
   assert.equal(deploymentProbeValues({ layout: 'developer', recorded: {}, overrideFilePresent: true, contextKeyOrigin: null })['deploy.compose-files'][0], 'docker-compose.override.yml', 'compose loads the override by itself');
+  // B4: the shipped IPv6 counterpart overlay is not an extra compose file; an override next to it still is.
+  assert.deepEqual(deploymentProbeValues({ layout: 'developer', recorded: parseEnvFile('AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=true\nAURA_BIND6=::\nCOMPOSE_FILE=docker-compose.yml:docker-compose.ipv6.yml:docker-compose.override.yml'), contextKeyOrigin: null })['deploy.compose-files'],
+    ['docker-compose.override.yml']);
   assert.equal(deploymentProbeValues({ layout: 'unknown', recorded: null, contextKeyOrigin: null })['deploy.shell-hardening'], 'proot-relaxed', 'unknown is never shown as hardened');
   const shown = resolveSecurityOptions({}, {}, () => null, { probes: live });
   const by = (id) => shown.find((o) => o.id === id);
