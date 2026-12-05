@@ -20,6 +20,7 @@
  * No secret, value or handle ever enters a payload, a display or an audit
  * entry: only names, digests and privilege names.
  */
+import { isHighRiskPermission, isHighRiskTool } from '../auth/privileged.js';
 import type { ApprovalDisplay, ApprovalRequester, ApprovalRisk } from '../approvals/types.js';
 import type { Resolution, SetupApplyPayload, SetupErrorBody } from './contracts.js';
 import type { SetupAppManifest } from './ports.js';
@@ -107,8 +108,12 @@ function permissionRisk(p: string): string | undefined {
   if (p === 'apps.mount') return 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).';
   if (p === 'sidecars.mounts') return 'Its sidecars may get other apps\' files mounted at runtime.';
   if (p === 'apps.port') return 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.';
+  if (isHighRiskPermission(p)) return PRIVILEGED_PERMISSION_TEXT;
   return undefined;
 }
+
+/** A GrantStore-privileged permission the review does not name otherwise (shell `installRisks` has the same line). */
+const PRIVILEGED_PERMISSION_TEXT = 'A privileged permission: only the owner grants it, and it reaches beyond the app itself (credentials, other apps, interfaces or OS-wide state).';
 
 /** Every privilege the payload adds, one item each, high-risk first (stable order otherwise). */
 export function setupApprovalItems(payload: SetupApplyPayload): SetupApprovalItem[] {
@@ -126,11 +131,10 @@ export function setupApprovalItems(payload: SetupApplyPayload): SetupApprovalIte
   }
   for (const t of a.tools) {
     const risk = RISKY_TOOL[t];
-    add(`tool:${t}`, risk ? risk[0] : `Tool: ${t}`, risk?.[1], risk !== undefined);
+    add(`tool:${t}`, risk ? risk[0] : `Tool: ${t}`, risk?.[1], isHighRiskTool(t));
   }
   for (const p of a.permissions) {
-    const why = permissionRisk(p);
-    add(`permission:${p}`, `Permission: ${p}`, why, why !== undefined);
+    add(`permission:${p}`, `Permission: ${p}`, permissionRisk(p), isHighRiskPermission(p));
   }
   for (const k of a.context) {
     add(`context:${k}`, `Context key: ${k}`, 'Approving grants it this Context key (a secret or variable); an app that holds a value can leak it.', true);

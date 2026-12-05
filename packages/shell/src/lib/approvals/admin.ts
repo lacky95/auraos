@@ -173,8 +173,9 @@ export const grantLevel = (permission: string): ApprovalLevel =>
   core.isPrivilegedPermission(permission) || isRiskyPermission(permission) ? 'fresh' : 'session';
 
 /**
- * A manifest edit that adds Docker or every tool, or a privileged permission,
- * needs the password; any other edit, and every removal, one click.
+ * A manifest edit that adds a high-risk tool (docker, `*`, `#`) or a
+ * high-risk permission (core auth/privileged.ts, the list install and setup
+ * read, D139) needs the password; any other edit, and every removal, one click.
  */
 export function manifestEditLevel(edit: { action: string; tool?: string; tools?: readonly string[]; permission?: string }): ApprovalLevel {
   switch (edit.action) {

@@ -415,6 +415,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/security/systemIdentity.ts',
   // D115: the Terminal filesystem API contract (ops, errors, approval binding, context rule).
   'core/src/sessions/fsContracts.ts',
+  // D139 / 5-main item 3: the privileged permissions and the high-risk approval items (install, admin, setup).
+  'core/src/auth/privileged.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);

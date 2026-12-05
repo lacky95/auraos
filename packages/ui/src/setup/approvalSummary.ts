@@ -30,13 +30,38 @@ const RISKY_TOOL: Record<string, [string, string]> = {
 function permissionRisk(p: string): string | undefined {
   if (p === 'sidecars.privileged') return 'It may start sidecars with --privileged, added capabilities, devices or host ports.';
   if (p === 'sidecars.anyImage') return 'It may start sidecars from any image, not only its declared templates.';
-  if (p.startsWith('terminal.')) return 'Access to your System Terminal: its sessions or what their screens show.';
+  if (p.startsWith('terminal.')) return 'Access to your System Terminal: its sessions, what their screens show, or its files.';
   if (p.startsWith('notifications.')) return 'Notifications beyond its own: locked, pop-up, blocking system modals or reading other apps\' notifications (once you grant it).';
   if (p.startsWith('system.kv.os.')) return 'Writes OS-wide shared state that other apps and AuraOS read.';
   if (p === 'apps.mount') return 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).';
   if (p === 'sidecars.mounts') return 'Its sidecars may get other apps\' files mounted at runtime.';
   if (p === 'apps.port') return 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.';
+  if (isHighRiskPermission(p)) return 'A privileged permission: only the owner grants it, and it reaches beyond the app itself (credentials, other apps, interfaces or OS-wide state).';
   return undefined;
+}
+
+// Twin of core auth/privileged.ts (D139: the one list install, admin and setup read); the shell test
+// `setup-approval-display` compares both over every privileged permission and pattern.
+const HIGH_RISK_TOOLS = ['docker', '*', '#'];
+const PRIVILEGED_PERMISSIONS = [
+  'notifications.locked', 'notifications.popup', 'notifications.read', 'notifications.systemModal',
+  'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input',
+  'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
+  'apps.view', 'apps.embed',
+];
+const PRIVILEGED_PATTERNS = [
+  /^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/, /^credential\.read:[A-Z_][A-Z0-9_]{0,63}$/, /^context\.read:[A-Z_][A-Z0-9_]{0,127}$/,
+  /^home\.private(\.sidecar:[a-z][a-z0-9-]{0,47})?$/, /^home\.inherit\.sidecar:[a-z][a-z0-9-]{0,47}$/,
+  /^context\.key:(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/, /^interface\.use:([a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+)\/([a-z][a-z0-9-]{0,127})$/,
+];
+const INSTALL_RISK_PERMISSIONS = ['sidecars.privileged', 'sidecars.anyImage', 'apps.mount', 'sidecars.mounts', 'apps.port'];
+const INSTALL_RISK_PREFIXES = ['terminal.', 'notifications.', 'system.kv.os.'];
+/** core `isHighRiskTool`. */
+export const isHighRiskTool = (t: string): boolean => HIGH_RISK_TOOLS.includes(t);
+/** core `isHighRiskPermission`: install-risk or GrantStore-privileged. */
+export function isHighRiskPermission(p: string): boolean {
+  return INSTALL_RISK_PERMISSIONS.includes(p) || INSTALL_RISK_PREFIXES.some((x) => p.startsWith(x))
+    || PRIVILEGED_PERMISSIONS.includes(p) || PRIVILEGED_PATTERNS.some((re) => re.test(p));
 }
 
 /** Every privilege the payload adds, one item each, high-risk first (stable order otherwise). */
@@ -55,11 +80,10 @@ export function setupApprovalItems(payload: SetupApplyPayload): SetupApprovalIte
   }
   for (const t of a.tools) {
     const risk = RISKY_TOOL[t];
-    add(`tool:${t}`, risk ? risk[0] : `Tool: ${t}`, risk?.[1], risk !== undefined);
+    add(`tool:${t}`, risk ? risk[0] : `Tool: ${t}`, risk?.[1], isHighRiskTool(t));
   }
   for (const p of a.permissions) {
-    const why = permissionRisk(p);
-    add(`permission:${p}`, `Permission: ${p}`, why, why !== undefined);
+    add(`permission:${p}`, `Permission: ${p}`, permissionRisk(p), isHighRiskPermission(p));
   }
   for (const k of a.context) {
     add(`context:${k}`, `Context key: ${k}`, 'Approving grants it this Context key (a secret or variable); an app that holds a value can leak it.', true);
@@ -77,12 +101,14 @@ export function setupApprovalItems(payload: SetupApplyPayload): SetupApprovalIte
 
 /**
  * Does the owner approve it with the password? The Private Home, a home
- * sidecar or root: the same parts as core `setupApplyClass` (setup/contracts.ts;
- * parity tested). Shown only; the server decides the class.
+ * sidecar, root, a high-risk tool or permission, or any Context key: the same
+ * parts as core `setupApplyClass` (setup/contracts.ts, D139; parity tested).
+ * Shown only; the server decides the class.
  */
 export function setupApprovalNeedsPassword(payload: SetupApplyPayload): boolean {
   const a = payload.adds;
-  return a.homePrivate === true || a.homePrivateSidecars.length > 0 || a.runAsRoot === true;
+  return a.homePrivate === true || a.homePrivateSidecars.length > 0 || a.runAsRoot === true
+    || a.tools.some(isHighRiskTool) || a.permissions.some(isHighRiskPermission) || a.context.length > 0;
 }
 
 export interface ApprovalSummaryProps {

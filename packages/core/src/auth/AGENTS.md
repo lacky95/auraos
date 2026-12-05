@@ -8,7 +8,7 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 
 ## Contract
 
-- **Entry point:** `index.ts`. Leaves others may import directly: `types.ts`, `keys.ts`, `identityKey.ts` (a contract leaf).
+- **Entry point:** `index.ts`. Leaves others may import directly: `types.ts`, `keys.ts`, `identityKey.ts` (a contract leaf), `privileged.ts` (a contract leaf: the GrantStore-privileged permissions and the high-risk approval items every approval path reads, D139).
 - **`services.ts`** is a composition root inside the module (constructs stores from AppManager, capabilities, security, identity): baselined, owner Phase 6 K (`bootSystem()`). Don't import it from another module; take the services as an argument (`opts.auth`, 5b K).
 - **Audit:** `AdminAudit.record()` is the one writer of `audit:admin`. Action names are constants (`IDENTITY_AUDIT_ACTIONS`, `EXECUTION_AUDIT_ACTIONS`, `PATCH_AUDIT_ACTIONS` in `patches/types.ts`).
 
