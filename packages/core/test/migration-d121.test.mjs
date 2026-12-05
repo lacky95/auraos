@@ -34,7 +34,7 @@ function fakeDocker() {
     containers: new Map(), volumes: new Map(), images: new Map([[IMG, new Set(['aura-shell:r2'])], [BASE0, new Set(['aura-base'])]]),
     networks: new Map(), corruptCopy: false, crashAt: -1, calls: 0, log: [],
   };
-  const c = (id, name, o = {}) => st.containers.set(id, { id, name, running: o.running ?? true, labels: o.labels ?? {}, env: o.env ?? [], rm: o.rm ?? false, mounts: o.mounts ?? [] });
+  const c = (id, name, o = {}) => st.containers.set(id, { id, name, running: o.running ?? true, labels: o.labels ?? {}, env: o.env ?? [], rm: o.rm ?? false, mounts: o.mounts ?? [], ports: o.ports ?? { '3000/tcp': [{ HostIp: '0.0.0.0', HostPort: '3000' }] } });
   const vol = (name, files = {}, labels = {}) => st.volumes.set(name, { labels, files: new Map(Object.entries(files)) });
   const byRef = (r) => st.containers.get(r) ?? [...st.containers.values()].find((x) => x.name === r);
   const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
@@ -52,7 +52,7 @@ function fakeDocker() {
     const [a0, a1] = args;
     if (a0 === 'container' && a1 === 'inspect') {
       const x = byRef(args[2]);
-      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running }, Config: { Labels: x.labels, Env: x.env }, Mounts: x.mounts }])) : no();
+      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running }, Config: { Labels: x.labels, Env: x.env }, Mounts: x.mounts, HostConfig: { PortBindings: x.ports } }])) : no();
     }
     if (a0 === 'volume' && a1 === 'inspect') { const v = st.volumes.get(args[2]); return v ? ok(JSON.stringify([{ Name: args[2], Labels: v.labels }])) : no(); }
     if (a0 === 'image' && a1 === 'inspect') {
@@ -388,6 +388,24 @@ test('D121 O11 acceptance: report checks + ambiguous items; finalize only with t
   assert.ok(f.st.containers.has('shell0') && f.st.volumes.has('aura_aura-app-data') && f.st.volumes.has('aura_aura-node-modules') && f.st.images.get(IMG).has('aura-shell:r2'));
   assert.equal(readPlan(dir, made.id).planDigest, made.planDigest);
   rmSync(dir, { recursive: true, force: true });
+});
+
+// B4, Normal layout: the switch cannot carry IPv6 yet; a legacy Normal shell that publishes port 3000 on IPv6 too is
+// refused (nothing planned, nothing migrated) instead of losing it; unreadable bindings refuse too; IPv4 only plans.
+test('B4 Normal layout: a legacy shell publishing on IPv6 (or unreadable bindings) is refused at plan time; IPv4-only plans', () => {
+  for (const [ports, code] of [
+    [{ '3000/tcp': [{ HostIp: '', HostPort: '3000' }] }, 'ipv6-not-carried'],
+    [{ '3000/tcp': [{ HostIp: '0.0.0.0', HostPort: '3000' }, { HostIp: '::', HostPort: '3000' }] }, 'ipv6-not-carried'],
+    [{ '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '3000' }, { HostIp: '::1', HostPort: '3000' }] }, 'ipv6-not-carried'],
+    [null, 'port-binding-unknown'],
+  ]) {
+    const f = legacy();
+    f.st.containers.get('shell0').ports = ports;
+    assert.throws(() => setup(f), (e) => e.code === code, JSON.stringify(ports));
+  }
+  const ok = legacy();
+  ok.st.containers.get('shell0').ports = { '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '3000' }] };
+  assert.equal(setup(ok).made.plan.legacy.shell.id, 'shell0', 'IPv4 only: planned as before');
 });
 
 test('D121 O11 resume refuses another plan digest', async () => {

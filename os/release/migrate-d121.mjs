@@ -249,6 +249,16 @@ export function planFrom(inventory, ctx) {
   for (const v of volumes) if (!NAME.test(v.from) || !NAME.test(v.to)) refuse('invalid-name', `not a volume name: ${v.from} → ${v.to}`);
 
   const shell = shells[0];
+  // B4 in the Normal layout: this switch has no way yet to carry IPv6 (the target compose.env takes no AURA_BIND6). A
+  // legacy Normal shell that publishes port 3000 on IPv6 too (HostIp empty = both families, or an IPv6 address) is
+  // refused instead of losing it silently; unreadable bindings refuse as well (backlog d9-r-d121-normal-ipv6).
+  if (!dev) {
+    const pb = ctx.inspect?.(idOf(shell.ref))?.HostConfig?.PortBindings;
+    if (!pb || typeof pb !== 'object') refuse('port-binding-unknown', `cannot read the port bindings of the legacy shell ${shell.name}: whether it publishes on IPv6 (B4) is unknown; nothing is migrated`);
+    if ((pb['3000/tcp'] ?? []).some((b) => !b?.HostIp || String(b.HostIp).includes(':'))) {
+      refuse('ipv6-not-carried', `the legacy shell ${shell.name} publishes port 3000 on IPv6 too; the Normal-layout switch cannot carry IPv6 yet (it would be lost): nothing is migrated`);
+    }
+  }
   // The release compose's shell name (O3: `aura-${AURA_SCOPE}-shell`; before O3 the fixed legacy `aura-shell`).
   const rawName = /^\s*container_name:\s*["']?([^\s"']+)/m.exec((dev ? dev.composeFile : ctx.composeFile) ?? '')?.[1] ?? null;
   const containerName = rawName ? rawName.replace(/\$\{AURA_SCOPE[^}]*\}/g, inv.scope) : null;
