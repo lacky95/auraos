@@ -1,6 +1,6 @@
 # core/src/auth (Identity & Security)
 
-Sector rules: `packages/core/AGENTS.md`. Also covers `identity/` (Linux identities, root requests) and `permissions/` (manifest permissions) by pointer: their state is listed here; their code has no file of its own yet.
+Sector rules: `packages/core/AGENTS.md`. `identity/` (Linux identities) and `permissions/` (the manifest gate) have their own files; the grants and keys they rely on are listed here.
 
 ## Responsibility
 
