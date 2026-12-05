@@ -4,7 +4,10 @@ capabilities:
     binary: aura
     description: AuraOS CLI itself (forward into PRoots)
   # Optional catalog entries (D96: data, never a platform default). `aliases`
-  # are other names an app's `tools[]` may use for the binary. A `*` in
+  # are other names an app's `tools[]` may use for the binary. `home`: where the
+  # tool keeps its state in a home and which of it holds a login (home-import
+  # hints, never the boundary). This file is a declared data exemption of the
+  # dep-check (tools/dep-check.mjs DATA_EXEMPTIONS): only its listed terms. A `*` in
   # `binary_path` matches the platform package npm installed on this machine
   # (any architecture).
   claude:
@@ -13,6 +16,7 @@ capabilities:
     binary: claude
     aliases: [claude-code]
     description: Claude Code CLI
+    home: { state: ["~/.claude.json", "~/.claude"], personal: ["~/.claude/.credentials.json"] }
   codex:
     source: npm
     package: "@openai/codex"
@@ -22,6 +26,7 @@ capabilities:
     # executable: grant the whole platform package.
     package_root: /usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*-unknown-linux-musl
     description: OpenAI Codex CLI
+    home: { state: ["~/.codex"], personal: ["~/.codex/auth.json"] }
   copilot:
     source: npm
     package: "@github/copilot"
@@ -33,6 +38,7 @@ capabilities:
     package: openssh-client
     binary: ssh
     description: SSH client for remote connections
+    home: { state: ["~/.ssh"], personal: ["~/.ssh"] }
   rg:
     source: apt
     package: ripgrep
@@ -63,6 +69,7 @@ capabilities:
     package: gh
     binary: gh
     description: GitHub CLI
+    home: { state: ["~/.config/gh"], personal: ["~/.config/gh/hosts.yml"] }
   # Install definitions are data (SF-2): a fixed set of structured steps the
   # master runs as argv, never a shell command. Downloads are https and pinned
   # by sha256. Writes land under /usr/local/bin, /usr/local/lib or
@@ -334,6 +341,7 @@ capabilities:
     binary_path: /usr/bin/glab
     binary: glab
     description: GitLab CLI (v1.133.0, official .deb via apt)
+    home: { state: ["~/.config/glab-cli"], personal: ["~/.config/glab-cli/config.yml"] }
 services:
   sshd:
     source: apt

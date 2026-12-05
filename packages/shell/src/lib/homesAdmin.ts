@@ -20,7 +20,7 @@ import * as core from '@aura/core';
 import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { failureResponse } from './appResponse.ts';
 import { json } from './approvals/service.ts';
-import { ownershipReport } from './identityReports.ts';
+import { homeImportMarkers, ownershipReport } from './identityReports.ts';
 import { systemModeState } from './systemMode.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
@@ -162,7 +162,7 @@ export async function postHomesImport(ctx: Ctx): Promise<Response> {
     }
     const r = core.importIntoAppHome({
       source, target: home.hostPath!, paths: paths as string[], owner: { uid: home.uid, gid: home.gid }, apply, confirmPersonal: includePersonal,
-      markers: core.loadHomeImportMarkers(),
+      markers: await homeImportMarkers(),
     });
     if (apply) {
       await auditOwner(actor as OwnerActor, core.HOME_AUDIT_ACTIONS.imported, {

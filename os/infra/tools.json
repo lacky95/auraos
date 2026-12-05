@@ -1,0 +1,9 @@
+{
+  "about": "D94 per-tool infrastructure definition data (owner D9, 2026-12-05): where a base tool keeps its OWN files in a home. The system layer the adapters render (os/infra/adapters) never writes into a home; these entries say which user file keeps winning over it (rendered into the managed files' headers), which user file the boot's install respects (os/boot.sh), where a tool caches what an unprivileged install reuses (core app-manager/unprivilegedInstall.ts), and which home files the home import suggests for an app granted the tool (`login`: the file may hold a login, so it is marked personal). Data, never code: a new tool changes this file. Read by os/infra/adapters/tools.mjs and core infra/osInfra.ts. Its home paths are a declared data exemption of the dep-check rule product-home-path (tools/dep-check.mjs DATA_EXEMPTIONS).",
+  "tools": {
+    "git": { "userConfig": "~/.gitconfig" },
+    "npm": { "userConfig": "~/.npmrc", "login": true },
+    "uv": { "userConfig": "~/.config/uv/uv.toml" },
+    "corepack": { "cache": "~/.cache/node/corepack" }
+  }
+}

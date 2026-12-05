@@ -24,7 +24,7 @@ import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import { buildImportReport, PERSONAL_NOTE } from '../dist/homes/importReport.js';
 import { loadHomeImportMarkers, parseHomeImportMarkers, HomeImportMarkersError } from '../dist/homes/importMarkers.js';
 
-const SHIPPED_MARKERS = new URL('../../../os/home-import/markers.json', import.meta.url).pathname;
+import { SHIPPED_MARKERS, shippedMarkers } from './home-import-fixtures.mjs';
 import { homePlan, planHomeTarget } from '../dist/homes/plan.js';
 import { HomeDeniedError } from '../dist/homes/types.js';
 
@@ -258,7 +258,18 @@ test('the ownership report flags nested rows and truncated walks', async () => {
 
 // ── the home import report (Q15) ────────────────────────────────────────────
 
-test('the import report: static table plus granted tools, personal credentials marked, nothing read', async () => {
+/** A data root with this installation's own app hints (`aura/home-import/apps.json`, owner D9: not shipped). */
+function installAppHints(apps = {
+  'io.lakner.improvementboard': ['.claude.json', '.claude', '.codex'],
+  'io.lakner.terminalx': ['.gitconfig', '.config/glab-cli'],
+}) {
+  const data = fresh('data');
+  mkdirSync(join(data, 'aura', 'home-import'), { recursive: true });
+  writeFileSync(join(data, 'aura', 'home-import', 'apps.json'), JSON.stringify({ apps }));
+  return data;
+}
+
+test('the import report: installation app hints plus granted tools, personal credentials marked, nothing read', async () => {
   const home = fresh('home');
   mkdirSync(join(home, '.claude'), { recursive: true });
   writeFileSync(join(home, '.claude', '.credentials.json'), '{"secret":"never read"}');
@@ -272,7 +283,7 @@ test('the import report: static table plus granted tools, personal credentials m
     { installationId: 'i-board', appId: 'io.lakner.improvementboard' },
     { installationId: 'i-x', appId: 'io.lakner.terminalx', tools: ['ssh', 'git'] },
     { installationId: 'i-n', appId: 'com.example.none' },
-  ], { now, markers: loadHomeImportMarkers({ AURA_HOME_IMPORT_MARKERS: SHIPPED_MARKERS }) });
+  ], { now, markers: shippedMarkers(installAppHints()) });
   const board = rep.installations.find((i) => i.appId === 'io.lakner.improvementboard');
   assert.deepEqual(board.candidates.map((c) => c.path), ['.claude', '.claude.json']);
   const claude = board.candidates.find((c) => c.path === '.claude');
@@ -292,7 +303,44 @@ test('import markers are data (audit #11, N1): validated; missing or invalid ref
   assert.throws(() => parseHomeImportMarkers({ personal: ['/abs'] }), HomeImportMarkersError);
   const m = parseHomeImportMarkers({ personal: ['.ssh'], tools: { ssh: ['.ssh'] } });
   assert.deepEqual([m.apps, m.tools, m.personal], [{}, { ssh: ['.ssh'] }, ['.ssh']]);
-  assert.ok(loadHomeImportMarkers({ AURA_HOME_IMPORT_MARKERS: SHIPPED_MARKERS }).personal.length > 0);
+  assert.ok(shippedMarkers().personal.length > 0);
+});
+
+// Owner D9: the shipped file names no tool and no installation; the tool definitions and the installation's own
+// file carry them. Regression: composing them loses no hint the old shipped table had (no weaker personal list).
+const PRE_D9_MARKERS = {
+  tools: { claude: ['.claude.json', '.claude'], codex: ['.codex'], gh: ['.config/gh'], glab: ['.config/glab-cli'], git: ['.gitconfig'], ssh: ['.ssh'], npm: ['.npmrc'] },
+  personal: ['.claude/.credentials.json', '.ssh', '.config/gh/hosts.yml', '.config/glab-cli/config.yml', '.npmrc', '.codex/auth.json'],
+};
+
+test('import markers (owner D9): the shipped file names no tool or app; composed from the definitions, no hint is lost', () => {
+  const file = JSON.parse(readFileSync(SHIPPED_MARKERS, 'utf8'));
+  assert.deepEqual(Object.keys(file).sort(), ['about', 'personal']);
+  const m = shippedMarkers();
+  for (const p of PRE_D9_MARKERS.personal) assert.ok(m.personal.includes(p), `personal ${p} kept`);
+  for (const [tool, paths] of Object.entries(PRE_D9_MARKERS.tools)) {
+    for (const p of paths) assert.ok(m.tools[tool]?.includes(p), `${tool}: ${p} kept`);
+  }
+  assert.deepEqual(m.apps, {}, 'no app ships in the product');
+});
+
+test('import markers (owner D9): tool sources are required; an invalid tool hint or installation file refuses', () => {
+  const env = { AURA_HOME_IMPORT_MARKERS: SHIPPED_MARKERS };
+  assert.throws(() => loadHomeImportMarkers(env, {}), HomeImportMarkersError, 'no tool sources: refuses instead of a shorter personal list');
+  assert.throws(() => loadHomeImportMarkers(env), HomeImportMarkersError);
+  assert.throws(() => loadHomeImportMarkers(env, { tools: [{ x: { personal: ['~/../etc/passwd'] } }] }), HomeImportMarkersError);
+  assert.throws(() => loadHomeImportMarkers(env, { tools: [{ x: { state: ['/abs'] } }] }), HomeImportMarkersError);
+  // A tool in two sources keeps both sources' hints.
+  const two = loadHomeImportMarkers(env, { tools: [{ t: { state: ['~/.t-a'] } }, { t: { state: ['~/.t-b'], personal: ['~/.t-b/key'] } }] });
+  assert.deepEqual([two.tools.t, two.personal.includes('.t-b/key')], [['.t-a', '.t-b'], true]);
+  const bad = fresh('data');
+  mkdirSync(join(bad, 'aura', 'home-import'), { recursive: true });
+  writeFileSync(join(bad, 'aura', 'home-import', 'apps.json'), JSON.stringify({ apps: { 'com.x': ['../escape'] } }));
+  assert.throws(() => shippedMarkers(bad), HomeImportMarkersError);
+  writeFileSync(join(bad, 'aura', 'home-import', 'apps.json'), '{not json');
+  assert.throws(() => shippedMarkers(bad), HomeImportMarkersError);
+  const ok = shippedMarkers(installAppHints({ 'com.example.app': ['.config/example'] }));
+  assert.deepEqual(ok.apps, { 'com.example.app': ['.config/example'] });
 });
 
 // ── the Home Resolver in report mode ────────────────────────────────────────

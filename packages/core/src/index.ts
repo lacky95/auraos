@@ -150,7 +150,7 @@ export { personalLinuxAccount } from './runtimes/spawn/identityArgs.js';
 // Phase 6 L: the release this process serves (Normal layout), and whether a path lies in a release tree (D80).
 export { runningRelease, inReleaseTree } from './runtimes/spawn/systemTreeArgs.js';
 export { type ImportReportInstallation, type ImportReport, buildImportReport } from './homes/importReport.js';
-export { HomeImportMarkersError, loadHomeImportMarkers } from './homes/importMarkers.js';
+export { HomeImportMarkersError, loadHomeImportMarkers, type HomeImportMarkers, type ToolHomeHints } from './homes/importMarkers.js';
 export { type HomePlanInstance, type HomePlanReport, homePlan } from './homes/plan.js';
 // Phase 6 K: the composition root. Loading the barrel hands every factory and collaborator in.
 export { bootSystem, getSystem, restartKernel, shutdownSystem, announceShutdown, compositionFromEnv, reidentifyData, SHUTDOWN_BUDGET_MS, SHUTDOWN_HOOKS_MS } from './system/bootstrap.js';
@@ -173,6 +173,7 @@ export * as releasePaths from './release/paths.js';
 export { latestSnapshotInto, type WritesHeldMarker } from './release/activate.js';
 export * from './infra/types.js';
 export { infraExecEnv } from './infra/propagate.js';
+export { infraToolHomeHints } from './infra/osInfra.js';
 // D94 IC-5..IC-7: the doctor and the D64 view.
 export { runInfraDoctor } from './infra/doctor.js';
 export { infraDownloadUrl, readInfraPolicy } from './infra/policy.js';

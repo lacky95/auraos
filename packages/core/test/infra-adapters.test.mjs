@@ -350,3 +350,45 @@ test('boot.sh (IC-5): the rendered env is exported for the install and the shell
   // Without a config: no env, and links of an earlier config go.
   assert.match(boot, /else\n\s+infra_links off\n\s+rm -f \/etc\/aura\/infra\nfi/);
 });
+
+// Owner D9 (D96 P3): a base tool's own home files are per-tool infrastructure definition data (os/infra/tools.json),
+// not code. The adapters, the boot and the kernel read the same data; an unknown or invalid entry never guesses.
+test('per-tool infra data: one table, validated; adapters name a user file only through it', async () => {
+  const T = await import(join(ROOT, 'os/infra/adapters/tools.mjs'));
+  assert.equal(T.toolHomePath('npm'), '~/.npmrc');
+  assert.equal(T.toolHomePath('git'), '~/.gitconfig');
+  assert.equal(T.toolHomePath('corepack', 'cache'), '~/.cache/node/corepack');
+  assert.throws(() => T.toolHomePath('no-such-tool'), /no userConfig for no-such-tool/);
+  assert.throws(() => T.toolHomePath('corepack'), /no userConfig/, 'a missing field is never guessed');
+  // The rendered headers still say which user file wins (byte-stable with the goldens above).
+  const out = A.renderInfra(cfgOf(CASES['http-index']), VIEW);
+  assert.match(out.files.npmrc, /~\/\.npmrc and a project \.npmrc win/);
+  assert.match(out.files['xdg/uv/uv.toml'], /~\/\.config\/uv\/uv\.toml and the project win/);
+  for (const src of ['git.mjs', 'npm.mjs', 'python.mjs']) {
+    assert.doesNotMatch(readFileSync(join(ROOT, 'os/infra/adapters', src), 'utf8'), /~\/\.[a-z]/, `${src} names no home path`);
+  }
+  // The kernel's reader: the same data, home-relative; invalid data refuses.
+  const K = await import('../dist/infra/osInfra.js');
+  const dir = join(ROOT, 'os/infra');
+  assert.equal(K.infraToolHomeRel('corepack', 'cache', dir), '.cache/node/corepack');
+  assert.equal(K.infraToolHomeRel('npm', 'cache', dir), null);
+  assert.deepEqual(K.infraToolHomeHints(dir).npm, { state: ['~/.npmrc'], personal: ['~/.npmrc'] });
+  assert.deepEqual(K.infraToolHomeHints(dir).git, { state: ['~/.gitconfig'], personal: [] });
+  const bad = tmp();
+  writeFileSync(join(bad, 'tools.json'), JSON.stringify({ tools: { x: { userConfig: '/etc/passwd' } } }));
+  assert.throws(() => K.readInfraTools(bad), (e) => e.code === 'infra-unavailable');
+  writeFileSync(join(bad, 'tools.json'), JSON.stringify({ tools: { x: { userConfig: '~/../escape' } } }));
+  assert.throws(() => K.readInfraTools(bad), (e) => e.code === 'infra-unavailable');
+  assert.throws(() => K.readInfraTools(null), (e) => e.code === 'infra-unavailable');
+});
+
+test('render.mjs tool-path: the boot asks the data where npm\'s user config is; unreadable data keeps the managed config', () => {
+  const r = spawnSync(process.execPath, [join(ROOT, 'os/infra/render.mjs'), 'tool-path', 'npm'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '.npmrc\n');
+  const u = spawnSync(process.execPath, [join(ROOT, 'os/infra/render.mjs'), 'tool-path', 'no-such-tool'], { encoding: 'utf8' });
+  assert.equal(u.status, 1);
+  const boot = readFileSync(join(ROOT, 'os/boot.sh'), 'utf8');
+  assert.match(boot, /_npm_user=\$\(node \/workspace\/os\/infra\/render\.mjs tool-path npm\) \|\| _npm_user=/);
+  assert.match(boot, /\{ \[ -z "\$_npm_user" \] \|\| \[ ! -f "\$HOME\/\$_npm_user" \]; \}; then INFRA_NPMRC=/, 'no answer: the managed npmrc, as without a user config');
+});

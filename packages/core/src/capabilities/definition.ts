@@ -38,6 +38,10 @@
  *   binary_path  may hold `*` inside a path segment (a platform directory such as
  *                `pkg-linux-*`): the first existing match is the binary, so one
  *                entry serves every architecture (`findBinaryPath`)
+ *   home         `{state, personal}`: the home paths (`~/…`) the tool keeps its
+ *                state in, and those that hold a login. Hints for the home
+ *                import (homes/importMarkers.ts, owner D9), never the boundary:
+ *                the import copies only what the owner selects and confirms
  *
  * Every write lands under CAPABILITY_WRITE_ROOTS; every name, path, URL and
  * digest is validated here, so a definition cannot carry an option, a shell
@@ -70,6 +74,13 @@ export interface CapabilityDefinition {
   aliases?: string[];
   package_root?: string;
   description?: string;
+  /** Home-import hints (`~/…`): where the tool keeps its state, and which of it holds a login. */
+  home?: CapabilityHomeHints;
+}
+
+export interface CapabilityHomeHints {
+  state?: string[];
+  personal?: string[];
 }
 
 export class CapabilityDefinitionError extends Error {
@@ -232,7 +243,14 @@ function step(name: string, i: number, raw: unknown): CapabilityStep {
   }
 }
 
+/** A home path of a hint (`~/` and a relative path inside the home: no `..`, no empty segment). */
+const HOME_HINT_RE = /^~\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
+function homeRel(name: string, where: string, v: unknown): string {
+  return str(name, where, v, HOME_HINT_RE, 256);
+}
+
 /** An optional list of at most `max` strings, each checked by `check`. */
+
 function list(name: string, where: string, v: unknown, max: number, check: (s: unknown, w: string) => string): string[] {
   if (!Array.isArray(v) || v.length > max) fail(name, `${where} must be a list of at most ${max}`);
   return (v as unknown[]).map((x, i) => check(x, `${where}[${i}]`));
@@ -244,7 +262,7 @@ function list(name: string, where: string, v: unknown, max: number, check: (s: u
  */
 export function parseCapabilityDefinition(name: string, raw: unknown): CapabilityDefinition {
   if (!CAPABILITY_NAME_RE.test(name)) fail(JSON.stringify(name), 'not a capability name');
-  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'package_root', 'aliases', 'description']);
+  const o = obj(name, 'definition', raw, ['source', 'binary', 'binary_path', 'package', 'steps', 'sidecars', 'package_root', 'aliases', 'description', 'home']);
   const source = o['source'];
   if (source !== 'builtin' && source !== 'apt' && source !== 'npm' && source !== 'steps') {
     fail(name, `source must be builtin, apt, npm or steps (got ${JSON.stringify(source)})`);
@@ -266,6 +284,14 @@ export function parseCapabilityDefinition(name: string, raw: unknown): Capabilit
   if (o['aliases'] !== undefined) {
     def.aliases = list(name, 'aliases', o['aliases'], 16, (x, w) => str(name, w, x, BINARY_RE, 64));
     if (def.aliases.includes(def.binary ?? name)) fail(name, 'aliases must not repeat the binary name');
+  }
+  if (o['home'] !== undefined) {
+    const h = obj(name, 'home', o['home'], ['state', 'personal']);
+    const home: CapabilityHomeHints = {};
+    for (const k of ['state', 'personal'] as const) {
+      if (h[k] !== undefined) home[k] = list(name, `home.${k}`, h[k], 16, (x, w) => homeRel(name, w, x));
+    }
+    def.home = home;
   }
   switch (def.source) {
     case 'apt':
@@ -325,6 +351,11 @@ function canonical(v: unknown): string {
 /** What an approval binds: the name and the exact validated definition. */
 export function capabilityDigest(name: string, def: CapabilityDefinition): string {
   return createHash('sha256').update(canonical({ name, definition: def })).digest('hex');
+}
+
+/** Each definition's home-import hints (`home`), by capability name: a source of homes/importMarkers.ts (owner D9). */
+export function capabilityHomeHints(registry: Readonly<Record<string, CapabilityDefinition>>): Record<string, CapabilityHomeHints> {
+  return Object.fromEntries(Object.entries(registry).flatMap(([name, d]) => (d.home ? [[name, d.home]] : [])));
 }
 
 /** The validated capabilities of a registry document (`capabilities:` of the YAML); one bad entry fails the whole file. */

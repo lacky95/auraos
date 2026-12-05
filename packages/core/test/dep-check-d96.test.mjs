@@ -91,3 +91,45 @@ test('D96 P8: --update writes UNREVIEWED, which fails a D96 rule until a reason 
   r = run(root);
   assert.deepEqual(d96(r.keys), [], 'reviewed D96 entries pass');
 });
+
+// Owner D9: the declared data exemptions (DATA_EXEMPTIONS) are narrow: one file, one rule, the exact terms.
+const DATA_FIXTURE = {
+  'packages/core/src/homes/types.ts': FIXTURE['packages/core/src/homes/types.ts'],
+  '.aura/capabilities.yaml': [
+    'capabilities:',
+    '  claude: { source: npm, package: "@anthropic-ai/claude-code", binary: claude, home: { state: ["~/.claude.json", "~/.claude"] } }',
+    '  codex: { source: npm, package: "@openai/codex", binary: codex, home: { state: ["~/.codex"] } }',
+    '  copilot: { source: npm, package: "@github/copilot", binary: copilot }',
+    '  ssh: { source: apt, package: openssh-client, home: { state: ["~/.ssh"] } }',
+    '  gh: { source: apt, package: gh, home: { state: ["~/.config/gh"] } }',
+    '  glab: { source: apt, package: glab, home: { state: ["~/.config/glab-cli"] } }',
+    '  odd: { source: apt, package: aider, home: { state: ["~/.vendorx"] } }',
+  ].join('\n') + '\n',
+  'os/infra/tools.json': JSON.stringify({ tools: { git: { userConfig: '~/.gitconfig' }, npm: { userConfig: '~/.npmrc' }, uv: { userConfig: '~/.config/uv/uv.toml' }, corepack: { cache: '~/.cache/node/corepack' } } }),
+  'os/other.json': JSON.stringify({ a: '~/.npmrc', b: 'claude' }),
+};
+
+test('D9 data exemptions: only the declared terms in the declared file; anything else there or elsewhere still counts', () => {
+  const got = d96(run(repo(DATA_FIXTURE)).keys);
+  assert.ok(!got.some((k) => /: \.aura\/capabilities\.yaml -> (anthropic|claude|codex|copilot|openai|~\/\.claude|~\/\.claude\.json|~\/\.codex|~\/\.ssh|~\/\.config\/gh|~\/\.config\/glab-cli)$/.test(k)), JSON.stringify(got));
+  assert.ok(!got.some((k) => k.startsWith('product-home-path: os/infra/tools.json')), JSON.stringify(got));
+  for (const k of [
+    'agent-agnostic: .aura/capabilities.yaml -> aider',
+    'product-home-path: .aura/capabilities.yaml -> ~/.vendorx',
+    'product-home-path: os/other.json -> ~/.npmrc',
+    'agent-agnostic: os/other.json -> claude',
+  ]) assert.ok(got.includes(k), `${k} in ${JSON.stringify(got)}`);
+});
+
+test('D9 data exemptions: a declared term the file no longer has is stale and fails (never baselined)', () => {
+  const root = repo({ ...DATA_FIXTURE, 'os/infra/tools.json': JSON.stringify({ tools: { git: { userConfig: '~/.gitconfig' } } }) });
+  const r = run(root);
+  assert.equal(r.status, 1);
+  for (const t of ['~/.npmrc', '~/.config/uv', '~/.cache/node']) {
+    assert.ok(r.keys.includes(`baseline-review: stale data exemption product-home-path: os/infra/tools.json -> ${t}`), JSON.stringify(r.keys));
+  }
+  assert.equal(run(root, '--update').status, 0);
+  const base = JSON.parse(readFileSync(join(root, 'tools', 'dep-baseline.json'), 'utf8'));
+  assert.ok(!Object.keys(base.entries).some((k) => k.startsWith('baseline-review:')), '--update never baselines it');
+  assert.ok(run(root).keys.some((k) => k.startsWith('baseline-review: stale data exemption')));
+});

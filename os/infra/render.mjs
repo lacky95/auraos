@@ -7,6 +7,8 @@
 // os/boot.sh runs it before `pnpm install` (and before the kernel exists).
 //
 //   node os/infra/render.mjs apply [--data /data] [--system-bundle FILE]
+//   node os/infra/render.mjs tool-path <tool> [userConfig|cache]   a tool's own home file (os/infra/tools.json),
+//                                                                   home-relative (no `~/`): os/boot.sh's check
 //
 // Files in a rendered dir:
 //   <adapter files>   npmrc, gitconfig, ca-bundle.pem, apt/…, xdg/…
@@ -18,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameS
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './config.mjs';
-import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra } from './adapters/index.mjs';
+import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra, toolHomePath } from './adapters/index.mjs';
 import { readSystemBundle } from './adapters/trust.mjs';
 import { infraDir, readStore } from './store.mjs';
 
@@ -113,7 +115,11 @@ export function main(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   const a = {};
   for (let i = 0; i < rest.length; i++) if (rest[i].startsWith('--')) a[rest[i].slice(2)] = rest[++i];
-  if (cmd !== 'apply') { process.stderr.write('usage: render.mjs apply [--data DIR] [--system-bundle FILE]\n'); return 64; }
+  if (cmd === 'tool-path' && rest[0]) {
+    try { process.stdout.write(`${toolHomePath(rest[0], rest[1] ?? 'userConfig').slice(2)}\n`); return 0; }
+    catch (e) { process.stderr.write(`infra: ${e.message}\n`); return 1; }
+  }
+  if (cmd !== 'apply') { process.stderr.write('usage: render.mjs apply [--data DIR] [--system-bundle FILE] | tool-path <tool> [userConfig|cache]\n'); return 64; }
   try {
     const sys = a['system-bundle'] ? readFileSync(a['system-bundle'], 'utf8') : undefined;
     const r = applyGenerated(infraDir(a.data), { systemBundle: sys });

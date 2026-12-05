@@ -16,6 +16,7 @@
 // builders only (infra_npmrc as a per-build user config, infra_npm_basic for
 // corepack); apps never get them (O4).
 import { computeNoProxy } from '../config.mjs';
+import { toolHomePath } from './tools.mjs';
 import { corporateCas } from './trust.mjs';
 
 export const name = 'npm';
@@ -25,7 +26,7 @@ export function render(cfg, view) {
   const p = cfg.network?.proxy;
   const corp = corporateCas(cfg, view.files);
   if (!r && !p && !corp) return {};
-  const lines = ['# AuraOS infrastructure configuration (D94): global layer, managed. ~/.npmrc and a project .npmrc win.'];
+  const lines = [`# AuraOS infrastructure configuration (D94): global layer, managed. ${toolHomePath('npm')} and a project .npmrc win.`];
   const env = { NPM_CONFIG_GLOBALCONFIG: `${view.root}/npmrc` };
   if (r) {
     lines.push(`registry=${r.url}`);

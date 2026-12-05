@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   CAPABILITY_REGISTRY_KEY, CapabilityDefinitionError, CapabilityRegistryStore, capabilityDigest,
-  findBinaryPath, parseCapabilityDefinition, parseCapabilityRegistry,
+  capabilityHomeHints, findBinaryPath, parseCapabilityDefinition, parseCapabilityRegistry,
 } from '../dist/index.js';
 
 const SHA = 'a'.repeat(64);
@@ -151,4 +151,17 @@ test('the owner\'s entries are sealed: a Valkey writer can neither add nor chang
   assert.equal((await store.put('mynano', def)).ok, true);
   assert.equal((await store.remove('mynano')).changed, true);
   assert.deepEqual(await store.list(), {});
+});
+
+test('owner D9: `home` hints are validated data (home paths only); capabilityHomeHints lists them by name', () => {
+  const def = parseCapabilityDefinition('acme', { source: 'apt', package: 'acme', binary: 'acme', home: { state: ['~/.acme'], personal: ['~/.acme/token'] } });
+  assert.deepEqual(def.home, { state: ['~/.acme'], personal: ['~/.acme/token'] });
+  for (const home of [
+    { state: ['/etc/passwd'] }, { state: ['~/../etc'] }, { personal: ['~/a/../../b'] }, { state: ['.acme'] },
+    { state: '~/.acme' }, { other: ['~/.acme'] }, { state: Array.from({ length: 17 }, (_, i) => `~/.a${i}`) },
+  ]) bad('acme', { source: 'apt', package: 'acme', binary: 'acme', home });
+  const reg = parseCapabilityRegistry(parseYaml(readFileSync(new URL('../../../.aura/capabilities.yaml', import.meta.url), 'utf8')));
+  const hints = capabilityHomeHints(reg);
+  assert.ok(Object.keys(hints).length > 0 && Object.keys(hints).every((n) => reg[n].home), 'only definitions with a home');
+  assert.deepEqual(hints.ssh, { state: ['~/.ssh'], personal: ['~/.ssh'] });
 });

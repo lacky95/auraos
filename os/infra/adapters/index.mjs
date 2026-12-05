@@ -25,6 +25,7 @@ import * as oci from './oci.mjs';
 import * as proxy from './proxy.mjs';
 import * as python from './python.mjs';
 import * as trust from './trust.mjs';
+export { TOOLS, toolHomePath } from './tools.mjs';
 
 export const ADAPTERS = Object.freeze([proxy, trust, node, npm, python, git, apt, oci, artifacts, mtls, endpoints]);
 export const INFRA_ROOT = '/etc/aura/infra';

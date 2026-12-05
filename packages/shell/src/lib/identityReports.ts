@@ -18,9 +18,10 @@
  *   privilegeReview()  per installation: runAs, app identity, last app start
  *                      and every "needs elevated privileges" reason (P5-3, A)
  */
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as core from '@aura/core';
+import { readReleaseRegistry, RELEASE_REGISTRY_PATH, resolveRegistry } from './capabilities.ts';
 import type { OwnershipRowSpec } from '@aura/core';
 
 const dataDir = (): string => process.env['AURA_DATA_DIR'] ?? '/data';
@@ -131,6 +132,24 @@ export async function homesPlan(): Promise<core.HomePlanReport> {
   return core.homePlan(dataDir(), rows);
 }
 
+/**
+ * The home import markers of this installation (owner D9): the shipped generic file, every tool definition's own
+ * hints (the release registry and the capabilities the owner added; the base tools' infra data) and the
+ * installation's app hints under /data. Fails closed (`HomeImportMarkersError`) when the release registry is
+ * missing: without it every tool's login hint would be lost.
+ */
+export async function homeImportMarkers(): Promise<core.HomeImportMarkers> {
+  if (!existsSync(RELEASE_REGISTRY_PATH)) {
+    throw new core.HomeImportMarkersError(`no release capability registry (${RELEASE_REGISTRY_PATH}): the import refuses rather than lose the tools' login hints`);
+  }
+  const registry = await resolveRegistry({ releaseRegistry: () => readReleaseRegistry(), store: core.getAuthServices().capabilityRegistry });
+  const definitions = Object.fromEntries(Object.values(registry).map((c) => [c.name, c.definition]));
+  let infra: Record<string, core.ToolHomeHints>;
+  try { infra = core.infraToolHomeHints(); }
+  catch (err) { throw new core.HomeImportMarkersError(`the base tools' home data: ${(err as Error).message}`); }
+  return core.loadHomeImportMarkers(process.env, { dataDir: dataDir(), tools: [core.capabilityHomeHints(definitions), infra] });
+}
+
 export async function importReport(): Promise<core.ImportReport> {
   const mgr = core.getAppManager();
   const installations: core.ImportReportInstallation[] = [];
@@ -139,7 +158,7 @@ export async function importReport(): Promise<core.ImportReport> {
     const installationId = (await installationOf(m.id))?.installationId ?? null;
     if (installationId) installations.push({ installationId, appId: m.id, tools: Array.isArray(m.tools) ? m.tools : [] });
   }
-  return core.buildImportReport(core.userHomeDir(dataDir()), installations, { markers: core.loadHomeImportMarkers() });
+  return core.buildImportReport(core.userHomeDir(dataDir()), installations, { markers: await homeImportMarkers() });
 }
 
 export interface IdentityCheck {

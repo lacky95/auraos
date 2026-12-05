@@ -1,18 +1,4 @@
 {
-  "about": "Home import markers (Q15; philosophy audit #10/#11, N1): data, not kernel code. `apps`: home paths a known app uses (this installation's apps; edit freely). `tools`: home paths a capability (tool) keeps its state in. `personal`: hints for paths that hold a login (prefix match): inside a selected directory an import leaves them out unless they are selected by their own path. Hints only: all Private Home content is personal, and an import copies only explicitly selected items the owner confirms (D96). Read by core homes/importMarkers.ts from AURA_HOME_IMPORT_MARKERS, /os/home-import/markers.json or /workspace/os/home-import/markers.json.",
-  "apps": {
-    "io.lakner.improvementboard": [".claude.json", ".claude", ".codex"],
-    "dev.box": [".config/code-server", ".local/share/code-server", ".config/gh", ".config/glab-cli", ".gitconfig"],
-    "io.lakner.terminalx": [".gitconfig", ".config/glab-cli"]
-  },
-  "tools": {
-    "claude": [".claude.json", ".claude"],
-    "codex": [".codex"],
-    "gh": [".config/gh"],
-    "glab": [".config/glab-cli"],
-    "git": [".gitconfig"],
-    "ssh": [".ssh"],
-    "npm": [".npmrc"]
-  },
-  "personal": [".claude/.credentials.json", ".ssh", ".config/gh/hosts.yml", ".config/glab-cli/config.yml", ".npmrc", ".codex/auth.json"]
+  "about": "Home import markers (Q15; philosophy audit #10/#11, N1; owner D9): data, not kernel code, and no tool or installation in it. The import hints are composed from three sources (core homes/importMarkers.ts): this file's generic `personal` hints (home paths that hold a login whatever wrote them, prefix match); the tool definitions, each naming its own home state and login paths (the capability registry's `home` field in .aura/capabilities.yaml, the base tools' os/infra/tools.json); and the installation's own app hints in <data>/aura/home-import/apps.json (`{\"apps\": {\"<appId>\": [\"<home-relative path>\", ...]}}`, edited by the installation, optional). Hints only: all Private Home content is personal, and an import copies only explicitly selected items the owner confirms (D96). Without a readable, valid file here, or with an invalid installation file, the report and the import refuse. Read from AURA_HOME_IMPORT_MARKERS, /os/home-import/markers.json or /workspace/os/home-import/markers.json.",
+  "personal": [".netrc"]
 }

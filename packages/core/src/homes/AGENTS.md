@@ -1,6 +1,6 @@
 # core/src/homes (Resource)
 
-**Responsibility:** the Home Resolver: which directory a process sees as its home, for every spawn, sidecar, jump and user session (`HomeResolver.ts`, rules as a pure function in `plan.ts`, shared with the report `aura admin homes plan`); the owner's explicit App Home operations (import, reset, delete: `appHomeAdmin.ts`) and the import report and markers (`importReport.ts`, `importMarkers.ts`, data in `os/home-import/markers.json`).
+**Responsibility:** the Home Resolver: which directory a process sees as its home, for every spawn, sidecar, jump and user session (`HomeResolver.ts`, rules as a pure function in `plan.ts`, shared with the report `aura admin homes plan`); the owner's explicit App Home operations (import, reset, delete: `appHomeAdmin.ts`) and the import report and markers (`importReport.ts`, `importMarkers.ts`; owner D9: composed from the generic `os/home-import/markers.json`, the tool definitions' `home` hints handed in, and the installation's `/data/aura/home-import/apps.json`; no tool or app named in code or the shipped file).
 
 ## Public contract
 `index.ts`: `kernelHomeResolver`, `homeRequirements`, `installationAppHomes`. `types.ts`: `HomeRequest`, `ResolvedHome`, `HomeResolver`, `HomeDeniedError` (reasons in `HomeDeniedReason`), `APP_HOME_PATH`.

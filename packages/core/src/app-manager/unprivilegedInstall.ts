@@ -27,6 +27,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { infraToolHomeRel } from '../infra/index.js';
 import { SCAFFOLD_INSTALL_ARGS } from '../scopes/index.js';
 
 /** nobody:nogroup. Owns nothing on the system besides what an install hands it. */
@@ -76,7 +77,11 @@ export function unprivilegedPnpm(toolsDir: string, env: NodeJS.ProcessEnv = proc
   const copy = join(toolsDir, `pnpm-${version}`);
   const entry = join(copy, 'bin', 'pnpm.mjs');
   if (existsSync(entry)) return entry;
-  const home = env['COREPACK_HOME'] ?? join(env['HOME'] ?? '/root', '.cache', 'node', 'corepack');
+  // Corepack's own cache in the home (tool data, os/infra/tools.json), unless COREPACK_HOME moves it.
+  let cache: string | null = null;
+  try { cache = infraToolHomeRel('corepack', 'cache'); } catch { /* no tool data: only COREPACK_HOME */ }
+  const home = env['COREPACK_HOME'] ?? (cache ? join(env['HOME'] ?? '/root', ...cache.split('/')) : null);
+  if (!home) return null;
   const source = join(home, 'v1', 'pnpm', version);
   if (!existsSync(join(source, 'bin', 'pnpm.mjs'))) return null;
   const staging = `${copy}.tmp-${process.pid}`;

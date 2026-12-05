@@ -24,7 +24,7 @@ import {
   importIntoAppHome, resetAppHome, deleteInstallationHomes, normalizeHomePath, AppHomeAdminError,
 } from '../dist/homes/appHomeAdmin.js';
 import { seedHomeAs } from '../dist/sessions/homeSeed.js';
-import { loadHomeImportMarkers } from '../dist/homes/importMarkers.js';
+import { shippedMarkers } from './home-import-fixtures.mjs';
 import { appOwnershipSpecs, applyAppOwnership } from '../dist/identity/appOwnership.js';
 import { buildOwnershipReport } from '../dist/identity/ownershipReport.js';
 import {
@@ -42,8 +42,8 @@ const PROOT = ProotRunner.prototype.capabilities.call({});
 /** What stream J declares once in-environment sessions exist. */
 const SESSIONS = { ...CONTAINER, sessionExec: true, privateHomeSession: true };
 const APP = { uid: 200001, gid: 200001 };
-/** The shipped import markers (os/home-import/markers.json, data: audit #11). */
-const MARKERS = loadHomeImportMarkers({ AURA_HOME_IMPORT_MARKERS: new URL('../../../os/home-import/markers.json', import.meta.url).pathname });
+/** The shipped import markers (data: audit #11): the generic file plus the tool definitions' hints (owner D9). */
+const MARKERS = shippedMarkers();
 const OWNER = { userId: 'default', role: 'owner' };
 const MEMBER = { userId: 'u-bob', role: 'member' };
 const USERS = { default: { uid: 1000, gid: 1000, homePath: '/home/lukas' }, 'u-bob': { uid: 100000, gid: 100000, homePath: '/home/bob' } };

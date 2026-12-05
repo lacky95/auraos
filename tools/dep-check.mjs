@@ -510,13 +510,37 @@ for (const f of files.values()) {
 // `.codex/auth.json` count like a bare name. The two name-free rules judge behaviour: what a file does with a home.
 const D96_PRODUCTS = new Set(['claude', 'codex', 'anthropic', 'openai', 'gemini', 'copilot', 'opencode', 'openclaw', 'aider', 'openhands']);
 Object.assign(RULES, {
-  'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96 §1): no product-specific agent knowledge in the code of the core distribution (the packages, the system apps apps/com.aura.*, os/, the image, install and registry files, the release gates; never tests or docs). Products are matched by word, so identifiers, env names and paths count (claudeHooks, GEMINI_API_KEY, .codex/auth.json). No directory exemption: moving product logic into another package, adapter or layer is no fix. Optional catalog data is baselined once, with its finding ID.',
+  'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96 §1): no product-specific agent knowledge in the code of the core distribution (the packages, the system apps apps/com.aura.*, os/, the image, install and registry files, the release gates; never tests or docs). Products are matched by word, so identifiers, env names and paths count (claudeHooks, GEMINI_API_KEY, .codex/auth.json). No directory exemption: moving product logic into another package, adapter or layer is no fix. Optional catalog data and per-tool definition data are declared data exemptions (DATA_EXEMPTIONS in tools/dep-check.mjs: one file, one rule, the exact terms; owner D9), never a directory.',
   'agent-agnostic-comment': 'The same product words in comments of the core distribution (D96 P2): a comment that explains a mechanism by one product hides product-driven behaviour. Baselined, and the count only goes down; write the generic contract instead.',
   'vendor-package': 'No agent vendor SDK or CLI package is a dependency of a distribution package or system app, and no image or install script installs one globally (`npm i -g`), D96 P1.',
-  'product-home-path': 'Name-free (D96 P3): distribution code never names a path inside a home other than the generic entries declared in core/src/homes/types.ts (GENERIC_HOME_ENTRIES): a tool\'s dot-dir, settings file or its sub-dir of .config/.local/share belongs to that tool, whatever its name.',
+  'product-home-path': 'Name-free (D96 P3): distribution code never names a path inside a home other than the generic entries declared in core/src/homes/types.ts (GENERIC_HOME_ENTRIES): a tool\'s dot-dir, settings file or its sub-dir of .config/.local/share belongs to that tool, whatever its name. The tool definitions\' own data files are declared data exemptions (DATA_EXEMPTIONS).',
   'home-via-resolver': 'Name-free (D96 P4): kernel and shell code reach a home only through the Home Resolver (core/src/homes, scopes/home.ts): no `aura/home` path, homedir(), $HOME or literal /home/aura of their own.',
 });
 const D96_RULES = new Set(['agent-agnostic', 'agent-agnostic-comment', 'vendor-package', 'product-home-path', 'home-via-resolver']);
+// Declared data exemptions (owner D9, 2026-12-05: "narrowly declare legitimate catalog/adapter data exemptions"),
+// rule configuration, not debt: one data file, one rule, the exact terms (the part after `->`). Any other term in
+// the file, the same term in any other file, and code or comments elsewhere still count; a term no longer found
+// fails the check (`stale-exemption`), so the list only names what is there. Never a directory, never code.
+//   - .aura/capabilities.yaml: the optional catalog entries (D96-1-08, owner D96 §5 / decision 4a) with the home
+//     each tool definition names for the home import (homes/importMarkers.ts);
+//   - os/infra/tools.json: the D94 per-tool infrastructure definition data (D96-7-06): where a base tool keeps its
+//     own files in a home.
+const DATA_EXEMPTIONS = new Map([
+  ['.aura/capabilities.yaml', new Map([
+    ['agent-agnostic', new Set(['anthropic', 'claude', 'codex', 'copilot', 'openai'])],
+    ['product-home-path', new Set(['~/.claude', '~/.claude.json', '~/.codex', '~/.config/gh', '~/.config/glab-cli', '~/.ssh'])],
+  ])],
+  ['os/infra/tools.json', new Map([
+    ['product-home-path', new Set(['~/.cache/node', '~/.config/uv', '~/.gitconfig', '~/.npmrc'])],
+  ])],
+]);
+const exemptionsUsed = new Set();
+/** Whether a D96 finding is a declared data exemption (and record that it was used). */
+const dataExempt = (rule, r, term) => {
+  if (!DATA_EXEMPTIONS.get(r)?.get(rule)?.has(term)) return false;
+  exemptionsUsed.add(`${rule}: ${r} -> ${term}`);
+  return true;
+};
 
 /** Lower-case words of a text: identifiers and paths split at case changes and separators. */
 function wordsOf(text) {
@@ -611,6 +635,7 @@ for (const repoRel of d96Files()) {
       for (const w of wordsOf(m[0])) {
         if (!D96_PRODUCTS.has(w) || seen.has(w)) continue;
         seen.add(w);
+        if (dataExempt(rule, r, w)) continue;
         add(rule, `${r} -> ${w}`, { from: r, line: lineAt(text, m.index), detail: `product '${w}' in ${rule === 'agent-agnostic' ? 'code' : 'a comment'} of the core distribution` });
       }
     }
@@ -624,6 +649,7 @@ for (const repoRel of d96Files()) {
     const top = seg.slice(0, seg[0] === '.config' || seg[0] === '.cache' ? 2 : seg[0] === '.local' ? 3 : 1).join('/');
     if (homeSeen.has(top)) continue;
     homeSeen.add(top);
+    if (dataExempt('product-home-path', r, `~/${top}`)) continue;
     add('product-home-path', `${r} -> ~/${top}`, { from: r, line: lineAt(code, m.index), detail: `names ~/${p}, which belongs to the tool that made it (GENERIC_HOME_ENTRIES)` });
   }
   // home-via-resolver (name-free).
@@ -632,6 +658,15 @@ for (const repoRel of d96Files()) {
       const m = code.match(re);
       if (m) add('home-via-resolver', `${r} -> ${what}`, { from: r, line: lineAt(code, code.search(re)), detail: `computes a home (${what}) without the Home Resolver` });
     }
+  }
+}
+
+// A declared data exemption whose file is there but no longer has the term is stale: the declaration goes with it.
+for (const [file, rules] of DATA_EXEMPTIONS) {
+  if (!existsSync(join(ROOT, file))) continue;
+  for (const [rule, terms] of rules) for (const term of terms) {
+    if (exemptionsUsed.has(`${rule}: ${file} -> ${term}`)) continue;
+    add('baseline-review', `stale data exemption ${rule}: ${file} -> ${term}`, { from: file, line: 1, detail: 'a declared data exemption (DATA_EXEMPTIONS) matches nothing any more: remove it' });
   }
 }
 
@@ -848,13 +883,14 @@ const reviewProblems = flag('update') ? [] : Object.entries(known)
 const unreviewedOther = flag('update') ? [] : Object.entries(known)
   .filter(([k, why]) => !D96_RULES.has(k.split(':')[0]) && String(why).startsWith(UNREVIEWED)).map(([k]) => k);
 for (const p of reviewProblems) violations.set(`baseline-review: ${p}`, { rule: 'baseline-review', from: 'tools/dep-baseline.json', line: 1, detail: 'write the reason with the finding ID; a new D96 exception needs the owner\'s approval' });
-const fresh = flag('update') ? [] : [...violations.keys()].filter((k) => !(k in known)).sort();
+const neverBaselined = (k) => k.startsWith('baseline-review: ');
+const fresh = flag('update') ? [] : [...violations.keys()].filter((k) => !(k in known) || neverBaselined(k)).sort();
 const paid = flag('update') ? [] : Object.keys(known).filter((k) => !violations.has(k)).sort();
 const debt = [...violations.keys()].filter((k) => flag('update') || k in known);
 
 if (flag('update')) {
   const entries = {};
-  for (const k of [...violations.keys()].sort()) {
+  for (const k of [...violations.keys()].filter((x) => !neverBaselined(x)).sort()) {
     entries[k] = known[k] ?? `${UNREVIEWED}: written by --update; a reviewer writes why it stays and its owner${D96_RULES.has(k.split(':')[0]) ? ' (D96: cite the finding ID, D96-<category>-<nn>; a new D96 entry needs the owner\'s approval)' : ''}`;
   }
   const sha = spawnSync('git', ['-C', ROOT, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout?.trim();
