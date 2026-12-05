@@ -54,7 +54,8 @@ export const ACCESS_REASON_TEXT = {
   'fresh-auth-required': { why: 'The change needs the owner\'s fresh approval (the password, now).', fix: 'As for `approval-required`; the owner approves in the desktop.', who: 'owner' },
   'https-required': { why: 'Signing in over plain HTTP is refused on a public deployment.', fix: 'Open AuraOS over HTTPS.', who: 'owner' },
   'operator-required': { why: 'Over plain HTTP this approval is the host operator\'s (security option `fresh-auth-require-https`).', fix: 'Open AuraOS over HTTPS, or approve on the host: `aura approve <approval id>`.', who: 'owner' },
-  'policy-error': { why: 'AuraOS could not decide the request, so it refused it (fails closed).', fix: 'Retry; if it persists, the owner checks `aura status` and the shell log.', who: 'owner' },
+  'not-delegable': { why: 'The caller is an app acting through another app\'s interface grant (D112), and this operation is not one such a call may reach: the answer never says which check failed.', fix: 'Call it as your own app, with your own declared permissions; a grant reaches only the provider\'s granted interface.', who: 'nobody' },
+  'policy-error': { why:'AuraOS could not decide the request, so it refused it (fails closed).', fix: 'Retry; if it persists, the owner checks `aura status` and the shell log.', who: 'owner' },
 };
 
 /** The `error` codes of the access layer's answers (refusalText.ts `refusalBody`). */
@@ -159,10 +160,12 @@ export const PERMISSION_NOTES = {
 
 /** The grant families of core auth/GrantStore.ts (every `export const *_PERMISSION_RE`), by their names as people write them. */
 export const GRANT_FAMILIES = {
+  CONTEXT_KEY_GRANT_PERMISSION_RE: 'context.key:<KEY>, context.key:<PREFIX>_*',
   CONTEXT_READ_PERMISSION_RE: 'context.read:<KEY>',
   CREDENTIAL_READ_PERMISSION_RE: 'credential.read:<NAME>',
   HOME_PRIVATE_PERMISSION_RE: 'home.private, home.private.sidecar:<name>',
   HOME_INHERIT_SIDECAR_PERMISSION_RE: 'home.inherit.sidecar:<template>',
+  INTERFACE_USE_PERMISSION_RE: 'interface.use:<provider>/<interface>',
   KV_OS_WRITE_PERMISSION_RE: 'system.kv.os.<topic>.write',
   USER_APP_PERMISSION_RE: 'app.use:<installationId>, app.jump:<installationId>',
 };

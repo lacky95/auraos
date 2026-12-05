@@ -5,8 +5,7 @@
 //     fakes()                  fresh ports per case: { dataDir (an empty temp dir),
 //                                users: Map userId → { uid, gid } (the identity port),
 //                                jumpGrants: Set "<userId>:<installationId>" (the app.jump port),
-//                                chowns: [] (what the resolver chowned), caps(over) → RuntimeCapabilities,
-//                                jumpAsks: [] }
+//                                caps(over) → RuntimeCapabilities, jumpAsks: [] }
 //     factory(ports, { create })  { resolver: HomeResolver, requirements(req) → HomeRequirements }
 //
 // Contract: one function decides `/home/aura` per execution context
@@ -21,18 +20,23 @@
 // `<data>/aura/home` only. Events: none.
 //
 // Seam note: the filesystem is not a port today (node:fs inside the
-// resolver); the suite gives it an empty temp directory and a fake chown.
+// resolver); the suite gives it an empty temp directory and reads ownership
+// back from it. There is no chown seam (removed in 224ab425: a new home is
+// fchowned through its own descriptor), so the suite runs as root, like
+// phase5-homes and the check container.
 
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync, chmodSync, existsSync, readlinkSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync, chmodSync, chownSync, existsSync, readlinkSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { assertPlain, caseFactory, failure, isolationGuard } from '../harness.mjs';
 
 const INST = 'inst-notes-1';
 const APP_ID = { uid: 200_001, gid: 200_001 };
+const OTHER_ID = { uid: 200_002, gid: 200_002 };
 const OWNER = { userId: 'default', role: 'owner' };
 const MEMBER = { userId: 'alice', role: 'member' };
 const mode = (p) => lstatSync(p).mode & 0o777;
+const owner = (p) => { const s = lstatSync(p); return [s.uid, s.gid]; };
 
 export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
   const guard = isolationGuard('homes');
@@ -70,7 +74,8 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     assert.ok(lstatSync(home.hostPath).isDirectory());
     assert.equal(mode(home.hostPath), 0o700);
     assert.deepEqual(readdirSync(home.hostPath), [], 'created empty');
-    assert.deepEqual(ports.chowns, [[home.hostPath, APP_ID.uid, APP_ID.gid]]);
+    assert.deepEqual(owner(home.hostPath), [APP_ID.uid, APP_ID.gid], 'owned by the app identity');
+    assert.deepEqual(owner(join(ports.dataDir, 'aura/apphomes', INST)), [process.geteuid(), process.getegid()], 'parents stay the kernel\'s');
     assert.equal(mode(join(ports.dataDir, 'aura/apphomes', INST)), 0o711);
     assert.equal(mode(join(ports.dataDir, 'aura/apphomes')), 0o711);
     const side = await resolver.resolve(app(ports, { executionContext: 'sidecar' }));
@@ -163,7 +168,6 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     const { resolver, ports } = setup();
     const home = await resolver.resolve({ installationId: INST, environmentScope: 'global', executionContext: 'jump', jumpHomeMode: 'ephemeral', runtime: ports.caps(), appIdentity: APP_ID, principal: MEMBER });
     assert.deepEqual(home, { kind: 'ephemeral', hostPath: null, volumeSubpath: null, logicalPath: '/home/alice', uid: 100_000, gid: 100_000, mode: 0o700 });
-    assert.deepEqual(ports.chowns, []);
     assert.equal(existsSync(join(ports.dataDir, 'aura')), false);
   });
 
@@ -173,7 +177,6 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     ports.users.delete('alice');
     await denied(() => resolver.resolve({ installationId: INST, environmentScope: 'global', executionContext: 'user-environment', runtime: ports.caps(), appIdentity: null, principal: MEMBER, userId: 'alice' }),
       'identity-unresolved');
-    assert.deepEqual(ports.chowns, []);
     assert.equal(existsSync(join(ports.dataDir, 'aura/apphomes', INST)), false);
   });
 
@@ -191,16 +194,20 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     await denied(() => resolver.resolve(app(ports, { environmentScope: 'user', userId: 'alice' })), 'home-unsafe');
     symlinkSync(outside, join(ports.dataDir, 'aura/apphomes', 'inst-2'));
     await denied(() => resolver.resolve(app(ports, { installationId: 'inst-2' })), 'home-unsafe');
-    assert.deepEqual(ports.chowns, []);
+    assert.deepEqual(owner(outside), [process.geteuid(), process.getegid()], 'never chowned through a link');
+    assert.deepEqual(readdirSync(outside), [], 'nothing created through a link');
   });
 
   contractCase('idempotent', 'idempotent: resolving again gives the same home; an existing home is never chowned or chmodded', async () => {
     const { resolver, ports } = setup();
     const first = await resolver.resolve(app(ports));
+    assert.deepEqual(owner(first.hostPath), [APP_ID.uid, APP_ID.gid], 'chowned at creation');
+    // Another owner and mode than the resolver would give: a second resolve must leave both.
     chmodSync(first.hostPath, 0o750);
+    chownSync(first.hostPath, OTHER_ID.uid, OTHER_ID.gid);
     const again = await resolver.resolve(app(ports));
     assert.deepEqual(again, first);
-    assert.equal(ports.chowns.length, 1, 'chowned once, at creation');
+    assert.deepEqual(owner(first.hostPath), [OTHER_ID.uid, OTHER_ID.gid], 'an existing home is never chowned');
     assert.equal(mode(first.hostPath), 0o750, 'an existing home is checked, never changed');
   });
 
@@ -209,7 +216,7 @@ export function runHomesContract(factory, fakes, { gaps = {} } = {}) {
     const { resolver: creating } = factory(ports, {});
     const home = await resolver.resolve(app(ports));
     assert.equal(existsSync(home.hostPath), false);
-    assert.deepEqual(ports.chowns, []);
+    assert.equal(existsSync(join(ports.dataDir, 'aura')), false, 'not even a parent');
     await denied(() => resolver.resolve(app(ports, { installationId: null })), 'installation-unresolved');
     assert.deepEqual(await creating.resolve(app(ports)), home);
   });
