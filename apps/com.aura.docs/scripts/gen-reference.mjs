@@ -31,6 +31,7 @@ const SRC = {
   manifest: 'packages/core/src/types/manifest.ts',
   enforced: 'packages/core/src/permissions/PermissionManager.ts',
   grants: 'packages/core/src/auth/GrantStore.ts',
+  privileged: 'packages/core/src/auth/privileged.ts',
   cliClient: 'packages/aura-cli/src/lib/client.ts',
   cliInvocation: 'packages/aura-cli/src/lib/invocation.ts',
   cliApproval: 'packages/aura-cli/src/lib/approval.ts',
@@ -223,7 +224,7 @@ export function readPermissionTables() {
   const reserved = stringArray(manifest, 'RESERVED_PERMISSION_NAMESPACES').map((s) => s.value);
   const enforced = new Set(stringArray(read(SRC.enforced), 'ENFORCED_PERMISSIONS').map((s) => s.value));
   const grants = read(SRC.grants);
-  const privileged = new Set(stringArray(grants, 'PRIVILEGED_PERMISSIONS').map((s) => s.value));
+  const privileged = new Set(stringArray(read(SRC.privileged), 'PRIVILEGED_PERMISSIONS').map((s) => s.value));
   const aliases = stringRecord(grants, 'LEGACY_PERMISSION_ALIASES');
   const familyNames = [...grants.matchAll(/^export const ([A-Z_]+_PERMISSION_RE)\b/gm)].map((m) => m[1]);
   sameSet('GrantStore *_PERMISSION_RE', familyNames, GRANT_FAMILIES);
