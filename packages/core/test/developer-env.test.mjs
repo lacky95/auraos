@@ -45,7 +45,7 @@ function run(args, { bin = fakeDocker() } = {}) {
   return { ...r, out: r.stdout + r.stderr };
 }
 const envOf = (dir) => readFileSync(join(dir, '.env'), 'utf8');
-const values = (dir) => Object.fromEntries(envOf(dir).split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)));
+const values = (dir) => Object.fromEntries(envOf(dir).split('\n').filter((l) => /^[A-Z][A-Z0-9_]*=/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)));
 
 test('record: an install from before keeps exactly what its running shell has (all interfaces on IPv4 and IPv6, PRoot on), logged', () => {
   const dir = tmp();
