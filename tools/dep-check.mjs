@@ -837,14 +837,23 @@ const known = baseline.entries ?? {};
 // UNREVIEWED for every new entry, which fails here for a D96 rule until a reviewer writes the reason (and the owner
 // approved the exception); for the other rules it is a warning.
 Object.assign(RULES, {
-  'baseline-review': 'Baseline discipline (D96 P8): a baselined violation of a D96 rule (agent-agnostic, agent-agnostic-comment, vendor-package, product-home-path, home-via-resolver) cites its D96 finding ID (D96-<category>-<nn>) and is not UNREVIEWED. `--update` writes UNREVIEWED for every new entry; a reviewer replaces it, and a new D96 entry needs the owner\'s approval. Never baselinable.',
+  'baseline-review': 'Baseline discipline (D96 P8): a baselined violation of a D96 rule (agent-agnostic, agent-agnostic-comment, vendor-package, product-home-path, home-via-resolver) cites its D96 finding ID (D96-<category>-<nn>), is not UNREVIEWED and does not say the owner\'s approval is pending (ARCH-REVIEW S8: a pending exception is not an approved one). `--update` writes UNREVIEWED for every new entry; a reviewer replaces it, and a new D96 entry needs the owner\'s approval. Never baselinable.',
 });
 const UNREVIEWED = 'UNREVIEWED';
 const D96_FINDING = /\bD96-\d+-\d{2}\b/;
+// ARCH-REVIEW S8 (D9 A): a reason that says the owner's approval is still pending is not an approved exception.
+const APPROVAL_PENDING = /\bapproval\s+(?:is\s+)?(?:still\s+)?pending\b|\bpending\s+(?:owner\s+)?approval\b|\bnot\s+(?:yet\s+)?approved\b/i;
+const reviewProblem = (why) => {
+  const s = String(why);
+  if (s.startsWith(UNREVIEWED)) return 'unreviewed';
+  if (!D96_FINDING.test(s)) return 'no D96 finding ID in its reason';
+  if (APPROVAL_PENDING.test(s)) return 'owner approval pending';
+  return null;
+};
 const reviewProblems = flag('update') ? [] : Object.entries(known)
   .filter(([k]) => D96_RULES.has(k.split(':')[0]))
-  .filter(([, why]) => String(why).startsWith(UNREVIEWED) || !D96_FINDING.test(String(why)))
-  .map(([k, why]) => `${k} (${String(why).startsWith(UNREVIEWED) ? 'unreviewed' : 'no D96 finding ID in its reason'})`);
+  .filter(([, why]) => reviewProblem(why) !== null)
+  .map(([k, why]) => `${k} (${reviewProblem(why)})`);
 const unreviewedOther = flag('update') ? [] : Object.entries(known)
   .filter(([k, why]) => !D96_RULES.has(k.split(':')[0]) && String(why).startsWith(UNREVIEWED)).map(([k]) => k);
 for (const p of reviewProblems) violations.set(`baseline-review: ${p}`, { rule: 'baseline-review', from: 'tools/dep-baseline.json', line: 1, detail: 'write the reason with the finding ID; a new D96 exception needs the owner\'s approval' });

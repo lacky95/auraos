@@ -91,3 +91,24 @@ test('D96 P8: --update writes UNREVIEWED, which fails a D96 rule until a reason 
   r = run(root);
   assert.deepEqual(d96(r.keys), [], 'reviewed D96 entries pass');
 });
+
+test('ARCH-REVIEW S8 (D9 A): a D96 entry whose reason says the owner\'s approval is pending fails baseline-review', () => {
+  const root = repo(FIXTURE);
+  assert.equal(run(root, '--update').status, 0);
+  const base = JSON.parse(readFileSync(join(root, 'tools', 'dep-baseline.json'), 'utf8'));
+  const k = 'agent-agnostic: core/src/hooks.ts -> claude';
+  const write = () => writeFileSync(join(root, 'tools', 'dep-baseline.json'), JSON.stringify(base));
+  for (const pending of ['D96-7-06 (P3): kept for now. New D96 baseline: owner approval pending.',
+    'D96-7-06: Approval pending', 'D96-7-06: pending owner approval', 'D96-7-06: not yet approved by the owner']) {
+    for (const key of Object.keys(base.entries)) base.entries[key] = 'D96-7-01: test fixture, owner approved (D96 decision 4a)';
+    base.entries[k] = pending;
+    write();
+    const r = run(root);
+    assert.equal(r.status, 1, pending);
+    assert.deepEqual(d96(r.keys).filter((x) => x.startsWith('baseline-review:')), [`baseline-review: ${k} (owner approval pending)`], pending);
+  }
+  // An approved reason passes; a rule outside D96 is not held to it.
+  base.entries[k] = 'D96-7-06: owner approved as a declared exception (D96 decision 4a, 2026-12-05)';
+  write();
+  assert.deepEqual(d96(run(root).keys), []);
+});
