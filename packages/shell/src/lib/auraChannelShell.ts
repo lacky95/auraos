@@ -27,8 +27,8 @@ import {
   isSystemHostFrame,
 } from './appFrame.ts';
 
-const SETTINGS_APP_ID = 'com.aura.settings';
-const CONSOLE_APP_ID = 'com.aura.console';
+// The system app ids: the shell's one dependency-free list (equal to the kernel's, test/session-hosts.test.ts).
+import { CONSOLE_APP_ID, SETTINGS_APP_ID } from '../../server/session-hosts.mjs';
 const MAX_FRAME_DEPTH = 20;
 
 /** A frame the shell made, as the checks see it. */

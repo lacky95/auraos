@@ -18,7 +18,7 @@ The principles are in the root `AGENTS.md`. This package holds two layers outsid
   - hold lifecycle logic.
 
   **Existing debt, don't extend it:**
-  - `api/os/lock.ts` and `unlock.ts` write `os:lockscreen` and emit `kv:changed`;
+  - the lock overlay's `os:lockscreen` stamps and `kv:changed` are written by one shell module, `lib/lockscreen.ts` (the lock/unlock routes call it, D9 S2);
   - `lib/appRestart.ts` emits `app:restart*`.
   (The PRoot respawn left `lib/desktopSession.ts` in 5b RS: the kernel does it; the desktop maps windows only.)
 - **The kernel boots eagerly in core `bootSystem()`** (Phase 6 K): `server.mjs` imports the build's `aura-boot.mjs` (`src/lib/bootHooks.ts`), `astro dev` the same file from the `aura-boot` plugin. The middleware only waits for readiness (503 `starting`). New boot work is a hook in `lib/bootHooks.ts` (`layer: 'server'` always, `'webshell'` only in the `desktop` composition), never a middleware step.

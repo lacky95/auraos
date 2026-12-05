@@ -23,3 +23,15 @@ test('the shell\'s system app ids equal the kernel\'s', () => {
     assert.equal(shell.isInstanceIdOf(id, app), kernel.isInstanceIdOf(id, app), id);
   }
 });
+
+test('D9 A (ARCH-REVIEW beta list): the approval block rule and the channel checks name Settings and the Console through the one list, no copy', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const f of ['../src/lib/approvals/service.ts', '../src/lib/auraChannelShell.ts']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.ok(!/'com\.aura\.(settings|console)'/.test(src), `${f} spells a system app id itself`);
+    assert.match(src, /from '(\.\.\/)+server\/session-hosts\.mjs'/, f);
+  }
+  const { blockableApp } = await import('../src/lib/approvals/service.ts');
+  assert.equal(blockableApp({ kind: 'instance', appId: shell.SETTINGS_APP_ID, instanceId: `${shell.SETTINGS_APP_ID}-1` }), null, 'Settings is never blockable');
+  assert.equal(blockableApp({ kind: 'instance', appId: 'com.example.notes', instanceId: 'com.example.notes-1' }), 'com.example.notes');
+});
