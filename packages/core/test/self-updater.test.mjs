@@ -102,7 +102,7 @@ test('upgrade floor (Developer mode): the updater script checks what it fetched,
   const merge = src.indexOf('g merge --ff-only FETCH_HEAD');
   assert.ok(fetch > 0 && check > fetch && merge > check, 'fetch → floor check → merge');
   assert.match(src.slice(check, merge), /fail "min-from: \$FLOOR_MSG"/);
-  assert.match(src, /if \(pre\.floor\) return \{ ok: false, reason: pre\.floor\.message, code: pre\.floor\.code \}/);
+  assert.ok(/if \(pre\.floor\)\s*return \{\s*ok: false,\s*reason: pre\.floor\.message,\s*code: pre\.floor\.code\s*\}/.test(src), 'start() refuses with the floor code');
 });
 
 test('upgrade floor CLI (check-env): exit 0 ok, 3 refused with one JSON line', () => {
