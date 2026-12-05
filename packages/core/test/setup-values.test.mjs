@@ -99,7 +99,7 @@ test('sidecarSetupValues: effective service env; literals, secret references, in
 const services = (env) => [{ name: 'web', image: 'a:1', command: [], volumes: [], env }];
 const ctx = (env, setupEnv) => ({
   appId: APP, instanceId: INST, manifest: { services: services(env), tools: [] }, can: () => false,
-  appDataSubpath: 'x', appDataVolume: 'v', legacyVolumeExists: () => false, ...(setupEnv ? { setupEnv } : {}),
+  appDataSubpath: 'x', appDataVolume: 'v', legacyVolume: () => null, ...(setupEnv ? { setupEnv } : {}),
 });
 const REFS = { MODE: { fromSetup: 'auth', map: { native: 'True', aura: 'False' } }, KEY: { fromSecret: 'sessionKey' }, PLAIN: 'x' };
 

@@ -15,9 +15,13 @@
  * migration's legacy cleanup (A4).
  */
 import { execFileSync } from 'node:child_process';
-import { OWNERSHIP_KEYS, SYSTEM_ID_PATTERN } from '../ownership.js';
+import { OWNERSHIP_KEYS, OWNERSHIP_MANAGER, SYSTEM_ID_PATTERN } from '../ownership.js';
 import { RuntimeOwnershipError } from '../types.js';
+import { LEGACY_SHELL_NAME, SHELL_ALIAS, isShellHostname } from './names.js';
 import { createContainerResolver, dockerOwnershipEngine, type EngineResource, type OwnershipDockerCli, type OwnershipEngine } from './ownership.js';
+
+/** The shell's logical name and hostname test for host tools and the CLI (`@aura/core/runtime-master`; names.ts). */
+export { SHELL_ALIAS, isShellHostname };
 
 export interface MasterTarget {
   /** The exact engine id (64 hex). Every later docker call uses it, never a name. */
@@ -41,7 +45,28 @@ export interface ResolveMasterOptions {
 }
 
 /** The pre-D121 master's fixed name (legacy path only). */
-export const LEGACY_MASTER_NAME = 'aura-shell';
+export const LEGACY_MASTER_NAME = LEGACY_SHELL_NAME;
+
+/**
+ * Bash for host scripts that replace the master (the self-updater's Developer ↔ Normal switch, C11):
+ * `remove_master <handle> <systemId>` removes the master container only when it verifies, at that moment, as the
+ * shell of installation `<systemId>` (D-11: system-id, managed-by, kind `shell`), by its exact id. Anything else
+ * (foreign, unlabelled, another kind, no systemId given) is left as it is and the function fails (exit 1, the reason
+ * on stderr); no such container is success (nothing to remove). The script never decides ownership by a name.
+ */
+export function masterRemoveScript(): string {
+  const fmt = `{{.Id}}|{{index .Config.Labels "${OWNERSHIP_KEYS.systemId}"}}|{{index .Config.Labels "${OWNERSHIP_KEYS.managedBy}"}}|{{index .Config.Labels "${OWNERSHIP_KEYS.kind}"}}`;
+  return `remove_master() {
+  local ref="$1" sid="$2" row id rsid mgr kind
+  row=$(docker inspect --type container --format '${fmt}' "$ref" 2>/dev/null) || return 0
+  IFS='|' read -r id rsid mgr kind <<<"$row"
+  if [ -z "$sid" ] || [ -z "$id" ] || [ "$rsid" != "$sid" ] || [ "$mgr" != "${OWNERSHIP_MANAGER}" ] || [ "$kind" != shell ]; then
+    echo "remove_master: $ref is not this installation's shell (system-id '$rsid', kind '$kind'); not removed" >&2
+    return 1
+  fi
+  docker rm -f "$id" >/dev/null 2>&1 || true
+}`;
+}
 
 const readOnlyDocker: OwnershipDockerCli = (args) => execFileSync('docker', args, {
   encoding: 'utf-8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,

@@ -50,7 +50,7 @@
 import { artifactUrl } from '../infra/index.js';
 import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { containerInfraArgs } from '../runtimes/index.js';
+import { LEGACY_SHELL_NAME, SHELL_ALIAS, containerInfraArgs, masterRemoveScript, updaterContainerName } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { localSystemId } from '../system/systemIdentity.js';
 import { execFileSync, spawn } from 'node:child_process';
@@ -262,18 +262,15 @@ const shq = (w: string): string => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.repla
 export const developerAheadMessage = (ahead: number, branch: string): string =>
   `Developer Mode: ${ahead} local commit(s) are not on ${branch}; the owner manages git (push or move them, then update). The updater only fast-forwards.`;
 
-const UPDATER_NAME = 'aura-updater';
 /** A docker container name the scripts may embed (the shell's own, from docker inspect). */
 const SHELL_CONTAINER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-/** The scripts' docker handle of the shell: the probed name, the legacy `aura-shell` when none is given; never an unchecked string. */
+/** The scripts' docker handle of the shell: the probed name, the legacy (pre-D121) name when none is given; never an unchecked string. */
 function shellHandle(name: string | undefined): string {
-  const n = name ?? 'aura-shell';
+  const n = name ?? LEGACY_SHELL_NAME;
   if (!SHELL_CONTAINER.test(n)) throw new Error(`not a shell container name: ${JSON.stringify(n)}`);
   return n;
 }
 
-/** The shell's DNS alias on the installation network (compose `aliases: [aura-shell]`): the scripts' HEALTH/SHELL_URL host. */
-const SHELL_ALIAS = 'aura-shell';
 
 /**
  * The network the updater joins: the one on which the shell answers as `aura-shell`, so the scripts' health probe
@@ -396,7 +393,7 @@ export class SelfUpdater {
     const startedMs = Date.parse(job.startedAt);
     if (Number.isFinite(startedMs) && Date.now() - startedMs < 90_000) return job;
     try {
-      const out = execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', `${UPDATER_NAME}-${job.id}`],
+      const out = execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', updaterContainerName(job.id)],
         { stdio: ['ignore', 'pipe', 'ignore'], timeout: 8_000, encoding: 'utf-8' }).trim();
       if (out === 'true') return job;   // still working
     } catch { /* container gone → fall through and close the job out */ }
@@ -650,7 +647,7 @@ export class SelfUpdater {
       workDir: probed.workDir,
       shellContainer: probed.container,
     });
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    const launched = this.launch(updaterContainerName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -710,7 +707,7 @@ export class SelfUpdater {
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    const launched = this.launch(updaterContainerName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -759,11 +756,11 @@ export class SelfUpdater {
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode: 'to-normal',
       from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container, confirmInsecure: '',
-      dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
+      systemId: this.ownSystemId(), dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
       sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
       ...(opts.infra ? { infra: opts.infra } : {}),
     });
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    const launched = this.launch(updaterContainerName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -813,6 +810,11 @@ export class SelfUpdater {
     return launched.ok ? { ok: true, jobId } : launched;
   }
 
+  /** This installation's systemId, or '' when it has none (the launch then refuses: no ownership identity). */
+  private ownSystemId(): string {
+    try { return localSystemId(this.dataDir); } catch { return ''; }
+  }
+
   /** One detached updater container (`--rm`; the job file is the record). */
   private launch(name: string, probed: Extract<ReturnType<SelfUpdater['probe']>, { ok: true }>, script: string,
     own: { kind: 'updater' | 'builder'; logical: string }): { ok: true } | { ok: false; reason: string } {
@@ -853,7 +855,7 @@ export class SelfUpdater {
       '-e', `HOME=${updaterHome(this.dataDir)}`,
       // D94 IC-5: the infrastructure defaults (proxy without credentials, CA, git/npm config) for its
       // git fetch and builds; the render read-only at /etc/aura/infra. None without a config.
-      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'] }),
+      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: [SHELL_ALIAS] }),
       probed.image,
       'bash', '-lc', script,
     ];
@@ -1497,6 +1499,11 @@ interface ReleaseScriptInput {
   project: string; composeFiles: string[]; workDir: string; confirmInsecure: string;
   /** The shell's container name (probe(); D121 aura-<scope>-shell), the script's docker handle; default the legacy aura-shell. */
   shellContainer?: string;
+  /**
+   * This installation's systemId (D47): a Developer ↔ Normal switch removes the stopped shell only when it verifies as
+   * this installation's (`remove_master`, the container runtime's); empty: nothing is removed and the start fails.
+   */
+  systemId?: string;
   /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
@@ -1554,6 +1561,7 @@ SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
 PROJECT=${JSON.stringify(o.project)}
 SHELL_CT=${JSON.stringify(shellHandle(o.shellContainer))}
+SYSTEM_ID=${JSON.stringify(o.systemId ?? '')}
 ${composeVars(o.composeFiles)}
 WS=${JSON.stringify(o.workDir)}
 POLL=${o.poll ?? 5}
@@ -1584,11 +1592,13 @@ ctl() {
     "$RELEASE_CTL" "$@"
   fi
 }
+${masterRemoveScript()}
 start_shell() {
   local img="$1" id="$2"
   if [ "$MODE" = "to-normal" ]; then
-    # The stopped container goes (its apps keep running and are adopted), then the layout's own compose.
-    docker rm -f "$SHELL_CT" >/dev/null 2>&1 || true
+    # The stopped container goes (its apps keep running and are adopted), then the layout's own compose; only when it
+    # verifies as this installation's shell (D121: never by its name alone).
+    remove_master "$SHELL_CT" "$SYSTEM_ID" 2>>"$LOGFILE" || { HEALTH_REASON="$SHELL_CT is not this installation's shell: not replaced"; return 1; }
     if [ "$id" = developer ]; then
       # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
       (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3

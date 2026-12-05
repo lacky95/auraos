@@ -162,7 +162,7 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
   const docker = [];
   const broker = engine ? new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'aura_aura-app-data',
-    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? `true session-broker ${BROKER_SID}` : ''; },
+    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? `true b1 t1 ${JSON.stringify({ 'aura.helper': 'session-broker', 'aura.system-id': BROKER_SID, 'aura.managed-by': 'auraos', 'aura.kind': 'session-broker', 'aura.logical': 'session-broker', 'aura.contract': '1' })}` : ''; },
     helperBinary: async () => helper,
     // D121 O3/C9: the scoped name and the installation's labels, handed in by the container runtime.
     name: () => 'aura-0123abcd-session-broker',

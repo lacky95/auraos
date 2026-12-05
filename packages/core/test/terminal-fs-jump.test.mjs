@@ -60,9 +60,9 @@ function broker(t, { answer = (req) => `{"ok":true,"value":{"echo":${req}}}\n`, 
   const fsx = join(dir, 'fs-src'); writeFileSync(fsx, '#!/bin/false\n');
   const b = new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
+    docker: async (args) => (args[0] === 'inspect' ? 'true b1 t1 {"aura.helper":"session-broker","aura.system-id":"11111111-2222-4333-8444-555555555555","aura.managed-by":"auraos","aura.kind":"session-broker","aura.logical":"session-broker","aura.contract":"1"}' : ''),
     helperBinary: async () => helper, fsExecutorBinary: async () => fsx, bootId: () => 'boot1',
-    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
+    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: '11111111-2222-4333-8444-555555555555', labels: [] }),
   });
   t.after(() => { clearInterval(b['reaper']); clearInterval(b['watcher']); });
   return { b, execs, dir };

@@ -103,7 +103,7 @@ test('G1 positive control: a profile\'s services.<n>.limits reaches the sidecar 
   const r = core.resolveEffective({ appId: m.id, installationId: 'inst-1', userId: 'default', manifest: m, desired, userDesired: null }, ports);
   assert.ok(r.effective, JSON.stringify(r.blocking));
   const view = core.effectiveManifestView(m, r.effective);
-  const ctx = { appId: m.id, instanceId: `${m.id}-1`, manifest: view, can: () => false, appDataSubpath: 'x', appDataVolume: 'v', legacyVolumeExists: () => false };
+  const ctx = { appId: m.id, instanceId: `${m.id}-1`, manifest: view, can: () => false, appDataSubpath: 'x', appDataVolume: 'v', legacyVolume: () => null };
   assert.deepEqual(resolveSidecarSpec({ template: 'svc' }, ctx).limits, { memory: '256m', cpus: 0.5 });
 });
 

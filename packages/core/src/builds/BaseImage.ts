@@ -1,6 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 /**
  * The `aura-base` image — what every `sandbox: "container"` app and every
@@ -32,9 +31,10 @@ import { dirname, join } from 'node:path';
  * one; still stale after the build, it fails with both versions named.
  */
 import { nodeMismatch, requiredNodeNextTo } from './nodeRequirement.js';
+import { BASE_IMAGE, BASE_IMAGE_TARGET, dockerBaseImageEngine, type BaseImageEngine } from '../runtimes/index.js';
 
-export const BASE_IMAGE = process.env['AURA_BASE_IMAGE'] ?? 'aura-base';
-export const BASE_IMAGE_TARGET = 'aura-base';
+/** The base image and its build stage: the container runtime's (runtimes/container/baseImage.ts, D121 D-12). */
+export { BASE_IMAGE, BASE_IMAGE_TARGET };
 
 export type BaseImagePhase = 'checking' | 'ready' | 'building' | 'failed';
 
@@ -71,58 +71,11 @@ export function parseBuildStep(line: string): { n: number; of: number; text: str
 
 const MAX_STEP_TEXT = 120;
 const LOG_TAIL_BYTES = 256 * 1024;
-const BUILD_TIMEOUT_MS = 30 * 60_000;
 
-export interface BaseImageDeps {
-  /** True when the image exists locally. */
-  exists(image: string): boolean;
-  /** The image's Node version (read, never run); null or absent: unknown, not checked. */
-  nodeVersion?(image: string): string | null;
-  /** Run the build; call `onLine` per output line; resolve with the exit code. */
-  build(image: string, dockerfile: string, onLine: (line: string) => void): Promise<number>;
-}
+/** The engine side (exists, Node version, build): the container runtime's `dockerBaseImageEngine` by default. */
+export type BaseImageDeps = BaseImageEngine;
 
-const defaultDeps: BaseImageDeps = {
-  exists(image) {
-    const r = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { stdio: 'ignore', timeout: 15_000 });
-    return r.status === 0;
-  },
-  // The official node images set NODE_VERSION: read it, never run the image.
-  nodeVersion(image) {
-    const r = spawnSync('docker', ['image', 'inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', image], { encoding: 'utf-8', timeout: 15_000 });
-    if (r.status !== 0) return null;
-    const line = r.stdout.split('\n').find((l) => l.startsWith('NODE_VERSION='));
-    return line ? line.slice('NODE_VERSION='.length).trim() || null : null;
-  },
-
-  build(image, dockerfile, onLine) {
-    return new Promise((resolve) => {
-      if (spawnSync('docker', ['buildx', 'version'], { stdio: 'ignore', timeout: 15_000 }).status !== 0) {
-        onLine('[aura] this shell image has no docker buildx plugin, and the aura-base stage needs BuildKit: rebuild on the host (docker compose up -d --build)');
-        resolve(1);
-        return;
-      }
-      const child = spawn('docker', ['buildx', 'build', '--progress=plain', '--load', '-t', image, '--target', BASE_IMAGE_TARGET,
-        '-f', dockerfile, dirname(dockerfile)], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
-      const timer = setTimeout(() => { onLine(`[aura] build timed out after ${BUILD_TIMEOUT_MS / 60_000} min`); child.kill('SIGKILL'); }, BUILD_TIMEOUT_MS);
-      let buf = '';
-      const feed = (d: Buffer) => {
-        buf += d.toString();
-        const lines = buf.split(/\r?\n/);
-        buf = lines.pop() ?? '';
-        for (const l of lines) onLine(l);
-      };
-      child.stdout.on('data', feed);
-      child.stderr.on('data', feed);
-      child.on('error', (err) => { onLine(`[aura] could not run docker: ${err.message}`); });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        if (buf) onLine(buf);
-        resolve(code ?? 1);
-      });
-    });
-  },
-};
+const defaultDeps: BaseImageDeps = dockerBaseImageEngine;
 
 export interface BaseImageOpts {
   dataDir: string;

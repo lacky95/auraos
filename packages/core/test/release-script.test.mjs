@@ -19,6 +19,8 @@ const ACT = join(ROOT, 'os/release/activate.mjs');
 const JOB = '2026-11-27T12-00-00-000Z';
 const AID = 'main-aaaaaaaaaaaa-11111111';
 const BID = 'main-bbbbbbbbbbbb-22222222';
+const SID = '11111111-2222-4333-8444-555555555555';
+const OTHER_SID = '99999999-8888-4777-8666-555555555555';
 
 function putRelease(data, id, apps = {}) {
   const dir = LAYOUT.layout(data).release(id);
@@ -63,6 +65,7 @@ case "$*" in
   *"exec aura-shell aura admin security"*) if [ -n "\${STUB_ACCESS:-}" ]; then printf %s "$STUB_ACCESS"; else printf %s '[{"id":"access-enforce","value":"enforce","effectiveSource":"default"}]'; fi ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
+  *"inspect --type container --format"*) printf '%s|%s|auraos|%s\\n' shell-cid "\${STUB_SHELL_SID:-\${STUB_SID:-}}" "\${STUB_SHELL_KIND:-shell}" ;;
   stop*)  echo stopped > $STATE ;;
   start*) ${dir}/boot ;;
   rm*) echo removed > $STATE ;;
@@ -239,7 +242,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
   const ws = tmp('aura-relscript-ws-');
-  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), sourceUrl: 'https://example.invalid/aura.git' } });
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, STUB_SID: SID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), sourceUrl: 'https://example.invalid/aura.git', systemId: SID } });
   assert.equal(r.status, 0, r.log);
   assert.equal(r.job.phase, 'done');
   assert.equal(r.job.toRelease, CID);
@@ -248,7 +251,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   assert.doesNotMatch(r.builderLog, /^gc/m, 'nothing to collect after a first release');
   assert.deepEqual([pointer(data).current, pointer(data).previous], [CID, null]);
   assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'normal');
-  assert.match(r.dockerLog, /^rm -f aura-shell$/m, 'the stopped Developer container goes');
+  assert.match(r.dockerLog, /^rm -f shell-cid$/m, 'the stopped Developer container goes, by its id, after it verified as this installation\'s shell');
   assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
   assert.equal(A.readWritesHeld(data), null);
   assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
@@ -260,7 +263,7 @@ test('to-normal fails before accepting writes: back to the Developer layout with
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
   const ws = tmp('aura-relscript-ws-');
-  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID, STUB_SID: SID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), systemId: SID } });
   assert.equal(r.status, 1);
   assert.equal(r.job.phase, 'rolled-back', r.log);
   assert.equal(existsSync(LAYOUT.layout(data).pointer), false, 'no pointer: the Developer layout again');
@@ -270,6 +273,28 @@ test('to-normal fails before accepting writes: back to the Developer layout with
   assert.match(r.dockerLog, /compose -p aura -f \/workspace\/docker-compose\.yml --project-directory .* up -d --no-build aura-os/);
   assert.equal(A.readWritesHeld(data), null);
 });
+
+// D121 (D9 R): the Developer ↔ Normal switch replaces the shell only when it verifies as this installation's (the
+// container runtime's remove_master); another installation's, an unlabelled one or no systemId: never removed.
+for (const [what, env, systemId] of [
+  ['another installation\'s shell', { STUB_SHELL_SID: OTHER_SID }, SID],
+  ['an unlabelled container under the name', { STUB_SHELL_SID: '' }, SID],
+  ['an owned container of another kind', { STUB_SID: SID, STUB_SHELL_KIND: 'instance' }, SID],
+  ['no systemId given to the script', { STUB_SID: SID }, ''],
+]) {
+  test(`to-normal: ${what} is never removed; the start fails before compose`, () => {
+    const data = tmp('aura-relscript-dev-');
+    const CID = 'main-cccccccccccc-33333333';
+    putRelease(data, CID);
+    write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+    const ws = tmp('aura-relscript-ws-');
+    const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40), systemId } });
+    assert.equal(r.status, 1);
+    assert.doesNotMatch(r.dockerLog, /^rm /m, 'nothing removed');
+    assert.equal(r.ctl.includes('up'), false, 'the Normal layout was not brought up over it');
+    assert.match(r.log, /not this installation's shell/);
+  });
+}
 
 test('to-normal: a failed build changes nothing (no pointer, the Developer container never stopped)', () => {
   const data = tmp('aura-relscript-dev-');

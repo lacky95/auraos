@@ -38,6 +38,7 @@ import type { Duplex } from 'node:stream';
 import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
 import { DOCKER_SOCKET_PATH } from '../runtimes/index.js';
+import { classifyOwnership } from '../runtimes/ownership.js';
 import type { RuntimeSessionEnded, RuntimeSessionReconcile, SessionDetach, SessionEndReason, SessionEndRequest } from '../runtimes/ari.js';
 import type { FsHelperAnswer } from './fsContracts.js';
 import { goneReason, SessionRecordStore, type PersistedSession, type SessionRunFacts } from './SessionRecords.js';
@@ -46,6 +47,14 @@ const execFileAsync = promisify(execFile);
 
 export const SESSION_BROKER_LABEL = 'aura.helper';
 export const SESSION_BROKER_LABEL_VALUE = 'session-broker';
+
+/**
+ * D121 (C9): the container's own labels verify as this installation's session broker (the runtime's classification,
+ * kind `session-broker`); an unverifiable identity (not a canonical systemId) is never a match.
+ */
+function ownedBroker(labels: Record<string, string>, systemId: string): boolean {
+  try { return classifyOwnership(labels, systemId, { expectKind: 'session-broker' }).class === 'owned'; } catch { return false; }
+}
 /** The helper as the image builds it (Dockerfile `toolchain` and `development` stages). */
 export const SESSION_ENTER_IMAGE_PATH = '/os/session-enter/aura-session-enter';
 /** D115 Stage B: the filesystem executor in the shell image, staged next to the launcher (`aura-session-enter fs`). */
@@ -329,11 +338,17 @@ export class SessionBroker {
     return this.ready;
   }
 
-  private async inspectBroker(): Promise<string> {
+  /** The container under the broker's name: running, id, start, labels; null when there is none (yet). */
+  private async inspectBroker(): Promise<{ running: boolean; id: string; startedAt: string; labels: Record<string, string> } | null> {
+    let out: string;
     try {
-      return (await this.docker(['inspect', '-f',
-        `{{.State.Running}} {{index .Config.Labels "${SESSION_BROKER_LABEL}"}} {{index .Config.Labels "aura.system-id"}} {{.Id}} {{.State.StartedAt}}`, this.name()])).trim();
-    } catch { return ''; /* not there yet */ }
+      out = (await this.docker(['inspect', '-f', '{{.State.Running}} {{.Id}} {{.State.StartedAt}} {{json .Config.Labels}}', this.name()])).trim();
+    } catch { return null; /* not there yet */ }
+    if (!out) return null;
+    const [running = '', id = '', startedAt = '', ...rest] = out.split(' ');
+    let labels: Record<string, string> = {};
+    try { labels = (JSON.parse(rest.join(' ') || 'null') ?? {}) as Record<string, string>; } catch { /* unreadable: unlabelled */ }
+    return { running: running === 'true', id, startedAt, labels };
   }
 
   private async setUp(): Promise<string> {
@@ -344,14 +359,14 @@ export class SessionBroker {
     if (created) {
       await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image, name: this.name(), labels: owner.labels }));
     } else {
-      const [running, label, systemId] = state.split(' ');
-      // A container of that name that this installation did not make is never used, never removed (D121: owned only).
-      if (label !== SESSION_BROKER_LABEL_VALUE || systemId !== owner.systemId) {
+      // A container of that name that this installation did not make is never used, never removed (D121: owned
+      // only): the runtime's classification of its own labels decides (kind session-broker), never a name.
+      if (state.labels[SESSION_BROKER_LABEL] !== SESSION_BROKER_LABEL_VALUE || !ownedBroker(state.labels, owner.systemId)) {
         throw new ExecBridgeError(409, 'broker-unavailable', `a container named ${this.name()} exists that is not this installation's session broker`);
       }
-      if (running !== 'true') await this.docker(['start', this.name()]);
+      if (!state.running) await this.docker(['start', this.name()]);
     }
-    const [, , , id = '', startedAt = ''] = (created || state.split(' ')[0] !== 'true' ? await this.inspectBroker() : state).split(' ');
+    const { id = '', startedAt = '' } = (created || !state?.running ? await this.inspectBroker() : state) ?? {};
     this.broker = { id, startedAt };
     // The records of a previous kernel against what still runs (D116 N14); then the launchers a previous
     // shell opened, which have no bridge any more (D77), are ended once.

@@ -26,7 +26,7 @@ const ctx = (over = {}) => ({
   can: () => false,
   appDataSubpath: 'scopes/users/default/apps/io.test.app',
   appDataVolume: 'aura_aura-app-data',
-  legacyVolumeExists: () => false,
+  legacyVolume: () => null,
   ...over,
 });
 
@@ -98,9 +98,9 @@ test('volumes: per sidecar by default, per template when shared, legacy per-app 
     { name: 'data', target: '/data', source: 'aura_aura-app-data', subpath: `${base}/box-a1/data` },
     { name: 'cache', target: '/cache', source: 'aura_aura-app-data', subpath: `${base}/box/cache` },
   ]);
-  const legacy = resolveSidecarSpec({ template: 'box' }, ctx({ legacyVolumeExists: (n) => n === 'aura-io.test.app-data' }));
+  const legacy = resolveSidecarSpec({ template: 'box' }, ctx({ legacyVolume: (v) => (v === 'data' ? 'aura-io.test.app-data' : null) }));
   assert.deepEqual(legacy.volumes[0], { name: 'data', target: '/data', source: 'aura-io.test.app-data' });
-  const notForSuffixed = resolveSidecarSpec({ template: 'box', suffix: 'z' }, ctx({ legacyVolumeExists: () => true }));
+  const notForSuffixed = resolveSidecarSpec({ template: 'box', suffix: 'z' }, ctx({ legacyVolume: (v) => `legacy-${v}` }));
   assert.ok(notForSuffixed.volumes[0].subpath, 'only the template-named sidecar takes over the legacy volume');
   rejects(() => resolveSidecarSpec({ template: 'escape' }, ctx()), 400, /only the SDK docker path/);
 });

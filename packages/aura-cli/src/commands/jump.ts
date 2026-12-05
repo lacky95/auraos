@@ -11,6 +11,7 @@ import { truncateAnsi } from '../lib/tui.js';
 import { jumpWorkspace } from '../lib/jump-workspace.js';
 import { MASTER_TARGET, jumpPlan, type NetworkMode } from '../lib/jump-plan.js';
 import { runSession } from '../lib/exec-client.js';
+import { isShellHostname } from '@aura/core/runtime-master';
 
 interface InstanceLite {
   instanceId: string;
@@ -44,14 +45,13 @@ type JumpTarget =
       state: string;         // 'shell' — purely cosmetic in the picker
     };
 
-const MASTER_CONTAINER = 'aura-shell';
-
 /** True when the calling process is already inside the master container.
- *  Detected via $HOSTNAME (docker sets this to the container name unless
- *  the caller overrides). Used to hide the MASTER picker row so we don't
- *  offer "jump into the place you already are". */
+ *  Detected via $HOSTNAME: the shell's hostname is its scoped container
+ *  hostname `aura-<scope>-shell` (D121 O3) or, before the migration, its alias;
+ *  the container runtime's one rule decides (`isShellHostname`). Used to hide
+ *  the MASTER picker row so we don't offer "jump into the place you already are". */
 function isInsideMaster(): boolean {
-  return (procEnv['HOSTNAME'] ?? '') === MASTER_CONTAINER;
+  return isShellHostname(procEnv['HOSTNAME'] ?? '');
 }
 
 /**

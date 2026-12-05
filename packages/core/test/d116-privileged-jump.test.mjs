@@ -210,8 +210,8 @@ function liveBroker(t) {
   const broker = new SessionBroker({
     engine, image: 'aura-base', dataDir: dir, appDataVolume: 'v', helperBinary: async () => helper, bootId: () => 'b',
     engineSession: () => ({ exited: new Promise(() => {}), close() {}, resize() {}, signal() {}, endInput() {}, write() {} }),
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
-    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
+    docker: async (args) => (args[0] === 'inspect' ? 'true b1 t1 {"aura.helper":"session-broker","aura.system-id":"11111111-2222-4333-8444-555555555555","aura.managed-by":"auraos","aura.kind":"session-broker","aura.logical":"session-broker","aura.contract":"1"}' : ''),
+    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: '11111111-2222-4333-8444-555555555555', labels: [] }),
   });
   t.after(() => { clearInterval(broker['reaper']); clearInterval(broker['watcher']); });
   return broker;

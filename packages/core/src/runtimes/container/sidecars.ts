@@ -39,7 +39,7 @@ import type {
 } from '../ari.js';
 import type { ResolvedSidecarSpec } from '../../app-manager/sidecar-spec.js';
 import type { SidecarRuntimeFacts } from './backends.js';
-import { containerName, sidecarAlias, sidecarContainerName } from './names.js';
+import { containerName, legacySidecarVolumeName, sidecarAlias, sidecarContainerName } from './names.js';
 import { rawSocketArgs } from '../spawn/networkArgs.js';
 import { SidecarHomeError, isRootInstallation, sidecarIdentityArgs, verifiedNonRootUser } from '../spawn/identityArgs.js';
 import { containerHomeMount } from '../spawn/homeArgs.js';
@@ -376,7 +376,10 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       const { id: _id, ...state } = found;
       return state;
     },
-    storageExists: async (name) => (await docker(['volume', 'inspect', name])).code === 0,
+    legacyStorage: async (appId, volume) => {
+      const name = legacySidecarVolumeName(appId, volume);
+      return (await docker(['volume', 'inspect', name])).code === 0 ? name : null;
+    },
     async prepareImage(image, credential) {
       if ((await docker(['image', 'inspect', '--format', '{{.Id}}', image])).code === 0) return;
       const cred = (await credential?.()) ?? null;

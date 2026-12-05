@@ -665,8 +665,11 @@ export interface RuntimeWorkloads {
   /** Refs of the OS-managed workloads of an instance that sidecar `owner` spawned. */
   spawnedBy(instanceId: string, owner: string): Promise<string[]>;
   inspect(ref: string): Promise<RuntimeWorkloadState | null>;
-  /** A runtime storage volume of that name exists (a pre-OS-sidecar per-app volume). */
-  storageExists(name: string): Promise<boolean>;
+  /**
+   * The runtime's handle of an app's pre-OS-sidecar storage for one template volume (the SDK's per-app volume),
+   * when it exists; null otherwise. The runtime names it (D121 D-12): the kernel never derives a physical name.
+   */
+  legacyStorage(appId: string, volume: string): Promise<string | null>;
   /**
    * The image is present (fetched once, concurrent callers with the same
    * credential share the fetch). `credential` is asked only when it is

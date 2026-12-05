@@ -12,6 +12,7 @@
 import { holdsInstanceIdentity, shellFetch } from '../lib/identity.js';
 import type { Command } from 'commander';
 import { execInMaster } from '../lib/master-exec.js';
+import { SHELL_ALIAS } from '@aura/core/runtime-master';
 import { api, shellUrl, subscribeEvents } from '../lib/client.js';
 import { color, fail, table } from '../lib/format.js';
 import { enterSidecar, parseHomeMode } from '../lib/enter-sandbox.js';
@@ -489,7 +490,7 @@ export function registerVerbs(program: Command): void {
       'aura restart os --rebuild                # rebuild the image from this checkout, then restart',
     ]))
     .action(async (resource: string, names: string[], opts: { restore?: boolean; rebuild?: boolean }) => {
-      if (['os', 'shell', 'aurashell', 'aura-shell'].includes(resource)) return restartOs(opts.restore !== false, opts.rebuild === true);
+      if (['os', 'shell', 'aurashell', SHELL_ALIAS].includes(resource)) return restartOs(opts.restore !== false, opts.rebuild === true);
       if (!names.length) fail(`\`aura restart ${resource}\` needs at least one name`);
       const def = resourceOrFail(resource, 'restart');
       if (def.name === 'apps') return dispatchEach(names.map((n) => ['app', 'restart', n]));

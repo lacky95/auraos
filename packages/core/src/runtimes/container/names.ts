@@ -97,6 +97,45 @@ export const imageRepository = (scope: string, logical: string): string => {
   return `aura-${scope}-${logical.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')}`;
 };
 
+// ─── Logical names others use, and the unscoped compatibility names (D9 R: one definition, here) ─────────────
+
+/**
+ * The shell's DNS alias on the installation network (compose `aliases: [aura-shell]`, D121 O6): where workloads,
+ * helpers and the updater's health probe dial it, and the name people know it by. Never a docker handle.
+ */
+export const SHELL_ALIAS = 'aura-shell';
+
+/** The pre-D121 (unscoped) shell container name: a docker handle only on an installation before the D121 migration. */
+export const LEGACY_SHELL_NAME = 'aura-shell';
+
+/** The shell's own hostname: its alias, or its scoped container hostname `aura-<scope>-shell` (compose `hostname:`). */
+export function isShellHostname(hostname: string): boolean {
+  if (hostname === SHELL_ALIAS) return true;
+  const scope = scopeOfName(hostname);
+  return scope !== null && hostname === shellContainerName(scope);
+}
+
+/**
+ * A throwaway builder container (C10): `aura-<scope>-build-<app>`, `aura-<scope>-provision-<app>` (D121 O6); without a
+ * scope (no ownership identity: argv only, the runner refuses to run it) the unscoped `aura-build-<app>`.
+ */
+export function builderContainerName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
+  return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(DOCKER_NAME, '_')}`;
+}
+
+/**
+ * The self-updater's container of one job, `aura-updater-<jobId>` (C11). Unscoped on purpose: a job launched by the
+ * previous release is still looked up under this name by the next one (`reapIfAbandoned`); its ownership is its
+ * D-11 labels (`updaterLabelArgs`), never this name.
+ */
+export const updaterContainerName = (jobId: string): string => `aura-updater-${jobId}`;
+
+/**
+ * A pre-OS-sidecar per-app volume the app SDK created, `aura-<appId>-<volume>` (V3): a template that ran under the
+ * SDK keeps its data there. Compatibility only (D121 F7: legacy sidecar volumes move to the claim mapping).
+ */
+export const legacySidecarVolumeName = (appId: string, volume: string): string => `aura-${appId}-${volume}`;
+
 /** The physical scope a name of this installation starts with (`aura-<scope>-…`), or null. Parsing only, never proof. */
 export function scopeOfName(name: string): string | null {
   const m = /^aura-([0-9a-f]{8})-/.exec(name);

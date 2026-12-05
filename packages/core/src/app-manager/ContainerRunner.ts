@@ -16,9 +16,9 @@ import { containerIdentityArgs, isNonRootIdentity, writeIdentityFiles } from '..
 import {
   SESSION_IDENTITY_LABEL, readKernelSessionSecret, sessionHostUser, sessionServerOwner, terminalSessionArgs, terminalSessionCommand, writeSessionSecret,
 } from '../runtimes/index.js';
-import { OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/index.js';
-import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
-import { RuntimeOwnershipError } from '../runtimes/types.js';
+import { SHELL_ALIAS, builderContainerName, containerName, instanceAlias, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias } from '../runtimes/index.js';
+import { clearContainerName, listOwnedRows, ownedCandidateNames, ownedSweep, removeOwnedContainer, type ContainerNameState } from '../runtimes/index.js';
+import { ASSOCIATION_KEYS, OWNERSHIP_KEYS, classifyOwnership, ownershipMetadata, type OwnershipInput, type RuntimeResourceKind } from '../runtimes/ownership.js';
 import type { RuntimeCapabilities } from '../runtimes/types.js';
 import type { ForwarderFacts } from '../runtimes/container/endpoints.js';
 import type { RuntimeLogsRequest, RuntimeLogsStream, RuntimeOutputStream, RuntimeSessionEnded, RuntimeSessionReconcile, RuntimeWorkloadExec, SessionEndRequest } from '../runtimes/ari.js';
@@ -142,108 +142,10 @@ export function pickVolumeByDestination(mounts: DockerMount[], destination: stri
 // ASTRO_START_SHELL, chosen per start via AURA_SERVE (appBuild.ts serveState).
 const SYNTHESISED_ENTRYPOINT = ASTRO_START_SHELL;
 
-/** `docker ps --format` of an owned sweep: id, name, the keep label, the service, then the ownership columns. */
-export const SWEEP_PS_FORMAT = `{{.ID}}\t{{.Names}}\t{{.Label "${KEEP_RESTART_LABEL}"}}\t{{.Label "aura.service"}}\t${OWNERSHIP_PS_COLUMNS}`;
 /** What a stop sweep (`aura.parent`) removes: an instance's children. */
 const STOP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['sidecar', 'forwarder', 'helper']);
 /** What an uninstall sweep (`aura.app`) removes: the app's instances and their children. */
 const APP_SWEEP_KINDS: readonly RuntimeResourceKind[] = Object.freeze(['instance', 'sidecar', 'forwarder', 'helper']);
-
-/**
- * D121 (F3): the rows of an owned sweep (`SWEEP_PS_FORMAT`) that may be removed: classified owned on their own
- * labels, of one of `kinds`, matching the sweep's label (`match`); with `keep`, the opted-in ones are kept. Every
- * other row (foreign, ambiguous, another kind) is reported in `skipped` and never removed.
- */
-export function ownedSweepTargets(stdout: string, systemId: string, opts: { kinds: readonly RuntimeResourceKind[]; match: (labels: Record<string, string>) => boolean; keep?: KeepSiblings }): {
-  remove: Array<{ id: string; name: string }>; kept: string[]; skipped: string[];
-} {
-  const out = { remove: [] as Array<{ id: string; name: string }>, kept: [] as string[], skipped: [] as string[] };
-  for (const line of stdout.split('\n')) {
-    if (!line.trim()) continue;
-    const [id, name, keepLabel, service, ...own] = line.trim().split('\t');
-    if (!id) continue;
-    const labels = ownershipFromFields(own);
-    const v = classifyOwnership(labels, systemId);
-    const kind = labels[OWNERSHIP_KEYS.kind] as RuntimeResourceKind | undefined;
-    if (v.class !== 'owned' || !kind || !opts.kinds.includes(kind) || !opts.match(labels)) {
-      out.skipped.push(`${name ?? id} (${v.class === 'owned' ? `kind ${kind}` : `${v.class}, ${v.reason}`})`);
-      continue;
-    }
-    if (opts.keep && keptAcrossRestart(keepLabel, service, opts.keep)) { out.kept.push(name ?? id); continue; }
-    out.remove.push({ id, name: name ?? id });
-  }
-  return out;
-}
-
-/** What `docker inspect` says about a container name; null when no such container. */
-export interface ContainerNameState { id: string; status: string; labels?: Record<string, string> }
-
-export interface ClearContainerNameDeps {
-  inspect: (name: string) => Promise<ContainerNameState | null>;
-  remove: (ref: string) => Promise<void>;
-  sleep: (ms: number) => Promise<void>;
-  /** True when `id` is the container a live instance is using right now. */
-  isLive: (id: string) => boolean;
-  /** True while the survivors of a shell restart are unknown (the adoption scan failed): a running container is kept. */
-  survivorsUnknown?: () => boolean;
-  /**
-   * D121 F4: the holder must be this installation's own resource of that logical id (its ownership labels verify
-   * for this systemId, kind and logical); a foreign or ambiguous holder is never removed: the spawn fails with the
-   * D105 `runtime-ownership-collision` naming it. Absent: unverified callers (tests of the wait loop only).
-   */
-  owner?: { systemId: string; kind: OwnershipInput['kind']; logical: string };
-  timeoutMs?: number;
-  pollMs?: number;
-}
-
-/**
- * Make sure no container holds `name` before `docker run --name <name>`.
- *
- * App containers run with `--rm`, so after `docker stop` returns the daemon
- * removes the container asynchronously. A `docker rm -f` in that window fails
- * with "removal … already in progress" and returns at once, and an immediate
- * `docker run` then hits "Conflict. The container name … is already in use".
- * So: wait while the container is `removing`, force-remove any other leftover
- * (exited, created, dead, or an untracked orphan), and re-check until the name
- * is free. A container a live instance is still using is never removed, nor
- * is a running one while the survivors of a shell restart are still unknown
- * (`survivorsUnknown`: the adoption scan failed): it may be a survivor the
- * owner is working in (M6), and the spawn fails instead.
- */
-export async function clearContainerName(name: string, deps: ClearContainerNameDeps): Promise<void> {
-  const timeoutMs = deps.timeoutMs ?? 20_000;
-  const pollMs = deps.pollMs ?? 200;
-  const deadline = Date.now() + timeoutMs;
-  let last = 'unknown';
-  for (;;) {
-    const st = await deps.inspect(name);
-    if (!st) return;
-    last = st.status;
-    if (deps.isLive(st.id)) {
-      throw new Error(`container name ${name} is in use by live container ${st.id.slice(0, 12)} (${st.status})`);
-    }
-    if (deps.owner) {
-      const v = classifyOwnership(st.labels ?? {}, deps.owner.systemId, { expectKind: deps.owner.kind });
-      const sameLogical = (st.labels ?? {})[OWNERSHIP_KEYS.logical] === deps.owner.logical;
-      if (v.class !== 'owned' || !sameLogical) {
-        throw new RuntimeOwnershipError('runtime-ownership-collision', 'container',
-          `container name ${name} is held by ${v.class} container ${st.id.slice(0, 12)} (${v.class === 'owned' ? 'another logical resource' : v.reason}); it is not removed`,
-          'aura runtime ownership names it; stop or adopt it (`aura runtime adopt`), or remove it outside Aura if it is not needed',
-          { ref: `container:${st.id}`, name, kind: (st.labels ?? {})[OWNERSHIP_KEYS.kind] ?? deps.owner.kind, class: v.class, reason: v.class === 'owned' ? 'kind-mismatch' : v.reason,
-            ...(v.systemId ? { systemId: v.systemId } : {}) });
-      }
-    }
-    if (st.status === 'running' && deps.survivorsUnknown?.()) {
-      throw new Error(`container name ${name} is held by running container ${st.id.slice(0, 12)}, which may survive from before the shell restart; not removed until adoption succeeds`);
-    }
-    if (st.status !== 'removing') {
-      try { await deps.remove(st.id); } catch { /* removal may already be under way; re-check below */ }
-    }
-    if (Date.now() >= deadline) break;
-    await deps.sleep(pollMs);
-  }
-  throw new Error(`container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
-}
 
 /** Mount points in this process's mount namespace (`/proc/self/mountinfo` field 5, octal escapes decoded); null if unreadable. */
 export function readMountPoints(): string[] | null {
@@ -351,14 +253,6 @@ function dockerOut(args: string[]): string {
   return execFileSync('docker', args, { encoding: 'utf-8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
-
-/**
- * A throwaway builder container's name: `aura-<scope>-build-<app>`, `aura-<scope>-provision-<app>` (D121 O6); without
- * a scope (no ownership identity: argv only, buildApp/provisionApp refuse to run) `aura-build-<app>`.
- */
-function builderName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
-  return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
-}
 
 /** A session host's own user, from its label (stream T2): the session launcher's target check. */
 function sessionHostTarget(label: string | undefined): { sessionHostUid?: number } {
@@ -509,7 +403,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // Apps need to call back into the shell over the shared network. If
     // osApiBase points at 127.0.0.1 (the PRoot-compatible default), rewrite
     // it to the shell's docker hostname so sibling containers can reach it.
-    this.shellHostname = process.env['AURA_SHELL_HOSTNAME'] ?? 'aura-shell';
+    this.shellHostname = process.env['AURA_SHELL_HOSTNAME'] ?? SHELL_ALIAS;
     if (this.osApiBase.includes('127.0.0.1') || this.osApiBase.includes('localhost')) {
       this.osApiBase = this.osApiBase.replace(/(127\.0\.0\.1|localhost)/, this.shellHostname);
     }
@@ -657,7 +551,6 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // removing after kill()'s `docker stop` returned.
     await clearContainerName(name, {
       inspect: dockerInspectState,
-      remove: async (ref) => { await execFileAsync('docker', ['rm', '-f', ref], { timeout: 10_000 }); },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       isLive: (id) => this.containers.get(instanceId)?.containerId === id,
       survivorsUnknown: () => this.survivorsUnknown(),
@@ -1271,33 +1164,23 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: no ownership identity; nothing removed (D121)`);
       return { kept: 0, removed: 0 };
     }
-    let targets: ReturnType<typeof ownedSweepTargets>;
+    let swept: ReturnType<typeof ownedSweep>;
     try {
       const systemId = this.ownedBy.systemId();
-      const out = execFileSync('docker', ['ps', '-a', '--filter', `label=${labelKey}=${labelVal}`,
-        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--format', SWEEP_PS_FORMAT], {
-        stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf-8',
-      });
-      targets = ownedSweepTargets(out, systemId, {
+      swept = ownedSweep({
+        by: labelKey === 'aura.app' ? 'app' : 'parent', value: labelVal, systemId,
         kinds: labelKey === 'aura.app' ? APP_SWEEP_KINDS : STOP_SWEEP_KINDS,
-        match: (labels) => labels[labelKey === 'aura.app' ? ASSOCIATION_KEYS.app : ASSOCIATION_KEYS.parent] === labelVal,
-        ...(keep ? { keep } : {}),
+        keepLabel: KEEP_RESTART_LABEL,
+        ...(keep ? { kept: (keepLabel: string | undefined, service: string | undefined) => keptAcrossRestart(keepLabel, service, keep) } : {}),
       });
     } catch (err) {
-      console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: docker ps failed: ${(err as Error).message}`);
+      console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: the owned list failed: ${(err as Error).message}`);
       return { kept: 0, removed: 0 };
     }
-    for (const name of targets.kept) console.log(`[ContainerRunner] parked sibling ${name} (${labelKey}=${labelVal}, survives the restart)`);
-    for (const s of targets.skipped) console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: ${s}: not this installation's; not removed`);
-    let removed = 0;
-    for (const { id, name } of targets.remove) {
-      try {
-        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
-        removed++;
-        console.log(`[ContainerRunner] reaped sibling ${name} (${id}, ${labelKey}=${labelVal})`);
-      } catch { /* already gone */ }
-    }
-    return { kept: targets.kept.length, removed };
+    for (const name of swept.kept) console.log(`[ContainerRunner] parked sibling ${name} (${labelKey}=${labelVal}, survives the restart)`);
+    for (const x of swept.skipped) console.warn(`[ContainerRunner] reapSiblings ${labelKey}=${labelVal}: ${x}: not this installation's; not removed`);
+    for (const { id, name } of swept.removed) console.log(`[ContainerRunner] reaped sibling ${name} (${id}, ${labelKey}=${labelVal})`);
+    return { kept: swept.kept.length, removed: swept.removed.length };
   }
 
   /** Remove sibling containers belonging to a specific instance. Public so
@@ -1317,23 +1200,17 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     if (!this.ownedBy) return null;
     try {
       const systemId = this.ownedBy.systemId();
-      const { stdout } = await execFileAsync(
-        'docker', ['ps', '-a', ...ownedFilterArgs(systemId, 'sidecar'), '--format', `${SIDECAR_PS_FORMAT}\t${OWNERSHIP_PS_COLUMNS}`],
-        { timeout: 10_000, encoding: 'utf-8' },
-      );
+      const rows = await listOwnedRows(systemId, 'sidecar', SIDECAR_PS_FORMAT, SIDECAR_PS_COLUMNS);
       const owned: string[] = [];
       const ids = new Map<string, string>();
-      for (const line of stdout.split('\n')) {
-        if (!line.trim()) continue;
-        const fields = line.split('\t');
-        if (classifyOwnership(ownershipFromFields(fields.slice(SIDECAR_PS_COLUMNS)), systemId, { expectKind: 'sidecar' }).class !== 'owned') continue;
-        owned.push(fields.slice(0, SIDECAR_PS_COLUMNS).join('\t'));
+      for (const fields of rows) {
+        owned.push(fields.join('\t'));
         if (fields[0] && fields[1]) ids.set(fields[1], fields[0]);
       }
       this.ownedSidecarIds = ids;
       return parseSidecarPs(owned.join('\n'));
     } catch (err) {
-      console.warn(`[ContainerRunner] listSidecars: docker ps failed: ${(err as Error).message}`);
+      console.warn(`[ContainerRunner] listSidecars: the owned list failed: ${(err as Error).message}`);
       return null;
     }
   }
@@ -1346,11 +1223,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     for (const name of ids) {
       const id = this.ownedSidecarIds.get(name);
       if (!id) { console.warn(`[ContainerRunner] ${name} is not in this installation's sidecar list: not removed`); continue; }
-      try {
-        execFileSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 10_000 });
-        this.ownedSidecarIds.delete(name);
-        console.log(`[ContainerRunner] reaped orphan sidecar ${name} (${id})`);
-      } catch { /* already gone */ }
+      const r = this.ownedBy ? removeOwnedContainer(id, { systemId: this.ownedBy.systemId(), kind: 'sidecar' }) : 'not-owned';
+      if (r === 'not-owned') { console.warn(`[ContainerRunner] ${name} (${id}) no longer verifies as this installation's sidecar: not removed`); continue; }
+      this.ownedSidecarIds.delete(name);
+      if (r === 'removed') console.log(`[ContainerRunner] reaped orphan sidecar ${name} (${id})`);
     }
   }
 
@@ -1411,22 +1287,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       console.warn(`[ContainerRunner] adoption scan: no system identity: ${(err as Error).message}`);
       return null;
     }
-    let psOut: string;
+    let names: string[];
     try {
-      // Names only. `{{json .}}` made the daemon compute every container's
-      // disk size (the `Size` column): 2-11 s on a busy host, over the
-      // timeout at boot, and a failed scan adopted nothing.
-      ({ stdout: psOut } = await execFileAsync('docker', ['ps',
-        '--filter', `label=${OWNERSHIP_KEYS.systemId}=${systemId}`, '--filter', `label=${OWNERSHIP_KEYS.kind}=instance`,
-        '--format', '{{.Names}}'], {
-        encoding: 'utf-8',
-        timeout: 15_000,
-      }));
+      names = await ownedCandidateNames(systemId, 'instance');
     } catch (err) {
-      console.warn(`[ContainerRunner] adoption scan: docker ps failed: ${(err as Error).message}`);
+      console.warn(`[ContainerRunner] adoption scan: the owned list failed: ${(err as Error).message}`);
       return null;
     }
-    const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
     const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
     for (const name of names) {
       let inspect: DockerInspect | null = null;
@@ -1733,7 +1600,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   /** The `docker run` argv of an app build (golden: test/golden-spawn-args.test.mjs, golden/build-args.json). */
   buildAppArgs(appId: string, appDir: string, limits: ResourceLimits = DEFAULT_BUILD_LIMITS): string[] {
     return [
-      'run', '--rm', '--name', builderName('build', appId, this.ownedBy?.scope() ?? null),
+      'run', '--rm', '--name', builderContainerName('build', appId, this.ownedBy?.scope() ?? null),
       // D121 (C10): a builder of this installation (labels only while its identity is set: buildApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `build/${appId}`, app: appId }),
       // App-supplied code runs here (astro config, vite plugins): confined at least like the
@@ -1758,7 +1625,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     this.requireVolumes(`build ${appId}`);
     if (!this.ownedBy) throw new Error(`build ${appId}: the container runner has no ownership identity; nothing is created unlabelled (D121)`);
     await this.baseImage.whenReady();
-    const name = builderName('build', appId, this.ownedBy?.scope() ?? null);
+    const name = builderContainerName('build', appId, this.ownedBy?.scope() ?? null);
     const args = this.buildAppArgs(appId, appDir, opts.limits);
     const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
     return await new Promise((resolve) => {
@@ -1797,7 +1664,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const cacheDir = join(this.dataDir, BUILDER_CACHE_SUBPATH);
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     chmodSync(cacheDir, 0o700);
-    const name = builderName('provision', appId, this.ownedBy?.scope() ?? null);
+    const name = builderContainerName('provision', appId, this.ownedBy?.scope() ?? null);
     // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
@@ -1829,25 +1696,16 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * verifies as this installation's builder of that logical id (a foreign holder of the name is never removed).
    */
   private removeOwnedBuilder(name: string, logical: string): void {
-    try {
-      const out = execFileSync('docker', ['inspect', '--type', 'container', '--format', '{{.Id}}\t{{json .Config.Labels}}', name],
-        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, encoding: 'utf-8' }).trim();
-      const tab = out.indexOf('\t');
-      const id = tab < 0 ? out : out.slice(0, tab);
-      const labels = (JSON.parse(tab < 0 ? 'null' : out.slice(tab + 1)) ?? {}) as Record<string, string>;
-      if (!id || !this.ownedBy || classifyOwnership(labels, this.ownedBy.systemId(), { expectKind: 'builder' }).class !== 'owned'
-        || labels[OWNERSHIP_KEYS.logical] !== logical) {
-        console.warn(`[ContainerRunner] ${name} is not this installation's builder ${logical}; not removed (D121)`);
-        return;
-      }
-      spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore', timeout: 20_000 });
-    } catch { /* gone */ }
+    if (!this.ownedBy) { console.warn(`[ContainerRunner] ${name}: no ownership identity; not removed (D121)`); return; }
+    if (removeOwnedContainer(name, { systemId: this.ownedBy.systemId(), kind: 'builder', logical }) === 'not-owned') {
+      console.warn(`[ContainerRunner] ${name} is not this installation's builder ${logical}; not removed (D121)`);
+    }
   }
 
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
   provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
     return [
-      'run', '--rm', '--name', builderName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
+      'run', '--rm', '--name', builderContainerName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
       // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
       ...this.ownershipLabelArgs({ kind: 'builder', logical: `provision/${appId}`, app: appId }),
       '--network', this.sharedNetwork(), ...rawSocketArgs(),

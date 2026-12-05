@@ -110,7 +110,7 @@ export function mockProvider({
       spawnedBy: async (instanceId, owner) => [...workloads.values()]
         .filter((w) => w.tags['aura.parent'] === instanceId && w.tags['aura.sidecar.owner'] === owner).map((w) => w.ref),
       inspect: async (ref) => { const w = workloads.get(ref); return w ? { ref, state: w.state, tags: { ...w.tags }, restarts: 0 } : null; },
-      storageExists: async () => false,
+      legacyStorage: async () => null,
       prepareImage: async () => {},
       instanceEnv: async (id) => ({ ...(running.get(id)?.env ?? {}) }),
       seed: async () => {},

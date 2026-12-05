@@ -179,8 +179,8 @@ export interface ResolveContext {
   /** App-level data subpath on the app-data volume (`…/apps/<appId>`). */
   appDataSubpath: string;
   appDataVolume: string;
-  /** Does the pre-`.sidecars` per-app volume `aura-<appId>-<vol>` exist? (SDK precedence) */
-  legacyVolumeExists: (name: string) => boolean;
+  /** The runtime's handle of the pre-`.sidecars` per-app volume of this template volume, when it exists (SDK precedence; runtime-named). */
+  legacyVolume: (volume: string) => string | null;
   /**
    * D108: the resolver of setup references in the template's env, present
    * only when the app has an effective configuration (`ready`). Without it a
@@ -370,8 +370,8 @@ export function resolveSidecarSpec(req: SidecarSpawnRequest, ctx: ResolveContext
     // Same precedence as the SDK's resolveVolume, so a template first run by
     // the SDK keeps its data when it moves to the OS path: a pre-existing
     // per-app volume wins, else `<appData>/.sidecars/<owner>/<vol>`.
-    const legacy = `aura-${ctx.appId}-${v.name}`;
-    if (name === tpl.name && ctx.legacyVolumeExists(legacy)) return { name: v.name, target: v.target, source: legacy };
+    const legacy = name === tpl.name ? ctx.legacyVolume(v.name) : null;
+    if (legacy) return { name: v.name, target: v.target, source: legacy };
     const owner = v.shared ? tpl.name : name;
     return { name: v.name, target: v.target, source: ctx.appDataVolume, subpath: `${ctx.appDataSubpath}/.sidecars/${owner}/${v.name}` };
   });

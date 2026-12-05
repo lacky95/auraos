@@ -334,7 +334,7 @@ test('home (A): a private start resolves its user\'s Private Home as that user; 
 test('sidecar spec: home owner-environment = inheritHome + ownerEnvironment on the instance network; old specs unchanged', () => {
   const ctx = (svc) => ({
     appId: APP, instanceId: `${APP}-1`, manifest: { id: APP, services: [svc] }, can: () => false,
-    appDataSubpath: 'scopes/x', appDataVolume: 'vol', legacyVolumeExists: () => false,
+    appDataSubpath: 'scopes/x', appDataVolume: 'vol', legacyVolume: () => null,
   });
   const owner = resolveSidecarSpec({ template: 'terminal' }, ctx({ name: 'terminal', image: 'img', home: 'owner-environment' }));
   assert.equal(owner.inheritHome, true);

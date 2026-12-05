@@ -92,7 +92,7 @@ function fakeBroker(t, { dir, brokerState, list = '', apps = {}, bootId = 'boot1
     engine, engineSession: () => { throw new Error('no session in this test'); }, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
     docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? brokerState() : ''; },
     helperBinary: async () => helper, bootId: () => bootId,
-    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
+    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: '11111111-2222-4333-8444-555555555555', labels: [] }),
   });
   t.after(() => { clearInterval(broker['reaper']); });
   return { broker, execs, docker };
@@ -106,7 +106,7 @@ test('reconcile after a kernel restart: alive → client-lost and ended by reap;
   store.opened(rec(3, { launcherPid: 103 }), FACTS);                   // pid 103 now runs ANOTHER session: pid reuse is not a match
   store.opened(rec(4), { ...FACTS, brokerStartedAt: 't0' });           // opened under an earlier broker start
   const { broker, execs, docker } = fakeBroker(t, {
-    dir, brokerState: () => `true session-broker sid-1 b1 t1`,
+    dir, brokerState: () => 'true b1 t1 {"aura.helper":"session-broker","aura.system-id":"11111111-2222-4333-8444-555555555555","aura.managed-by":"auraos","aura.kind":"session-broker","aura.logical":"session-broker","aura.contract":"1"}',
     list: `101 ${SID(1)}\n103 ${SID(8)}\n555 -\n`, apps: { [CID('a')]: true },
   });
   const r = await broker.reconcile();
@@ -138,7 +138,7 @@ test('reconcile with records and no broker: none is made (D78); all ended (broke
 
 test('reconcile without records touches nothing (no broker inspect, no exec)', async (t) => {
   const dir = tmp(t);
-  const { broker, execs, docker } = fakeBroker(t, { dir, brokerState: () => 'true session-broker sid-1 b1 t1' });
+  const { broker, execs, docker } = fakeBroker(t, { dir, brokerState: () => 'true b1 t1 {"aura.helper":"session-broker","aura.system-id":"11111111-2222-4333-8444-555555555555","aura.managed-by":"auraos","aura.kind":"session-broker","aura.logical":"session-broker","aura.contract":"1"}' });
   assert.deepEqual(await broker.reconcile(), { open: [], ended: [] });
   assert.deepEqual([execs, docker], [[], []]);
 });
@@ -207,9 +207,9 @@ function liveBroker(t, { dir, header = '{"attached":1,"buffered":5,"dropped":0}\
   writeFileSync(helper, '#!/bin/true\n');
   const broker = new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
+    docker: async (args) => (args[0] === 'inspect' ? 'true b1 t1 {"aura.helper":"session-broker","aura.system-id":"11111111-2222-4333-8444-555555555555","aura.managed-by":"auraos","aura.kind":"session-broker","aura.logical":"session-broker","aura.contract":"1"}' : ''),
     helperBinary: async () => helper, bootId: () => 'boot1', now,
-    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
+    name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: '11111111-2222-4333-8444-555555555555', labels: [] }),
   });
   t.after(() => { clearInterval(broker['reaper']); clearInterval(broker['watcher']); });
   return { broker, execs };

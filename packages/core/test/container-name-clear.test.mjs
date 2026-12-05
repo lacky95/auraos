@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { clearContainerName } from '../dist/app-manager/ContainerRunner.js';
+import { clearContainerName } from '../dist/runtimes/container/ownedOps.js';
 
 /** Fake docker: `states` is the sequence inspect returns, one per call. */
 function fakeDocker(states, { live = () => false } = {}) {
@@ -123,7 +123,8 @@ for (const [what, labels] of [
 }
 
 // ── D121 F3: the stop and uninstall sweeps remove only this installation's own containers, by id ──
-import { ownedSweepTargets } from '../dist/app-manager/ContainerRunner.js';
+import { ownedSweepTargets } from '../dist/runtimes/container/ownedOps.js';
+import { keptAcrossRestart } from '../dist/app-manager/sidecarParking.js';
 import { OWNERSHIP_READ_KEYS, ownershipMetadata } from '../dist/runtimes/ownership.js';
 
 const sweepRow = (id, name, labels, keep = '', service = '') => [id, name, keep, service, ...OWNERSHIP_READ_KEYS.map((k) => labels[k] ?? '')].join('\t');
@@ -143,7 +144,7 @@ test('F3: the stop sweep (aura.parent) removes owned children of that instance o
     sweepRow('x5', 'aura-io.x.app-1', lab(OWN, 'io.x.app-1')),
   ].join('\n');
   const t = ownedSweepTargets(out, OWN, {
-    kinds: ['sidecar', 'forwarder', 'helper'], match: (l) => l['aura.parent'] === 'io.x.app-1', keep: { services: ['steel'] },
+    kinds: ['sidecar', 'forwarder', 'helper'], match: (l) => l['aura.parent'] === 'io.x.app-1', keep: (k, s) => keptAcrossRestart(k, s, { services: ['steel'] }),
   });
   assert.deepEqual(t.remove.map((r) => r.id), ['s1', 'f1']);
   assert.deepEqual(t.kept, ['aura-io.x.app-1--steel']);

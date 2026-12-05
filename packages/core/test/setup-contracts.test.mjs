@@ -185,7 +185,7 @@ test('runtime settings keep their behaviour on the lifted field model (D36)', ()
 test('a sidecar template with a setup reference is refused, never started with an empty or raw value', () => {
   const services = [{ name: 'svc', image: 'a:1', command: [], volumes: [], env: { A: '1', K: { fromSecret: 'k' } } }];
   const ctx = { appId: 'io.test.app', instanceId: 'io.test.app-2', manifest: { services, tools: [] }, can: () => false,
-    appDataSubpath: 'x', appDataVolume: 'v', legacyVolumeExists: () => false };
+    appDataSubpath: 'x', appDataVolume: 'v', legacyVolume: () => null };
   assert.throws(() => resolveSidecarSpec({ template: 'svc' }, ctx), (e) => e instanceof SpecError && e.status === 409 && /env K references a setup value/.test(e.message));
   services[0].env = { A: '1' };
   assert.deepEqual(resolveSidecarSpec({ template: 'svc' }, ctx).env, { A: '1' });

@@ -772,58 +772,63 @@ if (!FACADE_THIN_ENFORCED && flag('report') && !flag('json')) {
   console.log(`facade-thin (report-only until D7): ${facadeFindings.length} finding(s): imports ${facadeFindings.filter((x) => x.key.includes(': imports ')).length}, private fields ${facadeFindings.filter((x) => x.key.includes('private field')).length}, size ${facadeFindings.filter((x) => / lines$/.test(x.key)).map((x) => x.key.split(': ')[1]).join('') || 'ok'}`);
 }
 
-// ── runtime-ownership-boundary (D121 O2; report-only until 8.O) ──────────────
+// ── runtime-ownership-boundary, kernel-no-ownership-labels (D121 O2; ENFORCED since D9 R) ─────────────
 // Physical runtime resources are resolved by their ARI runtime (D-12): no Docker list/remove/network/volume/image
-// command and no `aura-` physical-name literal outside the container runtime (core/src/runtimes/container/**), the
-// release tooling (os/release/**) and the container runner files 8.O converts. Separately, the kernel never reads an
-// `aura.*` ownership value itself: only the runtime classifies. REPORT-ONLY until the 8.O merge: today's hits are the
-// F1-F8 conversion list (each with its owner WP in RUNTIME_OWNERSHIP_OWNERS); 8.O turns ENFORCED on with the list at 0.
-const RUNTIME_OWNERSHIP_ENFORCED = false;
+// command and no `aura-` physical-name literal outside the container runtime (core/src/runtimes/container/**; the
+// release tooling os/release/** is outside the scanned packages). Separately, the kernel never reads an `aura.*`
+// ownership value itself: only the runtime classifies. ENFORCED since D9 R (owner decision D9, 2026-12-05): the 14
+// report-only findings of 8.O moved behind the container runtime (names.ts, ownedOps.ts, baseImage.ts, master.ts,
+// the workloads group's `legacyStorage`) or are listed below as not a runtime resource at all. Every match in a file
+// counts (not only the first), so an exempted literal never hides another one.
+const RUNTIME_OWNERSHIP_ENFORCED = true;
 Object.assign(RULES, {
-  'runtime-ownership-boundary': 'D121 (D-12): no Docker ps/rm/network/volume/image command and no `aura-` physical-name literal outside core/src/runtimes/container/** and os/release/**; physical names and ownership are resolved by the container runtime\'s resolver. Report-only until 8.O.',
-  'kernel-no-ownership-labels': 'D121 (D-11, D-12): no code outside core/src/runtimes/** reads or writes an ownership key (aura.system-id, aura.managed-by, aura.kind, aura.logical, aura.contract) literally; it uses the runtime\'s classification. Report-only until 8.O.',
+  'runtime-ownership-boundary': 'D121 (D-12): no Docker ps/rm/network/volume/image command and no `aura-` physical-name literal outside core/src/runtimes/container/** (and os/release/**); physical names and ownership are resolved by the container runtime (its names.ts, ownedOps.ts, master.ts). A literal that names no runtime resource is declared once in NOT_RUNTIME_NAMES with its reason; a declaration that no longer matches fails.',
+  'kernel-no-ownership-labels': 'D121 (D-11, D-12): no code outside core/src/runtimes/** reads or writes an ownership key (aura.system-id, aura.managed-by, aura.kind, aura.logical, aura.contract) literally; it uses the runtime\'s classification (classifyOwnership, the resolver).',
 });
-const RUNTIME_OWNERSHIP_OWNERS = [
-  [/^core\/src\/app-manager\//, 'O5/O6 (8.O, after D7)'],
-  [/^core\/src\/runtimes\/spawn\//, 'O6 (8.O)'],
-  [/^core\/src\/sessions\//, 'O5 C9 (S-agent, after D116 WP-S)'],
-  [/^core\/src\/builds\//, 'O5 C10 / O7b (B-agent, 8.O)'],
-  [/^core\/src\/updater\//, 'O5 C11 / O11 (B-agent)'],
-  [/^aura-cli\//, 'O5 C12 (8.O)'],
-  [/^shell\//, 'O5 (8.O)'],
-  [/^app-sdk\//, 'O5 V1/V2 (8.O)'],
+/**
+ * Literals the name pattern matches that are no runtime resource (no container, network, volume, image or Compose
+ * project): each is exempt only on the source line that contains `line`, in `file`. A declaration that matches no
+ * finding any more is itself a violation (the list cannot rot). Adding one is a reviewed change with its reason.
+ */
+const NOT_RUNTIME_NAMES = [
+  { file: 'core/src/runtimes/spawn/identityArgs.ts', line: 'return `aura-${identity.range}-${identity.uid}`',
+    reason: 'a Linux account name in a non-root workload\'s /etc/passwd (`aura-<range>-<uid>`), not a Docker resource' },
+  { file: 'shell/src/lib/access/mcpDelegation.ts', line: "clientInfo: { name: 'aura-shell', version: '1' }",
+    reason: 'the MCP clientInfo name the shell announces to a provider app (protocol identity, not a Docker resource)' },
 ];
-const ownershipFindings = [];
 {
   const ALLOWED = (r) => /^core\/src\/runtimes\/container\//.test(r);
-  const DOCKER_VERB = /(['"`])docker\1\s*,\s*\[\s*(['"`])(ps|rm|network|volume|image|rmi)\2|\bdocker\s+(ps|rm|rmi|network\s+(ls|rm|create|connect|disconnect|prune)|volume\s+(ls|rm|create|prune)|image\s+(ls|rm|prune))\b|\[\s*(['"`])(ps|rm|rmi)\9\s*,\s*(['"`])-/;
+  const DOCKER_VERB = /(['"`])docker\1\s*,\s*\[\s*(['"`])(ps|rm|network|volume|image|rmi)\2|\bdocker\s+(ps|rm|rmi|network\s+(ls|rm|create|connect|disconnect|prune)|volume\s+(ls|rm|create|prune)|image\s+(ls|rm|prune))\b|\[\s*(['"`])(ps|rm|rmi)\9\s*,\s*(['"`])-/g;
   // Physical runtime names only (containers, networks, volumes, images, the Compose project); not CSS, cookies or key prefixes.
-  const NAME_LIT = /(['"`])(aura-(shell|net|term-|inst-|session-broker|base|app-data|node-modules|updater|release-(ctl|builder)|aura-os|check-)(?![a-z])|aura-\$\{|aura_aura-)/;
-  const OWNERSHIP_KEY = /(['"`])aura\.(system-id|managed-by|kind|logical|contract)\1/;
-  const note = (rule, key, from, line, detail) => {
-    if (RUNTIME_OWNERSHIP_ENFORCED) add(rule, key, { from, line, detail });
-    else ownershipFindings.push({ rule, key, from, line, detail, owner: RUNTIME_OWNERSHIP_OWNERS.find(([re]) => re.test(from))?.[1] ?? 'unassigned (8.AR)' });
-  };
+  const NAME_LIT = /(['"`])(aura-(shell|net|term-|inst-|session-broker|base|app-data|node-modules|updater|release-(ctl|builder)|aura-os|check-)(?![a-z])|aura-\$\{|aura_aura-)/g;
+  const OWNERSHIP_KEY = /(['"`])aura\.(system-id|managed-by|kind|logical|contract)\1/g;
+  const used = new Set();
+  const note = (rule, key, from, line, detail) => { if (RUNTIME_OWNERSHIP_ENFORCED) add(rule, key, { from, line, detail }); };
   for (const f of files.values()) {
     if (!/^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src|app-sdk\/src)\//.test(f.rel)) continue;
     const code = stripComments(readFileSync(f.path, 'utf8'));
+    const lines = code.split('\n');
     const lineOf = (i) => code.slice(0, i).split('\n').length;
+    const exempt = (i) => {
+      const n = lineOf(i);
+      const hit = NOT_RUNTIME_NAMES.findIndex((x) => x.file === f.rel && (lines[n - 1] ?? '').includes(x.line));
+      if (hit >= 0) used.add(hit);
+      return hit >= 0;
+    };
     if (!ALLOWED(f.rel)) {
-      const d = DOCKER_VERB.exec(code);
+      const d = [...code.matchAll(DOCKER_VERB)][0];
       if (d) note('runtime-ownership-boundary', `${f.rel} -> docker command`, f.rel, lineOf(d.index), 'a Docker list/remove/network/volume/image command outside the container runtime');
-      const n = NAME_LIT.exec(code);
+      const n = [...code.matchAll(NAME_LIT)].find((m) => !exempt(m.index));
       if (n) note('runtime-ownership-boundary', `${f.rel} -> aura- name literal`, f.rel, lineOf(n.index), `physical name literal ${n[0].slice(1)}… outside the container runtime`);
     }
     if (!/^core\/src\/runtimes\//.test(f.rel)) {
-      const k = OWNERSHIP_KEY.exec(code);
+      const k = [...code.matchAll(OWNERSHIP_KEY)][0];
       if (k) note('kernel-no-ownership-labels', `${f.rel} -> ${k[0].slice(1, -1)}`, f.rel, lineOf(k.index), 'an ownership key outside the runtime layer');
     }
   }
-}
-if (!RUNTIME_OWNERSHIP_ENFORCED && flag('report') && !flag('json')) {
-  const by = {}; for (const x of ownershipFindings) by[x.owner] = (by[x.owner] ?? 0) + 1;
-  console.log(`runtime-ownership (report-only until 8.O): ${ownershipFindings.length} finding(s): ${Object.entries(by).map(([o, n]) => `${o} ${n}`).join(', ') || 'none'}`);
-  if (flag('ownership')) for (const x of ownershipFindings) console.log(`  ${x.rule}: ${x.from}:${x.line}  ${x.detail}  [${x.owner}]`);
+  NOT_RUNTIME_NAMES.forEach((x, i) => {
+    if (!used.has(i)) note('runtime-ownership-boundary', `NOT_RUNTIME_NAMES ${x.file}: stale`, 'tools/dep-check.mjs', 1, `the declared literal (${x.line}) no longer occurs in ${x.file}: remove the declaration`);
+  });
 }
 
 // ── baseline ────────────────────────────────────────────────────────────────

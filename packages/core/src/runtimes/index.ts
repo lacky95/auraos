@@ -7,12 +7,18 @@ export {
   IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend,
   type FacilityProbe, type SidecarRuntimeFacts,
 } from './container/backends.js';
+export { BASE_IMAGE, BASE_IMAGE_TARGET, dockerBaseImageEngine, type BaseImageEngine } from './container/baseImage.js';
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
+export { masterRemoveScript } from './container/master.js';
 export {
-  OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName,
-  shellContainerName, sidecarAlias, sidecarContainerName,
+  LEGACY_SHELL_NAME, OWNERSHIP_PS_COLUMNS, SHELL_ALIAS, builderContainerName, containerName, instanceAlias, legacySidecarVolumeName,
+  ownedFilterArgs, sessionBrokerName, sharedNetworkName, shellContainerName, sidecarAlias, sidecarContainerName, updaterContainerName,
 } from './container/names.js';
+export {
+  clearContainerName, listOwnedRows, ownedCandidateNames, ownedSweep, ownedSweepTargets, removeOwnedContainer, sweepPsFormat,
+  type ClearContainerNameDeps, type ContainerNameState, type OwnedSweepRequest, type SweepKeep,
+} from './container/ownedOps.js';
 export { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from './container/networks.js';
 export {
   migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport,

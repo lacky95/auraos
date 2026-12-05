@@ -1,6 +1,7 @@
 import { stdout, env as procEnv } from 'node:process';
 import { color, fail, info, ok, warn } from './format.js';
 import { runSession, type HomeMode, type SessionRequest } from './exec-client.js';
+import { SHELL_ALIAS } from '@aura/core/runtime-master';
 
 /**
  * Tell the AuraOS Terminal which sandbox the live shell is now in.
@@ -27,7 +28,7 @@ export function callerHostLabel(): string {
     || procEnv['AURA_HOSTNAME']
     || procEnv['APP_ID']
     || procEnv['HOSTNAME']
-    || 'aura-shell';
+    || SHELL_ALIAS;
 }
 
 export const HOME_MODES: readonly HomeMode[] = ['private', 'app', 'ephemeral'];

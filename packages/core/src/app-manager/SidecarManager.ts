@@ -356,10 +356,10 @@ export class SidecarManager {
     const appDataSubpath = dirname(inst.instanceDataDir).slice(rt.dataDir.length).replace(/^\/+/, '');
 
     // Legacy per-app volumes only matter for templates the SDK ran before.
-    const legacy = new Set<string>();
+    const legacy = new Map<string, string>();
     for (const v of (manifest.services ?? []).flatMap((s) => s.volumes ?? [])) {
-      const name = `aura-${inst.appId}-${v.name}`;
-      if (await this.wl().storageExists(name)) legacy.add(name);
+      const handle = await this.wl().legacyStorage(inst.appId, v.name);
+      if (handle) legacy.set(v.name, handle);
     }
     // D108: setup values only for a template that references one (every other spawn is unchanged).
     const refs = Object.values((manifest.services ?? []).find((s) => s.name === req.template)?.env ?? {}).some(isEnvValueRef);
@@ -371,7 +371,7 @@ export class SidecarManager {
       can: (p) => this.opts.permissions.hasPermission(inst.appId, p),
       appDataSubpath,
       appDataVolume: rt.appDataVolume,
-      legacyVolumeExists: (n) => legacy.has(n),
+      legacyVolume: (v) => legacy.get(v) ?? null,
       ...(setupValues ? { setupEnv: setupValues } : {}),
     });
     // B12: an inheritHome sidecar runs as its app's identity; a conflicting template user is refused (D105).
