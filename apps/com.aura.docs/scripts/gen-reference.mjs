@@ -31,6 +31,7 @@ const SRC = {
   manifest: 'packages/core/src/types/manifest.ts',
   enforced: 'packages/core/src/permissions/PermissionManager.ts',
   grants: 'packages/core/src/auth/GrantStore.ts',
+  privileged: 'packages/core/src/auth/privileged.ts',
   cliClient: 'packages/aura-cli/src/lib/client.ts',
   cliInvocation: 'packages/aura-cli/src/lib/invocation.ts',
   cliApproval: 'packages/aura-cli/src/lib/approval.ts',
@@ -223,11 +224,15 @@ export function readPermissionTables() {
   const reserved = stringArray(manifest, 'RESERVED_PERMISSION_NAMESPACES').map((s) => s.value);
   const enforced = new Set(stringArray(read(SRC.enforced), 'ENFORCED_PERMISSIONS').map((s) => s.value));
   const grants = read(SRC.grants);
-  const privileged = new Set(stringArray(grants, 'PRIVILEGED_PERMISSIONS').map((s) => s.value));
+  const privileged = new Set(stringArray(read(SRC.privileged), 'PRIVILEGED_PERMISSIONS').map((s) => s.value));
   const aliases = stringRecord(grants, 'LEGACY_PERMISSION_ALIASES');
-  const familyNames = [...grants.matchAll(/^export const ([A-Z_]+_PERMISSION_RE)\b/gm)].map((m) => m[1]);
+  // The grant families live in auth/privileged.ts since G-A (f738b509); USER_APP_PERMISSION_RE stays in GrantStore.ts.
+  const famSrc = [read(SRC.privileged), grants];
+  const defined = (text) => [...text.matchAll(/^export const ([A-Z_]+_PERMISSION_RE)\b/gm)].map((m) => m[1]);
+  const familyNames = famSrc.flatMap(defined);
   sameSet('GrantStore *_PERMISSION_RE', familyNames, GRANT_FAMILIES);
-  const families = familyNames.map((name) => ({ name, pattern: regexConst(grants, name), doc: docBefore(grants, name) }));
+  const home = (name) => famSrc.find((text) => defined(text).includes(name));
+  const families = familyNames.map((name) => ({ name, pattern: regexConst(home(name), name), doc: docBefore(home(name), name) }));
   const routes = read(SRC.routes);
   return { builtin, reserved, enforced, privileged, aliases, families, routes };
 }
