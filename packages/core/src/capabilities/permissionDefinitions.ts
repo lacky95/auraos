@@ -409,11 +409,6 @@ export function isPrivilegedPermission(p: string): boolean {
   return c.class === 'privileged' || c.class === 'owner-grant' || c.class === 'app-access';
 }
 
-/** A D104 app access level that can be granted today. */
-export function isAppAccessPermission(p: string): boolean {
-  return (APP_ACCESS_PERMISSIONS as readonly string[]).includes(p);
-}
-
 // ── the declaration decision (one semantics for the gate and the Authorizer) ──
 
 /**

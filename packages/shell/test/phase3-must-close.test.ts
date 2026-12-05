@@ -287,8 +287,8 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     getInstance: () => undefined,
     getInstancesByApp: () => [],
     permissions: { hasPermission: () => true },
-    // D108: com.acme.profiled runs a ready setup whose approved profile adds notifications.send and the capability jq (D15b).
-    effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'notifications.send'], tools: ['jq'] } : undefined),
+    // D108: com.acme.profiled runs a ready setup whose approved profile adds system.notifications and the capability jq (D15b).
+    effectiveManifest: (id: string) => (id === 'com.acme.profiled' ? { permissions: ['apps.read', 'system.notifications'], tools: ['jq'] } : undefined),
     setup: { recheck: async (id: string, opts?: { by?: string }) => { rechecked.push(id); recheckBy.push(opts?.by); } },
   };
   const rechecked: string[] = [];
@@ -302,6 +302,13 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     let r = await call({ appId: 'com.aura.settings', action: 'add-permission', permission: 'apps.mount' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual([r.body['changed'], r.body['permissions']], [true, ['apps.read', 'apps.mount']]);
+    // D9 batch K: a permission AuraOS does not define is refused before the owner is asked; nothing is written.
+    const auditedBefore = audited.length;
+    r = await call({ appId: 'com.aura.settings', action: 'add-permission', permission: 'apps.mounts' });
+    assert.deepEqual([r.status, r.body['error'], r.body['suggest']], [400, 'permission-unknown', ['apps.mount']], JSON.stringify(r.body));
+    r = await call({ appId: 'com.aura.settings', action: 'add-permission', permission: 'custom.thing' });
+    assert.deepEqual([r.status, r.body['error']], [400, 'permission-unknown']);
+    assert.equal(audited.length, auditedBefore, 'a refused edit is not audited as a change');
     r = await call({ appId: 'com.aura.settings', action: 'remove-permission', permission: 'apps.read' });
     assert.deepEqual(r.body['permissions'], ['apps.mount']);
     r = await call({ appId: 'com.aura.settings', action: 'add-tool', tool: 'rg' });
@@ -324,15 +331,15 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     assert.ok(audited.some((e) => e.action === 'manifest.add-permission'));
     // D108: an app without a setup: a permission it lacks stays a no-op, and nothing it didn't change is re-checked.
     rechecked.length = 0;
-    r = await call({ appId: 'com.acme.notes', action: 'remove-permission', permission: 'notifications.send' });
+    r = await call({ appId: 'com.acme.notes', action: 'remove-permission', permission: 'system.notifications' });
     assert.deepEqual([r.status, r.body['changed']], [200, false]);
     assert.deepEqual(rechecked, []);
     // A permission only the ready setup's profile gives: a standing revoke, the setup re-checked at once.
-    r = await call({ appId: 'com.acme.profiled', action: 'remove-permission', permission: 'notifications.send' });
+    r = await call({ appId: 'com.acme.profiled', action: 'remove-permission', permission: 'system.notifications' });
     assert.deepEqual([r.status, r.body['changed'], r.body['permissions']], [200, true, ['apps.read']], JSON.stringify(r.body));
-    assert.deepEqual(overlay('com.acme.profiled'), { v: 1, permissions: { add: [], remove: ['notifications.send'] } });
+    assert.deepEqual(overlay('com.acme.profiled'), { v: 1, permissions: { add: [], remove: ['system.notifications'] } });
     assert.deepEqual(rechecked, ['com.acme.profiled']);
-    r = await call({ appId: 'com.acme.profiled', action: 'add-permission', permission: 'notifications.send' });
+    r = await call({ appId: 'com.acme.profiled', action: 'add-permission', permission: 'system.notifications' });
     assert.equal(r.body['changed'], true);
     assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
     assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);

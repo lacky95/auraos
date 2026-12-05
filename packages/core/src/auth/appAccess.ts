@@ -43,7 +43,7 @@
  */
 import type { AuraErrorBody, ErrorCategory } from '../errors/contracts.js';
 import type { GrantScope } from './types.js';
-import { APP_ACCESS_PERMISSIONS, RESERVED_PERMISSIONS, isAppAccessPermission as isAppAccessLevel } from '../capabilities/permissionDefinitions.js';
+import { APP_ACCESS_PERMISSIONS, RESERVED_PERMISSIONS } from '../capabilities/permissionDefinitions.js';
 
 export const APP_VIEW_PERMISSION = 'apps.view';
 export const APP_EMBED_PERMISSION = 'apps.embed';
@@ -54,7 +54,7 @@ export const RESERVED_APP_ACCESS_PERMISSIONS: readonly string[] = Object.freeze(
 export type AppAccessPermission = typeof APP_ACCESS_PERMISSIONS[number];
 
 export function isAppAccessPermission(p: string): p is AppAccessPermission {
-  return isAppAccessLevel(p);
+  return (APP_ACCESS_PERMISSIONS as readonly string[]).includes(p);
 }
 
 /** The grant scope of one target app's installation. */
