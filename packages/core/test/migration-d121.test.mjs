@@ -205,7 +205,8 @@ function setup(f, inv = inventory()) {
 function endState(f) {
   const cs = [...f.st.containers.values()].map((x) => `${x.id.startsWith('n') ? x.id.slice(0, 2) : x.id}:${x.name.replace(/x\d+$/, 'x')}:${x.running ? 'up' : 'down'}:${x.labels['aura.app'] ?? ''}`).sort();
   const vs = [...f.st.volumes.entries()].map(([n, v]) => `${n}:${[...v.files.keys()].filter((p) => !p.startsWith(MIGRATION_DIR)).sort().join(',')}`).sort();
-  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].sort().join(',')}`);
+  // The legacy base's keep tag names the job (its id follows the plan digest, which includes the temp checkout path).
+  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].map((x) => x.replace(/^aura-base:d121-legacy-[0-9a-f]+$/, 'aura-base:d121-legacy-<job>')).sort().join(',')}`);
   const ns = [...f.st.networks.keys()].sort();
   return { cs, vs, is, ns };
 }
