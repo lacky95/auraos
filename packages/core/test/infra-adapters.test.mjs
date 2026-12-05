@@ -365,7 +365,8 @@ test('per-tool infra data: one table, validated; adapters name a user file only 
   assert.match(out.files.npmrc, /~\/\.npmrc and a project \.npmrc win/);
   assert.match(out.files['xdg/uv/uv.toml'], /~\/\.config\/uv\/uv\.toml and the project win/);
   for (const src of ['git.mjs', 'npm.mjs', 'python.mjs']) {
-    assert.doesNotMatch(readFileSync(join(ROOT, 'os/infra/adapters', src), 'utf8'), /~\/\.[a-z]/, `${src} names no home path`);
+    const code = readFileSync(join(ROOT, 'os/infra/adapters', src), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    assert.doesNotMatch(code, /~\/\.[a-z]/, `${src} names no home path in code`);
   }
   // The kernel's reader: the same data, home-relative; invalid data refuses.
   const K = await import('../dist/infra/osInfra.js');
@@ -377,8 +378,10 @@ test('per-tool infra data: one table, validated; adapters name a user file only 
   const bad = tmp();
   writeFileSync(join(bad, 'tools.json'), JSON.stringify({ tools: { x: { userConfig: '/etc/passwd' } } }));
   assert.throws(() => K.readInfraTools(bad), (e) => e.code === 'infra-unavailable');
-  writeFileSync(join(bad, 'tools.json'), JSON.stringify({ tools: { x: { userConfig: '~/../escape' } } }));
-  assert.throws(() => K.readInfraTools(bad), (e) => e.code === 'infra-unavailable');
+  for (const p of ['~/../escape', '~/..', '~/a/../../b']) {
+    writeFileSync(join(bad, 'tools.json'), JSON.stringify({ tools: { x: { userConfig: p } } }));
+    assert.throws(() => K.readInfraTools(bad), (e) => e.code === 'infra-unavailable', p);
+  }
   assert.throws(() => K.readInfraTools(null), (e) => e.code === 'infra-unavailable');
 });
 

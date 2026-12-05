@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 
 const raw = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
-const HOME_REL = /^~\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
+const HOME_REL = /^~\/(?!(?:.*\/)?\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
 
 /** The validated tool table: `{ <tool>: { userConfig?, cache?, login? } }`, home paths as `~/…`. */
 export const TOOLS = Object.freeze(Object.fromEntries(Object.entries(raw.tools ?? {}).map(([name, t]) => {

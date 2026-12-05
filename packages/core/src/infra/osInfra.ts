@@ -55,7 +55,7 @@ export interface InfraToolDefinition {
   login?: boolean;
 }
 
-const HOME_REL = /^~\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
+const HOME_REL = /^~\/(?!(?:.*\/)?\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
 
 /**
  * The per-tool infrastructure definition data (`os/infra/tools.json`, the same file the adapters read): where a

@@ -157,7 +157,7 @@ test('owner D9: `home` hints are validated data (home paths only); capabilityHom
   const def = parseCapabilityDefinition('acme', { source: 'apt', package: 'acme', binary: 'acme', home: { state: ['~/.acme'], personal: ['~/.acme/token'] } });
   assert.deepEqual(def.home, { state: ['~/.acme'], personal: ['~/.acme/token'] });
   for (const home of [
-    { state: ['/etc/passwd'] }, { state: ['~/../etc'] }, { personal: ['~/a/../../b'] }, { state: ['.acme'] },
+    { state: ['/etc/passwd'] }, { state: ['~/../etc'] }, { state: ['~/..'] }, { personal: ['~/a/../../b'] }, { state: ['.acme'] },
     { state: '~/.acme' }, { other: ['~/.acme'] }, { state: Array.from({ length: 17 }, (_, i) => `~/.a${i}`) },
   ]) bad('acme', { source: 'apt', package: 'acme', binary: 'acme', home });
   const reg = parseCapabilityRegistry(parseYaml(readFileSync(new URL('../../../.aura/capabilities.yaml', import.meta.url), 'utf8')));

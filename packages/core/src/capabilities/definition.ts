@@ -244,7 +244,7 @@ function step(name: string, i: number, raw: unknown): CapabilityStep {
 }
 
 /** A home path of a hint (`~/` and a relative path inside the home: no `..`, no empty segment). */
-const HOME_HINT_RE = /^~\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
+const HOME_HINT_RE = /^~\/(?!(?:.*\/)?\.\.(?:\/|$))[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/;
 function homeRel(name: string, where: string, v: unknown): string {
   return str(name, where, v, HOME_HINT_RE, 256);
 }
