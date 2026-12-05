@@ -205,6 +205,49 @@ test('an invalid config stops before any download, build or fetch', () => {
   assert.equal(existsSync(join(r.state, 'source.git')), false);
 });
 
+/** A git shim in front of the real one: records the env and proxy git sees for ls-remote; FAKE_GIT_FAIL makes it fail. */
+function gitShim(fake) {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(fake.bin, 'git'), `#!/bin/sh
+case " $* " in *" ls-remote "*)
+  printf 'gitenv NO_PROXY=%s no_proxy=%s http.proxy=%s\\n' "\${NO_PROXY-<unset>}" "\${no_proxy-<unset>}" "$('${real}' config --global http.proxy 2>/dev/null)" >> '${fake.log}'
+  if [ -n "\${FAKE_GIT_FAIL:-}" ]; then
+    echo "fatal: unable to access 'https://${CANARY.git}@git.corp.example/aura.git/': Failed to connect to proxy.corp.example port 3128" >&2
+    exit 128
+  fi ;;
+esac
+exec '${real}' "$@"
+`);
+  chmodSync(join(fake.bin, 'git'), 0o755);
+  return fake;
+}
+
+test('D94: git honours network.proxy.noProxy exactly as the curl probes do; the proxy stays for the rest', () => {
+  const src = signedSource();
+  const f = exampleFixture();
+  const fake = gitShim(fakeBin());
+  const r = install(['--check-only', '--config', f.file, '--credentials-dir', f.creds, '--source', src.url], { fake });
+  const rc = readFileSync(`${fake.log}.curlrc`, 'utf8');
+  const curlNo = /^noproxy = "([^"]*)"$/m.exec(rc)?.[1];
+  assert.ok(curlNo && curlNo.includes('.corp.example') && curlNo.includes('artifactory.corp.example'), rc);
+  const seen = /^gitenv NO_PROXY=(\S*) no_proxy=(\S*) http\.proxy=(\S*)$/m.exec(r.calls);
+  assert.ok(seen, `git ls-remote ran through git_net: ${r.out}`);
+  assert.equal(seen[1], curlNo, 'git gets exactly the probes\' noProxy list');
+  assert.equal(seen[2], curlNo);
+  assert.match(seen[3], /^http:\/\/.*proxy\.corp\.example:3128/, 'every other host still goes through the proxy');
+  for (const v of Object.values(CANARY)) assert.ok(!seen[1].includes(v.split(':')[1]), 'no credential in NO_PROXY');
+});
+
+test('a failing git source check names what git said, redacted', () => {
+  const src = signedSource();
+  const f = exampleFixture();
+  const fake = gitShim(fakeBin());
+  const r = install(['--check-only', '--config', f.file, '--credentials-dir', f.creds, '--source', src.url], { fake, env: { FAKE_GIT_FAIL: '1' } });
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /FAIL +\[network\] .*\n +fix: no route: .*\(git: fatal: unable to access 'https:\/\/\*\*\*@git\.corp\.example\/aura\.git\/': Failed to connect to proxy\.corp\.example port 3128\)/);
+  for (const v of Object.values(CANARY)) assert.ok(!r.out.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]), 'no credential on stdout or in the log');
+});
+
 test('a group-readable credential file is refused, naming the file but no value', () => {
   const src = signedSource();
   const f = exampleFixture();
