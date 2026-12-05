@@ -37,21 +37,24 @@
  * in the one error body (errors/contracts.ts `AuraErrorBody`) the shell
  * answers and the SDK's `OsError` carries.
  *
- * Leaf contract: imports no other core module at runtime.
+ * Leaf contract: imports no other core module at runtime except the permission
+ * registry (capabilities/permissionDefinitions.ts, a declared contract leaf),
+ * which defines the levels (class `app-access`).
  */
 import type { AuraErrorBody, ErrorCategory } from '../errors/contracts.js';
 import type { GrantScope } from './types.js';
+import { APP_ACCESS_PERMISSIONS, RESERVED_PERMISSIONS, isAppAccessPermission as isAppAccessLevel } from '../capabilities/permissionDefinitions.js';
 
 export const APP_VIEW_PERMISSION = 'apps.view';
 export const APP_EMBED_PERMISSION = 'apps.embed';
-/** The levels that can be granted today. */
-export const APP_ACCESS_PERMISSIONS = [APP_VIEW_PERMISSION, APP_EMBED_PERMISSION] as const;
+/** The levels that can be granted today: the registry's class `app-access`. */
+export { APP_ACCESS_PERMISSIONS };
 /** Named by D104, not grantable yet: a request for them is refused with a hint. */
-export const RESERVED_APP_ACCESS_PERMISSIONS = ['apps.interact'] as const;
+export const RESERVED_APP_ACCESS_PERMISSIONS: readonly string[] = Object.freeze(RESERVED_PERMISSIONS.filter((p) => p.startsWith('apps.')));
 export type AppAccessPermission = typeof APP_ACCESS_PERMISSIONS[number];
 
 export function isAppAccessPermission(p: string): p is AppAccessPermission {
-  return (APP_ACCESS_PERMISSIONS as readonly string[]).includes(p);
+  return isAppAccessLevel(p);
 }
 
 /** The grant scope of one target app's installation. */

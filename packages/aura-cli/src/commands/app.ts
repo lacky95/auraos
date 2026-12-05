@@ -11,9 +11,8 @@ import { warnDetachedSessions } from './session.js';
 /** Concrete array form of the core const (typed as a readonly tuple there). */
 const BUILTIN_PERMISSIONS_LIST: string[] = [...BUILTIN_PERMISSIONS];
 /**
- * Permissions that actually deny today — core's PermissionManager list, so
- * the picker can't drift from what the OS enforces. Everything else is
- * auto-granted by the MVP path.
+ * Every permission the registry defines is enforced (D9 batch K: no MVP
+ * auto-grant); the picker marks a declared name the registry does not know.
  */
 const ENFORCED_PERMISSIONS: string[] = [...CORE_ENFORCED];
 
@@ -243,7 +242,7 @@ function reportPerm(res: PermEditResult, verb: string): void {
   if (!res.changed) info(`${res.appId} already ${verb === 'granted' ? 'has' : 'lacks'} ${color.bold(res.permission)}`);
   else ok(`${verb} ${color.bold(res.permission)} ${verb === 'granted' ? 'to' : 'from'} ${color.bold(res.appId)}`);
   if (res.unknown) {
-    warn(`'${res.permission}' is not a known permission — it will grant nothing unless an app defines it.${res.suggest?.length ? ` Did you mean '${res.suggest[0]}'?` : ''}`);
+    warn(`'${res.permission}' is not a known permission — it grants nothing.${res.suggest?.length ? ` Did you mean '${res.suggest[0]}'?` : ''}`);
   }
   if (verb === 'granted' && res.changed && (res.permission === 'notifications.locked' || res.permission === 'notifications.popup' || res.permission === 'notifications.systemModal')) {
     info(`'${res.permission}' is privileged: the manifest now REQUESTS it — an admin must also grant it: aura grant notif-perms ${res.appId} ${res.permission.split('.')[1]}`);
@@ -264,9 +263,8 @@ function registerPerm(app: Command): void {
   const perm = app
     .command('perm')
     .description(
-      'Manage an app\'s manifest permissions[]. Note most permissions are still ' +
-      'auto-granted by the MVP PermissionManager — only those in its ENFORCED set ' +
-      `(currently ${CORE_ENFORCED.join(', ')}) actually deny.`,
+      'Manage an app\'s manifest permissions[]. Every permission is enforced: an ' +
+      'undeclared or unknown one is denied (no auto-grant).',
     );
 
   perm
@@ -351,7 +349,7 @@ async function grantInteractive(appIdArg?: string): Promise<void> {
       options: names.map((p) => ({
         value: p,
         label: p,
-        tag: ENFORCED_PERMISSIONS.includes(p) ? color.green('enforced') : color.dim('mvp: auto'),
+        tag: ENFORCED_PERMISSIONS.includes(p) ? color.green('enforced') : color.yellow('unknown: denied'),
         desc: BUILTIN_PERMISSIONS_LIST.includes(p) ? '' : color.yellow('not a built-in'),
         initiallyChecked: current.has(p),
       })),

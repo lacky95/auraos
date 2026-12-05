@@ -75,11 +75,10 @@ Required by the **consumer** — the app being mounted *into*, not the app
 being mounted. Without it, `POST`/`DELETE` on the mounts API return
 **403** (listing still works).
 
-Most permissions are still auto-granted by the `PermissionManager`'s MVP
-path; only the names in its `ENFORCED_PERMISSIONS` list really 403 —
-`apps.mount`, `apps.port` and the four `sidecars.*` permissions (see
-[Sidecars → Permissions](/docs/sidecars/permissions)). Handing one app read/write access
-to another app's source tree is not defensible to auto-grant.
+Every permission is enforced: an undeclared one answers 403, and there is no
+auto-grant (see [Permissions reference](/docs/reference/permissions)).
+`apps.mount` is also high-risk: the install review asks the owner's password,
+since it hands one app read/write access to another app's source tree.
 
 Declare it in the manifest:
 

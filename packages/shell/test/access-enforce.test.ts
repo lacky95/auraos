@@ -65,7 +65,7 @@ const mgr = {
   registry: { getById: (id: string) => (scopes[id] ? {} : undefined) },
 } as unknown as ObserverManager;
 
-// Declared permissions; anything else not enforced by core auto-grants (MVP).
+// Declared permissions; core refuses anything else (no auto-grant since D9 batch K).
 const declared: Record<string, string[]> = {
   'com.acme.notes': ['apps.port', 'apps.mount', 'sidecars.spawn', 'system.kv.os.theme.write'],
   'com.other.app': [],
@@ -508,20 +508,21 @@ test('guard identifyInstance hints → interface writes need a verified instance
 
 // ── decide(): the ENFORCED_PERMISSIONS fold ─────────────────────────────────
 
-test('decide: an auto-granted permission counts outside enforce only (strict)', async () => {
-  // Not `system.kv.os.*`: stream C made those privileged (a grant, never an auto-grant).
+test('decide: no auto-grant in any mode (D9 K): an unknown permission is refused strict or not', async () => {
+  // Was: an undeclared, unenforced name was auto-granted outside enforce. Core now refuses it everywhere.
   const d = createDecide({ authorizer });
-  const input = (strict: boolean): DecideInput => ({
+  const input = (strict: boolean, p = 'apps.zzz'): DecideInput => ({
     principal: inst('com.other.app'),
-    action: { surface: 'api', subject: '/api/x' as AccessLabel, method: 'POST', variant: null, rule: { allow: ['app-permission'], target: 'system', permissions: ['apps.zzz'] } },
+    action: { surface: 'api', subject: '/api/x' as AccessLabel, method: 'POST', variant: null, rule: { allow: ['app-permission'], target: 'system', permissions: [p] } },
     resource: { target: 'system' }, transport: 'http', auth: { fresh: false, via: 'instance-token' }, strict,
     accessProfile: 'open', systemMode: 'normal', deployment: 'private',
   });
-  assert.deepEqual(await d(input(false)), { outcome: 'allow', reason: 'auto-granted' });
-  // The decision is unchanged; the refusal also names what is missing (refusalText.ts).
-  assert.deepEqual(await d(input(true)), {
-    outcome: 'deny', reason: 'missing-permission', facts: { permission: 'apps.zzz', missing: 'declaration', holder: 'caller' },
-  });
+  for (const strict of [false, true]) {
+    assert.deepEqual(await d(input(strict)), {
+      outcome: 'deny', reason: 'missing-permission', facts: { permission: 'apps.zzz', missing: 'not-grantable', holder: 'caller' },
+    }, `unknown, strict=${strict}`);
+    assert.equal((await d(input(strict, 'storage.read'))).outcome, 'deny', `defined, undeclared, strict=${strict}`);
+  }
 });
 
 // ── surfaces ────────────────────────────────────────────────────────────────

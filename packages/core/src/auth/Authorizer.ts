@@ -5,8 +5,8 @@
  *
  * Rules:
  *   system     everything (in-process `SYSTEM_PRINCIPAL` only, by identity)
- *   instance   the app's manifest-declared permissions (strict for
- *              ENFORCED ones, MVP auto-grant for the rest, as PermissionManager),
+ *   instance   the app's manifest-declared permissions (every one enforced:
+ *              no auto-grant, the same declaration decision as PermissionManager),
  *              PLUS the owner's grant (GrantStore) for privileged ones
  *              (notifications.locked / .popup / .read / .systemModal). A grant only counts
  *              while the app still resolves to the install scope it was given for,
@@ -24,6 +24,9 @@
  *   foreign    D85 A1: a principal whose `systemId` is set and is not this
  *              system's is refused before any rule; its role is never read.
  *              An absent `systemId` means local.
+ *   unknown    a name the permission registry (capabilities/permissionDefinitions.ts,
+ *              D129) does not define: refused for every principal but the
+ *              in-process system, logged as a structured D105 refusal (D9 batch K)
  *   `admin.*`  never a permission: the owner's management routes decide who
  *              may manage (shell `lib/approvals/admin.ts`, D50)
  *
@@ -33,7 +36,9 @@
  * is "unrestricted", so a name can never widen OR narrow a result. When
  * verified agent identities exist, `actorScopeAllows` intersects for real.
  */
-import { ENFORCED_PERMISSIONS } from '../permissions/index.js';
+import {
+  declarationDecision, isDefinedPermission, logPermissionRefusal, unknownPermissionError,
+} from '../capabilities/permissionDefinitions.js';
 
 const warnedLegacy = new Set<string>();
 function warnLegacy(appId: string, legacy: string, current: string): void {
@@ -92,8 +97,6 @@ export function isForeignPrincipal(principal: { systemId?: unknown }, local: () 
   try { return principal.systemId !== local(); } catch { return true; }
 }
 
-const ENFORCED = new Set(ENFORCED_PERMISSIONS);
-
 /**
  * Delegation hook. An actor's scope is "unrestricted" until verified agent
  * identities exist — deliberately NOT keyed on the declared name.
@@ -144,6 +147,14 @@ export class Authorizer {
     if ((principal as { kind: string }).kind === 'system') return deny('only the in-process SYSTEM_PRINCIPAL may act as system', 'not-grantable');
 
     if (action.startsWith('admin.')) return deny('managing AuraOS is the owner\'s, through its routes: never an app permission', 'not-grantable');
+    // D9 batch K: one name per permission (a deprecated alias is decided as its current name), and a name the
+    // registry does not define is nobody's: refused, never auto-granted (D117: no silent fallbacks).
+    action = canonicalPermission(action);
+    if (!isDefinedPermission(action)) {
+      const body = unknownPermissionError(action, principalLabel(principal));
+      logPermissionRefusal({ ...body, subject: principalLabel(principal) });
+      return deny(body.message, 'not-grantable');
+    }
 
     switch (principal.kind) {
       case 'anonymous':
@@ -175,12 +186,12 @@ export class Authorizer {
         }
         const declared = this.deps.declared(appId);
         if (!declared) return deny(`unknown app ${appId}`, 'unknown-app');
-        // Deprecated names in permissions[] still count (phase 6: desktopModal → systemModal).
-        const legacy = declared.find((p) => p !== action && canonicalPermission(p) === action);
-        if (legacy) warnLegacy(appId, legacy, action);
-        const has = declared.includes(action) || !!legacy;
+        // One declaration decision with PermissionManager (capabilities/permissionDefinitions.ts). Deprecated
+        // names in permissions[] still count (phase 6: desktopModal → systemModal).
+        const d = declarationDecision(declared, action);
+        if (d.legacy) warnLegacy(appId, d.legacy, action);
         if (isPrivilegedPermission(action)) {
-          if (!has) return deny(`${appId} does not request '${action}' in app.manifest.json permissions[]`, 'declaration');
+          if (d.outcome !== 'needs-grant') return deny(`${appId} does not request '${action}' in app.manifest.json permissions[]`, 'declaration');
           const subject: GrantSubject = { kind: 'app', id: appId };
           const g = await this.deps.grants.get(subject, action);
           const short = action.startsWith('notifications.') ? action.split('.')[1] : action;
@@ -194,13 +205,20 @@ export class Authorizer {
           }
           return allow(`requested by ${appId} and granted by the owner`);
         }
-        if (has) return allow(`declared by ${appId}`);
-        if (ENFORCED.has(action)) {
-          return deny(`${appId} does not declare '${action}' in app.manifest.json permissions[] (aura grant perms ${appId} ${action})`, 'declaration');
-        }
-        return allow(`'${action}' is not enforced yet (MVP auto-grant)`);
+        if (d.outcome === 'declared') return allow(`declared by ${appId}`);
+        return deny(`${appId} does not declare '${action}' in app.manifest.json permissions[] (aura grant perms ${appId} ${action})`, 'declaration');
       }
     }
     return deny('unknown principal', 'not-grantable');
+  }
+}
+
+/** Who a refusal log names: an app, an API key, a user or the kind (never a credential). */
+function principalLabel(p: Principal): string {
+  switch (p.kind) {
+    case 'instance': return `app ${p.appId}`;
+    case 'apiKey': return `API key ${p.keyId}`;
+    case 'user': return `user ${p.userId}`;
+    default: return (p as { kind: string }).kind;
   }
 }

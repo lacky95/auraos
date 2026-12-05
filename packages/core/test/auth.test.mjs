@@ -108,8 +108,9 @@ test('Authorizer matrix: system / owner / instance / apiKey / anonymous', async 
   assert.equal(await a(ANON, 'system.notifications'), true);
   assert.equal(await a(ANON, 'notifications.locked'), false);
   assert.equal(await a(ANON, 'notifications.popup'), false);
-  // non-enforced permissions keep the MVP auto-grant for apps
-  assert.equal(await a(inst('com.example.mute'), 'storage.read'), true);
+  // no MVP auto-grant (D9 batch K): an undeclared permission is denied, an unknown one for everyone
+  assert.equal(await a(inst('com.example.mute'), 'storage.read'), false);
+  assert.equal(await a(inst('com.example.basic'), 'some.unknown'), false);
   // the notification permissions are enforced
   for (const p of ['system.notifications', ...PRIVILEGED_PERMISSIONS]) assert.ok(ENFORCED_PERMISSIONS.includes(p), p);
 });

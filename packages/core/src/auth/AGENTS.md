@@ -8,7 +8,7 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 
 ## Contract
 
-- **Entry point:** `index.ts`. Leaves others may import directly: `types.ts`, `keys.ts`, `identityKey.ts` (a contract leaf), `privileged.ts` (a contract leaf: the GrantStore-privileged permissions and the high-risk approval items every approval path reads, D139).
+- **Entry point:** `index.ts`. Leaves others may import directly: `types.ts`, `keys.ts`, `identityKey.ts` (a contract leaf), `privileged.ts` (a contract leaf: the GrantStore-privileged permissions and the high-risk approval items every approval path reads, D139). Every permission name, family and class is DEFINED in the canonical registry `capabilities/permissionDefinitions.ts` (D129, D9 batch K); this module derives from it and adds no list of its own.
 - **`services.ts`** is a composition root inside the module (constructs stores from AppManager, capabilities, security, identity): baselined, owner Phase 6 K (`bootSystem()`). Don't import it from another module; take the services as an argument (`opts.auth`, 5b K).
 - **Audit:** `AdminAudit.record()` is the one writer of `audit:admin`. Action names are constants (`IDENTITY_AUDIT_ACTIONS`, `EXECUTION_AUDIT_ACTIONS`, `PATCH_AUDIT_ACTIONS` in `patches/types.ts`).
 
@@ -22,6 +22,7 @@ Users, sessions and principals; grants; the authorizer; API keys; the admin audi
 - Users are named by id, never username, in audit rows and grants (`auth.test.mjs`, `identity.test.mjs`).
 - The audit drops secret-named fields at any depth (`auth.test.mjs`).
 - Grants change only through `GrantStore` and are audited by the caller (`approvals.test.mjs`, `phase5-context.test.mjs`).
+- **No auto-grant (D9 batch K, D117):** `Authorizer.authorize` and `PermissionManager.hasPermission` share one declaration decision (`declarationDecision`); an undeclared permission is refused, a name the registry does not define is refused for every principal but the in-process system and never granted (`permission-registry.test.mjs`, `contracts/permissions`).
 - No password, code, token or hash in any audit `detail`.
 - **Usernames (D116 Q1-Q3):** one policy, `identity/usernamePolicy.ts` (leaf): `validateNewUsername` for setup, members, rename and IdP provisioning: Linux-compatible (`^[a-z_][a-z0-9_-]{0,31}$`), not reserved (system/admin/Aura names, `systemd-*`/`app-*`/`aura-*`, `user-<uid>`); refused clearly, never suffixed. Existing names: `LEGACY_USERNAME_PATTERN`. A reservation implies no privilege (`d116-username-policy.test.mjs`).
 - **Personal home path (D116 Q5/Q7):** assigned once (`/home/<username>`), MAC-bound (`ident:user:home:<id>`), indexed (`ident:home:<segment>`), never moved by a rename, never shared (`home-path-taken`); no `/home/aura` alias for personal sessions (`d116-user-identity.test.mjs`).

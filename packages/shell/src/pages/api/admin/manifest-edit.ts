@@ -136,6 +136,17 @@ export const POST: APIRoute = async (ctx) => {
   const unknownTool = await unknownCapability(adds, mgr.getDataDir());
   if (unknownTool) return json(unknownTool, 404);
 
+  // D9 batch K: a permission the registry does not define grants nothing (and is refused on every check), so
+  // adding one is refused before the owner is asked, like an unknown tool. Removing one stays possible (cleanup).
+  if (action === 'add-permission' && !isKnownPermission(body.permission!)) {
+    const near = closestPermission(body.permission!);
+    return json({
+      error: 'permission-unknown', category: 'invalid-input', permission: body.permission, docs: '/docs/reference/permissions',
+      message: `'${body.permission}' is not a permission AuraOS defines, so it would grant nothing${near ? ` — did you mean '${near}'?` : ''}.`,
+      ...(near ? { suggest: [near] } : {}),
+    }, 400);
+  }
+
   // The owner decides this exact edit (D50).
   const edit: { appId: string; action: Action; tool?: string; tools?: string[]; permission?: string; service?: string } = {
     appId, action,
@@ -171,9 +182,7 @@ export const POST: APIRoute = async (ctx) => {
     const changed = r.changed;
     const next = listOf(applyManifestOverlay(base, r.overlay)['permissions']);
 
-    // Unknown names are allowed through (PermissionSchema is a free-form
-    // string and apps may define their own) but flagged, since a typo would
-    // otherwise silently grant nothing.
+    // An unknown name is refused above (add); the field stays in the answer for its readers (always false on add).
     const unknown = action === 'add-permission' && !isKnownPermission(perm);
     const suggest = unknown ? closestPermission(perm) : null;
 

@@ -113,8 +113,9 @@ test('permissions.check: the app behind the call, as a rule decides; the owner h
   assert.equal((await call(inst('com.ex.notes'), '')).status, 400);
   assert.equal((await call(inst('com.ex.notes'), 'p=a%20b')).status, 400);
   assert.equal((await call(inst('com.ex.notes'), Array.from({ length: 33 }, (_, i) => `p=x${i}`).join('&'))).status, 400);
-  // Not strict (report mode): an undeclared non-enforced permission is auto-granted, as routes decide.
-  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'network.internet', false), true);
+  // Not strict (report mode) either: no auto-grant since D9 batch K, undeclared or unknown is not held.
+  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'network.internet', false), false);
+  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'custom.thing', false), false);
 });
 
 test('access report: contract signals are closed labels of installed apps', async () => {
