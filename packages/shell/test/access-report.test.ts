@@ -744,7 +744,7 @@ test('observer: wouldEnforce follows the mode; a gateway refusal is already enfo
   assert.equal((await flags('enforce')).wouldEnforce, '0');
   // Refused at the gateway already: nothing for enforce to add.
   assert.equal((await flags('report', { identity: gatewayIdentity, status: 403 })).wouldEnforce, '0');
-  // Served by the gateway, but enforce would refuse it (an auto-grant stops counting there).
+  // Served by the gateway, but enforce would refuse it (the rest of the rule counts only there).
   assert.equal((await flags('report', { identity: gatewayIdentity, status: 200 })).wouldEnforce, '1');
 });
 

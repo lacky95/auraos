@@ -322,7 +322,7 @@ export interface CandidateRequest {
   surface: AccessEventSurface;
   subject: string;
   method: AccessEventMethod;
-  /** `enforce`: core's auto-grants don't count (decide.ts). */
+  /** The caller runs in `enforce` (informational: decide.ts decides the same in every mode, D9 batch K). */
   strict: boolean;
   /** D112 (P2): the call carried a verified owner-level relay note (identify.ts). */
   relayedFor?: 'owner';
@@ -513,8 +513,8 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
       appId: knownApp(callerApp ?? targetApp) as AccessLabel | null,
       decision: result.outcome, reason: result.reason, status, via: seen.via,
       // A gateway call was already decided by enforceGateway, in every mode: a
-      // refusal is its own. One it served can still be refused by `enforce`,
-      // where an auto-granted permission stops counting.
+      // refusal is its own. One it served can still be refused by `enforce`
+      // (the report's decision of the same request).
       wouldEnforce: wouldEnforce(accessMode(), result.outcome, seen.via === 'gateway' && s.status >= 400),
     };
   }

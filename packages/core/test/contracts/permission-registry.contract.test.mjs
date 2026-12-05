@@ -13,14 +13,14 @@
 //      grant-bearing via the gate, a grant of an unknown name.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import '../dist/index.js';
-import * as reg from '../dist/capabilities/permissionDefinitions.js';
-import { PermissionManager, ENFORCED_PERMISSIONS } from '../dist/permissions/index.js';
-import { Authorizer } from '../dist/auth/Authorizer.js';
-import { GrantStore, GrantError, GRANTABLE_PERMISSIONS, LEGACY_PERMISSION_ALIASES, RETIRED_PERMISSIONS, canonicalPermission } from '../dist/auth/GrantStore.js';
-import { isHighRiskPermission, isPrivilegedPermission, INSTALL_RISK_PERMISSIONS, PRIVILEGED_PERMISSIONS } from '../dist/auth/privileged.js';
-import { APP_ACCESS_PERMISSIONS, RESERVED_APP_ACCESS_PERMISSIONS } from '../dist/auth/appAccess.js';
-import { memoryKv } from './contracts/fakes/memory-kv.mjs';
+import '../../dist/index.js';
+import * as reg from '../../dist/capabilities/permissionDefinitions.js';
+import { PermissionManager, ENFORCED_PERMISSIONS } from '../../dist/permissions/index.js';
+import { Authorizer } from '../../dist/auth/Authorizer.js';
+import { GrantStore, GrantError, GRANTABLE_PERMISSIONS, LEGACY_PERMISSION_ALIASES, RETIRED_PERMISSIONS, canonicalPermission } from '../../dist/auth/GrantStore.js';
+import { isHighRiskPermission, isPrivilegedPermission, INSTALL_RISK_PERMISSIONS, PRIVILEGED_PERMISSIONS } from '../../dist/auth/privileged.js';
+import { APP_ACCESS_PERMISSIONS, RESERVED_APP_ACCESS_PERMISSIONS } from '../../dist/auth/appAccess.js';
+import { memoryKv } from './fakes/memory-kv.mjs';
 
 // ── the lists before (R4 RC9 1125c48b, verbatim) ─────────────────────────────
 

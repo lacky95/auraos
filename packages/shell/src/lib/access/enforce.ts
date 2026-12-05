@@ -145,7 +145,7 @@ async function decideActing(
   return result.outcome === 'allow' || !app ? result : decideRule(decideFn, mgr, rule, variant, req, app);
 }
 
-/** A rule's `guard`, as the route applied it before Phase 3: core's auto-grants count. */
+/** A rule's `guard`, as the route applied it before Phase 3 (in every mode). */
 async function guardDecision(
   deps: GateDeps, decideFn: ReturnType<typeof createDecide>, c: RuleCandidate, req: CandidateRequest,
 ): Promise<DecideResult> {
@@ -167,7 +167,7 @@ async function guardDecision(
       const resource = resourceFor(rule, req.snapshot, mgr);
       // An instance that isn't there: the route answers 404, as it did.
       if (!resource.appId) return allowed();
-      return targetPermissionsHeld(deps, rule, resource, false);
+      return targetPermissionsHeld(deps, rule, resource);
     }
   }
 }

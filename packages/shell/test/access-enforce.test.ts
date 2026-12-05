@@ -80,11 +80,11 @@ const authorizer = new Authorizer({
   appBinding: async (id: string) => ({ scope: scopes[id], installationId: scopes[id] ? 'inst-1' : null }),
 });
 
-/** What a route's own hasPermission check answered (core's MVP auto-grant counts), and what `enforce` answers. */
+/** What core's Authorizer answers a route's permission check: the same in every mode (no auto-grant, D9 batch K). */
 async function held(appId: string, permission: string): Promise<{ before: string; enforce: string }> {
   const d = await authorizer.authorize(inst(appId), permission);
-  const auto = d.reason.includes('MVP auto-grant');
-  return { before: d.allow ? 'pass' : '403 access-denied', enforce: d.allow && !auto ? 'pass' : '403 access-denied' };
+  const answer = d.allow ? 'pass' : '403 access-denied';
+  return { before: answer, enforce: answer };
 }
 
 const SECRET = 'internal-secret';
@@ -473,7 +473,7 @@ test('guard Referer trust (kv) → the KV checks apply to verified app callers i
     assert.equal(await gate(mode, ownerThrough('com.aura.settings'), kv('app/com.other.app/k')), '403 access-denied', 'judged as Settings, as its Referer was');
     assert.equal(await gate(mode, anon, kv('app/com.other.app/k')), '401 unauthenticated', 'owner Q5: anonymous is never served outside public rules');
     assert.equal(await gate(mode, owner, kv('app/com.other.app/k')), 'pass');
-    // os writes: what core's Authorizer answered the route before (an auto-grant counts).
+    // os writes: what core's Authorizer answers the route (the guard applies in every mode).
     assert.equal(await gate(mode, inst('com.other.app'), kv('os/workspaces', 'PUT')), (await held('com.other.app', 'system.kv.os.workspaces.write')).before);
   }
   assert.equal(await gate('enforce', inst('com.other.app'), kv('os/workspaces', 'PUT')), '403 access-denied', 'undeclared: no auto-grant in enforce');

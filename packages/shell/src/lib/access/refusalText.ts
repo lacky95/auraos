@@ -181,7 +181,6 @@ const REASON_TEXT: Readonly<Record<AccessReason, TextFn>> = {
   'own-instance': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'app-permission': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'system': () => ({ message: 'Refused.', category: 'permission-denied' }),
-  'auto-granted': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'own-session': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'interface-grant': () => ({ message: 'Refused.', category: 'permission-denied' }),
   'delegated': () => ({ message: 'Refused.', category: 'permission-denied' }),

@@ -97,12 +97,12 @@ test('permissions.check: the app behind the call, as a rule decides; the owner h
     declared: (id: string) => (id === 'com.ex.notes' ? ['sidecars.spawn', 'notifications.popup'] : undefined),
     appBinding: async () => ({ scope: 'user', installationId: 'inst-1' }),
   });
-  const held = (p: core.Principal, n: string) => permissionHeld({ authorizer }, p, n, true);
+  const held = (p: core.Principal, n: string) => permissionHeld({ authorizer }, p, n);
   const call = (resolved: ResolvedPrincipal, q: string) => checkPermissions(req(`/api/user/me/permissions?${q}`), { resolve: async () => resolved, held });
   let res = await call(inst('com.ex.notes'), 'p=sidecars.spawn&p=apps.mount&p=notifications.popup&p=network.internet');
   assert.deepEqual((await res.json()).permissions, {
     'sidecars.spawn': true, 'apps.mount': false, 'notifications.popup': false, 'network.internet': false,
-  }, 'popup needs the owner\'s grant; strict: an auto-grant is not held');
+  }, 'popup needs the owner\'s grant; undeclared is not held (no auto-grant)');
   // A page through the gateway: the app behind it.
   res = await call({ principal: { kind: 'user', userId: 'u', role: 'owner', verification: 'verified', through: { appId: 'com.ex.notes', instanceId: 'com.ex.notes-1' } } as never, via: 'app-host' }, 'p=sidecars.spawn&p=apps.mount');
   assert.deepEqual((await res.json()).permissions, { 'sidecars.spawn': true, 'apps.mount': false });
@@ -113,9 +113,9 @@ test('permissions.check: the app behind the call, as a rule decides; the owner h
   assert.equal((await call(inst('com.ex.notes'), '')).status, 400);
   assert.equal((await call(inst('com.ex.notes'), 'p=a%20b')).status, 400);
   assert.equal((await call(inst('com.ex.notes'), Array.from({ length: 33 }, (_, i) => `p=x${i}`).join('&'))).status, 400);
-  // Not strict (report mode) either: no auto-grant since D9 batch K, undeclared or unknown is not held.
-  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'network.internet', false), false);
-  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'custom.thing', false), false);
+  // The same in every access mode: no auto-grant since D9 batch K, undeclared or unknown is not held.
+  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'network.internet'), false);
+  assert.equal(await permissionHeld({ authorizer }, inst('com.ex.notes').principal as core.Principal, 'custom.thing'), false);
 });
 
 test('access report: contract signals are closed labels of installed apps', async () => {

@@ -22,7 +22,8 @@ import type { AccessLabel, Decide, DecideResult, RequestSnapshot, RouteAccessMan
  * it. A request whose body could select a stricter variant gets the strictest
  * candidate, unless the variant is marked `read`: then the body is parsed here
  * exactly as the route will parse it. An unclassified route is refused. This
- * runs in every access mode; `enforce` only stops core's auto-grants counting.
+ * runs in every access mode and decides the same in each (core has no
+ * auto-grant, D9 batch K).
  *
  * A trusted system UI (D45, identify.ts `gatewayOwner`) is checked a second
  * time, as the owner acting through it, when its instance rules refuse a call.

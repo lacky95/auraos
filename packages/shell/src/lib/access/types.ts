@@ -77,7 +77,7 @@ export interface AccessRule {
   /**
    * What the route checked itself before Phase 3, which moved here (D36). The
    * middleware applies it in EVERY access mode; the rest of the rule only in
-   * `enforce`. Permissions are read as before (core's MVP auto-grant counts).
+   * `enforce`. Permissions are core's Authorizer's answer (no auto-grant, D9 batch K).
    *   rule                the whole rule, for every caller
    *   app-callers         the whole rule, for a caller that is an app: an
    *                       instance, or a user acting through one (judged as
@@ -217,8 +217,6 @@ export type PolicyOutcome = (typeof POLICY_OUTCOMES)[number];
 export const ACCESS_REASONS = [
   // allowed, by the level that matched
   'public', 'owner', 'own-instance', 'app-permission', 'system',
-  // allowed only because core has not enforced this permission yet (never in `enforce`)
-  'auto-granted',
   // D69 (stream T): a session host's upstream, reached by its own user's session host
   'own-session',
   // refused
@@ -469,8 +467,9 @@ export interface DecideInput {
     relayedFor?: 'owner';
   };
   /**
-   * `enforce` (D36 fold of core's ENFORCED_PERMISSIONS): a permission core
-   * only auto-grants does not count. Outside `enforce` it does, as before.
+   * The caller runs in `enforce`. Informational only: core has no auto-grant
+   * (D9 batch K), so a permission check decides the same in every mode and
+   * decide.ts does not read it.
    */
   strict?: boolean;
   accessProfile: AccessProfile;

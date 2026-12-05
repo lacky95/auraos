@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { api, type ShellError } from '../lib/client.js';
 import { color, fail, info, ok, table, warn } from '../lib/format.js';
 import { promptChoice, promptConfirm, promptMultiSelect, BACK, PromptCancelled } from '../lib/prompts.js';
-import { BUILTIN_PERMISSIONS, ENFORCED_PERMISSIONS as CORE_ENFORCED } from '@aura/core';
+import { BUILTIN_PERMISSIONS, isKnownPermission } from '@aura/core';
 import { registerAppSetup } from './app-setup.js';
 import { warnDetachedSessions } from './session.js';
 
@@ -12,9 +12,10 @@ import { warnDetachedSessions } from './session.js';
 const BUILTIN_PERMISSIONS_LIST: string[] = [...BUILTIN_PERMISSIONS];
 /**
  * Every permission the registry defines is enforced (D9 batch K: no MVP
- * auto-grant); the picker marks a declared name the registry does not know.
+ * auto-grant); the picker marks a declared name the registry does not know
+ * (`isKnownPermission`: a built-in or a declarable family such as
+ * `context.read:<KEY>` or `data:<authority>:<perm>`).
  */
-const ENFORCED_PERMISSIONS: string[] = [...CORE_ENFORCED];
 
 /**
  * What `aura app remove` (`aura rm app`) does, in the words of D20: the core
@@ -349,7 +350,7 @@ async function grantInteractive(appIdArg?: string): Promise<void> {
       options: names.map((p) => ({
         value: p,
         label: p,
-        tag: ENFORCED_PERMISSIONS.includes(p) ? color.green('enforced') : color.yellow('unknown: denied'),
+        tag: isKnownPermission(p) ? color.green('enforced') : color.yellow('unknown: denied'),
         desc: BUILTIN_PERMISSIONS_LIST.includes(p) ? '' : color.yellow('not a built-in'),
         initiallyChecked: current.has(p),
       })),

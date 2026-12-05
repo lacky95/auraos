@@ -10,8 +10,9 @@ import type {
  * The central access decision (5.11), over a manifest rule. The middleware
  * (enforce.ts), the gateway (gatewayCaller.ts), the surface gate and the
  * report (observer.ts) all ask it. Permission checks go through core's
- * `Authorizer`, so its answers and its auto-grants stay the single source;
- * `strict` (`enforce`) stops an auto-grant from counting.
+ * `Authorizer`, so its answers stay the single source, the same in every
+ * access mode: core has no auto-grant (D9 batch K), so there is nothing for
+ * a mode to discount.
  *
  * `owner` is satisfied by the host operator (its one-time ticket), the
  * owner's login (a verified `user`, identify.ts `resolvePrincipal`), and a
@@ -236,9 +237,6 @@ function actingMember(p: AccessPrincipal): Extract<AccessPrincipal, { kind: 'use
   } as Extract<AccessPrincipal, { kind: 'user' }>;
 }
 
-/** Core's wording is the only signal of an MVP auto-grant; a test pins it. */
-const isAutoGrant = (reason: string): boolean => reason.includes('MVP auto-grant');
-
 function ownsTarget(p: Extract<AccessPrincipal, { kind: 'instance' }>, r: PolicyResource): boolean {
   switch (r.target) {
     case 'instance':
@@ -255,41 +253,35 @@ function ownsTarget(p: Extract<AccessPrincipal, { kind: 'instance' }>, r: Policy
 }
 
 /**
- * Whether each permission is held; `auto` when any was only auto-granted. In
- * `strict` an auto-grant is not held: the permission has to be declared.
- * A refusal names the first permission not held and what core's Authorizer
- * says is missing (for the answer only; an unresolved `<…>` names nothing).
+ * Whether each permission is held, as core's Authorizer decides it (every
+ * mode alike: no auto-grant, D9 batch K). A refusal names the first
+ * permission not held and what the Authorizer says is missing (for the answer
+ * only; an unresolved `<…>` names nothing).
  */
 async function checkPermissions(
-  deps: DecideDeps, principal: Principal, permissions: readonly string[], strict = false,
-): Promise<{ ok: boolean; auto: boolean; refused?: { permission: string; missing?: AuthzMissing } }> {
-  let auto = false;
+  deps: DecideDeps, principal: Principal, permissions: readonly string[],
+): Promise<{ ok: boolean; refused?: { permission: string; missing?: AuthzMissing } }> {
   for (const permission of permissions) {
-    if (permission.includes('<')) return { ok: false, auto };
+    if (permission.includes('<')) return { ok: false };
     const d = await deps.authorizer.authorize(principal, permission);
-    if (!d.allow) return { ok: false, auto, refused: { permission, ...(d.missing ? { missing: d.missing } : {}) } };
-    if (isAutoGrant(d.reason)) {
-      if (strict) return { ok: false, auto: true, refused: { permission, missing: 'declaration' } };
-      auto = true;
-    }
+    if (!d.allow) return { ok: false, refused: { permission, ...(d.missing ? { missing: d.missing } : {}) } };
   }
-  return { ok: true, auto };
+  return { ok: true };
 }
 
 /**
  * Whether `principal` holds `permission`, as a rule's `permissions` check
- * decides it (`osClient.permissions.has`, D48). In `strict` an auto-grant
- * is not held.
+ * decides it (`osClient.permissions.has`, D48).
  */
 export async function permissionHeld(
-  deps: DecideDeps, principal: Principal, permission: string, strict = false,
+  deps: DecideDeps, principal: Principal, permission: string,
 ): Promise<boolean> {
-  try { return (await checkPermissions(deps, principal, [permission], strict)).ok; } catch { return false; }
+  try { return (await checkPermissions(deps, principal, [permission])).ok; } catch { return false; }
 }
 
 /** The whole `targetPermissions` check of a rule, held by the TARGET app. */
 export async function targetPermissionsHeld(
-  deps: DecideDeps, rule: AccessRule, resource: PolicyResource, strict = false,
+  deps: DecideDeps, rule: AccessRule, resource: PolicyResource,
 ): Promise<DecideResult> {
   if (!rule.targetPermissions?.length) return allow('public');
   if (!resource.appId) return deny('wrong-target');
@@ -299,13 +291,13 @@ export async function targetPermissionsHeld(
     instanceId: resource.instanceId ?? resource.appId,
     verification: 'verified',
   };
-  const held = await checkPermissions(deps, target, rule.targetPermissions, strict);
+  const held = await checkPermissions(deps, target, rule.targetPermissions);
   if (!held.ok) {
     return deny('missing-target-permission', held.refused
       ? { ...held.refused, holder: 'target', targetAppId: resource.appId }
       : undefined);
   }
-  return allow(held.auto ? 'auto-granted' : 'public');
+  return allow('public');
 }
 
 /** A rule no app level satisfies: only the owner, so there is nothing to grant. */
@@ -338,8 +330,8 @@ async function matchLevel(
     if (rule.systemApp) facts = { ownerOnly: true };
   }
 
-  // I.2 (D82): a member's own grants, on the rules that name them. Strict: an
-  // auto-grant never counts for a member, and only `user` grants exist for one.
+  // I.2 (D82): a member's own grants, on the rules that name them. Only `user`
+  // grants exist for one.
   // A member's session host acts as that member (actingMember).
   const asMember = actingMember(p);
   const memberView = isMember(p) ? p : asMember;
@@ -358,8 +350,8 @@ async function matchLevel(
     const canHold = (holder.kind === 'instance' || holder.kind === 'apiKey' || (holder.kind === 'user' && holder.role !== 'owner' && permissions.length > 0)
       || (holder.kind === 'anonymous' && permissions.length > 0));
     if (canHold) {
-      const held = await checkPermissions(deps, holder as Principal, permissions, input.strict || asMember !== null);
-      if (held.ok) return { granted: held.auto ? 'auto-granted' : 'app-permission', failure };
+      const held = await checkPermissions(deps, holder as Principal, permissions);
+      if (held.ok) return { granted: 'app-permission', failure };
       if (p.kind !== 'anonymous' && failure !== 'wrong-target') {
         failure = 'missing-permission';
         facts = held.refused
@@ -405,7 +397,7 @@ async function matchDelegated(
   // The consumer's own declared and granted permissions, strict: what it could do directly anyway
   // (a rule without permissions: any verified app, the consumer included; its handler acts on the caller's own).
   if (rule.allow.includes('app-permission') && !protectedTarget(rule, input.resource, deps)) {
-    const held = await checkPermissions(deps, p, rule.permissions ?? [], true);
+    const held = await checkPermissions(deps, p, rule.permissions ?? []);
     if (held.ok) return { granted: 'app-permission', failure: 'not-delegable' };
     return { granted: null, failure: 'missing-permission', ...(held.refused ? { facts: { ...held.refused, holder: 'caller' as const } } : {}) };
   }
@@ -473,10 +465,9 @@ async function evaluate(input: DecideInput, deps: DecideDeps): Promise<DecideRes
   if (!granted) return deny(matched.failure, matched.facts);
   if (!sessionHostReachable(principal, rule, resource, deps)) return deny('not-session-owner');
 
-  let reason: AccessReason = granted;
-  const target = await targetPermissionsHeld(deps, rule, resource, input.strict);
+  const reason: AccessReason = granted;
+  const target = await targetPermissionsHeld(deps, rule, resource);
   if (target.outcome !== 'allow') return target;
-  if (target.reason === 'auto-granted') reason = 'auto-granted';
 
   if (rule.freshAuth && !input.auth.fresh) {
     const requireHttps = input.transport === 'http' && (await deps.freshAuthRequiresHttps?.() ?? false);
