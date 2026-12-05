@@ -108,7 +108,7 @@ export function loadHomeImportMarkers(env: Record<string, string | undefined>, s
     if (!isObj(raw)) throw new HomeImportMarkersError(`${installFile}: not an object`);
     for (const [appId, p] of Object.entries(table(raw['apps'] ?? {}, `${installFile} apps`))) apps[appId] = [...new Set([...(apps[appId] ?? []), ...p])];
   }
-  for (const [tool, h] of sources.tools.flatMap((t) => Object.entries(t))) {
+  for (const [tool, h] of sources.tools.flatMap((t): [string, ToolHomeHints][] => Object.entries(t))) {
     const state = (h.state ?? []).map((p) => homeRel(p, `tool ${tool} home.state`));
     if (state.length) tools[tool] = [...new Set([...(tools[tool] ?? []), ...state])];
     for (const p of h.personal ?? []) personal.add(homeRel(p, `tool ${tool} home.personal`));
