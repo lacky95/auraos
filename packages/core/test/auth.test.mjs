@@ -428,7 +428,7 @@ test('D96 RC1: the retired terminal.agent.transcript.read grants nothing, cannot
   const subject = { kind: 'app', id: 'com.example.embedder' };
   const perm = 'terminal.agent.transcript.read';
   assert.ok(!PRIVILEGED_PERMISSIONS.includes(perm) && !ENFORCED_PERMISSIONS.includes(perm));
-  await assert.rejects(grants.grant(subject, perm, { by, appScope: 'user', installationId: 'inst-1' }), /cannot be granted/);
+  await assert.rejects(grants.grant(subject, perm, { by, appScope: 'user', installationId: 'inst-1' }), /not a permission AuraOS defines \(retired\).*never granted/);
   // A grant stored before the removal (the manifest still requests it).
   const old = { subject, permission: perm, scope: { kind: 'os' }, appScope: 'user', installationId: 'inst-1', grantedAt: 1, grantedBy: { kind: 'system' } };
   await redis.multi().hset('grant:app:com.example.embedder', `os|${perm}`, JSON.stringify(old)).sadd('grant:idx', 'grant:app:com.example.embedder').exec();

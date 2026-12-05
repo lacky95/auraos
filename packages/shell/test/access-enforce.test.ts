@@ -67,7 +67,7 @@ const mgr = {
 
 // Declared permissions; core refuses anything else (no auto-grant since D9 batch K).
 const declared: Record<string, string[]> = {
-  'com.acme.notes': ['apps.port', 'apps.mount', 'sidecars.spawn', 'system.kv.os.theme.write'],
+  'com.acme.notes': ['apps.port', 'apps.mount', 'sidecars.spawn', 'system.kv.os.theme.write', 'storage.read'],
   'com.other.app': [],
   'com.aura.terminal': ['apps.mount'],
   'com.aura.settings': [],
@@ -469,6 +469,9 @@ test('guard Referer trust (kv) → the KV checks apply to verified app callers i
   const kv = (p: string, method = 'GET') => ({ method, path: `/api/kv/${p}`, route: '/api/kv/[...path]', params: { path: p }, ...(method === 'PUT' ? { body: { value: 1 } } : {}) });
   for (const mode of NON_ENFORCE) {
     assert.equal(await gate(mode, inst('com.acme.notes'), kv('app/com.acme.notes/k')), 'pass');
+    // D9 batch K: its own storage without storage.read is refused in every mode (was an auto-grant outside enforce).
+    assert.equal(await gate(mode, inst('com.other.app'), kv('app/com.other.app/k')), '403 access-denied', 'undeclared storage.read: no auto-grant');
+    assert.equal(await gate(mode, inst('com.acme.notes'), kv('app/com.acme.notes/k', 'PUT')), '403 access-denied', 'undeclared storage.write: no auto-grant');
     assert.equal(await gate(mode, inst('com.acme.notes'), kv('app/com.other.app/k')), '403 access-denied');
     assert.equal(await gate(mode, ownerThrough('com.aura.settings'), kv('app/com.other.app/k')), '403 access-denied', 'judged as Settings, as its Referer was');
     assert.equal(await gate(mode, anon, kv('app/com.other.app/k')), '401 unauthenticated', 'owner Q5: anonymous is never served outside public rules');
