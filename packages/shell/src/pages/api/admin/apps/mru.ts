@@ -1,6 +1,5 @@
 import type { APIRoute } from 'astro';
-import { defaultKv } from '@aura/kv-store';
-import { readUserPrefValue } from '@aura/core';
+import { readMru } from '../../../../lib/appMru.js';
 import { localOwnerId, requestUserId } from '../../../../lib/userContext.js';
 
 /**
@@ -19,9 +18,7 @@ import { localOwnerId, requestUserId } from '../../../../lib/userContext.js';
 export const GET: APIRoute = async ({ request }) => {
   let mru: Record<string, number> = {};
   try {
-    const kv = defaultKv();
-    try { mru = (await readUserPrefValue<Record<string, number>>(kv, (await requestUserId(request)) ?? localOwnerId(), 'app-mru')) ?? {}; }
-    finally { await kv.close().catch(() => undefined); }
+    mru = await readMru((await requestUserId(request)) ?? localOwnerId());
   } catch (err) {
     console.warn(`[apps/mru] read failed: ${(err as Error).message}`);
   }
