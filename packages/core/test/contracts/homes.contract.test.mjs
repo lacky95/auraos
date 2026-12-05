@@ -1,7 +1,7 @@
 // The homes contract suite against the kernel Home Resolver
-// (`kernelHomeResolver`), over fake identity and app.jump ports, a fake chown
-// and an empty temp data dir: no Valkey, no Docker, no AppManager, no
-// identity store.
+// (`kernelHomeResolver`), over fake identity and app.jump ports and an empty
+// temp data dir: no Valkey, no Docker, no AppManager, no identity store.
+// Ownership is real (fchown, no chown seam since 224ab425): runs as root.
 // Run via: node tools/run-tests.mjs --only=core
 
 import { after } from 'node:test';
@@ -25,7 +25,7 @@ const caps = (over = {}) => ({
 function fakes() {
   const dataDir = join(ROOT, `d${++n}`);
   mkdirSync(dataDir);
-  return { dataDir, users: new Map(), jumpGrants: new Set(), chowns: [], jumpAsks: [], caps };
+  return { dataDir, users: new Map(), jumpGrants: new Set(), jumpAsks: [], caps };
 }
 
 runHomesContract((ports, { create } = {}) => ({
@@ -36,7 +36,6 @@ runHomesContract((ports, { create } = {}) => ({
       ports.jumpAsks.push([principal.userId, installationId]);
       return ports.jumpGrants.has(`${principal.userId}:${installationId}`);
     },
-    chown: (path, uid, gid) => { ports.chowns.push([path, uid, gid]); },
     ...(create !== undefined ? { create } : {}),
   }),
   requirements: homeRequirements,
