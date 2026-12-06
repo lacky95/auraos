@@ -198,15 +198,17 @@ function fromSettings(data: Record<string, unknown>): void {
 
 // ── tests ────────────────────────────────────────────────────────────────
 
-test('markup: the dialog is a keyboard host; the ⌨ button is the last of the answer row (bottom-right), not a Tab stop', () => {
+test('markup: the dialog is a keyboard host; the ⌨ button is the Dock\'s, at its place (viewport bottom-right), in the dialog, not a Tab stop', () => {
   assert.equal(dlg.matches(HOST_SELECTOR), true);
   assert.equal(toggle.matches(TOGGLE_SELECTOR), true);
-  const row = dlg.querySelector('.aura-owner-password-actions')!;
-  assert.equal(row.lastElementChild, toggle, 'last in the row');
-  assert.match(astro, /\.aura-owner-password-actions \{[^}]*justify-content: flex-end/, 'the row is right-aligned');
+  assert.equal(toggle.parentElement, dlg, 'a child of the dialog (top layer, under its guards), outside the form');
+  assert.equal(toggle.classList.contains('dock-kb-btn'), true, 'the Dock button\'s own style');
+  assert.match(astro, /#aura-owner-password-keyboard \{[^}]*position: fixed;[^}]*right: 16px;[^}]*bottom: calc\(\(var\(--aura-dock-height\) - 44px\) \/ 2\)/, 'where the Dock has it');
   assert.equal(toggle.getAttribute('type'), 'button', 'never a submit');
   assert.equal(toggle.getAttribute('aria-label'), 'On-screen keyboard');
-  assert.match(astro, /#aura-owner-password\[data-keyboard-open\] \{[^}]*bottom: var\(--aura-vkb-height/, 'the dialog makes room above the keyboard');
+  assert.match(astro, /#aura-owner-password \{[^}]*inset: 0 0 var\(--aura-dock-height\)/, 'the dialog leaves the button\'s strip free');
+  assert.match(astro, /#aura-owner-password\[data-keyboard-open\] \{[^}]*bottom: calc\(var\(--aura-vkb-height, 0px\) \+ var\(--aura-dock-height\)/, 'the dialog makes room above the keyboard');
+  assert.match(overlay, /\.aura-vkb\[data-host="dialog"\] \{[^}]*bottom: calc\(var\(--aura-dock-height\)/, 'the hosted keyboard sits above the strip');
 });
 
 test('every approval kind and the password dialogs show the button', async () => {
