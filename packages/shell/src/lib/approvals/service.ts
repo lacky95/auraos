@@ -24,6 +24,7 @@ import type {
 import { requesterLabel } from './display.ts';
 import { holdNoticeInput, liveHoldNoticeDeps, type HoldNoticeDeps } from './holdNotice.ts';
 import { expiredNoticeInput } from './expiryNotice.ts';
+import { SETTINGS_APP_ID } from '../../../server/session-hosts.mjs';
 
 /** The header a retried action names its approval in. Forwarded by the App Host gateway. */
 export const APPROVAL_HEADER = 'x-aura-approval';
@@ -483,7 +484,7 @@ export function requesterView(r: ApprovalRecord) {
  * own system UI. Null: the dialog offers no block.
  */
 export function blockableApp(r: ApprovalRecord['requester']): string | null {
-  if (r.kind !== 'instance' || r.appId === 'com.aura.settings') return null;
+  if (r.kind !== 'instance' || r.appId === SETTINGS_APP_ID) return null;
   return r.appId;
 }
 

@@ -217,7 +217,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   const logs = [];
   for (const level of ['warn', 'error', 'log']) t.mock.method(console, level, (...a) => { logs.push([level, a.join(' ')]); });
   // Boot: the pool kick-off runs before the engine knows the app's effective configuration.
-  mgr.scheduleRefill(w.appId);
+  mgr.supervisor.scheduleRefill(w.appId);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(mgr.getInstancesByApp(w.appId).length, 0, 'no pool member');
   assert.equal(mgr.supervisor.refillInFlight.get(w.appId) ?? 0, 0, 'no refill left in flight (D3: the supervisor counts them)');
@@ -225,7 +225,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   await assert.rejects(mgr.lifecycle.spawnInstance(w.appId, { inPool: true }), (e) => e.name === 'PrivateHomePoolSkip', 'a pool spawn is a skip, not a spawn');
   let spawns = 0;
   mgr.lifecycle.spawnInstance = async () => { spawns++; throw new Error('should not spawn'); };
-  mgr.scheduleRefill(w.appId);
+  mgr.supervisor.scheduleRefill(w.appId);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(spawns, 0, 'known private: the refill is not even tried');
   assert.deepEqual(logs.filter(([l, m]) => (l === 'warn' || l === 'error') && m.includes(w.appId)), [], 'no warning or error');
@@ -240,7 +240,7 @@ test('item 8: a Private Home app is never warmed: skipped without a warning, bef
   const m2 = await managerFor(ww, raw);
   let tried = 0;
   m2.lifecycle.spawnInstance = async () => { tried++; return 'x'; };
-  m2.scheduleRefill(ww.appId);
+  m2.supervisor.scheduleRefill(ww.appId);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(tried, 1, 'an App Home app is warmed as before');
 });

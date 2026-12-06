@@ -130,7 +130,7 @@ export interface SetupEngineDeps {
   states: Pick<SetupStateMachine, 'state' | 'begin' | 'transition' | 'progress' | 'markReady' | 'desired'>;
   resolverPorts(q: ResolverPortsQuery): Promise<ResolverPorts>;
   approvals: SetupApprovals;
-  /** The D102 requester an actor's approval records (a Terminal actor: exactly that Terminal instance, so the CLI can poll it). */
+  /** The D102 requester an actor's approval records (a Terminal actor: exactly that Terminal instance, so the CLI can poll it). Throws `SetupEngineError` `setup-blocked` when the actor can't be named truthfully (its instance is gone): never a default. */
   requester(actor: SetupActor): ApprovalRequester;
   /** The registry's display name of an app. */
   appName(appId: string): string | null;

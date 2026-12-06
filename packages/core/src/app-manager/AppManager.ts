@@ -221,41 +221,9 @@ export class AppManager {
   async forgetEnabledState(appId: string): Promise<void> { return this.catalog.forgetEnabledState(appId); }
 
   async setEnabled(appId: string, enabled: boolean): Promise<{ persisted: boolean }> {
-    // The catalog flips, persists and announces the state; (re)starting or stopping the app's instances is the facade's coordination.
-    return this.catalog.setEnabled(appId, enabled, async () => {
-      if (enabled) {
-        // Re-arm: same code paths init() runs at boot, just for this app.
-        const m = this.registry.getById(appId);
-        if (m && !this.skipBlocked(m, 'enable')) {
-          if (m.componentType === 'service') {
-            this.startService(appId).catch((err) =>
-              console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
-            );
-          } else if (m.autoStart) {
-            this.start(appId).catch((err) =>
-              console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
-            );
-          }
-          if (m.warmPool > 0 && m.instanceMode === 'multi') {
-            for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
-          }
-        }
-      } else {
-        // Kill everything we know about for this app (instances + pool members
-        // both live in `this.instances`).
-        for (const inst of this.getInstancesByApp(appId)) {
-          try { await this.stop(inst.instanceId); }
-          catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
-        }
-      }
-    });
+    // The catalog flips, persists and announces the state; the supervisor (re)starts or stops the app (D9 S4).
+    return this.catalog.setEnabled(appId, enabled, () => this.supervisor.onEnabledChanged(appId, enabled));
   }
-
-  /** D3: the supervisor's A2 skip, for the facade's enable loop. */
-  private skipBlocked(manifest: AppManifest, loop: string): boolean { return this.supervisor.skipBlocked(manifest, loop); }
-
-  /** D3: a warm-pool refill request (enable). */
-  private scheduleRefill(appId: string): void { this.supervisor.scheduleRefill(appId); }
 
   async init(): Promise<void> {
     this.lifecycle.ensureAppsDir();

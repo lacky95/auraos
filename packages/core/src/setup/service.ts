@@ -671,7 +671,13 @@ export class SetupService implements SetupEngine {
 
   private async requestApproval(ctx: Ctx, s: InstallationSetupSummary, r: Resolution, payload: SetupApplyPayload, actor: SetupActor | null, requester?: ApprovalRequester): Promise<SetupOutcome> {
     let summary = await this.deps.states.progress(ctx.installationId, s, { step: 'approval' });
-    const who = requester ?? (actor ? this.deps.requester(actor) : null);
+    let who: ApprovalRequester | null;
+    try { who = requester ?? (actor ? this.deps.requester(actor) : null); }
+    catch (err) {
+      // D9 S5: a requester that can't be named truthfully (e.g. its instance is gone) ends the run, never a default.
+      if (err instanceof SetupEngineError) return this.failRun(ctx, summary, { ...err.body, target: ctx.appId }, r);
+      throw err;
+    }
     if (!who) return this.failRun(ctx, summary, setupError('setup-blocked', 'nobody can be asked for this approval', { target: ctx.appId }), r);
     const appName = this.deps.appName(ctx.appId) ?? ctx.appId;
     const created = await this.deps.approvals.create({

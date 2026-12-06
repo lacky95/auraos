@@ -1,15 +1,8 @@
 # AuraOS: repository AGENTS.md
 
-This is the root of the instruction hierarchy for every coding agent and human working on the AuraOS repository. `AGENTS.md` is canonical; each sits next to a `CLAUDE.md` that contains only `@AGENTS.md`. (The file `os/home-seed/AGENTS.md` is different: it is the primer seeded into a *user's* home inside a running AuraOS, not guidance for this repository.)
+The root of the instruction hierarchy for every agent and human working on this repository. `AGENTS.md` is canonical; each sits next to a `CLAUDE.md` containing only `@AGENTS.md`. (`os/home-seed/AGENTS.md` is different: the primer seeded into a *user's* home in a running AuraOS.)
 
-| Level | File | Says |
-|---|---|---|
-| System | `AGENTS.md` (this file) | architecture, philosophy, principles, how to work |
-| Kernel | `packages/core/AGENTS.md` | kernel sectors and their directories, kernel-wide invariants, the composition root |
-| Layers outside the kernel | `packages/shell/AGENTS.md`, `packages/app-sdk/AGENTS.md`, `packages/aura-cli/AGENTS.md` | server layer and Web Shell, the app contract, the CLI client |
-| Modules | e.g. `packages/core/src/app-manager/AGENTS.md`, `packages/shell/src/lib/access/AGENTS.md` | specifics, only where useful |
-
-Higher levels state principles; lower levels the specifics. Don't repeat a rule at two levels: link to it.
+Levels: this file (architecture, principles, how to work) → `packages/core/AGENTS.md` (kernel sectors, invariants, composition root) and the layer files `packages/{shell,app-sdk,aura-cli}/AGENTS.md` → module files where useful (e.g. `packages/core/src/app-manager/`, `packages/shell/src/lib/access/`). Higher levels state principles, lower levels specifics. Don't repeat a rule at two levels: link to it.
 
 **Discovery:** start sessions at the worktree root. Claude Code loads a nested `CLAUDE.md` (and its `@AGENTS.md`) when it reads a file there; Codex joins `AGENTS.md` from the git root down and stops at 32 KiB (`pnpm arch`: chains under 28 KiB; record: `tools/arch/agents-discovery.md`).
 
@@ -45,7 +38,7 @@ Simple by default. Modular by design. Replaceable by contract. Language-independ
 6. **Encapsulation:** no reaching into another module's internals or private state.
 7. **Controlled cross-sector dependencies:** follow the direction rules in `packages/core/AGENTS.md`.
 8. **No unintended cycles:** between files, or between modules through real import chains.
-9. **No uncontrolled global singletons:** no new `globalThis` pin. The existing ones are listed in `packages/core/AGENTS.md` and `packages/shell/AGENTS.md`; each module creates its own until Phase 6 K moves them into the composition root.
+9. **No uncontrolled global singletons:** no new `globalThis` pin. The existing ones (and why) are listed in `packages/core/AGENTS.md` and `packages/shell/AGENTS.md`.
 10. **No presentation in the kernel:** no Web Shell, UI, Astro or React import, and no window or animation concepts in kernel sectors.
 11. **Explicit composition:** wiring happens in one composition root (`bootSystem()`, Phase 6), not inside domain modules.
 12. **Security, authorization and lifecycle invariants are preserved** by every change; a refactor never weakens one.
@@ -54,22 +47,13 @@ Simple by default. Modular by design. Replaceable by contract. Language-independ
 
 ## Replaceability and language independence
 
-- Design modules around **stable behavioural contracts** so a future implementation (for example in Rust) can replace a TS module and keep its contract, behaviour, security guarantees, state ownership, lifecycle semantics, error codes and dependents. It must pass the same contract and security tests (the ARI conformance kit is the model).
-- At significant boundaries (ARI, providers, the HTTP API, events), pass **plain data**: no functions, class instances, `Map`s, emitters or internal state. Errors carry a stable `code`; don't make callers rely on `instanceof`.
+- Design modules around **stable behavioural contracts**: a future implementation (e.g. Rust) replaces a TS module keeping its contract, behaviour, security guarantees, owned state, lifecycle semantics, error codes and dependents, and passes the same contract and security tests (the ARI conformance kit is the model).
+- At significant boundaries (ARI, providers, the HTTP API, events) pass **plain data**: no functions, class instances, `Map`s, emitters or internal state. Errors carry a stable `code`, not `instanceof`.
 - **Nothing speculative:** no RPC, native binding or process boundary without a concrete need; TS/Node through the beta.
 
 ## Rules for implementation agents
 
-**Before you change a module, know:**
-- its sector;
-- its responsibilities;
-- its public contracts;
-- its allowed dependencies;
-- the state it owns;
-- its security invariants;
-- the tests to run.
-
-Read the `AGENTS.md` files from here down to the directory you work in.
+**Before you change a module, know** its sector, responsibilities, public contracts, allowed dependencies, owned state, security invariants and tests: read the `AGENTS.md` files from here down to the directory you work in.
 
 - **Never bypass a boundary silently.** If the task conflicts with a boundary, a dependency rule or an ownership rule, stop and name the conflict, then propose a fix (a contract method, an event, a moved responsibility). Don't import around it, and don't add a baseline entry to make the check pass.
 - **Changes need coordinated review** when they touch shared contracts (core exports, ARI, the manifest schema, the HTTP API, events), cross-sector dependencies or these principles.
@@ -87,8 +71,7 @@ pnpm security                           # security gate
 pnpm typecheck
 ```
 
-- **`tools/dep-check.mjs`** enforces the import rules and the docs (rule `agents-docs`: CLAUDE.md siblings, chain budget, sector map).
-- **Known violations:** `tools/dep-baseline.json`, each with an owning phase; it must shrink, only new ones fail.
+- **`tools/dep-check.mjs`** enforces the import rules and the docs (`agents-docs`: CLAUDE.md siblings, chain budget, sector map). Known violations: `tools/dep-baseline.json`, each with an owner; it must shrink, only new ones fail.
 - **System and VM tests:** the `auraos-e2e` repository (D95 levels L1–L5).
 
 **Features, fixes, hotfixes (owner, 2026-11-28):** features and fixes go through the planned release train; hotfixes (live security, regressions, critical defects) through L5 on the exact SHA, then deploy. Never bypass a gate; unclear: ask the owner. Docs: Release policy.
@@ -97,13 +80,9 @@ pnpm typecheck
 
 # Repository guide
 
-pnpm monorepo. `packages/*` are the OS itself (shell, core, SDK, CLI, UI),
-`apps/*` are the apps that run on it. The OS runs **inside a container** and
-spawns each app as a sibling container or a PRoot process, so "the OS" and
-"the thing you are editing" are the same working tree.
-
-App-authoring docs: `packages/aura-cli/src/templates/app/AGENTS.md` (what `aura dev new`
-copies into every app); app `CLAUDE.md` files elsewhere are older copies.
+pnpm monorepo: `packages/*` are the OS (shell, core, SDK, CLI, UI), `apps/*` the apps on it. The OS runs
+**inside a container** and spawns each app as a sibling container or a PRoot process. App-authoring docs:
+`packages/aura-cli/src/templates/app/AGENTS.md` (what `aura dev new` copies into every app).
 
 ## Running it
 
@@ -114,62 +93,42 @@ make logs        # follow shell logs (app logs are prefixed [<appId>])
 make ps          # Aura workloads, by label
 ```
 
-The shell serves `http://localhost:3000`. Each app is its own Astro dev server
-on a port in 4001–4999, reached through `/api/proxy/<appId>/<path>`.
-
-Volumes are named after the compose project (the checkout folder). Act on the shell with
-`docker restart|exec aura-shell`, not `docker compose`.
-
-**You may be running inside `aura-shell` yourself** (`hostname`): restarting it, or killing its
-`astro dev` (its foreground process), ends your session. Ask before doing either.
+The shell serves `http://localhost:3000`; each app is an Astro server on a port in 4001–4999, reached through
+`/api/proxy/<appId>/<path>`. Volumes are named after the compose project. Act on the shell with
+`docker restart|exec aura-shell`, not `docker compose`. **You may be running inside `aura-shell` yourself**
+(`hostname`): restarting it or killing its `astro dev` ends your session. Ask first.
 
 ## The build model — read this before debugging "my change did nothing"
 
-`packages/*` are consumed as **compiled `dist/`**, not source (`"main":
-"./dist/index.js"`). The container entrypoint builds every package once at
-startup and then runs `astro dev`; the only watcher is `@aura/cli`. Nothing
-recompiles a library while the OS is up.
-
-So a source edit under `packages/` is invisible to the running OS until:
+`packages/*` are consumed as **compiled `dist/`** (`"main": "./dist/index.js"`). The entrypoint builds every
+package once, then runs `astro dev`; only `@aura/cli` is watched. A source edit under `packages/` is invisible
+to the running OS until:
 
 ```sh
 docker exec aura-shell pnpm --filter @aura/<pkg> build   # then restart the shell
 ```
 
-Skipping it shows as a **500 on one route** (a new export) or a silently old value. The shell's own
-pages and routes (`astro dev`) and `apps/*` need no rebuild; their `@aura/core` imports still come from `dist`.
+Skipping it shows as a **500 on one route** (a new export) or a silently old value. Shell pages and routes and
+`apps/*` need no rebuild; their `@aura/core` imports still come from `dist`.
 
-## Verifying changes
-
-UI: by hand at the desktop, or fetch `/api/proxy/<appId>/<page>` and assert on the HTML; check every
-`var(--aura-color-*)` against `/api/os/theme.css`. VM tests: `auraos-e2e`. Tests and types: Validation above.
-
-## Styling
-
-The styling rules (classes vs `data-*`, `is:global` for injected rows, Tailwind `@source`, the closed set of theme tokens) are in `packages/shell/AGENTS.md`. They apply to the Web Shell and to every app's UI.
+**Verifying UI:** by hand, or fetch `/api/proxy/<appId>/<page>` and assert on the HTML; check every
+`var(--aura-color-*)` against `/api/os/theme.css`. Styling rules: `packages/shell/AGENTS.md` (apply to every app's UI).
 
 ## Data, state, persistence
 
 - `/data` is the only writable persistent tree (`AURA_DATA_DIR`); `/workspace` is the repo.
-- App scopes, in priority order: `system` (`/workspace/apps`), `global` (`/data/scopes/global/apps`),
-  `user` (`/data/scopes/users/<id>/apps`). `aura dev new` targets user/global.
-- Aura Context: env/secrets (`ContextStore`, sealed; an app gets a key only if declared in
-  `context[]` and granted, D120, `context/grantedContext.ts`) and volumes (`VolumeStore`).
-  Server-internal: `/api/kv` rejects `context:*`; use `/api/os/context`, `/api/os/volumes`.
-- KV namespaces are validated by regex in `packages/kv-store/src/types.ts`. A
-  new namespace is a code change plus a rebuild, not just a new key.
+- App scopes, in priority order: `system` (`/workspace/apps`), `global` (`/data/scopes/global/apps`), `user` (`/data/scopes/users/<id>/apps`).
+- Aura Context: env/secrets (`ContextStore`, sealed; a key only if declared in `context[]` and granted, D120) and volumes (`VolumeStore`); `/api/kv` rejects `context:*` (use `/api/os/context`, `/api/os/volumes`).
+- KV namespaces are validated by regex (`packages/kv-store/src/types.ts`): a new one is a code change plus a rebuild.
 
 ## Conventions
 
-- TypeScript strict, ES modules.
-- Reverse-domain app ids; the app's directory name must equal `manifest.id`.
-- Class names are for styling, `data-*` attributes are for JS hooks.
-- After a write, render the row from the response; the follow-up list GET is reconciliation, and
-  its failure is shown, never swallowed by a bare `if (!res.ok) return`.
-- Apps are cooperating, not adversarial: PRoot is a filesystem sandbox, not a
-  security boundary.
+- TypeScript strict, ES modules. Reverse-domain app ids; the app's directory name equals `manifest.id`.
+- Classes for styling, `data-*` for JS hooks. After a write, render the row from the response; the follow-up
+  list GET is reconciliation, and its failure is shown, never swallowed by a bare `if (!res.ok) return`.
+- PRoot is a filesystem sandbox, not a security boundary.
 
 ## Where things live
 
-Layers: "What AuraOS is" above; also `packages/kv-store`, `packages/ui`, `apps/<id>`, `os/` (boot, home seed).
-Start points: `core/src/system/bootstrap.ts` (`bootSystem()`), `core/src/app-manager/`, `shell/src/pages/api/proxy/[id]/[...path].ts`.
+Layers above; also `packages/kv-store`, `packages/ui`, `apps/<id>`, `os/` (boot, home seed). Start points:
+`core/src/system/bootstrap.ts` (`bootSystem()`), `core/src/app-manager/`, `shell/src/pages/api/proxy/[id]/[...path].ts`.

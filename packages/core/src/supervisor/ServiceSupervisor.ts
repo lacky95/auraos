@@ -165,6 +165,33 @@ class Supervisor implements ServiceSupervisor {
     }
   }
 
+  /** The enable flip's reaction (moved from the AppManager facade, D9 S4); the catalog has flipped and persisted the state. */
+  async onEnabledChanged(appId: string, enabled: boolean): Promise<void> {
+    if (enabled) {
+      // Re-arm: the same paths init() runs at boot, just for this app.
+      const m = this.ports.catalog.getManifest(appId);
+      if (!m || this.skipBlocked(m, 'enable')) return;
+      if (m.componentType === 'service') {
+        this.startService(appId).catch((err) =>
+          console.error(`[AppManager] enable: service ${appId} failed: ${(err as Error).message}`),
+        );
+      } else if (m.autoStart) {
+        this.ports.lifecycle.start(appId).catch((err) =>
+          console.error(`[AppManager] enable: autoStart ${appId} failed: ${(err as Error).message}`),
+        );
+      }
+      if (m.warmPool > 0 && m.instanceMode === 'multi') {
+        for (let i = 0; i < m.warmPool; i++) this.scheduleRefill(appId);
+      }
+      return;
+    }
+    // Kill everything we know about for this app (instances and pool members are both the lifecycle's).
+    for (const inst of this.ports.lifecycle.getInstancesByApp(appId)) {
+      try { await this.ports.lifecycle.stop(inst.instanceId); }
+      catch (err) { console.warn(`[AppManager] disable: stop ${inst.instanceId} failed: ${(err as Error).message}`); }
+    }
+  }
+
   /** A start of this app succeeded outside the pool: refills need not wait out an earlier failure. */
   resetRefillBackoff(appId: string): void { this.refillBackoff.delete(appId); }
 

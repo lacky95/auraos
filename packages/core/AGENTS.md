@@ -4,22 +4,13 @@ Read the root `AGENTS.md` first: it holds the principles. This file covers the k
 
 ## What the kernel is
 
-The kernel decides and owns state. It covers:
-- app lifecycle and runtimes;
-- identity, authorization and approvals;
-- homes, context and volumes;
-- the Interface Registry and host routing;
-- installation, patches and updates.
+The kernel decides and owns state: app lifecycle and runtimes; identity, authorization and approvals; homes, context and volumes; the Interface Registry and host routing; installation, patches and updates. It never presents or transports anything: HTTP lives in `packages/shell` (the server layer); the CLI and the Web Shell are clients.
 
-It never presents anything, and it never transports anything itself. HTTP lives in `packages/shell` (the server layer); the CLI and the Web Shell are clients.
-
-**It must work with no Web Shell (D73, D78).** Services start in `AppManager.init()` with no session, and `bootSystem()` boots the kernel eagerly at process start (Phase 6 K).
+**It works with no Web Shell (D73, D78):** `bootSystem()` boots the kernel eagerly at process start; services start in `AppManager.init()` with no session.
 
 ## Sectors (D97, owner-adopted)
 
-Sectors are logical groups over the existing directories. There is no sector directory. Each module (a top-level directory under `src/`) belongs to exactly one sector.
-
-`tools/dep-check.mjs` reads the block below. Adding, removing or renaming a module without updating it fails `pnpm arch`.
+Sectors are logical groups over the existing directories (no sector directory). Each module (a top-level directory under `src/`) belongs to exactly one sector; `tools/dep-check.mjs` reads the block below, so adding, removing or renaming a module without updating it fails `pnpm arch`.
 
 ```text dep-check:sectors
 foundation: types logger ipc system errors index config
@@ -34,20 +25,20 @@ presentation-contracts: theme layout keymap flight
 
 | Sector | Responsibility | Not here |
 |---|---|---|
-| **Foundation** (`types`, `logger`, `ipc`, `system`, `errors`, `index`) | the manifest schema and shared types, logging, error codes (D105), the event-bus primitive (`OsEventBus`), system identity (D47); the composition root `system/bootstrap.ts` (`bootSystem()`) and `system/compose.ts` (Phase 6 K, `system/AGENTS.md`); `index.ts` is the public barrel | any domain logic. **Foundation is leaf-only:** apart from the composition root and the barrel, it imports no other sector |
-| **Execution** (`app-manager`, `scopes`, `runtimes`, `activities`, `supervisor`, `previews`, `sessions`) | the app, instance and activity lifecycle; supervision, services and pools; intents; sidecars, ports and mounts as runtime capabilities; the ARI and the runtime providers (`ContainerRunner`, `ProotRunner`); the spawn context | window flight and other presentation (debt); install and build policy |
-| **Identity & Security** (`auth`, `permissions`, `approvals`, `security`, `identity`) | users, sessions, principals; grants; the authorizer; the approval state machine; the D64 security options and policy records; the credential vault lives in `context/CredentialVault.ts` | transport-side enforcement, which is `packages/shell/src/lib/access` |
-| **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
-| **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers | sockets, HTTP and WS, which are server-layer transport |
-| **System Management** (`nexus`, `patches`, `release`, `infra`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`) | install and remove, sources, app contract checks, patch series, releases (incl. the 7a activation lock and crash points) and D94 infra, the self-updater, the capability registry, the `tools[]` allowlist (`capabilities/tool-allowlist.ts`, a leaf) and provisioning; app setup (D108); installed apps and builds (Phase 8) | grants (Identity & Security) |
-| **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
-| **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`) | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
+| **Foundation** | the manifest schema and shared types, logging, error codes (D105), the event-bus primitive (`OsEventBus`), system identity (D47); the composition root `system/bootstrap.ts` (`bootSystem()`) and `system/compose.ts` (`system/AGENTS.md`); `index.ts`, the public barrel | domain logic. **Leaf-only:** apart from the composition root and the barrel, it imports no other sector |
+| **Execution** | the app, instance and activity lifecycle; supervision, services and pools; intents; sidecars, ports and mounts; the ARI and the runtime providers; the spawn context and sessions | presentation; install and build policy |
+| **Identity & Security** | users, sessions, principals; grants; the authorizer; the approval state machine; Linux identities; the D64 security options and policy records (the credential vault is `context/CredentialVault.ts`) | transport-side enforcement (`packages/shell/src/lib/access`) |
+| **Resource** | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution) |
+| **Communication** | the Interface Registry, App Host routing and gateway contracts, content providers | sockets, HTTP and WS (server-layer transport) |
+| **System Management** | install and remove, sources, app contract checks, patch series, releases (activation lock, crash points), D94 infra, the self-updater, the capability registry and `tools[]` allowlist, app setup (D108), installed apps and builds | grants (Identity & Security) |
+| **Platform services** | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
+| **Presentation contracts** | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (relocated after the alpha) | anything the headless kernel needs |
 
 ## Dependency direction
 
-- **Foundation** imports only Foundation. The exceptions are the composition root (`system/bootstrap.ts`, the order; `system/compose.ts`, the construction) and `index.ts` (the barrel). Only the barrel imports the composition root.
-- **Kernel sectors** may import Foundation, and other sectors only through those sectors' contracts (leaf `types.ts` or `contracts.ts`, an `index.ts`). There must be no entanglement: if A imports B, then B's chain must not lead back into A.
-- **Nothing in a kernel sector imports presentation contracts at runtime.** Type-only imports are allowed.
+- **Foundation** imports only Foundation, except the composition root (`system/bootstrap.ts`, the order; `system/compose.ts`, the construction) and the barrel `index.ts`, the only importer of the composition root.
+- **Kernel sectors** import Foundation, and other sectors only through their contracts (leaf `types.ts`/`contracts.ts`, `index.ts`). No entanglement: if A imports B, B's chain never leads back into A.
+- **No kernel sector imports presentation contracts at runtime** (type-only is fine).
 - **Platform services** may use kernel contracts; kernel sectors reach them only through a contract that is handed in.
 - **Core never imports** `@aura/shell`, `@aura/ui`, `@aura/app-sdk`, `@aura/cli`, Astro, React or socket.io.
 
@@ -58,7 +49,7 @@ presentation-contracts: theme layout keymap flight
 - **Today:** others import the root `@aura/core` (`src/index.ts`) or the leaf subpaths in `package.json` `exports` (`theme`, `keymap`, `setup-tickets`, `system-identity`, `runtime-master`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `step-journal`).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, a cross-module import targets the other module's `index.ts`, a leaf (`types.ts`, `contracts.ts`, `keys.ts`, `ari.ts`) or a declared contract leaf (`CONTRACT_LEAVES` in `tools/dep-check.mjs`); Foundation is imported directly. The rest is baselined (Phase 8).
-- **Module files** (contract, keys, events, invariants): `src/auth/`, `src/approvals/`, `src/nexus/`, `src/app-hosts/`, `src/app-manager/`, `src/runtimes/` each have an `AGENTS.md`.
+- **Module files** (contract, keys, events, invariants): each module with a contract of its own has an `AGENTS.md` beside its code.
 
 ## State ownership (kernel-wide)
 
@@ -70,13 +61,13 @@ presentation-contracts: theme layout keymap flight
 | `apphost:*`, `hosts:` | `app-hosts` | |
 | `notif:*` | `notifications` | |
 | `os:sidecars` | `app-manager` (`SidecarManager`) | editable through `/api/kv/os/sidecars` |
-| `os:app-enabled` | `catalog` (`keys.ts`; hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState`) | Phase 6 K |
+| `os:app-enabled` | `catalog` (`keys.ts`) | hydrated in `init()`, persisted by `setEnabled` / `forgetEnabledState` |
 | `os:interfaces` | `interfaces` (`interfaces/custom.ts`) | hydrated by `bootSystem()` (D98 R2) |
 | `/data/aura/boot/status.json` | `system` (`status.ts`) | readiness |
 | Events (`OsEvents` in `ipc/OsEventBus.ts`) | the owner in its `dep-check:event-owners` block | rule `event-owner`; `app:*`: app-manager (`app:installed`/`removed`/`enabledChanged`: catalog); `activity:*`: activities; shell: baselined |
-| Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner`: auth, approvals, app-hosts, nexus (Phase 7); the rest in Phase 8 |
+| Key prefixes in a module's `keys.ts` (`*_KV_PREFIXES`) | that module | rule `kv-owner` (auth, approvals, app-hosts, nexus, catalog) |
 
-**Singletons pinned on `globalThis`** (core exists twice: the Astro SSR bundle and the Node `dist`): `AppManager`, `AuthServices`, `OsEventBus`, Nexus, `AppHostServices`, `LayoutStrategyRegistry`, `KeymapRegistry`, registry logins, the system identity cache, `NotificationService` (hooks, cache). The composition root constructs them (`system/AGENTS.md`). Add no new pin.
+**Singletons pinned on `globalThis`** (core loads twice: the Astro SSR bundle and the Node `dist`; a pin makes both graphs share one instance): `AppManager`, `AuthServices`, `AppHostServices`, `NotificationService` (hooks, cache), the system handle and identity cache, registry logins: constructed through the composition root (`system/AGENTS.md`). Created at first import instead: `OsEventBus` (the Foundation primitive), Nexus (`nexus/singleton.ts`, rebuilt when its code changes), and the presentation contracts' `KeymapRegistry`, `LayoutStrategyRegistry`. Add no new pin.
 
 ## Kernel-wide invariants
 
@@ -89,9 +80,7 @@ presentation-contracts: theme layout keymap flight
 
 ## Known debt
 
-`tools/dep-baseline.json` is the one list: each entry names its owning phase; it must shrink (`pnpm arch` reports fixed entries).
-
-**Phase 8 (committed):** AppManager becomes a facade over the modules above (contracts in their `types.ts`; plan `tools/arch/appmanager-plan.json`).
+`tools/dep-baseline.json` is the one list: each entry names its owner; it must shrink (`pnpm arch` reports fixed entries). Report-only rules print their findings without failing; a rule becomes enforced only with its findings at 0 or individually owner-approved. AppManager is a facade (Phase 8, rule `facade-thin`).
 
 ## Tests
 
@@ -101,3 +90,4 @@ presentation-contracts: theme layout keymap flight
 
 - **A new module:** a sector in the block above, a leaf contract file, its declared keys and events, contract tests, an `AGENTS.md` when other agents work in it.
 - **A replacement** (TS or another language) keeps the contract, error codes, owned state and security tests, and passes the same contract and conformance suite; provider boundaries (ARI first) take plain data only.
+- **Remaining language-independence blockers** (owner: beta unless named): the manifest schema exists only as zod (`types/manifest.ts`; a JSON Schema export is BT7); events are an in-process emitter (the `OsEvents` map and its JSON payloads are the contract); the `globalThis` pins above stand in for injection; some state is still reached through `defaultKv()` outside its owner (rule `kv-owner` covers the modules with a `keys.ts`).

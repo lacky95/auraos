@@ -53,7 +53,7 @@ test('the engine is handed in by the composition (AppManager.setup) and asked on
   assert.equal(w.mgr.setup, engine);
   const r = await w.spawnContext('io.plain.app').then(() => null, (e) => e);
   assert.ok(!r || r.name !== 'OperationalBlockError', 'a simple app passes as before');
-  assert.equal(w.mgr.skipBlocked(w.mgr.registry.getById('io.plain.app'), 'test'), false);
+  assert.equal(w.mgr.supervisor.skipBlocked(w.mgr.registry.getById('io.plain.app'), 'test'), false);
   assert.deepEqual(engine.calls, [], 'a simple app never reaches the engine');
 });
 
@@ -66,7 +66,7 @@ test('a refused setup: spawnContext throws the 409 needs-setup body; startIntent
   const r = await w.mgr.startIntent({ action: 'VIEW', appId: 'io.setup.app' });
   assert.deepEqual([r.kind, r.state, r.error.error, r.error.category], ['setup-required', 'setup-required', 'setup-required', 'needs-setup']);
   assert.equal(w.mgr.getInstancesByApp('io.setup.app').length, 0);
-  assert.equal(w.mgr.skipBlocked(w.mgr.registry.getById('io.setup.app'), 'test'), true, 'the loops skip a known refusal');
+  assert.equal(w.mgr.supervisor.skipBlocked(w.mgr.registry.getById('io.setup.app'), 'test'), true, 'the loops skip a known refusal');
 });
 
 test('the engine\'s own maintenance start is passed on; a spawn built from a stale view is refused', async () => {

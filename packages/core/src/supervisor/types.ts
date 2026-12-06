@@ -54,6 +54,13 @@ export interface ServiceSupervisor {
   resetRefillBackoff(appId: string): void;
   /** A2: whether a supervisor loop (`loop` names it in the log) skips this app because the start gate refuses it. */
   skipBlocked(manifest: AppManifest, loop: string): boolean;
+  /**
+   * The reaction to an enable flip (D9 S4: supervisor policy, not the facade's). Enabled: what init()
+   * would start for this app (its service, else an `autoStart` app; a multi-instance app's warm pool),
+   * unless the start gate refuses it (A2); start failures are logged, never thrown. Disabled: every
+   * instance of the app (pool members included) is stopped; a failed stop is logged and the rest go on.
+   */
+  onEnabledChanged(appId: string, enabled: boolean): Promise<void>;
 }
 
 /** The lifecycle spawns the supervisor asks for (today `spawnInstance(appId, { inPool })` in app-manager). */

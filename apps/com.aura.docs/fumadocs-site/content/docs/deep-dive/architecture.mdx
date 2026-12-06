@@ -3,7 +3,8 @@ title: Architecture
 description: Every package, every wire — the full AuraOS system map.
 ---
 
-**TL;DR.** One shell process (`aura-shell` container) hosts the AppManager,
+**TL;DR.** One shell process (`aura-shell` container) hosts the Application
+Kernel (`@aura/core`, a modular monolith: see [Kernel modules](#kernel-modules)),
 the App Host router, the machine proxy, the content-provider router, the
 SSE/socket.io event bus, the theme manager, the keymap registry, and the
 launcher UI. **N app processes** (PRoot or Docker sibling containers) each run
@@ -29,12 +30,12 @@ the shell streams to the app; apps never see the browser directly.
    │  aura-shell  (Astro SSR, Node 22)                            │
    │                                                              │
    │  ┌────────────────────────┐  ┌───────────────────────────┐   │
-   │  │  AppManager + FSM      │  │  App Host router          │   │
-   │  │  packages/core/src/    │  │  {label}--{host}, /_aura/ │   │
-   │  │   app-manager/         │  │  packages/shell/server/   │   │
-   │  │  - lifecycle hooks     │  │   app-hosts.mjs           │   │
-   │  │  - PortAllocator       │  ├───────────────────────────┤   │
-   │  │  - identity gate       │  │  Machine proxy            │   │
+   │  │  Kernel (@aura/core)   │  │  App Host router          │   │
+   │  │  bootSystem() composes │  │  {label}--{host}, /_aura/ │   │
+   │  │  the modules; the      │  │  packages/shell/server/   │   │
+   │  │  AppManager facade     │  │   app-hosts.mjs           │   │
+   │  │  delegates to them     │  ├───────────────────────────┤   │
+   │  │  (lifecycle, runtimes) │  │  Machine proxy            │   │
    │  └────────────────────────┘  │  /api/proxy/<id>/<path>   │   │
    │                              └───────────────────────────┘   │
    │                                                              │
@@ -74,7 +75,7 @@ the shell streams to the app; apps never see the browser directly.
 
 | Package | What it is | Key files |
 |---|---|---|
-| `@aura/core` | The OS brain. Lifecycle FSM, port allocator, sandbox runners, theme/keymap/intent registries, content-provider router, event bus, **Nexus**. | `app-manager/`, `theme/`, `keymap/`, `nexus/`, `ipc/OsEventBus.ts` |
+| `@aura/core` | The Application Kernel: modules grouped in sectors (below), composed by `bootSystem()`; `AppManager` is a thin facade over them. | `system/bootstrap.ts`, `app-manager/`, `runtimes/`, `auth/`, `nexus/`, `ipc/OsEventBus.ts`, `AGENTS.md` |
 | `@aura/shell` | The Astro SSR app that draws the desktop + routes App Hosts + serves the machine proxy, the content-provider router and the WS-upgrade proxy. | `server/app-hosts.mjs`, `server/app-gateway.mjs`, `src/pages/api/proxy/[id]/[...path].ts`, `src/pages/index.astro`, `astro.config.mjs` (the `wsProxyPlugin`) |
 | `@aura/app-sdk` | The library every app imports. Lifecycle factories, `OsClient`, `auraAppIntegration()`, raw-runtime adapters. | `src/lifecycle.ts`, `src/OsClient.ts`, `src/integration.mjs`, `src/runtime/next.ts` |
 | `@aura/ui` | shadcn/scificn React primitives. Card, Dialog, Spinner, Checkbox, etc. | `src/components/`, `src/styles/scificn-bridge.css` |
@@ -95,6 +96,40 @@ the shell streams to the app; apps never see the browser directly.
 | `com.aura.nexus` | Appstore + package manager. | container sandbox, data provider |
 | `com.aura.webviewer` | Viewer for local web pages and Aura apps (formerly `com.aura.browser`). | nested iframe engine, sandbox attrs |
 
+## Kernel modules
+
+`@aura/core` is a **modular monolith** (D97): one Node process, no RPC, but
+every top-level directory under `packages/core/src/` is a module with a
+declared public contract (`index.ts` plus leaf `types.ts`/`contracts.ts`
+files that import no other module at runtime), the state it owns (Valkey key
+prefixes, files under `/data`) and the events it emits.
+
+- **Sectors.** Modules belong to exactly one sector: Foundation (types,
+  logging, the event-bus primitive, the composition root), Execution
+  (lifecycle, runtimes behind the ARI, activities, supervisor, sessions),
+  Identity & Security (auth, permissions, approvals, identity, security),
+  Resource (context, users, homes), Communication (interfaces, app hosts,
+  content), System Management (nexus, patches, release, updater,
+  capabilities, setup, catalog, builds), plus platform services and
+  presentation contracts outside the kernel boundary. The authoritative map
+  is the `dep-check:sectors` block in `packages/core/AGENTS.md`.
+- **Composition.** `bootSystem()` (`system/bootstrap.ts`, construction in
+  `system/compose.ts`) builds the modules, hands each its collaborators and
+  boots the kernel with no Web Shell (D73).
+- **The facade.** `AppManager` keeps its public API for existing callers;
+  each member is a one-line delegation to a module (rule `facade-thin`).
+  The lifecycle itself is `app-manager/LifecycleEngine.ts`.
+- **Contracts are tested.** `packages/core/test/contracts/` runs each module's
+  contract suite over fakes (no Valkey, no Docker); two alternative
+  implementations pass the same suites.
+- **Rules are checked.** `pnpm arch` (`tools/dep-check.mjs`) enforces import
+  direction, contract-only cross-module imports, state and event ownership,
+  no cycles and the agent-agnostic rule.
+- **Instructions for agents.** The repository's `AGENTS.md` hierarchy (root →
+  `packages/core/AGENTS.md` → module files, each with a `CLAUDE.md` pointer)
+  states the principles, sectors, contracts and invariants; `pnpm arch` keeps
+  it consistent with the code.
+
 ## How a click ends up running app code
 
 The full path of a single user click from the launcher to "iframe paints":
@@ -105,7 +140,7 @@ The full path of a single user click from the launcher to "iframe paints":
 2.  Front-end issues POST /api/apps/<appId>/start
 3.  AppRegistry resolves the manifest
        └─► AppManager.start(appId)
-4.  AppManager:
+4.  AppManager (facade) → the lifecycle engine:
      ─ allocates a port (PortAllocator)
      ─ mints the instance token (InstanceTokens → AURA_INSTANCE_TOKEN)
      ─ picks a runner (sandbox: 'proot' | 'container')
@@ -146,10 +181,14 @@ For when this page is out of date:
 
 ```sh
 # Master container shell — see what's actually wired.
-aura jump --master
+aura jump master
 
-# AppManager FSM and start path
+# Kernel map, sectors, rules
+$ less packages/core/AGENTS.md
+
+# AppManager facade, lifecycle engine and start path
 $ less packages/core/src/app-manager/AppManager.ts
+$ less packages/core/src/app-manager/LifecycleEngine.ts
 
 # OS-managed sidecars, their mounts, instance tokens
 $ less packages/core/src/app-manager/SidecarManager.ts
