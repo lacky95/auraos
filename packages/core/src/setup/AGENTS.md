@@ -5,7 +5,7 @@ The sector rules are in `packages/core/AGENTS.md`. Design: D108 (`app-profiles-s
 ## Files
 
 - **`contracts.ts`** (contract leaf): states, the desired record, the resolution, digests, ports, D105 codes, the `app.setup.apply` payload, API/SDK views, hooks, audit, `app:setup-state`.
-- **`resolve.ts`** (P1): `resolveEffective(input, ports)`, the one pure resolver (never a fallback; `shared` refused until BT-M2); `autoSelectableProfile` (decision 3) and `profileOptions`.
+- **`resolve.ts`** (P1): `resolveEffective(input, ports)`, the one pure resolver (never a fallback; `shared` refused until BT-M2); `autoSelectableProfile` (decision 3: only the plan's `defaultProfile`; D16: a change never picks a profile) and `profileOptions`.
 - **`merge.ts`** (P1): the merge rules and `effectiveManifestView` (a simple app gets its base back).
 - **`requirements.ts`** (P1): requirement evaluation through the `ResolverPorts`: explicit (`setup`/profile, level, `when`), implied (Private Home, `instance` network, resources) and derived (`requirementsOf()` → `FEATURE_OF_NEED`). Only `supported` meets one; `resources.limits` (the app's own limits) also needs the runtime's `instances` constraint `supported` (D114 A3: the ports carry each full feature), else `requirement-unsupported` with missing `resources.limits.instances`.
 - **`digest.ts`** (P1): `configDigestOf` (secrets by field name only) and `grantDigestOf` (`GrantBearing`), `sha256:<hex>` over canonical JSON.

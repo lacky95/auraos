@@ -16,9 +16,10 @@
  * `instanceScope: shared` is refused fail closed (shared instances arrive
  * with multi-user, BT-M2). An app with profiles and none selected is
  * `profile-required`; the resolver never picks one. `autoSelectableProfile`
- * answers decision 3 ("exactly one feasible input-free profile") for a
- * caller that asks for it; `profileOptions` lists every profile with its
- * availability.
+ * answers decision 3 ("exactly one feasible input-free profile") for the
+ * plan's `defaultProfile`, which only an interactive client pre-selects and
+ * sends (D16: a change never picks it); `profileOptions` lists every profile
+ * with its availability.
  *
  * An app without `setup`/`profiles` resolves trivially (no fields, no port
  * consulted, its manifest view identical to the base): no record is needed.
@@ -292,8 +293,8 @@ const contextInput = (manifest: SetupManifestView, ctx: ProfileContext): SetupRe
 });
 
 /**
- * Decision 3: the one profile a caller that asks for it may select without
- * the owner, or null. Only when EXACTLY ONE profile is feasible and needs no
+ * Decision 3: the one profile an interactive client may pre-select for the
+ * owner (the plan's `defaultProfile`; D16: never picked by a change), or null. Only when EXACTLY ONE profile is feasible and needs no
  * input: with no values given, it resolves to an effective configuration
  * except for required secrets the vault generates (no missing value, no
  * grant or approval to ask for, no policy refusal, no unsupported feature).

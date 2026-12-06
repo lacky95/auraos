@@ -267,7 +267,8 @@ export function mountSetupWindow(body: HTMLElement, opts: SetupWindowOptions, de
       if (disposed) return;
       if (!plan.ok) { notice(plan.problem); return; }
       model.plan = plan.body;
-      if (model.profile === null) model.profile = state.profile ?? null;
+      // D16: the plan's default (decision 3) is pre-selected here and sent with the apply; the engine never picks one.
+      if (model.profile === null) model.profile = state.profile ?? plan.body.defaultProfile ?? null;
     }
     model.approvalId = outcome?.approvalId ?? state.approvalId ?? null;
     model.repair = state.state === 'repair-required';

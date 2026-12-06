@@ -12,7 +12,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Command } from 'commander';
 import { AppManifestSchema } from '@aura/core';
-import { errorLines, EXIT_INVALID_INPUT, EXIT_NEEDS_SETUP, registerAppSetup } from '../src/commands/app-setup.js';
+import { errorLines, EXIT_INVALID_INPUT, EXIT_NEEDS_SETUP, isInteractive, registerAppSetup } from '../src/commands/app-setup.js';
 import { EXIT_ON_HOLD } from '../src/lib/approval.js';
 import { issueText, lintSetup } from '../src/lib/apphost-lint.js';
 import { setupStateCell } from '../src/lib/resources.js';
@@ -164,6 +164,84 @@ test('non-interactive without --profile: the server\'s profile-required → exit
   assert.equal(r.code, EXIT_NEEDS_SETUP);
   assert.match(r.out, /personal, personal-private/);
   assert.match(r.out, /--profile/);
+});
+
+// ── D16 (owner, 2026-12-06): no profile is picked for a non-interactive caller ─
+
+const D16_REFUSAL = {
+  error: 'profile-required', category: 'missing-input', missing: ['profile'], suggest: ['standard', 'extra-perm'], manifestField: 'profiles',
+  message: `${APP} has operating profiles and the request selects none (available: standard, extra-perm); a setup never picks one for the caller: `
+    + 'choose one with --profile <id> (aura app setup) or "profile": "<id>" in the request body (API)',
+  hint: `aura app setup ${APP} --profile <id>`,
+};
+
+/** Run with stdin/stdout as a TTY (or not). */
+async function withTty<T>(tty: boolean, fn: () => Promise<T>): Promise<T> {
+  const d = [Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'), Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')];
+  Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
+  Object.defineProperty(process.stdout, 'isTTY', { value: tty, configurable: true });
+  try { return await fn(); } finally {
+    for (const [i, stream] of [process.stdin, process.stdout].entries()) {
+      if (d[i]) Object.defineProperty(stream, 'isTTY', d[i]!); else delete (stream as { isTTY?: boolean }).isTTY;
+    }
+  }
+}
+
+test('D16 isInteractive: a TTY on stdin and stdout and no -o json; anything else is non-interactive', () => {
+  assert.equal(isInteractive({ json: false }, { stdin: true, stdout: true }), true);
+  assert.equal(isInteractive({ json: true }, { stdin: true, stdout: true }), false, '-o json is a machine reader');
+  assert.equal(isInteractive({ json: false }, { stdin: false, stdout: true }), false);
+  assert.equal(isInteractive({ json: false }, { stdin: true, stdout: undefined }), false);
+  assert.equal(isInteractive({ json: false }, {}), false);
+});
+
+test('D16 non-interactive without --profile: no plan read, no profile sent, the missing-input refusal → exit 3 naming the profiles and --profile', async () => {
+  const seen = await fakeShell((r) => (r.url === `${BASE}/apply` ? [409, D16_REFUSAL] : r.url === `${BASE}/plan` ? [200, { state: state({ profile: null }), defaultProfile: 'standard' }] : [404, {}]));
+  const r = await withTty(false, () => run('setup', APP));
+  assert.equal(r.code, EXIT_NEEDS_SETUP, r.out);
+  assert.deepEqual(seen.map((s) => `${s.method} ${s.url}`), [`POST ${BASE}/apply`], 'the client picks nothing either');
+  assert.deepEqual(seen[0]!.body, {});
+  assert.match(r.out, /profile-required/);
+  assert.match(r.out, /standard, extra-perm/);
+  assert.match(r.out, /--profile/);
+  const j = await withTty(false, () => run('setup', APP, '-o', 'json'));
+  assert.equal(j.code, EXIT_NEEDS_SETUP);
+  const doc = JSON.parse(j.stdout);
+  assert.deepEqual([doc.error, doc.category, doc.missing, doc.suggest], ['profile-required', 'missing-input', ['profile'], ['standard', 'extra-perm']]);
+});
+
+test('D16 interactive (TTY) without --profile: the plan\'s default is named and sent explicitly (UX unchanged)', async () => {
+  const seen = await fakeShell((r) => {
+    if (r.url === `${BASE}/plan`) return [200, { state: state({ profile: null, state: 'setup-required' }), defaultProfile: 'standard' }];
+    if (r.url === `${BASE}/apply`) return [200, outcome('ready', { state: state({ profile: 'standard' }) })];
+    return [404, {}];
+  });
+  const r = await withTty(true, () => run('setup', APP));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(seen.map((s) => `${s.method} ${s.url}`), [`POST ${BASE}/plan`, `POST ${BASE}/apply`]);
+  assert.deepEqual(seen[1]!.body, { profile: 'standard' });
+  assert.match(r.out, /Using profile standard/);
+});
+
+test('D16 interactive: no default (several input-free profiles) or one already recorded → nothing is added; -o json on a TTY reads no plan', async () => {
+  let plan: unknown = { state: state({ profile: null }), defaultProfile: null };
+  const seen = await fakeShell((r) => (r.url === `${BASE}/plan` ? [200, plan] : r.url === `${BASE}/apply` ? [409, D16_REFUSAL] : [404, {}]));
+  const none = await withTty(true, () => run('setup', APP));
+  assert.equal(none.code, EXIT_NEEDS_SETUP);
+  assert.deepEqual(seen.at(-1)!.body, {});
+  plan = { state: state({ profile: 'extra-perm' }), defaultProfile: 'standard' };
+  await withTty(true, () => run('setup', APP));
+  assert.deepEqual(seen.at(-1)!.body, {}, 'the recorded profile stays the engine\'s to keep; no default over it');
+  const before = seen.length;
+  await withTty(true, () => run('setup', APP, '-o', 'json'));
+  assert.deepEqual(seen.slice(before).map((s) => s.url), [`${BASE}/apply`]);
+});
+
+test('D16 an explicit --profile is sent as given, on a TTY too (no plan read)', async () => {
+  const seen = await fakeShell((r) => (r.url === `${BASE}/apply` ? [200, outcome('ready')] : [404, {}]));
+  const r = await withTty(true, () => run('setup', APP, '--profile', 'extra-perm'));
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(seen.map((s) => [s.url, s.body]), [[`${BASE}/apply`, { profile: 'extra-perm' }]]);
 });
 
 test('invalid input from the server (422 config-invalid) → exit 5 with the field reasons', async () => {

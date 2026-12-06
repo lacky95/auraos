@@ -257,24 +257,103 @@ test('setValues: plain values need no approval; a change of the privilege-bearin
   assert.equal((await w.summary()).state, 'ready', 'nothing changed');
 });
 
-// ── decision 3: profile selection ───────────────────────────────────────────
+// ── decision 3 / D16: profile selection ─────────────────────────────────────
+// D16 (owner, 2026-12-06): no automatic profile selection for a change, whoever calls; the plan (a read)
+// names decision 3's default for an interactive client, which sends it explicitly.
 
-test('decision 3: exactly one feasible input-free profile is selected; otherwise profile-required, never a pick', async () => {
-  const one = await world(profiled([
-    { id: 'isolated', title: 'Isolated', overlay: { services: {} }, setup: { requirements: [{ feature: 'network.isolation', level: 'required' }] } },
-    { id: 'plain', title: 'Plain', overlay: {} },
-  ]), { features: { 'network.isolation': 'unsupported' } });
-  const a = await one.svc.apply(one.appId, {}, OWNER);
-  assert.equal(a.status, 'ready');
-  assert.equal((await one.record()).profile, 'plain', 'the only feasible input-free profile');
+const oneInputFree = (over = {}) => profiled([
+  { id: 'isolated', title: 'Isolated', overlay: { services: {} }, setup: { requirements: [{ feature: 'network.isolation', level: 'required' }] } },
+  { id: 'plain', title: 'Plain', overlay: {} },
+  { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'], tools: ['git'] } },
+], over);
+
+/** Everything a refused change must leave as it was: record, state, approvals, grants, audit, events. */
+async function untouched(w, label) {
+  assert.equal(await w.record(), null, `${label}: no desired record`);
+  assert.equal((await w.summary())?.state ?? null, null, `${label}: no state change`);
+  assert.deepEqual(await approvals.listPending(), [], `${label}: no approval created`);
+  assert.deepEqual(w.granted, [], `${label}: no grant`);
+  assert.deepEqual([...w.held].filter((k) => /priv\.mount|plain\.read|tool:git/.test(k)), [], `${label}: nothing held`);
+  assert.deepEqual(w.events, [], `${label}: no state event`);
+}
+
+test('D16: a change without a profile is refused profile-required (missing-input) even when exactly one profile is input-free; nothing written', async () => {
+  for (const actor of [TERMINAL, OWNER, OPERATOR]) {
+    await redis.flushall();
+    const w = await world(oneInputFree({ id: `com.example.d16-${actor.kind}` }), { features: { 'network.isolation': 'unsupported' } });
+    for (const call of [
+      () => w.svc.apply(w.appId, {}, actor), () => w.svc.apply(w.appId, { profile: null }, actor), () => w.svc.apply(w.appId, { values: {} }, actor),
+      () => w.svc.setValues(w.appId, {}, actor), () => w.svc.reconfigure(w.appId, {}, actor), () => w.svc.repair(w.appId, {}, actor), () => w.svc.resume(w.appId, actor),
+    ]) {
+      const r = await call();
+      assert.equal(r.status, 'refused', `${actor.kind}: ${JSON.stringify(r)}`);
+      assert.deepEqual([r.error.error, r.error.category, r.error.missing, r.error.manifestField], ['profile-required', 'missing-input', ['profile'], 'profiles']);
+      assert.deepEqual(r.error.suggest, ['plain', 'power'], 'the available profiles, named, never picked (isolated is unavailable)');
+      assert.match(r.error.message, /--profile <id>/);
+      assert.match(r.error.message, /"profile"/);
+      assert.match(r.error.message, /available: plain, power/);
+      assert.equal(r.error.hint, `aura app setup ${w.appId} --profile <id>`);
+      assert.equal(r.state.profile, null);
+    }
+    await untouched(w, actor.kind);
+  }
+});
+
+test('D16 negative: a profile that adds privileges is never reached by omission: no app.setup.apply, no grant on refusal', async () => {
+  // Only `power` is available (and it needs an approval): before D16 nothing was picked either; still nothing asked.
+  const w = await world(profiled([{ id: 'power', title: 'Power', overlay: { permissions: ['priv.mount'], tools: ['git'] } }]));
+  const r = await w.svc.apply(w.appId, {}, TERMINAL);
+  assert.deepEqual([r.status, r.error.error, r.error.category, r.error.suggest], ['refused', 'profile-required', 'missing-input', ['power']]);
+  assert.equal(r.approvalId, undefined);
+  await untouched(w, 'power by omission');
+  const plan = await w.svc.plan(w.appId);
+  assert.equal(plan.defaultProfile, null, 'a profile that asks for an approval is never a default');
+});
+
+test('D16: the plan names decision 3\'s default (a read, nothing written); sent explicitly it applies; never with two input-free profiles', async () => {
+  const one = await world(oneInputFree(), { features: { 'network.isolation': 'unsupported' } });
+  const plan = await one.svc.plan(one.appId);
+  assert.equal(plan.defaultProfile, 'plain');
+  assert.equal(plan.state.profile, null, 'the state shows what is recorded, not the default');
+  assert.equal(plan.steps.find((s) => s.step === 'profile').status, 'done', 'the wizard\'s profile step reads as pre-selected (UX unchanged)');
+  assert.equal((await one.svc.changePlan(one.appId, {})).to.profile, null, 'the change preview does not pick either');
+  await untouched(one, 'plan');
+  // The interactive client sends the default it showed: an explicit profile, unchanged behaviour.
+  const a = await one.svc.apply(one.appId, { profile: plan.defaultProfile }, OWNER);
+  assert.equal(a.status, 'ready', JSON.stringify(a.error));
+  assert.equal((await one.record()).profile, 'plain');
+  assert.equal((await one.svc.plan(one.appId)).defaultProfile, null, 'recorded: no default over it');
+  // Recorded: a later change without a profile keeps it (no new choice needed).
+  assert.equal((await one.svc.apply(one.appId, {}, TERMINAL)).status, 'unchanged');
 
   const two = await world(profiled([
     { id: 'a', title: 'A', overlay: {}, recommended: true },
     { id: 'b', title: 'B', overlay: {} },
   ], { id: 'com.example.two' }));
+  assert.equal((await two.svc.plan(two.appId)).defaultProfile, null, 'two input-free profiles: the owner chooses (not even the recommended one)');
   const r = await two.svc.apply(two.appId, {}, TERMINAL);
-  assert.deepEqual([r.status, r.error.error], ['refused', 'profile-required']);
-  assert.equal(await two.record(), null, 'nothing picked, nothing written (not even the recommended one)');
+  assert.deepEqual([r.status, r.error.error, r.error.suggest], ['refused', 'profile-required', ['a', 'b']]);
+  assert.equal(await two.record(), null);
+});
+
+test('D16: an explicit profile is unchanged (input-free → ready; privilege-adding → on hold, nothing granted before the approval)', async () => {
+  const w = await world(oneInputFree(), { features: { 'network.isolation': 'unsupported' } });
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  assert.deepEqual(w.granted, []);
+  assert.equal((await w.record()).profile, 'power');
+});
+
+test('D16: an app without profiles is unchanged (no profile asked, no refusal)', async () => {
+  const s = await world(simple());
+  assert.equal((await s.svc.apply(s.appId, {}, TERMINAL)).status, 'unchanged');
+  assert.equal((await s.svc.plan(s.appId)).defaultProfile, null);
+  // A setup without profiles: values only, as before.
+  const m = await world(mailer());
+  const h = await m.handle('SMTP_PASSWORD');
+  const o = await m.svc.apply(m.appId, { values: { smtpHost: 'mail.example' }, secrets: { password: h } }, TERMINAL);
+  assert.equal(o.status, 'ready', JSON.stringify(o.error));
+  assert.equal((await m.svc.plan(m.appId)).defaultProfile, null);
 });
 
 // ── approvals ───────────────────────────────────────────────────────────────

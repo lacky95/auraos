@@ -37,9 +37,13 @@
  *                    closed, `repair-required` on invalid values, a new
  *                    required field or a dropped profile)
  *
- * Decision 3: no profile picked for the caller, except "exactly one
- * feasible input-free profile" (`autoSelectableProfile`); otherwise
- * `profile-required`. Requests never grant before the approval; on its
+ * Decision 3 / D16 (owner, 2026-12-06): a change never picks a profile for
+ * the caller. Without a proposed or recorded profile it is refused
+ * `profile-required` (category `missing-input`) before anything is written,
+ * naming the available profiles and how to pass one. Only the plan (a read)
+ * names decision 3's "exactly one feasible input-free profile"
+ * (`autoSelectableProfile`) as `defaultProfile`, which an interactive client
+ * pre-selects and then sends explicitly. Requests never grant before the approval; on its
  * consumption the existing grant paths record what it covers (GrantStore
  * app grants, the Private Home through P9). Secrets only as vault handles:
  * nothing here logs, audits or returns a value.
@@ -404,16 +408,18 @@ export class SetupService implements SetupEngine {
         .map((step): SetupPlanStep => ({ step, title: step, status: 'skipped' }));
       return {
         appId, state: this.viewOf(ctx), steps: [...steps, { step: 'done', title: 'Ready', status: 'done' }], profiles: [], fields: [], requirements: [],
-        approval: null, blocking: [], degraded: [], configDigest: '', grantDigest: '',
+        approval: null, blocking: [], degraded: [], configDigest: '', grantDigest: '', defaultProfile: null,
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
     await this.bindAsked(ctx, desired, userDesired);
     const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
     const pctx = { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired };
+    // D16: the default an interactive client pre-selects (a read; a change never picks it).
+    let defaultProfile: string | null = null;
     if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const auto = autoSelectableProfile(ctx.m, ports, pctx);
-      if (auto) desired.profile = auto;
+      defaultProfile = autoSelectableProfile(ctx.m, ports, pctx);
+      if (defaultProfile) desired.profile = defaultProfile;
     }
     const r = await this.resolveCurrent(ctx, desired, userDesired);
     const profiles = (ctx.m.profiles ?? []).length ? profileOptions(ctx.m, ports, pctx) : [];
@@ -444,7 +450,7 @@ export class SetupService implements SetupEngine {
     ];
     return {
       appId, state: this.viewOf(ctx, r), steps, profiles, fields, requirements: r.feasible.requirements, approval,
-      blocking: r.blocking, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest,
+      blocking: r.blocking, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest, defaultProfile,
     };
   }
 
@@ -490,6 +496,27 @@ export class SetupService implements SetupEngine {
     return { status: 'refused', state: this.viewOf(ctx, r), error };
   }
 
+  /**
+   * D16: the refusal of a change that names no profile on an app with
+   * profiles: `profile-required` as a D109 `missing-input` (the caller adds
+   * the input itself), naming every available profile (never picked) and
+   * the flag or field to pass. Reads only.
+   */
+  private async profileChoiceRequired(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): Promise<SetupErrorBody> {
+    const ports = await this.deps.resolverPorts({ appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
+    const options = profileOptions(ctx.m, ports, { appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
+    const available = options.filter((o) => o.available).map((o) => o.id);
+    const named = available.length ? `available: ${available.join(', ')}` : `none is available here (${options.map((o) => o.id).join(', ')}: see aura app profile ls ${ctx.appId})`;
+    return {
+      ...setupError('profile-required', `${ctx.appId} has operating profiles and the request selects none (${named}); `
+        + 'a setup never picks one for the caller: choose one with --profile <id> (aura app setup) or "profile": "<id>" in the request body (API)', {
+        manifestField: 'profiles', missing: ['profile'], suggest: available, state: ctx.state, target: ctx.appId,
+        hint: `aura app setup ${ctx.appId} --profile <id>`,
+      }),
+      category: 'missing-input',
+    };
+  }
+
   private async changeLocked(
     ctx: Ctx, proposal: SetupProposal, actor: SetupActor, mode: 'values' | 'setup' | 'reconfigure' | 'repair',
     explicit?: { desired: DesiredConfig; userDesired: DesiredConfig | null },
@@ -498,13 +525,10 @@ export class SetupService implements SetupEngine {
       return this.refused(ctx, setupError('setup-required', `${ctx.appId} is initializing; wait for it, then change the setup`, { state: 'initializing', target: ctx.appId }));
     }
     const { desired, userDesired } = explicit ?? this.proposed(ctx, proposal, updatedByOf(actor), mode === 'repair');
+    // D16 (owner, 2026-12-06): a change never picks a profile for the caller, interactive or not. Refused
+    // before anything is written: no record, no state change, no approval, no grant.
+    if ((ctx.m.profiles ?? []).length && desired.profile === null) return this.refused(ctx, await this.profileChoiceRequired(ctx, desired, userDesired));
     await this.bindAsked(ctx, desired, userDesired);
-    // Decision 3: only exactly one feasible input-free profile is ever picked for the caller.
-    if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const ports = await this.deps.resolverPorts({ appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
-      const auto = autoSelectableProfile(ctx.m, ports, { appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
-      if (auto) desired.profile = auto;
-    }
     // 1. Resolve without writing: a refused proposal changes nothing.
     const dry = await this.resolveCurrent(ctx, desired, userDesired);
     const hard = this.hardBlockers(ctx, dry);
@@ -1094,11 +1118,7 @@ export class SetupService implements SetupEngine {
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
     await this.bindAsked(ctx, desired, userDesired);
-    if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
-      const auto = autoSelectableProfile(ctx.m, ports, { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
-      if (auto) desired.profile = auto;
-    }
+    // D16: like the change it previews, no profile is picked here (without one, `blocking` says profile-required).
     const to = await this.resolveCurrent(ctx, desired, userDesired);
     const from = ctx.desired.value ? await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value) : null;
     const s = ctx.summary;

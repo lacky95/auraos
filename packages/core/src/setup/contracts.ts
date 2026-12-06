@@ -289,7 +289,7 @@ export const SETUP_ERROR_CODES = [
 export type SetupErrorCode = (typeof SETUP_ERROR_CODES)[number];
 
 /** The D105 categories a setup refusal carries (a subset of `ErrorCategory`, errors/contracts.ts). */
-export type SetupErrorCategory = Extract<ErrorCategory, 'needs-setup' | 'unsupported-feature' | 'needs-approval' | 'not-grantable' | 'invalid-request' | 'missing-permission'>;
+export type SetupErrorCategory = Extract<ErrorCategory, 'needs-setup' | 'unsupported-feature' | 'needs-approval' | 'not-grantable' | 'invalid-request' | 'missing-permission' | 'missing-input'>;
 
 export const CATEGORY_OF_SETUP_CODE: Readonly<Record<SetupErrorCode, SetupErrorCategory>> = Object.freeze({
   'setup-required': 'needs-setup',
@@ -484,6 +484,14 @@ export interface SetupPlan {
   degraded: DegradedRequirement[];
   configDigest: string;
   grantDigest: string;
+  /**
+   * D16: the profile an interactive client (the wizard, Settings, the CLI on
+   * a TTY) pre-selects for the owner when none is proposed or recorded:
+   * decision 3's "exactly one feasible input-free profile", else null. The
+   * plan resolves with it; a change never picks it: the client sends it as
+   * `profile` (a change without a profile is refused `profile-required`).
+   */
+  defaultProfile?: string | null;
 }
 
 /**
