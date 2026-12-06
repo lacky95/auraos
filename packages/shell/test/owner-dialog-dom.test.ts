@@ -169,8 +169,9 @@ test('the dialog is centred over the global reset, scrolls inside when short, an
     assert.equal(cs.getPropertyValue(`margin-${side}`), 'auto', `margin-${side} wins over the reset`);
   }
   assert.equal(cs.overflowY, 'auto');
-  assert.match(styles, /#aura-owner-password \{[^}]*\binset:\s*0;/);
-  assert.match(styles, /max-height:\s*calc\(100dvh - 32px\)/);
+  // Centred above the Dock's strip, where its ⌨ button sits (dialog-keyboard-dom).
+  assert.match(styles, /#aura-owner-password \{[^}]*\binset:\s*0 0 var\(--aura-dock-height\);/);
+  assert.match(styles, /max-height:\s*calc\(100dvh - var\(--aura-dock-height\) - 16px\)/);
   assert.match(styles, /width:\s*min\(460px, calc\(100vw - 32px\)\)/);
   assert.match(styles, /:is\(button, input, textarea, select\):focus\s*\{\s*outline:\s*2px solid/);
   assert.equal(dlg.getAttribute('role'), 'dialog');
