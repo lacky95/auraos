@@ -474,6 +474,43 @@ test('D18 invariant: a direct manifest edit (base or profile request added) chan
   assert.deepEqual(await approvals.listPending(), []);
 });
 
+test('D18: after a direct manifest edit, --resume on a ready app reports the gate\'s state (repair-required or blocked), never "unchanged"; it widens nothing', async () => {
+  // A held grant: the added base permission stays authorized, so the edit is a configuration change (repair-required).
+  const w = await world(d17Profiles({ id: 'com.example.d18r' }), { grants: ['permission:base.extra'] });
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'unchanged', 'control: nothing changed, unchanged');
+  const before = await w.summary();
+  const original = w.manifest;
+  w.manifest = d17Profiles({ id: 'com.example.d18r', permissions: ['base.read', 'base.extra'] });
+  const gate = await w.gate();
+  assert.equal(gate.ok, false);
+  assert.equal(gate.block.error, 'repair-required', JSON.stringify(gate.block));
+  for (const actor of [OWNER, TERMINAL]) {
+    const res = await w.svc.resume(w.appId, actor);
+    assert.equal(res.status, 'refused', JSON.stringify(res));
+    assert.deepEqual([res.error.error, res.error.state], [gate.block.error, 'repair-required'], 'the gate\'s answer');
+    assert.equal(res.error.hint, gate.block.hint, 'the same way forward');
+    assert.ok(!/--resume/.test(res.error.hint) && /--profile plain/.test(res.error.hint), `a hint that leads out of this state: ${res.error.hint}`);
+  }
+  assert.deepEqual([w.granted, await approvals.listPending(), effectivePerms(w)], [[], [], ['base.read']], 'no grant, no approval, nothing widened');
+  const after = await w.summary();
+  assert.deepEqual([after.state, after.configDigest, after.grantDigest], [before.state, before.configDigest, before.grantDigest], 'no state change by the report');
+  w.manifest = original;
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'unchanged', 'edit undone: unchanged again');
+  assert.equal((await w.gate()).ok, true);
+
+  // Without the grant the edit asks for an unauthorized permission: the gate blocks it, and so does --resume (same code).
+  const b = await world(d17Profiles({ id: 'com.example.d18b' }));
+  assert.equal((await b.svc.apply(b.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  b.manifest = d17Profiles({ id: 'com.example.d18b', permissions: ['base.read', 'priv.port'] });
+  const bg = await b.gate();
+  assert.equal(bg.ok, false);
+  const br = await b.svc.resume(b.appId, OWNER);
+  assert.deepEqual([br.status, br.error.error], ['refused', bg.block.error], JSON.stringify(br));
+  if (bg.block.error === 'setup-blocked') assert.equal((await b.summary()).state, 'blocked', 'as the gate: the state follows');
+  assert.deepEqual([b.granted, await approvals.listPending()], [[], []], 'nothing granted or asked by the report');
+});
+
 test('denial → setup-failed (approval-denied), never ready', async () => {
   const w = await world(toolsProfiles());
   const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);

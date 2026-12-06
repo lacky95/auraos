@@ -735,7 +735,21 @@ export class SetupService implements SetupEngine {
   private async resumeLocked(ctx: Ctx, actor: SetupActor | null): Promise<SetupOutcome> {
     const s = ctx.summary;
     switch (ctx.state) {
-      case 'ready': return { status: 'unchanged', state: this.viewOf(ctx) };
+      case 'ready': {
+        // The gate's answer, never a second one: a ready app whose validated configuration no longer holds (a direct
+        // manifest edit, a changed grant) is reported as the gate refuses it, not as `unchanged`.
+        const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+        const stale = this.staleOf(ctx, r);
+        if (!stale) return { status: 'unchanged', state: this.viewOf(ctx) };
+        if (stale.code === 'setup-blocked') {
+          // As the gate: the state follows (blocked, workloads stopped), then the blocked answer.
+          await this.recheckLocked(ctx);
+          const after = await this.ctx(ctx.appId);
+          return this.refused(after, after.state === 'blocked' && after.summary?.error ? after.summary.error
+            : setupError('setup-blocked', stale.message, { hint: stale.hint, state: 'blocked', target: ctx.appId }));
+        }
+        return this.refused(ctx, setupError('repair-required', stale.message, { hint: stale.hint, state: 'repair-required', target: ctx.appId, ...(stale.manifestField ? { manifestField: stale.manifestField } : {}) }));
+      }
       case 'awaiting-approval': return this.resumeApproval(ctx, s!, actor);
       case 'initializing': return this.resumeInit(ctx, s!);
       case 'blocked': {
@@ -1038,22 +1052,42 @@ export class SetupService implements SetupEngine {
       return decide({ ok: false, block: setupGateBlock(appId, code, ctx.state, message, `open it on the desktop, or run aura app setup ${appId}${ctx.state === 'setup-required' ? '' : ' --resume'}`) }, keepRunning);
     }
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+    const stale = this.staleOf(ctx, r);
+    if (stale) {
+      // A lost authorization, policy or feature: the state follows (blocked, workloads stopped).
+      if (stale.code === 'setup-blocked') void this.recheck(appId).catch(() => undefined);
+      return decide({ ok: false, block: setupGateBlock(appId, stale.code, ctx.state, stale.message, stale.hint, stale.manifestField) });
+    }
+    this.effective.set(appId, r.effective!);
+    return decide({ ok: true, effective: r.effective });
+  }
+
+  /**
+   * Why a `ready` app's validated configuration no longer holds (null: it holds):
+   * the one answer of the gate and of `--resume`, so both report the same state.
+   */
+  private staleOf(ctx: Ctx, r: Resolution): { code: 'setup-blocked' | 'repair-required'; message: string; hint: string; manifestField?: string } | null {
+    const appId = ctx.appId;
+    const name = this.deps.appName(appId) ?? appId;
+    // Never `--resume` for a repair here: it answers this same state. Only a regular update or an explicit setup change re-resolves (D18).
+    const change = `undo the change, or install it as a regular update; an explicit setup change validates it (new privileges need the owner's approval): aura app setup ${appId}${ctx.summary?.profile ? ` --profile ${ctx.summary.profile}` : ''}`;
     if (!r.effective) {
       const first = refusalOf(r.blocking);
       const authz = r.blocking.some((b) => b.error === 'requirement-unauthorized' || b.error === 'policy-refused' || b.error === 'requirement-unsupported');
-      // A lost authorization, policy or feature: the state follows (blocked, workloads stopped).
-      if (authz) void this.recheck(appId).catch(() => undefined);
-      return decide({ ok: false, block: setupGateBlock(appId, authz ? 'setup-blocked' : 'repair-required', ctx.state,
-        `${name} can't start with its setup: ${first.message}`, authz ? `re-authorize it (aura app setup ${appId} --resume) or change its setup` : `aura app setup ${appId} --resume`,
-        first.manifestField ?? 'setup') });
+      return {
+        code: authz ? 'setup-blocked' : 'repair-required', message: `${name} can't start with its setup: ${first.message}`,
+        hint: authz ? `re-authorize it (aura app setup ${appId} --resume) or change its setup` : change,
+        manifestField: first.manifestField ?? 'setup',
+      };
     }
     if (r.configDigest !== ctx.summary?.configDigest || r.grantDigest !== ctx.summary?.grantDigest) {
-      return decide({ ok: false, block: setupGateBlock(appId, 'repair-required', ctx.state,
-        `${name}'s configuration changed since it was set up (an update, a changed manifest or setting); it starts only with the configuration that was validated`,
-        `run its setup again: aura app setup ${appId} --resume`) });
+      return {
+        code: 'repair-required',
+        message: `${name}'s configuration changed since it was set up (an update, a changed manifest or setting); it starts only with the configuration that was validated`,
+        hint: change,
+      };
     }
-    this.effective.set(appId, r.effective);
-    return decide({ ok: true, effective: r.effective });
+    return null;
   }
 
   /** The configuration being initialized, for the hook instance `instanceId` only (null for every other caller). */
