@@ -16,6 +16,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 ## Invariants
 
 - **No bypass by header, Referer or body flag** (`autoApprove` is gone).
+- **The caller's credential never reaches an app:** `X-Aura-Authorization` is the canonical AuraOS credential header (`identify.ts` `bearerToken`), a lone `Authorization` the legacy one; beside `X-Aura-Authorization`, `Authorization` is the called app's own and is never read as the caller. Both naming an AuraOS credential is `credential-ambiguous` (401); a repeated header is refused at the shell edge (`server/app-hosts.mjs`, 400). `server/shell-credentials.mjs` removes both AuraOS headers and every caller-sent shell identity header on every surface. Tests: `test/proxy-auth-isolation.test.ts`.
 - **An owner action goes through approvals.** A missing client never auto-approves.
 - **App Host gateway calls are decided once** (`gatewayCaller.ts`), never twice and never skipped.
 - **D113 `access: grant` (inv.interface-access-grant, -relay-mandatory, -delegation-chain):** a grant interface is reached by another app only through a live grant (exact address); a protected provider's other paths only at the exact address of an `open` interface, and never for the owner agents, the Console, the session hosts or a trusted deputy (`openInterfaceAt`); a granted call always carries the relay note (no note, no forward); a relay note on `/api/proxy` (`relay-delegation`) is only a grant chain, never an open upstream. Tests: `test/interface-access-grant.test.ts`.

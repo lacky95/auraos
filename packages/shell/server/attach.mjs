@@ -10,7 +10,7 @@
  * Plain ESM (not TS): astro.config.mjs and server.mjs both load it with
  * Node's loader, before/without Vite.
  */
-import { createAppHostRouter } from './app-hosts.mjs';
+import { activityHeaders, createAppHostRouter } from './app-hosts.mjs';
 import { loadAppHostServices } from './app-host-auth.mjs';
 import { SESSION_HOST_APPS, TERMINAL_APP_ID, terminalEmbedAncestors, watchTerminalInstances } from './terminal-embed.mjs';
 import { watchEmbedLabels } from './app-view.mjs';
@@ -19,7 +19,7 @@ import { originOf, plainProxyPath } from './host-policy.mjs';
 import {
   countSurfaceEvent, followIdentity, instanceOwnerOf, internalServiceHeaders, relayClaimOf, releaseRelayOf, reportSurface, requestIdentity, surfaceGate, surfaceIdentity,
 } from './access-bridge.mjs';
-import { stripShellCredentials } from './shell-credentials.mjs';
+import { AURA_AUTHORIZATION_HEADER, stripShellCredentials } from './shell-credentials.mjs';
 import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { attachExecBridge } from './exec-bridge.mjs';
 
@@ -242,8 +242,10 @@ export function attachWsProxy(httpServer) {
     }
     dbg('WS-PROXY', 'chose', chosenInstanceId, `host=${host} port=${port}`, `t=${Date.now() - t0}ms`);
 
-    // Inject activity header for the upstream upgrade request
+    // The activity only when it is the chosen instance's (as on App Hosts), never a caller's say-so.
+    activityId = activityHeaders(req.url, chosenInstanceId)['x-aura-activity-id'] ?? null;
     if (activityId) req.headers['x-aura-activity-id'] = activityId;
+    else delete req.headers['x-aura-activity-id'];
 
     const { WebSocket, WebSocketServer } = await import('ws');
     const upstreamUrl = `ws://${host ?? 'localhost'}:${port}/${proxyPath}${upstreamQuery}`;
@@ -254,7 +256,8 @@ export function attachWsProxy(httpServer) {
     // The `ws` client owns the Host + Sec-WebSocket-* handshake headers,
     // so we pass only a safe allowlist and never hop-by-hop framing ones.
     const upstreamHeaders = {};
-    for (const h of ['cookie', 'authorization']) {
+    // X-Aura-Authorization only tells the stripper that Authorization is the app's own; it never goes upstream.
+    for (const h of ['cookie', 'authorization', AURA_AUTHORIZATION_HEADER]) {
       if (req.headers[h] != null) upstreamHeaders[h] = req.headers[h];
     }
     stripShellCredentials(upstreamHeaders, 'ws-proxy');
