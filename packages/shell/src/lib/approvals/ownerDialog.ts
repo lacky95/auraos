@@ -254,19 +254,34 @@ export function initOwnerDialog(): void {
    * The guards of what the dialog shows now (an approval always; a password
    * or policy dialog unless the shell saw it as human-initiated). Null: none.
    */
-  let guard: { keysUntil: number; pointerUntil: number } | null = null;
+  let guard: { armedAt: number; keysUntil: number; pointerUntil: number } | null = null;
   let guardEnd: ReturnType<typeof setTimeout> | null = null;
   /** `data-guarded` on the dialog while the keyboard guard runs (styling, and what tests and e2e wait on). */
   const markGuarded = (on: boolean) => { dlg?.toggleAttribute('data-guarded', on); };
   const armGuards = (at: number) => {
-    guard = { keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS };
+    guard = { armedAt: at, keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS };
     markGuarded(true);
     if (guardEnd) clearTimeout(guardEnd);
     const mine = guard;
     guardEnd = setTimeout(() => { if (guard === mine) markGuarded(false); }, KEYBOARD_GUARD_MS);
   };
-  const keysGuarded = (): boolean => !!guard && Date.now() < guard.keysUntil;
-  const pointerGuarded = (): boolean => !!guard && Date.now() < guard.pointerUntil;
+  /**
+   * When an input event was MADE, on the guards' clock (ms since the epoch): its own timestamp, so a click or key the
+   * user made inside a guard but the page handles after it (a busy main thread: WebKit, R4 RC10 run
+   * 20261206-182650-vm4, a click made 862 ms after the dialog opened reached the toggle) still counts inside it.
+   * Never later than now. Falls back to now when there is no event, the timestamp is 0, or it is implausible (in the
+   * future, or before the guards were armed).
+   */
+  const eventTime = (e?: Event): number => {
+    const now = Date.now();
+    const ts = e?.timeStamp;
+    const origin = typeof performance !== 'undefined' ? performance.timeOrigin : NaN;
+    if (!guard || typeof ts !== 'number' || !(ts > 0) || !Number.isFinite(origin)) return now;
+    const made = origin + ts;
+    return made > now || made < guard.armedAt ? now : made;
+  };
+  const keysGuarded = (e?: Event): boolean => !!guard && eventTime(e) < guard.keysUntil;
+  const pointerGuarded = (e?: Event): boolean => !!guard && eventTime(e) < guard.pointerUntil;
   /** A pointer click or tap on the submit button after the pointer guard: its form submit may answer during the keyboard guard. */
   let pointerSubmit = false;
   /** Human initiation, as the shell sees it (never as a message claims it): the verified Settings window plus a live user gesture. */
@@ -748,7 +763,7 @@ export function initOwnerDialog(): void {
   function onKey(e: KeyboardEvent): void {
     if (!dlg?.open) return;
     // The keyboard guard: every key, Esc and composition included, does nothing.
-    if (keysGuarded()) { e.preventDefault(); e.stopPropagation(); return; }
+    if (keysGuarded(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.isComposing) return;
     const at = document.activeElement as HTMLElement | null;
     const inside = !!at && dlg.contains(at);
@@ -850,16 +865,16 @@ export function initOwnerDialog(): void {
   // Before the shell's own shortcuts; the open modal makes everything else inert.
   window.addEventListener('keydown', onKey, { capture: true });
   // The keyboard guard also holds keyup (a button's Space acts on it) and keypress.
-  const swallowKey = (e: KeyboardEvent) => { if (dlg.open && keysGuarded()) { e.preventDefault(); e.stopPropagation(); } };
+  const swallowKey = (e: KeyboardEvent) => { if (dlg.open && keysGuarded(e)) { e.preventDefault(); e.stopPropagation(); } };
   window.addEventListener('keyup', swallowKey, { capture: true });
   window.addEventListener('keypress', swallowKey, { capture: true });
   // No text reaches a field during it (an IME, a paste, a drop, a virtual keyboard)…
   for (const type of ['beforeinput', 'paste', 'drop', 'compositionstart']) {
-    dlg.addEventListener(type, (e) => { if (keysGuarded()) { e.preventDefault(); e.stopPropagation(); } }, { capture: true });
+    dlg.addEventListener(type, (e) => { if (keysGuarded(e)) { e.preventDefault(); e.stopPropagation(); } }, { capture: true });
   }
   // …and should any get through, it is wiped (the fields are empty when a request is shown).
   dlg.addEventListener('input', (e) => {
-    if (!keysGuarded()) return;
+    if (!keysGuarded(e)) return;
     const el = e.target as HTMLInputElement | HTMLTextAreaElement | null;
     if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))) el.value = '';
   }, { capture: true });
@@ -868,14 +883,14 @@ export function initOwnerDialog(): void {
   dlg.addEventListener('click', (e) => {
     const button = (e.target as Element | null)?.closest?.('button');
     if (!button) return;
-    if (pointerGuarded() || (keysGuarded() && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (pointerGuarded(e) || (keysGuarded(e) && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     // A real click or tap on Approve during the keyboard guard: its submit may answer.
     pointerSubmit = button === submit && e.detail > 0;
   }, { capture: true });
   // The browser's close request (Android back, a CloseWatcher) is Esc too, so not
   // during the keyboard guard. If it closes the dialog without asking, the open
   // request still ends as a no.
-  dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!keysGuarded()) dismiss(); });
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!keysGuarded(e)) dismiss(); });
   dlg.addEventListener('close', () => {
     if (closedByUs) { closedByUs = false; return; }
     if (!dlg.open) dismiss();
@@ -887,7 +902,7 @@ export function initOwnerDialog(): void {
     e.preventDefault();
     const viaPointer = pointerSubmit;
     pointerSubmit = false;
-    if (keysGuarded() && !viaPointer) return;
+    if (keysGuarded(e) && !viaPointer) return;
     void primary(viaPointer);
   });
 }
