@@ -129,7 +129,7 @@ async function world(manifest, o = {}) {
     grants: {
       grantPermission: async ({ permission, by }) => { w.granted.push(['permission', permission, by.kind]); w.held.add(`permission:${permission}`); w.held.add(permission); },
       grantContext: async ({ key }) => { w.granted.push(['context', key]); w.held.add(`context:${key}`); },
-      grantable: (p) => p.startsWith('priv.'),
+      grantable: (p) => ['system.clipboard', 'system.overlay', 'ipc.broadcast'].includes(p), // the stub's grantable set (real names: an unknown one is refused, D9 K)
     },
     readGranted: async () => false,
     home: w.home,
@@ -245,7 +245,7 @@ test('secrets appear nowhere: not in records, summaries, digests, outcomes, even
 test('setValues: plain values need no approval; a change of the privilege-bearing part is refused there', async () => {
   const w = await world(profiled([
     { id: 'plain', title: 'Plain', overlay: {} },
-    { id: 'more', title: 'More', overlay: { permissions: ['priv.extra'] } },
+    { id: 'more', title: 'More', overlay: { permissions: ['system.clipboard'] } },
   ], { setup: { version: 1, fields: { greeting: { type: 'string', title: 'Greeting', default: 'hi' } } } }));
   assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
   const digest = (await w.summary()).configDigest;
@@ -280,7 +280,7 @@ test('decision 3: exactly one feasible input-free profile is selected; otherwise
 // ── approvals ───────────────────────────────────────────────────────────────
 
 const toolsProfiles = () => profiled([
-  { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'], tools: ['git'], context: ['API_KEY'] } },
+  { id: 'power', title: 'Power', overlay: { permissions: ['system.overlay', 'storage.read'], tools: ['git'], context: ['API_KEY'] } },
 ]);
 
 test('app.setup.apply: requested by the Terminal, on hold, never duplicated, grants only after approval, then ready', async () => {
@@ -292,7 +292,7 @@ test('app.setup.apply: requested by the Terminal, on hold, never duplicated, gra
   assert.equal(rec.action, 'app.setup.apply');
   // D139 (G-A): the profile adds a Context key, which an install asks the password for: forced + fresh.
   assert.deepEqual([rec.class, rec.level], ['forced', 'fresh']);
-  assert.deepEqual(rec.payload.adds, { permissions: ['plain.read', 'priv.mount'], tools: ['git'], context: ['API_KEY'], homePrivate: false, homePrivateSidecars: [] });
+  assert.deepEqual(rec.payload.adds, { permissions: ['storage.read', 'system.overlay'], tools: ['git'], context: ['API_KEY'], homePrivate: false, homePrivateSidecars: [] });
   assert.equal(rec.payloadHash, payloadHash(rec.payload));
   assert.equal(rec.payload.configDigest, (await w.svc.plan(w.appId)).configDigest, 'bound to the digests');
   assert.ok(rec.display.title.includes('Mailer'));
@@ -308,11 +308,40 @@ test('app.setup.apply: requested by the Terminal, on hold, never duplicated, gra
   assert.equal((await approvals.approve(r.approvalId, OPERATOR)).ok, true);
   const done = await w.svc.resume(w.appId, TERMINAL);
   assert.equal(done.status, 'ready', JSON.stringify(done.error));
-  assert.deepEqual(w.granted.map((g) => g.slice(0, 2)), [['permission', 'priv.mount'], ['context', 'API_KEY']], 'grantable parts become ordinary grants');
+  assert.deepEqual(w.granted.map((g) => g.slice(0, 2)), [['permission', 'system.overlay'], ['context', 'API_KEY']], 'grantable parts become ordinary grants');
   assert.equal((await approvals.get(r.approvalId)).state, 'consumed');
   assert.equal((await w.gate()).ok, true);
   // After a restart the approved digest still authorizes the non-grantable requests (plain permission, tool).
   assert.equal((await w.restart().check(w.appId, w.manifest, { installationId: w.installationId })).ok, true);
+});
+
+test('D9 K: a profile overlay naming a permission AuraOS does not define is refused (D105 config-invalid) before any approval; a known one is unchanged', async () => {
+  const w = await world(profiled([
+    { id: 'typo', title: 'Typo', overlay: { permissions: ['storage.reed'] } },
+    { id: 'invented', title: 'Invented', overlay: { permissions: ['system.clipboard', 'notifications.send'] } },
+    // The D108 e2e shape: a required field without a value too; the unknown permission is still the named refusal.
+    { id: 'fielded', title: 'Fielded', overlay: { permissions: ['notifications.send'] },
+      setup: { fields: { label: { type: 'string', title: 'Label', required: true } } } },
+    { id: 'known', title: 'Known', overlay: { permissions: ['system.clipboard'] } },
+  ], { id: 'com.example.unknownperm' }));
+  const pending = (await approvals.listPending()).length;
+  for (const [profile, name] of [['typo', 'storage.reed'], ['invented', 'notifications.send'], ['fielded', 'notifications.send']]) {
+    const r = await w.svc.apply(w.appId, { profile }, OWNER);
+    assert.deepEqual([r.status, r.error.error, r.error.category, r.error.manifestField], ['refused', 'config-invalid', 'invalid-request', `profiles[${profile}].overlay.permissions`], JSON.stringify(r.error));
+    assert.ok(r.error.message.includes(`adds permission '${name}', which AuraOS does not define: it would grant nothing`), r.error.message);
+    assert.equal(r.approvalId, undefined, 'no approval id');
+    assert.equal((await approvals.listPending()).length, pending, 'no approval is created');
+    assert.deepEqual(w.granted, [], 'nothing is granted');
+    assert.equal(await w.record(), null, 'a refused proposal writes nothing');
+  }
+  const typo = await w.svc.apply(w.appId, { profile: 'typo' }, OWNER);
+  assert.match(typo.error.hint, /for 'storage\.reed' did you mean 'storage\.read'\?/);
+  // The known permission's path is unchanged: on hold for the owner's approval, as before.
+  const ok = await w.svc.apply(w.appId, { profile: 'known' }, OWNER);
+  assert.equal(ok.status, 'on-hold', JSON.stringify(ok.error));
+  assert.deepEqual((await approvals.get(ok.approvalId)).payload.adds.permissions, ['system.clipboard']);
+  assert.equal((await approvals.listPending()).length, pending + 1);
+  await approvals.cancel(ok.approvalId, { kind: 'system', reason: 'test cleanup' });
 });
 
 test('denial → setup-failed (approval-denied), never ready', async () => {
@@ -329,8 +358,8 @@ test('denial → setup-failed (approval-denied), never ready', async () => {
 
 test('revalidation: an approval for another configuration is not used; a new one is asked', async () => {
   const w = await world(profiled([
-    { id: 'p1', title: 'One', overlay: { permissions: ['priv.mount'] } },
-    { id: 'p2', title: 'Two', overlay: { permissions: ['priv.port'] } },
+    { id: 'p1', title: 'One', overlay: { permissions: ['system.overlay'] } },
+    { id: 'p2', title: 'Two', overlay: { permissions: ['ipc.broadcast'] } },
   ]));
   const r1 = await w.svc.apply(w.appId, { profile: 'p1' }, OWNER);
   await approvals.approve(r1.approvalId, OPERATOR);
@@ -391,12 +420,12 @@ test('a Private Home: forced, password; granted through the home port; without t
 // ── blocked by a revoked grant, a policy, a lost feature ────────────────────
 
 test('blocked: a revoked grant, a D64 policy off, a lost feature; re-authorized → ready without new values', async () => {
-  const m = profiled([{ id: 'p', title: 'P', overlay: { permissions: ['priv.mount'] }, setup: { requirements: [{ feature: 'resources.limits', level: 'required' }] } }]);
-  const w = await world(m, { grants: ['permission:priv.mount'] });
+  const m = profiled([{ id: 'p', title: 'P', overlay: { permissions: ['system.overlay'] }, setup: { requirements: [{ feature: 'resources.limits', level: 'required' }] } }]);
+  const w = await world(m, { grants: ['permission:system.overlay'] });
   assert.equal((await w.svc.apply(w.appId, { profile: 'p' }, OWNER)).status, 'ready');
   const digest = (await w.summary()).configDigest;
   for (const [lose, restore] of [
-    [() => w.held.delete('permission:priv.mount'), () => w.held.add('permission:priv.mount')],
+    [() => w.held.delete('permission:system.overlay'), () => w.held.add('permission:system.overlay')],
     [() => { w.features['resources.limits'] = 'unsupported'; }, () => { w.features['resources.limits'] = 'supported'; }],
   ]) {
     w.stopped.length = 0;

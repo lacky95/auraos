@@ -266,7 +266,7 @@ test('an app without profiles but a selected profile in the record: unknown-prof
 
 const mergeApp = (overlay = {}, extra = {}) => AppManifestSchema.parse({
   id: 'com.example.merge', name: 'Merge', version: '1.0.0', sandbox: 'container',
-  permissions: ['b.perm', 'a.perm'], tools: ['git'], context: ['K1'],
+  permissions: ['storage.write', 'storage.read'], tools: ['git'], context: ['K1'],
   homeEnvironments: { supported: ['app', 'private'] },
   services: [{ name: 'svc', image: 'a:1', env: { A: '1', B: '2' }, inheritHome: true, limits: { memory: '256m' } }],
   setup: { fields: { mode: { type: 'string', title: 'Mode', enum: ['x', 'y'], default: 'x' } } },
@@ -275,20 +275,40 @@ const mergeApp = (overlay = {}, extra = {}) => AppManifestSchema.parse({
 });
 
 test('rule 2: requests are a sorted union, never a removal; added requests need authorization (requests never grant)', () => {
-  const m = mergeApp({ permissions: ['c.perm', 'a.perm'], tools: ['jq'], context: ['K0'] });
+  const m = mergeApp({ permissions: ['system.clipboard', 'storage.read'], tools: ['jq'], context: ['K0'] });
   const r = resolveEffective(input(m, desired('p')), ports());
-  assert.deepEqual(r.requested.permissions, ['a.perm', 'b.perm', 'c.perm']);
+  assert.deepEqual(r.requested.permissions, ['storage.read', 'storage.write', 'system.clipboard']);
   assert.deepEqual(r.requested.tools, ['git', 'jq']);
   assert.deepEqual(r.requested.context, ['K0', 'K1']);
   assert.equal(r.effective, null);
-  assert.deepEqual(r.authorized.missing.map((x) => x.missing[0]).sort(), ['context:K0', 'permission:c.perm', 'tool:jq']);
-  assert.equal(r.authorized.missing.find((x) => x.missing[0] === 'permission:c.perm').manifestField, 'profiles[p].overlay.permissions');
+  assert.deepEqual(r.authorized.missing.map((x) => x.missing[0]).sort(), ['context:K0', 'permission:system.clipboard', 'tool:jq']);
+  assert.equal(r.authorized.missing.find((x) => x.missing[0] === 'permission:system.clipboard').manifestField, 'profiles[p].overlay.permissions');
   const calls = [];
-  const ok = resolveEffective(input(m, desired('p')), ports({ grants: ['permission:c.perm', 'tool:jq', 'context:K0'], calls }));
+  const ok = resolveEffective(input(m, desired('p')), ports({ grants: ['permission:system.clipboard', 'tool:jq', 'context:K0'], calls }));
   assert.ok(ok.effective);
-  assert.equal(calls.some((c) => c === 'isAuthorized:permission:a.perm'), false, 'base requests are install-approved, not re-asked');
+  assert.equal(calls.some((c) => c === 'isAuthorized:permission:storage.read'), false, 'base requests are install-approved, not re-asked');
   const view = effectiveManifestView(m, ok.effective);
-  assert.deepEqual(view.permissions, ['b.perm', 'a.perm', 'c.perm'], 'base order kept, additions appended');
+  assert.deepEqual(view.permissions, ['storage.write', 'storage.read', 'system.clipboard'], 'base order kept, additions appended');
+});
+
+test('D9 K: an overlay permission AuraOS does not define is a hard config-invalid (profile unavailable, no approval payload); known ones are unchanged', () => {
+  const m = mergeApp({ permissions: ['system.clipboard', 'notifications.send', 'storage.reed'] });
+  const r = resolveEffective(input(m, desired('p')), ports({ grants: ['permission:system.clipboard', 'permission:notifications.send', 'permission:storage.reed'] }));
+  assert.equal(r.effective, null, 'never effective, whatever is granted');
+  const bad = r.blocking.filter((b) => b.error === 'config-invalid' && b.manifestField === 'profiles[p].overlay.permissions');
+  assert.equal(bad.length, 1, 'one refusal naming every unknown name');
+  assert.equal(bad[0].category, 'invalid-request');
+  assert.ok(bad[0].message.includes("adds permissions 'notifications.send', 'storage.reed', which AuraOS does not define"), bad[0].message);
+  assert.ok(!bad[0].message.includes('system.clipboard'), 'a known name is not named');
+  assert.match(bad[0].hint, /for 'storage\.reed' did you mean 'storage\.read'\?/);
+  assert.equal(core.approvable(bad[0], () => true), false, 'not something an approval can authorize');
+  const opt = profileOptions(m, ports(), { appId: m.id, installationId: 'inst-1', userId: 'owner', desired: null, userDesired: null });
+  assert.deepEqual([opt[0].available, opt[0].reasons.map((x) => x.error)], [false, ['config-invalid']]);
+  // Built-ins, aliases and declarable families stay valid in an overlay (no class change: only unknown names are refused).
+  for (const p of ['system.clipboard', 'apps.mount', 'notifications.popup', 'notifications.desktopModal', 'data:com.x.notes:read', 'context.read:API_KEY']) {
+    const ok = resolveEffective(input(mergeApp({ permissions: [p] }), desired('p')), ports({ grants: [`permission:${p}`] }));
+    assert.equal(ok.blocking.some((b) => b.error === 'config-invalid'), false, p);
+  }
 });
 
 test('rule 3: services merge by name with only the overlay keys; inheritHome is the alias of home app; a new template is refused', () => {

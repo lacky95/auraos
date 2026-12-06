@@ -18,6 +18,7 @@
  */
 import type { ConfigField, ConfigFieldPatch } from '../config/schema.js';
 import type { HomeEnvironment, InstanceScope, ProfileDeclaration, SidecarHome } from '../types/setupManifest.js';
+import { closestPermission, lookupPermission } from '../capabilities/permissionDefinitions.js';
 import { setupError, type DesiredOverrides, type EffectiveService, type SetupErrorBody, type SetupManifestView } from './contracts.js';
 
 /** Where a merged value came from: its manifest path for D105 `manifestField` (an override has none). */
@@ -132,6 +133,17 @@ export function mergeShape(m: SetupManifestView, profile: ProfileDeclaration | n
     for (const x of add ?? []) if (!base.includes(x)) added[`${kind}:${x}`] = at(key)!;
   };
   note('permission', m.permissions, o.permissions, 'permissions');
+  // D9 batch K (unknown → refused on every path): a permission AuraOS does not define grants nothing, so a profile
+  // naming one is refused before any approval is created (never shown to the owner as something to approve).
+  const unknownPermissions = (o.permissions ?? []).filter((p) => !lookupPermission(p));
+  if (unknownPermissions.length) {
+    const near = unknownPermissions.map((p) => [p, closestPermission(p)] as const).filter(([, n]) => n !== null);
+    issues.push(setupError('config-invalid', `profile ${profile!.id} adds ${unknownPermissions.length === 1 ? 'permission' : 'permissions'} ${unknownPermissions.map((p) => `'${p}'`).join(', ')}, `
+      + `which AuraOS does not define: ${unknownPermissions.length === 1 ? 'it' : 'they'} would grant nothing`, {
+      manifestField: at('permissions'),
+      hint: `${near.map(([p, n]) => `for '${p}' did you mean '${n}'? `).join('')}See /docs/reference/permissions for the permissions AuraOS defines.`,
+    }));
+  }
   note('tool', m.tools, o.tools, 'tools');
   note('context', m.context, o.context, 'context');
 

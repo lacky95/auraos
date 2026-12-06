@@ -153,9 +153,12 @@ function gateCodeOf(state: OperationalState): 'setup-required' | 'setup-blocked'
 }
 
 /** The bodies that block a proposal, with the configuration-invalid ones merged into one (field → why, never a value). */
+/** D9 K: a profile overlay naming permissions AuraOS does not define (merge.ts) is named as itself, never folded into the field summary. */
+const isUnknownOverlayPermission = (b: SetupErrorBody): boolean => b.error === 'config-invalid' && !b.fieldErrors && /\.overlay\.permissions$/.test(b.manifestField ?? '');
+
 function refusalOf(bodies: SetupErrorBody[]): SetupErrorBody {
-  const invalid = bodies.filter((b) => b.error === 'config-invalid');
-  const other = bodies.filter((b) => b.error !== 'config-invalid');
+  const invalid = bodies.filter((b) => b.error === 'config-invalid' && !isUnknownOverlayPermission(b));
+  const other = bodies.filter((b) => b.error !== 'config-invalid' || isUnknownOverlayPermission(b));
   if (other.length) return other[0]!;
   if (invalid.length === 1) return invalid[0]!;
   const fieldErrors = Object.assign({}, ...invalid.map((b) => b.fieldErrors ?? {})) as Record<string, string>;

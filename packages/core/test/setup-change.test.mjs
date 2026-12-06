@@ -129,7 +129,7 @@ async function world(manifest, o = {}) {
     grants: {
       grantPermission: async ({ permission, by }) => { w.granted.push(['permission', permission, by.kind]); w.held.add(`permission:${permission}`); w.held.add(permission); },
       grantContext: async ({ key }) => { w.granted.push(['context', key]); w.held.add(`context:${key}`); },
-      grantable: (p) => p.startsWith('priv.'),
+      grantable: (p) => ['system.clipboard', 'system.overlay', 'ipc.broadcast'].includes(p), // the stub's grantable set (real names: an unknown one is refused, D9 K)
     },
     readGranted: async () => false,
     home: w.home,
@@ -167,7 +167,7 @@ beforeEach(async () => {
 
 const PLAIN_AND_MORE = () => profiled([
   { id: 'plain', title: 'Plain', overlay: {} },
-  { id: 'more', title: 'More', overlay: { permissions: ['priv.extra'] } },
+  { id: 'more', title: 'More', overlay: { permissions: ['system.clipboard'] } },
 ], { setup: { version: 1, fields: { greeting: { type: 'string', title: 'Greeting', default: 'hi' } } } });
 
 // ── the change plan: privileges, values ─────────────────────────────────────
@@ -183,9 +183,9 @@ test('a profile change with more privilege needs a new approval; a plain value c
   assert.equal((await approvals.listPending()).length, 0, 'no approval for a plain value');
 
   const plan = await w.svc.changePlan(w.appId, { profile: 'more' });
-  assert.deepEqual(plan.grantDiff.added, ['permission:priv.extra']);
+  assert.deepEqual(plan.grantDiff.added, ['permission:system.clipboard']);
   assert.deepEqual(plan.grantDiff.removed, []);
-  assert.deepEqual(plan.approval.adds.permissions, ['priv.extra']);
+  assert.deepEqual(plan.approval.adds.permissions, ['system.clipboard']);
   assert.equal(plan.valuesOnly, false);
   assert.equal(plan.from.profile, 'plain');
   assert.equal(plan.to.profile, 'more');
@@ -194,7 +194,7 @@ test('a profile change with more privilege needs a new approval; a plain value c
   const r = await w.svc.reconfigure(w.appId, { profile: 'more' }, OWNER);
   assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
   const rec = await approvals.get(r.approvalId);
-  assert.deepEqual([rec.action, rec.payload.adds.permissions], ['app.setup.apply', ['priv.extra']]);
+  assert.deepEqual([rec.action, rec.payload.adds.permissions], ['app.setup.apply', ['system.clipboard']]);
   assert.equal(rec.payload.grantDigest, plan.to.grantDigest, 'the approval binds the planned privilege-bearing part');
   assert.deepEqual(w.granted, [], 'requests never grant before the approval');
 });
@@ -360,12 +360,12 @@ test('restore-last: the last applied configuration is kept at ready and restored
 });
 
 test('restore-last revalidates: a revoked grant asks for approval again, never ready; nothing to restore → refused', async () => {
-  const m = profiled([{ id: 'p', title: 'P', overlay: { permissions: ['priv.mount'] } }]);
-  const w = await world(m, { grants: ['permission:priv.mount'] });
+  const m = profiled([{ id: 'p', title: 'P', overlay: { permissions: ['system.overlay'] } }]);
+  const w = await world(m, { grants: ['permission:system.overlay'] });
   const none = await w.svc.restoreLast(w.appId, OWNER);
   assert.deepEqual([none.status, none.error.error], ['refused', 'setup-required']);
   assert.equal((await w.svc.apply(w.appId, { profile: 'p' }, OWNER)).status, 'ready');
-  w.held.delete('permission:priv.mount');
+  w.held.delete('permission:system.overlay');
   await w.svc.recheck(w.appId);
   assert.equal((await w.summary()).state, 'blocked');
   const r = await w.svc.restoreLast(w.appId, OWNER);
