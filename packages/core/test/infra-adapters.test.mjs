@@ -297,7 +297,7 @@ const DOCKERFILE = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
 const runs = () => DOCKERFILE.replace(/\\\n/g, ' ').split('\n').filter((l) => /^RUN /.test(l));
 
 test('Dockerfile: every network step reads the infrastructure inputs; nothing secret in ARG/ENV', () => {
-  const net = runs().filter((l) => /curl -|apt-get |git clone|pnpm install|corepack prepare|npm (i|install) /.test(l));
+  const net = runs().filter((l) => /curl -|apt-get |git clone|pnpm install|corepack prepare|npm (i|install|ci) |aura-pnpm\/install\.mjs/.test(l));
   assert.ok(net.length >= 10, `${net.length} network steps`);
   for (const l of net) {
     for (const need of ['source=os/infra/build-env.sh', 'from=aura-infra-public,target=/etc/aura/infra', 'id=infra_proxy ', 'id=infra_mtls ', 'type=tmpfs,target=/run/aura-build', '. /run/aura-infra/build-env.sh']) {
@@ -319,9 +319,96 @@ test('Dockerfile: pnpm pinned, no agent CLI baked in, no silent install, buildx 
   assert.doesNotMatch(code, /claude-code|@anthropic-ai|@openai\/codex/);
   assert.doesNotMatch(code, /npm (i|install) -g[^\n]*\|\| true/);
   assert.match(code, /^ARG PNPM_VERSION=\d+\.\d+\.\d+$/m);
-  assert.match(code, /corepack prepare "pnpm@\$\{PNPM_VERSION\}" --activate/);
+  assert.match(code, /^ARG PNPM_INTEGRITY=sha512-[A-Za-z0-9+/]{86}==$/m);
+  assert.match(code, /node \/run\/aura-pnpm\/install\.mjs "pnpm@\$\{PNPM_VERSION\}" "\$\{PNPM_INTEGRITY\}"/);
+  assert.equal((code.match(/aura-pnpm\/install\.mjs/g) ?? []).length, 1, 'pnpm is installed once (base), not again per stage');
+  assert.doesNotMatch(code, /corepack prepare|corepack enable(?! yarn)/, 'D94-PNPM: corepack provides no pnpm');
   assert.match(code, /cli-plugins\/docker-buildx/);
-  assert.equal((code.match(/corepack prepare/g) ?? []).length, 1, 'pnpm is prepared once (base), not again per stage');
+});
+
+// ── D94-PNPM: pnpm through npm, pinned by version and sha512 ────────────────
+
+const PNPM = await import(join(ROOT, 'os/pnpm/install.mjs'));
+const PNPM_LOCK = JSON.parse(readFileSync(join(ROOT, 'os/pnpm/package-lock.json'), 'utf8'));
+const dfArg = (n) => new RegExp(`^ARG ${n}=(\\S+)$`, 'm').exec(DOCKERFILE)[1];
+
+test('D94-PNPM: one pnpm version and integrity: Dockerfile ARGs = os/pnpm lock = root packageManager', () => {
+  const version = dfArg('PNPM_VERSION');
+  assert.equal(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).packageManager, `pnpm@${version}`);
+  assert.equal(JSON.parse(readFileSync(join(ROOT, 'os/pnpm/package.json'), 'utf8')).dependencies.pnpm, version);
+  const pin = PNPM.pinFromLock(PNPM_LOCK, version, dfArg('PNPM_INTEGRITY'), '@pnpm/exe.linux-x64');
+  assert.deepEqual(pin.packages.map(([n]) => n), ['pnpm', '@pnpm/exe.linux-x64']);
+  for (const a of ['x64', 'arm64']) assert.match(PNPM.lockedIntegrity(PNPM_LOCK, `@pnpm/exe.linux-${a}`, version), /^sha512-/);
+  for (const [k, e] of Object.entries(PNPM_LOCK.packages)) if (k) assert.match(e.resolved, /^https:\/\/registry\.npmjs\.org\//, `${k}: npm rewrites only the default registry host (replace-registry-host)`);
+  assert.equal(PNPM.hostExe('linux', 'x64', 'glibc'), '@pnpm/exe.linux-x64');
+  assert.equal(PNPM.hostExe('linux', 'arm64', 'musl'), '@pnpm/exe.linux-arm64-musl');
+});
+
+test('D94-PNPM: a mismatched pin fails closed (Dockerfile integrity, lock version, missing native package)', () => {
+  const version = dfArg('PNPM_VERSION');
+  const other = PNPM_LOCK.packages['node_modules/@pnpm/exe.linux-arm64'].integrity;
+  assert.throws(() => PNPM.pinFromLock(PNPM_LOCK, version, other, '@pnpm/exe.linux-x64'), /the Dockerfile records/);
+  assert.throws(() => PNPM.pinFromLock(PNPM_LOCK, version, 'sha1-abc', '@pnpm/exe.linux-x64'), /not a sha512 SRI/);
+  assert.throws(() => PNPM.pinFromLock(PNPM_LOCK, '12.18.1', dfArg('PNPM_INTEGRITY'), '@pnpm/exe.linux-x64'), /build asks for 12\.18\.1/);
+  assert.throws(() => PNPM.pinFromLock(PNPM_LOCK, 'latest', dfArg('PNPM_INTEGRITY')), /not an exact pnpm version/);
+  assert.throws(() => PNPM.pinFromLock(PNPM_LOCK, version, dfArg('PNPM_INTEGRITY'), '@pnpm/exe.sunos-x64'), /no @pnpm\/exe\.sunos-x64/);
+});
+
+/** A fake npm: `view` answers from `registry`, `ci` lays out what npm would install (or fails like EINTEGRITY). */
+function fakeNpm(version, registry, { ciFails = false } = {}) {
+  const calls = [];
+  const npm = (args, { cwd } = {}) => {
+    calls.push(args[0] === 'ci' ? args.slice(0, 2) : args.slice(0, 3));
+    if (args[0] === 'view') return `${registry[args[1].replace(/@[^@]+$/, '')] ?? ''}\n`;
+    if (ciFails) throw new PNPM.PinError('npm ci failed (exit 1)');
+    for (const n of ['pnpm', '@pnpm/exe.linux-x64', '@pnpm/exe.linux-x64-musl']) {
+      mkdirSync(join(cwd, 'node_modules', n), { recursive: true });
+      writeFileSync(join(cwd, 'node_modules', n, 'package.json'), JSON.stringify({ name: n, version }));
+    }
+    for (const b of PNPM.BINS) writeFileSync(join(cwd, 'node_modules', 'pnpm', b), '#!/bin/sh\n# launcher placeholder\n');
+    writeFileSync(join(cwd, 'node_modules', '@pnpm/exe.linux-x64', 'pnpm'), 'NATIVE', { mode: 0o755 });
+    return '';
+  };
+  return { npm, calls };
+}
+
+test('D94-PNPM install: packument = lock = Dockerfile, then npm ci --ignore-scripts; native binary over the bins, links on PATH', () => {
+  const version = dfArg('PNPM_VERSION');
+  const want = dfArg('PNPM_INTEGRITY');
+  const exe = '@pnpm/exe.linux-x64';
+  const d = tmp('aura-pnpm-');
+  const { npm, calls } = fakeNpm(version, { pnpm: want, [exe]: PNPM.lockedIntegrity(PNPM_LOCK, exe, version) });
+  const r = PNPM.install({ spec: `pnpm@${version}`, expected: want, dest: join(d, 'lib/aura-pnpm'), bin: join(d, 'bin'), npm, exe });
+  assert.deepEqual(calls, [['view', `pnpm@${version}`, 'dist.integrity'], ['view', `${exe}@${version}`, 'dist.integrity'], ['ci', '--ignore-scripts']]);
+  assert.equal(r.version, version);
+  const pkg = join(d, 'lib/aura-pnpm/node_modules/pnpm');
+  for (const b of PNPM.BINS) {
+    assert.equal(readFileSync(join(pkg, b), 'utf8'), 'NATIVE', `${b} is the native binary (what pnpm's install.js would place)`);
+    assert.equal(readlinkSync(join(d, 'bin', b)), relative(join(d, 'bin'), join(pkg, b)));
+  }
+  assert.deepEqual(readdirSync(join(d, 'lib/aura-pnpm/node_modules/@pnpm')), ['exe.linux-x64'], 'only the host binary stays');
+  assert.equal(existsSync(join(d, 'lib/aura-pnpm.aura-tmp')), false);
+});
+
+test('D94-PNPM install fails closed: a packument integrity that differs from the repo stops it before npm ci', () => {
+  const version = dfArg('PNPM_VERSION');
+  const want = dfArg('PNPM_INTEGRITY');
+  const exe = '@pnpm/exe.linux-x64';
+  const other = PNPM_LOCK.packages['node_modules/@pnpm/exe.linux-arm64'].integrity;
+  for (const registry of [{ pnpm: other, [exe]: PNPM.lockedIntegrity(PNPM_LOCK, exe, version) }, { pnpm: want, [exe]: other }, { pnpm: '', [exe]: '' }]) {
+    const d = tmp('aura-pnpm-neg-');
+    const { npm, calls } = fakeNpm(version, registry);
+    assert.throws(() => PNPM.install({ spec: `pnpm@${version}`, expected: want, dest: join(d, 'lib/aura-pnpm'), bin: join(d, 'bin'), npm, exe }), /dist\.integrity: the registry says .*, the repo pins sha512-/);
+    assert.equal(calls.some((c) => c[0] === 'ci'), false, 'nothing downloaded');
+    assert.equal(existsSync(join(d, 'lib/aura-pnpm')), false);
+    assert.equal(existsSync(join(d, 'bin')), false);
+  }
+  // npm ci's own check (a tarball that differs from the lock: EINTEGRITY) fails it too, leaving nothing.
+  const d = tmp('aura-pnpm-ci-');
+  const { npm } = fakeNpm(version, { pnpm: want, [exe]: PNPM.lockedIntegrity(PNPM_LOCK, exe, version) }, { ciFails: true });
+  assert.throws(() => PNPM.install({ spec: `pnpm@${version}`, expected: want, dest: join(d, 'lib/aura-pnpm'), bin: join(d, 'bin'), npm, exe }), /npm ci failed/);
+  assert.equal(existsSync(join(d, 'lib/aura-pnpm')), false);
+  assert.equal(existsSync(join(d, 'lib/aura-pnpm.aura-tmp')), false);
 });
 
 test('Dockerfile defaults: the same base images and downloads as before (no config = today)', () => {
