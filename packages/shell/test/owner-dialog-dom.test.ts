@@ -492,6 +492,67 @@ test('guards: a tap on Deny counts after 1 s, inside the keyboard guard', async 
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
 });
 
+// The guards judge an event by when it was MADE (its own timeStamp on the page clock), not when a busy page gets
+// round to it: R4 RC10 run 20261206-182650-vm4 (WebKit), a click made 862 ms after the dialog opened reached the
+// keyboard toggle after the pointer guard had run out on the handling clock.
+/** An event's own timeStamp for a moment `epochMs` on the guards' clock (performance.timeOrigin + timeStamp). */
+const stampAt = (epochMs: number) => epochMs - performance.timeOrigin;
+function tapMade(el: HTMLElement, timeStamp: number): boolean {
+  const ev = new dom.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 });
+  Object.defineProperty(ev, 'timeStamp', { value: timeStamp });
+  el.dispatchEvent(ev as unknown as Event);
+  return ev.defaultPrevented;
+}
+function keyMade(k: string, timeStamp: number): boolean {
+  const target = (dom.document.activeElement ?? dom.document.body) as unknown as EventTarget;
+  const ev = new dom.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+  Object.defineProperty(ev, 'isTrusted', { value: true });
+  Object.defineProperty(ev, 'timeStamp', { value: timeStamp });
+  target.dispatchEvent(ev as unknown as Event);
+  return ev.defaultPrevented;
+}
+
+test('guards: a tap made inside the pointer guard but handled after it is swallowed; one made after it counts', async () => {
+  const view = approval();
+  const at = await serve(view);
+  await sleep(Math.max(0, at + POINTER_GUARD_MS + 80 - Date.now()));
+  assert.ok(Date.now() - at >= POINTER_GUARD_MS, 'handled after the pointer guard');
+  assert.equal(tapMade(cancel, stampAt(at + 400)), true, 'made at +400 ms: swallowed although handled later');
+  assert.equal(tapMade(cancel, stampAt(at + 200)), true, 'made at +200 ms: swallowed');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0, 'nothing answered');
+  // An implausible stamp (in the future) is never trusted: the handling time counts, which is after the guard.
+  assert.equal(tapMade(cancel, stampAt(Date.now() + 60_000)), false, 'a future stamp falls back to now (after the guard)');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
+});
+
+test('guards: a tap made after the pointer guard counts; a timeStamp of 0 falls back to the handling time', async () => {
+  const view = approval();
+  const at = await serve(view);
+  // Inside the guard with no usable stamp: the handling time decides, and it is inside: swallowed.
+  assert.equal(tapMade(cancel, 0), true, 'timeStamp 0 inside the guard: swallowed (now)');
+  await sleep(Math.max(0, at + POINTER_GUARD_MS + 80 - Date.now()));
+  assert.equal(tapMade(cancel, stampAt(Date.now() - 5)), false, 'made after the guard: counts');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
+});
+
+test('guards: a key made inside the keyboard guard but handled after it does nothing; timeStamp 0 falls back', async () => {
+  const view = approval();
+  const at = await serve(view);
+  await guardsOver(at);
+  assert.equal(dlg.hasAttribute('data-guarded'), false, 'handled after the keyboard guard');
+  assert.equal(keyMade('Escape', stampAt(at + 1500)), true, 'Esc made at +1.5 s: taken, no deny');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0);
+  assert.equal(keyMade('Escape', 0), true, 'Esc with timeStamp 0 after the guard: handled (denies)');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
+});
+
 test('guards: a new request starts both again (the next in the queue, and a Review)', async () => {
   const first = approval();
   const second = approval({ action: 'credential.store', display: { title: 'STORE TOKEN', details: [], requestedBy: 'Terminal' } });
