@@ -469,6 +469,7 @@ test('D18 invariant: a direct manifest edit (base or profile request added) chan
   // The gate's re-check may block it (the profile now asks for an unapproved apps.mount): a blocked app does not run and
   // falls back to its base declarations (pre-existing rule); the profile's addition never counts without app.setup.apply.
   assert.equal(effectivePerms(w).includes('apps.mount'), false, 'the profile addition never counts without the approval');
+  assert.equal(effectivePerms(w).includes('apps.port'), false, 'nor the base addition: a refused setup app fails closed, never its live base');
   assert.equal((await w.gate()).ok, false, 'and it still does not start');
   assert.deepEqual(w.granted, []);
   assert.deepEqual(await approvals.listPending(), []);
@@ -498,7 +499,7 @@ test('D18: after a direct manifest edit, --resume on a ready app reports the gat
     assert.ok(!/--resume/.test(res.error.hint) && /--profile plain/.test(res.error.hint), `a hint that leads out of this state: ${res.error.hint}`);
   }
   assert.deepEqual([w.granted, await approvals.listPending()], [[], []]);
-  // (After the gate's refusal the view falls back to the live base: the pre-existing rule, the open D18 scope question; not asserted here.)
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'nor by the gate\'s refusal (D18: fail closed)');
   w.manifest = original;
   assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'unchanged', 'edit undone: unchanged again');
   assert.equal((await w.gate()).ok, true);
@@ -513,6 +514,45 @@ test('D18: after a direct manifest edit, --resume on a ready app reports the gat
   assert.deepEqual([br.status, br.error.error], ['refused', bg.block.error], JSON.stringify(br));
   if (bg.block.error === 'setup-blocked') assert.equal((await b.summary()).state, 'blocked', 'as the gate: the state follows');
   assert.deepEqual([b.granted, await approvals.listPending()], [[], []], 'nothing granted or asked by the report');
+});
+
+test('D18 fail closed: a direct base-permission edit → refused start → the permission is effective neither in the view nor on the authorization path (also blocked, and after a kernel restart)', async () => {
+  const id = 'com.example.d18fc';
+  const w = await world(d17Profiles({ id }), { grants: ['permission:base.extra'] });
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  const edited = d17Profiles({ id, permissions: ['base.read', 'base.extra', 'priv.port'] });
+  w.manifest = edited;
+  // The two paths: the permission views (D17 rows) and what the authorization reads (AppCatalog.effectiveManifest,
+  // the kernel's `declared` port, the instance's view in LifecycleEngine).
+  const paths = () => ({
+    view: effectivePerms(w),
+    catalog: w.svc.manifestView(w.appId, w.manifest).permissions,
+    instance: w.svc.manifestView(w.appId, w.manifest, null, `${id}-1`).permissions,
+  });
+  const notEffective = (label) => {
+    for (const [path, perms] of Object.entries(paths())) {
+      assert.ok(!perms.includes('base.extra') && !perms.includes('priv.port'), `${label}: ${path} = ${JSON.stringify(perms)}`);
+    }
+  };
+  notEffective('before the start (the validated configuration)');
+  const gate = await w.gate();
+  assert.equal(gate.ok, false, 'the start is refused');
+  notEffective('after the refused start');
+  await w.svc.settled();
+  await w.svc.recheck(w.appId);
+  notEffective(`after the re-check (state ${(await w.summary()).state})`);
+  assert.deepEqual([w.granted, await approvals.listPending()], [[], []], 'nothing granted or asked');
+  // Kernel restart with the edit in place: the recovery finds no validated configuration → fail closed, not the base.
+  w.restart();
+  await w.svc.recover();
+  notEffective(`after a kernel restart (state ${(await w.summary()).state})`);
+  assert.equal((await w.gate()).ok, false);
+  notEffective('after the restart\'s refused start');
+  // Control: undo the edit → validated again → its configuration counts (not denied forever).
+  w.manifest = d17Profiles({ id });
+  await w.svc.recheck(w.appId);
+  assert.equal((await w.gate()).ok, true, 'undone: starts again');
+  assert.deepEqual(paths(), { view: ['base.read'], catalog: ['base.read'], instance: ['base.read'] });
 });
 
 test('denial → setup-failed (approval-denied), never ready', async () => {
