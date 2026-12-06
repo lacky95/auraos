@@ -500,3 +500,15 @@ test('D15/D15b amendment: a block by a revocation names the revoked grant, who a
   assert.match(text, /or change its setup: aura app setup com\.e2e\.profiles/);
   assert.match(text, /missing: permission:notifications\.send/);
 });
+
+// ── D17: `aura get perms` shows the effective permissions with their origin ─
+
+test('D17 permRowOf: the shell\'s effective list with origins; an older shell (no field) falls back to the manifest', async () => {
+  const { permRowOf } = await import('../src/lib/resources.js');
+  const manifest = { id: APP, name: 'Mailer', version: '1', permissions: ['base.read'] };
+  assert.deepEqual(permRowOf({ manifest, effectivePermissions: [{ permission: 'base.read', origin: 'manifest' }, { permission: 'apps.port', origin: 'profile:extra-perm' }] }), {
+    app: APP, permissions: ['base.read', 'apps.port'], declared: ['base.read'], origins: { 'base.read': 'manifest', 'apps.port': 'profile:extra-perm' },
+  });
+  assert.deepEqual(permRowOf({ manifest }), { app: APP, permissions: ['base.read'], declared: ['base.read'], origins: { 'base.read': 'manifest' } });
+  assert.deepEqual(permRowOf({ manifest: { ...manifest, permissions: undefined } }).permissions, []);
+});

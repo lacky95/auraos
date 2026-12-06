@@ -35,14 +35,19 @@ import { shellFetch } from '../lib/shellClient';
  * are audited with the owner who approved them.
  */
 
-interface AppRow { id: string; name: string; permissions: string[] }
+// D17: `permissions` are the app's effective ones (the manifest's plus what an applied profile added, once its
+// setup is ready), `fromProfile` names each addition's origin (profile:<id>).
+interface AppRow { id: string; name: string; permissions: string[]; fromProfile: Array<{ permission: string; origin: string }> }
 let apps: AppRow[] = [];
 try {
   const r = await shellFetch(Astro.request, `/api/apps`, 2500);
   if (r.ok) {
-    const list = await r.json() as Array<{ manifest: { id: string; name?: string; permissions?: string[] } }>;
+    const list = await r.json() as Array<{ manifest: { id: string; name?: string; permissions?: string[] }; effectivePermissions?: Array<{ permission: string; origin: string }> }>;
     apps = list
-      .map((a) => ({ id: a.manifest.id, name: a.manifest.name ?? a.manifest.id, permissions: a.manifest.permissions ?? [] }))
+      .map((a) => {
+        const eff = a.effectivePermissions ?? (a.manifest.permissions ?? []).map((permission) => ({ permission, origin: 'manifest' }));
+        return { id: a.manifest.id, name: a.manifest.name ?? a.manifest.id, permissions: eff.map((e) => e.permission), fromProfile: eff.filter((e) => e.origin !== 'manifest') };
+      })
       .filter((a) => a.permissions.some((p) => p === 'system.notifications' || p.startsWith('notifications.')))
       .sort((a, b) => a.id.localeCompare(b.id));
   }
@@ -130,7 +135,9 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
           {apps.length === 0 && (<tr><td colspan="6" class="acc-note">No app declares notification permissions.</td></tr>)}
           {apps.map((a) => (
             <tr data-app-id={a.id}>
-              <td><code>{a.id}</code><br /><span class="acc-note">{a.name}</span></td>
+              <td><code>{a.id}</code><br /><span class="acc-note">{a.name}</span>
+                {a.fromProfile.length > 0 && (<><br /><span class="acc-note" data-origin="profile">{a.fromProfile.map((e) => `${e.permission} (${e.origin})`).join(', ')}</span></>)}
+              </td>
               <td>{a.permissions.includes('system.notifications') ? <span class="pill on">YES</span> : <span class="pill off">NO</span>}</td>
               <td>{PRIV.filter((p) => requests(a, p)).map((p) => <span class="pill on">{label(p)}</span>)}{PRIV.every((p) => !requests(a, p)) && <span class="acc-note">—</span>}</td>
               <td class="granted-cell"><span class="acc-note">…</span></td>
@@ -254,7 +261,9 @@ const modalApps = apps.filter((a) => requests(a, 'notifications.systemModal'));
           <tbody id="dm-body">
             {modalApps.map((a) => (
               <tr data-sender={`app:${a.id}`}>
-                <td><code>{a.id}</code><br /><span class="acc-note">{a.name}</span></td>
+                <td><code>{a.id}</code><br /><span class="acc-note">{a.name}</span>
+                {a.fromProfile.length > 0 && (<><br /><span class="acc-note" data-origin="profile">{a.fromProfile.map((e) => `${e.permission} (${e.origin})`).join(', ')}</span></>)}
+              </td>
                 <td>
                   <input type="text" class="dm-app" inputmode="numeric" placeholder="default" style="width: 7em;"
                     aria-label={`Desktop-modal limit for ${a.name} (a number, unlimited, or blank for the default)`} />

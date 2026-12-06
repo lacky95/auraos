@@ -486,3 +486,16 @@ test('optional requirements unmet are degraded, never satisfied by weakening; re
   assert.ok(ok.effective);
   assert.deepEqual(ok.effective.degraded.map((d) => d.requirement.capability), ['ripgrep']);
 });
+
+// ── D17: the permission view's origins ──────────────────────────────────────
+
+test('D17 permissionOrigins: manifest first in its order, then the additions sorted with the applied profile as origin; none without an effective view', () => {
+  const base = { permissions: ['b.read', 'a.read'] };
+  assert.deepEqual(core.permissionOrigins(base, { permissions: ['b.read', 'a.read', 'z.port', 'c.send'] }, 'extra-perm'), [
+    { permission: 'b.read', origin: 'manifest' }, { permission: 'a.read', origin: 'manifest' },
+    { permission: 'c.send', origin: 'profile:extra-perm' }, { permission: 'z.port', origin: 'profile:extra-perm' },
+  ]);
+  assert.deepEqual(core.permissionOrigins(base, { permissions: ['b.read', 'a.read', 'x.y'] }, null).at(-1), { permission: 'x.y', origin: 'setup' });
+  assert.deepEqual(core.permissionOrigins(base, undefined, 'p').map((p) => p.origin), ['manifest', 'manifest'], 'not ready: the manifest only');
+  assert.deepEqual(core.permissionOrigins({}, base, null), [{ permission: 'a.read', origin: 'setup' }, { permission: 'b.read', origin: 'setup' }]);
+});

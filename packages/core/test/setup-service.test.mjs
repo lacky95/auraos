@@ -18,6 +18,7 @@ import { ValkeyApprovalStore } from '../dist/approvals/ValkeyApprovalStore.js';
 import { payloadHash } from '../dist/approvals/state.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
+import * as core from '../dist/index.js';
 import {
   CredentialVault, SetupConfigStore, SetupStateMachine, SetupService, MAX_INIT_ATTEMPTS, NO_MAINTENANCE_HINT, blockingDecision,
   setupApprovalItems, askSecretName,
@@ -392,6 +393,57 @@ test('app.setup.apply: requested by the Terminal, on hold, never duplicated, gra
   assert.equal((await w.gate()).ok, true);
   // After a restart the approved digest still authorizes the non-grantable requests (plain permission, tool).
   assert.equal((await w.restart().check(w.appId, w.manifest, { installationId: w.installationId })).ok, true);
+});
+
+// ── D17 (owner, 2026-12-06): profile permissions asked at setup, shown with their origin ───────────────
+
+const d17Profiles = (over = {}) => profiled([
+  { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'] } },
+  { id: 'plain', title: 'Plain', overlay: {} },
+], { permissions: ['base.read'], ...over });
+const effectivePerms = (w) => core.permissionOrigins(w.manifest, w.svc.manifestView(w.appId, w.manifest), null).map((p) => p.permission);
+
+test('D17 (a): the approval lists only what is NEW; an already held grant is respected, not asked again (positive + negative)', async () => {
+  const held = await world(d17Profiles(), { grants: ['permission:priv.mount'] });
+  const r = await held.svc.apply(held.appId, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  assert.deepEqual((await approvals.get(r.approvalId)).payload.adds.permissions, ['plain.read'], 'priv.mount is held: not re-asked');
+  await redis.flushall();
+  const fresh = await world(d17Profiles({ id: 'com.example.d17b' }));
+  const f = await fresh.svc.apply(fresh.appId, { profile: 'power' }, OWNER);
+  assert.deepEqual((await approvals.get(f.approvalId)).payload.adds.permissions, ['plain.read', 'priv.mount'], 'nothing held: every addition asked');
+  // A profile that adds nothing needs no approval (and is not a widening).
+  await redis.flushall();
+  const none = await world(d17Profiles({ id: 'com.example.d17c' }));
+  assert.equal((await none.svc.apply(none.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  assert.deepEqual(await approvals.listPending(), []);
+});
+
+test('D17 (b)+(d)+view: choosing a profile grants nothing; non-interactive waits on hold; the view shows the additions with origin only after the approval', async () => {
+  const w = await world(d17Profiles());
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(r.status, 'on-hold', 'a non-interactive caller gets the pending approval, never an implicit grant');
+  assert.deepEqual(w.granted, [], '(b) no grant before the approval is consumed');
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'the view: nothing of the profile counts yet');
+  assert.equal((await w.gate()).ok, false, 'and the app does not start with it');
+  // (b) negative: a denial leaves nothing behind.
+  assert.equal((await approvals.deny(r.approvalId, OPERATOR)).ok, true);
+  const denied = await w.svc.resume(w.appId, TERMINAL);
+  assert.notEqual(denied.status, 'ready');
+  assert.deepEqual(w.granted, []);
+  assert.deepEqual(effectivePerms(w), ['base.read']);
+  // Asked again and approved: granted through the existing grant path, and now in the view with its origin.
+  const again = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(again.status, 'on-hold');
+  assert.equal((await approvals.approve(again.approvalId, OPERATOR)).ok, true);
+  assert.equal((await w.svc.resume(w.appId, TERMINAL)).status, 'ready');
+  assert.deepEqual(w.granted.map((g) => g.slice(0, 2)), [['permission', 'priv.mount']]);
+  const view = core.permissionOrigins(w.manifest, w.svc.manifestView(w.appId, w.manifest), (await w.svc.state(w.appId)).profile);
+  assert.deepEqual(view, [
+    { permission: 'base.read', origin: 'manifest' },
+    { permission: 'plain.read', origin: 'profile:power' },
+    { permission: 'priv.mount', origin: 'profile:power' },
+  ]);
 });
 
 test('denial → setup-failed (approval-denied), never ready', async () => {

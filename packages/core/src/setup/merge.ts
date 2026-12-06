@@ -223,3 +223,25 @@ export function effectiveManifestView<M extends SetupManifestView>(m: M, c: View
   }
   return view;
 }
+
+/** One effective permission and where it comes from (D17): the manifest's `permissions[]`, or the applied profile (or setup). */
+export interface PermissionOrigin {
+  permission: string;
+  /** `manifest`, `profile:<id>` (added by the applied operating profile), or `setup` (added by a setup without a profile). */
+  origin: string;
+}
+
+/**
+ * D17 (owner, 2026-12-06): the effective permissions of an app with their
+ * origin, for the permission views (`/api/apps`, `aura get perms`, Settings).
+ * `effective` is what the app's authorization reads (AppCatalog
+ * `effectiveManifest`: a profile's additions only once the setup that
+ * approved them is ready); `profile` is the applied profile. Base order, then
+ * the additions sorted. Reads only; never grants.
+ */
+export function permissionOrigins(base: { permissions?: readonly string[] }, effective: { permissions?: readonly string[] } | undefined, profile: string | null): PermissionOrigin[] {
+  const declared = base.permissions ?? [];
+  const added = (effective?.permissions ?? []).filter((p) => !declared.includes(p)).sort();
+  const from = profile ? `profile:${profile}` : 'setup';
+  return [...declared.map((permission) => ({ permission, origin: 'manifest' })), ...added.map((permission) => ({ permission, origin: from }))];
+}

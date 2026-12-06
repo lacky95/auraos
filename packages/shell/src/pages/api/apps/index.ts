@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { getAppManager, operationalBlock, type SetupErrorBody } from '@aura/core';
+import { getAppManager, operationalBlock, permissionOrigins, type SetupErrorBody } from '@aura/core';
 import { jsonResponse, publicInstance } from '../../../lib/appResponse.js';
 import { setupStates } from '../../../lib/setup/service.ts';
 import { delegatedAppsListing, isDelegated } from '../../../lib/access/interfaceGrants.ts';
@@ -12,6 +12,9 @@ import { delegatedAppsListing, isDelegated } from '../../../lib/access/interface
  * D108: an app that declares setup or profiles carries `setupState`, its
  * operational state (`unknown` when the setup engine can't say); every other
  * app is `ready` by derivation and its entry is unchanged (no field).
+ * D17: such an app also carries `effectivePermissions`, every permission its
+ * authorization reads now with its origin (`manifest`, `profile:<id>`): a
+ * profile's additions appear once the setup that approved them is ready.
  *
  * D112: for a provider acting for an app under an interface grant, the
  * shell's own wiring (upstream and sidecar hosts) is left out and protected
@@ -24,7 +27,11 @@ export const GET: APIRoute = async ({ locals }) => {
   const manifests = mgr.getManifests();
   // D15/D15b amendment: a blocked app carries its persisted reason (`setupBlocked`, names only).
   const blocked = new Map<string, SetupErrorBody>();
-  const setup = await setupStates(manifests, undefined, blocked);
+  const profiles = new Map<string, string | null>();
+  const setup = await setupStates(manifests, undefined, blocked, profiles);
+  const effectivePermissions = (id: string, manifest: (typeof manifests)[number]) => {
+    try { return permissionOrigins(manifest, mgr.effectiveManifest(id), profiles.get(id) ?? null); } catch { return permissionOrigins(manifest, manifest, null); }
+  };
   const apps = manifests.map((manifest) => ({
     manifest,
     // Surface the enable flag alongside the manifest so the shell + CLI can
@@ -34,7 +41,7 @@ export const GET: APIRoute = async ({ locals }) => {
     enabled:    mgr.isEnabled(manifest.id),
     // The start gate (D48 newer Aura contract, D108 setup/profiles): listed, never started. Its message, else null.
     incompatible: operationalBlock(manifest)?.message ?? null,
-    ...(setup.has(manifest.id) ? { setupState: setup.get(manifest.id) } : {}),
+    ...(setup.has(manifest.id) ? { setupState: setup.get(manifest.id), effectivePermissions: effectivePermissions(manifest.id, manifest) } : {}),
     ...(blocked.has(manifest.id) ? { setupBlocked: blocked.get(manifest.id) } : {}),
     // `sidecarCount` comes from the reconciler's cache — no backend call, so
     // this stays cheap. Details + usage: /api/instances/<id>/sidecars.

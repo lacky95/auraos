@@ -70,6 +70,8 @@ export interface AppDto {
     auraContract?: number;
   };
   enabled?: boolean;
+  /** D17: an app with setup/profiles: every permission its authorization reads now, with its origin (`manifest`, `profile:<id>`). */
+  effectivePermissions?: Array<{ permission: string; origin: string }>;
   /** D48: the refusal message of an app built for a newer Aura contract (never started); null otherwise. */
   incompatible?: string | null;
   instances: InstanceDto[];
@@ -591,22 +593,39 @@ const themes: ResourceDef<ThemeRow> = {
   ],
 };
 
-interface PermRow { app: string; permissions: string[] }
+/**
+ * D17: one app's effective permissions. `permissions` is every permission
+ * its authorization reads now (the manifest's `permissions[]`, plus what an
+ * applied operating profile added once its setup is ready); `declared` the
+ * manifest's own; `origins` where each one comes from.
+ */
+export interface PermRow { app: string; permissions: string[]; declared: string[]; origins: Record<string, string> }
+
+/** The perms row of an app (D17): the effective list with origins when the shell sends it, else the manifest's. */
+export function permRowOf(a: Pick<AppDto, 'manifest' | 'effectivePermissions'>): PermRow {
+  const declared = a.manifest.permissions ?? [];
+  const eff = a.effectivePermissions ?? declared.map((permission) => ({ permission, origin: 'manifest' }));
+  return { app: a.manifest.id, permissions: eff.map((e) => e.permission), declared: [...declared], origins: Object.fromEntries(eff.map((e) => [e.permission, e.origin])) };
+}
+
+const permText = (p: PermRow): string => (p.permissions.length
+  ? p.permissions.map((x) => (p.origins[x] && p.origins[x] !== 'manifest' ? `${x} ${color.dim(`(${p.origins[x]})`)}` : x)).join(', ')
+  : color.dim('(none)'));
 
 const permissions: ResourceDef<PermRow> = {
   name: 'permissions',
   aliases: ['permission', 'perms', 'perm'],
-  description: "Apps' declared manifest permissions[]",
+  description: "Apps' effective permissions: manifest permissions[] plus what an applied profile added (origin shown)",
   verbs: ['get', 'grant', 'revoke'],
   scopes: ['app'],
   nameOf: (p) => p.app,
   list: async (ctx) => (await fetchApps())
     .filter((a) => !ctx.app || a.manifest.id === ctx.app)
-    .map((a) => ({ app: a.manifest.id, permissions: a.manifest.permissions ?? [] }))
+    .map(permRowOf)
     .sort((a, b) => a.app.localeCompare(b.app)),
   columns: [
     { header: 'APP', value: (p) => p.app },
-    { header: 'PERMISSIONS', value: (p) => (p.permissions.length ? p.permissions.join(', ') : color.dim('(none)')) },
+    { header: 'PERMISSIONS', value: permText },
   ],
 };
 
