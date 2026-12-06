@@ -466,8 +466,12 @@ test('D18 invariant: a direct manifest edit (base or profile request added) chan
   const gate = await w.gate();
   assert.equal(gate.ok, false, 'the next start is refused until the setup re-resolves it');
   assert.ok(['repair-required', 'setup-blocked'].includes(gate.block.error), JSON.stringify(gate.block));
-  assert.deepEqual(effectivePerms(w), ['base.read'], 'the refusal widened nothing');
+  // The gate's re-check may block it (the profile now asks for an unapproved apps.mount): a blocked app does not run and
+  // falls back to its base declarations (pre-existing rule); the profile's addition never counts without app.setup.apply.
+  assert.equal(effectivePerms(w).includes('apps.mount'), false, 'the profile addition never counts without the approval');
+  assert.equal((await w.gate()).ok, false, 'and it still does not start');
   assert.deepEqual(w.granted, []);
+  assert.deepEqual(await approvals.listPending(), []);
 });
 
 test('denial → setup-failed (approval-denied), never ready', async () => {
