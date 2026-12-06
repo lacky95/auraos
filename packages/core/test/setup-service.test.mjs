@@ -281,7 +281,7 @@ async function untouched(w, label) {
 test('D16: a change without a profile is refused profile-required (missing-input) even when exactly one profile is input-free; nothing written', async () => {
   for (const actor of [TERMINAL, OWNER, OPERATOR]) {
     await redis.flushall();
-    const w = await world(oneInputFree({ id: `com.example.d16-${actor.kind}` }), { features: { 'network.isolation': 'unsupported' } });
+    const w = await world(oneInputFree({ id: `com.example.dsixteen${actor.kind}` }), { features: { 'network.isolation': 'unsupported' } });
     for (const call of [
       () => w.svc.apply(w.appId, {}, actor), () => w.svc.apply(w.appId, { profile: null }, actor), () => w.svc.apply(w.appId, { values: {} }, actor),
       () => w.svc.setValues(w.appId, {}, actor), () => w.svc.reconfigure(w.appId, {}, actor), () => w.svc.repair(w.appId, {}, actor), () => w.svc.resume(w.appId, actor),
