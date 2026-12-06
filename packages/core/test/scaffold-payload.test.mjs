@@ -112,6 +112,35 @@ test('without pnpm for an unprivileged install it fails closed (no root fallback
   assert.equal(calls.length, 0);
 });
 
+test('unprivilegedPnpm: the package of the pnpm on PATH, used in place when any user can read it (D94-PNPM, no corepack cache)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-pnpm-path-'));
+  try {
+    chmodSync(root, 0o755);
+    const pkg = join(root, 'lib', 'node_modules', 'pnpm');
+    mkdirSync(join(pkg, 'bin'), { recursive: true, mode: 0o755 });
+    writeFileSync(join(pkg, 'pnpm'), '#!/bin/sh\necho 12.18.0\n', { mode: 0o755 });
+    writeFileSync(join(pkg, 'bin', 'pnpm.mjs'), '', { mode: 0o644 });
+    writeFileSync(join(pkg, 'native-binary.mjs'), '', { mode: 0o644 });
+    for (const d of [join(root, 'lib'), join(root, 'lib', 'node_modules'), pkg, join(pkg, 'bin')]) chmodSync(d, 0o755);
+    mkdirSync(join(root, 'bin'), { mode: 0o755 });
+    symlinkSync(join(pkg, 'pnpm'), join(root, 'bin', 'pnpm'));
+    const env = { PATH: `${join(root, 'bin')}:/usr/bin:/bin` };
+    const tools = join(root, 'tools');
+    const ancestorsOpen = (() => { for (let d = root; d !== '/'; d = join(d, '..')) if ((statSync(d).mode & 0o005) !== 0o005) return false; return true; })();
+    if (ancestorsOpen) {
+      assert.equal(unprivilegedPnpm(tools, env), join(pkg, 'bin', 'pnpm.mjs'), 'in place: no copy');
+      assert.equal(existsSync(tools), false);
+    }
+    chmodSync(join(pkg, 'bin', 'pnpm.mjs'), 0o600);
+    assert.equal(unprivilegedPnpm(tools, env), join(tools, 'pnpm-12.18.0', 'bin', 'pnpm.mjs'), 'not readable by all: a world-readable copy');
+    assert.equal(statSync(join(tools, 'pnpm-12.18.0', 'bin', 'pnpm.mjs')).mode & 0o004, 0o004);
+    rmSync(join(pkg, 'bin'), { recursive: true, force: true });
+    rmSync(tools, { recursive: true, force: true });
+    assert.equal(unprivilegedPnpm(tools, env), null, 'no pnpm package behind the pnpm on PATH: fails closed');
+    assert.equal(unprivilegedPnpm(tools, { PATH: join(root, 'nothing') }), null, 'no pnpm on PATH: fails closed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('the install runs as the unprivileged uid with the safe flags, and the app is root-owned afterwards', { skip: !isRoot && 'needs root with CAP_CHOWN/SETUID' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'aura-af1-'));
   const dest = join(root, 'app'); mkdirSync(dest);
@@ -146,7 +175,7 @@ test('real pnpm: a payload\'s lifecycle scripts do not run, and a root-only file
   chmodSync(root, 0o755); // the install user must reach the tools copy and the app (production: /data/aura, 0755)
   const paths = { storeDir: join(root, 'store'), toolsDir: join(root, 'tools') };
   const pnpm = unprivilegedPnpm(paths.toolsDir);
-  if (!pnpm) { rmSync(root, { recursive: true, force: true }); return t.skip('no corepack pnpm in this environment'); }
+  if (!pnpm) { rmSync(root, { recursive: true, force: true }); return t.skip('no pnpm package on PATH in this environment'); }
   const dest = join(root, 'app'); mkdirSync(dest, { mode: 0o755 });
   const mark = join(root, 'marker');
   writeFileSync(join(dest, 'package.json'), JSON.stringify({
