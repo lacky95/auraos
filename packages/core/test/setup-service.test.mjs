@@ -446,6 +446,30 @@ test('D17 (b)+(d)+view: choosing a profile grants nothing; non-interactive waits
   ]);
 });
 
+// ── D18 (owner, 2026-12-06): a direct manifest edit never widens what a ready app may do ──────────────
+
+test('D18 invariant: a direct manifest edit (base or profile request added) changes no grant, no approval, no state; the authorization reads the validated configuration; the gate refuses', async () => {
+  const w = await world(d17Profiles({ id: 'com.example.d18' }));
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  const before = { perms: effectivePerms(w), summary: await w.summary(), record: await w.record() };
+  assert.deepEqual(before.perms, ['base.read']);
+  // The edit: no regular update (no onManifestChanged), just the file the registry reloads.
+  w.manifest = profiled([
+    { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'] } },
+    { id: 'plain', title: 'Plain', overlay: { permissions: ['apps.mount'], tools: ['docker'] } },
+  ], { id: 'com.example.d18', permissions: ['base.read', 'apps.port'] });
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'neither the base nor the profile addition counts');
+  assert.deepEqual(w.svc.manifestView(w.appId, w.manifest).tools, [], 'nor the added tool');
+  assert.deepEqual(w.granted, [], 'no grant');
+  assert.deepEqual(await approvals.listPending(), [], 'no approval created by the edit');
+  assert.deepEqual([(await w.summary()).state, (await w.summary()).grantDigest], [before.summary.state, before.summary.grantDigest], 'no state change');
+  const gate = await w.gate();
+  assert.equal(gate.ok, false, 'the next start is refused until the setup re-resolves it');
+  assert.ok(['repair-required', 'setup-blocked'].includes(gate.block.error), JSON.stringify(gate.block));
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'the refusal widened nothing');
+  assert.deepEqual(w.granted, []);
+});
+
 test('denial → setup-failed (approval-denied), never ready', async () => {
   const w = await world(toolsProfiles());
   const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
