@@ -48,12 +48,8 @@ import { ALL_TOOLS_PATH, MY_TOOLS_PATH, provisionAllowlist, toolchainMirrorBin }
 export const PROVISION_BEGIN = '@@aura:provision:begin@@';
 export const PROVISION_END   = '@@aura:provision:end@@';
 
-/**
- * Absolute ceiling on provisioning, so a wedged install still fails rather
- * than hanging a start forever. Generous on purpose: this bounds a cold
- * dependency install on a slow link, not a health check.
- */
-export const PROVISION_TIMEOUT_MS = 15 * 60_000;
+/** Absolute ceiling on provisioning (./timeouts.ts, the one source). */
+export { PROVISION_TIMEOUT_MS } from './timeouts.js';
 
 /**
  * Tracks whether an app's entrypoint is currently provisioning, by watching

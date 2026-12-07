@@ -30,6 +30,7 @@ import type { Command } from 'commander';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { INSTALL_CEILING_MS } from '@aura/core';
 import { api, type ShellError } from '../lib/client.js';
 import { inSandbox } from '../lib/identity.js';
 import { askOwner, operatorCode, postJson, type ApprovalView } from '../lib/approval.js';
@@ -899,10 +900,12 @@ export async function installWithChoices(
   let approvalId: string | undefined;
   let operator: string | undefined;
   for (let round = 0; round < 4; round++) {
+    // The kernel answers when the install is done: it may build aura-base and provision first
+    // (INSTALL_CEILING_MS), longer than fetch's 300 s header timeout (run 20261207-115516-vm6).
     const res = await postJson<InstallResponse>(
       path,
       { ...body, ...(identity ? { identity } : {}), ...(operator ? { operatorCode: operator } : {}) },
-      approvalId ? { approvalId } : {},
+      { ...(approvalId ? { approvalId } : {}), waitUpTo: INSTALL_CEILING_MS },
     );
     if (res.error === 'access-denied' || res.error === 'unauthenticated') {
       // D31: only the owner, the System Terminal and the host operator install.
