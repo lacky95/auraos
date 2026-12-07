@@ -974,7 +974,9 @@ function wireUpdate(parent: Command, opts: { hidden?: boolean } = {}): void {
         info(`updating ${i}...`);
         const res = await installWithChoices(`/api/nexus/update/${encodeURIComponent(i)}`, o.force ? { force: true } : {}, o, 'update');
         if (!res) { info(`  → ${i} skipped`); continue; }
-        if (!res.ok) info(`  → ${i} failed: ${installFailure(res, '<unknown>')}`);
+        // A failed update (e.g. onUpdate refused it and the previous version is back) is a failure of the command:
+        // non-zero exit, while --all still goes on with the next app.
+        if (!res.ok) { info(`  → ${i} failed: ${installFailure(res, '<unknown>')}`); process.exitCode = 1; }
         else        ok(`  → ${i} updated to ${res.record?.version ?? '<?>'}`);
       }
     });
