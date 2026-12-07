@@ -292,7 +292,9 @@ for (const [state, why] of [['unsafe', /mode-switch|not complete/], ['incomplete
 }
 
 test('D80 to-normal: a container that still binds the checkout fails the switch, whatever the kernel says', () => {
-  const ws0 = '/srv/auraos-checkout';
+  // A real directory: the rollback's compose runs in the checkout (a fixed path that does not exist made it
+  // depend on the test host).
+  const ws0 = tmp('aura-relscript-ws-');
   const data = tmp('aura-relscript-dev-');
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
