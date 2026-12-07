@@ -19,7 +19,8 @@
       "test/contracts/homes.contract.test.mjs",
       "test/contracts/identity.contract.test.mjs",
       "test/contracts/interfaces.contract.test.mjs",
-      "test/contracts/interfaces-static.contract.test.mjs"
+      "test/contracts/interfaces-static.contract.test.mjs",
+      "test/contracts/sessions.contract.test.mjs"
     ]
   }
 }

@@ -249,7 +249,7 @@ test('binding (D108): an app without setup, profiles or a newer contract passes 
   const { operationalBlock } = await import('../dist/contract/types.js');
   for (const over of [{}, { auraContract: 1 }, { auraContract: 1, metadata: { setup: 'x' } }]) assert.equal(operationalBlock(parse(over)), null, JSON.stringify(over));
   const w = await gateWorld({ 'io.plain.app': { auraContract: 1, instanceMode: 'multi', warmPool: 1 } });
-  assert.equal(w.mgr.skipBlocked(w.mgr.registry.getById('io.plain.app'), 'test'), false, 'no loop skips it');
+  assert.equal(w.mgr.supervisor.skipBlocked(w.mgr.registry.getById('io.plain.app'), 'test'), false, 'no loop skips it');
   // Past the gate: whatever the start needs next (identities, homes) is the old path, never a gate refusal.
   const r = await w.spawnContext('io.plain.app').then(() => null, (e) => e);
   assert.ok(!r || r.name !== 'OperationalBlockError', `the gate let it through (${r?.name}: ${r?.message})`);
@@ -291,8 +291,8 @@ test('D108 A2 (no setup engine): the gate in spawnContext refuses every spawn; r
     await assert.rejects(w.spawnContext(id), (e) => e.name === 'OperationalBlockError' && e.code === code && e.body.target === id);
   }
   // The loops skip instead of spawning to fail.
-  assert.equal(w.mgr.skipBlocked(w.mgr.registry.getById('io.setup.app'), 'test'), true);
-  w.mgr.scheduleRefill('io.future.app');
+  assert.equal(w.mgr.supervisor.skipBlocked(w.mgr.registry.getById('io.setup.app'), 'test'), true);
+  w.mgr.supervisor.scheduleRefill('io.future.app');
   assert.equal(w.mgr.getInstancesByApp('io.future.app').length, 0, 'no pool member');
   // startIntent: an additive answer, nothing spawned.
   const r = await w.mgr.startIntent({ action: 'VIEW', appId: 'io.setup.app' });

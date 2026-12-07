@@ -1,6 +1,5 @@
 import type { APIRoute } from 'astro';
-import { defaultKv } from '@aura/kv-store';
-import { emitKvChanged } from '@aura/core';
+import { stampLockscreen } from '../../../lib/lockscreen.js';
 
 /**
  * POST /api/os/unlock — dismiss the lock screen. No body.
@@ -10,18 +9,12 @@ import { emitKvChanged } from '@aura/core';
  * (text / position / clock / zoom) is preserved.
  */
 export const POST: APIRoute = async () => {
-  const kv = defaultKv();
   try {
-    const current = (await kv.getValue<Record<string, unknown>>('os', 'lockscreen')) ?? {};
-    const value = { ...current, unlockAt: Date.now() };
-    await kv.set('os', 'lockscreen', value);
-    // Live path for open desktops (LockScreenOverlay listens; it also polls).
-    emitKvChanged({ namespace: 'os', key: 'lockscreen', value });
+    // Through the stamp owner (lib/lockscreen.ts): appearance kept, live kvChanged emitted.
+    const value = await stampLockscreen('unlockAt');
     return json({ locked: false, at: value.unlockAt });
   } catch (err) {
     return json({ error: (err as Error).message }, 500);
-  } finally {
-    await kv.close().catch(() => undefined);
   }
 };
 

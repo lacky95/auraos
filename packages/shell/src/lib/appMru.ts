@@ -20,6 +20,13 @@ import { defaultKv } from '@aura/kv-store';
  *                                            tile reuses the instance and
  *                                            never hits /start).
  */
+/** The user's MRU map (appId → epoch ms); `{}` when none is stored. The one reader for the routes (D9 S2). */
+export async function readMru(userId: string = localOwnerId(), kv: () => Pick<ReturnType<typeof defaultKv>, 'get' | 'close'> = defaultKv): Promise<Record<string, number>> {
+  const c = kv();
+  try { return (await readUserPrefValue<Record<string, number>>(c, userId, 'app-mru')) ?? {}; }
+  finally { await c.close().catch(() => undefined); }
+}
+
 export async function bumpMru(appId: string, userId: string = localOwnerId()): Promise<void> {
   try {
     const kv = defaultKv();
