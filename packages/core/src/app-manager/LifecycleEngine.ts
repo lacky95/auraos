@@ -17,7 +17,6 @@
  */
 import type { SourceModeInfo } from './contracts.js';
 import type { PullCredential } from '../nexus/types.js';
-import { LOCAL_REGISTRY_HOST } from '../nexus/RegistryConfig.js';
 import { isOwnerUserId, ownerUserId } from '../auth/index.js';
 import { adoptedInstanceOwner } from './instanceOwner.js';
 import { mkdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, cpSync, renameSync } from 'node:fs';
@@ -68,7 +67,7 @@ import {
   APP_ROOT_EXECUTION_OPTION, RootExecutionError, executionConfigOf, executionDecision, type AppRootExecutionPolicy, type ExecutionApproval,
 } from '../identity/execution.js';
 import { securityPolicyValue } from '../security/options.js';
-import { infraSpawnView } from '../infra/index.js';
+import { infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { LINUX_ID_RANGES, ROOT_SPAWN_IDENTITY, TERMINAL_SERVICE_UID, linuxIdRangeOf, type AppRunAs, type SpawnIdentity, type SpawnIdentityProvider } from '../identity/types.js';
 import { appIdentityProvider, sessionHostIdentityProvider } from '../identity/index.js';
@@ -491,8 +490,9 @@ export class LifecycleEngine {
         identity: async (userId) => this.auth().identity.ensureUser(userId),
       },
     );
-    // The local registry (@aura/* for `aura sdk install`, the apps' @aura npm scope) is internal for every workload.
-    this.infraView = opts.infraView ?? (() => infraSpawnView(this.dataDir, undefined, { noProxyExtra: [LOCAL_REGISTRY_HOST] }));
+    // The internal names boot step 0 was given (the local registry: @aura/* for `aura sdk install`, the apps' @aura
+    // npm scope) are internal for every workload too.
+    this.infraView = opts.infraView ?? (() => infraSpawnView(this.dataDir, undefined, { noProxyExtra: infraNoProxyExtra() }));
     this.privateHome = opts.privateHome ?? null;
     this.rootExecutionPolicy = opts.rootExecutionPolicy ?? (async () => {
       const store = this.auth().securityPolicy;

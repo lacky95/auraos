@@ -260,10 +260,12 @@ test('boot step 0 with a proxy (as os/boot.sh starts the shell): internal traffi
 
 const STEP0_CHILD = `
 import { spawnSync } from 'node:child_process';
-const { loadInfrastructure } = await import(process.argv[1]);
+const { loadInfrastructure, infraNoProxyExtra } = await import(process.argv[1]);
+const before = infraNoProxyExtra();
 const st = loadInfrastructure({ dataDir: process.argv[2], noProxyExtra: ['aura-com.aura.registry'] });
+const extra = { before, after: infraNoProxyExtra() };
 const child = spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify([process.env.NO_PROXY, process.env.no_proxy]))'], { encoding: 'utf8' }).stdout.trim();
-console.log(JSON.stringify({ st, own: [process.env.NO_PROXY, process.env.no_proxy], child: JSON.parse(child) }));
+console.log(JSON.stringify({ st, extra, own: [process.env.NO_PROXY, process.env.no_proxy], child: JSON.parse(child) }));
 `;
 
 test('boot step 0 noProxyExtra (IC-5, D94 §5.4): the kernel-known internal names reach its own env and every child\'s NO_PROXY', () => {
@@ -276,6 +278,7 @@ test('boot step 0 noProxyExtra (IC-5, D94 §5.4): the kernel-known internal name
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout.trim().split('\n').pop());
   assert.equal(out.st.state, 'ok');
+  assert.deepEqual(out.extra, { before: [], after: ['aura-com.aura.registry'] }, 'the spawn view reads the names step 0 was given');
   for (const v of [...out.own, ...out.child]) {
     assert.ok(v.split(',').includes('aura-com.aura.registry'), `NO_PROXY carries the local registry: ${v}`);
     assert.ok(v.startsWith(env.NO_PROXY), 'the rendered list is kept, the extra appended');
@@ -299,7 +302,7 @@ test('infraSpawnView noProxyExtra: every workload view (app, PRoot, session, sid
   assert.equal(view.env.HTTPS_PROXY, plain.env.HTTPS_PROXY, 'the proxy itself is unchanged');
   // The defaults the kernel wires: LifecycleEngine's view and bootSystem's step 0 name the local registry.
   const src = (f) => readFileSync(join(ROOT, 'packages/core/src', f), 'utf8');
-  assert.match(src('app-manager/LifecycleEngine.ts'), /infraSpawnView\(this\.dataDir, undefined, \{ noProxyExtra: \[LOCAL_REGISTRY_HOST\] \}\)/);
+  assert.match(src('app-manager/LifecycleEngine.ts'), /infraSpawnView\(this\.dataDir, undefined, \{ noProxyExtra: infraNoProxyExtra\(\) \}\)/);
   assert.match(src('system/bootstrap.ts'), /loadInfrastructure\(\{[\s\S]{0,300}noProxyExtra: \[LOCAL_REGISTRY_HOST\]/);
 });
 

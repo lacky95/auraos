@@ -216,6 +216,11 @@ export function reloadInfrastructure(): InfraBootStatus {
   return { ...state.status, issues: [...state.status.issues] };
 }
 
+/** The internal names step 0 was given (`noProxyExtra`): the workloads' spawn view appends the same ones. */
+export function infraNoProxyExtra(): readonly string[] {
+  return state ? [...state.noProxyExtra] : [];
+}
+
 /** What step 0 applied (null before it ran in this module copy). */
 export function infraBootStatus(): InfraBootStatus | null {
   return state ? { ...state.status, issues: [...state.status.issues] } : null;
