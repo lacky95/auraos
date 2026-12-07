@@ -358,6 +358,20 @@ function dockerOut(args: string[]): string {
  * A throwaway builder container's name: `aura-<scope>-build-<app>`, `aura-<scope>-provision-<app>` (D121 O6); without
  * a scope (no ownership identity: argv only, buildApp/provisionApp refuse to run) `aura-build-<app>`.
  */
+/**
+ * The dependency builder's infra view: the render's (credential-free) npmrc in the USER layer instead of the global one.
+ * pnpm 11+ reads no global npmrc, so a system install with no user of its own takes it as its user config (as os/boot.sh
+ * and the image build do, os/infra/adapters/npm.mjs); npm (npx) refuses the same file in both layers ("double-loading
+ * config … as global, previously loaded as user", lane 20261207-180709-vm6). The app's own .npmrc still wins.
+ */
+export function builderInfraView(infra: InfraSpawnView | null): InfraSpawnView | null {
+  const npmrc = infra?.env['NPM_CONFIG_GLOBALCONFIG'];
+  if (!infra || !npmrc) return infra;
+  const env: Record<string, string> = { ...infra.env, NPM_CONFIG_USERCONFIG: npmrc };
+  delete env['NPM_CONFIG_GLOBALCONFIG'];
+  return { ...infra, env };
+}
+
 function builderName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
   return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
 }
@@ -1872,11 +1886,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...toolArgs,
       // D94 IC-5: the infra render read-only at /etc/aura/infra and its env (no infra: nothing). Before the
       // builder's own env, so its HOME and caches win.
-      ...containerInfraArgs({ infra, appDataVolume: this.appDataVolume }),
-      // pnpm 11+ reads no global npmrc: a system install with no user of its own takes the render's (credential-free)
-      // npmrc as its user config, as os/boot.sh and the image build do (os/infra/adapters/npm.mjs). The app's own
-      // .npmrc still wins.
-      ...(infra?.env['NPM_CONFIG_GLOBALCONFIG'] ? ['-e', `NPM_CONFIG_USERCONFIG=${infra.env['NPM_CONFIG_GLOBALCONFIG']}`] : []),
+      ...containerInfraArgs({ infra: builderInfraView(infra), appDataVolume: this.appDataVolume }),
       ...builderProvisionEnv(appId),
       BASE_IMAGE,
       'bash', '-c', builderProvisionShell(runtime),
