@@ -1,4 +1,4 @@
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, statSync, watch as fsWatch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import chokidar from 'chokidar';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
@@ -32,6 +32,19 @@ export class AppRegistry {
   private readonly scopes: ScopeDefinition[];
   /** Decides which manifest `hosts[]` take effect, however the app arrived. */
   private hostGuard: ManifestHostGuard | null = null;
+  /** Set by init(): only a watching registry arms per-app watches (tests that scan by hand arm none). */
+  private watching = false;
+  private scopeWatchers: Array<{ close(): Promise<void> }> = [];
+  /**
+   * Per-app manifest watch of a mutable-scope app the system (re)registered explicitly
+   * (`reloadFromDisk`: install, uninstall, scaffold, clone, manifest edit). The scope-wide
+   * chokidar watch alone can lose one re-created app dir for good (lifecycle defect: a
+   * keep-data uninstall, then `aura dev new` of the same id: no later change of that manifest
+   * was ever loaded). Re-armed on every explicit reload, so it always follows the current dir.
+   */
+  private appWatches = new Map<string, FSWatcher>();
+  /** Stat signature of each manifest file as last loaded, so a second watch never loads it twice. */
+  private loadedSig = new Map<string, string>();
 
   constructor(scopes: ScopeDefinition[], private readonly opts: AppRegistryOptions = {}) {
     this.scopes = scopes.slice().sort((a, b) => a.priority - b.priority);
@@ -65,6 +78,7 @@ export class AppRegistry {
     }
 
     // One chokidar watcher per scope dir.
+    this.watching = true;
     for (const scope of this.scopes) {
       const watcher = chokidar.watch(`${scope.appsDir}/*/app.manifest.json`, {
         ignoreInitial: true,
@@ -74,7 +88,60 @@ export class AppRegistry {
       watcher.on('add',    (path) => this.loadManifestFile(path, scope));
       watcher.on('change', (path) => this.loadManifestFile(path, scope));
       watcher.on('unlink', (path) => this.handleUnlink(path, scope));
+      this.scopeWatchers.push(watcher);
     }
+  }
+
+  /** Stop every watch (scope-wide and per-app). */
+  async close(): Promise<void> {
+    this.watching = false;
+    for (const id of [...this.appWatches.keys()]) this.unwatchApp(id);
+    await Promise.all(this.scopeWatchers.splice(0).map((w) => w.close()));
+  }
+
+  private manifestSig(manifestPath: string): string | null {
+    try { const st = statSync(manifestPath); return `${st.ino}:${st.size}:${st.mtimeMs}`; } catch { return null; }
+  }
+
+  private unwatchApp(appId: string): void {
+    const w = this.appWatches.get(appId);
+    if (!w) return;
+    this.appWatches.delete(appId);
+    try { w.close(); } catch { /* already closed */ }
+  }
+
+  /**
+   * (Re)arm the per-app watch on `<appsDir>/<appId>/` of the scope the app is registered from.
+   * Same handlers as the scope watch: a change loads (once per file state), a vanished manifest
+   * unregisters. A dir that goes away ends its watch; the next explicit reload re-arms it.
+   */
+  private rearmApp(appId: string, scope: ScopeDefinition): void {
+    this.unwatchApp(appId);
+    if (!this.watching || scope.immutable) return;
+    const dir = join(scope.appsDir, appId);
+    const manifestPath = join(dir, 'app.manifest.json');
+    let timer: NodeJS.Timeout | null = null;
+    let w: FSWatcher;
+    try {
+      w = fsWatch(dir, { persistent: false }, (_event, name) => {
+        if (name !== null && String(name) !== 'app.manifest.json') return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = null;
+          if (this.appWatches.get(appId) !== w) return;
+          if (!existsSync(manifestPath)) { this.handleUnlink(manifestPath, scope); return; }
+          const sig = this.manifestSig(manifestPath);
+          if (sig !== null && sig === this.loadedSig.get(manifestPath)) return;
+          this.loadManifestFile(manifestPath, scope);
+        }, 100);
+        timer.unref?.();
+      });
+    } catch (err) {
+      console.warn(`[AppRegistry] ${appId}: no per-app manifest watch (${(err as Error).message}); the scope watch still applies`);
+      return;
+    }
+    w.on('error', () => { if (this.appWatches.get(appId) === w) this.unwatchApp(appId); });
+    this.appWatches.set(appId, w);
   }
 
   private async scanScope(scope: ScopeDefinition): Promise<void> {
@@ -111,6 +178,8 @@ export class AppRegistry {
         }
         const isNew = !existing || existing.scopeId !== scope.id;
         this.manifests.set(base.id, candidate);
+        const sig = this.manifestSig(manifestPath);
+        if (sig) this.loadedSig.set(manifestPath, sig);
         if (isNew) OsEventBus.emit('app:installed', { appId: base.id });
         console.log(`[AppRegistry] Loaded: ${base.id} v${base.version} (scope=${scope.id})`);
         const blocked = operationalBlock(base);
@@ -152,6 +221,7 @@ export class AppRegistry {
       OsEventBus.emit('app:installed', { appId });
       console.log(`[AppRegistry] ${appId}: unmasked from scope ${lowerScope.scopeId}`);
     } else {
+      this.unwatchApp(appId);
       OsEventBus.emit('app:removed', { appId });
       console.log(`[AppRegistry] Removed: ${appId}`);
     }
@@ -203,10 +273,16 @@ export class AppRegistry {
         candidates.push({ ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id) });
       } catch { /* skip */ }
     }
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) { this.unwatchApp(appId); return; }
     // Pick the highest-priority candidate.
     const winner = candidates.sort((a, b) => this.scopePriority(b.scopeId) - this.scopePriority(a.scopeId))[0]!;
     this.manifests.set(appId, this.guarded(winner));
+    const scope = this.scopes.find((s) => s.id === winner.scopeId);
+    if (scope) {
+      const sig = this.manifestSig(join(scope.appsDir, appId, 'app.manifest.json'));
+      if (sig) this.loadedSig.set(join(scope.appsDir, appId, 'app.manifest.json'), sig);
+      this.rearmApp(appId, scope);
+    }
   }
 
   getAll(): ScopedManifest[] {
