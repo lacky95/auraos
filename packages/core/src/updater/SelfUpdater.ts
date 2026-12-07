@@ -306,6 +306,11 @@ export function updaterLabelArgs(systemId: string, own: { kind: 'updater' | 'bui
  * container_t -> container_var_run_t sock_file write: the rebuild failed at once). The socket is host root
  * already, so the label adds no confinement; Docker ignores the option where it does not label (as the shell's
  * compose security_opt).
+ *
+ * TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E2 (F6: the updater and release builder): binds the Docker socket, so host root
+ * by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+ * or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+ * "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
  */
 export const SOCKET_HOLDER_ARGS: readonly string[] = ['--security-opt', 'label=disable', '-v', '/var/run/docker.sock:/var/run/docker.sock'];
 
@@ -1623,6 +1628,10 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # The first Normal start has no compose.env yet: release-ctl.sh refuses a fresh install that names no port binding
 # (D117.6, never all interfaces by default), so the switch hands it the checkout's recorded deployment decisions
 # (DEPLOY_BIND / DEPLOY_PROOT, read before anything changes).
+# TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E3 (F9: the updater's Developer -> Normal release-ctl): binds the Docker socket, so host root
+# by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+# or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+# "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
 DEPLOY_BIND="" DEPLOY_PROOT=""
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
