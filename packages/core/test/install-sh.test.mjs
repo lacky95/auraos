@@ -349,7 +349,7 @@ test('the trust anchor: the shipped keys are listed with their fingerprints and 
   const root = tmp('aura-inst-copy-');
   mkdirSync(join(root, 'os/release-keys'), { recursive: true });
   spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
-  for (const d of ['install', 'infra', 'release-verify.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
+  for (const d of ['install', 'infra', 'release-verify.mjs', 'main-module.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
   writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
   const src = signedSource();
   const run = (args) => {
