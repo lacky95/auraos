@@ -9,7 +9,7 @@ import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin
 import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
 import { containerInfraArgs, containerInfraMount, infraEnvFor } from '../runtimes/index.js';
-import { infraSpawnView } from '../infra/index.js';
+import { infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
 import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/index.js';
@@ -1802,8 +1802,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     const name = builderName('provision', appId, this.ownedBy?.scope() ?? null);
     // D94 IC-5: the kernel's non-secret infra view (render, proxy without credentials, NO_PROXY), whatever the
     // apps' `infra-inherit` (the builder is OS infrastructure, not the app). Fails closed: an unreadable render
-    // throws before anything runs. Never a credential (O4).
-    const infra = await infraSpawnView(this.dataDir, { inherit: 'defaults' });
+    // throws before anything runs. Never a credential (O4). NO_PROXY names boot step 0's internal names (the local registry).
+    const infra = await infraSpawnView(this.dataDir, { inherit: 'defaults' }, { noProxyExtra: infraNoProxyExtra() });
     // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
