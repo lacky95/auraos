@@ -367,8 +367,9 @@ function dockerOut(args: string[]): string {
 export function builderInfraView(infra: InfraSpawnView | null): InfraSpawnView | null {
   const npmrc = infra?.env['NPM_CONFIG_GLOBALCONFIG'];
   if (!infra || !npmrc) return infra;
-  const { NPM_CONFIG_GLOBALCONFIG: _global, ...env } = infra.env;
-  return { ...infra, env: { ...env, NPM_CONFIG_USERCONFIG: npmrc } };
+  const env: Record<string, string> = { ...infra.env, NPM_CONFIG_USERCONFIG: npmrc };
+  delete env['NPM_CONFIG_GLOBALCONFIG'];
+  return { ...infra, env };
 }
 
 function builderName(kind: 'build' | 'provision', appId: string, scope: string | null): string {
