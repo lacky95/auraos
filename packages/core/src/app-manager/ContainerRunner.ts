@@ -1873,6 +1873,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // D94 IC-5: the infra render read-only at /etc/aura/infra and its env (no infra: nothing). Before the
       // builder's own env, so its HOME and caches win.
       ...containerInfraArgs({ infra, appDataVolume: this.appDataVolume }),
+      // pnpm 11+ reads no global npmrc: a system install with no user of its own takes the render's (credential-free)
+      // npmrc as its user config, as os/boot.sh and the image build do (os/infra/adapters/npm.mjs). The app's own
+      // .npmrc still wins.
+      ...(infra?.env['NPM_CONFIG_GLOBALCONFIG'] ? ['-e', `NPM_CONFIG_USERCONFIG=${infra.env['NPM_CONFIG_GLOBALCONFIG']}`] : []),
       ...builderProvisionEnv(appId),
       BASE_IMAGE,
       'bash', '-c', builderProvisionShell(runtime),
