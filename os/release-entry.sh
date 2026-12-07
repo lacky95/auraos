@@ -42,7 +42,7 @@ phase() {
 recovery_hint() {
   img=${AURA_SHELL_IMAGE:-aura-shell:<a kept tag>}
   echo "[aura] Recover from the host (the shell is not needed):" >&2
-  echo "[aura]   docker run --rm -v <data volume>:/data -v /var/run/docker.sock:/var/run/docker.sock $img /os/release-ctl.sh status" >&2
+  echo "[aura]   docker run --rm --security-opt label=disable -v <data volume>:/data -v /var/run/docker.sock:/var/run/docker.sock $img /os/release-ctl.sh status" >&2
   echo "[aura]   … /os/release-ctl.sh rollback      (back to the previous release)" >&2
   echo "[aura]   … /os/release-ctl.sh use <id>      (a kept release; see status)" >&2
   echo "[aura] Docs: Releases and updates (host recovery)." >&2

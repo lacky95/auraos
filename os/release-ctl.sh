@@ -3,7 +3,7 @@
 # shell, from any kept shell image, with only the data volume and the Docker
 # socket:
 #
-#   docker run --rm -v aura-<scope>-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
+#   docker run --rm --security-opt label=disable -v aura-<scope>-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
 #     aura-shell:<any kept tag> /os/release-ctl.sh <command>
 #
 #   status                     the pointer, the releases on disk, the activation lock
