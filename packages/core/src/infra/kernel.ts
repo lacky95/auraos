@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import tls from 'node:tls';
 import type { InfraBootStatus } from './types.js';
 import { INFRA_GENERATED_DIR } from './types.js';
-import { dataRootOf, readInfraManifest, renderDigest } from './propagate.js';
+import { dataRootOf, readInfraManifest, renderDigest, withNoProxy } from './propagate.js';
 
 /** Env the kernel never mirrors into its own `process.env` live (Node reads them at startup only). */
 const STARTUP_ONLY = new Set(['NODE_OPTIONS', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS']);
@@ -70,6 +70,8 @@ export function noProxyMatches(host: string, noProxy: string): boolean {
 
 interface KernelInfraState {
   dataDir: string;
+  /** Internal names only the kernel knows (the local registry's Docker name), appended to NO_PROXY. */
+  noProxyExtra: readonly string[];
   status: InfraBootStatus;
   envKeys: Set<string>;
   baseDispatcher: Dispatcher | null;
@@ -115,7 +117,8 @@ function apply(s: KernelInfraState): InfraBootStatus {
     st.issues.push((err as Error).message);
     return st;
   }
-  const env = manifest?.env ?? {};
+  // The kernel's children (the @aura/* seed, `aura sdk install`, oras) reach internal Docker names direct too.
+  const env = manifest?.env ? withNoProxy(manifest.env, s.noProxyExtra) : {};
   // process.env for later child processes (the startup-only ones were exported by os/boot.sh).
   for (const k of s.envKeys) if (!(k in env) && !STARTUP_ONLY.has(k)) delete process.env[k];
   for (const [k, v] of Object.entries(env)) if (!STARTUP_ONLY.has(k)) process.env[k] = v;
@@ -181,14 +184,20 @@ export interface LoadInfrastructureOptions {
   watch?: boolean;
   /** Called with each new status (bootSystem saves it to status.json). */
   onChange?: (s: InfraBootStatus) => void;
+  /**
+   * Internal destinations only the kernel knows (D94 §5.4: no config can list a Docker name), appended
+   * to NO_PROXY in this process's env (and so every child's) and in its fetch routing.
+   */
+  noProxyExtra?: readonly string[];
 }
 
 /** Boot step 0. Idempotent; returns `status.json.infra`. */
 export function loadInfrastructure(opts: LoadInfrastructureOptions = {}): InfraBootStatus {
   const dataDir = dataRootOf(opts.dataDir);
-  state ??= { dataDir, status: emptyStatus(), envKeys: new Set(), baseDispatcher: null, proxyClass: null, watcher: null, onChange: null };
+  state ??= { dataDir, noProxyExtra: [], status: emptyStatus(), envKeys: new Set(), baseDispatcher: null, proxyClass: null, watcher: null, onChange: null };
   state.dataDir = dataDir;
   state.onChange = opts.onChange ?? state.onChange;
+  if (opts.noProxyExtra) state.noProxyExtra = [...opts.noProxyExtra];
   // No config and nothing applied before: leave the process exactly as it is.
   if (renderDigest(dataDir) === null && !state.status.configured) {
     state.status = emptyStatus();

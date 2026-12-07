@@ -17,6 +17,7 @@
  */
 import type { SourceModeInfo } from './contracts.js';
 import type { PullCredential } from '../nexus/types.js';
+import { LOCAL_REGISTRY_HOST } from '../nexus/RegistryConfig.js';
 import { isOwnerUserId, ownerUserId } from '../auth/index.js';
 import { adoptedInstanceOwner } from './instanceOwner.js';
 import { mkdirSync, readFileSync, lstatSync, writeFileSync, chmodSync, cpSync, renameSync } from 'node:fs';
@@ -490,7 +491,8 @@ export class LifecycleEngine {
         identity: async (userId) => this.auth().identity.ensureUser(userId),
       },
     );
-    this.infraView = opts.infraView ?? (() => infraSpawnView(this.dataDir));
+    // The local registry (@aura/* for `aura sdk install`, the apps' @aura npm scope) is internal for every workload.
+    this.infraView = opts.infraView ?? (() => infraSpawnView(this.dataDir, undefined, { noProxyExtra: [LOCAL_REGISTRY_HOST] }));
     this.privateHome = opts.privateHome ?? null;
     this.rootExecutionPolicy = opts.rootExecutionPolicy ?? (async () => {
       const store = this.auth().securityPolicy;

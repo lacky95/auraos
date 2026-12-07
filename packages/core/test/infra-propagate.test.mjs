@@ -258,6 +258,51 @@ test('boot step 0 with a proxy (as os/boot.sh starts the shell): internal traffi
   assert.equal(out.external, '9', 'an external fetch goes to the configured proxy (127.0.0.1:9)');
 });
 
+const STEP0_CHILD = `
+import { spawnSync } from 'node:child_process';
+const { loadInfrastructure } = await import(process.argv[1]);
+const st = loadInfrastructure({ dataDir: process.argv[2], noProxyExtra: ['aura-com.aura.registry'] });
+const child = spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify([process.env.NO_PROXY, process.env.no_proxy]))'], { encoding: 'utf8' }).stdout.trim();
+console.log(JSON.stringify({ st, own: [process.env.NO_PROXY, process.env.no_proxy], child: JSON.parse(child) }));
+`;
+
+test('boot step 0 noProxyExtra (IC-5, D94 §5.4): the kernel-known internal names reach its own env and every child\'s NO_PROXY', () => {
+  const d = renderedData('version: 1\nnetwork:\n  proxy:\n    http: http://127.0.0.1:9\n    https: http://127.0.0.1:9\n');
+  const env = Object.fromEntries(readFileSync(join(d.data, 'aura/infra/generated/current/env'), 'utf8').trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  assert.doesNotMatch(env.NO_PROXY, /aura-com\.aura\.registry/, 'the render itself cannot list a Docker name');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', STEP0_CHILD, join(ROOT, 'packages/core/dist/infra/kernel.js'), d.data], {
+    env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.st.state, 'ok');
+  for (const v of [...out.own, ...out.child]) {
+    assert.ok(v.split(',').includes('aura-com.aura.registry'), `NO_PROXY carries the local registry: ${v}`);
+    assert.ok(v.startsWith(env.NO_PROXY), 'the rendered list is kept, the extra appended');
+  }
+  // No config: nothing is added (the process stays as it is).
+  const none = spawnSync(process.execPath, ['--input-type=module', '-e', STEP0_CHILD, join(ROOT, 'packages/core/dist/infra/kernel.js'), tmp('aura-step0-x-')], { env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(none.status, 0, none.stderr);
+  const n = JSON.parse(none.stdout.trim().split('\n').pop());
+  assert.equal(n.st.state, 'none');
+  assert.deepEqual([...n.own, ...n.child], [null, null, null, null], 'no NO_PROXY anywhere');
+});
+
+test('infraSpawnView noProxyExtra: every workload view (app, PRoot, session, sidecar) carries the local registry; none without a config', async () => {
+  const d = renderedData();
+  const view = await infraSpawnView(d.data, { inherit: 'defaults' }, { noProxyExtra: ['aura-com.aura.registry'] });
+  for (const k of ['NO_PROXY', 'no_proxy']) assert.match(view.env[k], /aura-shell.*,aura-com\.aura\.registry$/);
+  const plain = await infraSpawnView(d.data, { inherit: 'defaults' });
+  assert.doesNotMatch(plain.env.NO_PROXY, /aura-com\.aura\.registry/);
+  assert.equal(await infraSpawnView(d.data, { inherit: 'none' }, { noProxyExtra: ['aura-com.aura.registry'] }), null, 'infra-inherit none: still nothing');
+  assert.equal(await infraSpawnView(tmp('aura-view-none-'), { inherit: 'defaults' }, { noProxyExtra: ['aura-com.aura.registry'] }), null, 'no config: still nothing');
+  assert.equal(view.env.HTTPS_PROXY, plain.env.HTTPS_PROXY, 'the proxy itself is unchanged');
+  // The defaults the kernel wires: LifecycleEngine's view and bootSystem's step 0 name the local registry.
+  const src = (f) => readFileSync(join(ROOT, 'packages/core/src', f), 'utf8');
+  assert.match(src('app-manager/LifecycleEngine.ts'), /infraSpawnView\(this\.dataDir, undefined, \{ noProxyExtra: \[LOCAL_REGISTRY_HOST\] \}\)/);
+  assert.match(src('system/bootstrap.ts'), /loadInfrastructure\(\{[\s\S]{0,300}noProxyExtra: \[LOCAL_REGISTRY_HOST\]/);
+});
+
 test('boot step 0: a proxy configured after the shell started is reported (restart required), never half-applied', () => {
   const d = renderedData('version: 1\nnetwork:\n  proxy:\n    https: http://127.0.0.1:9\n');
   const out = step0(d.data, {});
