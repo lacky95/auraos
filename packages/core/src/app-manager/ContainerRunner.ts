@@ -8,7 +8,9 @@ import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
-import { containerInfraMount, infraEnvFor } from '../runtimes/index.js';
+import { containerInfraArgs, containerInfraMount, infraEnvFor } from '../runtimes/index.js';
+import { infraSpawnView } from '../infra/index.js';
+import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
 import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/index.js';
 import { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from '../runtimes/index.js';
@@ -1798,10 +1800,14 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     chmodSync(cacheDir, 0o700);
     const name = builderName('provision', appId, this.ownedBy?.scope() ?? null);
+    // D94 IC-5: the kernel's non-secret infra view (render, proxy without credentials, NO_PROXY), whatever the
+    // apps' `infra-inherit` (the builder is OS infrastructure, not the app). Fails closed: an unreadable render
+    // throws before anything runs. Never a credential (O4).
+    const infra = await infraSpawnView(this.dataDir, { inherit: 'defaults' });
     // `oras` for `aura sdk install`, as OS infrastructure (BUILDER_TOOLS).
     const tools = provisionBuilderTools({ dataDir: this.dataDir, appDataVolume: this.appDataVolume, name });
     if (tools.missing.length) console.warn(`[provision] ${appId}: the builder lacks ${tools.missing.join(', ')} (not in the toolchain)`);
-    const args = this.provisionAppArgs(appId, appDir, runtime, opts.limits, tools.args);
+    const args = this.provisionAppArgs(appId, appDir, runtime, opts.limits, tools.args, infra);
     const timeoutMs = opts.timeoutMs ?? PROVISION_TIMEOUT_MS;
     return await new Promise((resolve) => {
       let output = '';
@@ -1845,7 +1851,10 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   /** The `docker run` argv of a dependency install (golden: golden/build-args.json). */
-  provisionAppArgs(appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = []): string[] {
+  provisionAppArgs(
+    appId: string, appDir: string, runtime: 'astro' | 'raw', limits: ResourceLimits = DEFAULT_BUILD_LIMITS, toolArgs: readonly string[] = [],
+    infra: InfraSpawnView | null = null,
+  ): string[] {
     return [
       'run', '--rm', '--name', builderName('provision', appId, this.ownedBy?.scope() ?? null), '--hostname', 'aura-builder',
       // D121 (C10): a builder of this installation (labels only while its identity is set: provisionApp requires it).
@@ -1861,6 +1870,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '--mount', `type=volume,source=${this.appDataVolume},target=${BUILDER_CACHE_PATH},volume-subpath=${BUILDER_CACHE_SUBPATH}`,
       // The builder's own tools (`oras` for `aura sdk install`), as OS infrastructure (BUILDER_TOOLS).
       ...toolArgs,
+      // D94 IC-5: the infra render read-only at /etc/aura/infra and its env (no infra: nothing). Before the
+      // builder's own env, so its HOME and caches win.
+      ...containerInfraArgs({ infra, appDataVolume: this.appDataVolume }),
       ...builderProvisionEnv(appId),
       BASE_IMAGE,
       'bash', '-c', builderProvisionShell(runtime),
