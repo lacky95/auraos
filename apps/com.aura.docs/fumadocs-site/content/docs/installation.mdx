@@ -52,9 +52,11 @@ host:
   recovery command the installer prints), and the session broker (privileged,
   with the socket: it starts every Terminal and jump session inside its app's
   container). A session takes its app's label, with one exception: an approved
-  `aura root` tab, which holds the socket, keeps the broker's context
-  (unconfined) while it lasts. It needs the owner's fresh approval every time
-  and ends whole: closing it, `exit` or `aura root end` ends every process it
+  `aura master` session (alias `aura root`), which holds the socket, keeps the
+  broker's context (unconfined) while it lasts; root jumps (`--root`,
+  `aura jump -m`) have no socket and take their target's label. It needs the
+  owner's fresh approval every time and ends whole: closing it, `exit` or
+  `aura master end` ends every process it
   started (`setsid`, `nohup … & disown` included).
 - **The installer's handoff directory is relabelled** (`handoff/` in the
   `mktemp` directory `install.sh` removes when it exits), so its helper
