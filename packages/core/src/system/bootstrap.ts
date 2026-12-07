@@ -39,7 +39,7 @@ import type {
 } from './types.js';
 import { OsEventBus, type OsEvents } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
-import { getNexusManager, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
+import { getNexusManager, LOCAL_REGISTRY_HOST, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
 import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
 import { ownerUserId } from '../auth/owner.js';
 import { userHomeSubpath } from '../scopes/home.js';
@@ -186,6 +186,8 @@ export function bootSystem(options: BootOptions): SystemHandle {
   try {
     status.infra = loadInfrastructure({
       dataDir, watch: !opts.kernel,
+      // The local registry's Docker name: the @aura/* seed (sdk-bootstrap), `aura sdk install` and oras go direct.
+      noProxyExtra: [LOCAL_REGISTRY_HOST],
       onChange: (infra) => { state.status.infra = infra; save(state); },
     });
   } catch (err) {

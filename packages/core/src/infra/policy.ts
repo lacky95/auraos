@@ -13,7 +13,7 @@ import { getAuthServices } from '../auth/index.js';
 import { isPolicyFailedClosed } from '../security/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { derivedInfraProxy, type DerivedInfraProxy } from './validated.js';
-import { dataRootOf, readInfraManifest, renderedSubpath } from './propagate.js';
+import { dataRootOf, readInfraManifest, renderedSubpath, withNoProxy } from './propagate.js';
 import type { InfraSpawnView } from './types.js';
 
 export interface InfraPolicy {
@@ -152,12 +152,13 @@ export async function seedInfraPolicy(dataDir: string, deps: InfraSeedDeps): Pro
 /**
  * What a workload start gets (`SpawnContext.infra`, D94 §5.3): the rendered config when
  * `infra-inherit` is `defaults`, nothing otherwise. Throws when a rendered config can't be read
- * (the start fails closed rather than running without the configured proxy and CA).
+ * (the start fails closed rather than running without the configured proxy and CA). `noProxyExtra`:
+ * internal destinations every workload may reach and only the kernel knows (the local registry).
  */
-export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'>): Promise<InfraSpawnView | null> {
+export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'>, opts: { noProxyExtra?: readonly string[] } = {}): Promise<InfraSpawnView | null> {
   const m = readInfraManifest(dataDir);
   if (!m) return null;
   // @security-control infra-inherit
   if ((policy ?? await readInfraPolicy()).inherit === 'none') return null;
-  return { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } };
+  return { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: withNoProxy({ ...m.env }, opts.noProxyExtra ?? []) };
 }
