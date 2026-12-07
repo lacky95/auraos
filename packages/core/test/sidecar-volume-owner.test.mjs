@@ -5,7 +5,7 @@
 // Run via: node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chownSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -130,6 +130,7 @@ test('handover (root): fresh and legacy (700 1000:1000, the old image) volumes g
   writeFileSync(join(H, '.bashrc'), 'x');
   writeFileSync(join(H, '.config/open-terminal/config.toml'), 'y');
   for (const p of [H, join(H, '.bashrc'), join(H, '.config'), join(H, '.config/open-terminal'), join(H, '.config/open-terminal/config.toml')]) chownSync(p, 1000, 1000);
+  chmodSync(H, 0o700);
   // A member's file inside (never handed over), a symlink to a Private Home stand-in, a hardlinked file.
   writeFileSync(join(H, 'member.txt'), 'm'); chownSync(join(H, 'member.txt'), 100004, 100004);
   const priv = join(dataDir, 'aura/home/default'); mkdirSync(priv, { recursive: true }); chownSync(priv, 1000, 1000);
