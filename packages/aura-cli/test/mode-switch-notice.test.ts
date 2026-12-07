@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { restartNoticeLines } from '../src/commands/systemMode.js';
 
 const view = {
@@ -23,7 +24,9 @@ test('the notice is the shell\'s, from the real scope; this Terminal is named wh
   assert.equal(restartNoticeLines(view, 'convert', 'io.other').length, 2, 'not affected: not named');
   assert.match(restartNoticeLines(view, 'convert', 'com.aura.terminal-278').at(-1)!, /This Terminal session \(com\.aura\.terminal-278\) is one of them: it ends/);
   assert.match(restartNoticeLines(view, 'enable', 'com.aura.terminal-278').at(-1)!, /returning to Normal mode ends it/);
-  assert.deepEqual(restartNoticeLines(view, 'switchBack', 'com.aura.terminal-278'), view.notices.switchBack, 'recording Normal mode restarts nothing');
+  assert.deepEqual(restartNoticeLines(view, 'switchBack', 'com.aura.terminal-278'), view.notices.switchBack, 'a read-only session is not restarted by the switch-off');
+  // D80/D57: switching off in a checkout install restarts the workloads with a writable checkout mount: named.
+  assert.match(restartNoticeLines(view, 'switchBack', 'com.aura.counter-233').at(-1)!, /This Terminal session \(com\.aura\.counter-233\) is one of them/);
 });
 
 test('an unreadable scope is never "nothing restarts"', () => {
@@ -31,7 +34,7 @@ test('an unreadable scope is never "nothing restarts"', () => {
 });
 
 test('the notice is printed before each switch request, never instead of the approval', () => {
-  const src = readFileSync(new URL('../src/commands/systemMode.ts', import.meta.url), 'utf8');
+  const src = readFileSync(join(__dirname, '..', 'src', 'commands', 'systemMode.ts'), 'utf8');
   const conv = src.slice(src.indexOf('async function convert('));
   assert.ok(conv.indexOf("printRestartNotice('convert')") < conv.indexOf('api.put(ROUTE'));
   const set = src.slice(src.indexOf('async function setMode('));

@@ -185,13 +185,14 @@ test('D80 scope: Developer-mount workloads and kernel-process workloads restart;
 
 // ── the engine wiring ────────────────────────────────────────────────────────
 
-function fakeEngine(records, { release = true } = {}) {
+function fakeEngine(records, { release = true, readOnly = false } = {}) {
   const fake = {
     instances: new Map(), nextInstanceNum: new Map(), fsm: { set: () => {} }, ports: new PortAllocator(4001, 4010),
     tokens: { register: () => {} }, registry: { getById: (appId) => ({ id: appId }) },
     providers: { registerInstance: () => {} }, interfaceWriter: { registerInstance: () => {} },
     loadPoolIds: () => new Set(), loadPoolHomes() {}, handleUnexpectedExit: () => {}, measureAdopted: async () => {},
-    tokenlessSurvivors: new Set(), developerSurvivors: new Map(), releaseLayout: () => release,
+    tokenlessSurvivors: new Set(), developerSurvivors: new Map(), releaseLayout: () => release, codeReadOnly: () => readOnly,
+    offendingDeveloperMounts: LifecycleEngine.prototype.offendingDeveloperMounts,
     modulesWith: LifecycleEngine.prototype.modulesWith, adoptFrom: LifecycleEngine.prototype.adoptFrom,
   };
   const module = containerRuntime({
@@ -225,4 +226,81 @@ test('D80 wiring: init runs the replacement after the migrations and before the 
   const boot = readFileSync(new URL('../src/system/bootstrap.ts', import.meta.url), 'utf-8');
   assert.ok(boot.indexOf('developerSurvivorReport()') > boot.indexOf('await mgr.init();') && boot.indexOf('developerSurvivorReport()') < boot.indexOf('st.kernelReadyAt = now();'),
     'reported before the kernel is ready: the switch waits for it');
+});
+
+// ── D80/D57 Option A (owner 2026-12-07): Developer Mode off in a CHECKOUT install (no --convert) ────────────────
+
+test('D80/D57 adoption: in a checkout install outside Developer Mode a survivor with a WRITABLE checkout mount is queued (only that mount); read-only checkout binds are the installation\'s code; in Developer Mode nothing', async () => {
+  const rw = [{ target: '/workspace/packages', writable: false }, { target: '/workspace/apps/com.aura.counter', writable: true }];
+  const ro = [{ target: '/workspace/packages', writable: false }, { target: '/workspace/apps/com.aura.notepad', writable: false }];
+  const records = [rec('com.aura.counter-233', 'com.aura.counter', { developerMounts: rw }), rec('com.aura.notepad-1', 'com.aura.notepad', { developerMounts: ro })];
+  const normal = fakeEngine(records, { release: false, readOnly: true });
+  await normal.adopt();
+  assert.deepEqual([...normal.fake.developerSurvivors.keys()], ['com.aura.counter-233']);
+  assert.deepEqual(normal.fake.developerSurvivors.get('com.aura.counter-233').mounts, [{ target: '/workspace/apps/com.aura.counter', writable: true }]);
+  const dev = fakeEngine(records, { release: false, readOnly: false });
+  await dev.adopt();
+  assert.equal(dev.fake.developerSurvivors.size, 0, 'Developer Mode: the writable source is the point');
+});
+
+/** An engine for enforceReadOnlyCode: the runtimes list `lists` in turn (the scan, then the verification). */
+function checkoutEngine(lists, { startFails = false } = {}) {
+  const calls = [];
+  let n = 0;
+  const fake = {
+    instances: new Map([['com.aura.counter-233', { instanceId: 'com.aura.counter-233', appId: 'com.aura.counter', owner: 'u1' }],
+      ['com.aura.terminal-2', { instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', owner: 'u1' }]]),
+    releaseLayout: () => false, codeReadOnly: () => true,
+    offendingDeveloperMounts: LifecycleEngine.prototype.offendingDeveloperMounts,
+    listAllSurvivors: async () => lists[Math.min(n++, lists.length - 1)],
+    stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); },
+    forceKill: (id) => { calls.push(`kill ${id}`); },
+    start: async (appId, o) => { calls.push(`start ${appId} ${o.userId}`); if (startFails) throw new Error('image missing'); return `${appId}-9`; },
+    registry: { getById: (appId) => ({ id: appId }) }, isEnabled: () => true,
+  };
+  return { calls, run: () => LifecycleEngine.prototype.enforceReadOnlyCode.call(fake) };
+}
+const sv = (instanceId, appId, developerMounts) => ({ instanceId, appId, developerMounts });
+const RW = [{ target: '/workspace/apps/com.aura.counter', writable: true }, { target: '/workspace/packages', writable: false }];
+const RO = [{ target: '/workspace/apps/com.aura.counter', writable: false }, { target: '/workspace/packages', writable: false }];
+
+test('D80/D57 checkout switch-off: only workloads with a writable checkout mount restart through the lifecycle, for their owner; verified safe', async () => {
+  const e = checkoutEngine([
+    [sv('com.aura.counter-233', 'com.aura.counter', RW), sv('com.aura.terminal-2', 'com.aura.terminal', RO)],
+    [sv('com.aura.counter-9', 'com.aura.counter', RO), sv('com.aura.terminal-2', 'com.aura.terminal', RO)],
+  ]);
+  const r = await e.run();
+  assert.equal(r.state, 'safe');
+  assert.equal(r.layout, 'checkout');
+  assert.deepEqual(r.restarted, [{ from: 'com.aura.counter-233', to: 'com.aura.counter-9', appId: 'com.aura.counter' }]);
+  assert.deepEqual(e.calls, ['stop com.aura.counter-233 restart', 'start com.aura.counter u1'], 'the read-only Terminal is not touched');
+});
+
+test('D80/D57 checkout switch-off fails closed: a failed restart is incomplete, a writable mount still listed is unsafe, an unreadable list is unknown (D105 bodies)', async () => {
+  const failed = await checkoutEngine([[sv('com.aura.counter-233', 'com.aura.counter', RW)], []], { startFails: true }).run();
+  assert.equal(failed.state, 'incomplete');
+  assert.equal(failed.error.error, 'mode-switch-restart-failed');
+  assert.match(failed.error.hint, /aura start app com\.aura\.counter/);
+  const unsafe = await checkoutEngine([[sv('com.aura.counter-233', 'com.aura.counter', RW)], [sv('com.aura.counter-233', 'com.aura.counter', RW)]]).run();
+  assert.equal(unsafe.state, 'unsafe');
+  assert.equal(unsafe.error.error, 'mode-switch-unsafe');
+  const unknown = await checkoutEngine([null]).run();
+  assert.equal(unknown.state, 'unknown');
+  assert.equal(unknown.error.error, 'mode-switch-unverified');
+});
+
+test('D80/D57 spawn: outside Developer Mode an app\'s own code is mounted read-only in the checkout layout too (the shell\'s mode decides, through the lifecycle)', () => {
+  const runner = readFileSync(new URL('../src/app-manager/ContainerRunner.ts', import.meta.url), 'utf-8');
+  assert.match(runner, /ownSourceReadOnly\(ctx, manifest, serve\.mode\) \|\| this\.codeReadOnly\(\)/);
+  const engine = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
+  assert.match(engine, /this\.codeReadOnly = \(\) => \(opts\.developerMode \? !opts\.developerMode\(\) : false\)/);
+  assert.match(engine, /this\.container\.codeReadOnly = \(\) => this\.codeReadOnly\(\)/);
+  assert.match(engine, /if \(!this\.releaseLayout\(\) && !this\.codeReadOnly\(\)\) return null;/, 'the boot pass runs in a checkout install in Normal mode too');
+});
+
+test('D80/D57 offending mounts: release layout every Developer mount; checkout outside Developer Mode the writable ones; Developer Mode none', () => {
+  const f = (release, readOnly) => LifecycleEngine.prototype.offendingDeveloperMounts.call({ releaseLayout: () => release, codeReadOnly: () => readOnly }, RW);
+  assert.deepEqual(f(true, true), RW);
+  assert.deepEqual(f(false, true), [RW[0]]);
+  assert.deepEqual(f(false, false), []);
 });

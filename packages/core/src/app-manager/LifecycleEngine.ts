@@ -51,6 +51,7 @@ import {
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
 import { runningRelease } from '../runtimes/index.js';
 import { replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
+import type { DeveloperMount } from '../runtimes/spawn/systemTreeArgs.js';
 import type { DeveloperSurvivorReport, ModeSwitchScope } from './lifecycle-types.js';
 import type { RuntimeSurvivor } from '../runtimes/ari.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, isRuntimePolicyFailedClosed, runtimeSettingsRevision } from '../runtimes/index.js';
@@ -421,6 +422,10 @@ export class LifecycleEngine {
       osApiBase: `http://127.0.0.1:${opts.shellPort ?? 3000}`,
     };
     this.container = new ContainerRunner(runnerOpts);
+    // D80/D57 Option A (owner 2026-12-07): outside Developer Mode an app's own code is mounted read-only, in the
+    // checkout layout too (the release layout mounts it read-only always). Unset (tests, no shell): as before.
+    this.codeReadOnly = () => (opts.developerMode ? !opts.developerMode() : false);
+    this.container.codeReadOnly = () => this.codeReadOnly();
     // M6: while adoption is pending a spawn never removes a running survivor by name.
     this.container.survivorsUnknown = () => this.adoptionPending;
     if (opts.baseImage) this.container.baseImage = opts.baseImage;
@@ -840,7 +845,8 @@ export class LifecycleEngine {
    * release mounts), and the result is verified against the runtimes' lists. Null in the Developer layout.
    */
   async replaceDeveloperSurvivors(): Promise<DeveloperSurvivorReport | null> {
-    if (!this.releaseLayout()) return null;
+    // D80/D57 Option A: also a checkout install in Normal mode (survivors with a writable checkout mount).
+    if (!this.releaseLayout() && !this.codeReadOnly()) return null;
     const release = runningRelease()?.id ?? null;
     if (this.adoptionPending) {
       this.developerReport = {
@@ -868,6 +874,7 @@ export class LifecycleEngine {
       manifest: (appId) => this.registry.getById(appId),
       isEnabled: (appId) => this.isEnabled(appId),
       listAll: () => this.listAllSurvivors(),
+      offending: (s) => this.offendingDeveloperMounts(s.developerMounts),
       replaced: (from, to, appId) => {
         this.d80Settle.get(from)?.(to);
         this.d80Settle.delete(from);
@@ -887,6 +894,61 @@ export class LifecycleEngine {
   private readonly d80Settle = new Map<string, (id: string | null) => void>();
 
   developerSurvivorReport(): DeveloperSurvivorReport | null { return this.developerReport; }
+
+  /** D80/D57 Option A: an app's own code is read-only (not Developer Mode; a seam for tests). */
+  codeReadOnly: () => boolean = () => false;
+
+  /**
+   * The Developer-layout mounts of a workload that must not survive now: in the release layout every one (the
+   * checkout is gone), in a checkout install outside Developer Mode the writable ones (the checkout IS the
+   * installation: its read-only binds are its code; a writable one is Developer access), else none.
+   */
+  offendingDeveloperMounts(ms: readonly DeveloperMount[] | undefined): DeveloperMount[] {
+    if (!ms?.length) return [];
+    if (this.releaseLayout()) return [...ms];
+    return this.codeReadOnly() ? ms.filter((m) => m.writable) : [];
+  }
+
+  /**
+   * D80/D57 Option A (owner 2026-12-07): Developer Mode turned off in a checkout install (Settings TURN OFF,
+   * `aura mode normal` without --convert). Every running workload with a writable checkout mount is restarted
+   * through the lifecycle (stop with reason `restart`, then a start, which mounts its code read-only), and the
+   * result is verified against the runtimes' own lists. Fail closed: anything but `safe` is the caller's refusal.
+   */
+  async enforceReadOnlyCode(): Promise<DeveloperSurvivorReport> {
+    const all = await this.listAllSurvivors();
+    if (!all) {
+      return {
+        v: 1, at: new Date().toISOString(), release: null, layout: 'checkout', state: 'unknown', restarted: [], stopped: [], failed: [],
+        error: {
+          error: 'mode-switch-unverified', category: 'unavailable',
+          message: 'Developer Mode is not turned off: the running workloads could not be listed, so it is unknown whether one still has the checkout mounted writable.',
+          hint: 'Check the container runtime (aura status), then turn Developer Mode off again.',
+        },
+      };
+    }
+    const todo: DeveloperSurvivor[] = [];
+    for (const s of all) {
+      const mounts = this.offendingDeveloperMounts(s.developerMounts);
+      if (!mounts.length) continue;
+      const inst = this.instances.get(s.instanceId);
+      todo.push({
+        instanceId: s.instanceId, appId: s.appId, ...(inst?.owner ? { owner: inst.owner } : {}),
+        inPool: !!inst?.inPool, preview: !!(inst?.preview ?? s.preview), mounts,
+      });
+    }
+    const report = await replaceDevSurvivors(todo, {
+      stop: (id) => this.stop(id, { reason: 'restart' }),
+      forceKill: (id) => this.forceKill(id),
+      start: (appId, owner) => this.start(appId, owner ? { userId: owner } : {}),
+      manifest: (appId) => this.registry.getById(appId),
+      isEnabled: (appId) => this.isEnabled(appId),
+      listAll: () => this.listAllSurvivors(),
+      offending: (s) => this.offendingDeveloperMounts(s.developerMounts),
+      replaced: (from, to, appId) => { if (to) OsEventBus.emit('app:respawned', { from, to, appId }); },
+    }, null);
+    return { ...report, layout: 'checkout' };
+  }
 
   /** What a switch Developer -> Normal restarts, from the running workloads' real mounts (the notices, D80 Option A). */
   async modeSwitchRestartScope(): Promise<ModeSwitchScope> {
@@ -1312,10 +1374,12 @@ export class LifecycleEngine {
         }
         console.log(`[AppManager] adopted orphan ${runtime} instance ${o.instanceId} (appId=${o.appId}, port=${o.port})`);
         // D80 Option A: in the Normal layout a survivor that still carries a Developer mount is restarted (init).
-        if (manifest && o.developerMounts?.length && this.releaseLayout?.()) {
+        // D80/D57 (owner 2026-12-07): in a checkout install in Normal mode, one that carries a WRITABLE checkout mount.
+        const offending = manifest ? this.offendingDeveloperMounts?.(o.developerMounts) ?? [] : [];
+        if (offending.length) {
           this.developerSurvivors?.set(o.instanceId, {
             instanceId: o.instanceId, appId: o.appId, ...(inst.owner ? { owner: inst.owner } : {}),
-            inPool: !!inst.inPool, preview: !!o.preview, mounts: o.developerMounts,
+            inPool: !!inst.inPool, preview: !!o.preview, mounts: offending,
           });
         }
         // A session host adopted as root (no session identity: from before the session launcher, or the deploy

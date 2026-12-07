@@ -37,6 +37,37 @@ Terminal sessions end. App data is kept, and the host is not rebooted (D80).
   mount. Otherwise AuraOS goes back to the Developer layout with its data, and
   the error names the app and the command that fixes it.
 
+Turning Developer Mode off **without** converting (Settings → System → TURN
+OFF, or `aura mode normal`) keeps the same guarantee in this checkout install
+(owner decisions D80/D57 Option A, 2026-12-07). The install stays a checkout
+install: nothing is converted and your checkout is not changed. But Normal mode
+is never only recorded while an app keeps writable access to the code:
+
+- every app and Terminal session that runs with a **writable** checkout mount
+  (a system app's own source) is restarted through its normal lifecycle, and
+  starts again with its code mounted **read-only**; read-only checkout mounts
+  (the installation's own code) stay as they are;
+- from then on, while Developer Mode is off, every app starts with its code
+  read-only, also after a restart of AuraOS (survivors with a writable checkout
+  mount are restarted at boot);
+- Developer Mode is reported off only when the runtimes list no workload with a
+  writable checkout mount. If a restart fails or one is still listed,
+  Developer Mode **stays on** and the error (`mode-switch-restart-failed`,
+  `mode-switch-unsafe` or `mode-switch-unverified`) says which app and what to
+  do. Apps already restarted keep read-only code until their next start.
+
+### The contract (D80/D57)
+
+| Path | What restarts | Reported successful only when |
+|---|---|---|
+| `aura mode normal --convert` (the Normal layout) | every workload with any checkout mount, and the kernel | no container binds the checkout (the updater's `mounts` step; else rollback to the Developer layout with the data) |
+| TURN OFF / `aura mode normal` (checkout install) | every workload with a writable checkout mount | no workload has a writable checkout mount (else Developer Mode stays on, D105 error) |
+| TURN ON / `aura mode developer` | nothing | — (apps get writable source again at their next start) |
+
+Not covered by the guarantee: the shell itself, which in a checkout install
+runs from the checkout by design (that is the installation type), and an app
+build of a system app, which writes its `dist/` while it runs.
+
 The system mode is separate from the [shell runtime mode](/docs/deep-dive/shell-runtime-modes)
 (`aura shell mode dev|prod`, how the shell is served) and from the access
 profile. Developer Mode does not widen what apps can do: user data, app homes
@@ -158,7 +189,8 @@ get the list and three recommendations, in this order:
    stay. It asks for your password.
 
 Nothing is ever cleaned up silently. With a clean tree, switching off needs
-one click. Every writable source mount is detached.
+one click. Every writable source mount is detached, and every app and session
+with a writable checkout mount restarts with read-only code (see above).
 
 ```bash
 aura mode normal                  # refused while /workspace differs, with the list
@@ -174,8 +206,8 @@ afterwards.
 
 | Route | What |
 |---|---|
-| `GET /api/admin/system-mode[?tree=1]` | The mode, the writable source mounts, and with `tree=1` what differs |
-| `PUT /api/admin/system-mode { mode, cleanup? }` | Switch (on: password; off: the clean-tree flow, `cleanup: 'branch'` for the automatic clean-up) |
+| `GET /api/admin/system-mode[?tree=1][&scope=1]` | The mode, the writable source mounts, with `tree=1` what differs, with `scope=1` the restart scope and the notices (`enable`, `switchBack`, `convert`) |
+| `PUT /api/admin/system-mode { mode, cleanup?, convert? }` | Switch (on: password; off: the clean-tree flow, `cleanup: 'branch'` for the automatic clean-up, then the read-only-code restart: `restart` in the answer, 409 with a D105 body and Developer Mode kept when it is not verified safe; `convert: true` for the Normal layout) |
 | `POST /api/admin/system-mode { action: 'export-patches' }` | Save the patch files |
 | `POST /api/admin/dev/restart { build?, restore? }` | `aura dev rebuild` / `restart` |
 | `POST /api/instances/<id>/mounts { kind: 'workspace' }` | `aura mount workspace` |

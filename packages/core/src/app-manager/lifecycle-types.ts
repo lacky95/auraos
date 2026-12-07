@@ -166,6 +166,8 @@ export interface DeveloperSurvivorReport {
   at: string;
   /** The release this kernel serves. */
   release: string | null;
+  /** D80/D57: `checkout` = Developer Mode turned off in a checkout install (only writable checkout mounts count). */
+  layout?: 'release' | 'checkout';
   /**
    * safe: nothing keeps a Developer mount and every restart succeeded; incomplete: nothing keeps one, but a
    * restart failed (that app is stopped); unsafe: a workload still runs with one; unknown: the survivors could
@@ -206,6 +208,8 @@ export interface DeveloperLayoutExit {
   developerSurvivorReport(): DeveloperSurvivorReport | null;
   /** What a switch Developer -> Normal restarts, from the running workloads' real mounts. */
   modeSwitchRestartScope(): Promise<ModeSwitchScope>;
+  /** D80/D57: Developer Mode off in a checkout install: restart every workload with a writable checkout mount, verified. */
+  enforceReadOnlyCode(): Promise<DeveloperSurvivorReport>;
 }
 
 /**

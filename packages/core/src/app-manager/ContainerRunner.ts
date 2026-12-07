@@ -470,6 +470,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * the AppManager; spawns then never remove a running container by name (M6).
    */
   public survivorsUnknown: () => boolean = () => false;
+  /** D80/D57 Option A: outside Developer Mode an app's own code (its source in the checkout) is mounted read-only. */
+  public codeReadOnly: () => boolean = () => false;
   /**
    * D121 O4: throws the D105 refusal while the runtime's ownership guard blocks (duplicate identity, a conflicting
    * installation, or not verified yet); set by the container module (`runtimes/container/guard.ts`). Every mutating
@@ -946,7 +948,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // a release (Normal layout) serves the release's own dist/: it never
     // changes (D80), so it gets no copy.
     const serve = prepareServe(ctx.appDir, manifest, buildSnapshotTarget(ctx.appDir, this.dataDir, instanceId));
-    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode));
+    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode) || this.codeReadOnly());
     const buildMount = serve.snapshot
       ? ['--mount', `type=volume,source=${appDataVolume},target=/workspace/apps/${appId}/dist,volume-subpath=${buildSnapshotSubpath(instanceId)},readonly`]
       : [];

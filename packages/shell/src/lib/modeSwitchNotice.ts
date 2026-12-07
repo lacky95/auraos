@@ -7,8 +7,9 @@
  * notices state that scope as it is NOW, from the running workloads' real mounts (core
  * `lifecycle.modeSwitchRestartScope()`), never a blanket text. No host reboot is involved.
  *
- * Recording Normal mode in a checkout install (`aura mode normal` without --convert, Settings' TURN OFF) restarts
- * nothing; its notice says so, and what the enforced switch would restart.
+ * Turning Developer Mode off in a checkout install (`aura mode normal` without --convert, Settings' TURN OFF;
+ * owner D80/D57 Option A, 2026-12-07) restarts, through the lifecycle, every app and session with a WRITABLE
+ * checkout mount: its code is then mounted read-only. The installation stays a checkout install (no conversion).
  */
 import type * as core from '@aura/core';
 
@@ -44,10 +45,15 @@ export function scopeLines(scope: Scope | null): string[] {
   return out;
 }
 
+/** The scope of turning Developer Mode off in a checkout install: only workloads with a writable checkout mount. */
+export function checkoutScope(scope: Scope | null): Scope | null {
+  return scope ? { complete: scope.complete, entries: scope.entries.filter((e) => e.reason === 'developer-mounts' && e.writable) } : null;
+}
+
 /** Before Developer Mode is turned on. */
 export function enableNotice(scope: Scope | null): string[] {
   return [
-    'Returning to Normal mode later (aura mode normal --convert) restarts every app and Terminal session that runs with Developer mounts then, through their normal lifecycle (no host reboot; app data is kept).',
+    'Returning to Normal mode later (Settings TURN OFF, aura mode normal, or aura mode normal --convert) restarts every app and Terminal session that runs with Developer mounts then, through their normal lifecycle, with read-only code (no host reboot; app data is kept).',
     `Today that would be: ${scopeLines(scope).join(' ')}`,
   ];
 }
@@ -62,7 +68,8 @@ export function switchBackNotice(scope: Scope | null, convert: boolean): string[
     ];
   }
   return [
-    'Normal mode is recorded only in this checkout install: no app or session restarts now, and they keep their Developer mounts.',
-    `The enforced switch (aura mode normal --convert) restarts: ${scopeLines(scope).join(' ')}`,
+    'This checkout install stays a checkout install. Every app and Terminal session with a writable checkout mount restarts through its normal lifecycle with its code read-only (no host reboot; app data and the checkout are kept):',
+    ...scopeLines(checkoutScope(scope)),
+    'Developer Mode is reported off only when no writable checkout mount is left; otherwise it stays on and the error says what to do.',
   ];
 }

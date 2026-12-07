@@ -35,7 +35,7 @@ test('nothing affected says so; an unreadable or incomplete scope never claims "
 
 test('enable: returning to Normal mode restarts the affected apps and sessions (lifecycle, no host reboot, data kept)', () => {
   const n = enableNotice(scope).join(' ');
-  assert.match(n, /Returning to Normal mode later \(aura mode normal --convert\) restarts every app and Terminal session that runs with Developer mounts/);
+  assert.match(n, /Returning to Normal mode later \(Settings TURN OFF, aura mode normal, or aura mode normal --convert\) restarts every app and Terminal session that runs with Developer mounts/);
   assert.match(n, /no host reboot; app data is kept/);
   assert.match(n, /com\.aura\.terminal-278/);
 });
@@ -45,9 +45,25 @@ test('switch back: convert lists the restarts and the success rule; recording No
   assert.match(c, /read-only release mounts/);
   assert.match(c, /com\.aura\.counter-233, writable checkout mount/);
   assert.match(c, /successful only when no Developer mount is left/);
+  // D80/D57 Option A (owner 2026-12-07): turning Developer Mode off in a checkout install restarts the workloads
+  // with a WRITABLE checkout mount (read-only code afterwards); never only recorded; no conversion.
   const r = switchBackNotice(scope, false).join(' ');
-  assert.match(r, /no app or session restarts now/);
-  assert.match(r, /The enforced switch \(aura mode normal --convert\) restarts: .*com\.aura\.counter-233/);
+  assert.match(r, /stays a checkout install/);
+  assert.match(r, /writable checkout mount restarts through its normal lifecycle with its code read-only/);
+  assert.match(r, /Apps that restart \(1\): com\.aura\.counter-233, writable checkout mount/);
+  assert.doesNotMatch(r, /com\.aura\.terminal-278|io\.proot-1/, 'read-only binds and the kernel do not restart on this path');
+  assert.match(r, /reported off only when no writable checkout mount is left/);
+});
+
+test('D80/D57 route: switching off in a checkout install enforces read-only code, verified; not safe = Developer Mode back + D105 refusal', () => {
+  const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
+  const off = src.slice(src.indexOf("const detached = await detachWorkspaceMounts();"));
+  const at = (x: string) => off.indexOf(x);
+  assert.ok(at("writeSystemMode('normal')") < at('lifecycle.enforceReadOnlyCode()'), 'recorded, then enforced');
+  assert.ok(at("restart.state !== 'safe'") < at("writeSystemMode('developer')"), 'not safe: Developer Mode is put back');
+  assert.match(off, /\}, 409\);/, 'a refusal, never ok');
+  assert.ok(at("writeSystemMode('developer')") < at('return json({ ok: true'), 'success only after the verification');
+  assert.doesNotMatch(off.slice(0, at('return json({ ok: true')), /postConvert|moveToDevBranch/, 'no silent conversion; checkout changes untouched');
 });
 
 test('the route: GET ?scope=1 carries the scope and the three notices; the approvals list them; their levels are unchanged', () => {

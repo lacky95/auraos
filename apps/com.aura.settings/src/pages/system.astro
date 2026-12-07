@@ -229,7 +229,8 @@ import Icon from '../components/Icon.astro';
       const r = await ownerFetch('/api/admin/system-mode', method, body);
       const data = await r.json().catch(() => ({})) as Record<string, unknown> & { tree?: Tree; message?: string; error?: string };
       if (r.status === 409 && data.error === 'tree-not-clean') { paintTree(data.tree ?? null); throw new Error(String(data.message)); }
-      if (!r.ok) throw new Error(String(data.message || data.error || `HTTP ${r.status}`));
+      // D105: what is wrong, then the one next step (D80/D57: a switch-off that is not verified safe).
+      if (!r.ok) throw new Error(`${String(data.message || data.error || `HTTP ${r.status}`)}${data['hint'] ? ` Fix: ${String(data['hint'])}` : ''}`);
       return data;
     }
 
@@ -249,8 +250,10 @@ import Icon from '../components/Icon.astro';
       const { lines } = noticeLines(state);
       if (state.mode === 'developer') {
         confirmSwitch('Turn Developer Mode off?', lines, () => void run('Turning Developer Mode off', async () => {
-          await change('PUT', { mode: 'normal' });
-          return 'Developer Mode is off. AuraOS keeps running from /workspace until Phase 6.';
+          const d = await change('PUT', { mode: 'normal' });
+          // D80/D57: the apps and sessions that had a writable checkout mount restarted with read-only code.
+          const n = (d['restart'] as { restarted?: unknown[] } | undefined)?.restarted?.length ?? 0;
+          return `Developer Mode is off: ${n} app(s) and session(s) restarted with read-only code; this install still runs from its /workspace checkout.`;
         }));
       } else {
         confirmSwitch('Turn Developer Mode on?', lines, () => void run('Turning Developer Mode on', async () => {

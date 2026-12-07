@@ -187,7 +187,7 @@ export const PUT: APIRoute = async (ctx) => {
         `Moves ${differs(tree).join(', ')} to a new dev/<date> branch, keeps a backup for 30 days, and resets /workspace to ${tree.release?.ref ?? 'the release'}.`,
       ] : []),
       'Detaches every writable /workspace mount (aura mount workspace).',
-      'Normal mode is recorded and shown; this install keeps running from its /workspace checkout (the locked release is the Normal layout, a separate install).',
+      'This install keeps running from its /workspace checkout (the locked release is the Normal layout, a separate install); every app and Terminal session with a writable checkout mount restarts with its code read-only (D80/D57).',
       // D80 Option A: the actual restart scope (none here; the enforced switch's, for the record).
       ...switchBackNotice(await readRestartScope(() => core.getAppManager()), false),
     ],
@@ -203,10 +203,30 @@ export const PUT: APIRoute = async (ctx) => {
   }
   const detached = await detachWorkspaceMounts();
   const state = writeSystemMode('normal');
+  // D80/D57 Option A (owner 2026-12-07): Normal mode is never only recorded while a writable checkout mount
+  // survives. Every workload with one restarts through its lifecycle (its code then mounted read-only), verified;
+  // anything but safe puts Developer Mode back and refuses (D105), the installation type and the checkout unchanged.
+  let restart: core.DeveloperSurvivorReport;
+  try { restart = await core.getAppManager().lifecycle.enforceReadOnlyCode(); }
+  catch (err) {
+    restart = { v: 1, at: new Date().toISOString(), release: null, layout: 'checkout', state: 'unknown', restarted: [], stopped: [], failed: [],
+      error: { error: 'mode-switch-unverified', category: 'unavailable', message: `Developer Mode is not turned off: the restart could not run (${(err as Error).message}).`, hint: 'Check aura status, then turn Developer Mode off again.' } };
+  }
+  if (restart.state !== 'safe') {
+    const back = writeSystemMode('developer');
+    await auditOwner(actor, 'system-mode.normal', {
+      outcome: 'failed', detail: { before: before.mode, detached, restart: { state: restart.state, failed: restart.failed.map((f) => f.instanceId) } },
+    });
+    return json({
+      ok: false, ...(restart.error ?? { error: 'mode-switch-unsafe', category: 'restart-required', message: 'Developer Mode is not turned off.', hint: 'Turn it off again.' }),
+      message: `${restart.error?.message ?? 'Developer Mode is not turned off.'} Developer Mode stays on (nothing was converted, the checkout is unchanged; apps restarted so far keep read-only code).`,
+      mode: back.mode, restart, ...(moved ? { cleanup: moved } : {}),
+    }, 409);
+  }
   await auditOwner(actor, 'system-mode.normal', {
-    detail: { before: before.mode, detached, ...(moved ? { branch: moved.branch, backup: moved.backup } : {}) },
+    detail: { before: before.mode, detached, restarted: restart.restarted.length, stopped: restart.stopped.length, ...(moved ? { branch: moved.branch, backup: moved.backup } : {}) },
   });
-  return json({ ok: true, ...state, detached, ...(moved ? { cleanup: moved } : {}) });
+  return json({ ok: true, ...state, detached, restart, ...(moved ? { cleanup: moved } : {}) });
 };
 
 export const POST: APIRoute = async (ctx) => {

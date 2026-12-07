@@ -38,6 +38,8 @@ export interface DeveloperSurvivorPorts {
   isEnabled(appId: string): boolean;
   /** Every runtime's survivors now (the verification); null when a scan failed. */
   listAll(): Promise<RuntimeSurvivor[] | null>;
+  /** The mounts of a listed workload that must not survive (default: every Developer-layout mount, the release layout). */
+  offending?(s: RuntimeSurvivor): Array<{ target: string; writable: boolean }>;
   /** A survivor was replaced (the respawn mapping: desktop restore, `app:respawned`). */
   replaced?(from: string, to: string | null, appId: string): void;
   log?(line: string): void;
@@ -93,8 +95,9 @@ export async function replaceDeveloperSurvivors(
   if (!now2) report.state = 'unknown';
   else {
     for (const s of now2) {
-      if (!s.developerMounts?.length) continue;
-      report.failed.push({ instanceId: s.instanceId, appId: s.appId, error: `still runs with Developer mounts (${s.developerMounts.map((d) => `${d.target}${d.writable ? ' rw' : ''}`).join(', ')})`, running: true });
+      const bad = ports.offending ? ports.offending(s) : (s.developerMounts ?? []);
+      if (!bad.length) continue;
+      report.failed.push({ instanceId: s.instanceId, appId: s.appId, error: `still runs with Developer mounts (${bad.map((d) => `${d.target}${d.writable ? ' rw' : ''}`).join(', ')})`, running: true });
     }
     report.state = report.failed.some((f) => f.running) ? 'unsafe' : report.failed.length ? 'incomplete' : 'safe';
   }

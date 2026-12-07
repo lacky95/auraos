@@ -70,7 +70,8 @@ export function restartNoticeLines(v: ScopeView | null, kind: NoticeKind, self?:
   const lines = v?.notices?.[kind] ?? ['The restart scope could not be read: every app and Terminal session may restart.'];
   const mine = self ? v?.restartScope?.entries.find((e) => e.instanceId === self) : undefined;
   const out = [...lines];
-  if (mine && kind !== 'switchBack') {
+  // D80/D57: turning Developer Mode off in a checkout install restarts the sessions with a writable checkout mount.
+  if (mine && (kind !== 'switchBack' || mine.writable)) {
     out.push(kind === 'enable'
       ? `This Terminal session (${self}) is one of them: returning to Normal mode ends it and restarts it.`
       : `This Terminal session (${self}) is one of them: it ends when AuraOS switches, and restarts.`);
@@ -187,7 +188,9 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   }
   if (s!.detached?.length) console.log(`  Detached the workspace mount from ${s!.detached.join(', ')}.`);
   if (s!.normalEnforced) { ok('AuraOS runs from a release: Normal mode already.'); return; }
-  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout; the locked release is the Normal layout (install.sh).');
+  const r = (s! as { restart?: { restarted?: unknown[]; stopped?: unknown[] } }).restart;
+  if (r) console.log(`  Restarted ${r.restarted?.length ?? 0} app(s) and session(s) with read-only code${r.stopped?.length ? `, stopped ${r.stopped.length}` : ''} (no writable checkout mount is left).`);
+  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout, apps with read-only code; the locked release is the Normal layout (install.sh).');
 }
 
 async function exportPatches(): Promise<void> {
