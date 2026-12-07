@@ -290,6 +290,14 @@ test('setupStates: only apps that declare setup or profiles; unknown when the en
   assert.equal((await setupStates(manifests, failing)).get(APP), 'unknown');
 });
 
+test('D17 setupStates: also reports each app\'s applied profile for the permission views', async () => {
+  const { svc } = fakeService();
+  const withProfile = { ...svc, state: async (id: string) => ({ ...(await svc.state(id)), profile: id === 'com.p' ? 'extra-perm' : null }) };
+  const profiles = new Map<string, string | null>();
+  await setupStates([{ id: 'com.simple' }, { id: 'com.p', profiles: [{ id: 'extra-perm' }] }, { id: APP, setup: {} }], withProfile, undefined, profiles);
+  assert.deepEqual([...profiles.entries()].sort(), [['com.p', 'extra-perm'], [APP, null]].sort());
+});
+
 // ── the access manifest (who reaches the handler at all) ────────────────────
 
 test('access manifest: another app\'s token is refused on every setup route, its own app included; the Terminal and the owner pass', async () => {

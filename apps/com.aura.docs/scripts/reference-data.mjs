@@ -104,7 +104,7 @@ export const SETUP_CODE_TEXT = {
   'requirement-unsupported': { why: 'This AuraOS cannot provide a requirement of the chosen profile.', fix: 'Choose another profile (`aura app profile ls <app>` says why each is unavailable).' },
   'requirement-unauthorized': { why: 'A requirement needs a grant the caller does not hold (for example `home.private`).', fix: 'The owner (or the user, for their own home) grants it during setup.' },
   'policy-refused': { why: 'A policy of this installation refuses the request; no grant opens it.', fix: 'Choose another profile or value.' },
-  'profile-required': { why: 'The app has profiles and none is chosen.', fix: '`aura app setup <app> --profile <id>`.' },
+  'profile-required': { why: 'The app has profiles and none is chosen. A setup request that names none is refused with category `missing-input` (nothing is picked for the caller).', fix: '`aura app setup <app> --profile <id>`.' },
   'profile-unavailable': { why: 'The profile exists but cannot run here.', fix: 'Choose another profile.' },
   'unknown-profile': { why: 'No profile with that id.', fix: '`aura app profile ls <app>`.' },
   'hook-failed': { why: 'The app\'s own setup hook (`onSetup`, `onValidate`, `onMigrateConfig`) failed.', fix: 'The app logs say why; fix the input or the app, then resume.' },

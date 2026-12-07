@@ -151,10 +151,14 @@ complete: it is what `aura dev validate`, Nexus and the install approval see.
   field completely or tightens a base field (`required: true`, an `enum`
   subset, a narrower range); it can't change a field's type or widen it.
   Profile-only `requirements` are added.
-- **No default profile is needed.** The app launches without asking only when
-  exactly one profile is feasible and needs no input. Otherwise choosing a
-  profile is a setup step; non-interactively, a missing `--profile` is an error
-  that names the feasible profiles (it never picks one for you).
+- **No default profile is needed, and none is picked for you.** When exactly
+  one profile is feasible and needs no input, the setup wizard, Settings and
+  `aura app setup` on a terminal (a TTY) pre-select it and send it as your
+  choice. A non-interactive caller (a script, an agent, `-o json`, the API)
+  always names the profile: without `--profile <id>` (or `"profile"` in the
+  request body) the setup is refused with `profile-required` (category
+  `missing-input`, exit 3), which names the available profiles; nothing is
+  stored, asked or granted.
 - **`instanceScope: shared` is refused in the alpha** (shared instances arrive
   with multi-user). Such a profile is listed as unavailable with its reason.
 - `homeEnvironment: private` needs `homeEnvironments.supported` to include

@@ -37,9 +37,13 @@
  *                    closed, `repair-required` on invalid values, a new
  *                    required field or a dropped profile)
  *
- * Decision 3: no profile picked for the caller, except "exactly one
- * feasible input-free profile" (`autoSelectableProfile`); otherwise
- * `profile-required`. Requests never grant before the approval; on its
+ * Decision 3 / D16 (owner, 2026-12-06): a change never picks a profile for
+ * the caller. Without a proposed or recorded profile it is refused
+ * `profile-required` (category `missing-input`) before anything is written,
+ * naming the available profiles and how to pass one. Only the plan (a read)
+ * names decision 3's "exactly one feasible input-free profile"
+ * (`autoSelectableProfile`) as `defaultProfile`, which an interactive client
+ * pre-selects and then sends explicitly. Requests never grant before the approval; on its
  * consumption the existing grant paths record what it covers (GrantStore
  * app grants, the Private Home through P9). Secrets only as vault handles:
  * nothing here logs, audits or returns a value.
@@ -190,6 +194,15 @@ export class SetupService implements SetupEngine {
   private readonly blocks = new Map<string, OperationalBlock>();
   /** The gate-validated effective configuration of a ready app (sidecar values). */
   private readonly effective = new Map<string, EffectiveConfig>();
+  /**
+   * D18 (owner, 2026-12-06): a direct manifest edit never makes a request effective, also not by getting the app
+   * refused. `lastValidated`: the last configuration the gate validated (kept when a refusal, a block, a repair or a
+   * new run drops `effective`); while none is in force the view is the live base capped by it (fail closed).
+   * `unvalidated`: a ready or blocked app the recovery (kernel restart) can't tie to its recorded configuration
+   * (the digest differs: a direct edit): no request counts until one is validated again.
+   */
+  private readonly lastValidated = new Map<string, Pick<EffectiveConfig, 'permissions' | 'tools' | 'context'>>();
+  private readonly unvalidated = new Set<string>();
   /**
    * Decision 13: the desired records a working (`ready`) app ran with when a
    * reconfiguration of it began (installationId). Until the run executes
@@ -404,16 +417,18 @@ export class SetupService implements SetupEngine {
         .map((step): SetupPlanStep => ({ step, title: step, status: 'skipped' }));
       return {
         appId, state: this.viewOf(ctx), steps: [...steps, { step: 'done', title: 'Ready', status: 'done' }], profiles: [], fields: [], requirements: [],
-        approval: null, blocking: [], degraded: [], configDigest: '', grantDigest: '',
+        approval: null, blocking: [], degraded: [], configDigest: '', grantDigest: '', defaultProfile: null,
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
     await this.bindAsked(ctx, desired, userDesired);
     const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
     const pctx = { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired };
+    // D16: the default an interactive client pre-selects (a read; a change never picks it).
+    let defaultProfile: string | null = null;
     if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const auto = autoSelectableProfile(ctx.m, ports, pctx);
-      if (auto) desired.profile = auto;
+      defaultProfile = autoSelectableProfile(ctx.m, ports, pctx);
+      if (defaultProfile) desired.profile = defaultProfile;
     }
     const r = await this.resolveCurrent(ctx, desired, userDesired);
     const profiles = (ctx.m.profiles ?? []).length ? profileOptions(ctx.m, ports, pctx) : [];
@@ -444,7 +459,7 @@ export class SetupService implements SetupEngine {
     ];
     return {
       appId, state: this.viewOf(ctx, r), steps, profiles, fields, requirements: r.feasible.requirements, approval,
-      blocking: r.blocking, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest,
+      blocking: r.blocking, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest, defaultProfile,
     };
   }
 
@@ -490,6 +505,27 @@ export class SetupService implements SetupEngine {
     return { status: 'refused', state: this.viewOf(ctx, r), error };
   }
 
+  /**
+   * D16: the refusal of a change that names no profile on an app with
+   * profiles: `profile-required` as a D109 `missing-input` (the caller adds
+   * the input itself), naming every available profile (never picked) and
+   * the flag or field to pass. Reads only.
+   */
+  private async profileChoiceRequired(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): Promise<SetupErrorBody> {
+    const ports = await this.deps.resolverPorts({ appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
+    const options = profileOptions(ctx.m, ports, { appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
+    const available = options.filter((o) => o.available).map((o) => o.id);
+    const named = available.length ? `available: ${available.join(', ')}` : `none is available here (${options.map((o) => o.id).join(', ')}: see aura app profile ls ${ctx.appId})`;
+    return {
+      ...setupError('profile-required', `${ctx.appId} has operating profiles and the request selects none (${named}); `
+        + 'a setup never picks one for the caller: choose one with --profile <id> (aura app setup) or "profile": "<id>" in the request body (API)', {
+        manifestField: 'profiles', missing: ['profile'], suggest: available, state: ctx.state, target: ctx.appId,
+        hint: `aura app setup ${ctx.appId} --profile <id>`,
+      }),
+      category: 'missing-input',
+    };
+  }
+
   private async changeLocked(
     ctx: Ctx, proposal: SetupProposal, actor: SetupActor, mode: 'values' | 'setup' | 'reconfigure' | 'repair',
     explicit?: { desired: DesiredConfig; userDesired: DesiredConfig | null },
@@ -498,13 +534,10 @@ export class SetupService implements SetupEngine {
       return this.refused(ctx, setupError('setup-required', `${ctx.appId} is initializing; wait for it, then change the setup`, { state: 'initializing', target: ctx.appId }));
     }
     const { desired, userDesired } = explicit ?? this.proposed(ctx, proposal, updatedByOf(actor), mode === 'repair');
+    // D16 (owner, 2026-12-06): a change never picks a profile for the caller, interactive or not. Refused
+    // before anything is written: no record, no state change, no approval, no grant.
+    if ((ctx.m.profiles ?? []).length && desired.profile === null) return this.refused(ctx, await this.profileChoiceRequired(ctx, desired, userDesired));
     await this.bindAsked(ctx, desired, userDesired);
-    // Decision 3: only exactly one feasible input-free profile is ever picked for the caller.
-    if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const ports = await this.deps.resolverPorts({ appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
-      const auto = autoSelectableProfile(ctx.m, ports, { appId: ctx.appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
-      if (auto) desired.profile = auto;
-    }
     // 1. Resolve without writing: a refused proposal changes nothing.
     const dry = await this.resolveCurrent(ctx, desired, userDesired);
     const hard = this.hardBlockers(ctx, dry);
@@ -615,7 +648,7 @@ export class SetupService implements SetupEngine {
       if (kept) return kept;
     }
     const body: SetupErrorBody = { ...error, state: 'setup-failed' };
-    this.effective.delete(ctx.appId);
+    this.dropEffective(ctx.appId);
     let summary = s;
     if (s.state !== 'setup-failed') {
       summary = await this.deps.states.transition(ctx.installationId, s, 'setup-failed', { error: body, approvalId: null });
@@ -656,7 +689,7 @@ export class SetupService implements SetupEngine {
       if (!r.effective || r.configDigest !== s.configDigest || r.grantDigest !== s.grantDigest) return null;
       const transit = await this.deps.states.transition(ctx.installationId, s, 'initializing', { step: 'done', approvalId: null });
       const ready = await this.deps.states.markReady(ctx.installationId, transit, { configDigest: r.configDigest, grantDigest: r.grantDigest, profile: r.profile });
-      this.effective.set(ctx.appId, r.effective);
+      this.setEffective(ctx.appId, r.effective);
       this.blocks.delete(ctx.appId);
       this.emit(ctx, s.state, ready);
       const body: SetupErrorBody = { ...error, state: 'ready', hint: `${ctx.appId} keeps its previous configuration; nothing was changed` };
@@ -711,7 +744,21 @@ export class SetupService implements SetupEngine {
   private async resumeLocked(ctx: Ctx, actor: SetupActor | null): Promise<SetupOutcome> {
     const s = ctx.summary;
     switch (ctx.state) {
-      case 'ready': return { status: 'unchanged', state: this.viewOf(ctx) };
+      case 'ready': {
+        // The gate's answer, never a second one: a ready app whose validated configuration no longer holds (a direct
+        // manifest edit, a changed grant) is reported as the gate refuses it, not as `unchanged`.
+        const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+        const stale = this.staleOf(ctx, r);
+        if (!stale) return { status: 'unchanged', state: this.viewOf(ctx) };
+        if (stale.code === 'setup-blocked') {
+          // As the gate: the state follows (blocked, workloads stopped), then the blocked answer.
+          await this.recheckLocked(ctx);
+          const after = await this.ctx(ctx.appId);
+          return this.refused(after, after.state === 'blocked' && after.summary?.error ? after.summary.error
+            : setupError('setup-blocked', stale.message, { hint: stale.hint, state: 'blocked', target: ctx.appId }));
+        }
+        return this.refused(ctx, setupError('repair-required', stale.message, { hint: stale.hint, state: 'repair-required', target: ctx.appId, ...(stale.manifestField ? { manifestField: stale.manifestField } : {}) }));
+      }
       case 'awaiting-approval': return this.resumeApproval(ctx, s!, actor);
       case 'initializing': return this.resumeInit(ctx, s!);
       case 'blocked': {
@@ -801,7 +848,7 @@ export class SetupService implements SetupEngine {
     // Execution starts (decision 13): the previous configuration is no longer kept, and an app that ran
     // with one stops, so its hooks never run beside it and a failure leaves it stopped in `setup-failed`.
     this.previous.delete(ctx.installationId);
-    if (s.configDigest) this.effective.delete(ctx.appId);
+    if (s.configDigest) this.dropEffective(ctx.appId);
     // Also on a first setup: an instance that runs although the app was never ready (adopted from before the setup
     // gate, e.g. an app that gained `setup` with an update) would refuse the maintenance start ("<app> runs: a
     // maintenance start needs it stopped first") and the setup would end setup-failed. Nothing of a not-ready app may
@@ -850,7 +897,7 @@ export class SetupService implements SetupEngine {
     const ready = await this.deps.states.markReady(ctx.installationId, summary, { configDigest: effective.configDigest, grantDigest: effective.grantDigest, profile: effective.profile });
     await this.keepApplied(now, effective);
     this.consumed.delete(ctx.installationId);
-    this.effective.set(ctx.appId, again.effective);
+    this.setEffective(ctx.appId, again.effective);
     this.blocks.delete(ctx.appId);
     this.emit(ctx, summary.state, ready);
     return { status: 'ready', state: this.viewOf(this.withSummary(ctx, ready), again) };
@@ -896,7 +943,7 @@ export class SetupService implements SetupEngine {
     if (d.kind === 'block') {
       // Enforcement first (D15/D15b amendment: never waits for reporting): the state, the gate, the stop.
       const s = await this.deps.states.transition(ctx.installationId, ctx.summary, 'blocked', { error: d.error });
-      this.effective.delete(ctx.appId);
+      this.dropEffective(ctx.appId);
       this.blocks.set(ctx.appId, blockedGate(ctx.appId, d.error));
       this.emit(ctx, ctx.summary.state, s);
       await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
@@ -915,12 +962,19 @@ export class SetupService implements SetupEngine {
       });
     } else if (d.kind === 'none' && ctx.state === 'ready' && r.effective && r.configDigest === ctx.summary.configDigest && r.grantDigest === ctx.summary.grantDigest) {
       // A ready app (also after a kernel restart): its validated configuration is what its authorization reads.
-      this.effective.set(ctx.appId, r.effective);
+      this.setEffective(ctx.appId, r.effective);
     } else if (d.kind === 'unblock') {
       const s = await this.deps.states.markReady(ctx.installationId, ctx.summary, { configDigest: r.configDigest, grantDigest: r.grantDigest, profile: r.profile });
-      this.effective.set(ctx.appId, r.effective!);
+      this.setEffective(ctx.appId, r.effective!);
       this.blocks.delete(ctx.appId);
       this.emit(ctx, 'blocked', s);
+    }
+    // D18, after a kernel restart (nothing in memory): the configuration the manifest requests IS the validated one
+    // when its digest is the recorded one (e.g. blocked by a revocation only): that is the cap. Otherwise (a direct
+    // manifest edit) no request counts until a configuration is validated again: fail closed, never the live base.
+    if (!this.effective.has(ctx.appId) && !this.lastValidated.has(ctx.appId)) {
+      if (r.configDigest === ctx.summary.configDigest) this.lastValidated.set(ctx.appId, r.requested);
+      else this.unvalidated.add(ctx.appId);
     }
   }
 
@@ -978,7 +1032,7 @@ export class SetupService implements SetupEngine {
   async check(appId: string, manifest: SetupAppManifest, opts: { installationId: string; maintenance?: MaintenanceReason }): Promise<SetupGateDecision> {
     if (!declaresSetup(manifest)) return { ok: true, effective: null };
     const decide = (d: SetupGateDecision, keepRunning = false): SetupGateDecision => {
-      if (d.ok) this.blocks.delete(appId); else { this.blocks.set(appId, d.block); if (!keepRunning) this.effective.delete(appId); }
+      if (d.ok) this.blocks.delete(appId); else { this.blocks.set(appId, d.block); if (!keepRunning) this.dropEffective(appId); }
       return d;
     };
     let ctx: Ctx;
@@ -1014,22 +1068,42 @@ export class SetupService implements SetupEngine {
       return decide({ ok: false, block: setupGateBlock(appId, code, ctx.state, message, `open it on the desktop, or run aura app setup ${appId}${ctx.state === 'setup-required' ? '' : ' --resume'}`) }, keepRunning);
     }
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+    const stale = this.staleOf(ctx, r);
+    if (stale) {
+      // A lost authorization, policy or feature: the state follows (blocked, workloads stopped).
+      if (stale.code === 'setup-blocked') void this.recheck(appId).catch(() => undefined);
+      return decide({ ok: false, block: setupGateBlock(appId, stale.code, ctx.state, stale.message, stale.hint, stale.manifestField) });
+    }
+    this.setEffective(appId, r.effective!);
+    return decide({ ok: true, effective: r.effective });
+  }
+
+  /**
+   * Why a `ready` app's validated configuration no longer holds (null: it holds):
+   * the one answer of the gate and of `--resume`, so both report the same state.
+   */
+  private staleOf(ctx: Ctx, r: Resolution): { code: 'setup-blocked' | 'repair-required'; message: string; hint: string; manifestField?: string } | null {
+    const appId = ctx.appId;
+    const name = this.deps.appName(appId) ?? appId;
+    // Never `--resume` for a repair here: it answers this same state. Only a regular update or an explicit setup change re-resolves (D18).
+    const change = `undo the change, or install it as a regular update; an explicit setup change validates it (new privileges need the owner's approval): aura app setup ${appId}${ctx.summary?.profile ? ` --profile ${ctx.summary.profile}` : ''}`;
     if (!r.effective) {
       const first = refusalOf(r.blocking);
       const authz = r.blocking.some((b) => b.error === 'requirement-unauthorized' || b.error === 'policy-refused' || b.error === 'requirement-unsupported');
-      // A lost authorization, policy or feature: the state follows (blocked, workloads stopped).
-      if (authz) void this.recheck(appId).catch(() => undefined);
-      return decide({ ok: false, block: setupGateBlock(appId, authz ? 'setup-blocked' : 'repair-required', ctx.state,
-        `${name} can't start with its setup: ${first.message}`, authz ? `re-authorize it (aura app setup ${appId} --resume) or change its setup` : `aura app setup ${appId} --resume`,
-        first.manifestField ?? 'setup') });
+      return {
+        code: authz ? 'setup-blocked' : 'repair-required', message: `${name} can't start with its setup: ${first.message}`,
+        hint: authz ? `re-authorize it (aura app setup ${appId} --resume) or change its setup` : change,
+        manifestField: first.manifestField ?? 'setup',
+      };
     }
     if (r.configDigest !== ctx.summary?.configDigest || r.grantDigest !== ctx.summary?.grantDigest) {
-      return decide({ ok: false, block: setupGateBlock(appId, 'repair-required', ctx.state,
-        `${name}'s configuration changed since it was set up (an update, a changed manifest or setting); it starts only with the configuration that was validated`,
-        `run its setup again: aura app setup ${appId} --resume`) });
+      return {
+        code: 'repair-required',
+        message: `${name}'s configuration changed since it was set up (an update, a changed manifest or setting); it starts only with the configuration that was validated`,
+        hint: change,
+      };
     }
-    this.effective.set(appId, r.effective);
-    return decide({ ok: true, effective: r.effective });
+    return null;
   }
 
   /** The configuration being initialized, for the hook instance `instanceId` only (null for every other caller). */
@@ -1041,7 +1115,26 @@ export class SetupService implements SetupEngine {
   manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null, instanceId?: string): M {
     if (!declaresSetup(base)) return base;
     const e = effective ?? this.initializingFor(appId, instanceId) ?? this.effective.get(appId);
-    return e ? effectiveManifestView(base, e) : base;
+    if (e) return effectiveManifestView(base, e);
+    // D18: no configuration in force (refused, blocked, repair, a run): never more than the last validated one.
+    const last = this.lastValidated.get(appId);
+    if (last) {
+      const capped = (list: readonly string[], ceiling: readonly string[]) => list.filter((x) => ceiling.includes(x));
+      const view = { ...base, permissions: capped(base.permissions, last.permissions), tools: capped(base.tools, last.tools), context: capped(base.context, last.context) };
+      const same = view.permissions.length === base.permissions.length && view.tools.length === base.tools.length && view.context.length === base.context.length;
+      return same ? base : (view as M);
+    }
+    return this.unvalidated.has(appId) ? ({ ...base, permissions: [], tools: [], context: [] } as M) : base;
+  }
+
+  private setEffective(appId: string, e: EffectiveConfig): void {
+    this.effective.set(appId, e);
+    this.lastValidated.set(appId, e);
+    this.unvalidated.delete(appId);
+  }
+
+  private dropEffective(appId: string): void {
+    this.effective.delete(appId);
   }
 
   effectiveHome(appId: string): 'app' | 'private' | null {
@@ -1094,11 +1187,7 @@ export class SetupService implements SetupEngine {
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
     await this.bindAsked(ctx, desired, userDesired);
-    if ((ctx.m.profiles ?? []).length && desired.profile === null) {
-      const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
-      const auto = autoSelectableProfile(ctx.m, ports, { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired });
-      if (auto) desired.profile = auto;
-    }
+    // D16: like the change it previews, no profile is picked here (without one, `blocking` says profile-required).
     const to = await this.resolveCurrent(ctx, desired, userDesired);
     const from = ctx.desired.value ? await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value) : null;
     const s = ctx.summary;
@@ -1200,7 +1289,7 @@ export class SetupService implements SetupEngine {
   private async toRepair(ctx: Ctx, s: InstallationSetupSummary, error: SetupErrorBody, renamed: Array<{ from: string; to: string }> = []): Promise<ManifestChangeOutcome> {
     const body: SetupErrorBody = { ...error, state: 'repair-required' };
     const next = await this.deps.states.transition(ctx.installationId, s, 'repair-required', { error: body });
-    this.effective.delete(ctx.appId);
+    this.dropEffective(ctx.appId);
     const name = this.deps.appName(ctx.appId) ?? ctx.appId;
     this.blocks.set(ctx.appId, setupGateBlock(ctx.appId, 'repair-required', 'repair-required', `${name}'s setup needs repair: ${body.message}`, `aura app setup ${ctx.appId} --resume`));
     this.emit(ctx, s.state, next);
@@ -1277,7 +1366,7 @@ export class SetupService implements SetupEngine {
     }
     const configuring = await this.deps.states.transition(ctx.installationId, s, 'configuring', { step: 'values', attempt: 0, approvalId: null });
     this.emit(cur, s.state, configuring);
-    this.effective.delete(appId);
+    this.dropEffective(appId);
     const o = await this.initialize(this.withSummary(cur, configuring), configuring, r, 'migrate');
     return {
       status: o.status === 'ready' ? 'migrated' : 'not-ready', state: o.state, ...migrated, ...(o.error ? { error: o.error } : {}),

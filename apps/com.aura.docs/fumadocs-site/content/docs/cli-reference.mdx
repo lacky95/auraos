@@ -443,7 +443,7 @@ eval "$(aura completion bash)"        # add to ~/.bashrc
 | `interfaces` | `interface`, `iface` | get, grant, revoke | Interface Registry; `grant`/`revoke` an app's use of a protected interface (D112) |
 | `scopes` | `scope` | get | App installation scopes (system / global / user) |
 | `themes` | `theme` | get, set | Theme presets; ACTIVE marks the dark/light slot in use |
-| `permissions` | `permission`, `perms`, `perm` | get, grant, revoke | Apps' declared manifest permissions |
+| `permissions` | `permission`, `perms`, `perm` | get, grant, revoke | Apps' effective permissions: manifest permissions[] plus what an applied profile added (origin shown) |
 | `grants` | `grant` | get | Grants the owner gave: privileged permissions and interface grants (tools, expiry, status) |
 
 Sidecars are reached through their instance: `aura exec inst <id> -c <sc>`

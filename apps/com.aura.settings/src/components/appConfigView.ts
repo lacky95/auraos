@@ -90,6 +90,8 @@ export async function renderAppConfig(root: HTMLElement, appId: string, io: AppC
       return;
     }
     const st = plan.state;
+    // D16: nothing recorded yet: the plan's default (decision 3) is pre-selected and sent; the engine never picks one.
+    if (proposal.profile === undefined && st.profile === null && plan.defaultProfile) proposal.profile = plan.defaultProfile;
     const head = el(doc, 'p', 'ac-state', `State: ${st.state}${st.profile ? ` · profile ${st.profile}` : ''}`);
     head.dataset['state'] = st.state;
     root.append(head);

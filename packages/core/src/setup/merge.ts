@@ -193,9 +193,16 @@ export interface ViewConfig {
  * unchanged, so `requirementsOf()` and the spawn path read it like any
  * manifest. Base order is kept and additions are appended sorted, so an app
  * without setup or profiles gets its base back unchanged (the golden).
+ *
+ * D18 (owner, 2026-12-06): the requests (permissions, tools, context) are
+ * the configuration's own, never more. A resolved `c` already holds the
+ * base's (union), so a request the manifest gained afterwards (a direct
+ * edit of app.manifest.json, no regular update) does not count until the
+ * setup re-resolves it: through an update's `onManifestChanged` or the
+ * gate's re-resolution (repair-required), never by the edit alone.
  */
 export function effectiveManifestView<M extends SetupManifestView>(m: M, c: ViewConfig): M {
-  const keep = (base: readonly string[], merged: readonly string[]) => [...base, ...merged.filter((x) => !base.includes(x))];
+  const keep = (base: readonly string[], merged: readonly string[]) => [...base.filter((x) => merged.includes(x)), ...merged.filter((x) => !base.includes(x))];
   const byName = new Map(c.services.map((s) => [s.name, s]));
   const services = m.services.map((s) => {
     const e = byName.get(s.name);
@@ -222,4 +229,28 @@ export function effectiveManifestView<M extends SetupManifestView>(m: M, c: View
     if (c.sandbox === null) delete view.sandbox; else view.sandbox = c.sandbox;
   }
   return view;
+}
+
+/** One effective permission and where it comes from (D17): the manifest's `permissions[]`, or the applied profile (or setup). */
+export interface PermissionOrigin {
+  permission: string;
+  /** `manifest`, `profile:<id>` (added by the applied operating profile), or `setup` (added by a setup without a profile). */
+  origin: string;
+}
+
+/**
+ * D17 (owner, 2026-12-06): the effective permissions of an app with their
+ * origin, for the permission views (`/api/apps`, `aura get perms`, Settings).
+ * `effective` is what the app's authorization reads (AppCatalog
+ * `effectiveManifest`: a profile's additions only once the setup that
+ * approved them is ready); `profile` is the applied profile. Base order, then
+ * the additions sorted. Reads only; never grants.
+ */
+export function permissionOrigins(base: { permissions?: readonly string[] }, effective: { permissions?: readonly string[] } | undefined, profile: string | null): PermissionOrigin[] {
+  const declared = base.permissions ?? [];
+  const eff = effective?.permissions ?? declared;
+  const added = eff.filter((p) => !declared.includes(p)).sort();
+  const from = profile ? `profile:${profile}` : 'setup';
+  // D18: a declaration the effective configuration does not hold (a direct manifest edit) is not listed as effective.
+  return [...declared.filter((p) => eff.includes(p)).map((permission) => ({ permission, origin: 'manifest' })), ...added.map((permission) => ({ permission, origin: from }))];
 }

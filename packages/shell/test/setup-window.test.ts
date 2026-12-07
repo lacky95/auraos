@@ -65,7 +65,7 @@ const APPROVAL: SetupApplyPayload = {
 };
 const plan = (p: Partial<SetupPlan> = {}): SetupPlan => ({
   appId: APP, state: state(), steps: steps({ profile: 'skipped' }), profiles: [], fields: FIELDS, requirements: [],
-  approval: APPROVAL, blocking: [], degraded: [], configDigest: 'c1', grantDigest: 'g1', ...p,
+  approval: APPROVAL, blocking: [], degraded: [], configDigest: 'c1', grantDigest: 'g1', defaultProfile: null, ...p,
 });
 const BASE = `/api/apps/${APP}/setup`;
 const UNAVAILABLE = { error: 'unavailable', category: 'unavailable', message: 'the app setup engine is not available on this AuraOS', hint: 'update AuraOS' };
@@ -257,6 +257,38 @@ test('ready hands the same window to the app: the wizard leaves, the frame resol
   assert.equal(r2, 0);
   click(w2.element, 'open-app');
   assert.equal(r2, 1);
+});
+
+test('D16: the plan\'s default profile is pre-selected and sent explicitly with the apply (the engine never picks one)', async () => {
+  const body = windowBody();
+  const profiles = [
+    { id: 'standard', title: 'Standard', recommended: false, available: true, reasons: [] },
+    { id: 'extra-perm', title: 'Extra', recommended: false, available: true, reasons: [] },
+  ];
+  const withDefault = plan({ steps: steps({ profile: 'done' }), profiles, defaultProfile: 'standard' });
+  const api = fakeFetch({
+    [`GET ${BASE}`]: [() => json(state({ step: 'review' }))],
+    [`GET ${BASE}/plan`]: [() => json(withDefault)],
+    [`POST ${BASE}/plan`]: [() => json(withDefault)],
+    [`POST ${BASE}/apply`]: [() => json({ status: 'ready', state: state({ state: 'ready', profile: 'standard' }) })],
+  });
+  const w = mountSetupWindow(body, { appId: APP, appName: 'Mailer', launch: null, onReady: () => {} }, { fetch: api.fetch });
+  await tick();
+  click(w.element, 'apply');
+  await tick();
+  const apply = api.calls.find((c) => c.method === 'POST' && c.url === `${BASE}/apply`);
+  assert.equal((apply?.body as { profile?: string } | undefined)?.profile, 'standard');
+  // No default (two input-free profiles): nothing is sent for the owner; the engine then asks for the choice.
+  const body2 = windowBody();
+  const noDefault = plan({ steps: steps({ profile: 'todo' }), profiles, defaultProfile: null });
+  const api2 = fakeFetch({
+    [`GET ${BASE}`]: [() => json(state())],
+    [`GET ${BASE}/plan`]: [() => json(noDefault)],
+  });
+  const w2 = mountSetupWindow(body2, { appId: APP, appName: 'Mailer', launch: null, onReady: () => {} }, { fetch: api2.fetch });
+  await tick();
+  assert.equal(w2.element.querySelector('[data-wizard-step]')?.getAttribute('data-wizard-step'), 'profile');
+  assert.equal(w2.element.querySelector<HTMLButtonElement>('button[data-action="next"]')?.disabled, true, 'NEXT waits for the owner\'s choice');
 });
 
 test('apply answering ready opens the app; a refusal stays in the window with its reasons', async () => {

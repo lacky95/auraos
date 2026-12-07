@@ -18,6 +18,7 @@ import { ValkeyApprovalStore } from '../dist/approvals/ValkeyApprovalStore.js';
 import { payloadHash } from '../dist/approvals/state.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
+import * as core from '../dist/index.js';
 import {
   CredentialVault, SetupConfigStore, SetupStateMachine, SetupService, MAX_INIT_ATTEMPTS, NO_MAINTENANCE_HINT, blockingDecision,
   setupApprovalItems, askSecretName,
@@ -257,24 +258,103 @@ test('setValues: plain values need no approval; a change of the privilege-bearin
   assert.equal((await w.summary()).state, 'ready', 'nothing changed');
 });
 
-// ── decision 3: profile selection ───────────────────────────────────────────
+// ── decision 3 / D16: profile selection ─────────────────────────────────────
+// D16 (owner, 2026-12-06): no automatic profile selection for a change, whoever calls; the plan (a read)
+// names decision 3's default for an interactive client, which sends it explicitly.
 
-test('decision 3: exactly one feasible input-free profile is selected; otherwise profile-required, never a pick', async () => {
-  const one = await world(profiled([
-    { id: 'isolated', title: 'Isolated', overlay: { services: {} }, setup: { requirements: [{ feature: 'network.isolation', level: 'required' }] } },
-    { id: 'plain', title: 'Plain', overlay: {} },
-  ]), { features: { 'network.isolation': 'unsupported' } });
-  const a = await one.svc.apply(one.appId, {}, OWNER);
-  assert.equal(a.status, 'ready');
-  assert.equal((await one.record()).profile, 'plain', 'the only feasible input-free profile');
+const oneInputFree = (over = {}) => profiled([
+  { id: 'isolated', title: 'Isolated', overlay: { services: {} }, setup: { requirements: [{ feature: 'network.isolation', level: 'required' }] } },
+  { id: 'plain', title: 'Plain', overlay: {} },
+  { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'], tools: ['git'] } },
+], over);
+
+/** Everything a refused change must leave as it was: record, state, approvals, grants, audit, events. */
+async function untouched(w, label) {
+  assert.equal(await w.record(), null, `${label}: no desired record`);
+  assert.equal((await w.summary())?.state ?? null, null, `${label}: no state change`);
+  assert.deepEqual(await approvals.listPending(), [], `${label}: no approval created`);
+  assert.deepEqual(w.granted, [], `${label}: no grant`);
+  assert.deepEqual([...w.held].filter((k) => /priv\.mount|plain\.read|tool:git/.test(k)), [], `${label}: nothing held`);
+  assert.deepEqual(w.events, [], `${label}: no state event`);
+}
+
+test('D16: a change without a profile is refused profile-required (missing-input) even when exactly one profile is input-free; nothing written', async () => {
+  for (const actor of [TERMINAL, OWNER, OPERATOR]) {
+    await redis.flushall();
+    const w = await world(oneInputFree({ id: `com.example.dsixteen${actor.kind}` }), { features: { 'network.isolation': 'unsupported' } });
+    for (const call of [
+      () => w.svc.apply(w.appId, {}, actor), () => w.svc.apply(w.appId, { profile: null }, actor), () => w.svc.apply(w.appId, { values: {} }, actor),
+      () => w.svc.setValues(w.appId, {}, actor), () => w.svc.reconfigure(w.appId, {}, actor), () => w.svc.repair(w.appId, {}, actor), () => w.svc.resume(w.appId, actor),
+    ]) {
+      const r = await call();
+      assert.equal(r.status, 'refused', `${actor.kind}: ${JSON.stringify(r)}`);
+      assert.deepEqual([r.error.error, r.error.category, r.error.missing, r.error.manifestField], ['profile-required', 'missing-input', ['profile'], 'profiles']);
+      assert.deepEqual(r.error.suggest, ['plain', 'power'], 'the available profiles, named, never picked (isolated is unavailable)');
+      assert.match(r.error.message, /--profile <id>/);
+      assert.match(r.error.message, /"profile"/);
+      assert.match(r.error.message, /available: plain, power/);
+      assert.equal(r.error.hint, `aura app setup ${w.appId} --profile <id>`);
+      assert.equal(r.state.profile, null);
+    }
+    await untouched(w, actor.kind);
+  }
+});
+
+test('D16 negative: a profile that adds privileges is never reached by omission: no app.setup.apply, no grant on refusal', async () => {
+  // Only `power` is available (and it needs an approval): before D16 nothing was picked either; still nothing asked.
+  const w = await world(profiled([{ id: 'power', title: 'Power', overlay: { permissions: ['priv.mount'], tools: ['git'] } }]));
+  const r = await w.svc.apply(w.appId, {}, TERMINAL);
+  assert.deepEqual([r.status, r.error.error, r.error.category, r.error.suggest], ['refused', 'profile-required', 'missing-input', ['power']]);
+  assert.equal(r.approvalId, undefined);
+  await untouched(w, 'power by omission');
+  const plan = await w.svc.plan(w.appId);
+  assert.equal(plan.defaultProfile, null, 'a profile that asks for an approval is never a default');
+});
+
+test('D16: the plan names decision 3\'s default (a read, nothing written); sent explicitly it applies; never with two input-free profiles', async () => {
+  const one = await world(oneInputFree(), { features: { 'network.isolation': 'unsupported' } });
+  const plan = await one.svc.plan(one.appId);
+  assert.equal(plan.defaultProfile, 'plain');
+  assert.equal(plan.state.profile, null, 'the state shows what is recorded, not the default');
+  assert.equal(plan.steps.find((s) => s.step === 'profile').status, 'done', 'the wizard\'s profile step reads as pre-selected (UX unchanged)');
+  assert.equal((await one.svc.changePlan(one.appId, {})).to.profile, null, 'the change preview does not pick either');
+  await untouched(one, 'plan');
+  // The interactive client sends the default it showed: an explicit profile, unchanged behaviour.
+  const a = await one.svc.apply(one.appId, { profile: plan.defaultProfile }, OWNER);
+  assert.equal(a.status, 'ready', JSON.stringify(a.error));
+  assert.equal((await one.record()).profile, 'plain');
+  assert.equal((await one.svc.plan(one.appId)).defaultProfile, null, 'recorded: no default over it');
+  // Recorded: a later change without a profile keeps it (no new choice needed).
+  assert.equal((await one.svc.apply(one.appId, {}, TERMINAL)).status, 'unchanged');
 
   const two = await world(profiled([
     { id: 'a', title: 'A', overlay: {}, recommended: true },
     { id: 'b', title: 'B', overlay: {} },
   ], { id: 'com.example.two' }));
+  assert.equal((await two.svc.plan(two.appId)).defaultProfile, null, 'two input-free profiles: the owner chooses (not even the recommended one)');
   const r = await two.svc.apply(two.appId, {}, TERMINAL);
-  assert.deepEqual([r.status, r.error.error], ['refused', 'profile-required']);
-  assert.equal(await two.record(), null, 'nothing picked, nothing written (not even the recommended one)');
+  assert.deepEqual([r.status, r.error.error, r.error.suggest], ['refused', 'profile-required', ['a', 'b']]);
+  assert.equal(await two.record(), null);
+});
+
+test('D16: an explicit profile is unchanged (input-free → ready; privilege-adding → on hold, nothing granted before the approval)', async () => {
+  const w = await world(oneInputFree(), { features: { 'network.isolation': 'unsupported' } });
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  assert.deepEqual(w.granted, []);
+  assert.equal((await w.record()).profile, 'power');
+});
+
+test('D16: an app without profiles is unchanged (no profile asked, no refusal)', async () => {
+  const s = await world(simple());
+  assert.equal((await s.svc.apply(s.appId, {}, TERMINAL)).status, 'unchanged');
+  assert.equal((await s.svc.plan(s.appId)).defaultProfile, null);
+  // A setup without profiles: values only, as before.
+  const m = await world(mailer());
+  const h = await m.handle('SMTP_PASSWORD');
+  const o = await m.svc.apply(m.appId, { values: { smtpHost: 'mail.example' }, secrets: { password: h } }, TERMINAL);
+  assert.equal(o.status, 'ready', JSON.stringify(o.error));
+  assert.equal((await m.svc.plan(m.appId)).defaultProfile, null);
 });
 
 // ── approvals ───────────────────────────────────────────────────────────────
@@ -313,6 +393,166 @@ test('app.setup.apply: requested by the Terminal, on hold, never duplicated, gra
   assert.equal((await w.gate()).ok, true);
   // After a restart the approved digest still authorizes the non-grantable requests (plain permission, tool).
   assert.equal((await w.restart().check(w.appId, w.manifest, { installationId: w.installationId })).ok, true);
+});
+
+// ── D17 (owner, 2026-12-06): profile permissions asked at setup, shown with their origin ───────────────
+
+const d17Profiles = (over = {}) => profiled([
+  { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'] } },
+  { id: 'plain', title: 'Plain', overlay: {} },
+], { permissions: ['base.read'], ...over });
+const effectivePerms = (w) => core.permissionOrigins(w.manifest, w.svc.manifestView(w.appId, w.manifest), null).map((p) => p.permission);
+
+test('D17 (a): the approval lists only what is NEW; an already held grant is respected, not asked again (positive + negative)', async () => {
+  const held = await world(d17Profiles(), { grants: ['permission:priv.mount'] });
+  const r = await held.svc.apply(held.appId, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  assert.deepEqual((await approvals.get(r.approvalId)).payload.adds.permissions, ['plain.read'], 'priv.mount is held: not re-asked');
+  await redis.flushall();
+  const fresh = await world(d17Profiles({ id: 'com.example.d17b' }));
+  const f = await fresh.svc.apply(fresh.appId, { profile: 'power' }, OWNER);
+  assert.deepEqual((await approvals.get(f.approvalId)).payload.adds.permissions, ['plain.read', 'priv.mount'], 'nothing held: every addition asked');
+  // A profile that adds nothing needs no approval (and is not a widening).
+  await redis.flushall();
+  const none = await world(d17Profiles({ id: 'com.example.d17c' }));
+  assert.equal((await none.svc.apply(none.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  assert.deepEqual(await approvals.listPending(), []);
+});
+
+test('D17 (b)+(d)+view: choosing a profile grants nothing; non-interactive waits on hold; the view shows the additions with origin only after the approval', async () => {
+  const w = await world(d17Profiles());
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(r.status, 'on-hold', 'a non-interactive caller gets the pending approval, never an implicit grant');
+  assert.deepEqual(w.granted, [], '(b) no grant before the approval is consumed');
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'the view: nothing of the profile counts yet');
+  assert.equal((await w.gate()).ok, false, 'and the app does not start with it');
+  // (b) negative: a denial leaves nothing behind.
+  assert.equal((await approvals.deny(r.approvalId, OPERATOR)).ok, true);
+  const denied = await w.svc.resume(w.appId, TERMINAL);
+  assert.notEqual(denied.status, 'ready');
+  assert.deepEqual(w.granted, []);
+  assert.deepEqual(effectivePerms(w), ['base.read']);
+  // Asked again and approved: granted through the existing grant path, and now in the view with its origin.
+  const again = await w.svc.apply(w.appId, { profile: 'power' }, TERMINAL);
+  assert.equal(again.status, 'on-hold');
+  assert.equal((await approvals.approve(again.approvalId, OPERATOR)).ok, true);
+  assert.equal((await w.svc.resume(w.appId, TERMINAL)).status, 'ready');
+  assert.deepEqual(w.granted.map((g) => g.slice(0, 2)), [['permission', 'priv.mount']]);
+  const view = core.permissionOrigins(w.manifest, w.svc.manifestView(w.appId, w.manifest), (await w.svc.state(w.appId)).profile);
+  assert.deepEqual(view, [
+    { permission: 'base.read', origin: 'manifest' },
+    { permission: 'plain.read', origin: 'profile:power' },
+    { permission: 'priv.mount', origin: 'profile:power' },
+  ]);
+});
+
+// ── D18 (owner, 2026-12-06): a direct manifest edit never widens what a ready app may do ──────────────
+
+test('D18 invariant: a direct manifest edit (base or profile request added) changes no grant, no approval, no state; the authorization reads the validated configuration; the gate refuses', async () => {
+  const w = await world(d17Profiles({ id: 'com.example.d18' }));
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  const before = { perms: effectivePerms(w), summary: await w.summary(), record: await w.record() };
+  assert.deepEqual(before.perms, ['base.read']);
+  // The edit: no regular update (no onManifestChanged), just the file the registry reloads.
+  w.manifest = profiled([
+    { id: 'power', title: 'Power', overlay: { permissions: ['priv.mount', 'plain.read'] } },
+    { id: 'plain', title: 'Plain', overlay: { permissions: ['apps.mount'], tools: ['docker'] } },
+  ], { id: 'com.example.d18', permissions: ['base.read', 'apps.port'] });
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'neither the base nor the profile addition counts');
+  assert.deepEqual(w.svc.manifestView(w.appId, w.manifest).tools, [], 'nor the added tool');
+  assert.deepEqual(w.granted, [], 'no grant');
+  assert.deepEqual(await approvals.listPending(), [], 'no approval created by the edit');
+  assert.deepEqual([(await w.summary()).state, (await w.summary()).grantDigest], [before.summary.state, before.summary.grantDigest], 'no state change');
+  const gate = await w.gate();
+  assert.equal(gate.ok, false, 'the next start is refused until the setup re-resolves it');
+  assert.ok(['repair-required', 'setup-blocked'].includes(gate.block.error), JSON.stringify(gate.block));
+  // The gate's re-check may block it (the profile now asks for an unapproved apps.mount): a blocked app does not run and
+  // falls back to its base declarations (pre-existing rule); the profile's addition never counts without app.setup.apply.
+  assert.equal(effectivePerms(w).includes('apps.mount'), false, 'the profile addition never counts without the approval');
+  assert.equal(effectivePerms(w).includes('apps.port'), false, 'nor the base addition: a refused setup app fails closed, never its live base');
+  assert.equal((await w.gate()).ok, false, 'and it still does not start');
+  assert.deepEqual(w.granted, []);
+  assert.deepEqual(await approvals.listPending(), []);
+});
+
+test('D18: after a direct manifest edit, --resume on a ready app reports the gate\'s state (repair-required or blocked), never "unchanged"; it widens nothing', async () => {
+  // A held grant: the added base permission stays authorized, so the edit is a configuration change (repair-required).
+  const w = await world(d17Profiles({ id: 'com.example.d18r' }), { grants: ['permission:base.extra'] });
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'unchanged', 'control: nothing changed, unchanged');
+  const before = await w.summary();
+  const original = w.manifest;
+  w.manifest = d17Profiles({ id: 'com.example.d18r', permissions: ['base.read', 'base.extra'] });
+  // --resume first (before any gate call): the report itself widens nothing.
+  const answers = [];
+  for (const actor of [OWNER, TERMINAL]) answers.push(await w.svc.resume(w.appId, actor));
+  assert.deepEqual([w.granted, await approvals.listPending(), effectivePerms(w)], [[], [], ['base.read']], 'no grant, no approval, nothing widened by the report');
+  const after = await w.summary();
+  assert.deepEqual([after.state, after.configDigest, after.grantDigest], [before.state, before.configDigest, before.grantDigest], 'no state change by the report');
+  const gate = await w.gate();
+  assert.equal(gate.ok, false);
+  assert.equal(gate.block.error, 'repair-required', JSON.stringify(gate.block));
+  for (const res of answers) {
+    assert.equal(res.status, 'refused', JSON.stringify(res));
+    assert.deepEqual([res.error.error, res.error.state], [gate.block.error, 'repair-required'], 'the gate\'s answer');
+    assert.equal(res.error.hint, gate.block.hint, 'the same way forward');
+    assert.ok(!/--resume/.test(res.error.hint) && /--profile plain/.test(res.error.hint), `a hint that leads out of this state: ${res.error.hint}`);
+  }
+  assert.deepEqual([w.granted, await approvals.listPending()], [[], []]);
+  assert.deepEqual(effectivePerms(w), ['base.read'], 'nor by the gate\'s refusal (D18: fail closed)');
+  w.manifest = original;
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'unchanged', 'edit undone: unchanged again');
+  assert.equal((await w.gate()).ok, true);
+
+  // Without the grant the edit asks for an unauthorized permission: the gate blocks it, and so does --resume (same code).
+  const b = await world(d17Profiles({ id: 'com.example.d18b' }));
+  assert.equal((await b.svc.apply(b.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  b.manifest = d17Profiles({ id: 'com.example.d18b', permissions: ['base.read', 'priv.port'] });
+  const bg = await b.gate();
+  assert.equal(bg.ok, false);
+  const br = await b.svc.resume(b.appId, OWNER);
+  assert.deepEqual([br.status, br.error.error], ['refused', bg.block.error], JSON.stringify(br));
+  if (bg.block.error === 'setup-blocked') assert.equal((await b.summary()).state, 'blocked', 'as the gate: the state follows');
+  assert.deepEqual([b.granted, await approvals.listPending()], [[], []], 'nothing granted or asked by the report');
+});
+
+test('D18 fail closed: a direct base-permission edit → refused start → the permission is effective neither in the view nor on the authorization path (also blocked, and after a kernel restart)', async () => {
+  const id = 'com.example.d18fc';
+  const w = await world(d17Profiles({ id }), { grants: ['permission:base.extra'] });
+  assert.equal((await w.svc.apply(w.appId, { profile: 'plain' }, OWNER)).status, 'ready');
+  const edited = d17Profiles({ id, permissions: ['base.read', 'base.extra', 'priv.port'] });
+  w.manifest = edited;
+  // The two paths: the permission views (D17 rows) and what the authorization reads (AppCatalog.effectiveManifest,
+  // the kernel's `declared` port, the instance's view in LifecycleEngine).
+  const paths = () => ({
+    view: effectivePerms(w),
+    catalog: w.svc.manifestView(w.appId, w.manifest).permissions,
+    instance: w.svc.manifestView(w.appId, w.manifest, null, `${id}-1`).permissions,
+  });
+  const notEffective = (label) => {
+    for (const [path, perms] of Object.entries(paths())) {
+      assert.ok(!perms.includes('base.extra') && !perms.includes('priv.port'), `${label}: ${path} = ${JSON.stringify(perms)}`);
+    }
+  };
+  notEffective('before the start (the validated configuration)');
+  const gate = await w.gate();
+  assert.equal(gate.ok, false, 'the start is refused');
+  notEffective('after the refused start');
+  await w.svc.settled();
+  await w.svc.recheck(w.appId);
+  notEffective(`after the re-check (state ${(await w.summary()).state})`);
+  assert.deepEqual([w.granted, await approvals.listPending()], [[], []], 'nothing granted or asked');
+  // Kernel restart with the edit in place: the recovery finds no validated configuration → fail closed, not the base.
+  w.restart();
+  await w.svc.recover();
+  notEffective(`after a kernel restart (state ${(await w.summary()).state})`);
+  assert.equal((await w.gate()).ok, false);
+  notEffective('after the restart\'s refused start');
+  // Control: undo the edit → validated again → its configuration counts (not denied forever).
+  w.manifest = d17Profiles({ id });
+  await w.svc.recheck(w.appId);
+  assert.equal((await w.gate()).ok, true, 'undone: starts again');
+  assert.deepEqual(paths(), { view: ['base.read'], catalog: ['base.read'], instance: ['base.read'] });
 });
 
 test('denial → setup-failed (approval-denied), never ready', async () => {

@@ -405,7 +405,7 @@ Category `not-grantable`. A policy of this installation refuses the request; no 
 
 ### `profile-required`
 
-Category `needs-setup`. The app has profiles and none is chosen.
+Category `needs-setup`. The app has profiles and none is chosen. A setup request that names none is refused with category `missing-input` (nothing is picked for the caller).
 
 **Fix:** `aura app setup <app> --profile <id>`.
 

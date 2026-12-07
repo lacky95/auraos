@@ -2,7 +2,7 @@ import type { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { FIELD_NAME_RE, isCredentialHandle } from '@aura/core';
 import type {
-  HomePrivateGrantView, LastAppliedView, ProfileOption, SetupChangePlan, SetupErrorBody, SetupOutcome, SetupProposal, SetupStateView, SetupValuesView,
+  HomePrivateGrantView, LastAppliedView, ProfileOption, SetupChangePlan, SetupErrorBody, SetupOutcome, SetupPlan, SetupProposal, SetupStateView, SetupValuesView,
 } from '@aura/core';
 import { EXIT_ON_HOLD, exitOnHold, outcomeText, printApprovalResult, waitForApproval, waitsOnHold } from '../lib/approval.js';
 import { color, table } from '../lib/format.js';
@@ -26,6 +26,13 @@ import { shellUrl } from '../lib/shell-url.js';
  * last applied configuration (decision 13; revalidated, app data is not
  * rolled back); `config revoke-private-home` revokes the caller's own
  * Private Home grant of an app (the app becomes blocked).
+ *
+ * D16 (owner, 2026-12-06): the engine never picks a profile. Without
+ * `--profile` on an app with profiles, a non-interactive caller (no TTY on
+ * stdin and stdout, or `-o json`) is refused `profile-required` (exit 3,
+ * nothing changed); an interactive one keeps its UX: the plan's default
+ * (decision 3, the one feasible input-free profile) is named on stderr and
+ * sent as the explicit choice.
  */
 
 /** Exit when the app needs setup or is blocked (D105 `needs-setup`). */
@@ -40,7 +47,7 @@ const collect = (v: string, prev: string[] = []): string[] => [...prev, v];
 
 // ── output and exits ────────────────────────────────────────────────────────
 
-interface Out { json: boolean }
+export interface Out { json: boolean }
 
 function outputOf(o: string | undefined): Out {
   if (o === undefined) return { json: false };
@@ -306,13 +313,32 @@ function printPlanChanges(plan: SetupChangePlan): void {
   process.stderr.write(color.dim(`${plan.note ?? 'Data stays where it is: nothing is copied between environments.'}\n`));
 }
 
+// ── D16: the interactive default ────────────────────────────────────────────
+
+/** A person at a TTY (stdin and stdout), not a machine reader (`-o json`). */
+export const isInteractive = (out: Out, tty: { stdin?: boolean; stdout?: boolean } = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }): boolean =>
+  !out.json && tty.stdin === true && tty.stdout === true;
+
+/**
+ * The profile an interactive `aura app setup` pre-selects: the plan's
+ * `defaultProfile` when nothing is recorded yet, else null (the engine then
+ * answers as for anyone). A read only; an unreadable plan selects nothing.
+ */
+async function interactiveDefaultProfile(app: string, proposal: SetupProposal): Promise<string | null> {
+  const a = await call('POST', setupPath(app, '/plan'), proposal);
+  if (a.status !== 200 || !a.body || typeof a.body !== 'object') return null;
+  const plan = a.body as Partial<SetupPlan>;
+  if (plan.state?.profile) return null;
+  return typeof plan.defaultProfile === 'string' ? plan.defaultProfile : null;
+}
+
 // ── commands ────────────────────────────────────────────────────────────────
 
 export function registerAppSetup(app: Command): void {
   app
     .command('setup <app>')
     .description('Set up an app that declares setup or operating profiles (resumes where it stopped).')
-    .option('--profile <id>', 'the operating profile (required non-interactively when the app has more than one feasible profile)')
+    .option('--profile <id>', 'the operating profile (required non-interactively whenever the app has profiles; a TTY pre-selects the one that needs no input)')
     .option('--values <file>', 'a JSON file of field values')
     .option('--secret <field=@vault:handle>', 'a secret field by vault handle (repeatable)', collect)
     .option('--resume', 'continue an interrupted setup at its recorded step')
@@ -333,6 +359,13 @@ export function registerAppSetup(app: Command): void {
         ...(values ? { values } : {}),
         ...(Object.keys(secrets).length ? { secrets } : {}),
       };
+      if (!opts.profile && isInteractive(out)) {
+        const profile = await interactiveDefaultProfile(appId, proposal);
+        if (profile) {
+          process.stderr.write(color.dim(`Using profile ${profile} (the only one that needs no input here; choose another with --profile <id>).\n`));
+          proposal.profile = profile;
+        }
+      }
       return finish(appId, await call('POST', setupPath(appId, '/apply'), proposal), out);
     });
 

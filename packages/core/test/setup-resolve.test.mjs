@@ -486,3 +486,30 @@ test('optional requirements unmet are degraded, never satisfied by weakening; re
   assert.ok(ok.effective);
   assert.deepEqual(ok.effective.degraded.map((d) => d.requirement.capability), ['ripgrep']);
 });
+
+// ── D17: the permission view's origins ──────────────────────────────────────
+
+test('D17 permissionOrigins: manifest first in its order, then the additions sorted with the applied profile as origin; none without an effective view', () => {
+  const base = { permissions: ['b.read', 'a.read'] };
+  assert.deepEqual(core.permissionOrigins(base, { permissions: ['b.read', 'a.read', 'z.port', 'c.send'] }, 'extra-perm'), [
+    { permission: 'b.read', origin: 'manifest' }, { permission: 'a.read', origin: 'manifest' },
+    { permission: 'c.send', origin: 'profile:extra-perm' }, { permission: 'z.port', origin: 'profile:extra-perm' },
+  ]);
+  assert.deepEqual(core.permissionOrigins(base, { permissions: ['b.read', 'a.read', 'x.y'] }, null).at(-1), { permission: 'x.y', origin: 'setup' });
+  assert.deepEqual(core.permissionOrigins(base, undefined, 'p').map((p) => p.origin), ['manifest', 'manifest'], 'not ready: the manifest only');
+  assert.deepEqual(core.permissionOrigins({}, base, null), [{ permission: 'a.read', origin: 'setup' }, { permission: 'b.read', origin: 'setup' }]);
+});
+
+// ── D18: a direct manifest edit adds nothing to the effective requests ──────
+
+test('D18 effectiveManifestView: the configuration\'s requests only; a request the manifest gained after the resolution does not count (base order kept)', () => {
+  const c = { permissions: ['b.read', 'a.read', 'p.port'], tools: ['git'], context: ['K'], sandbox: null, environmentScope: 'global', services: [] };
+  const resolved = { id: 'com.x', permissions: ['b.read', 'a.read'], tools: ['git'], context: ['K'], services: [] };
+  const same = effectiveManifestView(resolved, c);
+  assert.deepEqual([same.permissions, same.tools, same.context], [['b.read', 'a.read', 'p.port'], ['git'], ['K']], 'unchanged at resolution time');
+  const edited = { ...resolved, permissions: ['b.read', 'apps.mount', 'a.read'], tools: ['git', 'docker'], context: ['K', 'SECRET'] };
+  const v = effectiveManifestView(edited, c);
+  assert.deepEqual(v.permissions, ['b.read', 'a.read', 'p.port'], 'apps.mount (added by a direct edit) is not effective');
+  assert.deepEqual([v.tools, v.context], [['git'], ['K']], 'nor a tool or Context key');
+  assert.deepEqual(core.permissionOrigins(edited, v, 'extra').map((p) => p.permission), ['b.read', 'a.read', 'p.port'], 'the view does not list it either');
+});

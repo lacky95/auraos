@@ -45,6 +45,8 @@ export async function setupStates(
   service: SetupServiceContract | null = liveSetupService(),
   /** D15/D15b amendment: filled with the persisted reason of each `blocked` app (its D105 body; names only). */
   blockedReasons?: Map<string, core.SetupErrorBody>,
+  /** D17: filled with each app's applied (recorded) profile, null without one. */
+  profiles?: Map<string, string | null>,
 ): Promise<Map<string, ListedSetupState>> {
   const out = new Map<string, ListedSetupState>();
   await Promise.all(manifests.filter((m) => core.declaresSetup(m)).map(async (m) => {
@@ -52,6 +54,7 @@ export async function setupStates(
     try {
       const s = await service.state(m.id);
       out.set(m.id, s.state);
+      profiles?.set(m.id, s.profile);
       if (blockedReasons && s.state === 'blocked' && s.error) blockedReasons.set(m.id, s.error);
     } catch {
       out.set(m.id, 'unknown');
