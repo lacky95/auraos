@@ -40,6 +40,10 @@ phase() {
 }
 
 recovery_hint() {
+  # TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E3 (the release-ctl recovery hint): binds the Docker socket, so host root
+  # by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+  # or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+  # "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
   img=${AURA_SHELL_IMAGE:-aura-shell:<a kept tag>}
   echo "[aura] Recover from the host (the shell is not needed):" >&2
   echo "[aura]   docker run --rm --security-opt label=disable -v <data volume>:/data -v /var/run/docker.sock:/var/run/docker.sock $img /os/release-ctl.sh status" >&2

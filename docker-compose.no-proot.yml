@@ -8,5 +8,9 @@ services:
   aura-os:
     cap_add: !reset []
     # Only label=disable stays (the shell holds the Docker socket; docker-compose.yml): no seccomp unconfined.
+    # TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E1 (the shell): binds the Docker socket, so host root
+    # by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+    # or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+    # "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
     security_opt: !override
       - label=disable

@@ -58,6 +58,9 @@ host:
   owner's fresh approval every time and ends whole: closing it, `exit` or
   `aura master end` ends every process it
   started (`setsid`, `nohup … & disown` included).
+- These label exceptions are a **temporary alpha compatibility** measure (E1-E3),
+  with their retirement criteria in
+  [Security model](/docs/alpha/security-model#temporary-selinux-label-exceptions-e1-e3).
 - **The installer's handoff directory is relabelled** (`handoff/` in the
   `mktemp` directory `install.sh` removes when it exits), so its helper
   containers can read the release record and the patch series it prepared
