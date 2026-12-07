@@ -169,6 +169,8 @@ export interface SandboxRunner {
     lifecycleToken?: string;
     /** `aura.preview` label: a preview instance's workspace (Track P). */
     preview?: string;
+    /** D80 Option A: its Developer-layout mounts (targets only). */
+    developerMounts?: Array<{ target: string; writable: boolean }>;
   }> | null>;
 
   registerAdopted?(rec: {

@@ -1315,7 +1315,7 @@ export class LifecycleEngine {
         if (manifest && o.developerMounts?.length && this.releaseLayout?.()) {
           this.developerSurvivors?.set(o.instanceId, {
             instanceId: o.instanceId, appId: o.appId, ...(inst.owner ? { owner: inst.owner } : {}),
-            inPool: inst.inPool, preview: !!o.preview, mounts: o.developerMounts,
+            inPool: !!inst.inPool, preview: !!o.preview, mounts: o.developerMounts,
           });
         }
         // A session host adopted as root (no session identity: from before the session launcher, or the deploy
