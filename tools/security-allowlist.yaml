@@ -126,6 +126,24 @@
   match: "'--privileged', '--pid=host', '--cgroupns=host', '--network', 'none'"
   reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
 
+# SELinux (ADR-selinux FINDINGS F2/F8/F9, owner decision 4; ~/aura-work/trains/SELINUX-RC10-REVIEW.md): label=disable
+# (spc_t) only for a container that already binds the Docker socket (host root: the label adds no boundary there, and a
+# labelled container_t may not write the socket). Each entry names its holder; no app, sidecar or sandbox container.
+- check: patterns/container-privilege
+  file: docker-compose*.yml
+  match: "- label=disable"
+  reason: F2 - the shell (aura-os service), the one compose service that binds /var/run/docker.sock (entry above); developer-env.test.mjs asserts it is the only label= in each compose file and that file binds the socket. Ignored where Docker does not label.
+
+- check: patterns/container-privilege
+  file: install.sh
+  match: '--security-opt label=disable --name "aura-$SCOPE-release-builder"'
+  reason: F8 - install.sh's release builder binds the Docker socket (audit row 19); labelled it could neither read the state dir's source mirror nor write the socket (vm7). install-sh.test.mjs asserts it together with the socket bind.
+
+- check: patterns/container-privilege
+  file: install.sh
+  match: '--security-opt label=disable --name "aura-$SCOPE-release-ctl"'
+  reason: F9 - install.sh's release-ctl binds the Docker socket (audit row 20) to start the shell; labelled its socket write is denied (vm7 AVC). install-sh.test.mjs asserts it together with the socket bind.
+
 # D-R4-F6 (owner 2026-12-02, option A): exactly the one line of the master session's `--network host` refusal
 # (ExecutionContexts.ts sessionNetwork); `match` is that whole source line, so no spawn argument is covered.
 - check: patterns/container-privilege

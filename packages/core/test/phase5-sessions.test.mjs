@@ -101,7 +101,7 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   // F5 (owner 2026-12-02 §2, ADR-selinux): only the root tab that holds the socket keeps the broker's SELinux context;
   // a root session without the socket (an ordinary root jump), a user session (private/ephemeral) and an app session
   // (--home app) take the app's context, whatever else their spec says.
-  const rootNoSocket = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [] }), { containerId: CID, pid: 4321 }));
+  const rootNoSocket = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], homeOwner: { uid: 1000, gid: 1000 } }), { containerId: CID, pid: 4321 }));
   assert.equal(rootNoSocket.status, 0, rootNoSocket.stderr);
   assert.match(rootNoSocket.stdout, /kind=root .* socket=0 procfs=full selinux=app$/m);
   // A root jump with the target's own /root (D116 --root-home) has no socket: the app's context too.
@@ -114,7 +114,10 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   assert.match(src, /return sp->kind == KIND_ROOT && sp->home == HOME_MASTER && sp->socket != NULL && !sp->master;/);
   assert.match(src, /if \(!keeps_broker_label\(sp\) && \(!self \|\| strcmp\(self, cur\)\)\)/, 'only that session skips the app\'s context');
   assert.match(src, /if \(\(sp->socket \|\| sp->docker_cli\) && sp->home != HOME_MASTER\) \{ errno = 0; die\(/, 'the socket is the master home\'s only');
-  const ephemeral = check(enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null }, dockerSocket: true }), { containerId: CID, pid: 4321 }));
+  // D116: the socket outside the master home is refused before the launcher (and by it: read_spec).
+  assert.throws(() => enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' }, dockerSocket: true }), { containerId: CID, pid: 4321 }), /the Docker socket is the `aura master` session's only/);
+  const ephemeral = check(enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 }));
+  assert.equal(ephemeral.status, 0, ephemeral.stderr);
   assert.match(ephemeral.stdout, /kind=user home=ephemeral .* socket=0 .* selinux=app$/m);
   const app = check(enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [] }), { containerId: CID, pid: 4321 }));
   assert.equal(app.status, 0, app.stderr);

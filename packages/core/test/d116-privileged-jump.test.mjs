@@ -131,17 +131,17 @@ const check = (input) => spawnSync(helper, ['check', JSON.stringify(input)], { e
 test('the launcher accepts the new shapes enterSpec builds and refuses what breaks their rules', () => {
   const rh = check(enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' } }), T));
   assert.equal(rh.status, 0, rh.stderr);
-  assert.match(rh.stdout, /^kind=root home=root .* socket=0 procfs=full$/m);
+  assert.match(rh.stdout, /^kind=root home=root .* socket=0 procfs=full selinux=app$/m);
   const rp = check(enterSpec(spec({ ...ROOT, homeOwner: { uid: 1000, gid: 1000 } }), T));
   assert.equal(rp.status, 0, rp.stderr);
   assert.match(rp.stdout, /^idmap=1 owner=1000:1000 master=0 /m);
   const mu = check(enterSpec(spec({ isolation: ISO }), MT));
   assert.equal(mu.status, 0, mu.stderr);
-  assert.match(mu.stdout, /^kind=user home=private .* procfs=invisible$/m);
+  assert.match(mu.stdout, /^kind=user home=private .* procfs=invisible selinux=app$/m);
   assert.match(mu.stdout, /master=1 masks=5 readOnly=1 network=outbound$/m);
   assert.match(check(enterSpec(spec({ isolation: ISO_NONE }), MT)).stdout, /network=none$/m);
   const mr = check(enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' }, isolation: ISO }), MT));
-  assert.match(mr.stdout, /^kind=root home=root .* procfs=invisible$/m, 'root on the master sees only its own processes');
+  assert.match(mr.stdout, /^kind=root home=root .* procfs=invisible selinux=app$/m, 'root on the master sees only its own processes; SELinux F5: a root jump (no socket) takes the target\'s label');
   for (const r of [rh, rp, mr]) assert.match(r.stdout, /sweep=always$/m, 'M1: no process of a root jump outlives it');
   assert.match(mu.stdout, /sweep=explicit$/m);
   const base = enterSpec(spec({ ...ROOT, home: { mode: 'root', hostPath: null, path: '/root' } }), T);
