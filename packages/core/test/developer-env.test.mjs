@@ -163,6 +163,24 @@ test('SELinux: only the checkout bind is relabelled (:z, shared, never :Z); no d
   for (const f of ['docker-compose.release.yml', 'docker-compose.no-proot.yml']) assert.doesNotMatch(readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, ''), /:[zZ]\b/, f);
 });
 
+test('SELinux: a checkout that is the root, a system directory or a whole home is refused (its bind is relabelled, :z)', () => {
+  for (const dir of ['/', '/home', '/etc', '/usr', '/var', '/tmp']) {
+    const r = run(['check', '--dir', dir]);
+    assert.equal(r.status, 1, `${dir}: ${r.out}`);
+    assert.match(r.out, /is a system or home directory: its bind is relabelled on SELinux hosts/, dir);
+  }
+  const home = tmp();
+  const own = spawnSync('sh', [SCRIPT, 'write', '--dir', home, '--bind', '127.0.0.1', '--proot', 'false'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  assert.equal(own.status, 1, own.stdout + own.stderr);
+  assert.match(own.stderr, /is your home directory/);
+  assert.ok(!existsSync(join(home, '.env')), 'nothing written');
+  // A checkout below a home or anywhere else is fine.
+  const ok = tmp();
+  assert.equal(run(['write', '--dir', ok, '--bind', '127.0.0.1', '--proot', 'false']).status, 0);
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.match(src, /\/home\/\*\/\*\|\/var\/home\/\*\/\*\) home_like= ;;\n\s+\/home\/\*\|\/var\/home\/\*\) home_like=1 ;;/, '/home/<user> itself is refused, below it is not');
+});
+
 test('SELinux: the shell (the Docker socket holder) runs unlabelled in every layout and with PRoot off; nothing else does', () => {
   const body = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, '');
   for (const f of ['docker-compose.yml', 'docker-compose.release.yml']) {
