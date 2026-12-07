@@ -19,6 +19,24 @@ checkout. Normal is the default; an install whose `/workspace` is a checkout
 keeps the `developer` it ran with (written once at boot).
 </Callout>
 
+## Switching back to Normal mode restarts the affected apps and sessions
+
+Converting to the Normal layout (`aura mode normal --convert`) restarts AuraOS
+from the release. Every app and Terminal session that still runs with the
+checkout mounted (a Developer mount; a system app's source is even writable) is
+then restarted through its normal lifecycle with read-only release mounts.
+Terminal sessions end. App data is kept, and the host is not rebooted (D80).
+
+- Before you turn Developer Mode on, and at the switch button while it is on,
+  Settings → System lists what that switch restarts, computed from the apps
+  running now; `aura mode` prints the same list (and says when your own
+  Terminal session is one of them).
+- Before the switch runs, you confirm that list, then your password confirms it
+  as before.
+- The switch is reported successful only when no container keeps a Developer
+  mount. Otherwise AuraOS goes back to the Developer layout with its data, and
+  the error names the app and the command that fixes it.
+
 The system mode is separate from the [shell runtime mode](/docs/deep-dive/shell-runtime-modes)
 (`aura shell mode dev|prod`, how the shell is served) and from the access
 profile. Developer Mode does not widen what apps can do: user data, app homes
