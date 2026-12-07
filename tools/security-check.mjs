@@ -19,6 +19,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from '
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorFindings } from './error-lint.mjs';
+import { isMainModule } from '../os/main-module.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CHECKS = ['secrets', 'deps', 'patterns', 'routes', 'headers', 'errors', 'controls'];
@@ -906,7 +907,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   return code;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(process.exitCode ?? EXIT.FINDINGS); throw e; });   // `| head`
   process.exitCode = await main(process.argv.slice(2));
 }

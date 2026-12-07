@@ -459,8 +459,9 @@ CMD ["sh", "/workspace/os/boot.sh"]
 # image's own copies of the dependency-free release modules, never a release's.
 FROM development AS release
 COPY os/release/layout.mjs os/release/lock.mjs os/release/durable.mjs os/release/activate.mjs /os/release/
-# activate.mjs (stream U: the one pointer writer; release-ctl.sh imports it) needs the verifier beside it.
-COPY os/release-verify.mjs /os/release-verify.mjs
+# activate.mjs (stream U: the one pointer writer; release-ctl.sh imports it) needs the verifier beside it,
+# and both the main-module check.
+COPY os/release-verify.mjs os/main-module.mjs /os/
 COPY os/release-entry.sh os/release-ctl.sh /os/
 RUN chmod 0755 /os/release-entry.sh /os/release-ctl.sh
 ENV NODE_ENV=production

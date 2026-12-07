@@ -16,11 +16,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { canonicalJson } from './config.mjs';
 import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra } from './adapters/index.mjs';
 import { readSystemBundle } from './adapters/trust.mjs';
 import { infraDir, readStore } from './store.mjs';
+import { isMainModule } from '../main-module.mjs';
 
 export const RENDER_VERSION = 1;
 
@@ -126,4 +126,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();
