@@ -95,6 +95,9 @@ export interface ResolvedSidecarSpec {
   port?: number;
   restart: 'no' | 'on-failure' | 'always' | 'unless-stopped';
   dns: string[];
+  /** D94-DNS-1: the config's search domains and host mappings (`name:ip`); set only when configured (spec hash unchanged otherwise). */
+  dnsSearch?: string[];
+  extraHosts?: string[];
   user?: string;
   workdir?: string;
   capabilities: string[];

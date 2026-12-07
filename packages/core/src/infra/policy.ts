@@ -13,7 +13,7 @@ import { getAuthServices } from '../auth/index.js';
 import { isPolicyFailedClosed } from '../security/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { derivedInfraProxy, type DerivedInfraProxy } from './validated.js';
-import { dataRootOf, readInfraManifest, renderedSubpath } from './propagate.js';
+import { dataRootOf, readInfraManifest, renderedSubpath, resolveInfraNetwork } from './propagate.js';
 import type { InfraSpawnView } from './types.js';
 
 export interface InfraPolicy {
@@ -158,6 +158,20 @@ export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy
   const m = readInfraManifest(dataDir);
   if (!m) return null;
   // @security-control infra-inherit
-  if ((policy ?? await readInfraPolicy()).inherit === 'none') return null;
-  return { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } };
+  const p = policy ?? await readInfraPolicy();
+  if (p.inherit === 'none') return null;
+  const subpath = renderedSubpath(dataDir)!;
+  const view: InfraSpawnView = { digest: m.digest, subpath, env: { ...m.env } };
+  // D94-DNS-1: the runtime consumers' name resolution (none configured: absent, argv unchanged). PRoot shares
+  // the shell's network namespace: checked against the shell's own resolv.conf and hosts file, here.
+  if (m.files.includes('network.json') || p.publicFallback === 'deny') {
+    const network = resolveInfraNetwork(await loadOsInfra(), join(dataRootOf(dataDir), subpath), ['app', 'sidecar', 'app-builder', 'proot'], {
+      restricted: p.publicFallback === 'deny',
+      shellFiles: { resolvConf: readOr('/etc/resolv.conf'), hostsFile: readOr('/etc/hosts') },
+    });
+    if (network) view.network = network;
+  }
+  return view;
 }
+
+const readOr = (f: string): string | undefined => { try { return readFileSync(f, 'utf8'); } catch { return undefined; } };

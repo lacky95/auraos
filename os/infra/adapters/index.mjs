@@ -19,6 +19,7 @@ import * as artifacts from './artifacts.mjs';
 import * as endpoints from './endpoints.mjs';
 import * as git from './git.mjs';
 import * as mtls from './mtls.mjs';
+import * as network from './network.mjs';
 import * as node from './node.mjs';
 import * as npm from './npm.mjs';
 import * as oci from './oci.mjs';
@@ -26,7 +27,7 @@ import * as proxy from './proxy.mjs';
 import * as python from './python.mjs';
 import * as trust from './trust.mjs';
 
-export const ADAPTERS = Object.freeze([proxy, trust, node, npm, python, git, apt, oci, artifacts, mtls, endpoints]);
+export const ADAPTERS = Object.freeze([proxy, trust, node, npm, python, git, apt, oci, artifacts, mtls, endpoints, network]);
 export const INFRA_ROOT = '/etc/aura/infra';
 
 /** The secret ids the image build consumes (Dockerfile `--mount=type=secret,id=…`). */
@@ -84,4 +85,4 @@ export const envFile = (env) => Object.entries(env).map(([k, v]) => `${k}=${v}\n
 /** `export KEY='value'` lines for `.` in a POSIX shell. */
 export const envSh = (env) => Object.entries(env).map(([k, v]) => `export ${k}='${v.replace(/'/g, `'\\''`)}'\n`).join('');
 
-export { apt, artifacts, endpoints, git, mtls, node, npm, oci, proxy, python, trust };
+export { apt, artifacts, endpoints, git, mtls, network, node, npm, oci, proxy, python, trust };

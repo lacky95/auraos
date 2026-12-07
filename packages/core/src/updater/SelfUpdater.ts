@@ -48,7 +48,7 @@
  * detached container.
  */
 import { artifactUrl } from '../infra/index.js';
-import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/index.js';
+import { InfraPropagationError, loadedOsInfra, loadOsInfra, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { containerInfraArgs } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
@@ -305,7 +305,10 @@ export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
 
 export class SelfUpdater {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string) {
+    // D94-DNS-1: the updater's argv is built synchronously; the shared contract (os/infra) is loaded ahead.
+    void loadOsInfra().catch(() => undefined);
+  }
 
   jobsDir(): string { return join(this.dataDir, 'aura', 'update'); }
 
@@ -853,7 +856,7 @@ export class SelfUpdater {
       '-e', `HOME=${updaterHome(this.dataDir)}`,
       // D94 IC-5: the infrastructure defaults (proxy without credentials, CA, git/npm config) for its
       // git fetch and builds; the render read-only at /etc/aura/infra. None without a config.
-      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'] }),
+      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'], network: 'updater' }),
       probed.image,
       'bash', '-lc', script,
     ];
@@ -1010,7 +1013,16 @@ compose_files_kept() {
 /** The rendered infrastructure config for an updater container (the system's own: no infra-inherit). */
 function updaterInfraView(dataDir: string): InfraSpawnView | null {
   const m = readInfraManifest(dataDir);
-  return m ? { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } } : null;
+  if (!m) return null;
+  const view: InfraSpawnView = { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } };
+  // D94-DNS-1: the updater container's name resolution (`--dns`, `--add-host`), through the shared contract.
+  if (m.files.includes('network.json')) {
+    const osi = loadedOsInfra();
+    if (!osi) throw new InfraPropagationError('the name resolution of the infrastructure config is not loaded yet: retry in a moment');
+    const network = resolveInfraNetwork(osi, join(dataDir, view.subpath), ['updater'], { restricted: false });
+    if (network) view.network = network;
+  }
+  return view;
 }
 
 /** Human label for a release activation or rollback. */

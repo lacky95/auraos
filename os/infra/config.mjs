@@ -266,6 +266,8 @@ const HOST = /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-
 const TLS_WEAKENING = /^(insecure|strict-?ssl|strictSsl|ssl-?verify|sslVerify|verify-?ssl|tls-?verify|trusted-?host|trustedHost|allow-?unauthenticated|allowUnauthenticated|allow-?insecure.*|reject-?unauthorized|rejectUnauthorized|skip-?verify|skipVerify|no-?verify)$/i;
 const SECRETISH = /^(password|passwd|pass|token|_?authToken|auth|_auth|secret|apiKey|api-key|privateKey|private-key|bearer)$/i;
 const BETA_REGISTRIES = new Set(['maven', 'gradle', 'go', 'cargo', 'yarnBerry']);
+/** Names a host mapping must never redirect: loopback and AuraOS's own service names (D94-DNS-1). */
+const RESERVED_HOST = /^(localhost|.*\.localhost|aura-.*|aura)$/i;
 /** AuraOS-internal destinations that never go through a corporate proxy (D94 §5.4). */
 export const INTERNAL_NO_PROXY = Object.freeze(['localhost', '127.0.0.1', '::1', '.localhost', 'aura-shell', 'aura-net', '.aura-net']);
 
@@ -334,7 +336,7 @@ export function validateInfraConfig(input) {
     const n = cfg.network;
     if (!isObj(n)) err('network', 'expected a mapping');
     else {
-      only(n, 'network', ['proxy', 'dns']);
+      only(n, 'network', ['proxy', 'dns', 'hosts']);
       if (n.proxy !== undefined) {
         const p = n.proxy;
         if (!isObj(p)) err('network.proxy', 'expected a mapping');
@@ -361,6 +363,12 @@ export function validateInfraConfig(input) {
           if (d.search !== undefined) list(d.search, 'network.dns.search', (x, pp) => { if (typeof x !== 'string' || !HOST.test(x)) err(pp, 'expected a domain'); });
         } else err('network.dns', 'expected host, default, a list of IPs, or { servers, search }');
       }
+      // D94-DNS-1: corporate host mappings (name → IP), for names no reachable resolver serves.
+      if (n.hosts !== undefined) map(n.hosts, 'network.hosts', (k, v, pp) => {
+        if (!HOST.test(k)) err(pp, 'expected a host name');
+        else if (RESERVED_HOST.test(k)) err(pp, 'an AuraOS-internal or loopback name can not be mapped (localhost, aura-*)');
+        if (typeof v !== 'string' || !isIP(v)) err(pp, 'expected an IP address');
+      });
     }
   }
   if (cfg.trust !== undefined) {
@@ -530,6 +538,191 @@ export function rewriteImage(ref, mirrors = {}) {
   if (registry === 'docker.io' && !path.includes('/')) path = `library/${path}`;
   const m = mirrors[registry];
   return m ? `${m.replace(/\/$/, '')}/${path}` : ref;
+}
+
+// ── network: the D94-DNS-1 resolution contract ──────────────────────────────
+//
+// One typed, runtime-neutral view of the config's name resolution for every consumer that starts
+// something with a network: the release builder (image build, dependency step), the app dependency
+// builder, the runtime providers (apps, sidecars, PRoot), the shell and the updater. The stored
+// config (network.dns, network.hosts) is the only source, through the render (`network.json`,
+// adapters/network.mjs). The view says WHAT; HOW is the adapters' business: Docker's `--dns`,
+// `--dns-search`, `--add-host`, the compose keys and the BuildKit flags are rendered by the
+// runtime/builder adapters (core runtimes/spawn/infraArgs.ts, os/release/builder.mjs,
+// os/install/installer.mjs), never by kernel policy. Nothing configured: the runtime-native
+// resolver, exactly as before (O11); a public resolver only when the config names one.
+
+/** Docker's own fallback when the host has no usable resolver (moby: Google DNS): a public resolver nobody configured. */
+export const DOCKER_FALLBACK_RESOLVERS = Object.freeze(['8.8.8.8', '8.8.4.4', '2001:4860:4860::8888', '2001:4860:4860::8844']);
+
+/** The config's name resolution: `{ v: 1, servers, search, hosts: [{ name, ip }] }` (empty lists: the runtime-native resolver). */
+export function networkView(cfg) {
+  const d = cfg?.network?.dns;
+  const obj = d && typeof d === 'object' && !Array.isArray(d);
+  const hosts = cfg?.network?.hosts ?? {};
+  return {
+    v: 1,
+    servers: Array.isArray(d) ? [...d] : obj && Array.isArray(d.servers) ? [...d.servers] : [],
+    search: obj && Array.isArray(d.search) ? [...d.search] : [],
+    hosts: Object.keys(hosts).sort().map((name) => ({ name, ip: hosts[name] })),
+  };
+}
+
+/** Whether a view sets anything (else every consumer runs exactly as without a config). */
+export const networkConfigured = (v) => !!v && (v.servers.length + v.search.length + v.hosts.length) > 0;
+
+/**
+ * The per-consumer scope of the contract: how each consumer's runtime takes each setting.
+ *   apply    its adapter sets it on what it starts (`--dns`, `--dns-search`, `--add-host`, compose keys)
+ *   daemon   it reaches the consumer only through the Docker daemon's own resolver (BuildKit RUN
+ *            steps on the docker driver have no per-build DNS): checked before use, never set
+ *   inherit  it reaches the consumer through the shell's network namespace (PRoot binds the
+ *            shell's resolv.conf, and its hosts file when mappings exist): checked where readable
+ *   none     the consumer can not take it: a configured value refuses (fail closed)
+ * A runtime provider may report its own capabilities (networkFor's `caps`).
+ */
+const ALL = Object.freeze({ servers: 'apply', search: 'apply', hosts: 'apply' });
+export const NETWORK_CAPABILITIES = Object.freeze({
+  shell: ALL,
+  updater: ALL,
+  'release-image': Object.freeze({ servers: 'daemon', search: 'daemon', hosts: 'apply' }),
+  'release-deps': ALL,
+  'app-builder': ALL,
+  app: ALL,
+  sidecar: ALL,
+  proot: Object.freeze({ servers: 'inherit', search: 'inherit', hosts: 'inherit' }),
+});
+
+const FIELD = { servers: 'network.dns (servers)', search: 'network.dns.search', hosts: 'network.hosts' };
+
+/** A refused network setting (D105 shape: a code, what happened, and the fix). */
+export class InfraNetworkError extends Error {
+  constructor(code, message, fix) {
+    super(message);
+    this.name = 'InfraNetworkError';
+    this.code = code;
+    this.category = 'config';
+    this.fix = fix;
+  }
+}
+
+/**
+ * One consumer's share of a view: `{ apply: { servers, search, hosts }, verify: { … } }`. `apply`
+ * is what its adapter sets; `verify` what must already hold where it resolves (checkResolver).
+ * A configured setting the consumer's runtime can not take throws `infra-network-unsupported`.
+ */
+export function networkFor(view, consumer, caps = NETWORK_CAPABILITIES[consumer]) {
+  if (!caps) throw new Error(`networkFor: unknown consumer ${consumer}`);
+  const apply = { servers: [], search: [], hosts: [] };
+  const verify = { servers: [], search: [], hosts: [] };
+  if (!view) return { apply, verify };
+  for (const k of ['servers', 'search', 'hosts']) {
+    if (!view[k]?.length) continue;
+    const c = caps[k];
+    if (c === 'apply') apply[k] = view[k].map((x) => (typeof x === 'object' ? { ...x } : x));
+    else if (c === 'daemon' || c === 'inherit') verify[k] = view[k].map((x) => (typeof x === 'object' ? { ...x } : x));
+    else {
+      throw new InfraNetworkError('infra-network-unsupported', `${FIELD[k]} is configured, but the ${consumer} runtime can not apply it`,
+        `remove ${FIELD[k]} from the infrastructure config, or run this workload on a runtime that supports it (aura admin infra doctor)`);
+    }
+  }
+  return { apply, verify };
+}
+
+/** A resolv.conf's nameservers and search domains (Docker's `# ExtServers: [host(ip) …]` note counts as nameservers). */
+export function parseResolvConf(text) {
+  const nameservers = [], search = [];
+  for (const raw of String(text ?? '').split('\n')) {
+    const line = raw.trim();
+    const ext = /^#\s*ExtServers:\s*\[(.*)\]/.exec(line);
+    if (ext) { for (const m of ext[1].matchAll(/(?:host\()?([0-9A-Fa-f.:]+)\)?/g)) if (isIP(m[1])) nameservers.push(m[1]); continue; }
+    const [k, ...rest] = line.split(/\s+/);
+    if (k === 'nameserver' && rest[0]) nameservers.push(rest[0]);
+    else if (k === 'search' || k === 'domain') search.push(...rest);
+  }
+  const ns = [...new Set(nameservers)];
+  // Docker's embedded resolver without its ExtServers note (older engines): where it forwards is not visible here.
+  const embedded = ns.length === 1 && ns[0] === '127.0.0.11';
+  return { nameservers: ns, search: [...new Set(search)], embedded };
+}
+
+/**
+ * Checks a consumer's `verify` share against the resolver it will actually use: the resolv.conf a
+ * container of the daemon gets (`release-image`) or the shell's own files (`proot`). Returns the
+ * problems `[{ code, message, fix }]` (empty: fine). `restricted` (D64 infra-public-fallback=deny):
+ * a resolver that is only Docker's public fallback, or none at all, is refused rather than used
+ * silently, unless the config itself names those servers.
+ */
+export function checkResolver(share, { consumer, resolvConf, hostsFile, restricted = false, configuredServers = [] }) {
+  const problems = [];
+  const where = consumer === 'release-image'
+    ? { what: 'image builds resolve through the Docker daemon', fix: 'set the same "dns"/"dns-search" in the daemon\'s /etc/docker/daemon.json (or give the host that resolver) and restart dockerd; D94 §6.5: the daemon is operator-owned' }
+    : { what: 'this runtime resolves through the shell', fix: 'recreate the shell with the current config (aura restart os) so it takes network.dns/network.hosts' };
+  if (resolvConf !== undefined) {
+    const r = parseResolvConf(resolvConf);
+    const servers = r.embedded ? [] : share.verify.servers.filter((s) => !r.nameservers.includes(s));
+    if (servers.length) problems.push({ code: 'infra-dns-not-applied', message: `${where.what}, which does not use the configured DNS server(s) ${servers.join(', ')}`, fix: where.fix });
+    const search = share.verify.search.filter((s) => !r.search.includes(s));
+    if (search.length) problems.push({ code: 'infra-dns-not-applied', message: `${where.what}, which does not search the configured domain(s) ${search.join(', ')}`, fix: where.fix });
+    if (restricted && !configuredServers.length && !r.embedded) {
+      if (!r.nameservers.length) {
+        problems.push({ code: 'infra-dns-no-resolver', message: `${where.what}, which has no resolver (infra-public-fallback=deny)`, fix: 'configure network.dns with the corporate resolver(s), or give the host one' });
+      } else if (r.nameservers.every((n) => DOCKER_FALLBACK_RESOLVERS.includes(n))) {
+        problems.push({ code: 'infra-dns-public-fallback', message: `${where.what}, which falls back to public DNS (${r.nameservers.join(', ')}) under infra-public-fallback=deny`, fix: 'configure network.dns with the corporate resolver(s), or give the host one; public DNS is used only when the config names it' });
+      }
+    }
+  }
+  if (hostsFile !== undefined && share.verify.hosts.length) {
+    const have = new Set();
+    for (const line of String(hostsFile).split('\n')) {
+      const [ip, ...names] = line.replace(/#.*/, '').trim().split(/\s+/);
+      for (const n of names) have.add(`${n.toLowerCase()} ${ip}`);
+    }
+    const missing = share.verify.hosts.filter((h) => !have.has(`${h.name.toLowerCase()} ${h.ip}`));
+    if (missing.length) problems.push({ code: 'infra-hosts-not-applied', message: `${where.what}, whose hosts file lacks ${missing.map((h) => `${h.name} → ${h.ip}`).join(', ')}`, fix: where.fix });
+  }
+  return problems;
+}
+
+/**
+ * THE resolution step every consumer path shares (kernel spawns, the updater's build inputs,
+ * install.sh's build inputs, the builder's own propagation): `{ view, restricted, shares }` with one
+ * share per consumer, a refusal recorded in its share (`refused`: { code, message, fix }) instead of
+ * thrown, so only the consumer that can not take the config fails. `shellFiles` (the kernel, which
+ * runs in the shell) checks the PRoot share against the shell's own resolv.conf and hosts file.
+ * Undefined when nothing is configured and the profile is not restricted: every consumer unchanged.
+ */
+export function resolveNetwork(view, consumers, { restricted = false, shellFiles } = {}) {
+  if (!networkConfigured(view) && !restricted) return undefined;
+  const v = view ?? { v: 1, servers: [], search: [], hosts: [] };
+  const shares = {};
+  for (const c of consumers) {
+    let share;
+    try { share = networkFor(v, c); } catch (e) {
+      if (!(e instanceof InfraNetworkError)) throw e;
+      shares[c] = { apply: { servers: [], search: [], hosts: [] }, verify: { servers: [], search: [], hosts: [] }, refused: { code: e.code, message: e.message, fix: e.fix } };
+      continue;
+    }
+    if (c === 'proot' && shellFiles) {
+      const p = checkResolver(share, { consumer: c, ...shellFiles, restricted, configuredServers: v.servers });
+      if (p.length) share.refused = { code: p[0].code, message: p.map((x) => x.message).join('; '), fix: p[0].fix };
+    }
+    shares[c] = share;
+  }
+  return { view: v, restricted, shares };
+}
+
+/** Reads a rendered dir's `network.json` (the view), or null when the config sets no name resolution; throws when unreadable. */
+export function readNetworkView(text) {
+  const v = JSON.parse(text);
+  if (v?.v !== 1 || !Array.isArray(v.servers) || !Array.isArray(v.search) || !Array.isArray(v.hosts)) throw new Error('unknown network view');
+  return v;
+}
+
+/** Throws the first problem of checkResolver as an InfraNetworkError (fail closed), naming all of them. */
+export function requireResolver(share, opts) {
+  const p = checkResolver(share, opts);
+  if (p.length) throw new InfraNetworkError(p[0].code, p.map((x) => x.message).join('; '), p[0].fix);
 }
 
 /** Stable JSON (sorted keys) for digests. */

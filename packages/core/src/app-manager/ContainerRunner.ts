@@ -8,7 +8,7 @@ import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
-import { containerInfraArgs, containerInfraMount, infraEnvFor } from '../runtimes/index.js';
+import { containerInfraArgs, containerInfraMount, containerNetworkArgs, infraEnvFor } from '../runtimes/index.js';
 import { infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
@@ -1069,6 +1069,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // D94 IC-5 (spawn/infraArgs.ts): the render the kernel resolved (none without a config);
       // its env is in the start's env file (buildDockerEnvFile).
       ...containerInfraMount({ infra: ctx.infra, appDataVolume }),
+      // D94-DNS-1: the config's name resolution (`--dns`, `--dns-search`, `--add-host`); none configured: nothing.
+      ...containerNetworkArgs(ctx.infra, 'app'),
       // No Docker socket, ever (stream J.7, spawn/socketArgs.ts): only a root tab's session has it.
       // The Context keys and the instance token are in the start's env file
       // (buildDockerEnvFile), never on the command line.
@@ -1886,7 +1888,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...toolArgs,
       // D94 IC-5: the infra render read-only at /etc/aura/infra and its env (no infra: nothing). Before the
       // builder's own env, so its HOME and caches win.
-      ...containerInfraArgs({ infra: builderInfraView(infra), appDataVolume: this.appDataVolume }),
+      ...containerInfraArgs({ infra: builderInfraView(infra), appDataVolume: this.appDataVolume, network: 'app-builder' }),
       ...builderProvisionEnv(appId),
       BASE_IMAGE,
       'bash', '-c', builderProvisionShell(runtime),

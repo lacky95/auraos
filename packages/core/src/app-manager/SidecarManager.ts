@@ -13,7 +13,7 @@ import type { AppManifest } from '../types/manifest.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { infraImageRef } from '../infra/index.js';
-import { sidecarInfraEnv } from '../runtimes/index.js';
+import { networkShare, sidecarInfraEnv } from '../runtimes/index.js';
 import { listToolchainBinaries, provisionAllowlist, readAliasMap, readSidecarMap, toolchainMirrorBin } from '../builds/index.js';
 import { SIDECAR_TOOL_RE, effectiveSidecarTools } from '../builds/index.js';
 import { privateHomeSidecarRefusal } from './privateHomeNetwork.js';
@@ -404,6 +404,14 @@ export class SidecarManager {
     if (infra) {
       spec.env = { ...sidecarInfraEnv(infra, (manifest.services ?? []).map((s) => this.hostOf(instanceId, s.name))), ...spec.env };
       spec.image = infraImageRef(spec.image);
+      // D94-DNS-1: the config's name resolution (the sidecar's share; a refusal fails the spawn). A server list
+      // the template itself sets stays its own; search domains and host mappings are added.
+      const net = networkShare(infra, 'sidecar');
+      if (net) {
+        if (!spec.dns.length && net.apply.servers.length) spec.dns = [...net.apply.servers];
+        if (net.apply.search.length) spec.dnsSearch = [...net.apply.search];
+        if (net.apply.hosts.length) spec.extraHosts = net.apply.hosts.map((h) => `${h.name}:${h.ip}`);
+      }
     }
     const hash = specHash(spec);
     const container = this.wl().ref(instanceId, spec.name);

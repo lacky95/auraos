@@ -7,7 +7,7 @@
  * byte-identical to today's (golden spawn args; D94 acceptance 6). Never a credential (O4).
  */
 import { join } from 'node:path';
-import type { InfraSpawnView } from '../../infra/types.js';
+import type { InfraNetworkConsumer, InfraNetworkRefusal, InfraNetworkShare, InfraSpawnView } from '../../infra/types.js';
 import { INFRA_ROOT } from '../../infra/types.js';
 
 /** NO_PROXY/no_proxy with this workload's own internal names (its container, its sidecars). */
@@ -31,9 +31,14 @@ export function containerInfraMount(o: { infra?: InfraSpawnView | null; appDataV
  * Container: the render and its env as `-e` (the updater). An app start puts the env in its env
  * file instead (runtimes/container/envFile.ts), next to the Context keys that must come after it.
  */
-export function containerInfraArgs(o: { infra?: InfraSpawnView | null; appDataVolume: string; noProxyExtra?: readonly string[] }): string[] {
+export function containerInfraArgs(o: {
+  infra?: InfraSpawnView | null; appDataVolume: string; noProxyExtra?: readonly string[];
+  /** D94-DNS-1: whose name-resolution share this start takes (`--dns`, `--add-host`); absent: none. */
+  network?: InfraNetworkConsumer;
+}): string[] {
   if (!o.infra) return [];
   return [
+    ...(o.network ? containerNetworkArgs(o.infra, o.network) : []),
     ...containerInfraMount(o),
     ...Object.entries(infraEnvFor(o.infra, o.noProxyExtra)).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
   ];
@@ -41,7 +46,11 @@ export function containerInfraArgs(o: { infra?: InfraSpawnView | null; appDataVo
 
 /** PRoot: the render bound at /etc/aura/infra (the master's data dir). */
 export function prootInfraBinds(o: { infra?: InfraSpawnView | null; dataDir: string }): string[] {
-  return o.infra ? [`--bind=${join(o.dataDir, o.infra.subpath)}:${INFRA_ROOT}`] : [];
+  if (!o.infra) return [];
+  // D94-DNS-1: PRoot shares the shell's network namespace and binds its resolv.conf; host mappings come
+  // through the shell's hosts file (checked when the view was resolved: a shell without them refuses).
+  const s = networkShare(o.infra, 'proot');
+  return [`--bind=${join(o.dataDir, o.infra.subpath)}:${INFRA_ROOT}`, ...(s?.verify.hosts.length ? ['--bind=/etc/hosts:/etc/hosts'] : [])];
 }
 
 /** A sidecar (a foreign image, no render mounted): the proxy env only, never a file pointer. */

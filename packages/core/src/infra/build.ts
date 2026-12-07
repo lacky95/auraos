@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import type { BuildInfraInputs } from './types.js';
 import { INFRA_DIR } from './types.js';
-import { buildSecrets, dataRootOf, infraExecEnv, InfraPropagationError, readInfraManifest, renderedSubpath } from './propagate.js';
+import { buildSecrets, dataRootOf, infraExecEnv, InfraPropagationError, readInfraManifest, renderedSubpath, resolveInfraNetwork } from './propagate.js';
+import { readInfraPolicy } from './policy.js';
 import { loadOsInfra } from './osInfra.js';
 import type { InfraCredential } from './credentials.js';
 
@@ -21,6 +22,8 @@ export const INFRA_RUN_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 export async function releaseBuildInfra(o: {
   runId: string; dataDir?: string; resolve?: (ref: string) => InfraCredential | null;
+  /** D64 infra-public-fallback=deny (default: read from the policy; unreadable = deny). */
+  restricted?: boolean;
 }): Promise<{ file: string; dir: string; inputs: BuildInfraInputs } | null> {
   const root = dataRootOf(o.dataDir);
   const m = readInfraManifest(o.dataDir);
@@ -50,6 +53,10 @@ export async function releaseBuildInfra(o: {
       publicContext: rendered,
       caBundle: has('corporate-ca.pem') ? join(rendered, 'corporate-ca.pem') : null,
       gitConfig: has('gitconfig') ? join(rendered, 'gitconfig') : null,
+      // D94-DNS-1: the build's name resolution through the shared contract (the builder renders the Docker flags).
+      network: resolveInfraNetwork(osi, rendered, ['updater', 'release-image', 'release-deps'], {
+        restricted: o.restricted ?? await readInfraPolicy().then((p) => p.publicFallback === 'deny', () => true),
+      }) ?? null,
     };
     const file = join(dir, 'inputs.json');
     writeFileSync(file, `${JSON.stringify({ v: 1, ...inputs }, null, 2)}\n`, { mode: 0o600 });
