@@ -9,7 +9,7 @@
  * it serves (tools/arch/appmanager-plan.json, module `app-manager`), so the
  * facade's delegation is one line per member.
  *
- * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot
+ * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot DeveloperLayoutExit
  */
 import type { RelayGrant } from '../app-hosts/relayClaim.js';
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
