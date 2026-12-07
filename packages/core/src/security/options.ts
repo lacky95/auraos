@@ -1005,7 +1005,9 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     description: 'For the end-to-end crash tests on a test VM only: the activation steps (installer:after-stage, '
       + 'installer:after-carry, installer:after-exchange, installer:after-record) at which the shell kills itself, as a power '
       + 'cut would, to prove the boot recovery. Empty (default): none. Armed only by a root-owned, not group- or '
-      + 'world-writable file, or by AURA_TEST_FAULT under NODE_ENV=test; never set it on a real installation.',
+      + 'world-writable file that a test installation honours (AURA_TEST_FAULTS=1 in its environment, set by the e2e tool on a '
+      + 'test VM; the release compose never passes it), or by AURA_TEST_FAULT under NODE_ENV=test; never set it on a real '
+      + 'installation.',
     type: 'list', default: [], source: 'file', file: 'aura/test-faults', env: 'AURA_TEST_FAULT', restartRequired: false, change: 'fresh',
     since: '2026-11-27', phase: '7a (Q23)',
   },

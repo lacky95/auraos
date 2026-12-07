@@ -253,10 +253,12 @@ test('test-fault-points: armed only under NODE_ENV=test or by a root-owned file 
   mkdirSync(join(dir, 'aura'), { recursive: true });
   writeFileSync(join(dir, 'aura', 'test-faults'), 'installer:after-carry\n');
   chmodSync(join(dir, 'aura', 'test-faults'), 0o666);
-  assert.deepEqual([...armedFaults(dir, {})], [], 'a group- or world-writable file never arms');
+  // On a test installation (AURA_TEST_FAULTS=1) the file's owner and mode still decide.
+  const testInstall = { AURA_TEST_FAULTS: '1' };
+  assert.deepEqual([...armedFaults(dir, testInstall)], [], 'a group- or world-writable file never arms');
   if (process.getuid?.() !== 0) {
     chmodSync(join(dir, 'aura', 'test-faults'), 0o644);
-    assert.deepEqual([...armedFaults(dir, {})], [], 'a file not owned by root never arms');
+    assert.deepEqual([...armedFaults(dir, testInstall)], [], 'a file not owned by root never arms');
   }
 });
 
