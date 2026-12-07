@@ -86,6 +86,10 @@ services:
       NODE_ENV: development
       AURA_APPS_DIR: /workspace/apps
       AURA_DATA_DIR: /data
+      # Test installations only (release/faults.ts, option test-fault-points): the e2e tool puts AURA_TEST_FAULTS=1 in a
+      # test VM's checkout .env; unset or anything but 1, the crash-point file is never read. The release compose never
+      # passes it.
+      AURA_TEST_FAULTS: ${AURA_TEST_FAULTS:-}
       AURA_BASE_ROOTFS: /os/base-rootfs
       AURA_TOOLCHAIN_DIR: /os/toolchain
       AURA_APP_PORT_START: "4001"
