@@ -503,3 +503,45 @@ test('D117 OD3: a failed-closed security policy takes infra-proxy from D94; a va
   const ok = await readInfraPolicy(() => ({ state: async () => ({ state: 'ok', policy: { 'infra-proxy': 'off' }, initialized: true }) }), configured);
   assert.equal(ok.proxy, 'off', 'a valid record: the owner\'s choice');
 });
+
+// ── IC-5: the app dependency builder (ContainerRunner.provisionApp) gets the same non-secret view ──
+import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
+import { BASE_IMAGE } from '../dist/builds/BaseImage.js';
+const IC5_SYSTEM = '11111111-2222-4333-8444-555555555555';
+const builderRunner = (dataDir) => {
+  const runner = new ContainerRunner({ baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir, osApiBase: 'http://127.0.0.1:3000' });
+  Object.assign(runner, { appDataVolume: 'aura_aura-app-data', nodeModulesVolume: 'nm' });
+  runner.ownedBy = { systemId: () => IC5_SYSTEM, scope: () => deriveScope(IC5_SYSTEM) };
+  runner.baseImage = { whenReady: async () => {} };
+  return runner;
+};
+
+test('IC-5 builder: provisionAppArgs carries the render mount and the proxy env when configured, nothing without, never a credential', async () => {
+  const d = renderedData();
+  const runner = builderRunner(d.data);
+  const view = await infraSpawnView(d.data, { inherit: 'defaults' });
+  const plain = runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro');
+  assert.deepEqual(runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro', undefined, [], null), plain, 'no infra: today\'s argv');
+  assert.ok(!plain.some((a) => /\/etc\/aura\/infra|_PROXY=|_proxy=/.test(a)));
+  const argv = runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro', undefined, [], view);
+  assert.ok(argv.includes(`type=volume,source=aura_aura-app-data,target=/etc/aura/infra,volume-subpath=${view.subpath},readonly`));
+  for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy', 'NO_PROXY', 'no_proxy']) assert.ok(argv.some((a) => a.startsWith(`${k}=`)), k);
+  assert.ok(argv.includes('HTTPS_PROXY=http://proxy.corp.example:3128'), 'the proxy without its credential');
+  assert.ok(argv.includes('NPM_CONFIG_USERCONFIG=/etc/aura/infra/npmrc'), 'pnpm 11+ reads the render npmrc only as its user config');
+  assert.ok(!argv.some((a) => a.startsWith('NPM_CONFIG_GLOBALCONFIG=')), 'npm refuses one file in both layers (lane 20261207-180709-vm6)');
+  assert.ok(view.env.NPM_CONFIG_GLOBALCONFIG, 'the apps\' view is unchanged');
+  assert.ok(!plain.some((a) => a.startsWith('NPM_CONFIG_')));
+  noCanary(argv.join(' '), 'the builder argv');
+  assert.ok(!argv.some((a) => /@proxy|\/run\/aura-infra-secret|_authToken|_auth=/.test(a)), 'no secret mount or credential env (O4)');
+  // The builder's own HOME and caches win over the render's env (later -e).
+  const at = (k) => argv.findLastIndex((a) => a.startsWith(`${k}=`));
+  assert.ok(at('HOME') > at('HTTPS_PROXY'));
+  assert.equal(argv.slice(argv.indexOf(BASE_IMAGE)).join(' '), plain.slice(plain.indexOf(BASE_IMAGE)).join(' '), 'same image and shell');
+});
+
+test('IC-5 builder: an unreadable render fails closed before anything runs (infra-not-propagated)', async () => {
+  const d = renderedData();
+  writeFileSync(join(d.data, 'aura/infra/generated/current/manifest.json'), '{');
+  await assert.rejects(builderRunner(d.data).provisionApp('io.x.app', '/nonexistent', 'astro'), (e) => e.code === 'infra-not-propagated');
+});
