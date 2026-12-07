@@ -4,7 +4,7 @@
 // the build inputs file and its secrets, swept when stale.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readlinkSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
 import { CANARY, exampleFixture } from './infra-fixtures.mjs';
@@ -76,7 +76,9 @@ test('release build inputs (U call site): an inputs file the builder reads, secr
   assert.equal(inputs.v, 1);
   assert.equal(inputs.buildArgs.DOCKER_IO_REGISTRY, 'artifactory.corp.example/docker-remote');
   assert.equal(inputs.env.HTTPS_PROXY, 'http://proxy.corp.example:3128');
-  assert.ok(inputs.publicContext.endsWith(inputs.digest.slice(7)));
+  // D94 option (a): the inputs' digest is THE infraDigest (the stored config's), the render only locates the dir.
+  assert.equal(inputs.digest, STORE.readStore(STORE.infraDir(data)).digest);
+  assert.ok(inputs.publicContext.endsWith(readlinkSync(join(data, 'aura/infra/generated/current'))));
   assert.ok(inputs.caBundle.endsWith('corporate-ca.pem') && inputs.gitConfig.endsWith('gitconfig'));
   for (const file of Object.values(inputs.secrets)) assert.equal(statSync(file).mode & 0o777, 0o400);
   const text = readFileSync(r.file, 'utf8');
