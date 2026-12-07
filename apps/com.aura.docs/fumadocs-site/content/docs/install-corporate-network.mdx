@@ -22,7 +22,10 @@ them for you, and it never changes the host's Docker or DNS settings.
    `/etc/docker/certs.d/<registry>/ca.crt`; Docker Hub either through `registry-mirrors` or with
    the AuraOS base images mirrored under your registry prefix (then set `registries.oci.mirrors`).
 4. **DNS** on the host resolves the proxy, the mirrors and the Git host. AuraOS uses the host's
-   resolver by default; set `network.dns` only to override it.
+   resolver by default; set `network.dns` only to override it, and `network.hosts` for names no
+   resolver serves. Image builds always resolve through the Docker daemon: if you set
+   `network.dns`, give the daemon the same servers (see
+   [Name resolution](/docs/infrastructure-configuration#name-resolution-dns-and-host-mappings)).
 5. **The mirrored content** is present: run `sh install.sh --print-requirements --config <file>`
    on any machine with the installer: it lists the base images, the downloads of the image build
    (with the URL each is rewritten to), the Git clones, the npm package count and the apt mirrors.
@@ -72,7 +75,7 @@ verifies the release signature, builds with BuildKit secrets, and starts AuraOS.
 In Normal Mode (the default) the installer starts the release with the same command the updater
 and host recovery use (`os/release-ctl.sh up`), so a later update or rollback keeps the config:
 the release's own boot renders the stored config and exports the proxy and CA before the shell
-starts, and `network.dns` (the one setting Docker applies to the container itself) is kept on the
+starts, and `network.dns` and `network.hosts` (the settings Docker applies to the container itself) are kept on the
 data volume as `aura/release/compose.infra.yml`. Nothing from `--state-dir` is needed after the
 install. Unattended, a signed install also needs the trust anchor confirmed:
 `--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`; the installer prints the key id and the full
