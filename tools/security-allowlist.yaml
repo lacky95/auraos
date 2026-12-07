@@ -1,6 +1,8 @@
 # Reviewed exceptions for tools/security-check.mjs (pnpm security).
 # Each entry: check (rule id, or a prefix ending in /*), what it covers (file glob, id or match),
 # and a reason saying why it is safe. Optional expires: YYYY-MM-DD.
+# patterns/container-privilege rows also name the privilege kinds they cover (privilege: docker-socket, label-disable,
+# privileged, cap-add, device, host-namespace, unconfined; a comma list): a row never covers a kind it does not name (G2).
 # Add an entry only after reading the code; "it was already there" is not a reason.
 
 - check: patterns/credential-in-url
@@ -69,94 +71,144 @@
 - check: patterns/container-privilege
   file: docker-compose*.yml
   match: /var/run/docker.sock:/var/run/docker.sock
+  privilege: docker-socket
   reason: Audit row 1, J.7/D55 - only the shell holds the Docker socket (sibling-container model; effectively host root, the accepted root of trust for the single-owner alpha). hardening/phase5/socket-removed proves no other container has it.
 
 - check: patterns/container-privilege
   file: docker-compose*.yml
   match: cap_add
+  privilege: cap-add
   reason: Audit row 2 (cap_add SYS_PTRACE), D117.7 - PRoot (ptrace) runs inside the shell; needed only while the proot runtime is on. Narrowing to proot-host (docker-compose.no-proot.yml) arrives with R3/R4 (F1).
 
 - check: patterns/container-privilege
   file: docker-compose*.yml
   match: seccomp:unconfined
+  privilege: unconfined
   reason: Audit row 2, D117.7 - PRoot's ptrace-based syscall translation in the shell; only with the proot runtime on (F1 narrows it via R3/R4 and diagnose/shell-hardening).
 
 - check: patterns/container-privilege
   file: install.sh
   match: /var/run/docker.sock
+  privilege: docker-socket
   reason: Audit rows 19/20 - the release builder runner (--network none) and release-ctl host recovery are host-operator containers that start the shell; their inner build containers are --cap-drop ALL + NNP.
 
 - check: patterns/container-privilege
   file: os/release-entry.sh
   match: /var/run/docker.sock
+  privilege: docker-socket
   reason: Audit row 20 - text of the printed host-recovery hint (release-ctl), not a spawn.
 
 - check: patterns/container-privilege
   file: packages/core/src/updater/SelfUpdater.ts
   match: /var/run/docker.sock
+  privilege: docker-socket
   reason: Audit row 21 - the owner-approved updater recreates the shell (host-operator role); needs the daemon.
 
 - check: patterns/container-privilege
   file: os/release/container.mjs
   match: "'--cap-add', c"
+  privilege: cap-add
   reason: Audit row 22, D106 - throwaway build/check containers start from --cap-drop ALL + NNP and add back only the caller's named caps (check.mjs CHECK_CAPS, self-inspected before start).
 
 - check: patterns/container-privilege
   file: packages/core/src/app-manager/ContainerRunner.ts
   match: "'--privileged', '--network', 'none'"
+  privilege: privileged
   reason: Audit row 8, D80 - the one-shot idmap boot probe; no network, fixed argv.
 
 - check: patterns/container-privilege
   file: packages/core/src/runtimes/container/mounts.ts
   match: "'--privileged', '--network', 'none'"
+  privilege: privileged
   reason: Audit row 7, D80 - the throwaway (un)mount helper binds into host / with rshared propagation (the shell has no CAP_SYS_ADMIN); no network (F4), positional argv, fixed script.
 
 - check: patterns/container-privilege
   file: packages/core/src/runtimes/container/sidecars.ts
   match: spec.
+  privilege: privileged,cap-add,device
   reason: Audit row 10 - privileged / cap-add / device sidecars only for a template declaring them AND an owner grant sidecars.privileged (sidecar-spec.ts gate), never with a Private Home.
 
 - check: patterns/container-privilege
   file: packages/core/src/runtimes/spawn/identityArgs.ts
   match: "'--cap-add', 'SET"
+  privilege: cap-add
   reason: Audit row 15, D69/T2 - the Terminal session host starts from --cap-drop ALL + NNP and adds only SETUID/SETGID, dropped by its launcher.
 
 - check: patterns/container-privilege
   file: packages/core/src/sessions/SessionBroker.ts
   match: "'--privileged', '--pid=host', '--cgroupns=host', '--network', 'none'"
+  privilege: privileged,host-namespace
   reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
 
-# SELinux (ADR-selinux FINDINGS F2/F8/F9, owner decision 4; ~/aura-work/trains/SELINUX-RC10-REVIEW.md): label=disable
-# (spc_t) only for a container that already binds the Docker socket (host root: the label adds no boundary there, and a
-# labelled container_t may not write the socket). Each entry names its holder; no app, sidecar or sandbox container.
+# SELinux label=disable (ADR-selinux FINDINGS F2/F6/F8/F9; ~/aura-work/trains/SELINUX-RC10-REVIEW.md E1-E3).
+# TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07): label=disable (spc_t) only for a container that already binds the Docker socket (host root: the label adds no
+# boundary there, and a labelled container_t may not write the socket). One row per holder site, privilege label-disable
+# only (its socket bind has its own docker-socket row). socket-holders.test.mjs pins exactly these rows and sites; no app,
+# sidecar, sandbox, Terminal, PRoot or app-builder container may get one.
 - check: patterns/container-privilege
   file: docker-compose*.yml
   match: "- label=disable"
-  reason: F2 - the shell (aura-os service), the one compose service that binds /var/run/docker.sock (entry above); developer-env.test.mjs asserts it is the only label= in each compose file and that file binds the socket. Ignored where Docker does not label.
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E1 (F2) - the shell (aura-os service), the one compose service that binds /var/run/docker.sock; developer-env.test.mjs asserts it is the only label= in each compose file. Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
 
 - check: patterns/container-privilege
   file: install.sh
   match: '--security-opt label=disable --name "aura-$SCOPE-release-builder"'
-  reason: F8 - install.sh's release builder binds the Docker socket (audit row 19); labelled it could neither read the state dir's source mirror nor write the socket (vm7). install-sh.test.mjs asserts it together with the socket bind.
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E2 (F8) - install.sh's release builder binds the Docker socket (audit row 19); labelled it could neither read the state dir's source mirror nor write the socket (vm7). Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
 
 - check: patterns/container-privilege
   file: install.sh
   match: '--security-opt label=disable --name "aura-$SCOPE-release-ctl"'
-  reason: F9 - install.sh's release-ctl binds the Docker socket (audit row 20) to start the shell; labelled its socket write is denied (vm7 AVC). install-sh.test.mjs asserts it together with the socket bind.
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E3 (F9) - install.sh's release-ctl binds the Docker socket (audit row 20) to start the shell; labelled its socket write is denied (vm7 AVC). Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
+
+- check: patterns/container-privilege
+  file: install.sh
+  match: 'release stays built and current: retry with docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock'
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E3 (F9) - the printed retry command of the same release-ctl holder (text, not a spawn). Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
+
+- check: patterns/container-privilege
+  file: install.sh
+  match: 'Host recovery (no shell needed): docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock'
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E3 (F9) - the printed host-recovery command of the same release-ctl holder (text, not a spawn). Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
+
+- check: patterns/container-privilege
+  file: os/release-entry.sh
+  match: 'docker run --rm --security-opt label=disable -v <data volume>:/data -v /var/run/docker.sock:/var/run/docker.sock'
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E3 (F9) - text of the printed host-recovery hint (release-ctl holder), not a spawn. Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
+
+- check: patterns/container-privilege
+  file: packages/core/src/updater/SelfUpdater.ts
+  match: "export const SOCKET_HOLDER_ARGS: readonly string[] = ['--security-opt', 'label=disable', '-v', '/var/run/docker.sock:/var/run/docker.sock'];"
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E2 (F6) - SelfUpdater's updater and release-builder containers bind the socket through this one constant (self-updater.test.mjs: used once); labelled the rebuild failed (vm7 upd2). Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
+
+- check: patterns/container-privilege
+  file: packages/core/src/updater/SelfUpdater.ts
+  match: 'docker run --rm --security-opt label=disable -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \'
+  privilege: label-disable
+  reason: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07) E3 (F9) - the release script's Developer -> Normal release-ctl, the same holder as install.sh's release-ctl, run in a throwaway container with the socket. Socket holder = host root by design; label=disable leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model "Temporary SELinux label exceptions (E1-E3)" (ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8).
 
 # D-R4-F6 (owner 2026-12-02, option A): exactly the one line of the master session's `--network host` refusal
 # (ExecutionContexts.ts sessionNetwork); `match` is that whole source line, so no spawn argument is covered.
 - check: patterns/container-privilege
   file: packages/core/src/sessions/ExecutionContexts.ts
   match: "throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network host.\\n\\nTarget: master\\nReason: the master\\'s own network reaches its protected services (Valkey and others), which are not secured for sessions yet.\\n\\nUse --network outbound (the default: the reach of your own Terminal) or --network none (isolated).');"
+  privilege: host-namespace
   reason: refusal message text, not a spawn argument
 
 - check: patterns/container-privilege
   file: packages/core/src/setup/approval.ts
   match: sidecars.privileged
+  privilege: privileged
   reason: Approval text describing the sidecars.privileged permission to the owner, not a spawn.
 
 - check: patterns/container-privilege
   file: packages/shell/src/lib/approvals/display.ts
   match: privileged
+  privilege: privileged
   reason: Approval display text describing the sidecars.privileged permission and a privileged sidecar to the owner, not a spawn.

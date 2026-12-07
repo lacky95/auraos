@@ -91,7 +91,7 @@ test('patterns/container-privilege flags privilege flags in scope; an allowlist 
   }, []);
   try {
     writeFileSync(join(root, 'tools/security-expected.json'), JSON.stringify({ containerPrivilegeScope: ['r.ts', 'ok.ts', 'docker-compose*.yml', 'i.sh'] }));
-    writeFileSync(join(root, 'tools/security-allowlist.yaml'), "- check: patterns/container-privilege\n  file: r.ts\n  match: \"'--cap-add', c\"\n  reason: A fixture entry for the container-privilege test.\n");
+    writeFileSync(join(root, 'tools/security-allowlist.yaml'), "- check: patterns/container-privilege\n  file: r.ts\n  match: \"'--cap-add', c\"\n  privilege: cap-add\n  reason: A fixture entry for the container-privilege test.\n");
     const { code, lines } = await run(root);
     const r = JSON.parse(lines[0]!);
     assert.equal(code, 1);
