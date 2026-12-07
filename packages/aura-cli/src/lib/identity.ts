@@ -161,6 +161,28 @@ export function holdsInstanceIdentity(instanceId: string): boolean {
 export interface ShellFetchInit extends Omit<RequestInit, 'redirect'> {
   intent?: IdentityIntent;
   instanceId?: string;
+  /**
+   * A synchronous call the kernel may legitimately work on for this long (ms) before it answers: the
+   * connection waits that long for the headers and between body chunks instead of Node's 300 s
+   * default. Only for the long admin calls (nexus install/update); every other call keeps the default.
+   */
+  waitUpTo?: number;
+}
+
+const DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+interface Dispatcher { dispatch(...a: unknown[]): boolean }
+type DispatcherClass = new (opts: { headersTimeout: number; bodyTimeout: number }) => Dispatcher;
+
+/**
+ * A dispatcher like fetch's own (the same class, so the env proxy and NO_PROXY behave alike) with the
+ * given header and body timeouts. Node creates its global dispatcher on the first fetch; a data: URL
+ * fetch (no network) does that. null when there is none to copy (the caller then keeps the default).
+ */
+export async function longCallDispatcher(ms: number): Promise<Dispatcher | null> {
+  const g = globalThis as Record<symbol, unknown>;
+  if (!g[DISPATCHER]) await fetch('data:,').then((r) => r.arrayBuffer()).catch(() => undefined);
+  const C = (g[DISPATCHER] as { constructor?: DispatcherClass } | undefined)?.constructor;
+  return typeof C === 'function' ? new C({ headersTimeout: ms, bodyTimeout: ms }) : null;
 }
 
 /**
@@ -205,13 +227,16 @@ export function shellIdentity(
 }
 
 /** The CLI's only route to the shell API. It carries this process's identity unless told otherwise. */
-export function shellFetch(path: string, init: ShellFetchInit = {}): Promise<Response> {
-  const { intent = 'self', instanceId, headers, ...rest } = init;
+export async function shellFetch(path: string, init: ShellFetchInit = {}): Promise<Response> {
+  const { intent = 'self', instanceId, headers, waitUpTo, ...rest } = init;
   const url = shellUrl();
   const identity = shellIdentity(path, rest.method ?? 'GET', intent, instanceId, { plainHttp: true });
+  const dispatcher = waitUpTo && waitUpTo > 0 ? await longCallDispatcher(waitUpTo) : null;
   return fetch(`${url}${path}`, {
     ...rest,
     headers: { ...(headers as Record<string, string> | undefined), ...identity.headers },
     ...(identity.credentialed ? { redirect: 'error' as const } : {}),
-  });
+    // undici's extension of RequestInit (Node's fetch): this call's own connection limits.
+    ...(dispatcher ? { dispatcher } : {}),
+  } as RequestInit);
 }

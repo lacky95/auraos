@@ -138,10 +138,11 @@ export async function withdrawApproval(id: string): Promise<boolean> {
 }
 
 /** POST JSON and read the JSON answer whatever the status (202 needs-approval, 4xx errors). */
-export async function postJson<T>(path: string, body: unknown, opts: { approvalId?: string } = {}): Promise<T> {
+export async function postJson<T>(path: string, body: unknown, opts: { approvalId?: string; waitUpTo?: number } = {}): Promise<T> {
   const res = await shellFetch(path, {
     method: 'POST',
     intent: 'self',
+    ...(opts.waitUpTo ? { waitUpTo: opts.waitUpTo } : {}),
     headers: { 'Content-Type': 'application/json', ...(opts.approvalId ? { [APPROVAL_HEADER]: opts.approvalId } : {}) },
     body: JSON.stringify(body),
   });
