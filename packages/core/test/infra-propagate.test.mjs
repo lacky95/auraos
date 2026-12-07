@@ -576,6 +576,8 @@ test('IC-5 builder: provisionAppArgs carries the render mount and the proxy env 
   assert.ok(argv.includes(`type=volume,source=aura_aura-app-data,target=/etc/aura/infra,volume-subpath=${view.subpath},readonly`));
   for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy', 'NO_PROXY', 'no_proxy']) assert.ok(argv.some((a) => a.startsWith(`${k}=`)), k);
   assert.ok(argv.includes('HTTPS_PROXY=http://proxy.corp.example:3128'), 'the proxy without its credential');
+  assert.ok(argv.includes('NPM_CONFIG_USERCONFIG=/etc/aura/infra/npmrc'), 'pnpm 11+ reads the render npmrc only as its user config');
+  assert.ok(!plain.some((a) => a.startsWith('NPM_CONFIG_')));
   noCanary(argv.join(' '), 'the builder argv');
   assert.ok(!argv.some((a) => /@proxy|\/run\/aura-infra-secret|_authToken|_auth=/.test(a)), 'no secret mount or credential env (O4)');
   // The builder's own HOME and caches win over the render's env (later -e).
