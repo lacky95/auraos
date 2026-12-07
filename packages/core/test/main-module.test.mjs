@@ -55,9 +55,11 @@ test('entry scripts run main() when started through a symlinked /workspace', () 
 
 test('no entry script compares import.meta.url with process.argv[1] itself (os/main-module.mjs is the one check)', () => {
   const files = (dir) => readdirSync(join(ROOT, dir), { recursive: true }).filter((p) => /\.m?js$/.test(p) && !p.includes('node_modules')).map((p) => join(dir, p));
+  // os/pnpm/install.mjs (D94-PNPM) is bound alone into the Docker build (/run/aura-pnpm, never a symlink): it cannot import the helper.
+  const ALONE = new Set(['os/main-module.mjs', 'os/pnpm/install.mjs']);
   const bad = [];
   for (const f of [...files('os'), ...files('tools')]) {
-    if (f === 'os/main-module.mjs') continue;
+    if (ALONE.has(f)) continue;
     const s = readFileSync(join(ROOT, f), 'utf8');
     if (/process\.argv\[1\][^\n;]*import\.meta\.url|import\.meta\.url[^\n;]*process\.argv\[1\]/.test(s)) bad.push(f);
   }
