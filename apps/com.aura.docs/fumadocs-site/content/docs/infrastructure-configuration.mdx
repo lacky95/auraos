@@ -94,6 +94,30 @@ over the system gitconfig, a venv's `pip.conf` over the system one.
 **Credentials never reach an app** in the alpha (security option `infra-credential-grants` is
 reserved for the beta). An app behind an authenticating proxy has no proxy access until then.
 
+### The config digest (infraDigest)
+
+Every release records the infrastructure config it was built with as one digest, `infraDigest`
+in `release.json`. The same function computes it everywhere: `install.sh --config`, the release
+builder, updates, `aura admin infra show` ("config …") and the activation approval.
+
+- **It covers the configuration:** every field (endpoints, proxies, mirrors, no-proxy lists,
+  policies, which credential reference serves which use) and the bytes of the CA and client
+  certificates the config imports.
+- **One normalisation only:** a credential reference `bootstrap:<name>` counts the same as
+  `system:INFRA_<NAME>`, the reference the first boot imports it as. Two different bootstrap names
+  that would import as the same key are refused.
+- **It does not cover the render:** the CA bundle merged with the system's public roots, the
+  internal no-proxy names or the adapter files. Credential values are never part of it.
+
+A release activates only when its `infraDigest` is the digest of the stored config. After
+`aura admin infra apply`, a release built with the old config is refused
+(`infra-config-changed`); build it again. An unreadable stored config also refuses
+(`infra-config-unreadable`).
+
+The render keeps its own checks: `generated/<digest>` names its content and a changed file is
+caught. The CA files are checked when the config is staged, and
+release verification (signature, tree digest) is unchanged.
+
 ## Security options
 
 The switches are [security options](/docs/security-options), changed with your password

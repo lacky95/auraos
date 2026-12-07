@@ -146,7 +146,11 @@ export interface ReleaseManifest {
   images: { shell: string; base: string; target: string };
   node: { required: string | null; base: string; shell: string };
   lockfileHash: string | null;
-  /** The D94 render digest of the build inputs, or null without an infrastructure config. */
+  /**
+   * THE D94 infraDigest (os/infra/config.mjs configDigest, owner decision 2026-12-08 option (a)): the
+   * canonical digest of the infrastructure config the build used (refs normalised, `bootstrap:X` ≡
+   * `system:INFRA_X`; not the render, not the CA bundle), or null without one.
+   */
   infraDigest: string | null;
   auraContract: number | null;
   ari: number | null;
@@ -243,7 +247,9 @@ export interface BuildInputs {
 /**
  * The payload of the approval `system.release.activate`: recomputed from the built release and
  * compared before the switch; any difference refuses. `infraDigest` binds the D94 config the build
- * used, so a changed infrastructure config cannot ride an old approval.
+ * used (THE canonical config digest), and activation refuses a release whose infraDigest is not the
+ * digest of the stored config (`infra-config-changed`, os/release/activate.mjs infraCheck), so a
+ * changed infrastructure config cannot ride an old approval.
  */
 export interface ReleaseActivationBinding {
   releaseId: string;

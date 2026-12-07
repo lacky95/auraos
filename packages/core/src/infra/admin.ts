@@ -116,7 +116,7 @@ export async function validateInfra(sub: InfraSubmission, o: { dataDir?: string 
   const osi = await loadOsInfra();
   const staged = await stageSubmission(sub);
   const cur = osi.store.readStore(osi.store.infraDir(dataRootOf(o.dataDir)));
-  return { ok: true, configDigest: staged.digest, warnings: staged.warnings, diff: infraDiff(cur?.text ?? '', staged.text), changed: cur?.digest !== staged.digest };
+  return { ok: true, configDigest: staged.digest, warnings: staged.warnings, diff: infraDiff(cur?.text ?? '', staged.text), changed: cur?.digest !== staged.digest || cur?.text !== staged.text };
 }
 
 export interface InfraApplyResult {
@@ -141,7 +141,8 @@ export async function applyInfra(sub: InfraSubmission, o: { dataDir?: string } =
   const dir = osi.store.infraDir(dataDir);
   const cur = osi.store.readStore(dir);
   const diff = infraDiff(cur?.text ?? '', staged.text);
-  const changed = cur?.digest !== staged.digest;
+  // The digest normalises credential refs (bootstrap:X ≡ system:INFRA_X): a text change still writes.
+  const changed = cur?.digest !== staged.digest || cur?.text !== staged.text;
   if (changed) osi.store.writeStore(dir, staged);
   const r = osi.render.applyGenerated(dir) as { digest: string | null; changed: boolean };
   const st = reloadInfrastructure();

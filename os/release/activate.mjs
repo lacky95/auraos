@@ -34,7 +34,7 @@
 //   activate.mjs hold-lock --data D --job J [--by B]   prints {"ok":true} once held, then holds until SIGTERM
 //   activate.mjs verify   --data D --id R [--trusted T] [--mirror-check]
 //   activate.mjs preflight --data D --id R [--trusted T] [--channel signed|main] [--confirm-insecure ADVISORIES]
-//   activate.mjs activation-check --data D --to R [--confirm-insecure ADVISORIES]
+//   activate.mjs activation-check --data D --to R [--confirm-insecure ADVISORIES]   D71 + the D94 infraCheck
 //   activate.mjs rollback-check --data D [--confirm-insecure ADVISORIES]
 //   activate.mjs snapshot --data D --to R --job J
 //   activate.mjs switch   --data D --to R --job J [--snapshot S]
@@ -55,6 +55,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, parseArgs, readTagRelease, verifyMeta,
 } from '../release-verify.mjs';
+import { infraDigest } from '../infra/propagate.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
@@ -239,6 +240,9 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
     if (meta?.minFrom && cur?.version && compareSemver(cur.version, meta.minFrom) < 0) {
       blockers.push({ code: 'min-from', message: `release ${record.version} updates only from ${meta.minFrom} or later (running ${cur.version}); update to an intermediate release first` });
     }
+    // D94 infraDigest (option (a)): the release was built with the config that is stored now.
+    const infra = infraCheck(dataRoot, record);
+    if (infra) blockers.push(infra);
     // D71 on every activation path (8.SR M-B): an older release is a rollback for the security rule.
     security = activationSecurity(dataRoot, { to: id, confirmInsecure });
     if (security.critical) blockers.push({ code: 'downgrade-past-critical-fix', message: security.reason, advisories: security.advisories });
@@ -251,6 +255,27 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
     }
   }
   return { blockers, warnings, record, meta, security, binding: record ? bindingOf(record) : null };
+}
+
+/**
+ * D94 infraDigest (owner decision 2026-12-08, option (a)): a release activates only when the
+ * infraDigest it was built with (release.json, and so its approval binding) is THE digest of the
+ * stored infrastructure config (os/infra/config.mjs configDigest via propagate.mjs infraDigest;
+ * null = no config on both sides). Anything else refuses, fail closed: `infra-config-changed`
+ * (the config changed since the build, or the release predates it) or `infra-config-unreadable`.
+ * Returns the blocker, or null. Release verification (treeDigest, signature) is separate (verify).
+ */
+export function infraCheck(dataRoot, record) {
+  let stored;
+  try { stored = infraDigest(dataRoot); } catch (e) {
+    return { code: 'infra-config-unreadable', message: `the stored infrastructure config can't be checked against release ${record?.id}: ${e.message}` };
+  }
+  const built = record?.infraDigest ?? null;
+  if (built === stored) return null;
+  return {
+    code: 'infra-config-changed',
+    message: `release ${record?.id} was built with infrastructure config ${built ?? '(none)'}, but the stored config is ${stored ?? '(none)'}: build the release again with the current config`,
+  };
 }
 
 /** The payload of the approval `system.release.activate` (core release/types.ts ReleaseActivationBinding). */
@@ -638,8 +663,12 @@ export async function main(argv = process.argv.slice(2)) {
       case 'activation-check': {
         // The detached updater's release mode re-checks D71 on the trusted side (8.SR M-B).
         const s = activationSecurity(data, { to: str(a.to), confirmInsecure: str(a['confirm-insecure']) });
-        out({ ok: s.allowed, to: str(a.to), ...s });
-        return s.allowed ? 0 : 3;
+        if (!s.allowed) { out({ ok: false, to: str(a.to), ...s }); return 3; }
+        // D94 infraDigest, re-checked on the trusted side too (the config may change between the approval and the switch).
+        const infra = infraCheck(data, readRelease(data, str(a.to)) ?? { id: str(a.to), infraDigest: null });
+        if (infra) { out({ ok: false, to: str(a.to), ...s, allowed: false, code: infra.code, reason: infra.message }); return 3; }
+        out({ ok: true, to: str(a.to), ...s });
+        return 0;
       }
       case 'rollback-check': {
         const t = rollbackTarget(data);

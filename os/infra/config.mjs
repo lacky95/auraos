@@ -539,9 +539,67 @@ export function canonicalJson(v) {
   return JSON.stringify(v);
 }
 
-/** The digest of a config and the public material it imports (CA and client certificate PEMs). */
+/**
+ * The System Context key a `bootstrap:<name>` credential is imported as (`system:INFRA_<NAME>`).
+ * = core infra/credentials.ts systemKeyFor (the first-boot import); a test keeps the two equal.
+ */
+export function systemKeyFor(name) {
+  return `INFRA_${String(name).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
+}
+
+/**
+ * The config with every credential ref in its imported form (D94 infraDigest, owner decision
+ * 2026-12-08 option (a)): `bootstrap:<name>` becomes `system:INFRA_<NAME>`, exactly what the
+ * first-boot import (core importBootstrapCredentials) rewrites it to; `system:` refs stay as they
+ * are. Nothing else changes. Two DIFFERENT bootstrap names that would import as the same key
+ * (`bootstrap:a-b` and `bootstrap:a.b`) are distinct credentials: refused (`invalid-config`),
+ * never digested as one.
+ */
+export function canonicalRefs(cfg) {
+  const byKey = new Map();
+  const errors = [];
+  const walk = (v, path) => {
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`));
+    if (!v || typeof v !== 'object') return v;
+    if (Object.keys(v).length === 1 && typeof v.ref === 'string') {
+      const m = /^bootstrap:(.+)$/.exec(v.ref);
+      if (!m) return { ref: v.ref };
+      const key = systemKeyFor(m[1]);
+      const seen = byKey.get(key);
+      if (seen && seen.name !== m[1]) errors.push({ path, message: `bootstrap:${m[1]} and bootstrap:${seen.name} (${seen.path}) both import as system:${key}: give one another name` });
+      else byKey.set(key, { name: m[1], path });
+      return { ref: `system:${key}` };
+    }
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = walk(v[k], path ? `${path}.${k}` : k);
+    return o;
+  };
+  const out = walk(cfg, '');
+  if (errors.length) throw new InfraConfigError(errors);
+  return out;
+}
+
+/**
+ * THE infrastructure digest (`infraDigest`, D94; owner decision 2026-12-08, option (a)): one
+ * canonical digest of the infrastructure CONFIGURATION, the same function on every path
+ * (install.sh's staging and first build, the release builder, the updater's build inputs, the
+ * stored config, release.json and the `system.release.activate` binding, which activation compares
+ * with the digest of the stored config).
+ *
+ *   covered      every config field (endpoints, proxies, mirrors, no-proxy lists, policies, which
+ *                credential ref serves which use) in sorted-key JSON, and the public material the
+ *                config imports (its CA and client certificate PEMs under trust/, by path and bytes)
+ *   normalised   only credential refs: `bootstrap:<name>` ≡ `system:INFRA_<NAME>` (canonicalRefs),
+ *                because the first boot imports the one into the other and nothing else changes
+ *   not covered  the rendered output (generated/<render digest>: ca-bundle.pem merged with the
+ *                system bundle, the internal no-proxy names, adapter files) and credential VALUES
+ *
+ * Separately enforced, unchanged: the render digest (generated/<digest> names its content,
+ * render.mjs verifyRendered, D117 OD3), the CA PEM checks at staging (checkCertificatePem), the
+ * credentials' host binding, and release verification (signature, metaDigest, treeDigest).
+ */
 export function configDigest(cfg, files = {}) {
-  const h = createHash('sha256').update(canonicalJson(cfg));
+  const h = createHash('sha256').update(canonicalJson(canonicalRefs(cfg)));
   for (const k of Object.keys(files).sort()) h.update(`\0${k}\0`).update(files[k]);
   return `sha256:${h.digest('hex')}`;
 }

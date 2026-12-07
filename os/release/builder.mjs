@@ -207,11 +207,14 @@ export function infraInputs(x) {
  * resolver here such a config is refused (`infra-credential-unresolved`), never built without them.
  */
 export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
-  const digest = infraPropagation.renderDigest(dataRoot);
+  // `digest` is THE infraDigest (os/infra/config.mjs configDigest: the stored config, refs
+  // normalised, not the render); the render digest only locates the rendered dir.
+  const digest = infraPropagation.infraDigest(dataRoot);
+  const rendered0 = infraPropagation.renderDigest(dataRoot);
   const env = infraPropagation.infraExecEnv('release-build', { dataDir: dataRoot });
   const s = await infraPropagation.buildSecrets({ jobDir, dataDir: dataRoot, ...(resolve ? { resolve } : {}) });
-  if (!digest) return { inputs: infraInputs({ digest, env: { ...env }, secrets: { ...s.secrets } }), dispose: s.dispose };
-  const rendered = join(dataRoot, 'aura/infra/generated', digest.slice('sha256:'.length));
+  if (!rendered0) return { inputs: infraInputs({ digest, env: { ...env }, secrets: { ...s.secrets } }), dispose: s.dispose };
+  const rendered = join(dataRoot, 'aura/infra/generated', rendered0.slice('sha256:'.length));
   const text = (f) => { try { return readFileSync(join(rendered, f), 'utf8'); } catch { return ''; } };
   const docker = text('oci/mirrors').split('\n').map((l) => l.split('\t')).find(([k]) => k === 'docker.io')?.[1];
   return {

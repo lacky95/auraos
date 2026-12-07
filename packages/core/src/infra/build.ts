@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import type { BuildInfraInputs } from './types.js';
 import { INFRA_DIR } from './types.js';
-import { buildSecrets, dataRootOf, infraExecEnv, readInfraManifest, renderedSubpath } from './propagate.js';
+import { buildSecrets, dataRootOf, infraExecEnv, InfraPropagationError, readInfraManifest, renderedSubpath } from './propagate.js';
+import { loadOsInfra } from './osInfra.js';
 import type { InfraCredential } from './credentials.js';
 
 export const INFRA_RUN_DIR = `${INFRA_DIR}/run`;
@@ -36,8 +37,13 @@ export async function releaseBuildInfra(o: {
     const docker = (() => {
       try { return readFileSync(join(rendered, 'oci', 'mirrors'), 'utf8').split('\n').map((l) => l.split('\t')).find(([k]) => k === 'docker.io')?.[1] ?? null; } catch { return null; }
     })();
+    // THE infraDigest (os/infra/config.mjs configDigest: the stored config, refs normalised),
+    // never the render digest `m.digest` (owner decision 2026-12-08, option (a)).
+    const osi = await loadOsInfra();
+    const store = osi.store.readStore(osi.store.infraDir(root)) as { digest: string } | null;
+    if (!store) throw new InfraPropagationError('a rendered infrastructure config exists without its config.yaml');
     const inputs: BuildInfraInputs = {
-      digest: m.digest,
+      digest: store.digest,
       buildArgs: docker ? { DOCKER_IO_REGISTRY: docker.replace(/\/+$/, '') } : {},
       env: { ...infraExecEnv('release-build', o.dataDir ? { dataDir: o.dataDir } : {}) },
       secrets: s.secrets,
