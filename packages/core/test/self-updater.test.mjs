@@ -96,4 +96,11 @@ test('SELinux: the socket-holding updater and release builder run with label=dis
   const src = readFileSync(new URL('../src/updater/SelfUpdater.ts', import.meta.url), 'utf8');
   assert.equal((src.match(/\.\.\.SOCKET_HOLDER_ARGS/g) ?? []).length, 1, 'launch() uses it once');
   assert.doesNotMatch(src.replace(/SOCKET_HOLDER_ARGS[^\n]*\n/, ''), /'-v', '\/var\/run\/docker\.sock:\/var\/run\/docker\.sock'/, 'no other socket bind without it');
+  // The release script's Developer -> Normal release-ctl (a throwaway socket holder) is unlabelled too (F9); every
+  // `docker run` in the source that binds the socket carries label=disable.
+  const runs = src.split('\n').filter((l) => /docker run /.test(l) && /docker\.sock:\/var\/run\/docker\.sock/.test(l));
+  assert.ok(runs.length >= 1, 'the Developer -> Normal release-ctl run');
+  for (const line of runs) {
+    assert.match(line, /docker run --rm --security-opt label=disable /, line);
+  }
 });

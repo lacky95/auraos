@@ -1618,14 +1618,15 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # release, then a plain start when the image is the same (release-entry.sh
 # reads the pointer), else "up" (a recreate from the release's own compose file).
 # Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
-# image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
+# image runs it in a throwaway container with the data volume and the socket (stream L's recovery form). It holds the
+# socket: unlabelled on a labelling SELinux host, as install.sh's release-ctl (ADR-selinux F9).
 # The first Normal start has no compose.env yet: release-ctl.sh refuses a fresh install that names no port binding
 # (D117.6, never all interfaces by default), so the switch hands it the checkout's recorded deployment decisions
 # (DEPLOY_BIND / DEPLOY_PROOT, read before anything changes).
 DEPLOY_BIND="" DEPLOY_PROOT=""
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
-    docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
+    docker run --rm --security-opt label=disable -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
       -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" -e AURA_BIND="$DEPLOY_BIND" -e AURA_PROOT_HOST="$DEPLOY_PROOT" \
       "$TO_IMAGE" /os/release-ctl.sh "$@"
   elif [ "$MODE" = "to-normal" ]; then
