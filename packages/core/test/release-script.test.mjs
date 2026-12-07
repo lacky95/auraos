@@ -53,6 +53,8 @@ node -e '
   const now=new Date().toISOString();
   const held=fs.existsSync(data+"/aura/boot/writes-held");
   let st={v:1,startedAt:now,kernelReadyAt:now,acceptingWrites:!held,services:{"io.e2e.svc":{state:"resumed",readyAt:now}},kv:{version:"8.1.3"}};
+  // D80 Option A: a release kernel reports its Developer-layout survivors check (DEV_SURVIVORS: its state).
+  if (cur!=="developer") { const ds=process.env.DEV_SURVIVORS||"safe"; st.developerSurvivors={v:1,state:ds,restarted:[{from:"com.aura.notepad",to:"com.aura.notepad-2",appId:"com.aura.notepad"}],stopped:[],failed:ds==="safe"?[]:[{instanceId:"com.aura.counter-3",appId:"com.aura.counter",error:"the restart failed: boom",running:ds==="unsafe"}],...(ds==="safe"?{}:{error:{error:"mode-switch-"+ds,message:"not complete",hint:"aura restart inst com.aura.counter-3"}})}; if (ds==="absent") delete st.developerSurvivors; }
   if (fail && cur===fail) { fs.writeFileSync(data+"/kv/dump.rdb","REDIS0011 with B marker"); st={...st,kernelReadyAt:null,error:"migration threw"}; }
   fs.mkdirSync(data+"/aura/boot",{recursive:true}); fs.writeFileSync(data+"/aura/boot/status.json", JSON.stringify(st));
 ' "${data}" "\${FAIL_RELEASE:-}"`);
@@ -63,6 +65,8 @@ case "$*" in
   *"exec aura-shell aura admin security"*) if [ -n "\${STUB_ACCESS:-}" ]; then printf %s "$STUB_ACCESS"; else printf %s '[{"id":"access-enforce","value":"enforce","effectiveSource":"default"}]'; fi ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
+  "ps -q") [ -n "\${STUB_LEFT:-}" ] && echo c1 ;;
+  *"inspect -f {{.Name}}"*) [ -n "\${STUB_LEFT:-}" ] && printf '%s\\n' "$STUB_LEFT" ;;
   stop*)  echo stopped > $STATE ;;
   start*) ${dir}/boot ;;
   rm*) echo removed > $STATE ;;
@@ -252,6 +256,59 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
   assert.equal(A.readWritesHeld(data), null);
   assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
+});
+
+// ── D80 Option A (owner decision 2026-12-07): the switch reports success only in a verified safe state ──
+function toNormal(env = {}) {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = tmp('aura-relscript-ws-');
+  return { data, ws, r: run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } }) };
+}
+
+test('D80 to-normal: the mounts step is done only when the kernel says safe and no container binds the checkout', () => {
+  const { r, ws } = toNormal();
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.step('mounts').status, 'done');
+  assert.match(r.step('mounts').detail, /^safe restarted 1, stopped 0/);
+  assert.match(r.step('mounts').detail, new RegExp(`no container binds ${ws}`));
+  assert.match(r.dockerLog, /^ps -q$/m, 'the containers themselves are inspected');
+});
+
+for (const [state, why] of [['unsafe', /mode-switch|not complete/], ['incomplete', /not complete/], ['unknown', /unknown|not complete/], ['absent', /reported no Developer-layout check/]]) {
+  test(`D80 to-normal: a kernel report "${state}" is no success: rolled back to the Developer layout with its data`, () => {
+    const { r, data } = toNormal({ DEV_SURVIVORS: state });
+    assert.equal(r.status, 1);
+    assert.equal(r.job.phase, 'rolled-back', r.log);
+    assert.equal(r.step('mounts').status, 'failed');
+    assert.match(r.step('mounts').detail, why);
+    assert.equal(r.step('health').status, 'done', 'the kernel was healthy: the mounts gate refused');
+    assert.notEqual(r.step('accept').status, 'done', 'writes never accepted');
+    assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+    assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 developer', 'the data snapshot is back');
+  });
+}
+
+test('D80 to-normal: a container that still binds the checkout fails the switch, whatever the kernel says', () => {
+  const ws0 = '/srv/auraos-checkout';
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const left = `/aura-p-com.aura.counter-2 volume:/v:/data:true bind:${ws0}/apps/com.aura.counter:/workspace/apps/com.aura.counter:true`;
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, STUB_LEFT: left }, extra: { workDir: ws0, headCommit: 'h'.repeat(40) } });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('mounts').status, 'failed');
+  assert.match(r.step('mounts').detail, /still binding the checkout: \/aura-p-com\.aura\.counter-2/);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+});
+
+test('D80: a release activation skips the mounts step (no Developer layout involved)', () => {
+  const r = run(setup());
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.step('mounts').status, 'skipped');
 });
 
 test('to-normal fails before accepting writes: back to the Developer layout with its data; the pointer kept aside', () => {

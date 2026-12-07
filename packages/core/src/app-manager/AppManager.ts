@@ -285,6 +285,9 @@ export class AppManager {
     await this.lifecycle.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
     await this.lifecycle.migrateContext();
+    // D80 Option A: after every migration (a start resolves like any start), before the respawn (which skips the
+    // survivors replaced here): in the Normal layout no workload keeps a Developer-layout mount.
+    await this.lifecycle.replaceDeveloperSurvivors();
     // 5b RS (D73, D77): after the D75 migration and the Context migration, so a respawn resolves like any start.
     this.lifecycle.respawnFromRecord(respawn);
     this.supervisor.startReconciler();

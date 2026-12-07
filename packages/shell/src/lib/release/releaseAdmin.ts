@@ -378,7 +378,8 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
  * if it is not healthy. Never automatic (owner answer d: live stays Developer): the password, every time.
  * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
  */
-export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server'): Promise<Response> {
+/** `restartNotice` (D80 Option A): what the switch restarts, listed in the confirmation (lib/modeSwitchNotice.ts). */
+export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server', restartNotice: string[] = []): Promise<Response> {
   if (deps.trustedTree()) return json({ ok: false, error: 'already-normal', message: 'This install already runs from a release (the Normal layout).' }, 409);
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
@@ -391,6 +392,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
       `Builds ${tree.head.slice(0, 12)} (the clean checkout) as the first locked release, then restarts AuraOS from it: no /workspace bind, system code read-only.`,
       'Your data, users and apps stay. Changes are held until the release is healthy; if it does not come up, AuraOS goes back to the Developer layout with its data.',
       'Going back to Developer Mode later is a host command (docker compose up of the checkout).',
+      ...restartNotice,
     ],
     highRisk: [{ item: 'Developer Mode ends: /workspace is no longer what runs', why: 'the Normal layout runs the locked release only (D1, D4)', added: true }],
   });
@@ -401,7 +403,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   const res = await deps.plannedRestart({ mode: 'to-normal', composition, ...(infra ? { infra } : {}) });
   if (!res.ok && infra) rmSync(infra.dir, { recursive: true, force: true });
   await deps.audit(actor, 'system-mode.convert', { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { head: tree.head, composition, ...(res.ok ? {} : { reason: res.error }) } });
-  return res.ok ? json({ ok: true, job: res.job, head: tree.head }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
+  return res.ok ? json({ ok: true, job: res.job, head: tree.head, restartNotice }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
 }
 
 // ── the boot report ─────────────────────────────────────────────────────────

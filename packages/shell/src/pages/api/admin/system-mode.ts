@@ -10,6 +10,7 @@ import {
 import { accessMode } from '../../../../server/access-mode.mjs';
 import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
 import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
+import { enableNotice, readRestartScope, switchBackNotice } from '../../../lib/modeSwitchNotice.ts';
 
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
@@ -18,6 +19,8 @@ import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
  *                     (accessEnforce: the access mode this shell runs with, server/access-mode.mjs, for
  *                     `aura status`'s warning; changed with `aura admin security set access-enforce`)
  *   GET ?tree=1     → + { tree }: what differs between /workspace and the release
+ *   GET ?scope=1    → + { restartScope, notices: { enable, switchBack, convert } } (D80 Option A): what a switch
+ *                     back to Normal mode restarts, from the running workloads' real mounts (Developer layout only)
  *   PUT { mode: 'developer' }
  *        → the owner confirms with the password (`fresh`): in the shell's
  *          dialog (Settings → System, or `aura mode developer` from the System
@@ -92,8 +95,18 @@ async function weakenedSecurityOptions(): Promise<string[] | null> {
   } catch { return null; }
 }
 
+/** D80 Option A: the restart scope of the switch back and its notices (the Developer layout only). */
+async function scopeView(): Promise<Record<string, unknown>> {
+  const scope = await readRestartScope(() => core.getAppManager());
+  return {
+    restartScope: scope,
+    notices: { enable: enableNotice(scope), switchBack: switchBackNotice(scope, false), convert: switchBackNotice(scope, true) },
+  };
+}
+
 export const GET: APIRoute = async ({ url }) => json({
   ...systemModeState(),
+  ...(url.searchParams.get('scope') === '1' && !systemModeState().release ? await scopeView() : {}),
   workspaceMounts: workspaceMounts(),
   accessEnforce: accessMode(),
   // D117.2: why Context is refused, if it is (never the key); `aura status` warns.
@@ -133,6 +146,8 @@ export const PUT: APIRoute = async (ctx) => {
         ...core.DEVELOPER_MODE_RELAXATIONS.map((r) => `- ${r.what}`),
         `Unchanged: ${core.DEVELOPER_MODE_KEEPS.join('; ')}.`,
         'The desktop shows a Developer mode indicator until you turn it off.',
+        // D80 Option A: what returning to Normal mode will restart, from the real state.
+        ...enableNotice(await readRestartScope(() => core.getAppManager())),
       ],
       confirmed: { where: 'Turn Developer Mode on in Settings → System (your password confirms it), or on the host: docker exec -it aura-shell aura mode developer' },
     });
@@ -158,7 +173,9 @@ export const PUT: APIRoute = async (ctx) => {
   if (body.convert === true) {
     if (cleanup) return json({ error: 'convert-needs-clean-tree', message: 'Clean up first (aura mode normal --move-to-branch), then convert.' }, 400);
     const { liveReleaseDeps, postConvert } = await import('../../../lib/release/releaseAdmin.ts');
-    return postConvert(ctx, liveReleaseDeps(), tree, compositionOf(process.env));
+    // D80 Option A: the confirmation lists what the switch restarts (the real state, now).
+    const notice = switchBackNotice(await readRestartScope(() => core.getAppManager()), true);
+    return postConvert(ctx, liveReleaseDeps(), tree, compositionOf(process.env), notice);
   }
   const actor = await ownerAction(ctx, {
     action: 'admin.change', level: cleanup ? 'fresh' : 'session',
@@ -171,6 +188,8 @@ export const PUT: APIRoute = async (ctx) => {
       ] : []),
       'Detaches every writable /workspace mount (aura mount workspace).',
       'Normal mode is recorded and shown; this install keeps running from its /workspace checkout (the locked release is the Normal layout, a separate install).',
+      // D80 Option A: the actual restart scope (none here; the enforced switch's, for the record).
+      ...switchBackNotice(await readRestartScope(() => core.getAppManager()), false),
     ],
   });
   if (actor instanceof Response) return actor;

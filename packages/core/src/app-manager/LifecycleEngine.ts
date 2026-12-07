@@ -49,6 +49,10 @@ import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
+import { runningRelease } from '../runtimes/index.js';
+import { replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
+import type { DeveloperSurvivorReport, ModeSwitchScope } from './lifecycle-types.js';
+import type { RuntimeSurvivor } from '../runtimes/ari.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, isRuntimePolicyFailedClosed, runtimeSettingsRevision } from '../runtimes/index.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/index.js';
 import { defaultRedis } from '@aura/kv-store';
@@ -372,6 +376,11 @@ export class LifecycleEngine {
   adoptionPending = false;
   /** The adoption retry under way (one at a time: the reconciler's and a spawn's share it). */
   private adoptionRetry: Promise<void> | null = null;
+  /** D80 Option A: survivors adopted with Developer-layout mounts in the Normal layout (replaced by `replaceDeveloperSurvivors`). */
+  private readonly developerSurvivors = new Map<string, DeveloperSurvivor>();
+  private developerReport: DeveloperSurvivorReport | null = null;
+  /** D80 Option A: the shell runs from a release (the Normal layout); a seam for tests. */
+  releaseLayout: () => boolean = () => runningRelease() !== null;
   /** Last known sidecars per backend, refreshed by `syncSidecars` (reconciler cadence). */
   private sidecars: Array<{ module: RuntimeModule; info: SidecarInfo }> = [];
   /** Consecutive syncs each sidecar's parent was absent — see selectOrphanSidecars. */
@@ -770,7 +779,9 @@ export class LifecycleEngine {
   }
 
   /** Started again through the normal resolve, one after another, in the background; failures fail closed (logged). */
-  respawnFromRecord(entries: readonly RespawnEntry[]): void {
+  respawnFromRecord(record: readonly RespawnEntry[]): void {
+    // D80 Option A: a survivor replaced at boot (replaceDeveloperSurvivors) has its new instance already.
+    const entries = record.filter((e) => !this.respawns.has(e.formerInstanceId));
     const settle = new Map<string, (id: string | null) => void>();
     for (const e of entries) this.respawns.set(e.formerInstanceId, new Promise((r) => settle.set(e.formerInstanceId, r)));
     this.respawnArmed = true;
@@ -819,6 +830,86 @@ export class LifecycleEngine {
       if (this.instances.has(e.formerInstanceId) && !this.respawnStarted.has(e.formerInstanceId)) return null; // re-adopted
     }
     return this.start(e.appId, e.owner ? { userId: e.owner } : {});
+  }
+
+  // ─── D80 Option A: leaving the Developer layout (developerSurvivors.ts) ──
+
+  /**
+   * Boot step (after the migrations, before the respawn): in the Normal layout, every survivor that carries a
+   * Developer-layout mount is restarted through the lifecycle (stop with reason `restart`, then a start with the
+   * release mounts), and the result is verified against the runtimes' lists. Null in the Developer layout.
+   */
+  async replaceDeveloperSurvivors(): Promise<DeveloperSurvivorReport | null> {
+    if (!this.releaseLayout()) return null;
+    const release = runningRelease()?.id ?? null;
+    if (this.adoptionPending) {
+      this.developerReport = {
+        v: 1, at: new Date().toISOString(), release, state: 'unknown', restarted: [], stopped: [], failed: [],
+        error: {
+          error: 'mode-switch-unverified', category: 'unavailable',
+          message: 'The switch to Normal mode is not verified: the surviving workloads could not be listed at boot.',
+          hint: 'Check the container runtime (aura status), then restart AuraOS (aura restart os); the switch is verified again at boot.',
+        },
+      };
+      return this.developerReport;
+    }
+    const todo = [...this.developerSurvivors.values()];
+    this.developerSurvivors.clear();
+    for (const s of todo) {
+      // The desktop restore and the respawn record map the old instance to its replacement (as a respawn).
+      let settle!: (id: string | null) => void;
+      this.respawns.set(s.instanceId, new Promise((r) => { settle = r; }));
+      this.d80Settle.set(s.instanceId, settle);
+    }
+    const report = await replaceDevSurvivors(todo, {
+      stop: (id) => this.stop(id, { reason: 'restart' }),
+      forceKill: (id) => this.forceKill(id),
+      start: (appId, owner) => this.start(appId, owner ? { userId: owner } : {}),
+      manifest: (appId) => this.registry.getById(appId),
+      isEnabled: (appId) => this.isEnabled(appId),
+      listAll: () => this.listAllSurvivors(),
+      replaced: (from, to, appId) => {
+        this.d80Settle.get(from)?.(to);
+        this.d80Settle.delete(from);
+        if (to) {
+          this.respawnStarted.add(to);
+          OsEventBus.emit('app:respawned', { from, to, appId });
+        }
+      },
+    }, release);
+    // A later pass (adoption retried) adds to the first report; the state is the latest verification's.
+    const prev = this.developerReport;
+    this.developerReport = prev ? {
+      ...report, restarted: [...prev.restarted, ...report.restarted], stopped: [...prev.stopped, ...report.stopped],
+    } : report;
+    return this.developerReport;
+  }
+  private readonly d80Settle = new Map<string, (id: string | null) => void>();
+
+  developerSurvivorReport(): DeveloperSurvivorReport | null { return this.developerReport; }
+
+  /** What a switch Developer -> Normal restarts, from the running workloads' real mounts (the notices, D80 Option A). */
+  async modeSwitchRestartScope(): Promise<ModeSwitchScope> {
+    const all = await this.listAllSurvivors();
+    return restartScope(this.instances.values(), all ? new Map(all.map((s) => [s.instanceId, s])) : null, {
+      survives: (sandbox) => {
+        const module = sandbox ? this.runtimes.get(sandbox) : undefined;
+        return module ? module.capabilities({}).survivesShellRestart : false;
+      },
+      manifest: (appId) => this.registry.getById(appId),
+      isSession: (appId) => isUserEnvironment({ appId }),
+    });
+  }
+
+  /** Every runtime's survivors as it lists them now; null when a scan failed. */
+  private async listAllSurvivors(): Promise<RuntimeSurvivor[] | null> {
+    const out: RuntimeSurvivor[] = [];
+    for (const m of this.modulesWith('adoption')) {
+      const l = await m.adoption.list().catch(() => null);
+      if (!l) return null;
+      out.push(...l);
+    }
+    return out;
   }
 
   /** Rewrite the record after a lifecycle change (coalesced; frozen during a shutdown). */
@@ -1220,6 +1311,13 @@ export class LifecycleEngine {
           continue;
         }
         console.log(`[AppManager] adopted orphan ${runtime} instance ${o.instanceId} (appId=${o.appId}, port=${o.port})`);
+        // D80 Option A: in the Normal layout a survivor that still carries a Developer mount is restarted (init).
+        if (manifest && o.developerMounts?.length && this.releaseLayout?.()) {
+          this.developerSurvivors?.set(o.instanceId, {
+            instanceId: o.instanceId, appId: o.appId, ...(inst.owner ? { owner: inst.owner } : {}),
+            inPool: inst.inPool, preview: !!o.preview, mounts: o.developerMounts,
+          });
+        }
         // A session host adopted as root (no session identity: from before the session launcher, or the deploy
         // window) keeps running its user's ordinary sessions as uid 0: never silently (the privilege review lists it).
         if (isUserEnvironment({ appId: o.appId }) && inst.uid === 0) {
@@ -1268,6 +1366,8 @@ export class LifecycleEngine {
         console.log('[AppManager] reconcile: surviving containers adopted');
         await this.reconcileSurvivors();
         await this.stopTokenlessSurvivors();
+        // D80 Option A: survivors found late are replaced as at boot (only after init ran that step once).
+        if (this.developerReport) await this.replaceDeveloperSurvivors();
         if (this.catalog.hostsReady) {
           await this.settleAdoptedSlots().catch((err) => console.warn(`[AppManager] app host slots after adoption: ${(err as Error).message}`));
         }

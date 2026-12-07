@@ -163,6 +163,7 @@ export const RELEASE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'health',   label: 'Release healthy (kernel, services, probe)' },
   { key: 'security', label: 'Access policy enforced (deployment security gate)' },
   { key: 'limits',   label: 'Resource limits kept (memory, swap, CPUs, pids)' },
+  { key: 'mounts',   label: 'No Developer mount left: affected apps restarted (Developer → Normal only, D80)' },
   { key: 'accept',   label: 'Accepting writes' },
   { key: 'rollback', label: 'Automatic rollback (only if the release failed before accepting writes)' },
   { key: 'complete', label: 'Done — process finished and acknowledged' },
@@ -1627,6 +1628,30 @@ wait_healthy() {
   done
 }
 
+# D80 Option A (owner decision 2026-12-07), Developer -> Normal only: success only in a verified safe state.
+# The kernel restarted every survivor that kept a Developer-layout mount (status.json.developerSurvivors must be
+# safe), and no running container binds the host checkout ($WS), read-only or writable: checked here on the
+# containers themselves, never on the kernel's word alone. Skipped once the pointer is set aside (the fallback
+# to the Developer layout, which binds the checkout by design).
+mounts_gate() {
+  [ "$MODE" = "to-normal" ] && [ -f "$DATA/aura/release/pointer.json" ] || return 0
+  local dev left
+  dev=$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).developerSurvivors;if(!r){process.stdout.write("missing the kernel reported no Developer-layout check");process.exit(0)}const e=r.error?": "+r.error.message+" Fix: "+r.error.hint:"";process.stdout.write(r.state+" restarted "+(r.restarted||[]).length+", stopped "+(r.stopped||[]).length+", failed "+(r.failed||[]).length+e)}catch(x){process.stdout.write("missing status.json unreadable")}' "$DATA/aura/boot/status.json" 2>>"$LOGFILE")
+  case "$dev" in
+    "safe "*) ;;
+    *) step mounts failed "$dev"; HEALTH_REASON="Developer mounts left (kernel: $dev)"; return 1 ;;
+  esac
+  left=$(for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null; done \
+    | grep -F -e " bind:$WS/" -e " bind:$WS:" | awk '{print $1}' | tr '\n' ' ')
+  if [ -n "$left" ]; then
+    step mounts failed "still binding the checkout: $left"
+    HEALTH_REASON="Developer mounts left: $left still bind the checkout $WS (restart them through the lifecycle: aura restart inst <id>)"
+    return 1
+  fi
+  step mounts done "$dev; no container binds $WS"
+  return 0
+}
+
 # The lock holder lives as long as this program (heartbeat every 30 s).
 LOCKOUT="$(dirname "$LOGFILE")/$ID.lock.out"
 release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT"; }
@@ -1662,6 +1687,7 @@ if [ "$MODE" = "to-normal" ]; then
   step build done "$TO"
 else
   step build skipped "the release is built already"
+  step mounts skipped "not a switch from the Developer layout"
 fi
 
 step verify running
@@ -1722,7 +1748,7 @@ start_shell "$TO_IMAGE" "$TO"
 step start done "$(running_image)"
 step health running
 say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
-if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate; }; then
+if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate && mounts_gate; }; then
   if [ "$MODE" = "rollback" ]; then
     step complete done "rolled back to $TO"
     say done "rolled back to $TO"
@@ -1750,7 +1776,7 @@ if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed";
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
 else
-  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
+  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts left"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
 if [ "$MODE" = "rollback" ]; then

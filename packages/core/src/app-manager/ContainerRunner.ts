@@ -31,6 +31,7 @@ import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
 import {
   resolveSystemTree, systemTreeHostPath, systemTreeMount, systemTreeNodeModules, systemTreeRel, systemTreeSlice, type SystemTree,
+  developerLayoutMounts, type DeveloperMount, type InspectedMount,
 } from '../runtimes/index.js';
 import { KEEP_RESTART_LABEL, keptAcrossRestart, type KeepSiblings } from './sidecarParking.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
@@ -1398,10 +1399,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     user?: string;
     /** A session host's session uid:gid (stream T2). */
     sessionUser?: string;
+    /** D80 Option A: the Developer-layout mounts it carries (targets only; systemTreeArgs.ts `developerLayoutMounts`). */
+    developerMounts?: DeveloperMount[];
   }> | null> {
     type DockerInspect = {
       Config: { Env: string[]; Labels?: Record<string, string>; User?: string }; State: { Pid: number };
       NetworkSettings?: { Networks?: DockerNetworks };
+      Mounts?: InspectedMount[];
     };
     // F1 (D121): only workloads labelled as this installation's instances are candidates; a name or prefix is
     // never ownership. Unset ownership: the survivors are unknown (null), nothing is adopted.
@@ -1427,7 +1431,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       return null;
     }
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
-    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
+    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string; developerMounts?: DeveloperMount[] }> = [];
     for (const name of names) {
       let inspect: DockerInspect | null = null;
       for (const timeout of [3_000, 10_000]) {
@@ -1470,6 +1474,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // A Terminal listens on its private network (D58): dial it there.
       const termNet = inspect.Config?.Labels?.[TERM_NETWORK_CONTAINER_LABEL];
       const networks = inspect.NetworkSettings?.Networks;
+      const developerMounts = developerLayoutMounts(inspect.Mounts ?? [], { dataVolume: this.appDataVolume });
       out.push({
         instanceId,
         appId,
@@ -1489,6 +1494,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         // A session host runs as root (its launcher): its session identity is the label's (stream T2).
         ...(inspect.Config?.Labels?.[SESSION_IDENTITY_LABEL] ? { user: inspect.Config.Labels[SESSION_IDENTITY_LABEL], sessionUser: inspect.Config.Labels[SESSION_IDENTITY_LABEL] }
           : inspect.Config?.User ? { user: inspect.Config.User } : {}),
+        ...(developerMounts.length ? { developerMounts } : {}),
       });
     }
     return out;

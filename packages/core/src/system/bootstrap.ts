@@ -405,6 +405,9 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
   try { await interfaces.custom.hydrate(); }
   catch (err) { console.warn(`[boot] could not hydrate custom interfaces: ${(err as Error).message}`); }
   await mgr.init();
+  // D80 Option A: the Developer-layout survivors' restart (null in the Developer layout), for the switch's gate.
+  const devReport = safe(() => mgr.lifecycle.developerSurvivorReport(), null);
+  if (devReport) st.developerSurvivors = devReport;
   if (state.opts.composition === 'desktop') console.log(`[boot] keymap actions: ${keymapRegistry.list().length}`);
   st.kernelReadyAt = now();
   if (st.acceptingWrites) st.acceptingWritesAt ??= st.kernelReadyAt;
