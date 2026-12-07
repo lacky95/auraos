@@ -19,8 +19,9 @@
 // Exit: 0 ok, 1 --check found unplanned/stale members, 2 tool error.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { blankCode, parseClassSurface } from './class-surface.mjs';
+import { isMainModule } from '../../os/main-module.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const APP_MANAGER = 'packages/core/src/app-manager/AppManager.ts';
@@ -159,4 +160,4 @@ function main() {
   process.exit(flag('check') && (map.unplanned.length || map.stale.length) ? 1 : 0);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main();
+if (isMainModule(import.meta.url)) main();

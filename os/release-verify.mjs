@@ -57,7 +57,7 @@ import { createHash, createPublicKey, verify as edVerify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, readlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from './main-module.mjs';
 
 export const META_VERSION = 1;
 export const SIG_DOMAIN = 'AURAOS-RELEASE-META-V1\n';
@@ -599,4 +599,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();

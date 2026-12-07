@@ -463,7 +463,7 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.match(r.calls, new RegExp(`docker volume create --label aura\\.system-id=${sid} .* --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data`));
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
   assert.match(r.out, /AuraOS 0\.1\.0-alpha\.1 is running \(Developer Mode, locally-modified\)/);
-  assert.match(r.out, /kept in .*credentials: this release does not import them/);
+  assert.match(r.out, /kept in .*credentials: AuraOS has not reported importing them/);
   for (const v of Object.values(CANARY)) assert.ok(!r.calls.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]));
   assert.equal(existsSync(join(r.state, 'rendered/secrets')), false, 'build secrets removed after the build');
 });
