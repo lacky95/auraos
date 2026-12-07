@@ -295,7 +295,7 @@ function parseAllowlist(text, file) {
     else if (!cur || m[1].length === 0) throw new Error(`${file}:${n}: a key outside a "- " entry`);
     cur[m[3]] = scalar(m[4], n);
   });
-  const KEYS = new Set(['line', 'check', 'file', 'match', 'id', 'reason', 'expires']);
+  const KEYS = new Set(['line', 'check', 'file', 'match', 'id', 'reason', 'expires', 'privilege']);
   for (const e of entries) {
     const where = `${file}:${e.line}`;
     for (const k of Object.keys(e)) if (!KEYS.has(k)) throw new Error(`${where}: unknown key "${k}"`);
@@ -303,6 +303,10 @@ function parseAllowlist(text, file) {
     if (!e.reason || e.reason.trim().length < 15) throw new Error(`${where}: an entry needs a "reason" (a sentence, why this is safe)`);
     if (!e.file && !e.id && !e.match) throw new Error(`${where}: an entry needs "file", "id" or "match" to say what it covers`);
     if (e.expires && !/^\d{4}-\d{2}-\d{2}$/.test(e.expires)) throw new Error(`${where}: "expires" is YYYY-MM-DD`);
+    // G2: a container-privilege row names the privilege kinds it covers, so an unnamed one on the same line still fails.
+    const kinds = e.privilege === undefined ? null : e.privilege.split(',').map((k) => k.trim());
+    if (/^patterns\/(?:container-privilege|\*)$|^\*$/.test(e.check) && !kinds) throw new Error(`${where}: a patterns/container-privilege entry needs "privilege" (${Object.keys(CONTAINER_PRIVILEGE_KINDS).join(', ')})`);
+    if (kinds) for (const k of kinds) if (!(k in CONTAINER_PRIVILEGE_KINDS)) throw new Error(`${where}: unknown privilege "${k}" (${Object.keys(CONTAINER_PRIVILEGE_KINDS).join(', ')})`);
   }
   return entries;
 }
@@ -312,7 +316,8 @@ function allowedBy(finding, entries) {
     (e.check === finding.check || (e.check.endsWith('/*') && finding.check.startsWith(e.check.slice(0, -1))))
     && (!e.file || globRe(e.file).test(finding.file ?? ''))
     && (!e.id || e.id === finding.id)
-    && (!e.match || (finding.source ?? finding.message).includes(e.match)));
+    && (!e.match || (finding.source ?? finding.message).includes(e.match))
+    && (!finding.privilege || (e.privilege ?? '').split(',').map((k) => k.trim()).includes(finding.privilege)));
 }
 
 // ── baseline: known debt that must shrink, never grow ───────────────────────
@@ -500,6 +505,18 @@ function checkDeps(ctx) {
 
 // ── 3. forbidden patterns ───────────────────────────────────────────────────
 
+// patterns/container-privilege: the privilege kinds, each with its source forms. An allowlist row for this rule names
+// the kinds it covers (`privilege: label-disable` or a comma list); a row never covers a kind it does not name.
+export const CONTAINER_PRIVILEGE_KINDS = {
+  privileged: [String.raw`--privileged\b`, String.raw`\bprivileged:\s*true\b`],
+  'cap-add': [String.raw`--cap-add\b`, String.raw`\bcap_add:\s*(?:\[\s*[^\]\s]|\n\s*-)`],
+  device: [String.raw`--device\b`, String.raw`\bdevices:\s*\n\s*-`],
+  'host-namespace': [String.raw`--(?:pid|ipc|uts|userns|cgroupns|network|net)(?:=|['"\`]\s*,\s*['"\`]|\s+)host\b`, String.raw`\b(?:pid|ipc|network_mode|userns_mode|cgroup):\s*['"]?host\b`],
+  unconfined: [String.raw`\b(?:seccomp|apparmor)[:=]unconfined\b`],
+  'label-disable': [String.raw`\blabel[:=]disable\b`],
+  'docker-socket': [String.raw`docker\.sock\s*:\s*/`, String.raw`:/var/run/docker\.sock\b`, String.raw`source=[^,'"\`\s]*docker\.sock\b`],
+};
+
 /**
  * Each rule sees the comment-stripped text of the files in its scope and
  * returns `[index, detail]` pairs. Tests are out of scope for every rule.
@@ -599,16 +616,11 @@ function patternRules(expected) {
       id: 'container-privilege',
       scope: (f) => matchesAny(f, expected.containerPrivilegeScope) && (CODE_EXT.test(f) || /\.(?:sh|ya?ml)$/.test(f)),
       what: 'container privilege beyond Docker\'s default (privileged, added caps, devices, host namespaces, unconfined profiles, Docker socket bind): allowlist it with the decision that needs it',
+      // Each hit names its privilege kind (CONTAINER_PRIVILEGE_KINDS); an allowlist row covers only the kinds its
+      // `privilege` names, so a second privilege on an allowlisted line fails until it is named (G2).
       find(text) {
-        const re = new RegExp([
-          String.raw`--privileged\b`, String.raw`\bprivileged:\s*true\b`,
-          String.raw`--cap-add\b`, String.raw`\bcap_add:\s*(?:\[\s*[^\]\s]|\n\s*-)`,
-          String.raw`--device\b`, String.raw`\bdevices:\s*\n\s*-`,
-          String.raw`--(?:pid|ipc|uts|userns|cgroupns|network|net)(?:=|['"\`]\s*,\s*['"\`]|\s+)host\b`, String.raw`\b(?:pid|ipc|network_mode|userns_mode|cgroup):\s*['"]?host\b`,
-          String.raw`\b(?:seccomp|apparmor)[:=]unconfined\b`, String.raw`\blabel[:=]disable\b`,
-          String.raw`docker\.sock\s*:\s*/`, String.raw`:/var/run/docker\.sock\b`, String.raw`source=[^,'"\`\s]*docker\.sock\b`,
-        ].join('|'), 'g');
-        return [...text.matchAll(re)].map((m) => [m.index, m[0].replace(/\s+/g, ' ')]);
+        const re = new RegExp(Object.entries(CONTAINER_PRIVILEGE_KINDS).map(([kind, alts]) => `(?<${kind.replace(/-/g, '_')}>${alts.join('|')})`).join('|'), 'g');
+        return [...text.matchAll(re)].map((m) => [m.index, m[0].replace(/\s+/g, ' '), Object.entries(m.groups).find(([, v]) => v !== undefined)[0].replace(/_/g, '-')]);
       },
     },
     {
@@ -636,9 +648,9 @@ function checkPatterns(ctx) {
     const text = stripComments(hashed, /\.(?:astro|html|vue|svelte)$/.test(f));
     const lines = raw.split('\n');
     for (const rule of inScope) {
-      for (const [index, detail] of rule.find(text)) {
+      for (const [index, detail, privilege] of rule.find(text)) {
         const line = lineOf(text, index);
-        findings.push({ check: `patterns/${rule.id}`, file: f, line, source: lines[line - 1]?.trim() ?? '', message: `${rule.what}: ${detail}` });
+        findings.push({ check: `patterns/${rule.id}`, file: f, line, source: lines[line - 1]?.trim() ?? '', message: `${rule.what}: ${detail}${privilege ? ` [${privilege}]` : ''}`, ...(privilege ? { privilege } : {}) });
       }
     }
   }
