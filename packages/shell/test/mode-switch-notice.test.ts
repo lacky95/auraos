@@ -66,6 +66,24 @@ test('D80/D57 route: switching off in a checkout install enforces read-only code
   assert.doesNotMatch(off.slice(0, at('return json({ ok: true')), /postConvert|moveToDevBranch/, 'no silent conversion; checkout changes untouched');
 });
 
+// Owner D80 fault point Option A (2026-12-07): no product fault hook, so the failed-transition semantics of this
+// route are pinned here. Never a false Normal: a restart that throws is 'unknown' (never safe), every non-safe
+// state puts Developer Mode back and refuses, and the only success response is the one after the safe check.
+test('D80/D57 route never reports Normal falsely: a throwing restart is unknown, the one ok:true sits behind the safe check', () => {
+  const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
+  const off = src.slice(src.indexOf('const detached = await detachWorkspaceMounts();'), src.indexOf('export const POST'));
+  const at = (x: string) => off.indexOf(x);
+  const caught = off.slice(at('catch (err)'), at("if (restart.state !== 'safe')"));
+  assert.ok(at('catch (err)') > at('lifecycle.enforceReadOnlyCode()') && caught.length > 0, 'the restart is guarded');
+  assert.match(caught, /state: 'unknown'/, 'a throwing restart is unknown');
+  assert.doesNotMatch(caught, /state: 'safe'/, 'never safe by default');
+  assert.match(caught, /error: 'mode-switch-unverified'/, 'with a D105 body');
+  assert.equal(off.split('ok: true').length - 1, 1, 'exactly one success response');
+  const refusal = off.slice(at("if (restart.state !== 'safe')"), at('return json({ ok: true'));
+  assert.match(refusal, /writeSystemMode\('developer'\)[\s\S]*ok: false[\s\S]*mode: back\.mode[\s\S]*\}, 409\);/, 'refusal: Developer Mode back, its mode returned, 409');
+  assert.equal(off.split("writeSystemMode('normal')").length - 1, 1, 'Normal is recorded once, before the enforcement, and undone on refusal');
+});
+
 test('the route: GET ?scope=1 carries the scope and the three notices; the approvals list them; their levels are unchanged', () => {
   const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
   assert.match(src, /searchParams\.get\('scope'\) === '1' && !systemModeState\(\)\.release \? await scopeView\(\)/);
