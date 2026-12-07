@@ -36,6 +36,7 @@ export {
 } from './sessions/ExecBridge.js';
 export { ROOT_AUDIT_ACTIONS, AURA_ROOT_OPTION, RootGrants } from './sessions/rootTabs.js';
 export { BASE_IMAGE, type BaseImageState, BaseImage } from './builds/BaseImage.js';
+export { BASE_IMAGE_BUILD_TIMEOUT_MS, INSTALL_CEILING_MS } from './builds/timeouts.js';
 export { parseSpawnRequest } from './app-manager/sidecar-spec.js';
 export { IntentError } from './activities/IntentResolver.js';
 export {

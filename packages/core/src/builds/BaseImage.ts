@@ -32,6 +32,7 @@ import { dirname, join } from 'node:path';
  * one; still stale after the build, it fails with both versions named.
  */
 import { nodeMismatch, requiredNodeNextTo } from './nodeRequirement.js';
+import { BASE_IMAGE_BUILD_TIMEOUT_MS } from './timeouts.js';
 
 export const BASE_IMAGE = process.env['AURA_BASE_IMAGE'] ?? 'aura-base';
 export const BASE_IMAGE_TARGET = 'aura-base';
@@ -71,7 +72,7 @@ export function parseBuildStep(line: string): { n: number; of: number; text: str
 
 const MAX_STEP_TEXT = 120;
 const LOG_TAIL_BYTES = 256 * 1024;
-const BUILD_TIMEOUT_MS = 30 * 60_000;
+const BUILD_TIMEOUT_MS = BASE_IMAGE_BUILD_TIMEOUT_MS;
 
 export interface BaseImageDeps {
   /** True when the image exists locally. */
