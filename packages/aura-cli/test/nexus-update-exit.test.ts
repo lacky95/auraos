@@ -1,4 +1,4 @@
-// `aura app update`: a failed update (the store answers ok:false, e.g. onUpdate refused it and the previous version
+// `aura nexus app update`: a failed update (the store answers ok:false, e.g. onUpdate refused it and the previous version
 // is back) exits non-zero; with --all the next app is still updated. Against a fake shell on loopback.
 //
 //   pnpm --filter @aura/cli test
@@ -55,7 +55,7 @@ async function run(...args: string[]): Promise<{ out: string; code: number | str
   program.exitOverride();
   registerNexus(program);
   try {
-    await program.parseAsync(['node', 'aura', 'app', 'update', ...args]);
+    await program.parseAsync(['node', 'aura', 'nexus', 'app', 'update', ...args]);
   } finally {
     console.log = log; console.error = err;
   }
