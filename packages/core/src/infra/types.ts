@@ -131,6 +131,7 @@ export type InfraConsumer =
 
 /** The D94 inputs of a release build (os/release/builder.mjs `infraInputs`, the `--infra FILE` JSON). */
 export interface BuildInfraInputs {
+  /** THE infraDigest (os/infra/config.mjs configDigest): the stored config's, refs normalised; never the render digest. */
   digest: string | null;
   buildArgs: Record<string, string>;
   env: Record<string, string>;
