@@ -482,7 +482,12 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * the AppManager; spawns then never remove a running container by name (M6).
    */
   public survivorsUnknown: () => boolean = () => false;
-  /** D80/D57 Option A: outside Developer Mode an app's own code (its source in the checkout) is mounted read-only. */
+  /**
+   * D80/D57 Option A: outside Developer Mode the AuraOS system code is read-only: a system-scope app's own source
+   * (part of the system tree: the checkout, or the release) is mounted read-only. It never applies to a data-volume
+   * app (user/global/Nexus): that one keeps its own app write protection (`ownSourceReadOnly`, Track P open/closed),
+   * independent of the system mode (owner 2026-12-08). See `appCodeReadOnly`.
+   */
   public codeReadOnly: () => boolean = () => false;
   /**
    * D121 O4: throws the D105 refusal while the runtime's ownership guard blocks (duplicate identity, a conflicting
@@ -960,7 +965,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // a release (Normal layout) serves the release's own dist/: it never
     // changes (D80), so it gets no copy.
     const serve = prepareServe(ctx.appDir, manifest, buildSnapshotTarget(ctx.appDir, this.dataDir, instanceId));
-    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode) || this.codeReadOnly());
+    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, appCodeReadOnly(ctx, manifest, serve.mode, this.codeReadOnly()));
     const buildMount = serve.snapshot
       ? ['--mount', `type=volume,source=${appDataVolume},target=/workspace/apps/${appId}/dist,volume-subpath=${buildSnapshotSubpath(instanceId)},readonly`]
       : [];
@@ -2179,6 +2184,22 @@ export function ownSourceReadOnly(
 ): boolean {
   if (ctx.sourceMode !== 'closed' || !(manifest.tools ?? []).includes('*')) return false;
   return (mode ?? serveState(ctx.appDir, manifest).mode) === 'prod';
+}
+
+/**
+ * Whether an app's own source is mounted read-only (owner decision 2026-12-08, D80/D57 Option A): two separate
+ * protections, either one makes it read-only.
+ *  - System write protection: outside Developer Mode (`systemCodeReadOnly`) the AuraOS system tree is immutable, so a
+ *    system-scope app (source under /workspace: the checkout or the release) is mounted read-only whatever its source
+ *    mode. An app's "open" never makes system code writable.
+ *  - App write protection: the app's own existing rule (`ownSourceReadOnly`, Track P `source.mode` via `aura dev
+ *    open`/close), in every system mode. The system mode never forces a data-volume app's own code read-only.
+ */
+export function appCodeReadOnly(
+  ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest, mode: ServeMode | undefined, systemCodeReadOnly: boolean,
+): boolean {
+  if (systemCodeReadOnly && systemTreeRel(ctx.appDir) !== null) return true;
+  return ownSourceReadOnly(ctx, manifest, mode);
 }
 
 /** `docker run` of the D80 idmap probe (paths are daemon host paths; nothing comes from a request). */

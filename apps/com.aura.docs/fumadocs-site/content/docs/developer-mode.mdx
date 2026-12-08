@@ -47,14 +47,27 @@ is never only recorded while an app keeps writable access to the code:
   (a system app's own source) is restarted through its normal lifecycle, and
   starts again with its code mounted **read-only**; read-only checkout mounts
   (the installation's own code) stay as they are;
-- from then on, while Developer Mode is off, every app starts with its code
-  read-only, also after a restart of AuraOS (survivors with a writable checkout
-  mount are restarted at boot);
+- from then on, while Developer Mode is off, the AuraOS system code (the
+  checkout: every system app's own source) is mounted read-only, also after a
+  restart of AuraOS (survivors with a writable checkout mount are restarted at
+  boot);
 - Developer Mode is reported off only when the runtimes list no workload with a
   writable checkout mount. If a restart fails or one is still listed,
   Developer Mode **stays on** and the error (`mode-switch-restart-failed`,
   `mode-switch-unsafe` or `mode-switch-unverified`) says which app and what to
   do. Apps already restarted keep read-only code until their next start.
+
+**System read-only and app read-only are separate** (owner decision
+2026-12-08). The system mode decides only about the AuraOS system code: in
+Normal mode the system tree (checkout or release) is read-only, and it changes
+only through system patches or a regular system update. An app installed in
+the data volume (your own apps, `user`/`global` scope, Nexus installs) keeps
+its own app write protection in every mode: its source is open or closed
+(`aura dev open` / `aura dev close`, with the permissions these always need),
+and that rule applies in Normal mode just as in Developer Mode. Normal mode
+does not make such an app's code read-only (an app that runs a dev server,
+for example, keeps writing its own `.astro/` cache), and opening an app never
+makes system code writable.
 
 ### The contract (D80/D57)
 

@@ -422,8 +422,9 @@ export class LifecycleEngine {
       osApiBase: `http://127.0.0.1:${opts.shellPort ?? 3000}`,
     };
     this.container = new ContainerRunner(runnerOpts);
-    // D80/D57 Option A (owner 2026-12-07): outside Developer Mode an app's own code is mounted read-only, in the
-    // checkout layout too (the release layout mounts it read-only always). Unset (tests, no shell): as before.
+    // D80/D57 Option A (owner 2026-12-07, precised 2026-12-08): outside Developer Mode the AuraOS system code is
+    // mounted read-only, in the checkout layout too (the release layout mounts it read-only always). A data-volume
+    // app keeps its own app write protection (Track P open/closed) in every mode. Unset (tests, no shell): as before.
     this.codeReadOnly = () => (opts.developerMode ? !opts.developerMode() : false);
     this.container.codeReadOnly = () => this.codeReadOnly();
     // M6: while adoption is pending a spawn never removes a running survivor by name.

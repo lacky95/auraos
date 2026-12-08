@@ -190,7 +190,7 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   if (s!.normalEnforced) { ok('AuraOS runs from a release: Normal mode already.'); return; }
   const r = (s! as { restart?: { restarted?: unknown[]; stopped?: unknown[] } }).restart;
   if (r) console.log(`  Restarted ${r.restarted?.length ?? 0} app(s) and session(s) with read-only code${r.stopped?.length ? `, stopped ${r.stopped.length}` : ''} (no writable checkout mount is left).`);
-  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout, apps with read-only code; the locked release is the Normal layout (install.sh).');
+  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout, system code read-only (installed apps keep their own open/closed source mode); the locked release is the Normal layout (install.sh).');
 }
 
 async function exportPatches(): Promise<void> {

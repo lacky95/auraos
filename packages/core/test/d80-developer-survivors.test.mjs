@@ -289,9 +289,10 @@ test('D80/D57 checkout switch-off fails closed: a failed restart is incomplete, 
   assert.equal(unknown.error.error, 'mode-switch-unverified');
 });
 
-test('D80/D57 spawn: outside Developer Mode an app\'s own code is mounted read-only in the checkout layout too (the shell\'s mode decides, through the lifecycle)', () => {
+test('D80/D57 spawn: outside Developer Mode the system code is mounted read-only in the checkout layout too (the shell\'s mode decides, through the lifecycle); a data-volume app keeps its own rule (owner 2026-12-08)', () => {
   const runner = readFileSync(new URL('../src/app-manager/ContainerRunner.ts', import.meta.url), 'utf-8');
-  assert.match(runner, /ownSourceReadOnly\(ctx, manifest, serve\.mode\) \|\| this\.codeReadOnly\(\)/);
+  assert.match(runner, /appCodeReadOnly\(ctx, manifest, serve\.mode, this\.codeReadOnly\(\)\)/);
+  assert.match(runner, /if \(systemCodeReadOnly && systemTreeRel\(ctx\.appDir\) !== null\) return true;\n  return ownSourceReadOnly\(ctx, manifest, mode\);/);
   const engine = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
   assert.match(engine, /this\.codeReadOnly = \(\) => \(opts\.developerMode \? !opts\.developerMode\(\) : false\)/);
   assert.match(engine, /this\.container\.codeReadOnly = \(\) => this\.codeReadOnly\(\)/);
