@@ -217,7 +217,17 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
   const deadline = Date.now() + timeoutMs;
   let last = 'unknown';
   for (;;) {
-    const st = await deps.inspect(name);
+    // A failed inspect (not "no such container") is no answer: a slow daemon during a restart storm (the D80 boot
+    // pass stops and starts survivors 4 at a time while `--rm` removes the old containers; run 20261208-063314-vm3:
+    // `docker inspect` killed at its 5 s timeout, no stderr) is asked again until the deadline, never read as free.
+    let st: ContainerNameState | null;
+    try { st = await deps.inspect(name); }
+    catch (err) {
+      last = `inspect failed: ${String((err as { killed?: boolean }).killed ? 'timed out' : (err as Error).message).split('\n')[0]}`;
+      if (Date.now() >= deadline) break;
+      await deps.sleep(pollMs);
+      continue;
+    }
     if (!st) return;
     last = st.status;
     if (deps.isLive(st.id)) {
@@ -243,7 +253,9 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
     if (Date.now() >= deadline) break;
     await deps.sleep(pollMs);
   }
-  throw new Error(`container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
+  throw new Error(last.startsWith('inspect failed')
+    ? `container name ${name} could not be checked within ${timeoutMs} ms (${last}); nothing was started`
+    : `container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
 }
 
 /** Mount points in this process's mount namespace (`/proc/self/mountinfo` field 5, octal escapes decoded); null if unreadable. */
