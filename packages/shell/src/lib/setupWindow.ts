@@ -273,7 +273,12 @@ export function mountSetupWindow(body: HTMLElement, opts: SetupWindowOptions, de
     model.approvalId = outcome?.approvalId ?? state.approvalId ?? null;
     model.repair = state.state === 'repair-required';
     model.busy = false;
-    if (state.state === 'awaiting-approval') { model.phase = 'pending'; model.problem = null; schedule(); }
+    if (state.state === 'awaiting-approval') {
+      model.phase = 'pending'; model.problem = null;
+      draw();
+      if (model.approvalId && await decided(model.approvalId)) return;
+      schedule();
+    }
     else if (state.state === 'initializing') { model.phase = 'progress'; model.problem = null; schedule(); }
     else if (state.state === 'blocked') { model.phase = 'blocked'; model.problem = state.error ? problemOf(state.error, 409) : null; }
     else {
@@ -283,6 +288,42 @@ export function mountSetupWindow(body: HTMLElement, opts: SetupWindowOptions, de
       if (state.state === 'setup-failed' && state.error && !model.problem) model.problem = problemOf(state.error, 409);
     }
     draw();
+  }
+
+  /**
+   * D102: the engine continues an approved (or decided) approval only when the requester comes back. The window reads the
+   * approval (never decides it) and, once it is no longer pending, asks the engine to continue the recorded run exactly
+   * once per approval id: `/resume` revalidates the digests and consumes the approval once. No retry loop.
+   */
+  const continued = new Set<string>();
+  async function decided(id: string): Promise<boolean> {
+    if (continued.has(id)) return false;
+    let st: string | null = null;
+    try {
+      const res = await f(`/api/approvals/${encodeURIComponent(id)}`, { credentials: 'same-origin' });
+      const data = res.ok ? await res.json().catch(() => null) as unknown : null;
+      st = isRecord(data) && typeof data['state'] === 'string' ? data['state'] : null;
+    } catch { return false; }
+    if (disposed) return true;
+    if (st === null || st === 'pending' || st === 'held') return false;
+    continued.add(id);
+    const r = await post<SetupOutcome>('/resume', null);
+    if (disposed) return true;
+    if (!r.ok) {
+      if (r.status === 503) { notice(r.problem); return true; }
+      model.busy = false;
+      model.problem = st === 'denied' || st === 'expired' || st === 'cancelled'
+        ? { ...r.problem, hint: r.problem.hint ?? 'Press APPLY to ask again.' } : r.problem;
+      model.phase = 'edit'; draw();
+      return true;
+    }
+    if (r.body.status === 'ready') { finish(); return true; }
+    if (r.body.state.approvalId && r.body.state.approvalId !== id) {
+      // A changed or expired request was asked anew: that is a new approval for the owner (decided once more).
+      model.approvalId = r.body.state.approvalId;
+    }
+    await show(r.body.state, r.body);
+    return true;
   }
 
   async function refresh(): Promise<void> {

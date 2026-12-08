@@ -205,6 +205,7 @@ test('on hold: the window shows the pending approval and never a control that ap
     [`GET ${BASE}`]: [() => json(state({ step: 'review' })), () => json(onHold.state)],
     [`GET ${BASE}/plan`]: [() => json(plan())],
     [`POST ${BASE}/apply`]: [() => json(onHold, 202)],
+    ['GET /api/approvals/apr_123']: [() => json({ id: 'apr_123', state: 'pending' })],
   });
   const reviewed: string[] = [];
   const w = mountSetupWindow(body, { appId: APP, appName: 'Mailer', launch: null, onReady: () => undefined },
@@ -223,7 +224,7 @@ test('on hold: the window shows the pending approval and never a control that ap
   assert.deepEqual(reviewed, ['apr_123'], 'Review opens the owner dialog (D102)');
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(w.element.dataset['phase'], 'pending', 'still pending while the engine says so');
-  assert.ok(!api.calls.some((c) => c.url.startsWith('/api/approvals')), 'the window never decides an approval');
+  assert.ok(!api.calls.some((c) => c.url.startsWith('/api/approvals') && c.method !== 'GET'), 'the window never decides an approval');
   w.dispose();
 });
 
@@ -427,5 +428,41 @@ test('blocked by a revoked capability: the window names it, why the app is stopp
   const codes = [...w.element.querySelectorAll('code')].map((c) => c.textContent);
   assert.deepEqual(codes, [`aura grant caps ${APP} jq`, `aura app setup ${APP}`], 'allow it again, or change the setup');
   assert.equal(w.element.querySelector('button[data-action="approve"]'), null, 'never a control that grants');
+  w.dispose();
+});
+
+async function pendingRun(approval: string, resume: () => Response) {
+  const body = windowBody();
+  const onHold: SetupOutcome = { status: 'on-hold', approvalId: 'apr_123', state: state({ state: 'awaiting-approval', step: 'approval', approvalId: 'apr_123' }) };
+  const api = fakeFetch({
+    [`GET ${BASE}`]: [() => json(state({ step: 'review' })), () => json(onHold.state)],
+    [`GET ${BASE}/plan`]: [() => json(plan())],
+    [`POST ${BASE}/apply`]: [() => json(onHold, 202)],
+    ['GET /api/approvals/apr_123']: [() => json({ id: 'apr_123', state: 'pending' }), () => json({ id: 'apr_123', state: approval })],
+    [`POST ${BASE}/resume`]: [resume],
+  });
+  let ready = 0;
+  const w = mountSetupWindow(body, { appId: APP, appName: 'Mailer', launch: null, onReady: () => { ready++; } }, { fetch: api.fetch, pollMs: 5 });
+  await tick();
+  click(w.element, 'apply');
+  await new Promise((r) => setTimeout(r, 60));
+  return { w, api, ready: () => ready };
+}
+
+test('approved: the window continues the run once with the approval (resume), never applies twice', async () => {
+  const { w, api, ready } = await pendingRun('approved', () => json({ status: 'ready', state: state({ state: 'ready', step: 'done' }) }));
+  assert.equal(api.calls.filter((c) => c.method === 'POST' && c.url === `${BASE}/resume`).length, 1);
+  assert.equal(api.calls.filter((c) => c.url === `${BASE}/apply`).length, 1, 'apply is not repeated');
+  assert.ok(!api.calls.some((c) => c.url.startsWith('/api/approvals') && c.method !== 'GET'), 'never decides');
+  assert.equal(ready(), 1);
+  w.dispose();
+});
+
+test('denied: one resume, an actionable error, no loop', async () => {
+  const failed = state({ state: 'setup-failed', step: 'approval', error: { error: 'approval-denied', message: 'the setup of Mailer was not approved.' } } as Partial<SetupStateView>);
+  const { w, api } = await pendingRun('denied', () => json({ status: 'failed', state: failed }, 200));
+  assert.equal(api.calls.filter((c) => c.url === `${BASE}/resume`).length, 1);
+  assert.notEqual(w.element.dataset['phase'], 'pending');
+  assert.match(w.element.textContent ?? '', /not approved/);
   w.dispose();
 });
