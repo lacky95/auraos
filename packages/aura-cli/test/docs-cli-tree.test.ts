@@ -19,7 +19,7 @@ import { RESOURCES, shortName } from '../src/lib/resources.js';
 
 const hidden = (c: Command | Option) => Boolean((c as unknown as { _hidden?: boolean; hidden?: boolean })._hidden ?? (c as Option).hidden);
 
-interface Arg { name: string; required: boolean; variadic: boolean }
+interface Arg { name(): string; required: boolean; variadic: boolean }
 type Node = {
   path: string;
   args: string;
@@ -32,7 +32,7 @@ type Node = {
 function argText(c: Command): string {
   const args = (c as unknown as { registeredArguments: Arg[] }).registeredArguments ?? [];
   return args.map((a) => {
-    const n = `${a.name}${a.variadic ? '...' : ''}`;
+    const n = `${a.name()}${a.variadic ? '...' : ''}`;
     return a.required ? `<${n}>` : `[${n}]`;
   }).join(' ');
 }
