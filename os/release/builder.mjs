@@ -86,6 +86,7 @@ import {
   EMPTY_SERIES_DIGEST, SeriesSlotError, applyToStaging, dependencyInputPaths, imageInputPaths, importStore, markInstalled, readSeriesInput, seriesForBuild, seriesIdentity, touchedComponents,
 } from './series-slot.mjs';
 import * as infraPropagation from '../infra/propagate.mjs';
+import { checkResolver } from '../infra/config.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 import { isMainModule } from '../main-module.mjs';
 
@@ -193,7 +194,48 @@ export function infraInputs(x) {
     publicContext: i.publicContext ?? null,
     caBundle: i.caBundle ?? null,
     gitConfig: i.gitConfig ?? null,
+    network: i.network ?? null,      // D94-DNS-1: { view, restricted, shares } (os/infra/config.mjs resolveNetwork)
   };
+}
+
+/**
+ * D94-DNS-1: one consumer's share of the build's name resolution (`release-image`, `release-deps`), or
+ * null when the config sets none. A refused share (a setting this build path can not take) stops the
+ * build here, with its D105 code and fix: never a build on another resolver.
+ */
+export function buildNetworkShare(infra, consumer) {
+  if (!infra?.network) return null;
+  const s = infra.network.shares?.[consumer];
+  if (!s) throw new BuildError('infra-not-propagated', `the build's name resolution has no ${consumer} share: rebuild its inputs`, { exit: 3 });
+  if (s.refused) throw new BuildError(s.refused.code, `${s.refused.message}: ${s.refused.fix}`, { exit: 3 });
+  return s;
+}
+
+/** Docker's flags for a share's `apply` part (a `docker run` container): `--dns`, `--dns-search`, `--add-host`. */
+export function dockerNetworkFlags(share) {
+  if (!share) return [];
+  return [
+    ...share.apply.servers.flatMap((x) => ['--dns', x]),
+    ...share.apply.search.flatMap((x) => ['--dns-search', x]),
+    ...share.apply.hosts.flatMap((h) => ['--add-host', `${h.name}:${h.ip}`]),
+  ];
+}
+
+/**
+ * The image build's resolver check (D94-DNS-1, `release-image` share): BuildKit's RUN steps on the docker
+ * driver resolve through the DAEMON (its `dns`/`dns-search`, else the host's resolv.conf, else Docker's
+ * public fallback); a build has no per-build DNS. So the daemon's view is read once, from a container
+ * of the default bridge network (the same source), and must carry the configured servers and search
+ * domains; in a restricted profile (infra-public-fallback=deny) Docker's public fallback, or no
+ * resolver at all, is refused instead of used. Throws a BuildError (fail closed) naming the fix.
+ */
+export async function checkBuildResolver({ docker, share, restricted, configuredServers, image }) {
+  if (!share || (!share.verify.servers.length && !share.verify.search.length && !restricted)) return null;
+  const r = await run(docker, ['run', '--rm', '--network', 'bridge', '--entrypoint', 'cat', image, '/etc/resolv.conf']);
+  if (r.code) throw new BuildError('infra-dns-unverifiable', `the Docker daemon's resolver could not be read (${r.out.trim().split('\n').slice(-2).join(' / ')}): the configured name resolution is required for the image build, so it is not built on an unknown resolver`, { exit: 3 });
+  const p = checkResolver(share, { consumer: 'release-image', resolvConf: r.out, restricted, configuredServers });
+  if (p.length) throw new BuildError(p[0].code, `${p.map((x) => x.message).join('; ')}: ${p[0].fix}`, { exit: 3 });
+  return r.out;
 }
 
 /**
@@ -215,6 +257,9 @@ export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
   const s = await infraPropagation.buildSecrets({ jobDir, dataDir: dataRoot, ...(resolve ? { resolve } : {}) });
   if (!rendered0) return { inputs: infraInputs({ digest, env: { ...env }, secrets: { ...s.secrets } }), dispose: s.dispose };
   const rendered = join(dataRoot, 'aura/infra/generated', rendered0.slice('sha256:'.length));
+  // D94-DNS-1: no D64 policy here (the kernel's --infra carries it): restricted only from the install seed.
+  const seed = infraPropagation.storedPolicySeed(dataRoot);
+  const network = infraPropagation.resolveInfraNetwork(rendered, ['release-image', 'release-deps'], { restricted: seed?.publicFallback === 'deny' }) ?? null;
   const text = (f) => { try { return readFileSync(join(rendered, f), 'utf8'); } catch { return ''; } };
   const docker = text('oci/mirrors').split('\n').map((l) => l.split('\t')).find(([k]) => k === 'docker.io')?.[1];
   return {
@@ -224,6 +269,7 @@ export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
       publicContext: rendered,
       caBundle: text('corporate-ca.pem').trim() ? join(rendered, 'corporate-ca.pem') : null,
       gitConfig: text('gitconfig').trim() ? join(rendered, 'gitconfig') : null,
+      network,
     }),
     dispose: s.dispose,
   };
@@ -280,14 +326,14 @@ export function mtlsKeys(infra, dir, paths = null) {
 export const PNPM_METADATA_CACHE = '/pnpm-store/metadata-cache';
 
 /** The throwaway build's container (container.mjs): staging + store only, no socket, no home, the release limits profile. */
-export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeSub, publicSub, renderSub, secretsSub, env = {}, network, limits }) {
+export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeSub, publicSub, renderSub, secretsSub, env = {}, network, limits, networkFlags = [] }) {
   const vol = (target, subpath, readonly = false) => ({ type: 'volume', source: dataVolume, target, subpath, readonly });
   const mounts = [vol('/workspace', stagingSub), vol('/pnpm-store', storeSub)];
   if (publicSub) mounts.push(vol('/etc/aura/build-infra', publicSub, true));
   if (renderSub) mounts.push(vol('/etc/aura/infra', renderSub, true));
   if (secretsSub) mounts.push(vol('/run/aura-build', secretsSub, true));
   return throwawayArgs({
-    name, image, network, limits: limits ?? RELEASE_BUILD_LIMITS, workdir: '/workspace', mounts,
+    name, image, network, networkFlags, limits: limits ?? RELEASE_BUILD_LIMITS, workdir: '/workspace', mounts,
     // npm_config_nodedir: node-gyp (node-pty has no linux prebuild) compiles against the image's own Node headers.
     // Without it, it downloads the headers tarball and extracts it as root, which `--cap-drop ALL` refuses
     // (fchown EPERM): every build on a fresh pnpm store failed at deps (D121 dry-run sample, vm2 2026-12-01).
@@ -593,6 +639,9 @@ export async function build(o) {
     // here (a fresh host failed every Normal install, vm3 2026-12-02 'fetch anonymous token … network is unreachable').
     // A ref the Dockerfile pins by digest is pulled by that digest; a local image is never pulled again.
     let basesReady = false;
+    // D94-DNS-1: the image build's share (a refused one stops here) and whether the daemon's resolver was checked.
+    const imageNet = buildNetworkShare(infra, 'release-image');
+    let resolverChecked = false;
     const pullBases = async () => {
       for (const ref of registryBases(dockerfile, [BASE_TARGET, shellTarget], infra.buildArgs)) {
         if ((await run(docker, ['image', 'inspect', '--format', '{{.Id}}', ref])).code === 0) continue;
@@ -615,8 +664,22 @@ export async function build(o) {
       for (const [k, v] of Object.entries(infra.buildArgs)) args.push('--build-arg', `${k}=${v}`);
       for (const sid of secretIds) args.push('--secret', `id=${sid},src=${infra.secrets[sid]}`);
       if (infra.publicContext && hasBuildx) args.push('--build-context', `aura-infra-public=${infra.publicContext}`);
+      // D94-DNS-1: host mappings reach the RUN steps as --add-host; servers/search are the daemon's (checked below).
+      for (const h of imageNet?.apply.hosts ?? []) args.push('--add-host', `${h.name}:${h.ip}`);
       args.push(staging);
       if (!basesReady) await pullBases();
+      if (!resolverChecked) {
+        const probe = registryBases(dockerfile, [BASE_TARGET, shellTarget], infra.buildArgs)[0] ?? null;
+        if (imageNet && (imageNet.verify.servers.length || imageNet.verify.search.length || infra.network.restricted) && !probe) {
+          refuse('infra-dns-unverifiable', 'the image build needs the daemon\'s resolver checked (D94-DNS-1) but no base image is there to read it from');
+        }
+        if (probe && await checkBuildResolver({ docker, share: imageNet, restricted: !!infra.network?.restricted, configuredServers: infra.network?.view?.servers ?? [], image: probe })) {
+          job.log.push(`images: D94-DNS-1 the daemon's resolver carries the configured name resolution (servers ${imageNet.verify.servers.join(',') || '-'}, search ${imageNet.verify.search.join(',') || '-'}, restricted ${!!infra.network?.restricted})`);
+          log(job.log[job.log.length - 1]);
+        }
+        if (imageNet?.apply.hosts.length) { job.log.push(`images: D94-DNS-1 host mappings ${imageNet.apply.hosts.map((h) => h.name).join(',')}`); log(job.log[job.log.length - 1]); }
+        resolverChecked = true;
+      }
       log(`images: build ${tag} (target ${target})`);
       const r = await run(docker, args, { timeoutMs: timeouts.image, env: { ...process.env, DOCKER_BUILDKIT: '1' } });
       if (r.code) throw new BuildError('image-build', `building ${tag} failed: ${r.out.trim().split('\n').slice(-5).join(' / ')}`);
@@ -715,7 +778,10 @@ export async function build(o) {
         depEnv.NPM_CONFIG_USERCONFIG = '/run/aura-build/npmrc';
       }
       try {
-        const online = await run(docker, [...buildContainerArgs({ ...base, secretsSub, name: shName('deps'), network: 'bridge', env: depEnv }), 'os/release/build.sh', 'deps'],
+        // D94-DNS-1: the only networked build container takes the release-deps share (--dns, --add-host).
+        const networkFlags = dockerNetworkFlags(buildNetworkShare(infra, 'release-deps'));
+        if (networkFlags.length) { job.log.push(`deps: D94-DNS-1 ${networkFlags.join(' ')}`); log(job.log[job.log.length - 1]); }
+        const online = await run(docker, [...buildContainerArgs({ ...base, secretsSub, name: shName('deps'), network: 'bridge', env: depEnv, networkFlags }), 'os/release/build.sh', 'deps'],
           { timeoutMs: timeouts.deps, name: shName('deps') });
         if (online.code) {
           throw new BuildError('deps', `pnpm install --frozen-lockfile failed${noCreds && infra.secrets.infra_npmrc ? ' (an unapproved series that changes dependency inputs is fetched WITHOUT registry credentials)' : ''}: ${online.out.trim().split('\n').slice(-6).join(' / ')}`);

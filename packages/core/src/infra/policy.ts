@@ -13,7 +13,7 @@ import { getAuthServices } from '../auth/index.js';
 import { isPolicyFailedClosed } from '../security/index.js';
 import { loadOsInfra } from './osInfra.js';
 import { derivedInfraProxy, type DerivedInfraProxy } from './validated.js';
-import { dataRootOf, readInfraManifest, renderedSubpath, withNoProxy } from './propagate.js';
+import { dataRootOf, readInfraManifest, renderedSubpath, resolveInfraNetwork, withNoProxy } from './propagate.js';
 import type { InfraSpawnView } from './types.js';
 
 export interface InfraPolicy {
@@ -155,10 +155,24 @@ export async function seedInfraPolicy(dataDir: string, deps: InfraSeedDeps): Pro
  * (the start fails closed rather than running without the configured proxy and CA). `noProxyExtra`:
  * internal destinations every workload may reach and only the kernel knows (the local registry).
  */
-export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'>, opts: { noProxyExtra?: readonly string[] } = {}): Promise<InfraSpawnView | null> {
+export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'> & Partial<Pick<InfraPolicy, 'publicFallback'>>, opts: { noProxyExtra?: readonly string[] } = {}): Promise<InfraSpawnView | null> {
   const m = readInfraManifest(dataDir);
   if (!m) return null;
   // @security-control infra-inherit
-  if ((policy ?? await readInfraPolicy()).inherit === 'none') return null;
-  return { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: withNoProxy({ ...m.env }, opts.noProxyExtra ?? []) };
+  const p = policy ?? await readInfraPolicy();
+  if (p.inherit === 'none') return null;
+  const subpath = renderedSubpath(dataDir)!;
+  const view: InfraSpawnView = { digest: m.digest, subpath, env: withNoProxy({ ...m.env }, opts.noProxyExtra ?? []) };
+  // D94-DNS-1: the runtime consumers' name resolution (none configured: absent, argv unchanged). PRoot shares
+  // the shell's network namespace: checked against the shell's own resolv.conf and hosts file, here.
+  if (m.files.includes('network.json') || p.publicFallback === 'deny') {
+    const network = resolveInfraNetwork(await loadOsInfra(), join(dataRootOf(dataDir), subpath), ['app', 'sidecar', 'app-builder', 'proot'], {
+      restricted: p.publicFallback === 'deny',
+      shellFiles: { resolvConf: readOr('/etc/resolv.conf'), hostsFile: readOr('/etc/hosts') },
+    });
+    if (network) view.network = network;
+  }
+  return view;
 }
+
+const readOr = (f: string): string | undefined => { try { return readFileSync(f, 'utf8'); } catch { return undefined; } };

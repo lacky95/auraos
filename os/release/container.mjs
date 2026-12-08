@@ -14,10 +14,12 @@ import { limitArgs } from './limits.mjs';
  * (create: the caller inspects the container before `docker start -a`);
  * entrypoint + image come last, the caller appends the command.
  */
-export function throwawayArgs({ verb = 'run', name, image, network, limits, workdir, mounts = [], env = {}, labels = {}, capAdd = [], init = false, user, entrypoint }) {
+export function throwawayArgs({ verb = 'run', name, image, network, networkFlags = [], limits, workdir, mounts = [], env = {}, labels = {}, capAdd = [], init = false, user, entrypoint }) {
   if (!network) throw new Error('throwawayArgs: an explicit network is required');
   if (verb !== 'run' && verb !== 'create') throw new Error(`throwawayArgs: verb must be run or create, got ${verb}`);
-  const a = [verb, '--rm', '--name', name, '--network', network, ...limitArgs(limits)];
+  // D94-DNS-1 (--dns/--dns-search/--add-host): meaningless without a network, and Docker refuses them there.
+  if (network === 'none' && networkFlags.length) throw new Error('throwawayArgs: name resolution flags on --network none');
+  const a = [verb, '--rm', '--name', name, '--network', network, ...networkFlags, ...limitArgs(limits)];
   a.push('--cap-drop', 'ALL');
   for (const c of capAdd) a.push('--cap-add', c);
   a.push('--security-opt', 'no-new-privileges');

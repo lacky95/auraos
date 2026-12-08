@@ -33,6 +33,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { join, resolve } from 'node:path';
 import {
   InfraConfigError, computeNoProxy, endpointsOf, parseInfraConfig, rewriteImage, rewriteUrl, toYaml, clientCertFor,
+  networkFor, networkView, resolveNetwork,
 } from '../infra/config.mjs';
 import { INFRA_ROOT, oci, proxy, renderInfra, trust } from '../infra/adapters/index.mjs';
 import { renderTree, writeTree } from '../infra/render.mjs';
@@ -62,19 +63,23 @@ export const proxyEnv = (cfg) => proxy.render(cfg, { noProxyExtra: [] }).env ?? 
 const readText = (f) => (f && existsSync(f) ? readFileSync(f, 'utf8') : null);
 
 /**
- * The shell container's compose DNS keys. O11: the host (Docker's) resolver is
- * the default, so `host`/`default` set nothing; servers and search domains
- * only when configured.
+ * The shell container's compose keys for its name resolution (D94-DNS-1: the `shell` share of the shared
+ * contract, os/infra/config.mjs). O11: the host (Docker's) resolver is the default, so `host`/`default`
+ * set nothing; servers, search domains and host mappings only when configured.
  */
 function dnsOf(cfg) {
+  const { apply } = networkFor(networkView(cfg), 'shell');
   const out = {};
-  const dns = cfg.network?.dns;
-  if (Array.isArray(dns)) out.dns = dns;
-  else if (dns && typeof dns === 'object') {
-    if (dns.servers) out.dns = dns.servers;
-    if (dns.search) out.dns_search = dns.search;
-  }
+  if (apply.servers.length) out.dns = apply.servers;
+  if (apply.search.length) out.dns_search = apply.search;
+  if (apply.hosts.length) out.extra_hosts = apply.hosts.map((h) => `${h.name}:${h.ip}`);
   return out;
+}
+
+/** The compose image builds' host mappings (BuildKit RUN steps: `build.extra_hosts`; servers are the daemon's). */
+function buildHostsOf(cfg) {
+  const { apply } = networkFor(networkView(cfg), 'release-image');
+  return apply.hosts.length ? { extra_hosts: apply.hosts.map((h) => `${h.name}:${h.ip}`) } : {};
 }
 
 /**
@@ -89,6 +94,7 @@ export function renderInfraOverride(cfg, { publicDir, hasCorporateCa }) {
   const args = oci.buildArgs(cfg);
   if (Object.keys(args).length) build.args = args;
   build.additional_contexts = { 'aura-infra-public': publicDir };
+  Object.assign(build, buildHostsOf(cfg));
   const os = { build: { ...build } };
   const runtimeEnv = { ...env };
   if (hasCorporateCa) runtimeEnv.NODE_EXTRA_CA_CERTS = '/etc/aura/infra-install/corporate-ca.pem';
@@ -399,6 +405,9 @@ export function buildInputs({ stateDir, config }) {
   if (!config) return out;
   const staged = stageConfig(config);
   out.digest = staged.digest;
+  // D94-DNS-1: the build's name resolution (restricted from the config's own policy seed: install time, before D64).
+  const network = resolveNetwork(networkView(staged.config), ['release-image', 'release-deps'], { restricted: staged.config.policy?.publicFallback === 'deny' });
+  if (network) out.network = network;
   out.buildArgs = proxyEnv(staged.config);
   out.env = proxyEnv(staged.config);
   const secDir = join(S, 'rendered', 'secrets');

@@ -16,13 +16,14 @@
  * (`infra-not-propagated`), never ignored: a build or a spawn without the configured
  * proxy/CA/registry would silently go public.
  */
-import { chmodSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   BUILD_SECRET_IDS, INFRA_CURRENT_LINK, INFRA_GENERATED_DIR,
-  type BuildSecretId, type BuildSecrets, type InfraConsumer, type InfraRenderManifest,
+  type BuildSecretId, type BuildSecrets, type InfraConsumer, type InfraNetworkConsumer, type InfraNetworkResolution,
+  type InfraNetworkView, type InfraRenderManifest,
 } from './types.js';
-import { loadOsInfra } from './osInfra.js';
+import { loadOsInfra, type OsInfra } from './osInfra.js';
 import { credentialResolver, type InfraCredential } from './credentials.js';
 
 export class InfraPropagationError extends Error {
@@ -137,4 +138,28 @@ export async function buildSecrets(opts: {
     throw err;
   }
   return { secrets, dispose: async () => { rmSync(dir, { recursive: true, force: true }); } };
+}
+
+/**
+ * D94-DNS-1: the name resolution of a rendered dir (`network.json`, os/infra/adapters/network.mjs) resolved
+ * for `consumers` through THE contract (os/infra/config.mjs resolveNetwork; no twin here). Undefined when
+ * the config sets none and the profile is not restricted (every consumer keeps its runtime-native
+ * resolver). A consumer that can not take a configured setting, or (`shellFiles`, PRoot) whose shell does
+ * not carry it, gets `refused`: its start fails closed with that D105 refusal. An unreadable
+ * `network.json` throws `infra-not-propagated`, never "no DNS".
+ */
+export function resolveInfraNetwork(
+  osi: Pick<OsInfra, 'config'>, renderedDir: string | null, consumers: readonly InfraNetworkConsumer[],
+  o: { restricted: boolean; shellFiles?: { resolvConf?: string; hostsFile?: string } },
+): InfraNetworkResolution | undefined {
+  const f = renderedDir ? join(renderedDir, 'network.json') : null;
+  let view: InfraNetworkView | null = null;
+  if (f && existsSync(f)) {
+    try {
+      view = osi.config.readNetworkView(readFileSync(f, 'utf8')) as InfraNetworkView;
+    } catch (err) {
+      throw new InfraPropagationError(`the rendered name resolution (${f}) can't be read: ${(err as Error).message}`);
+    }
+  }
+  return osi.config.resolveNetwork(view, consumers, o) as InfraNetworkResolution | undefined;
 }

@@ -10,6 +10,8 @@
 //   infraExecEnv(consumer, { dataDir }) the non-secret env for a child process of that consumer
 //   buildSecrets({ jobDir, dataDir, resolve | credentialsDir })
 //                                       the secret files of one build (0400); dispose() removes them
+//   resolveInfraNetwork(renderedDir, consumers, { restricted })
+//                                       D94-DNS-1: the name resolution per consumer (config.mjs resolveNetwork)
 //
 // No rendered config: exactly today's behaviour (an empty env, no secrets: D94
 // acceptance 6). A rendered dir that can't be read is refused
@@ -18,7 +20,7 @@
 // bootstrap credentials dir of an install.
 import { chmodSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { refsOf } from './config.mjs';
+import { readNetworkView, refsOf, resolveNetwork } from './config.mjs';
 import { BUILD_SECRET_IDS, INFRA_ROOT, isEmptyRender, renderInfra } from './adapters/index.mjs';
 import { bootstrapResolver, renderBuildSecrets } from './secrets.mjs';
 import { infraDir, readStore } from './store.mjs';
@@ -117,4 +119,21 @@ export async function buildSecrets(opts) {
     secrets[id] = f;
   }
   return { secrets, dispose: async () => { rmSync(dir, { recursive: true, force: true }); } };
+}
+
+/** D94-DNS-1, = core infra/propagate.ts resolveInfraNetwork: a rendered dir's `network.json` resolved per consumer. */
+export function resolveInfraNetwork(renderedDir, consumers, opts = {}) {
+  const f = renderedDir ? join(renderedDir, 'network.json') : null;
+  let view = null;
+  let text = null;
+  try { text = f ? readFileSync(f, 'utf8') : null; } catch (e) { if (e.code !== 'ENOENT') throw new InfraPropagationError(`the rendered name resolution (${f}) can't be read: ${e.message}`); }
+  if (text !== null) {
+    try { view = readNetworkView(text); } catch (e) { throw new InfraPropagationError(`the rendered name resolution (${f}) can't be read: ${e.message}`); }
+  }
+  return resolveNetwork(view, consumers, opts);
+}
+
+/** The config's `policy:` seed (install time, before the kernel moves it to D64), or null. */
+export function storedPolicySeed(dataDir) {
+  try { return readStore(infraDir(dataRootOf(dataDir)))?.config?.policy ?? null; } catch { return null; }
 }
