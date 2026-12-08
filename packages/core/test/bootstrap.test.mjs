@@ -66,6 +66,8 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     "await this.lifecycle.initializeRuntimeSettingsOnce('boot')",
     'await this.lifecycle.migrateRuntimes()',
     'await this.lifecycle.migrateContext()',
+    // D80 Option A (owner 2026-12-07): Developer-layout survivors restarted, before the respawn.
+    'await this.lifecycle.replaceDeveloperSurvivors()',
     'this.lifecycle.respawnFromRecord(respawn)',
     // D3: the timer, the pool kick-off and the starts are the supervisor's; the order is unchanged
     // (pools, then the setup engine's recovery, then services and autoStart apps).

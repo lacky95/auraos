@@ -38,7 +38,7 @@ export {
 } from './spawn/sessionArgs.js';
 export { DOCKER_SOCKET_PATH } from './spawn/socketArgs.js';
 export {
-  WORKSPACE_ROOT_FILES, inReleaseTree, resolveSystemTree, systemTreeHostPath, systemTreeMount, systemTreeNodeModules,
-  systemTreeRel, systemTreeSlice, type SystemTree,
+  WORKSPACE_ROOT_FILES, inReleaseTree, resolveSystemTree, runningRelease, systemTreeHostPath, systemTreeMount, systemTreeNodeModules,
+  systemTreeRel, systemTreeSlice, developerLayoutMounts, type SystemTree, type DeveloperMount, type InspectedMount,
 } from './spawn/systemTreeArgs.js';
 export { buildSpawnSpec, runnerContextOf } from './spawnSpec.js';

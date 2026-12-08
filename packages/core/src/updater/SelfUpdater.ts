@@ -163,6 +163,7 @@ export const RELEASE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'health',   label: 'Release healthy (kernel, services, probe)' },
   { key: 'security', label: 'Access policy enforced (deployment security gate)' },
   { key: 'limits',   label: 'Resource limits kept (memory, swap, CPUs, pids)' },
+  { key: 'mounts',   label: 'No Developer mount left: affected apps restarted (Developer → Normal only, D80)' },
   { key: 'accept',   label: 'Accepting writes' },
   { key: 'rollback', label: 'Automatic rollback (only if the release failed before accepting writes)' },
   { key: 'complete', label: 'Done — process finished and acknowledged' },
@@ -303,6 +304,43 @@ export function updaterLabelArgs(systemId: string, own: { kind: 'updater' | 'bui
 export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A branch to update from. Never an option: it is passed to git. */
 export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
+
+/**
+ * The source of the switch Developer -> Normal (D80): the first release is built from a clean `/workspace` whose
+ * HEAD is `refs/heads/main`. The ONE check both the updater (`startToNormal`, under its lock) and the convert route
+ * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
+ * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
+ */
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string } | { ok: false; reason: string } {
+  const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
+    try {
+      return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
+    } catch (err) {
+      const e = err as { status?: number | null; signal?: string | null; code?: string };
+      return { out: '', code: e.status ?? null, timedOut: e.code === 'ETIMEDOUT' || (e.status == null && Boolean(e.signal)) };
+    }
+  };
+  const slow = `git did not answer within ${Math.round(timeoutMs / 1000)} s in ${ws}: try the switch again once the checkout is idle.`;
+  const inside = git('rev-parse', '--is-inside-work-tree');
+  if (inside.timedOut) return { ok: false, reason: slow };
+  if (inside.code !== 0 || inside.out !== 'true') return { ok: false, reason: `${ws} is not a git checkout: nothing to build a release from.` };
+  const status = git('status', '--porcelain', '--untracked-files=no');
+  if (status.code !== 0) return { ok: false, reason: status.timedOut ? slow : `git status failed in ${ws}: the tree cannot be checked, nothing is built.` };
+  if (status.out) return { ok: false, reason: `${ws} has uncommitted changes: the first release is built from a clean HEAD only.` };
+  const head = git('rev-parse', '--verify', '-q', 'HEAD^{commit}');
+  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out)) return { ok: false, reason: head.timedOut ? slow : `${ws} has no commit checked out: nothing to build a release from.` };
+  const branch = git('symbolic-ref', '-q', '--short', 'HEAD');
+  const at = `HEAD is ${branch.code === 0 && branch.out ? `branch ${branch.out}` : 'detached'} at ${head.out.slice(0, 12)}`;
+  const main = git('rev-parse', '--verify', '-q', 'refs/heads/main^{commit}');
+  if (main.timedOut) return { ok: false, reason: slow };
+  if (main.code !== 0 || !main.out) {
+    return { ok: false, reason: `${ws} has no branch main: the first release is built from main, and ${at}. Make main the commit to release (check out main, or create it there), then switch again.` };
+  }
+  if (main.out !== head.out) {
+    return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
+  }
+  return { ok: true, head: head.out };
+}
 
 export class SelfUpdater {
   constructor(private readonly dataDir: string) {}
@@ -728,15 +766,9 @@ export class SelfUpdater {
     this.settleAbandoned();
     const L = layout(this.dataDir);
     if (existsSync(L.pointer)) return { ok: false, reason: 'This install already runs the Normal layout (a release pointer exists).' };
-    const ws = '/workspace';
-    const git = (...args: string[]): string => execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args],
-      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
-    let head = '';
-    try {
-      if (git('status', '--porcelain', '--untracked-files=no')) return { ok: false, reason: '/workspace has uncommitted changes: the first release is built from a clean HEAD only.' };
-      head = git('rev-parse', 'HEAD');
-      if (git('rev-parse', 'refs/heads/main') !== head) return { ok: false, reason: 'HEAD is not main: the first release is built from main (check out main, or move your work to a branch first).' };
-    } catch { return { ok: false, reason: '/workspace is not a git checkout: nothing to build a release from.' }; }
+    const src = toNormalSource();
+    if (!src.ok) return src;
+    const head = src.head;
     if (renderDigest(this.dataDir) !== null && !opts.infra) {
       return { ok: false, reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
     }
@@ -1400,7 +1432,8 @@ say rolling-back "build failed — restoring \${FROM_REV:0:12}"
   rebuild || true
   if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
-  step complete done "finished — build failed, previous revision restored"
+  # A rolled-back job never reports its process as done (D80 owner 2026-12-08: no false success report).
+  step complete failed "rolled back — the build failed, the previous revision is restored"
   say rolled-back "build failed; restored \${FROM_REV:0:12}"
 else
   step rollback failed "restore did not come up"
@@ -1478,7 +1511,7 @@ chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 rebuild || true
 if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
-  step complete done "finished — update reverted"
+  step complete failed "rolled back — the update was reverted ($REASON)"
   say rolled-back "restored \${FROM_REV:0:12}; the update to \${TO_REV:0:12} was reverted ($REASON)"
 else
   step rollback failed "restore did not come up enforcing either"
@@ -1576,14 +1609,32 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # reads the pointer), else "up" (a recreate from the release's own compose file).
 # Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
 # image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
+# The first Normal start has no compose.env yet: release-ctl.sh refuses a fresh install that names no port binding
+# (D117.6, never all interfaces by default), so the switch hands it the checkout's recorded deployment decisions
+# (DEPLOY_BIND / DEPLOY_PROOT, read before anything changes).
+DEPLOY_BIND="" DEPLOY_PROOT=""
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
     docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
-      -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" "$TO_IMAGE" /os/release-ctl.sh "$@"
+      -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" -e AURA_BIND="$DEPLOY_BIND" -e AURA_PROOT_HOST="$DEPLOY_PROOT" \
+      "$TO_IMAGE" /os/release-ctl.sh "$@"
+  elif [ "$MODE" = "to-normal" ]; then
+    AURA_BIND="$DEPLOY_BIND" AURA_PROOT_HOST="$DEPLOY_PROOT" "$RELEASE_CTL" "$@"
   else
     "$RELEASE_CTL" "$@"
   fi
 }
+# Runs a start command, logs its output, shows its tail; a non-zero exit is a failed start (HEALTH_REASON says
+# what the command said last), never left to the health wait to discover as "not running".
+start_cmd() {
+  local what="$1" out rc; shift
+  out=$("$@" 2>&1); rc=$?
+  printf '%s\n' "$out" >> "$LOGFILE"; printf '%s\n' "$out" | tail -3
+  [ "$rc" = 0 ] && return 0
+  HEALTH_REASON="$what failed (exit $rc): $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1)"
+  return 1
+}
+compose_developer() { (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os); }
 start_shell() {
   local img="$1" id="$2"
   if [ "$MODE" = "to-normal" ]; then
@@ -1591,15 +1642,15 @@ start_shell() {
     docker rm -f "$SHELL_CT" >/dev/null 2>&1 || true
     if [ "$id" = developer ]; then
       # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
-      (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
+      start_cmd "docker compose up of the Developer layout" compose_developer
     else
-      ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
+      start_cmd "release-ctl.sh up" ctl up
     fi
-    return 0
+    return
   fi
   ctl env "$id" >>"$LOGFILE" 2>&1 || { HEALTH_REASON="release-ctl.sh env $id failed"; return 1; }
   if [ -n "$img" ] && [ "$(running_image)" != "$img" ]; then
-    ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
+    start_cmd "release-ctl.sh up" ctl up
   else
     docker start "$SHELL_CT" >/dev/null 2>&1
   fi
@@ -1627,6 +1678,30 @@ wait_healthy() {
   done
 }
 
+# D80 Option A (owner decision 2026-12-07), Developer -> Normal only: success only in a verified safe state.
+# The kernel restarted every survivor that kept a Developer-layout mount (status.json.developerSurvivors must be
+# safe), and no running container binds the host checkout ($WS), read-only or writable: checked here on the
+# containers themselves, never on the kernel's word alone. Skipped once the pointer is set aside (the fallback
+# to the Developer layout, which binds the checkout by design).
+mounts_gate() {
+  [ "$MODE" = "to-normal" ] && [ -f "$DATA/aura/release/pointer.json" ] || return 0
+  local dev left
+  dev=$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).developerSurvivors;if(!r){process.stdout.write("missing the kernel reported no Developer-layout check");process.exit(0)}const e=r.error?": "+r.error.message+" Fix: "+r.error.hint:"";process.stdout.write(r.state+" restarted "+(r.restarted||[]).length+", stopped "+(r.stopped||[]).length+", failed "+(r.failed||[]).length+e)}catch(x){process.stdout.write("missing status.json unreadable")}' "$DATA/aura/boot/status.json" 2>>"$LOGFILE")
+  case "$dev" in
+    "safe "*) ;;
+    *) step mounts failed "$dev"; HEALTH_REASON="Developer mounts left (kernel: $dev)"; return 1 ;;
+  esac
+  left=$(for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null; done \
+    | grep -F -e " bind:$WS/" -e " bind:$WS:" | awk '{print $1}' | tr '\n' ' ')
+  if [ -n "$left" ]; then
+    step mounts failed "still binding the checkout: $left"
+    HEALTH_REASON="Developer mounts left: $left still bind the checkout $WS (restart them through the lifecycle: aura restart inst <id>)"
+    return 1
+  fi
+  step mounts done "$dev; no container binds $WS"
+  return 0
+}
+
 # The lock holder lives as long as this program (heartbeat every 30 s).
 LOCKOUT="$(dirname "$LOGFILE")/$ID.lock.out"
 release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT"; }
@@ -1651,6 +1726,15 @@ step lock done "held by $ID"
 if [ "$MODE" = "to-normal" ]; then
   [ -n "$INFRA_DIR" ] && trap 'release_lock; rm -rf "$INFRA_DIR"' EXIT
   step build running
+  # D117.6/D117.7: the port binding and the PRoot setting of this install, as the checkout's .env records them
+  # (os/developer-env.sh records what the running shell has when they are missing, never a default). Read before
+  # the build: without them the first Normal start is refused, so nothing is changed.
+  if ! { [ -f "$WS/os/developer-env.sh" ] && sh "$WS/os/developer-env.sh" record --dir "$WS" --container "$SHELL_CT" >>"$LOGFILE" 2>&1; }; then
+    step build failed "no deployment settings in $WS/.env"
+    fail "the port binding and PRoot setting of this install are not recorded in $WS/.env and could not be read from $SHELL_CT (os/developer-env.sh write) — the Developer layout is unchanged"
+  fi
+  DEPLOY_BIND=$(sed -n 's/^AURA_BIND=//p' "$WS/.env" | tail -1)
+  DEPLOY_PROOT=$(sed -n 's/^AURA_PROOT_HOST=//p' "$WS/.env" | tail -1)
   say building "building ${'$'}{HEAD_COMMIT:0:12} as the first release (the checkout keeps running)"
   B=$(node "$BUILDER" build --data-root "$DATA" --data-volume "$VOL" --fetch-from "$WS" --channel main --ref refs/heads/main \
       --expect-commit "$HEAD_COMMIT" --composition "$COMPOSITION" --job "$ID" --held-by "$ID" \
@@ -1662,6 +1746,7 @@ if [ "$MODE" = "to-normal" ]; then
   step build done "$TO"
 else
   step build skipped "the release is built already"
+  step mounts skipped "not a switch from the Developer layout"
 fi
 
 step verify running
@@ -1718,11 +1803,17 @@ fi
 step start running
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 OLD_LIMITS=$(limits_of)
-start_shell "$TO_IMAGE" "$TO"
-step start done "$(running_image)"
-step health running
-say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
-if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate; }; then
+STARTED=""
+if start_shell "$TO_IMAGE" "$TO"; then
+  STARTED=1
+  step start done "$(running_image)"
+  step health running
+  say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
+else
+  step start failed "$HEALTH_REASON"
+  step health skipped "the master container did not start"
+fi
+if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate && mounts_gate; }; then
   if [ "$MODE" = "rollback" ]; then
     step complete done "rolled back to $TO"
     say done "rolled back to $TO"
@@ -1749,8 +1840,8 @@ if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed";
   fi
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
-else
-  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
+elif [ -n "$STARTED" ]; then
+  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts left"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
 if [ "$MODE" = "rollback" ]; then
@@ -1771,10 +1862,11 @@ act restore --snapshot "$SNAP" >/dev/null || { step rollback failed "snapshot re
 act release-hold >/dev/null
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 FAILED_REASON="$HEALTH_REASON"
-start_shell "$FROM_IMAGE" "$FROM"
-if wait_healthy "$SINCE" && deploy_gate; then
+if start_shell "$FROM_IMAGE" "$FROM" && wait_healthy "$SINCE" && deploy_gate; then
   step rollback done "$FROM restored with its data ($SNAP)"
-  step complete done "finished — $TO rolled back"
+  # A rolled-back job never reports its process as done (D80 owner 2026-12-08: a failed transition cannot
+  # report Normal mode; the phase says rolled-back, and no step may claim the switch complete).
+  step complete failed "rolled back — $TO failed before accepting writes ($FAILED_REASON); $FROM and its data are back"
   say rolled-back "$TO failed before accepting writes ($FAILED_REASON); $FROM and its data are back"
   exit 1
 fi

@@ -208,3 +208,30 @@ test('C10: build and provision builders are labelled (kind builder, logical buil
   // D121 O6: builders are named in this installation's physical scope.
   assert.equal(build[build.indexOf('--name') + 1], `aura-${deriveScope(OWN)}-build-io.x.app`);
 });
+
+test('D80: a failed or timed-out inspect is asked again, never read as a free name (run 20261208-063314-vm3)', async () => {
+  const slow = Object.assign(new Error('Command failed: docker inspect -f {{.Id}} aura-x\n'), { killed: true, signal: 'SIGTERM' });
+  let n = 0;
+  const calls = { removed: [], slept: 0 };
+  const seq = [slow, slow, { id: 'old1', status: 'removing' }, null];
+  const deps = {
+    inspect: async () => { const v = seq[Math.min(n++, seq.length - 1)]; if (v instanceof Error) throw v; return v; },
+    remove: async (ref) => { calls.removed.push(ref); }, sleep: async () => { calls.slept++; }, isLive: () => false, pollMs: 0,
+  };
+  await clearContainerName('aura-x', deps);
+  assert.equal(n, 4);
+  assert.equal(calls.slept, 3);
+  assert.deepEqual(calls.removed, []);
+});
+
+test('D80: an inspect that keeps failing fails the spawn at the deadline, naming why (fail closed)', async () => {
+  const slow = Object.assign(new Error('Command failed: docker inspect aura-x\n'), { killed: true });
+  let t = 0;
+  const realNow = Date.now;
+  Date.now = () => realNow() + (t += 1000);
+  try {
+    await assert.rejects(clearContainerName('aura-x', {
+      inspect: async () => { throw slow; }, remove: async () => {}, sleep: async () => {}, isLive: () => false, pollMs: 0, timeoutMs: 5000,
+    }), /could not be checked within 5000 ms \(inspect failed: timed out\); nothing was started/);
+  } finally { Date.now = realNow; }
+});

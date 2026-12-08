@@ -418,6 +418,11 @@ export interface RuntimeSurvivor {
   user?: string;
   /** A preview's workspace (Track P). */
   preview?: string;
+  /**
+   * D80 Option A: the Developer-layout mounts it carries, as container targets (never a host path). Present only
+   * when it has some; in the Normal layout such a survivor is replaced through the lifecycle at boot.
+   */
+  developerMounts?: Array<{ target: string; writable: boolean }>;
 }
 
 /** `instance.adoption`: survivors of a kernel restart (present ⇔ `survivesShellRestart`). */

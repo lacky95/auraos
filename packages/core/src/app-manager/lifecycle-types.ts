@@ -9,7 +9,7 @@
  * it serves (tools/arch/appmanager-plan.json, module `app-manager`), so the
  * facade's delegation is one line per member.
  *
- * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot
+ * dep-check:ports InstanceLifecycle InstanceLookupPort InstanceExitPort InstanceRestart InstanceLivenessPort InstanceHookPort InstancePoolPort InstallationPort LifecyclePorts LifecycleBoot DeveloperLayoutExit
  */
 import type { RelayGrant } from '../app-hosts/relayClaim.js';
 import type { AppInstallation, AppRunAsMigration } from '../app-hosts/contracts.js';
@@ -156,11 +156,68 @@ export interface LifecycleBoot {
 }
 
 /**
+ * D80 Option A (owner decision 2026-12-07): leaving the Developer layout. In the Normal layout (a release) every
+ * surviving workload that still carries a Developer-layout mount (the checkout's binds, a writable `apps/<id>`)
+ * is restarted through the regular lifecycle at boot, before the kernel is ready; the result is this report
+ * (`status.json.developerSurvivors`), which the switch requires to be `safe` before it reports success.
+ */
+export interface DeveloperSurvivorReport {
+  v: 1;
+  at: string;
+  /** The release this kernel serves. */
+  release: string | null;
+  /** D80/D57: `checkout` = Developer Mode turned off in a checkout install (only writable checkout mounts count). */
+  layout?: 'release' | 'checkout';
+  /**
+   * safe: nothing keeps a Developer mount and every restart succeeded; incomplete: nothing keeps one, but a
+   * restart failed (that app is stopped); unsafe: a workload still runs with one; unknown: the survivors could
+   * not be listed (adoption scan failed): never treated as safe.
+   */
+  state: 'safe' | 'incomplete' | 'unsafe' | 'unknown';
+  restarted: Array<{ from: string; to: string; appId: string }>;
+  /** Stopped, not started again here: a pool member (refills), a service or autoStart app (started with the services), a preview, a disabled app. */
+  stopped: Array<{ instanceId: string; appId: string; why: string }>;
+  failed: Array<{ instanceId: string; appId: string; error: string; running: boolean }>;
+  /** D105: the error body when the state is not safe (code, message, category, hint). */
+  error?: { error: string; message: string; category: 'restart-required' | 'unavailable'; hint: string };
+}
+
+/** One workload a switch between the layouts restarts (D80 Option A: the notices state this scope). */
+export interface ModeSwitchScopeEntry {
+  instanceId: string;
+  appId: string;
+  owner?: string;
+  /** session: a session host (the Terminal), its sessions end; service: a headless app; preview: stopped only. */
+  kind: 'app' | 'session' | 'service' | 'preview';
+  /** developer-mounts: it carries Developer-layout mounts (restarted by the lifecycle); kernel-restart: it runs in the kernel's process space (respawned with it). */
+  reason: 'developer-mounts' | 'kernel-restart';
+  /** It carries a writable Developer mount (a system app's source in the checkout). */
+  writable: boolean;
+}
+export interface ModeSwitchScope {
+  /** False when a runtime could not list its workloads: the scope may be larger. */
+  complete: boolean;
+  entries: ModeSwitchScopeEntry[];
+}
+
+/** D80 Option A: the restart of Developer-layout survivors, and the scope a switch restarts. */
+export interface DeveloperLayoutExit {
+  /** Boot step (after the migrations, before the respawn): restart the survivors that carry Developer mounts; null in the Developer layout. */
+  replaceDeveloperSurvivors(): Promise<DeveloperSurvivorReport | null>;
+  /** The last report (null in the Developer layout, or before the boot step ran). */
+  developerSurvivorReport(): DeveloperSurvivorReport | null;
+  /** What a switch Developer -> Normal restarts, from the running workloads' real mounts. */
+  modeSwitchRestartScope(): Promise<ModeSwitchScope>;
+  /** D80/D57: Developer Mode off in a checkout install: restart every workload with a writable checkout mount, verified. */
+  enforceReadOnlyCode(): Promise<DeveloperSurvivorReport>;
+}
+
+/**
  * The public module handle `AppManager.lifecycle` (D97 §3.3): the lifecycle contract, the restart that keeps
  * activities and the boot steps. Typed as the contract, not the engine class: shell code cannot bind to engine
  * internals (runnerOf, instanceHomes, ...); the composition root keeps the engine reference.
  */
-export type LifecycleModule = InstanceLifecycle & InstanceRestart & LifecycleBoot;
+export type LifecycleModule = InstanceLifecycle & InstanceRestart & LifecycleBoot & DeveloperLayoutExit;
 
 /** An app's optional lifecycle hooks (`onActivityCreate`, `onIntent`, `onBack`, ...): the runner's `callOptionalLifecycle`, through the lifecycle. */
 export interface InstanceHookPort {

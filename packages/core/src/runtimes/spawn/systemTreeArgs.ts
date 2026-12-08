@@ -169,3 +169,31 @@ function realpathOfNearest(p: string): string {
     rest = rest ? join(basename(cur), rest) : basename(cur);
   }
 }
+
+/** A mount as the container runtime reports it (`docker inspect` `.Mounts[]`). */
+export interface InspectedMount { Type?: string; Name?: string; Source?: string; Destination?: string; RW?: boolean }
+/** A mount only the Developer layout makes (D80 Option A): its target inside the container, never a host path (A7). */
+export interface DeveloperMount { target: string; writable: boolean }
+
+/** The targets outside /workspace the system tree binds (the AuraOS bashrc). */
+const SYSTEM_TREE_FILE_TARGETS = new Set(['/etc/bash.bashrc', '/etc/profile.d/aura-prompt.sh']);
+
+/**
+ * D80 Option A (owner decision 2026-12-07): the mounts of a workload that come from the Developer layout, in
+ * whichever layout the shell runs now. The checkout layout binds host paths at `/workspace[/…]` and at the bashrc
+ * targets, and mounts the shell's node_modules volume; the release layout mounts only subpaths of the data volume
+ * there. So a bind at one of those targets, or a `/workspace/node_modules` volume that is not the data volume, is a
+ * Developer mount (a writable one: a system app's source in the checkout). A workload that carries one keeps the
+ * checkout after a switch to the Normal layout until it is restarted.
+ */
+export function developerLayoutMounts(mounts: readonly InspectedMount[], opts: { dataVolume?: string } = {}): DeveloperMount[] {
+  const out: DeveloperMount[] = [];
+  for (const m of mounts) {
+    const target = m.Destination ?? '';
+    const underWorkspace = target === WORKSPACE_DIR || target.startsWith(`${WORKSPACE_DIR}/`);
+    const bind = m.Type === 'bind' && (underWorkspace || SYSTEM_TREE_FILE_TARGETS.has(target));
+    const checkoutModules = m.Type === 'volume' && target === `${WORKSPACE_DIR}/node_modules` && !!opts.dataVolume && m.Name !== opts.dataVolume;
+    if (bind || checkoutModules) out.push({ target, writable: m.RW === true });
+  }
+  return out;
+}

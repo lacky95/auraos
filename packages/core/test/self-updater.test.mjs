@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SelfUpdater, UPDATE_BRANCH_RE, UPDATE_JOB_ID_RE } from '../dist/updater/SelfUpdater.js';
+import { SelfUpdater, UPDATE_BRANCH_RE, UPDATE_JOB_ID_RE, toNormalSource } from '../dist/updater/SelfUpdater.js';
+import { execFileSync } from 'node:child_process';
 
 const DATA_DIR = mkdtempSync(join(tmpdir(), 'aura-self-updater-'));
 after(() => rmSync(DATA_DIR, { recursive: true, force: true }));
@@ -61,4 +62,29 @@ test('C11: updater and release-builder containers are labelled with the D-11 own
   for (const l of [`aura.system-id=${sid}`, 'aura.managed-by=auraos', 'aura.kind=updater', 'aura.logical=update/abc', 'aura.contract=1']) assert.ok(args.includes(l), l);
   assert.ok(updaterLabelArgs(sid, { kind: 'builder', logical: 'release-build/j1' }).includes('aura.kind=builder'));
   assert.throws(() => updaterLabelArgs('not-a-system-id', { kind: 'updater', logical: 'update/abc' }));
+});
+
+test('toNormalSource (D80): one check for the convert route and startToNormal; each refusal names its condition', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'aura-to-normal-'));
+  try {
+    const git = (...a) => execFileSync('git', ['-C', ws, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe', encoding: 'utf-8' }).trim();
+    assert.match(toNormalSource(ws).reason, /is not a git checkout/);
+    git('init', '-q', '-b', 'e2e/x');
+    writeFileSync(join(ws, 'a'), '1');
+    git('add', 'a'); git('commit', '-q', '-m', 'one');
+    const head = git('rev-parse', 'HEAD');
+    // run 20261208-063314-vm3: no main at all was "not a git checkout"
+    const noMain = toNormalSource(ws);
+    assert.equal(noMain.ok, false);
+    assert.match(noMain.reason, new RegExp(`has no branch main: .*HEAD is branch e2e/x at ${head.slice(0, 12)}`));
+    git('branch', 'main');
+    assert.deepEqual(toNormalSource(ws), { ok: true, head });
+    writeFileSync(join(ws, 'a'), '2');
+    assert.match(toNormalSource(ws).reason, /uncommitted changes/);
+    git('commit', '-q', '-am', 'two');
+    const stale = toNormalSource(ws);
+    assert.match(stale.reason, new RegExp(`HEAD is not main: the first release is built from main \\(${head.slice(0, 12)}\\), and HEAD is branch e2e/x`));
+    git('update-ref', 'refs/heads/main', 'HEAD');
+    assert.equal(toNormalSource(ws).ok, true);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });

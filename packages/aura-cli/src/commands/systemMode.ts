@@ -52,6 +52,41 @@ export interface ReleaseView {
 interface Refusal { error?: string; message?: string; hint?: string; tree?: Tree; recommend?: Array<{ step: string; what: string }> }
 
 const ROUTE = '/api/admin/system-mode';
+
+/** D80 Option A (GET ?scope=1): the restart scope of the switch back and its notices, from the real state. */
+interface ScopeView {
+  /** A release (the Normal layout) has no switch back: no notice. */
+  release?: unknown;
+  restartScope?: { complete: boolean; entries: Array<{ instanceId: string; appId: string; kind: string; reason: string; writable: boolean }> } | null;
+  notices?: { enable: string[]; switchBack: string[]; convert: string[] };
+}
+export type NoticeKind = 'enable' | 'switchBack' | 'convert';
+
+/**
+ * The notice printed before a mode switch is requested (the owner's approval, unchanged, follows): what it
+ * restarts, and whether this Terminal session (`self`, $APP_INSTANCE_ID) is one of them.
+ */
+export function restartNoticeLines(v: ScopeView | null, kind: NoticeKind, self?: string): string[] {
+  const lines = v?.notices?.[kind] ?? ['The restart scope could not be read: every app and Terminal session may restart.'];
+  const mine = self ? v?.restartScope?.entries.find((e) => e.instanceId === self) : undefined;
+  const out = [...lines];
+  // D80/D57: turning Developer Mode off in a checkout install restarts the sessions with a writable checkout mount.
+  if (mine && (kind !== 'switchBack' || mine.writable)) {
+    out.push(kind === 'enable'
+      ? `This Terminal session (${self}) is one of them: returning to Normal mode ends it and restarts it.`
+      : `This Terminal session (${self}) is one of them: it ends when AuraOS switches, and restarts.`);
+  }
+  return out;
+}
+
+async function printRestartNotice(kind: NoticeKind): Promise<void> {
+  let v: ScopeView | null = null;
+  try { v = await api.get<ScopeView>(`${ROUTE}?scope=1`); } catch { /* the notice says the scope is unknown */ }
+  if (v?.release) return;
+  const head = kind === 'enable' ? 'Before Developer Mode is turned on:' : kind === 'convert' ? 'This switch restarts:' : 'Switching back to Normal mode:';
+  console.log(color.yellow(`! ${head}`));
+  for (const l of restartNoticeLines(v, kind, process.env['APP_INSTANCE_ID'])) console.log(`  ${l}`);
+}
 const LIST = 15;
 
 function refusalOf(err: unknown): Refusal | null {
@@ -117,6 +152,8 @@ async function show(): Promise<void> {
 
 /** Developer → Normal (Phase 6 U): the shell builds the clean HEAD as the first release and recreates AuraOS from it. */
 async function convert(): Promise<void> {
+  // D80 Option A: what will restart, before the request (the desktop's approval dialog lists it again).
+  await printRestartNotice('convert');
   let r: { job?: { id?: string }; head?: string };
   try { r = await api.put(ROUTE, { mode: 'normal', convert: true }); }
   catch (err) { const x = refusalOf(err); fail(`mode: ${x?.message ?? x?.error ?? (err as Error).message}`); }
@@ -126,6 +163,8 @@ async function convert(): Promise<void> {
 
 async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   let s: ModeState & { detached?: string[]; cleanup?: { branch: string; mainBranch?: string; backup: string } };
+  // D80 Option A: the restart notice before the request (the approval and fresh-auth steps are unchanged).
+  await printRestartNotice(mode === 'developer' ? 'enable' : 'switchBack');
   try {
     s = await api.put(ROUTE, { mode, ...(moveToBranch ? { cleanup: 'branch' } : {}) });
   } catch (err) {
@@ -149,7 +188,9 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   }
   if (s!.detached?.length) console.log(`  Detached the workspace mount from ${s!.detached.join(', ')}.`);
   if (s!.normalEnforced) { ok('AuraOS runs from a release: Normal mode already.'); return; }
-  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout; the locked release is the Normal layout (install.sh).');
+  const r = (s! as { restart?: { restarted?: unknown[]; stopped?: unknown[] } }).restart;
+  if (r) console.log(`  Restarted ${r.restarted?.length ?? 0} app(s) and session(s) with read-only code${r.stopped?.length ? `, stopped ${r.stopped.length}` : ''} (no writable checkout mount is left).`);
+  ok('Developer Mode is off (normal). This install keeps running from its /workspace checkout, system code read-only (installed apps keep their own open/closed source mode); the locked release is the Normal layout (install.sh).');
 }
 
 async function exportPatches(): Promise<void> {
