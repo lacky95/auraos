@@ -119,6 +119,11 @@ export interface ReleaseAdminDeps {
   /** Step 11: changed system apps onto the new release (M's updateInstance; D35 for the Terminal). */
   switchSystemApps(appIds: string[], when: 'now' | 'next-start'): Promise<void>;
   notify(title: string, text: string): Promise<void>;
+  /**
+   * D80: the source check of Developer -> Normal (core toNormalSource: clean, HEAD == refs/heads/main), the same
+   * the updater's startToNormal runs: the convert asks for no approval the updater would then refuse.
+   */
+  convertSource(): { ok: true; head: string } | { ok: false; reason: string };
   /** D94: the build's infrastructure inputs (core releaseBuildInfra); null without a config. Optional: absent = none. */
   buildInfra?(runId: string): Promise<{ file: string; dir: string } | null>;
 }
@@ -384,6 +389,12 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
   }
+  // The updater's own precondition, before the approval (it checks again under its lock).
+  const source = deps.convertSource();
+  if (!source.ok) return json({ ok: false, error: 'convert-refused', message: source.reason }, 409);
+  if (source.head !== tree.head) {
+    return json({ ok: false, error: 'convert-refused', message: `/workspace moved while the switch was prepared (HEAD ${source.head.slice(0, 12)}, shown ${tree.head.slice(0, 12)}): switch again.` }, 409);
+  }
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { op: 'system-mode.convert', head: tree.head, composition },
@@ -501,6 +512,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
     },
     trustedTree,
     updater: () => new core.SelfUpdater(dataDir),
+    convertSource: () => core.toNormalSource(),
     // @security-control update-channel
     channel: async () => ((await policyValue(core.UPDATE_CHANNEL, 'signed')) === 'main' ? 'main' : 'signed'),
     // @security-control security-update-policy

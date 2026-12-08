@@ -69,7 +69,7 @@ export {
 } from './contract/appContract.js';
 export { type DataDirAppInput, type DataDirAppReport, dataDirReport, liveDataDirDeps } from './contract/dataDirReport.js';
 export { type ContractSourceFinding, scanContractSources } from './contract/sourceScan.js';
-export { UPDATE_JOB_ID_RE, UPDATE_BRANCH_RE, SelfUpdater } from './updater/SelfUpdater.js';
+export { UPDATE_JOB_ID_RE, UPDATE_BRANCH_RE, SelfUpdater, toNormalSource } from './updater/SelfUpdater.js';
 export * from './notifications/index.js';
 export * from './auth/index.js';
 export * from './approvals/index.js';

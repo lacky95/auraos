@@ -305,6 +305,43 @@ export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A branch to update from. Never an option: it is passed to git. */
 export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
 
+/**
+ * The source of the switch Developer -> Normal (D80): the first release is built from a clean `/workspace` whose
+ * HEAD is `refs/heads/main`. The ONE check both the updater (`startToNormal`, under its lock) and the convert route
+ * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
+ * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
+ */
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string } | { ok: false; reason: string } {
+  const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
+    try {
+      return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
+    } catch (err) {
+      const e = err as { status?: number | null; signal?: string | null; code?: string };
+      return { out: '', code: e.status ?? null, timedOut: e.code === 'ETIMEDOUT' || (e.status == null && Boolean(e.signal)) };
+    }
+  };
+  const slow = `git did not answer within ${Math.round(timeoutMs / 1000)} s in ${ws}: try the switch again once the checkout is idle.`;
+  const inside = git('rev-parse', '--is-inside-work-tree');
+  if (inside.timedOut) return { ok: false, reason: slow };
+  if (inside.code !== 0 || inside.out !== 'true') return { ok: false, reason: `${ws} is not a git checkout: nothing to build a release from.` };
+  const status = git('status', '--porcelain', '--untracked-files=no');
+  if (status.code !== 0) return { ok: false, reason: status.timedOut ? slow : `git status failed in ${ws}: the tree cannot be checked, nothing is built.` };
+  if (status.out) return { ok: false, reason: `${ws} has uncommitted changes: the first release is built from a clean HEAD only.` };
+  const head = git('rev-parse', '--verify', '-q', 'HEAD^{commit}');
+  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out)) return { ok: false, reason: head.timedOut ? slow : `${ws} has no commit checked out: nothing to build a release from.` };
+  const branch = git('symbolic-ref', '-q', '--short', 'HEAD');
+  const at = `HEAD is ${branch.code === 0 && branch.out ? `branch ${branch.out}` : 'detached'} at ${head.out.slice(0, 12)}`;
+  const main = git('rev-parse', '--verify', '-q', 'refs/heads/main^{commit}');
+  if (main.timedOut) return { ok: false, reason: slow };
+  if (main.code !== 0 || !main.out) {
+    return { ok: false, reason: `${ws} has no branch main: the first release is built from main, and ${at}. Make main the commit to release (check out main, or create it there), then switch again.` };
+  }
+  if (main.out !== head.out) {
+    return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
+  }
+  return { ok: true, head: head.out };
+}
+
 export class SelfUpdater {
   constructor(private readonly dataDir: string) {}
 
@@ -729,15 +766,9 @@ export class SelfUpdater {
     this.settleAbandoned();
     const L = layout(this.dataDir);
     if (existsSync(L.pointer)) return { ok: false, reason: 'This install already runs the Normal layout (a release pointer exists).' };
-    const ws = '/workspace';
-    const git = (...args: string[]): string => execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args],
-      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
-    let head = '';
-    try {
-      if (git('status', '--porcelain', '--untracked-files=no')) return { ok: false, reason: '/workspace has uncommitted changes: the first release is built from a clean HEAD only.' };
-      head = git('rev-parse', 'HEAD');
-      if (git('rev-parse', 'refs/heads/main') !== head) return { ok: false, reason: 'HEAD is not main: the first release is built from main (check out main, or move your work to a branch first).' };
-    } catch { return { ok: false, reason: '/workspace is not a git checkout: nothing to build a release from.' }; }
+    const src = toNormalSource();
+    if (!src.ok) return src;
+    const head = src.head;
     if (renderDigest(this.dataDir) !== null && !opts.infra) {
       return { ok: false, reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
     }
