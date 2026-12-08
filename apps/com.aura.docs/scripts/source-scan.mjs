@@ -194,3 +194,44 @@ export function regexConst(text, name) {
   if (!m) throw new Error(`regex ${name} not found`);
   return m[1];
 }
+
+/**
+ * The entries directly inside an object literal's braces, in source order: `{ key, value, doc }` with the raw
+ * value text (up to the entry's top-level comma) and the doc comment (`/** … *\/`) right before the key.
+ */
+export function objectEntries(objText) {
+  const blanked = blank(objText);
+  const keys = objectKeys(objText);
+  const out = [];
+  let from = 1;
+  for (const key of keys) {
+    const m = new RegExp(`(^|[{,\\n])[ \\t]*${key.replace(/\$/g, '\\$')}[ \\t]*:`, 'g');
+    m.lastIndex = from;
+    let hit;
+    // The key at depth 1 (a nested object may use the same name).
+    while ((hit = m.exec(blanked))) {
+      let depth = 0;
+      for (let i = 0; i < hit.index + hit[1].length; i++) {
+        const c = blanked[i];
+        if (OPEN[c]) depth++; else if (c === ')' || c === ']' || c === '}') depth--;
+      }
+      if (depth === 1) break;
+    }
+    if (!hit) throw new Error(`key '${key}' not found`);
+    const valueStart = hit.index + hit[0].length;
+    let depth = 0;
+    let end = valueStart;
+    for (; end < blanked.length; end++) {
+      const c = blanked[end];
+      if (OPEN[c]) depth++;
+      else if (c === ')' || c === ']' || c === '}') { if (depth === 0) break; depth--; }
+      else if (c === ',' && depth === 0) break;
+    }
+    const head = objText.slice(from, hit.index + hit[1].length);
+    const d = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*(?:\/\/[^\n]*\s*)*$/.exec(head);
+    const doc = d ? d[1].split('\n').map((l) => l.replace(/^\s*\*\s?/, '').trim()).filter(Boolean).join(' ') : '';
+    out.push({ key, value: objText.slice(valueStart, end).trim(), doc });
+    from = end;
+  }
+  return out;
+}

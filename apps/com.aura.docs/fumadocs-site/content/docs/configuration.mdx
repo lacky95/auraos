@@ -1,0 +1,90 @@
+---
+title: Configuration
+description: "Where each part of an AuraOS installation's configuration lives: installer flags, the deployment settings, security options, the infrastructure config and the mode. A map with the reference pages for each."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
+---
+
+An AuraOS installation is configured in a few places. Each has one owner and one way to change it. This page
+says which is which and links the reference for each; it does not repeat them.
+
+| What | Where it lives | Changed with | Reference |
+|---|---|---|---|
+| Install choices (layout, channel, bind address, PRoot) | flags of `install.sh` | the install | [Installer flags](#installer-flags) below |
+| Deployment settings (bind address, PRoot on this host) | `compose.env` (Normal layout) or the checkout's `.env` (Developer layout) | the installer; see [Deployment settings](#deployment-settings) | below |
+| Security switches | the security options registry (a sealed policy record, or the environment) | Settings, `aura admin security set <id> <value>` | [Security options](/docs/security-options) |
+| Corporate network: proxy, CA, DNS, mirrors, credentials | the infrastructure config (`install.sh --config`) | `aura admin infra show\|validate\|diff\|apply` | [Infrastructure configuration](/docs/infrastructure-configuration) |
+| Normal or Developer Mode | the installation's mode | `aura mode` | [Developer Mode](/docs/developer-mode) |
+| Update channel, security updates | the `update-channel` and `security-update-policy` options | Settings, `aura admin security set` | [Security options](/docs/security-options), [Updates and rollback](/docs/updates-and-rollback) |
+| Per app: Context keys, setup values, profiles | the app's installation | `aura grant ctx`, `aura app setup\|config\|profile` | [Context](/docs/context), [App setup and profiles](/docs/app-setup-and-profiles) |
+
+## Installer flags
+
+`install.sh` installs one AuraOS on a host with Docker. `install.sh --help` prints the same list.
+
+| Flag | What it does |
+|---|---|
+| `--developer` | The Developer layout: a git checkout at `--dir` that you change with git. Without it: the Normal layout, from a release. |
+| `--dir DIR` | Where the Developer layout's checkout goes (default `/opt/auraos`). |
+| `--channel signed\|main` | `signed` (default): signed release tags only. `main`: the unsigned development head (an opt-in). |
+| `--maturity alpha\|beta\|stable` | The lowest release maturity to install (default `alpha`). |
+| `--ref REF` | A specific release tag (`signed`) or ref or commit (`main`). |
+| `--source URL` | The AuraOS Git repository to install from. |
+| `--trusted-key FILE\|ID` | Pin the release key (a public key file, a key id or fingerprint). Repeatable. |
+| `--accept-shipped-key` | Trust the keys shipped with this installer without asking (unattended installs). |
+| `--bind ADDR` | Where the shell's port 3000 is published: `loopback` (127.0.0.1, this host only), `all` (0.0.0.0, the network) or one IPv4 address. Asked when interactive; unattended without it: loopback. |
+| `--proot` | Allow the PRoot runtime on this host. The shell then runs with `SYS_PTRACE` and seccomp unconfined. Default: off; apps run in containers. |
+| `--config FILE` | The infrastructure config (YAML): proxy, CA, DNS, mirrors. See [Install on a corporate network](/docs/install-corporate-network). |
+| `--credentials-dir DIR` | Bootstrap credential files the config refers to (`bootstrap:<name>` is `DIR/<name>`, mode 0600). |
+| `--keep-bootstrap-credentials` | Keep the bootstrap credentials in the state directory after the install. |
+| `--state-dir DIR` | The installer's state on the host (default `/etc/auraos`). |
+| `--patches DIR\|GIT-URL` | Install with system patches: the series is validated, shown and authorized before anything is built ([System patches](/docs/system-patches)). Normal layout only. |
+| `--patches-ref COMMIT` | The pinned series commit (40 hex) for a git URL. |
+| `--accept-patches DIGEST` | Unattended: the series digest the operator authorized. |
+| `--node-image IMAGE` | The Node image the installer's helpers run in when the host has no Node 20 or newer. |
+| `--check-only` | Run the preflight and stop; nothing is written. |
+| `--print-requirements` | List what a restricted network must mirror, then stop. |
+| `--yes`, `--unattended` | Never ask; refuse instead of prompting. Also the default without a terminal. |
+
+The installer exits with `0` (installed), `1` (install failed), `2` (preflight failed), `3` (refused:
+verification or policy) or `64` (usage). It installs fresh only: it refuses when an AuraOS already runs on the
+Docker daemon. Requirements: [Supported platforms and profiles](/docs/platforms-and-profiles).
+
+## Deployment settings
+
+Two settings are facts of the host, not of AuraOS's policy, and the installer records them where the shell's
+compose file reads them:
+
+| Setting | Values | Normal layout | Developer layout |
+|---|---|---|---|
+| `AURA_BIND` | an IPv4 address: `127.0.0.1` (this host only), `0.0.0.0` (all interfaces) | `compose.env` in the data volume (`aura/release/compose.env`) | the checkout's `.env` |
+| `AURA_PROOT_HOST` | `true` or `false` | the same | the same |
+
+Both are required: the shell does not start without them, and there is no fallback to all interfaces or to
+PRoot. An install from before these settings existed keeps what it ran with, recorded as its explicit choice.
+`compose.env` also names the release's images and the installation's identity; AuraOS writes it, do not
+edit it by hand.
+
+In the Developer layout a change is an edit of `.env`, then a recreate of the shell container.
+
+<Callout type="warn" title="Known limitation">
+Changing the bind address, the published port or PRoot of an existing **Normal-layout** installation has no
+validated procedure in this alpha. Choose them at install time (`--bind`, `--proot`). The same holds for the
+security options whose source is `env` ([Security options](/docs/security-options#where-a-value-comes-from)):
+the Normal layout's compose file passes only the settings above to the shell.
+</Callout>
+
+## Security options and the infrastructure config
+
+- **Security options** are one registry: every switch with its default, its source (`policy` or `env`) and how
+  to change it. `aura admin security` lists them; the [Security options](/docs/security-options) page is checked
+  against the registry by a test.
+- **The infrastructure config** says how AuraOS reaches the network (proxy, CA bundle, DNS, package mirrors,
+  client certificates). It is given at install time and changed with `aura admin infra`; see
+  [Infrastructure configuration](/docs/infrastructure-configuration). Overview: [Enterprise](/docs/enterprise).
+
+## Related
+
+- [Every aura command](/docs/reference/cli): the flags of `aura admin security`, `aura admin infra`, `aura mode`.
+- [Reaching AuraOS](/docs/reaching-auraos): addresses, domains and proxies in front of AuraOS.
+- [Troubleshooting](/docs/troubleshooting): an install or start that fails.

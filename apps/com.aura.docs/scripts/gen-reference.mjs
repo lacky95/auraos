@@ -3,6 +3,8 @@
 //
 //   content/docs/reference/errors.mdx        every error code of the code's tables, by code, plus the CLI exit codes
 //   content/docs/reference/permissions.mdx   every manifest permission and grant family
+//   content/docs/reference/cli.mdx           every aura command (scripts/reference-cli.mjs, from scripts/cli-tree.json)
+//   content/docs/reference/manifest.mdx      every app.manifest.json field (scripts/reference-manifest.mjs)
 //
 // From the sources (read as text, no build: source-scan.mjs) and the words in reference-data.mjs.
 //
@@ -20,6 +22,8 @@ import {
 import {
   ACCESS_CODE_TEXT, ACCESS_REASON_TEXT, CATEGORY_TEXT, EXIT_TEXT, FIELD_NOTES, GRANT_FAMILIES, OTHER_CODES, PERMISSION_NOTES, RUNTIME_CODE_TEXT, SETUP_CODE_TEXT,
 } from './reference-data.mjs';
+import { cliPage } from './reference-cli.mjs';
+import { manifestPage } from './reference-manifest.mjs';
 
 const SRC = {
   errors: 'packages/core/src/errors/contracts.ts',
@@ -42,6 +46,8 @@ const SRC = {
 export const PAGES = {
   errors: 'fumadocs-site/content/docs/reference/errors.mdx',
   permissions: 'fumadocs-site/content/docs/reference/permissions.mdx',
+  cli: 'fumadocs-site/content/docs/reference/cli.mdx',
+  manifest: 'fumadocs-site/content/docs/reference/manifest.mdx',
 };
 const APP = fileURLToPath(new URL('../', import.meta.url));
 
@@ -299,7 +305,7 @@ export function permissionsPage() {
 }
 
 export function generate() {
-  return { [PAGES.errors]: errorsPage(), [PAGES.permissions]: permissionsPage() };
+  return { [PAGES.errors]: errorsPage(), [PAGES.permissions]: permissionsPage(), [PAGES.cli]: cliPage(), [PAGES.manifest]: manifestPage() };
 }
 
 /** The pages whose file differs from what the sources give now. */

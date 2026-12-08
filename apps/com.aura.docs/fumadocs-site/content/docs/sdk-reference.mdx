@@ -540,6 +540,47 @@ const r = await os.approvals.request({ approvalId: body.approvalId });   // from
 if (r.approved) await fetch(url, { method: 'POST', headers: approvalHeader(r.approvalId!) });
 ```
 
+## osClient.user, storage, setup, apps, interfaces
+
+**(B)** works in a page, **(S)** on your app's server (with `AURA_INSTANCE_TOKEN`, or another instance token in `opts.token`).
+
+| Method | Signature | Note |
+|---|---|---|
+| `user.get` | `(opts?) => Promise<AuraUser>` | **(B+S)** The user this app acts for, with the profile fields it may read. `UserError` 401 without a verified caller. |
+| `user.onChange` | `(cb: (user) => void) => () => void` | **(B)** Called with the user, read again, whenever their profile changes. Returns the unsubscribe function. |
+| `user.confirm` | `({ action, level?, … }) => Promise<ConfirmResult>` | **(B)** Asks the owner to confirm `action` in AuraOS's own dialog (`level: 'fresh'`: with the password). `{ confirmed: false }` when they decline, the dialog cannot be shown or the request expires. Needs `user.confirm`. |
+| `user.consumeConfirmation` | `({ approvalId, action }) => Promise<boolean>` | **(S)** Uses up the confirmation the page received, once: true only for an approved, unexpired, unused id of this instance and exactly this `action`. |
+| `storage.get` / `set` / `delete` | `(key) => Promise<T \| null>`, `(key, value) => Promise<void>`, `(key) => Promise<boolean>` | **(B+S)** Small JSON values the app keeps in AuraOS, **per user** (the user AuraOS verified for the call). Keys `[A-Za-z0-9._/-]`, up to 128 characters. Needs `storage.read` / `storage.write`. Errors: `StorageError`. |
+| `storage.shared.*` | the same | **(B+S)** One area every user of the app sees. Use it only for data that really is common. |
+| `setup.config` | `(opts?) => Promise<SetupConfig>` | **(S)** Your installation's effective setup values: absent fields whose `when` is false, secrets as vault handles (read them with `credentials.get`), the unmet optional requirements (`degraded`), `configDigest`. `setup-required` while the setup is not complete. See [App setup and profiles](/docs/app-setup-and-profiles). |
+| `apps.view` | `({ appId, desktop } \| { host }, opts?) => Promise<AppView>` | **(S)** Read another app's pages and read-only API as the user. Asks the owner the first time; needs `apps.view`. See [App composition](/docs/app-composition). |
+| `apps.embed` | `({ appId, path? }, opts?) => Promise<AppEmbed>` | **(B)** Show another app framed in this page (set `embed.src` as the iframe's `src`, once). Needs `apps.embed` and a target that opts in. |
+| `interfaces.list` | `(filter?) => Promise<InterfaceView[]>` | **(B+S)** Every interface the OS knows, optionally filtered by `kind`, `appId`, `name`, `live`. |
+| `interfaces.resolve` | `(ref: 'appId/name' \| { appId?, name, kind? }) => Promise<InterfaceView \| null>` | **(B+S)** The best provider, or `null` when nothing provides it. A provider that is installed but not running comes back with `status: 'catalog'`. |
+| `interfaces.urlFor` | `(view) => string \| null` | A fetchable URL for a live interface, for this caller (a page: the App Host gateway; a server: `OS_API_BASE`). Another app's upstream is refused to app pages: dial it from your server. |
+| `interfaces.consumers` | `() => Promise<ConsumerView[]>` | **(B+S)** Who needs what, and whether it is satisfied. |
+| `interfaces.register` / `unregister` | `(spec) => Promise<InterfaceView \| null>`, `(name) => Promise<boolean>` | **(S)** Publish an interface this instance opened at run time, or withdraw it. The OS drops an instance's registrations when it stops. See [Interfaces](/docs/interfaces). |
+
+## Package entry points
+
+What `@aura/app-sdk` exports besides the main entry (`import { OsClient } from '@aura/app-sdk'`).
+
+| Import | For |
+|---|---|
+| `@aura/app-sdk/integration` | The Astro integration (`auraAppIntegration()`), see "Astro integration" below. |
+| `@aura/app-sdk/proxy` | Proxy helpers for Astro routes that forward to a sidecar. |
+| `@aura/app-sdk/sidecars` | Sidecars for bring-your-own-runtime apps. |
+| `@aura/app-sdk/os-sidecars` | OS-managed sidecars. |
+| `@aura/app-sdk/os-auth` | The App Host transport (`osUrl`, `osAuthHeaders`), also in the main entry. |
+| `@aura/app-sdk/runtime/next` | Lifecycle and health routes for a Next.js raw-runtime app. |
+| `@aura/app-sdk/runtime/loader` | `AURA_RUNTIME_LOADER_JS`, the inline script a non-Astro document puts first in its head. |
+| `@aura/app-sdk/runtime/lifecycle-guard` | The lifecycle-token check a raw server runs before its `/api/lifecycle/*` handlers. |
+| `@aura/app-sdk/relay-context` | **Server only.** The user and caller a relayed call acts for. |
+| `@aura/app-sdk/shell-peer` | **Server only.** Granted callers. |
+| `@aura/app-sdk/relay-claim` | **AuraOS's own session hosts** (the Terminal, the shell daemon): the shell's relay claim. Apps do not need it. |
+| `@aura/app-sdk/lifecycle-secret` | **AuraOS's own session hosts:** reads the lifecycle token handed over as a one-time file. Apps do not need it. |
+| `@aura/app-sdk/workload-env` | **AuraOS's own session hosts:** the environment variables a session host removes from the sessions it starts. Apps do not need it. |
+
 ## Handling errors
 
 Every module throws `OsError` (`status` 0 = no HTTP answer: no network, a call
