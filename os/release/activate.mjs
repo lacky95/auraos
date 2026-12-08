@@ -55,8 +55,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, parseArgs, readTagRelease, verifyMeta,
 } from '../release-verify.mjs';
-import { infraDigest } from '../infra/propagate.mjs';
 import { writeJsonDurable } from './durable.mjs';
+// The image's host-recovery copy (Dockerfile: layout, lock, durable, activate in /os/release/, used by release-ctl.sh)
+// has no os/infra: there the D94 infraCheck is unavailable and refuses (fail closed); release-ctl.sh never calls it.
+let infraDigest = null;
+try { ({ infraDigest } = await import('../infra/propagate.mjs')); } catch (e) { if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e; }
 import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout,
@@ -266,6 +269,7 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
  */
 export function infraCheck(dataRoot, record) {
   let stored;
+  if (!infraDigest) return { code: 'infra-config-unreadable', message: `the infrastructure config can't be checked against release ${record?.id}: this copy of activate.mjs has no os/infra` };
   try { stored = infraDigest(dataRoot); } catch (e) {
     return { code: 'infra-config-unreadable', message: `the stored infrastructure config can't be checked against release ${record?.id}: ${e.message}` };
   }
