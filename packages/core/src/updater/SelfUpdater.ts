@@ -1432,7 +1432,8 @@ say rolling-back "build failed — restoring \${FROM_REV:0:12}"
   rebuild || true
   if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
-  step complete done "finished — build failed, previous revision restored"
+  # A rolled-back job never reports its process as done (D80 owner 2026-12-08: no false success report).
+  step complete failed "rolled back — the build failed, the previous revision is restored"
   say rolled-back "build failed; restored \${FROM_REV:0:12}"
 else
   step rollback failed "restore did not come up"
@@ -1510,7 +1511,7 @@ chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
 rebuild || true
 if healthy && deploy_gate; then
   step rollback done "restored \${FROM_REV:0:12}"
-  step complete done "finished — update reverted"
+  step complete failed "rolled back — the update was reverted ($REASON)"
   say rolled-back "restored \${FROM_REV:0:12}; the update to \${TO_REV:0:12} was reverted ($REASON)"
 else
   step rollback failed "restore did not come up enforcing either"
@@ -1608,14 +1609,32 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # reads the pointer), else "up" (a recreate from the release's own compose file).
 # Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
 # image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
+# The first Normal start has no compose.env yet: release-ctl.sh refuses a fresh install that names no port binding
+# (D117.6, never all interfaces by default), so the switch hands it the checkout's recorded deployment decisions
+# (DEPLOY_BIND / DEPLOY_PROOT, read before anything changes).
+DEPLOY_BIND="" DEPLOY_PROOT=""
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
     docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
-      -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" "$TO_IMAGE" /os/release-ctl.sh "$@"
+      -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" -e AURA_BIND="$DEPLOY_BIND" -e AURA_PROOT_HOST="$DEPLOY_PROOT" \
+      "$TO_IMAGE" /os/release-ctl.sh "$@"
+  elif [ "$MODE" = "to-normal" ]; then
+    AURA_BIND="$DEPLOY_BIND" AURA_PROOT_HOST="$DEPLOY_PROOT" "$RELEASE_CTL" "$@"
   else
     "$RELEASE_CTL" "$@"
   fi
 }
+# Runs a start command, logs its output, shows its tail; a non-zero exit is a failed start (HEALTH_REASON says
+# what the command said last), never left to the health wait to discover as "not running".
+start_cmd() {
+  local what="$1" out rc; shift
+  out=$("$@" 2>&1); rc=$?
+  printf '%s\n' "$out" >> "$LOGFILE"; printf '%s\n' "$out" | tail -3
+  [ "$rc" = 0 ] && return 0
+  HEALTH_REASON="$what failed (exit $rc): $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1)"
+  return 1
+}
+compose_developer() { (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os); }
 start_shell() {
   local img="$1" id="$2"
   if [ "$MODE" = "to-normal" ]; then
@@ -1623,15 +1642,15 @@ start_shell() {
     docker rm -f "$SHELL_CT" >/dev/null 2>&1 || true
     if [ "$id" = developer ]; then
       # The checkout's compose binds \${PWD} as the host workspace: run it from the checkout (its host path).
-      (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os) 2>&1 | tee -a "$LOGFILE" | tail -3
+      start_cmd "docker compose up of the Developer layout" compose_developer
     else
-      ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
+      start_cmd "release-ctl.sh up" ctl up
     fi
-    return 0
+    return
   fi
   ctl env "$id" >>"$LOGFILE" 2>&1 || { HEALTH_REASON="release-ctl.sh env $id failed"; return 1; }
   if [ -n "$img" ] && [ "$(running_image)" != "$img" ]; then
-    ctl up 2>&1 | tee -a "$LOGFILE" | tail -3
+    start_cmd "release-ctl.sh up" ctl up
   else
     docker start "$SHELL_CT" >/dev/null 2>&1
   fi
@@ -1707,6 +1726,15 @@ step lock done "held by $ID"
 if [ "$MODE" = "to-normal" ]; then
   [ -n "$INFRA_DIR" ] && trap 'release_lock; rm -rf "$INFRA_DIR"' EXIT
   step build running
+  # D117.6/D117.7: the port binding and the PRoot setting of this install, as the checkout's .env records them
+  # (os/developer-env.sh records what the running shell has when they are missing, never a default). Read before
+  # the build: without them the first Normal start is refused, so nothing is changed.
+  if ! { [ -f "$WS/os/developer-env.sh" ] && sh "$WS/os/developer-env.sh" record --dir "$WS" --container "$SHELL_CT" >>"$LOGFILE" 2>&1; }; then
+    step build failed "no deployment settings in $WS/.env"
+    fail "the port binding and PRoot setting of this install are not recorded in $WS/.env and could not be read from $SHELL_CT (os/developer-env.sh write) — the Developer layout is unchanged"
+  fi
+  DEPLOY_BIND=$(sed -n 's/^AURA_BIND=//p' "$WS/.env" | tail -1)
+  DEPLOY_PROOT=$(sed -n 's/^AURA_PROOT_HOST=//p' "$WS/.env" | tail -1)
   say building "building ${'$'}{HEAD_COMMIT:0:12} as the first release (the checkout keeps running)"
   B=$(node "$BUILDER" build --data-root "$DATA" --data-volume "$VOL" --fetch-from "$WS" --channel main --ref refs/heads/main \
       --expect-commit "$HEAD_COMMIT" --composition "$COMPOSITION" --job "$ID" --held-by "$ID" \
@@ -1775,11 +1803,17 @@ fi
 step start running
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 OLD_LIMITS=$(limits_of)
-start_shell "$TO_IMAGE" "$TO"
-step start done "$(running_image)"
-step health running
-say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
-if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate && mounts_gate; }; then
+STARTED=""
+if start_shell "$TO_IMAGE" "$TO"; then
+  STARTED=1
+  step start done "$(running_image)"
+  step health running
+  say verifying "waiting for $TO to become healthy (budget \${BUDGET}s)"
+else
+  step start failed "$HEALTH_REASON"
+  step health skipped "the master container did not start"
+fi
+if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel ready, services resumed"; deploy_gate && mounts_gate; }; then
   if [ "$MODE" = "rollback" ]; then
     step complete done "rolled back to $TO"
     say done "rolled back to $TO"
@@ -1806,7 +1840,7 @@ if wait_healthy "$SINCE" && { step health done "kernel ready, services resumed";
   fi
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
-else
+elif [ -n "$STARTED" ]; then
   case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts left"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
@@ -1828,10 +1862,11 @@ act restore --snapshot "$SNAP" >/dev/null || { step rollback failed "snapshot re
 act release-hold >/dev/null
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 FAILED_REASON="$HEALTH_REASON"
-start_shell "$FROM_IMAGE" "$FROM"
-if wait_healthy "$SINCE" && deploy_gate; then
+if start_shell "$FROM_IMAGE" "$FROM" && wait_healthy "$SINCE" && deploy_gate; then
   step rollback done "$FROM restored with its data ($SNAP)"
-  step complete done "finished — $TO rolled back"
+  # A rolled-back job never reports its process as done (D80 owner 2026-12-08: a failed transition cannot
+  # report Normal mode; the phase says rolled-back, and no step may claim the switch complete).
+  step complete failed "rolled back — $TO failed before accepting writes ($FAILED_REASON); $FROM and its data are back"
   say rolled-back "$TO failed before accepting writes ($FAILED_REASON); $FROM and its data are back"
   exit 1
 fi
