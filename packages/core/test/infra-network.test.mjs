@@ -267,3 +267,36 @@ test('release build inputs: no DNS and not restricted = no network key; an unrea
   // No config: still null, the policy is not even read.
   assert.equal(await releaseBuildInfra({ runId: 'dns-none', dataDir: tmp('aura-dns-none2-') }), null);
 });
+
+test('image build steps check network.hosts themselves (os/infra/build-env.sh): evidence when mapped, refusal when not', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdirSync } = await import('node:fs');
+  const s = stored(NET);
+  assert.equal(readFileSync(join(s.rendered, 'network.hosts'), 'utf8'), 'git.corp.test\t10.20.0.6\nnexus.corp.test\t10.20.0.5\n', 'the render carries the mappings for POSIX sh');
+  assert.equal(existsSync(join(stored(PROXY_ONLY).rendered, 'network.hosts')), false, 'no mappings: no file');
+  const step = (getentOut, { hosts = true } = {}) => {
+    const d = tmp('aura-dns-step-');
+    const ai = join(d, 'infra');
+    mkdirSync(ai, { recursive: true });
+    if (hosts) writeFileSync(join(ai, 'network.hosts'), readFileSync(join(s.rendered, 'network.hosts')));
+    writeFileSync(join(d, 'resolv.conf'), 'nameserver 10.20.0.2\nsearch corp.test\n');
+    writeFileSync(join(d, 'getent'), `#!/bin/sh\ncase "$2" in ${Object.entries(getentOut).map(([n, ip]) => `${n}) echo "${ip}       ${n}" ;;`).join(' ')} esac\n`);
+    chmodSync(join(d, 'getent'), 0o755);
+    const env = { PATH: process.env.PATH, AURA_INFRA_DIR: ai, AURA_SECRETS_DIR: join(d, 's'), AURA_BUILD_TMP: join(d, 'b'), AURA_APT_ETC: join(d, 'apt'), AURA_GETENT: join(d, 'getent'), AURA_RESOLV_CONF: join(d, 'resolv.conf') };
+    return spawnSync('sh', ['-c', '. "$0" || exit 9; echo STEP-RAN', join(ROOT, 'os/infra/build-env.sh')], { env, encoding: 'utf8' });
+  };
+  const ok = step({ 'nexus.corp.test': '10.20.0.5', 'git.corp.test': '10.20.0.6' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /^aura-infra: D94-DNS-1 in-build hosts ok: git\.corp\.test=10\.20\.0\.6 nexus\.corp\.test=10\.20\.0\.5; nameservers: 10\.20\.0\.2 ; search: corp\.test \nSTEP-RAN\n$/);
+  // The builder keeps that line in its job log (same regex as builder.mjs).
+  assert.equal(/aura-infra: (D94-DNS-1 in-build .*)$/m.exec(`#9 0.31 ${ok.stdout.split('\n')[0]}`)?.[1].startsWith('D94-DNS-1 in-build hosts ok:'), true);
+  const wrong = step({ 'nexus.corp.test': '192.0.2.9', 'git.corp.test': '10.20.0.6' });
+  assert.notEqual(wrong.status, 0);
+  assert.doesNotMatch(wrong.stdout, /STEP-RAN/, 'the step stops before its download');
+  assert.match(wrong.stderr, /D94-DNS-1 infra-hosts-not-applied: nexus\.corp\.test does not resolve to 10\.20\.0\.5 in this build step \(got: 192\.0\.2\.9 \)/);
+  const missing = step({ 'git.corp.test': '10.20.0.6' });
+  assert.match(missing.stderr, /infra-hosts-not-applied: nexus\.corp\.test[\s\S]*got: nothing/);
+  const none = step({}, { hosts: false });
+  assert.equal(none.status, 0);
+  assert.equal(none.stdout, 'STEP-RAN\n', 'no mappings configured: the step is exactly as before');
+});

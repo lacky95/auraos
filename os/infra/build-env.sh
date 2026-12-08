@@ -121,6 +121,28 @@ if [ -d "$_ai/apt" ] || [ -s "$_as/infra_apt_auth" ] || [ -s "$_aw/mtls/apt.conf
   export APT_CONFIG="$_aw/apt/apt.conf"
 fi
 
+# D94-DNS-1: the config's host mappings (network.hosts) must resolve to their IPs INSIDE this step (the
+# release builder's --add-host, compose build.extra_hosts). A step where one does not fails here, never
+# resolving it elsewhere. One evidence line per step: the mappings and the step's resolver (the Docker
+# daemon's: BuildKit takes no per-build DNS; the builder checks it before the first image build).
+if [ -f "$_ai/network.hosts" ]; then
+  _ag=${AURA_GETENT:-getent}
+  command -v "$_ag" >/dev/null 2>&1 || { echo "aura-infra: D94-DNS-1 infra-hosts-unverifiable: no getent in this build step to check network.hosts" >&2; exit 1; }
+  _ok=
+  while IFS="$_tab" read -r _h _ip; do
+    [ -n "$_h" ] || continue
+    _got=$("$_ag" hosts "$_h" 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+    case " $_got" in
+      *" $_ip "*) _ok="$_ok $_h=$_ip" ;;
+      *) echo "aura-infra: D94-DNS-1 infra-hosts-not-applied: $_h does not resolve to $_ip in this build step (got: ${_got:-nothing}); the build must pass network.hosts as --add-host / build.extra_hosts" >&2; exit 1 ;;
+    esac
+  done < "$_ai/network.hosts"
+  _ns=$(sed -n 's/^nameserver[[:space:]]*//p' "${AURA_RESOLV_CONF:-/etc/resolv.conf}" 2>/dev/null | tr '\n' ' ')
+  _sr=$(sed -n 's/^search[[:space:]]*//p' "${AURA_RESOLV_CONF:-/etc/resolv.conf}" 2>/dev/null | tr '\n' ' ')
+  echo "aura-infra: D94-DNS-1 in-build hosts ok:$_ok; nameservers: ${_ns:-none}; search: ${_sr:-none}"
+  unset _ag _ok _h _ip _got _ns _sr
+fi
+
 aura_url() {
   if [ -f "$_ai/artifacts.rewrites" ]; then
     while IFS="$_tab" read -r _from _to; do
