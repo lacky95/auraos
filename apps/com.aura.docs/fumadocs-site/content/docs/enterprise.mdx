@@ -1,0 +1,52 @@
+---
+title: Enterprise integration
+description: "Running AuraOS in a corporate network (proxy, internal CA, internal mirrors, DNS, client certificates, private app stores): what this release supports and what it does not."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
+---
+
+AuraOS takes every network setting from one place, the
+[infrastructure configuration](/docs/infrastructure-configuration), given to the
+installer with `--config` and changed later with `aura admin infra …`. Secrets
+never go into that file; they are credential files the configuration names.
+
+## Supported in this release
+
+| Need | How | Page |
+|---|---|---|
+| An HTTP(S) proxy for the install, the system builders and updates | `network.proxy` (with or without credentials) | [Install in a corporate network](/docs/install-corporate-network) |
+| A corporate CA, TLS inspection | `trust`; keep or replace the public roots | [Infrastructure configuration](/docs/infrastructure-configuration) |
+| Internal mirrors for images, npm, PyPI, apt and Git | `registries.*` | [Infrastructure configuration](/docs/infrastructure-configuration) |
+| Custom DNS | the host's resolver by default; `network.dns` overrides it | [Install in a corporate network](/docs/install-corporate-network#before-you-start-prerequisites) |
+| Client certificates (mTLS) | per endpoint, key as a credential file | [Install in a corporate network](/docs/install-corporate-network#client-certificates-mtls-at-install) |
+| Knowing what to mirror | `sh install.sh --print-requirements --config <file>` | [Install in a corporate network](/docs/install-corporate-network) |
+| Checking it all | `aura admin infra doctor` | [Infrastructure configuration](/docs/infrastructure-configuration#troubleshooting) |
+| Apps installed from your own registry, with a login | Nexus sources | [Private stores](/docs/private-stores) |
+
+Apps and sidecars get the non-secret settings (the CA bundle, the proxy without
+credentials, `NO_PROXY`, the registry pointers) with no change to their
+manifest. Whether AuraOS may still reach public endpoints the configuration does
+not cover is the security option `infra-public-fallback`
+([Security options](/docs/security-options)).
+
+## Not in this release
+
+An authenticated proxy is used by the installer, the system builders and the
+updater only; apps get the proxy without credentials.
+
+<Callout type="info" title="Beta: planned (not available)">
+- Authenticated package mirrors for app dependency builds (for example an
+  Artifactory or npm registry that requires a login).
+- Granting an infrastructure credential to an app or a user.
+- Network-level enforcement of the proxy (a relay that blocks direct egress).
+- Maven, Gradle, Go and Cargo registries.
+</Callout>
+
+NTLM and Kerberos proxies are not supported directly: run a local helper (such
+as `px` or `cntlm`) and point `network.proxy` at it.
+
+## See also
+
+- [Platforms and deployment profiles](/docs/platforms-and-profiles): host
+  requirements, port binding, layouts.
+- [Reaching AuraOS](/docs/reaching-auraos): custom domains and reverse proxies.
