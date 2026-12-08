@@ -227,6 +227,28 @@ export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
 }
 
 /**
+ * A local source (a path, D80 to-normal: the host checkout mounted into the updater) usually belongs to another uid
+ * than the builder (root in the updater container): git's upload-pack then refuses it as dubious ownership (run
+ * 20261208-123031-vm3). A `-c` on the fetch does not reach the local upload-pack (git clears the config environment
+ * for the other repository), so the exception goes on upload-pack's own command line, for this one path (worktree
+ * and its .git) only, never `*`. An URL source gets nothing.
+ */
+export function localUploadPack(fetchFrom) {
+  if (typeof fetchFrom !== 'string' || !fetchFrom.startsWith('/')) return [];
+  const dir = fetchFrom.replace(/\/+$/, '') || '/';
+  const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`;
+  return [`--upload-pack=git -c safe.directory=${q(dir)} -c safe.directory=${q(`${dir}/.git`)} upload-pack`];
+}
+
+/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice). */
+export function fetchFailure(out) {
+  const lines = String(out ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const fatal = lines.find((l) => l.startsWith('fatal:'));
+  const tail = lines.slice(-2);
+  return [...(fatal && !tail.includes(fatal) ? [fatal] : []), ...tail].join(' / ');
+}
+
+/**
  * git's environment for the mirror fetch (D94): the render's git config, the credential-bearing
  * proxy (infra_proxy), the git credential store (infra_git) and the client certificates
  * (infra_mtls, keys split into `dir`, 0600) of this build only. Nothing of it reaches argv.
@@ -459,9 +481,9 @@ export async function build(o) {
       const r = await run('git', ['init', '-q', '--bare', L.mirror], { env: gitEnv });
       if (r.code) throw new BuildError('mirror', `git init of the mirror failed: ${r.out.trim()}`);
     }
-    const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', '--', o.fetchFrom,
+    const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(o.fetchFrom), '--', o.fetchFrom,
       '+refs/heads/main:refs/heads/main'], { env: gitEnv, timeoutMs: 15 * 60_000 });
-    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${f.out.trim().split('\n').slice(-3).join(' / ')}`);
+    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`);
     done('source', `mirror ${L.mirror}`);
 
     // 3. verify (D71): before anything from the candidate runs or is even extracted

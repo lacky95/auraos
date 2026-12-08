@@ -9,7 +9,8 @@
  * touched), then a start, which mounts the release read-only. Fail closed:
  *
  *   - a stop that fails is a force-kill; a workload still listed with a Developer mount afterwards is `unsafe`;
- *   - a start that fails leaves the app stopped (`incomplete`): no Developer mount, but not a success;
+ *   - a start that fails is tried once more after the concurrent pass; failing again leaves the app stopped
+ *     (`incomplete`): no Developer mount, but not a success;
  *   - survivors that could not be listed are `unknown`, never `safe`.
  *
  * The switch reports success only on `safe` (the updater's to-normal gate reads `status.json.developerSurvivors`
@@ -63,8 +64,13 @@ export async function replaceDeveloperSurvivors(
 ): Promise<DeveloperSurvivorReport> {
   const report: DeveloperSurvivorReport = { v: 1, at: now(), release, state: 'safe', restarted: [], stopped: [], failed: [] };
   const log = ports.log ?? ((l: string) => console.log(l));
+  // A start that fails in the concurrent pass is tried once more, alone, after it (run 20261208-123031-vm3: at boot,
+  // four restarts at once timed out a lifecycle call and an astro-dev app's token check; both apps started fine
+  // later). Still fail closed: a second failure is reported, and the verification below decides either way.
+  const retry: Array<{ s: DeveloperSurvivor; error: string }> = [];
   const one = async (s: DeveloperSurvivor): Promise<void> => {
     let to: string | null = null;
+    let settled = true;
     try {
       try { await ports.stop(s.instanceId); }
       catch (err) {
@@ -78,16 +84,29 @@ export async function replaceDeveloperSurvivors(
         to = await ports.start(s.appId, s.owner);
         report.restarted.push({ from: s.instanceId, to, appId: s.appId });
       } catch (err) {
-        report.failed.push({ instanceId: s.instanceId, appId: s.appId, error: `the restart failed: ${(err as Error).message}`, running: false });
+        retry.push({ s, error: (err as Error).message });
+        settled = false;
       }
     } finally {
-      ports.replaced?.(s.instanceId, to, s.appId);
+      if (settled) ports.replaced?.(s.instanceId, to, s.appId);
     }
   };
   const queue = [...todo];
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     for (let s = queue.shift(); s; s = queue.shift()) await one(s);
   }));
+  for (const { s, error } of retry) {
+    log(`[AppManager] D80: starting ${s.appId} (for ${s.instanceId}) failed (${error}); trying once more`);
+    let to: string | null = null;
+    try {
+      to = await ports.start(s.appId, s.owner);
+      report.restarted.push({ from: s.instanceId, to, appId: s.appId });
+    } catch (err) {
+      report.failed.push({ instanceId: s.instanceId, appId: s.appId, error: `the restart failed: ${(err as Error).message}`, running: false });
+    } finally {
+      ports.replaced?.(s.instanceId, to, s.appId);
+    }
+  }
 
   // The verification: what the runtimes list now, never what this pass believes it did.
   let now2: RuntimeSurvivor[] | null = null;

@@ -80,8 +80,9 @@ test('D80 scan: the adoption scan reports the Developer mounts of each survivor 
 
 // ── the replacement (developerSurvivors.ts) ──────────────────────────────────
 
-function ports({ failStop = [], failStart = [], stillListed = [], scanFails = false, manifests = {} } = {}) {
+function ports({ failStop = [], failStart = [], failStartOnce = [], stillListed = [], scanFails = false, manifests = {} } = {}) {
   const calls = [];
+  const failedOnce = new Set();
   const data = new Map([['com.aura.counter', 'counter data'], ['com.aura.notepad', 'notes']]);
   let n = 10;
   return {
@@ -89,7 +90,9 @@ function ports({ failStop = [], failStart = [], stillListed = [], scanFails = fa
     p: {
       stop: async (id) => { calls.push(`stop ${id}`); if (failStop.includes(id)) throw new Error('onStop timed out'); },
       forceKill: (id) => { calls.push(`kill ${id}`); },
-      start: async (appId, owner) => { calls.push(`start ${appId} ${owner ?? '-'}`); if (failStart.includes(appId)) throw new Error('boom'); return `${appId}-${++n}`; },
+      start: async (appId, owner) => { calls.push(`start ${appId} ${owner ?? '-'}`); if (failStart.includes(appId)) throw new Error('boom');
+        if (failStartOnce.includes(appId) && !failedOnce.has(appId)) { failedOnce.add(appId); throw new Error('The operation was aborted due to timeout'); }
+        return `${appId}-${++n}`; },
       manifest: (appId) => ({ id: appId, ...(manifests[appId] ?? {}) }),
       isEnabled: () => true,
       listAll: async () => (scanFails ? null : stillListed.map((id) => ({ instanceId: id, appId: id.replace(/-\d+$/, ''), port: 1, ref: id, developerMounts: [{ target: '/workspace/apps/x', writable: true }] }))),
@@ -122,13 +125,30 @@ test('D80 replace: pool members, services/autoStart apps and previews are stoppe
 });
 
 test('D80 fail closed: a failed start leaves the app stopped and the switch incomplete (D105 body, not a success)', async () => {
-  const { p } = ports({ failStart: ['com.aura.counter'] });
+  const { p, calls } = ports({ failStart: ['com.aura.counter'] });
   const r = await replaceDeveloperSurvivors([surv('com.aura.counter-233'), surv('com.aura.notepad')], p, 'main-x');
   assert.equal(r.state, 'incomplete');
   assert.deepEqual(r.failed.map((f) => [f.instanceId, f.running]), [['com.aura.counter-233', false]]);
+  assert.equal(calls.filter((c) => c === 'start com.aura.counter default').length, 2, 'tried once more, then reported');
+  assert.ok(calls.includes('map com.aura.counter-233 -> null'), 'a final failure maps to no replacement');
   assert.equal(r.error.error, 'mode-switch-restart-failed');
   assert.equal(r.error.category, 'restart-required');
   assert.match(r.error.hint, /aura start app com\.aura\.counter/);
+});
+
+test('D80 replace: a start that fails in the concurrent pass is tried once more, alone, after it; a success there is a restart (safe), mapped once (run 20261208-123031-vm3)', async () => {
+  const { p, calls } = ports({ failStartOnce: ['com.aura.counter', 'io.lakner.projector'] });
+  const r = await replaceDeveloperSurvivors([surv('com.aura.counter-191'), surv('io.lakner.projector'), surv('com.aura.notepad')], p, 'main-x');
+  assert.equal(r.state, 'safe');
+  assert.deepEqual(r.failed, []);
+  assert.deepEqual(r.restarted.map((x) => x.from).sort(), ['com.aura.counter-191', 'com.aura.notepad', 'io.lakner.projector']);
+  assert.equal(calls.filter((c) => c === 'start com.aura.counter default').length, 2);
+  const lastFirstPass = calls.lastIndexOf('start com.aura.notepad default');
+  assert.ok(calls.lastIndexOf('start io.lakner.projector default') > lastFirstPass, 'the retry runs after the concurrent pass');
+  for (const id of ['com.aura.counter-191', 'io.lakner.projector']) {
+    assert.equal(calls.filter((c) => c.startsWith(`map ${id} -> `)).length, 1, `${id} mapped once`);
+    assert.ok(calls.some((c) => new RegExp(`^map ${id.replace(/\./g, '\\.')} -> \\S+-\\d+$`).test(c)), `${id} maps to its replacement`);
+  }
 });
 
 test('D80 fail closed: a stop that fails is a force-kill; a survivor still listed with a Developer mount is unsafe', async () => {
