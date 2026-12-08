@@ -28,7 +28,7 @@ export {
   isNonRootIdentity, isRootInstallation, isSessionIdentity, prootIdentityLaunch, requireProotIdentity,
   writeIdentityFiles,
 } from './spawn/identityArgs.js';
-export { containerInfraArgs, containerInfraMount, containerNetworkArgs, infraEnvFor, InfraNetworkRefusedError, networkShare, prootInfraBinds, sidecarInfraEnv } from './spawn/infraArgs.js';
+export { containerInfraArgs, containerDnsArgs, containerInfraMount, infraEnvFor, InfraNetworkRefusedError, networkShare, prootInfraBinds, sidecarInfraEnv } from './spawn/infraArgs.js';
 export {
   containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser,
 } from './spawn/networkArgs.js';

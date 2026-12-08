@@ -16,7 +16,7 @@ import { ROOT, tmp } from './release-fixtures.mjs';
 import { InfraPropagationError, resolveInfraNetwork } from '../dist/infra/propagate.js';
 import { infraSpawnView } from '../dist/infra/policy.js';
 import { releaseBuildInfra } from '../dist/infra/build.js';
-import { containerInfraArgs, containerNetworkArgs, InfraNetworkRefusedError, networkShare, prootInfraBinds } from '../dist/runtimes/spawn/infraArgs.js';
+import { containerInfraArgs, containerDnsArgs, InfraNetworkRefusedError, networkShare, prootInfraBinds } from '../dist/runtimes/spawn/infraArgs.js';
 
 const C = await import(join(ROOT, 'os/infra/config.mjs'));
 const STORE = await import(join(ROOT, 'os/infra/store.mjs'));
@@ -154,7 +154,7 @@ test('defaults unchanged: no config, or one without DNS, gives byte-identical ar
   const p = stored(PROXY_ONLY);
   const view = await infraSpawnView(p.data, { inherit: 'defaults', publicFallback: 'allow' });
   assert.equal(view.network, undefined);
-  assert.deepEqual(containerNetworkArgs(view, 'app'), []);
+  assert.deepEqual(containerDnsArgs(view, 'app'), []);
   assert.deepEqual(containerInfraArgs({ infra: view, appDataVolume: 'v', network: 'app-builder' }), containerInfraArgs({ infra: view, appDataVolume: 'v' }));
   assert.deepEqual(prootInfraBinds({ infra: view, dataDir: '/data' }), [`--bind=/data/${view.subpath}:/etc/aura/infra`]);
   assert.equal(INST.renderReleaseOverride(cfgOf(PROXY_ONLY)), null);
@@ -173,7 +173,7 @@ test('runtime adapters render the shares: --dns/--dns-search/--add-host for cont
   const view = await infraSpawnView(s.data, { inherit: 'defaults', publicFallback: 'allow' });
   assert.deepEqual(Object.keys(view.network.shares).sort(), ['app', 'app-builder', 'proot', 'sidecar']);
   const flags = ['--dns', '10.20.0.2', '--dns-search', 'corp.test', '--add-host', 'git.corp.test:10.20.0.6', '--add-host', 'nexus.corp.test:10.20.0.5'];
-  assert.deepEqual(containerNetworkArgs(view, 'app'), flags);
+  assert.deepEqual(containerDnsArgs(view, 'app'), flags);
   assert.deepEqual(containerInfraArgs({ infra: view, appDataVolume: 'v', network: 'app-builder' }).slice(0, flags.length), flags);
   // PRoot: verified against the shell's own files (here: the test host's, which lack the mappings) → refused.
   assert.throws(() => prootInfraBinds({ infra: view, dataDir: '/data' }), (e) => e instanceof InfraNetworkRefusedError && e.code === 'infra-hosts-not-applied' && /aura restart os/.test(e.fix));
@@ -191,7 +191,7 @@ test('restricted profile without DNS config: shares exist, argv unchanged, the i
   const p = stored(PROXY_ONLY);
   const view = await infraSpawnView(p.data, { inherit: 'defaults', publicFallback: 'deny' });
   assert.equal(view.network.restricted, true);
-  assert.deepEqual(containerNetworkArgs(view, 'app'), []);
+  assert.deepEqual(containerDnsArgs(view, 'app'), []);
   const net = C.resolveNetwork(null, ['release-image', 'release-deps'], { restricted: true });
   const share = B.buildNetworkShare({ network: net }, 'release-image');
   const fallback = fakeDocker('nameserver 8.8.8.8\nnameserver 8.8.4.4\n');

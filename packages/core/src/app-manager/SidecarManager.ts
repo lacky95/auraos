@@ -410,7 +410,7 @@ export class SidecarManager {
       if (net) {
         if (!spec.dns.length && net.apply.servers.length) spec.dns = [...net.apply.servers];
         if (net.apply.search.length) spec.dnsSearch = [...net.apply.search];
-        if (net.apply.hosts.length) spec.extraHosts = net.apply.hosts.map((h) => `${h.name}:${h.ip}`);
+        if (net.apply.hosts.length) spec.extraHosts = net.apply.hosts.map((h: { name: string; ip: string }) => `${h.name}:${h.ip}`);
       }
     }
     const hash = specHash(spec);

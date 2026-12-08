@@ -154,7 +154,7 @@ export async function seedInfraPolicy(dataDir: string, deps: InfraSeedDeps): Pro
  * `infra-inherit` is `defaults`, nothing otherwise. Throws when a rendered config can't be read
  * (the start fails closed rather than running without the configured proxy and CA).
  */
-export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'>): Promise<InfraSpawnView | null> {
+export async function infraSpawnView(dataDir?: string, policy?: Pick<InfraPolicy, 'inherit'> & Partial<Pick<InfraPolicy, 'publicFallback'>>): Promise<InfraSpawnView | null> {
   const m = readInfraManifest(dataDir);
   if (!m) return null;
   // @security-control infra-inherit
