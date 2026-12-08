@@ -2870,7 +2870,7 @@
     {
       "path": "user rename",
       "args": "<new-username>",
-      "description": "Rename your own account (D116), confirmed with your password: <redacted>, home folder and permissions stay; new sessions use the new name.",
+      "description": "Rename your own account (D116), confirmed with your password: id, home folder and permissions stay; new sessions use the new name.",
       "aliases": [],
       "hidden": false,
       "options": []
@@ -3074,7 +3074,7 @@
     {
       "path": "apikey",
       "args": "",
-      "description": "API keys for external REST callers (the owner's; creating one needs the password). A key authenticates as `Authorization: Bearer <redacted>",
+      "description": "API keys for external REST callers (the owner's; creating one needs the password). A key authenticates as `Authorization: Bearer aura_k1_…`.",
       "aliases": [],
       "hidden": false,
       "options": []

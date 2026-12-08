@@ -8,6 +8,8 @@
 //
 // Without an installed workspace (the docs suite runs on plain node), the failing test prints the new
 // snapshot between CLI-TREE-BEGIN / CLI-TREE-END lines, so a build-host run of this suite gives it too.
+// A log redactor may mask token- or password-like text in that output (`Bearer …`, `password: …`): diff it
+// against the source descriptions before committing it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
