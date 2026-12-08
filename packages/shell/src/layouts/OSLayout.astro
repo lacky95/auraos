@@ -593,7 +593,11 @@ const activeThemeId   = activeTheme.id;
     import { postToFrame } from '../lib/appFrame.ts';
     import { installShellChannel } from '../lib/auraChannelShell.ts';
     import { installAsiChannel } from '../lib/asiChannel.ts';
+    import { installSessionWatch } from '../lib/sessionWatch.ts';
 
+    // A lost sign-in (expired, revoked, a restart without it) sends the page to
+    // the sign-in instead of a desktop whose every call is refused.
+    installSessionWatch(window, _osEvents);
     installShellChannel();
     // Apps reach the native host's ASI provider only through this (ADR 0043).
     installAsiChannel();

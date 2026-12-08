@@ -47,6 +47,7 @@ class OsEventClient {
   /** Reconnect hooks (not fired on the first connect). */
   private reconnectFns = new Set<() => void>();
   private statusFns = new Set<(connected: boolean) => void>();
+  private troubleFns = new Set<() => void>();
   private connectedOnce = false;
 
   /**
@@ -90,6 +91,21 @@ class OsEventClient {
     this.ensureConnected();
     try { fn(!!this.sock?.connected); } catch (err) { log.warn('status hook threw', err); }
     return () => { this.statusFns.delete(fn); };
+  }
+
+  /**
+   * Run `fn` when the server refuses the handshake or ends the socket (a
+   * revoked sign-in does): the caller may check whether its session is gone
+   * (lib/sessionWatch.ts). Returns an unsubscribe function.
+   */
+  onTrouble(fn: () => void): () => void {
+    this.troubleFns.add(fn);
+    this.ensureConnected();
+    return () => { this.troubleFns.delete(fn); };
+  }
+
+  private emitTrouble(): void {
+    for (const fn of [...this.troubleFns]) { try { fn(); } catch (err) { log.warn('trouble hook threw', err); } }
   }
 
   private emitStatus(connected: boolean): void {
@@ -162,8 +178,17 @@ class OsEventClient {
       this.connectedOnce = true;
       this.emitStatus(true);
     });
-    this.sock.on('disconnect', (r) => { log.info('close', r); this.emitStatus(false); });
-    this.sock.on('connect_error', (e) => log.warn('connect-error', e?.message ?? String(e)));
+    this.sock.on('disconnect', (r) => {
+      log.info('close', r);
+      this.emitStatus(false);
+      // The server ended it (socket.io does not reconnect by itself then):
+      // report it, and try again through the handshake, which decides.
+      if (r === 'io server disconnect') {
+        this.emitTrouble();
+        setTimeout(() => { if (this.sock && !this.sock.connected) this.sock.connect(); }, 1000);
+      }
+    });
+    this.sock.on('connect_error', (e) => { log.warn('connect-error', e?.message ?? String(e)); this.emitTrouble(); });
     this.sock.on('event', (ev: OsEvent) => this.dispatch(ev));
   }
 
