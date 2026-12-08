@@ -459,7 +459,9 @@ export class SetupService implements SetupEngine {
     ];
     return {
       appId, state: this.viewOf(ctx, r), steps, profiles, fields, requirements: r.feasible.requirements, approval,
-      blocking: r.blocking, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest, defaultProfile,
+      // What apply would refuse (as the change preview): a missing grant the owner's approval adds (D107 home.private,
+      // a sidecar's share, a grantable permission) is not a blocker but part of `approval`, which apply raises.
+      blocking: hard, degraded: r.degraded, configDigest: r.configDigest, grantDigest: r.grantDigest, defaultProfile,
     };
   }
 

@@ -345,6 +345,19 @@ test('D16: an explicit profile is unchanged (input-free → ready; privilege-add
   assert.equal((await w.record()).profile, 'power');
 });
 
+test('plan.blocking is what apply refuses: an approvable grant is the approval, a hard blocker stays (the wizard\'s APPLY)', async () => {
+  const w = await world(oneInputFree(), { features: { 'network.isolation': 'unsupported' } });
+  const power = await w.svc.plan(w.appId, { profile: 'power' });
+  assert.deepEqual(power.blocking, [], 'priv.mount/plain.read/git: the owner approves them at apply');
+  assert.ok(power.approval, 'the approval the owner is shown');
+  assert.notEqual(power.steps.find((s) => s.step === 'approval')?.status, 'skipped');
+  const isolated = await w.svc.plan(w.appId, { profile: 'isolated' });
+  assert.ok(isolated.blocking.some((b) => b.error === 'requirement-unsupported'), JSON.stringify(isolated.blocking));
+  const refused = await w.svc.apply(w.appId, { profile: 'isolated' }, OWNER);
+  assert.equal(refused.status, 'refused', 'a hard blocker in the plan is one apply refuses');
+  assert.deepEqual(w.granted, [], 'plans and the refusal granted nothing');
+});
+
 test('D16: an app without profiles is unchanged (no profile asked, no refusal)', async () => {
   const s = await world(simple());
   assert.equal((await s.svc.apply(s.appId, {}, TERMINAL)).status, 'unchanged');
@@ -594,6 +607,13 @@ test('a Private Home: forced, password; granted through the home port; without t
   const w = await world(m, { home });
   // isAuthorized for home-private goes through the fake's grants via `held`
   w.deps.resolverPorts = ((orig) => async (q) => { const p = await orig(q); return { ...p, isAuthorized: (r) => (r.kind === 'home-private' ? home.granted.length > 0 : p.isAuthorized(r)) }; })(w.deps.resolverPorts);
+  // The plan (what the wizard reads): the missing Private Home is the approval apply raises, not a blocker, so the
+  // wizard's APPLY is offered (R4 RC10 vm5 20261208-020537: APPLY disabled on requirement-unauthorized home.private).
+  // A read grants nothing.
+  const plan = await w.svc.plan(w.appId, { profile: 'private' });
+  assert.deepEqual(plan.blocking, [], JSON.stringify(plan.blocking));
+  assert.equal(plan.approval?.adds.homePrivate, true, 'the Private Home is in the approval the owner is shown');
+  assert.deepEqual(home.granted, [], 'the plan granted nothing');
   const r = await w.svc.apply(w.appId, { profile: 'private' }, OWNER);
   assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
   const rec = await approvals.get(r.approvalId);

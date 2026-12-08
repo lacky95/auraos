@@ -480,6 +480,11 @@ export interface SetupPlan {
   requirements: RequirementResult[];
   /** What `apply` would ask the owner to approve, or null when nothing privileged is added. */
   approval: SetupApplyPayload | null;
+  /**
+   * What `apply` would refuse (the hard blockers, as in the change preview). A missing grant the owner's approval
+   * adds (a Private Home, a sidecar's share, a grantable permission) is not listed here: it is in `approval`, and
+   * apply raises that approval (D17: asked at setup, never granted by choosing a profile).
+   */
   blocking: SetupErrorBody[];
   degraded: DegradedRequirement[];
   configDigest: string;
