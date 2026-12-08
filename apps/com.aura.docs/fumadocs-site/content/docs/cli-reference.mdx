@@ -46,7 +46,7 @@ and asks you to pick one.
 |---|---|---|
 | `aura jump` (alias `j`) | **Picker:** choose a running app or service and open a session inside its real, running environment in this terminal. | `--no-services`, `--no-apps` (picker filters), `--home`, `--root`, `--root-home`, `-m, --master` (= `aura jump master --root --root-home`) |
 | `aura jump <app\|inst>` | Straight in: an app id (one running instance) or an instance id. Your home there: `--home private` (default: your own home, as your user), `app` (the app's own home, as the app's identity: e.g. a login for the app), `ephemeral` (an empty home, gone when you leave; for apps you don't trust). | `--home private\|app\|ephemeral` |
-| `aura jump master` | Your own session on the master (owner only in the alpha): your identity and Private Home, in a namespace of its own: `/data`, the Context secrets and the Docker socket are hidden, `/workspace` is read-only, no network. Never detachable. | |
+| `aura jump master` | Your own session on the master (owner only in the alpha): your identity and Private Home, in a namespace of its own: `/data`, the Context secrets and the Docker socket are hidden, `/workspace` is read-only. Network: `outbound` (the reach of your own Terminal); `--network none` and `--network host` are refused in this release. Never detachable. | |
 | `aura jump <app\|master> --root [--root-home]` | Linux root (uid 0) inside the target after a fresh password approval bound to the target, HOME, runtime and this one session. HOME: your Private Home, mounted idmapped (files stay yours on disk; refused where idmapped mounts are unavailable), or `/root` with `--root-home` (your Private Home not mounted). Never the Docker socket (that is `aura master`), never detachable; refused while another user has a session in that instance (and vice versa). Needs the security option `aura-root` and a runtime with `sessions.identity.root` (container: yes; PRoot: no). | `--root`, `--root-home` |
 | `aura jump <app> --sidecar <name>` | Shell into a sidecar of the target (bash if the image has it, else sh), as the image's own user, never with your home (owner only). Without a target, `--sidecar` means a sidecar of the app you are in (`$APP_INSTANCE_ID`). | `-s, --sidecar <id>` (IDs from `aura get inst <id> sidecars`) |
 | `aura master` | In your System Terminal: the master root session: root, `HOME=/root` on the master operator home (`/data/aura/home/master`), no Private Home, and the Docker socket in that session only, after your password approval (or `aura approve` on the host). Normal tabs never have the socket. `aura master -- <cmd…>` runs one command that way; a script from your home runs as `aura master -- sh -s < ~/job.sh > ~/job.log 2>&1` (the script and its log stay on your side and yours: a master session can neither read nor write your Private Home; root writes into it only through `aura jump master --root`, idmapped, so the files stay yours); `aura master ls`, `aura master end [inst]`. The security option `aura-root` can turn it off; then recovery is `docker exec` on the host. | — |
@@ -286,7 +286,7 @@ login and no shared admin credential (`aura admin login`, `--save`,
   `sidecars.privileged`) or a new API key also needs your password. Once you
   approve, the command sends the same request again with the approval, which
   the server uses up once.
-- **On the host** (`docker exec -it aura-shell aura …`) the host operator acts
+- **On the host** (`docker exec -it aura-<scope>-shell aura …`, [find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)) the host operator acts
   directly, and `aura approve <id>` approves any pending request. For an
   interface grant (D112), `--tools a,b` approves only those of the requested
   tools and `--expires 15m|1h|24h|7d|30d|90d|never|<date and time>` sets the
@@ -396,7 +396,7 @@ the owner first; the CLI waits for the decision in the desktop. See [Approvals](
 | `aura set theme <name>` | Switch the active theme for a tone slot; updates the shell and apps live. Theme ids from `aura get themes`. | `--tone dark\|light` (default `dark`) |
 | `aura completion bash\|zsh` | Print a completion script: commands, resource types, and live names (apps, instances). | — |
 | `aura api-resources` | All resource types, short names, verbs. | — |
-| `aura setup-code` | Host command: a one-time code for creating the owner account at `/setup` (expires after 10 minutes). Run it as `docker exec -it aura-shell aura setup-code`. | — |
+| `aura setup-code` | Host command: a one-time code for creating the owner account at `/setup` (expires after 10 minutes). Run it as `docker exec -it aura-<scope>-shell aura setup-code`. | — |
 | `aura user reset-password <username>` | Host command: a one-time code for resetting an account's password at `/setup`. Signs that account out in every browser. | — |
 | `aura admin user add <username>` | Host command: a **member** account (D82) with no password yet, and its one-time enrolment code: the member enters it with a new password at `/setup`. There is one owner; `--role owner` is refused. Needs `AURA_ACCESS_ENFORCE=enforce` (members never act in `report` or `off`). A new member holds no app. | — |
 | `aura admin user ls` | Host command: every account by id, username, role, status, uid and app grants. Never a password hash. | `-o json` |

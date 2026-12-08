@@ -450,7 +450,7 @@ Privileged grants and API keys are the **owner's** (there is no shared
 admin credential any more). From the Terminal each command asks for your
 approval in the desktop and waits: one click, or your password for a
 privileged grant or a new API key. On the host
-(`docker exec -it aura-shell aura …`) they run directly.
+(`docker exec -it aura-<scope>-shell aura …`) they run directly.
 
 ```sh
 aura get nperm                # requested vs granted vs effective, per app
@@ -467,8 +467,7 @@ aura admin audit              # every change, with the owner or operator who mad
 - In the UI: **Settings → Notifications & access**, as the signed-in owner. Each change opens
   AuraOS's approval dialog. It has the grant toggles, the READS OTHERS column, API keys, the
   audit log, and lock-screen and history settings.
-- The old `admin.key` file in `/data/aura/secrets/` is no longer used. It is left in place for
-  now and removed in a later release.
+- The old `admin.key` file in `/data/aura/secrets/` is no longer used.
 - An **API key** authenticates an external caller as a verified sender of kind `rest`.
   A key can get the locked / popup / read features by a grant to the key.
 
@@ -613,20 +612,7 @@ daemon. Window `blocking` is always downgraded (agents have no window); a
 system modal needs `systemModal` for the daemon and shows "Requested by
 Aura Shell Daemon".
 
-Connect it like any MCP server ([Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool)): `$OS_API_BASE/api/proxy/com.aura.aurashelld/api/mcp/shell` with `Authorization: Bearer $AURA_INSTANCE_TOKEN` by reference, e.g. Claude Code: `claude mcp add --scope user --transport http aura-shell '${OS_API_BASE}/api/proxy/com.aura.aurashelld/api/mcp/shell' -H 'Authorization: Bearer ${AURA_INSTANCE_TOKEN}'`. The daemon's MCP is an owner agent's: it answers only the System Terminal's token (D89), so the token header is required, by reference, never pasted.
-
----
-
-## Testing: the Notification Tester
-
-The **Notification Tester** app (`com.example.notifp4`, user scope) sends as a
-verified app:
-- a composer for every field and component (select, combobox and markdown included, with a markdown sample picker);
-- presets: sticky pop-up, role buttons, a dropdown + combobox form, a live dropdown, Locked, a forced pop-up, blocking, progress, a **Markdown** group (one per surface: system modal, centred, floating, in-window, Simple preview, editable, source view first, an XSS check), and more;
-- the server's real errors and warnings, explained;
-- a live view with Wait for answer and Wait for interaction;
-- a burst test for the rate and pop-up limits;
-- curl equivalents.
+Connect it like any MCP server ([Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool)): `$OS_API_BASE/api/proxy/com.aura.aurashelld/api/mcp/shell` with `Authorization: Bearer $AURA_INSTANCE_TOKEN` by reference, e.g. Claude Code: `claude mcp add --scope user --transport http aura-shell '${OS_API_BASE}/api/proxy/com.aura.aurashelld/api/mcp/shell' -H 'Authorization: Bearer ${AURA_INSTANCE_TOKEN}'`. The daemon's MCP is a protected (`access: grant`) interface: another app reaches it only with the owner's interface grant (`aura grant iface <app> com.aura.aurashelld/shell`, see [Interfaces](/docs/interfaces)). The token header is always required, by reference, never pasted.
 
 ---
 
@@ -640,20 +626,17 @@ see a real AuraOS decision on a **dev** shell, use the CLI on the host. It calls
 
 ```sh
 # on the host: the operator acts directly
-docker exec aura-shell aura admin dev system-decision \
+docker exec aura-<scope>-shell aura admin dev system-decision \
   --title "Install the update now?" --options "Now,Tonight" --inputs "Reason" \
   --cancel-label "Not now" --submit-label "Install" --wait
 
 # or a full notification input; type and scope are forced by the hook
-docker exec aura-shell aura admin dev system-decision --json '{"title":"Allow?","components":[{"kind":"button","role":"submit"}]}' --wait
+docker exec aura-<scope>-shell aura admin dev system-decision --json '{"title":"Allow?","components":[{"kind":"button","role":"submit"}]}' --wait
 ```
 
 - It **blocks the whole desktop** until it is answered (no Later, no ✕).
 - It prints the notification id. `--wait [seconds]` waits for the answer and prints the outcome (`submitted` / `cancelled`) and the values.
 - Outside the dev server the hook does not exist, and the CLI refuses with a clear message.
-- In the Notification Tester:
-  - The preset "AuraOS system decision — via CLI" builds this command from the composer instead of sending.
-  - The group "System modal (app)" tests app modals: opens automatically, waits in list, form, non-blocking (centred), force-hide (with repeated requests) and revocation.
   - App pages never hold a credential of the owner.
 
 ## Privacy note
@@ -663,10 +646,10 @@ docker exec aura-shell aura admin dev system-decision --json '{"title":"Allow?",
   someone who sits down at it.
 - A client session is **not a credential**. It only selects the lock-screen
   view; a client-reported unlock is not an authentication boundary. The
-  server has an `UnlockVerifier` hook for a PIN or user login later.
-- App frontends share the shell's origin. An app's browser code could
-  register a client session of its own and read what an unlocked screen
-  sees. Only per-app origins and user accounts will close this.
+  server has an `UnlockVerifier` hook for a PIN or user login; none is
+  built in.
+- Only the signed-in owner's desktop tab can register a client session;
+  app pages run on their own origins and can't.
 - Drafts stay in this browser's localStorage across a lock until the
   dialogue ends or they are 7 days old. Anyone at the unlocked browser can
   see them.

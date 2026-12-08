@@ -373,14 +373,13 @@ notifications too. They don't use the SDK.
 - A client session is **not a credential**. It grants no permission; it
   only picks the lock-screen view. A client-reported unlock is not an
   authentication boundary. The server has an `UnlockVerifier` hook where an
-  authenticated unlock (PIN or user login) will plug in later.
+  authenticated unlock (PIN or user login) can plug in; none is built in.
 - On lock the shell clears the notification list, pop-ups and open
   dialogues at once, and reloads only after the server confirmed the lock.
   After a reconnect it re-syncs the lock state before it loads anything.
-- Known gap: app frontends share the shell's origin, so an app's browser
-  code could register a client session of its own and read what an
-  unlocked screen sees. This is closed only with per-app origins and user
-  accounts.
+- Only the signed-in owner's desktop tab can register a client session;
+  app pages run on their own origins ([App Hosts](/docs/app-hosts)) and
+  can't.
 
 ## osClient.keymap
 

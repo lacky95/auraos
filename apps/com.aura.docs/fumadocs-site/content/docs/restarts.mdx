@@ -68,7 +68,8 @@ activity needs more — which document, which session, which view — save it as
 activity's **state**:
 
 ```ts
-import { osClient } from '@aura/app-sdk';
+import { OsClient } from '@aura/app-sdk';
+const osClient = new OsClient();
 
 // whenever it changes — this also survives a crash
 await osClient.activity.saveState({ documentId: 'notes/todo.md' });

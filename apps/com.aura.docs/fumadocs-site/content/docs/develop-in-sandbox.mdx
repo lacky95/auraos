@@ -1,9 +1,9 @@
 ---
 title: Develop in the App Sandbox
-description: The aura jump workflow — drop into a running app, edit with Claude Code, tail logs.
+description: The aura jump workflow — drop into a running app, edit with your editor or coding agent, tail logs.
 ---
 
-Every Aura app runs inside its own sandbox (PRoot or container). To
+Every Aura app runs inside its own sandbox (by default its own container). To
 edit its source with full tooling, you drop a shell *into* that
 sandbox. `aura jump` is the picker.
 
@@ -12,10 +12,10 @@ sandbox. `aura jump` is the picker.
 The host file system holds the code, but the *runtime* the app sees
 isn't your host — it's the sandbox. `/aura/my-tools`, the bind-mount
 layout, the env vars, the layer tag — they're all sandbox-side. If
-you `cd apps/com.example.hello` on the host and run `claude`, you're
-in the wrong world: you see your host tools, not the app's
+you `cd apps/com.example.hello` on the host and run your tools there,
+you're in the wrong world: you see your host tools, not the app's
 allowlist; you see your `$PATH`, not the sandbox's; the prompt tag
-says `[host]` not `[proot+ctnr]`.
+says `[host]` not `[ctnr]`.
 
 Develop *inside* the sandbox and every command behaves the way the
 app sees the system at runtime.
@@ -30,8 +30,17 @@ with `aura run <id>`:
 aura jump                    # interactive picker — lists running apps
 aura jump com.example.hello  # direct jump by app id (or instance id)
 aura jump com.example.hello --sidecar db   # into one of its sidecars
-aura jump --master           # straight into the aura-shell master container
+aura jump com.example.hello --home app     # as the app, in its App Home
+aura jump master             # your own isolated session on the master
 ```
+
+By default you enter as **your own user** with your Private Home
+(`--home private`); `--home app` enters as the app's identity in its App
+Home, `--home ephemeral` with an empty home that is gone on exit.
+`--root` runs as Linux root inside the target after a fresh password
+approval (never with the Docker socket). `-d` starts a session that
+outlives this terminal (`aura session ls|attach|end`). `aura jump --master`
+is a legacy spelling of `aura jump master --root --root-home`.
 
 Sidecar ids come from `aura get inst com.example.hello sidecars` (more in
 [Sidecars](/docs/sidecars)). For a one-off command without an interactive
@@ -40,47 +49,43 @@ shell, use `aura exec inst com.example.hello -- <cmd>`.
 Inside the sandbox:
 
 ```
-root@aura[proot+ctnr]:/workspace/apps/com.example.hello#
+you@com.example.hello[ctnr]:/workspace/apps/com.example.hello$
 ```
 
-The `[proot+ctnr]` (or `[ctnr]` for container-mode apps) is added by
-the OS-shipped bashrc snippet — it tells you which sandbox layer the
-prompt is in.
+The layer tag (`[ctnr]` for a container app, `[proot]` for a PRoot app) is
+added by the OS-shipped bashrc snippet — it tells you which sandbox layer
+the prompt is in.
 
-## Develop with Claude Code
+## Develop with your tools
 
-Once inside:
-
-```bash
-claude   # launches Claude Code in the current directory
-```
-
-`claude` is one of the allowlisted tools symlinked into
-`/aura/my-tools` from the manifest's `tools[]` array. If it's not in
-the manifest, grant it without a respawn:
+Once inside, run the editor or coding agent you use, for example `claude` or
+`codex`. Each is a capability: an allowlisted tool symlinked into
+`/aura/my-tools` from the manifest's `tools[]` array. If it's not in the
+manifest, grant it without a respawn:
 
 ```bash
 # from outside the sandbox, or from another terminal:
 aura grant caps com.example.hello claude
 ```
 
-The AppManager re-provisions the allowlist dir live; back inside the
-sandbox `claude` appears in `$PATH` without restarting the app.
+AuraOS re-provisions the allowlist dir live; back inside the sandbox the
+tool appears in `$PATH` without restarting the app. Its login lives in the
+home you entered with (your Private Home by default).
 
 ## What's bind-mounted inside
 
-- **`/workspace`** — the full repo. Edit any package from here; pnpm
-  workspace symlinks Just Work.
-- **`/workspace/apps/<id>`** — this app's directory. The default cwd.
+- **`/workspace/apps/<id>`** — this app's directory, and the only app
+  directory you see. The default cwd.
+- **`/workspace/node_modules`, `/workspace/packages`** — the shared
+  workspace packages, so pnpm workspace symlinks resolve.
 - **`/data`** — per-instance writable state. Survives app restarts.
 - **`/aura/my-tools`** — symlinks for every binary in `manifest.tools`.
   Prepended to `$PATH` automatically.
-- **`/proc`, `/dev`, `/tmp`** — host kernel pass-throughs (PRoot mode).
-- **`/etc/resolv.conf`** — host DNS.
+- **your home** — your Private Home (default), the App Home
+  (`--home app`) or an empty one (`--home ephemeral`).
 
-What's *not* there: the host's `$HOME`, your shell history, your SSH
-keys. Cooperating sandboxes, not adversarial — but the isolation is
-real enough to surprise you the first time.
+What's *not* there: other apps' files, the host's own home and SSH keys,
+the Docker socket.
 
 ## Reload the iframe
 

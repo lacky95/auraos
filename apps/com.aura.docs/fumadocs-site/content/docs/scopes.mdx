@@ -27,8 +27,9 @@ Apps bundled with AuraOS — Terminal, Notepad, Settings, Console, Nexus,
 Docs, and the reference apps — live in `/workspace/apps/` as part of the
 monorepo. They are part of the AuraOS git repository itself.
 
-Nexus refuses to install into or remove from this scope. The only way to
-change a system app is to modify the monorepo source and redeploy.
+Nexus refuses to install into or remove from this scope. To change a system
+app, change AuraOS itself: a [system patch](/docs/system-patches) on a
+Normal-mode installation, or the source in [Developer Mode](/docs/developer-mode).
 
 **Update path:** pull a new AuraOS release — system apps update with it.
 
@@ -57,14 +58,7 @@ original ref and reinstalls if the source has changed.
 ### Optional remote
 
 The global scope repo starts with no remote. You can attach one in
-**Settings → Scopes** or via the API:
-
-```sh
-# API
-curl -X PUT http://localhost:3000/api/scopes/global/git-repo \
-  -H 'Content-Type: application/json' \
-  -d '{"url":"https://github.com/you/my-global-apps.git"}'
-```
+**Settings → Scopes**.
 
 Adding a remote does not push automatically — that is a future
 push/restore sync feature. The URL is persisted so tooling will know

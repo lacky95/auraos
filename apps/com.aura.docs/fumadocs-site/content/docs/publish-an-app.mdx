@@ -202,9 +202,10 @@ aura nexus app install com.example.hello
 ```
 
 Installs default to the **global** [scope](./scopes); add `--scope user` for
-a per-user install, or `--channel beta` to pin a channel. First install of an
-app prompts to approve the tools/permissions it declares — pass `-y` to
-auto-approve (right for CI, not for user-driven installs).
+a per-user install, or `--channel beta` to pin a channel. Every install and
+update waits for the owner's approval in the desktop, which shows the tools
+and permissions the app declares
+([Nexus → Permission gating](/docs/nexus#permission-gating)).
 
 AuraOS installs the app's dependencies in a throwaway builder, from the
 lockfile you published: `pnpm install --frozen-lockfile` for a

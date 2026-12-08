@@ -21,7 +21,8 @@ manifest edits, installs) works like this:
 - **In the Terminal**, `aura grant …`, `aura apikey …`, `aura admin
   audit` and `aura nexus app install …` send the same approval to the
   desktop and wait. Approve it there, and the command finishes.
-- **On the host**, `docker exec -it aura-shell aura …` runs directly:
+- **On the host**, `docker exec -it aura-<scope>-shell aura …` runs directly
+  ([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)):
   the host operator stands above the owner. `aura approve <id>` approves
   any request there, also one that needs your password.
 
@@ -71,13 +72,13 @@ Open **Aura Docs** — this site. For agents, the docs also have an MCP
 server:
 
 ```sh
-aura get iface com.aura.docs/mcp     # its URL, relative to $OS_API_BASE
+aura get iface com.aura.docs/docs    # its URL, relative to $OS_API_BASE
 ```
 
 Any MCP client connects the same way: `$OS_API_BASE` + that URL, with
 `Authorization: Bearer $AURA_INSTANCE_TOKEN` written into its config **by
-reference**, never the token itself (every app shares the home the configs
-live in). See [Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool).
+reference**, never the token itself (every process that shares the home
+the config lives in reads it). See [Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool).
 
 ## Start over
 

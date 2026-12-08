@@ -16,16 +16,15 @@ which is its first item.
 
 ## Why a contract
 
-AuraOS hardens in phases. The breaking changes for apps are known now:
+AuraOS hardened in steps, and each one changed what an app may rely on:
 
-- **Phase 5** gives each app its own home, hands out only the Context values
-  an app was granted, and removes the raw Context mount and the docker socket.
-- **Phase 6** runs a locked, read-only release: an app's install folder can't
-  be written.
-- **Phase 3** (now) enforces access by the manifest.
+- each app has its own home, gets only the Context values it was granted, and
+  has no raw Context mount and no Docker socket;
+- a Normal-mode installation runs a locked, read-only release: an app's
+  install folder can't be written;
+- access is checked against the manifest.
 
-Contract 1 is the API surface backed by today's mechanisms that stays the same
-through all of it. Nothing in it changes how your app runs today: anything the
+Contract 1 is the API surface that stays the same through all of it. Nothing in it changes how your app runs today: anything the
 contract asks you to declare is **reported** when undeclared, not refused
 (except where a new API refuses by design, like `context.get` of an undeclared
 key).
@@ -52,13 +51,13 @@ key).
   app without `auraContract` still installs and runs. A future break means
   contract 2 and a migration guide, never a silent change.
 - The manifest keys `setup` and `profiles` describe app setup and operating
-  profiles (D108, [App setup and profiles](/docs/app-setup-and-profiles)).
-  Both are optional and part of contract 1 (no `auraContract: 2`). Until this
-  AuraOS has the setup engine, an app that declares either is refused the
-  same way, with the error `setup-unsupported` (category
-  `unsupported-feature`, a `hint`, and `manifestField` naming the key): it
-  never runs unconfigured ([`setup-unsupported`](/docs/reference/errors#setup-unsupported)).
-  Apps without them are not affected and start directly, as before.
+  profiles ([App setup and profiles](/docs/app-setup-and-profiles)). Both are
+  optional and part of contract 1 (no `auraContract: 2`). An app that declares
+  them starts only once its setup is complete
+  ([`setup-required`](/docs/reference/errors#setup-required)); it never runs
+  unconfigured. An AuraOS without the setup engine would refuse such an app
+  with [`setup-unsupported`](/docs/reference/errors#setup-unsupported). Apps
+  without them are not affected and start directly, as before.
 
 **Checklist**
 
@@ -106,8 +105,8 @@ Not supported, and listed by the contract report:
   configuration and logins your app's tools keep there, but it is not app
   data (it is reset and deleted independently). It starts empty: nothing from
   a user's own home is in it.
-- **Your install folder** (next to `app.manifest.json`). It is read-only from
-  Phase 6.
+- **Your install folder** (next to `app.manifest.json`). It is read-only in a
+  Normal-mode installation.
 - **The container's own filesystem** outside the mounts: lost on every restart
   already today.
 
@@ -200,7 +199,7 @@ profile** (how AuraOS itself is installed and composed): the two terms are
 kept apart.
 
 Undeclared use shows first in the access report (the D39 gate) and in
-`aura dev validate`; Phase 3 enforcement then refuses only what is undeclared.
+`aura dev validate`; access enforcement then refuses only what is undeclared.
 
 **Checklist**
 
@@ -443,7 +442,7 @@ every field `aura dev validate` notes is environment-bound here.
 |---|---|
 | `aura dev validate <dir>` | the schema, the App Host checks and the contract checks, with `file:line` |
 | `aura get apps -o wide` | the `CONTRACT` each app was built for |
-| `aura admin contract-report [--datadir]` | per app: contract, declarations, undeclared use (source and access-report signals), raw Context reads, and with `--datadir` the writes outside `dataDir`. The summary counts every app AuraOS refuses to start as `incompatible` (built for a newer contract, or declaring `setup`/`profiles`), and `incompatibleBy` splits it by cause (`contract`, `setup`); `unknownContract` is the same number under its old name, **deprecated**, kept for one release |
+| `aura admin contract-report [--datadir]` | per app: contract, declarations, undeclared use (source and access-report signals), raw Context reads, and with `--datadir` the writes outside `dataDir`. The summary counts every app AuraOS refuses to start as `incompatible` (built for a newer contract, or declaring `setup`/`profiles` on an AuraOS without the setup engine), and `incompatibleBy` splits it by cause (`contract`, `setup`); `unknownContract` is the same number under its old name, **deprecated**, kept for one release |
 | `aura admin access-report` | the runtime counters `contract\|<signal>\|<app>` among the rest |
 
 The contract report's source checks are a text scan: they find the usual

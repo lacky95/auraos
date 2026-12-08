@@ -22,8 +22,8 @@ Source of truth:
 ## The pipeline, in order
 
 ```
-input: rawRef = "github.com/lacky95/aura-foo"
-       OR     = "ghcr.io/lacky95/aura-foo:1.2.3"
+input: rawRef = "github.com/example/aura-foo"
+       OR     = "ghcr.io/example/aura-foo:1.2.3"
        OR     = "com.aura.foo"           ← bare id, resolved via index.yaml
        OR     = "local:./my-app"
               │
@@ -85,7 +85,7 @@ input: rawRef = "github.com/lacky95/aura-foo"
 ## The pause-for-permission generator
 
 ```ts
-const it = nexus.install({ ref: 'github.com/lacky95/aura-foo' });
+const it = nexus.install({ ref: 'github.com/example/aura-foo' });
 let cursor = await it.next();
 while (!cursor.done) {
   const ev = cursor.value;
@@ -99,21 +99,27 @@ while (!cursor.done) {
 const record = cursor.value;                       // InstallRecord
 ```
 
-The HTTP endpoint at `POST /api/nexus/install` shortcuts this by
-returning early when permission is needed:
+The HTTP endpoint at `POST /api/nexus/install` (and `/api/nexus/update/<id>`)
+never installs without the owner's approval of exactly this artifact, scope
+and permission diff. Nothing in the request body can approve it:
 
 ```jsonc
-// Response, when needsApproval:
-{ "ok": false, "needsApproval": true, "diff": { /* PermissionDiff */ } }
+// 1st POST: the pipeline stops at the gate and answers 202
+{ "ok": false, "error": "needs-approval", "needsApproval": true,
+  "approvalId": "…", "level": "…", "expiresAt": "…", "display": { /* … */ }, "diff": { /* PermissionDiff */ } }
 
-// The caller (Nexus GUI or CLI) then re-POSTs with autoApprove: true
-// to actually install. The pipeline runs from scratch the second time —
-// staging is cheap, fetch is cached.
+// The owner approves in the desktop (or `aura approve <id>` on the host).
+// 2nd POST: the same body, with the header  X-Aura-Approval: <approvalId>
+{ "ok": true, "record": { /* InstallRecord */ } }
 ```
 
-This 2-RPC dance avoids holding a long-lived HTTP stream open during
-the user's approval prompt. CLIs that want one-shot semantics pass
-`--yes` (translates to `autoApprove: true`).
+The pipeline runs from scratch the second time (staging is cheap, the fetch is
+cached), so no HTTP stream stays open during the approval. A caller without a
+requester identity (the CLI on the host) gets `operatorOnly: true` and
+approves with an operator code instead; `-y` does that for the host operator
+and is refused inside an app sandbox. When the app is already installed under
+another identity, the first answer is `{ needsIdentityChoice, conflict }`
+instead ([Nexus](/docs/nexus)).
 
 ## Three fetchers
 

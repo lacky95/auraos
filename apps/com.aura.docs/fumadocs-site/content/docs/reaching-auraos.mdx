@@ -9,11 +9,19 @@ With a domain, put an HTTPS edge in front and route `host` and
 `*--host` to the shell. Both support everything, including
 [App hosts](/docs/app-hosts); only a domain gives you HTTPS.
 
+<Callout type="warn" title="Reachable from this host only, by default">
+The installer asks who may reach port 3000 and defaults to this host only
+(`127.0.0.1`; an unattended install does not ask). Then only the machine itself
+and an SSH tunnel work. For a nip.io address, a raw IP or an edge on another
+machine, install with `install.sh --bind all` (or `--bind <address>` for one
+interface). The choice is recorded as `AURA_BIND`.
+</Callout>
+
 ## The ways in
 
 | Access | Example | App hosts | HTTPS-only browser APIs |
 |---|---|---|---|
-| **Custom domain** (recommended) | `https://lukas-01.aura.int.lakner.io` | yes | yes |
+| **Custom domain** (recommended) | `https://box.aura.example.com` | yes | yes |
 | **nip.io** (no domain needed) | `http://10-0-0-2.nip.io:3000` | yes | no |
 | On the machine itself, or an SSH tunnel | `http://os.aura.localhost:3000` | yes (not Safari, see below) | no |
 | Raw IP | `http://10.0.0.2:3000` | no, setup only | no |

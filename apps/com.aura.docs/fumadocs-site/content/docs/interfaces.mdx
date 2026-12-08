@@ -243,12 +243,9 @@ ever register under your own instance. In a page, the App Host gateway
 (`/_aura/os/`) signs the call with your app and instance; on your server, the
 SDK sends your instance token (`osAuthHeaders`).
 
-<Callout type="warn">
-App identity is **self-asserted**, exactly as it is for `/api/kv` and
-`/api/data` — apps here are assumed cooperating, not adversarial. The
-containment is that entries die with their instance, so a bad registration is
-one wrong address until that app stops, never a persistent lie.
-</Callout>
+A write is verified: the shell registers or withdraws an entry only for the
+instance whose token or App Host made the call. Runtime entries also die with
+their instance, so a stale registration never outlives the app that made it.
 
 ---
 

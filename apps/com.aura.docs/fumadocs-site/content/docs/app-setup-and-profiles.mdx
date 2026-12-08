@@ -12,15 +12,16 @@ and asks for every privilege the configuration adds, and only then starts it.
 If anything mandatory is missing, the app does not start: AuraOS never runs a
 weaker configuration instead.
 
-<Callout type="warn" title="What runs on this AuraOS today">
-The manifest model, the API routes, the CLI, the wizard, `osClient.setup.config()`
-and the env references are in place. **The setup engine (Phase 7 cut 7c, package
-P3) is not yet:** until it lands, every setup route answers `503 unavailable`,
-and an app that declares `setup` or `profiles` is refused at every start with
-`setup-unsupported` (category `unsupported-feature`), so it never runs
-unconfigured. The app hooks arrive with the engine. The Private Home profile
-axis (`homeEnvironment: private`) needs the D107-a part (package P9). Sections
-below mark what depends on which.
+<Callout type="info" title="Alpha: what is supported">
+The setup engine, the manifest model, the API routes, the CLI
+(`aura app setup`, `aura app config`, `aura app profile`), the wizard,
+`osClient.setup.config()`, the env references and the app hooks are part of
+this AuraOS. The Private Home profile axis (`homeEnvironment: private`) also
+needs the owner's grant, the security option `app-private-home` and a runtime
+that gives each instance its own Private Home (PRoot never does). **Beta:
+planned (not available):** shared instances for several users
+(`instanceScope: shared`); such a profile is listed as unavailable with its
+reason.
 </Callout>
 
 ## Terms
@@ -32,7 +33,7 @@ below mark what depends on which.
 - **Deployment profile**: how *AuraOS itself* is installed and composed (the
   infrastructure configuration, the desktop or server composition). It has
   nothing to do with an app's `profiles`. The two words are kept apart on
-  purpose (owner decision 11).
+  purpose.
 - **Setup**: the fields, requirements and initialization an app declares, and
   the process that turns the owner's choices into a working configuration.
 
@@ -42,10 +43,9 @@ An app without `setup` and `profiles`:
 
 - gets no setup record and no operational state (it is `ready` by definition);
 - launches, starts by intent, spawns and validates exactly as before;
-- needs no manifest change because D108 exists.
+- needs no manifest change for setup to exist.
 
-The setup API answers for it with `declares: false` and state `ready` (once
-the engine is in place).
+The setup API answers for it with `declares: false` and state `ready`.
 
 ## The `setup` block
 
@@ -179,7 +179,7 @@ complete: it is what `aura dev validate`, Nexus and the install approval see.
   identity as the app process: with a private instance, the Private Home under
   the user's uid, which needs the per-sidecar grant `home.private.sidecar:<name>`).
 
-The Private Home axis needs the D107-a part (package P9).
+The Private Home axis needs the conditions in [Security option `app-private-home`](#security-option-app-private-home).
 
 ## Desired, authorized, effective
 
@@ -195,7 +195,7 @@ If any of these fails, there is **no** effective configuration: the app does
 not start, and the refusal says why. There is never a fallback: no Private
 Home becomes an App Home, no isolated network becomes a shared one, no
 enforced limit becomes unenforced, nothing runs as root instead, and no other
-profile is picked. Security options (D64) always win; they can only refuse.
+profile is picked. [Security options](/docs/security-options) always win; they can only refuse.
 
 Two digests bind what was checked: `configDigest` (the whole effective
 configuration, secret handles by name only) and `grantDigest` (only the
@@ -218,7 +218,8 @@ Only apps that declare `setup` or `profiles` have one, per installation:
 | `repair-required` | an update needs a value, dropped the selected profile or a migration failed |
 
 A start is allowed only in `ready` and only when the stored `configDigest`
-equals the freshly resolved one. Every other state refuses with a D105 body
+equals the freshly resolved one. Every other state refuses with an
+[error body](/docs/reference/errors)
 of category `needs-setup` (codes `setup-required`, `setup-blocked`,
 `repair-required`, …), carrying `manifestField`, `missing` (features, grants or
 capabilities), `suggest` (other feasible profiles, never picked), `policy` (a
@@ -244,7 +245,7 @@ the setup reaches `ready`, the same window shows the app. The app's frame is
 never loaded before `ready`. The next launch goes straight to the app.
 
 Settings → Apps → the app → Configuration uses the same components for later
-changes (with change management, package P8).
+changes, with change management.
 
 ## The CLI
 
@@ -272,7 +273,7 @@ value on the command line.
 | `3` | the app needs setup or is blocked (`needs-setup`, an unsupported or unauthorized requirement, a profile that is not available) |
 | `5` | invalid input (an unknown profile or field, an invalid value, a secret given as a value) |
 | `75` | on hold: the owner's approval is pending. The output names the request and the `--resume` command |
-| `1` | anything else (an unknown app; a setup API that answers `503 unavailable` on an AuraOS without the engine) |
+| `1` | anything else (an unknown app, an unexpected error) |
 
 **Approvals are never skipped.** There is no `--yes`. An agent without a TTY
 gets exit 75 and the request id; the owner decides in the desktop, or the host
@@ -317,7 +318,7 @@ const password = await osClient.credentials.get(cfg.secrets.password); // secret
 `config()` reads `GET /api/setup/self` with the instance token: only the active
 fields of your own installation (another app's or another user's values are
 never reachable). It fails with `OsError` code `setup-required` while the setup
-is not complete and `unavailable` on an AuraOS without the engine.
+is not complete.
 
 **Sidecars** get values by reference in `services[].env` (or a profile's
 service overlay), resolved at spawn; there is no templating language:
@@ -340,10 +341,17 @@ service overlay), resolved at spawn; there is no templating language:
 
 ## App hooks
 
-<Callout title="Arrives with the setup engine (P3)">
-This is the contract the engine calls; the SDK helpers (`createSetupHandler`,
-`createValidateHandler`) arrive with it.
-</Callout>
+This is the contract the engine calls. The SDK serves it for you:
+`createSetupHandler`, `createValidateHandler` and `createMigrateConfigHandler`
+from `@aura/app-sdk`, one per route, like `createLifecycleHandler`.
+
+```ts
+// src/pages/api/lifecycle/setup.ts
+import { createSetupHandler } from '@aura/app-sdk';
+export const POST = createSetupHandler(async ({ configDigest, reason }) => {
+  // create tables, seed data … idempotent for the same configDigest
+});
+```
 
 Hooks run on your app's own server, in a **maintenance start** (no user traffic
 is routed), under your app's own identity with the lifecycle token and your
@@ -378,7 +386,7 @@ sidecars, `apps.mount`, `sidecars.mounts`, `apps.port`, the Terminal,
 notifications beyond its own, OS-wide state, or any permission only you grant)
 or any Context key. A profile never lowers the level a request gets elsewhere,
 and approving a revoked item again (`aura app setup <app>`) follows the same
-rule. **Deferrable** (it can wait on hold, D102) otherwise. A plain value
+rule. **Deferrable** (it can wait on hold, see [Approvals](/docs/approvals)) otherwise. A plain value
 change needs no approval.
 
 ## Security option `app-private-home`
@@ -388,12 +396,12 @@ default, or `off`) decides whether apps may run with a user's Private Home at
 all. With `grant`, only with that user's explicit, revocable `home.private`
 grant (and `home.private.sidecar:<name>` per sharing sidecar), approved with
 the password. With `off`, such a setup is blocked with this option named; it
-never falls back to the App Home. Enforcement arrives with D107-a (package P9).
+never falls back to the App Home.
 
 ## Example: Open WebUI
 
 Open WebUI keeps its sign-in mode as a setup field and offers three operating
-profiles (the planned migration of `io.lakner.openwebui`, package P10):
+profiles (an example; an app's own docs say which profiles it ships):
 
 ```json
 "setup": { "version": 1, "fields": {
@@ -430,7 +438,7 @@ profiles (the planned migration of `io.lakner.openwebui`, package P10):
   unavailable with the reasons, never quietly replaced by `personal`.
 - **team** is listed unavailable in the alpha (shared instances arrive with
   multi-user); it is never picked.
-- From a script: `aura app setup io.lakner.openwebui --profile personal --values v.json`
+- From a script: `aura app setup com.example.openwebui --profile personal --values v.json`
   in the System Terminal gets exit 75 if the owner must approve; after
   `aura approve <id>` (or the owner's click), `--resume` finishes.
 

@@ -55,10 +55,11 @@ Full options: [SDK reference](/docs/sdk-reference) and [Bring-your-own-runtime a
 
 ## HTTP routes
 
-All under `/api/instances/:instanceId/`, for container sandboxes. Every route
-here needs `Authorization: Bearer $AURA_INSTANCE_TOKEN`
-([why](/docs/sidecars/permissions#instance-tokens)), except reading a
-sidecar's tools.
+All under `/api/instances/:instanceId/`, on a runtime that offers OS sidecars
+(the container runtime). Every route here needs the instance's own
+`Authorization: Bearer $AURA_INSTANCE_TOKEN`
+([why](/docs/sidecars/permissions#instance-tokens)); the read views below also
+answer the owner.
 
 | Route | Permission | Result |
 |---|---|---|
@@ -71,17 +72,18 @@ sidecar's tools.
 | `GET sidecars/:name/mounts` | `sidecars.spawn` | `{ capable, reason?, mounts }`, own and inherited |
 | `POST sidecars/:name/mounts` | `sidecars.mounts` + `apps.mount` | `{ ok, mount }`. Body `{ targetAppId, mode?: 'ro' \| 'rw', data? }` |
 | `DELETE sidecars/:name/mounts/:mountId` | `sidecars.mounts` + `apps.mount` | `{ ok, removed }`; 409 for an inherited mount |
-| `GET sidecars/:name/tools` | `sidecars.spawn` with a token; also readable **without** one (read-only, like `GET sidecars?usage=0`) | `OsSidecarTools` |
+| `GET sidecars/:name/tools` | none (the instance itself, or the owner) | `OsSidecarTools` |
 | `POST sidecars/:name/tools` | `sidecars.tools` | `{ ok, granted, …OsSidecarTools }`. Body `{ tools: string[] }` (names or `*`). 409 when the template has no `tools` |
 | `DELETE sidecars/:name/tools?tool=<name>[&tool=…]` | `sidecars.tools` | `{ ok, revoked, …OsSidecarTools }`. 409 for a tool that comes from the template |
 
-Without a token (read-only views for the shell and the CLI):
+Read views for the shell and the CLI (the instance itself, or the owner, for
+example `aura get inst <id> sidecars` in the System Terminal; anonymous
+callers are refused):
 
 | Route | Result |
 |---|---|
 | `GET sidecars` | every sidecar of the instance, app- and OS-managed, with live resource usage (`docker stats`) |
 | `GET sidecars?usage=0` | the same list without usage, cheap |
-| `GET mounts?includeSidecars=1` | the instance's mounts plus `sidecarMounts: [{ sidecar, mounts }]` |
 
 Errors are `{ error: "…" }` with the status codes listed in
 [Permissions & tokens](/docs/sidecars/permissions#order-of-checks-and-status-codes).

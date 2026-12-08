@@ -151,18 +151,15 @@ Adding a key that already exists prompts for override.
 
 ### API
 
-```sh
-# list (secret values are withheld)
-curl localhost:3000/api/os/context
+Settings uses these routes; they are the **owner's** only (an anonymous caller
+or an app is refused), and every write needs the owner's fresh approval
+(the password), like a change in Settings:
 
-# upsert
-curl -X POST localhost:3000/api/os/context \
-  -H 'Content-Type: application/json' \
-  -d '{"key":"GITHUB_TOKEN","value":"ghp_...","kind":"secret","inject":["env","file"]}'
-
-# delete
-curl -X DELETE localhost:3000/api/os/context/GITHUB_TOKEN
-```
+| Route | Does |
+|---|---|
+| `GET /api/os/context` | list the entries (secret values are withheld) |
+| `POST /api/os/context` | add or replace one: `{"key":"GITHUB_TOKEN","value":"…","kind":"secret","inject":["env","file"]}` |
+| `DELETE /api/os/context/<KEY>` | delete one |
 
 `kind` defaults to `secret`, `inject` defaults to both targets. Setting a
 value grants it to nobody: grant `context.read:<KEY>` per app.
