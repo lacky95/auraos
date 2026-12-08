@@ -115,13 +115,31 @@ test('D80 replace: each survivor is stopped through the lifecycle and started ag
   assert.deepEqual([...data.values()], ['counter data', 'notes'], 'app data is never touched (no data call exists)');
 });
 
-test('D80 replace: pool members, services/autoStart apps and previews are stopped, not started here', async () => {
+test('D80 replace (boot pass): pool members, services/autoStart apps and previews are stopped, not started here (init starts the services next)', async () => {
   const { p, calls } = ports({ manifests: { 'io.svc': { componentType: 'service' }, 'io.auto': { autoStart: true } } });
+  p.kernelStartsServices = true;
   const r = await replaceDeveloperSurvivors([surv('com.aura.terminal-5', { inPool: true }), surv('io.svc'), surv('io.auto'), surv('io.prev-1', { preview: true })], p, null);
   assert.equal(r.state, 'safe');
   assert.equal(r.restarted.length, 0);
   assert.equal(r.stopped.length, 4);
   assert.ok(!calls.some((c) => c.startsWith('start ')));
+});
+
+test('D80 replace (no boot follows: runtime switch-off, late pass): services and autoStart apps are started again; pool members and previews stay stopped (B2.3 run 20261208-233516-vm3: com.aura.registry left down)', async () => {
+  for (const flag of [undefined, false]) {
+    const { p, calls } = ports({ manifests: { 'com.aura.registry': { componentType: 'service' }, 'io.auto': { autoStart: true } } });
+    if (flag !== undefined) p.kernelStartsServices = flag;
+    const r = await replaceDeveloperSurvivors([surv('com.aura.terminal-5', { inPool: true }), surv('com.aura.registry'), surv('io.auto'), surv('io.prev-1', { preview: true })], p, null);
+    assert.equal(r.state, 'safe');
+    assert.deepEqual(r.restarted.map((x) => x.appId).sort(), ['com.aura.registry', 'io.auto']);
+    assert.deepEqual(r.stopped.map((x) => x.instanceId).sort(), ['com.aura.terminal-5', 'io.prev-1']);
+    assert.ok(calls.indexOf('stop com.aura.registry') < calls.indexOf('start com.aura.registry default'), 'stop before start');
+  }
+  // Fail closed as every restart: a service that does not come back is incomplete, never safe.
+  const { p } = ports({ failStart: ['com.aura.registry'], manifests: { 'com.aura.registry': { componentType: 'service' } } });
+  const r = await replaceDeveloperSurvivors([surv('com.aura.registry')], p, null);
+  assert.equal(r.state, 'incomplete');
+  assert.equal(r.error.error, 'mode-switch-restart-failed');
 });
 
 test('D80 fail closed: a failed start leaves the app stopped and the switch incomplete (D105 body, not a success)', async () => {
@@ -264,10 +282,13 @@ test('D80/D57 adoption: in a checkout install outside Developer Mode a survivor 
 });
 
 /** An engine for enforceReadOnlyCode: the runtimes list `lists` in turn (the scan, then the verification). */
-function checkoutEngine(lists, { startFails = false } = {}) {
+function checkoutEngine(lists, { startFails = false, manifests = {}, live = [] } = {}) {
   const calls = [];
   let n = 0;
   const fake = {
+    d80Start: LifecycleEngine.prototype.d80Start,
+    getInstancesByApp: (appId) => live.filter((i) => i.appId === appId),
+    spawnInstance: async (appId, o) => { calls.push(`spawn ${appId} ${o.inPool} ${o.userId ?? '-'}`); return `${appId}-s`; },
     instances: new Map([['com.aura.counter-233', { instanceId: 'com.aura.counter-233', appId: 'com.aura.counter', owner: 'u1' }],
       ['com.aura.terminal-2', { instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', owner: 'u1' }]]),
     releaseLayout: () => false, codeReadOnly: () => true,
@@ -276,9 +297,9 @@ function checkoutEngine(lists, { startFails = false } = {}) {
     stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); },
     forceKill: (id) => { calls.push(`kill ${id}`); },
     start: async (appId, o) => { calls.push(`start ${appId} ${o.userId}`); if (startFails) throw new Error('image missing'); return `${appId}-9`; },
-    registry: { getById: (appId) => ({ id: appId }) }, isEnabled: () => true,
+    registry: { getById: (appId) => ({ id: appId, ...(manifests[appId] ?? {}) }) }, isEnabled: () => true,
   };
-  return { calls, run: () => LifecycleEngine.prototype.enforceReadOnlyCode.call(fake) };
+  return { calls, fake, run: () => LifecycleEngine.prototype.enforceReadOnlyCode.call(fake) };
 }
 const sv = (instanceId, appId, developerMounts) => ({ instanceId, appId, developerMounts });
 const RW = [{ target: '/workspace/apps/com.aura.counter', writable: true }, { target: '/workspace/packages', writable: false }];
@@ -294,6 +315,36 @@ test('D80/D57 checkout switch-off: only workloads with a writable checkout mount
   assert.equal(r.layout, 'checkout');
   assert.deepEqual(r.restarted, [{ from: 'com.aura.counter-233', to: 'com.aura.counter-9', appId: 'com.aura.counter' }]);
   assert.deepEqual(e.calls, ['stop com.aura.counter-233 restart', 'start com.aura.counter u1'], 'the read-only Terminal is not touched');
+});
+
+test('D80/D57 checkout switch-off: a service with a writable checkout mount (com.aura.registry) is started again as the supervisor starts it, an autoStart app through the regular start; verified safe (B2.3 regression)', async () => {
+  const REG = [{ target: '/workspace/apps/com.aura.registry', writable: true }];
+  const DOC = [{ target: '/workspace/apps/com.aura.docs', writable: true }];
+  const e = checkoutEngine([
+    [sv('com.aura.registry', 'com.aura.registry', REG), sv('com.aura.docs', 'com.aura.docs', DOC)],
+    [sv('com.aura.registry-s', 'com.aura.registry', []), sv('com.aura.docs-9', 'com.aura.docs', [])],
+  ], { manifests: { 'com.aura.registry': { componentType: 'service' }, 'com.aura.docs': { autoStart: true } } });
+  const r = await e.run();
+  assert.equal(r.state, 'safe');
+  assert.deepEqual(r.stopped, []);
+  assert.deepEqual(r.restarted.map((x) => [x.from, x.to]).sort(), [['com.aura.docs', 'com.aura.docs-9'], ['com.aura.registry', 'com.aura.registry-s']]);
+  assert.ok(e.calls.includes('spawn com.aura.registry false -'), 'a headless service spawn, no user (ServiceSupervisor.startService)');
+  assert.ok(e.calls.indexOf('stop com.aura.registry restart') < e.calls.indexOf('spawn com.aura.registry false -'));
+  // Idempotent like startService: a live instance (started meanwhile) is reused, never a second one.
+  const again = checkoutEngine([[sv('com.aura.registry', 'com.aura.registry', REG)], []],
+    { manifests: { 'com.aura.registry': { componentType: 'service' } }, live: [{ instanceId: 'com.aura.registry-7', appId: 'com.aura.registry', state: 'resumed' }] });
+  const r2 = await again.run();
+  assert.deepEqual(r2.restarted, [{ from: 'com.aura.registry', to: 'com.aura.registry-7', appId: 'com.aura.registry' }]);
+  assert.ok(!again.calls.some((c) => c.startsWith('spawn ')));
+});
+
+test('D80 wiring: only init\'s first pass leaves services to init (kernelStartsServices); a later pass and the checkout switch-off start them again', () => {
+  const engine = readFileSync(new URL('../src/app-manager/LifecycleEngine.ts', import.meta.url), 'utf-8');
+  assert.match(engine, /const atBoot = !this\.d80BootPassRan;\n\s+this\.d80BootPassRan = true;/);
+  assert.match(engine, /kernelStartsServices: atBoot,/);
+  const enforce = engine.slice(engine.indexOf('async enforceReadOnlyCode()'), engine.indexOf('async modeSwitchRestartScope()'));
+  assert.match(enforce, /kernelStartsServices: false,/);
+  assert.match(enforce, /start: \(appId, owner\) => this\.d80Start\(appId, owner\)/);
 });
 
 test('D80/D57 checkout switch-off fails closed: a failed restart is incomplete, a writable mount still listed is unsafe, an unreadable list is unknown (D105 bodies)', async () => {

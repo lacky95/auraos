@@ -43,17 +43,24 @@ export interface DeveloperSurvivorPorts {
   offending?(s: RuntimeSurvivor): Array<{ target: string; writable: boolean }>;
   /** A survivor was replaced (the respawn mapping: desktop restore, `app:respawned`). */
   replaced?(from: string, to: string | null, appId: string): void;
+  /**
+   * True only for the boot pass: init starts every service and autoStart app right after it
+   * (ServiceSupervisor.startServices), so those are only stopped here. Any other pass (the runtime switch-off in a
+   * checkout install, a late adoption pass after init) has no start following: they are started again here, or the
+   * switch would leave e.g. com.aura.registry down (B2.3 gate, run 20261208-233516-vm3). Default false.
+   */
+  kernelStartsServices?: boolean;
   log?(line: string): void;
 }
 
 const CONCURRENCY = 4;
 
 /** Why a stopped survivor is not started again here (null: it is). */
-function notRestartedWhy(s: DeveloperSurvivor, m: AppManifest | undefined, enabled: boolean): string | null {
+function notRestartedWhy(s: DeveloperSurvivor, m: AppManifest | undefined, enabled: boolean, kernelStartsServices: boolean): string | null {
   if (!m) return 'the app is no longer installed';
   if (s.inPool) return 'an idle pool member: the pool refills with a fresh one';
   if (s.preview) return 'a preview: start it again from its workspace (aura dev patch preview)';
-  if (m.componentType === 'service' || m.autoStart) return 'a service or autoStart app: started again with the services at boot';
+  if (kernelStartsServices && (m.componentType === 'service' || m.autoStart)) return 'a service or autoStart app: started again with the services at boot';
   if (!enabled) return 'the app is disabled';
   return null;
 }
@@ -78,7 +85,7 @@ export async function replaceDeveloperSurvivors(
         try { ports.forceKill(s.instanceId); } catch { /* the verification below decides */ }
       }
       const m = ports.manifest(s.appId);
-      const why = notRestartedWhy(s, m, ports.isEnabled(s.appId));
+      const why = notRestartedWhy(s, m, ports.isEnabled(s.appId), ports.kernelStartsServices === true);
       if (why) { report.stopped.push({ instanceId: s.instanceId, appId: s.appId, why }); return; }
       try {
         to = await ports.start(s.appId, s.owner);

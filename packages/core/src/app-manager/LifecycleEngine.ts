@@ -848,6 +848,9 @@ export class LifecycleEngine {
   async replaceDeveloperSurvivors(): Promise<DeveloperSurvivorReport | null> {
     // D80/D57 Option A: also a checkout install in Normal mode (survivors with a writable checkout mount).
     if (!this.releaseLayout() && !this.codeReadOnly()) return null;
+    // The first call is init's boot pass (services and autoStart apps start right after it); a later one is not.
+    const atBoot = !this.d80BootPassRan;
+    this.d80BootPassRan = true;
     const release = runningRelease()?.id ?? null;
     if (this.adoptionPending) {
       this.developerReport = {
@@ -871,11 +874,12 @@ export class LifecycleEngine {
     const report = await replaceDevSurvivors(todo, {
       stop: (id) => this.stop(id, { reason: 'restart' }),
       forceKill: (id) => this.forceKill(id),
-      start: (appId, owner) => this.start(appId, owner ? { userId: owner } : {}),
+      start: (appId, owner) => this.d80Start(appId, owner),
       manifest: (appId) => this.registry.getById(appId),
       isEnabled: (appId) => this.isEnabled(appId),
       listAll: () => this.listAllSurvivors(),
       offending: (s) => this.offendingDeveloperMounts(s.developerMounts),
+      kernelStartsServices: atBoot,
       replaced: (from, to, appId) => {
         this.d80Settle.get(from)?.(to);
         this.d80Settle.delete(from);
@@ -893,6 +897,19 @@ export class LifecycleEngine {
     return this.developerReport;
   }
   private readonly d80Settle = new Map<string, (id: string | null) => void>();
+  private d80BootPassRan = false;
+
+  /**
+   * A D80 restart's start: a service as the supervisor starts it (ServiceSupervisor.startService: its live instance,
+   * else a fresh headless spawn, no user), every other app through the regular start for its owner.
+   */
+  private async d80Start(appId: string, owner: string | undefined): Promise<string> {
+    if (this.registry.getById(appId)?.componentType === 'service') {
+      const live = this.getInstancesByApp(appId).find((i) => i.state !== 'destroyed' && i.state !== 'error');
+      return live ? live.instanceId : this.spawnInstance(appId, { inPool: false });
+    }
+    return this.start(appId, owner ? { userId: owner } : {});
+  }
 
   developerSurvivorReport(): DeveloperSurvivorReport | null { return this.developerReport; }
 
@@ -941,11 +958,14 @@ export class LifecycleEngine {
     const report = await replaceDevSurvivors(todo, {
       stop: (id) => this.stop(id, { reason: 'restart' }),
       forceKill: (id) => this.forceKill(id),
-      start: (appId, owner) => this.start(appId, owner ? { userId: owner } : {}),
+      start: (appId, owner) => this.d80Start(appId, owner),
       manifest: (appId) => this.registry.getById(appId),
       isEnabled: (appId) => this.isEnabled(appId),
       listAll: () => this.listAllSurvivors(),
       offending: (s) => this.offendingDeveloperMounts(s.developerMounts),
+      // No boot follows this switch: services and autoStart apps (e.g. com.aura.registry, which the builder and
+      // Nexus installs pull from) are started again here like every other restarted workload.
+      kernelStartsServices: false,
       replaced: (from, to, appId) => { if (to) OsEventBus.emit('app:respawned', { from, to, appId }); },
     }, null);
     return { ...report, layout: 'checkout' };
