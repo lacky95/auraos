@@ -235,3 +235,14 @@ test('the build paths record THE infraDigest: the updater\'s inputs and the buil
   assert.equal(await releaseBuildInfra({ runId: 'idg-2', dataDir: none }), null);
   assert.equal((await B.propagatedInfra({ dataRoot: none, jobDir: tmp('aura-idg-job-') })).inputs.digest, null);
 });
+
+test('the image\'s host-recovery copy of activate.mjs (Dockerfile: /os/release/ without os/infra) still loads; its infraCheck refuses', async () => {
+  const files = /^COPY (os\/release\/\S+(?: os\/release\/\S+)*) \/os\/release\/$/m.exec(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'))[1].split(' ');
+  const root = tmp('aura-idg-img-');
+  mkdirSync(join(root, 'os/release'), { recursive: true });
+  for (const f of files) writeFileSync(join(root, f), readFileSync(join(ROOT, f)));
+  writeFileSync(join(root, 'os/release-verify.mjs'), readFileSync(join(ROOT, 'os/release-verify.mjs')));
+  const m = await import(join(root, 'os/release/activate.mjs'));
+  assert.equal(typeof m.activationSecurity, 'function');
+  assert.equal(m.infraCheck(tmp('aura-idg-img-d-'), { id: 'x', infraDigest: null }).code, 'infra-config-unreadable');
+});
