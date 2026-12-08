@@ -1,6 +1,8 @@
 ---
 title: App setup and profiles
 description: How an app declares setup fields, requirements and operating profiles, how AuraOS resolves them into one effective configuration (never a fallback), the operational states, the wizard, the CLI and API, the SDK, the app hooks and the setup approval.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 **TL;DR.** `setup` (typed fields, requirements, init) and `profiles` (named
@@ -18,10 +20,12 @@ The setup engine, the manifest model, the API routes, the CLI
 `osClient.setup.config()`, the env references and the app hooks are part of
 this AuraOS. The Private Home profile axis (`homeEnvironment: private`) also
 needs the owner's grant, the security option `app-private-home` and a runtime
-that gives each instance its own Private Home (PRoot never does). **Beta:
-planned (not available):** shared instances for several users
-(`instanceScope: shared`); such a profile is listed as unavailable with its
-reason.
+that gives each instance its own Private Home (PRoot never does).
+</Callout>
+
+<Callout type="info" title="Beta: planned (not available)">
+Shared instances for several users (`instanceScope: shared`). Such a profile is
+listed as unavailable with its reason; do not plan on it in this release.
 </Callout>
 
 ## Terms

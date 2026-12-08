@@ -1,6 +1,7 @@
 ---
 title: Alpha release notes
 description: "DRAFT. The first AuraOS alpha: what is in it, how to upgrade, and its known limitations. Filled in at the alpha release gate."
+status: internal-draft
 ---
 
 <Callout type="warn">
@@ -68,7 +69,7 @@ what is new; re-read at the gate)*:
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
-- **`apps.embed` (D104), known limits until R3** (owner-acknowledged limits, not
+- **`apps.embed`, known limits until R3** (owner-acknowledged limits, not
   waivers):
   1. When two apps embed the same target, the most recent one's grant applies.
      Revoking one breaks the other's open frame until it asks again.

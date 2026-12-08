@@ -1,6 +1,8 @@
 ---
 title: Notifications
 description: One notification service for apps, agents, REST callers and AuraOS — types, components, permissions, the lock screen, read access, retention, SDK and MCP.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 AuraOS has **one notification service**. Apps, AuraOS itself, agents (through
@@ -421,7 +423,7 @@ another app's window gets no badge and no in-window panel.
 
 ## Permissions
 
-> **Renamed in phase 6 (deprecated names still work for now):** the placement `scope: 'desktop'` is now
+> **Renamed (the deprecated names still work):** the placement `scope: 'desktop'` is now
 > `scope: 'system'` (`desktop` is accepted and mapped, with a `deprecated-field` warning; stored items are migrated),
 > the permission `notifications.desktopModal` is now `notifications.systemModal` (existing grants were migrated —
 > audit "migrated grant desktopModal → systemModal"; the old name is accepted in `aura grant/revoke nperm`, in

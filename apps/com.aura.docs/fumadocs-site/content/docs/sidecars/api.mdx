@@ -1,6 +1,8 @@
 ---
 title: HTTP API & SDK
 description: Reference for the OS-managed sidecar routes, the spawn request, the returned objects, and the osSidecars / createSidecars clients.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 ## SDK: `osSidecars()`
@@ -39,7 +41,7 @@ unchanged, with that sidecar's own token.
 entries at once and can reverse-proxy one of them as the app window. The OS
 runs the containers, through `osSidecars()`; the app needs `sidecars.spawn`.
 `mode: 'os'` is the default and the only mode: the SDK's docker mode is
-removed (Phase 6b), and `mode: 'docker'` / `'auto'` and its options
+removed, and `mode: 'docker'` / `'auto'` and its options
 (`onSeed`, `volumePrefix`, …) are refused with `invalid-option`
 ([From the SDK docker mode](/docs/sidecars/app-managed)).
 

@@ -1,7 +1,6 @@
----
-title: Release policy
-description: How AuraOS ships features, fixes and hotfixes (owner policy, 2026-11-28).
----
+# Release policy (maintainers)
+
+Internal maintainer policy; not part of the product docs (moved out of the Docs app, DOCS-1 W2).
 
 AuraOS sorts every change into one of three categories, by its **impact on the live system**, not by how hard it is to build.
 

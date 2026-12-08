@@ -1,11 +1,12 @@
 ---
 title: From the SDK docker mode
-description: The SDK's direct-Docker sidecar mode is removed (Phase 6b). Which apps were migrated, what changed, and how to move an app that still used it.
+description: The SDK's direct-Docker sidecar mode is removed. Which apps were migrated, what changed, and how to move an app that still used it.
+status: deprecated
 ---
 
 Before the OS could start sidecars, apps ran them themselves: the SDK's
 `createSidecars` in `mode: 'docker'` drove `docker run` through the host
-docker socket. That mode is **removed** (Phase 6b, 6B.SDK): the OS runs
+docker socket. That mode is **removed**: the OS runs
 every sidecar, and `createSidecars` is a thin controller over
 [`osSidecars()`](/docs/sidecars/os-managed). Apps have had no docker socket
 since the socket was taken out of app containers, so the mode had no way to
@@ -28,14 +29,8 @@ work any more either.
 
 ## Migrated apps
 
-Every app that used the docker mode is on the OS path:
-
-| App | Version | Since |
-|---|---|---|
-| `io.lakner.trilium` (Trilium Notes) | 0.2.1 | AuraOS 0.0.60 (option C) |
-| `io.lakner.steelaibrowser` (Steel AI Browser) | 0.1.3 | AuraOS 0.0.60 (option C) |
-
-Both kept their data: the OS uses an existing `aura-<appId>-<volume>`
+Apps that used the docker mode moved to the OS path in AuraOS 0.0.60 and
+kept their data: the OS uses an existing `aura-<appId>-<volume>`
 volume for the template-named sidecar, and their first OS start took over
 the container they had run themselves (`takeover`).
 

@@ -1,6 +1,8 @@
 ---
 title: App composition
 description: "Let one app read another app (apps.view) or show it framed in its page (apps.embed) for the user, with the owner's grant; apps.interact is planned."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 Apps can work with each other without giving up their boundaries. The app that
@@ -49,9 +51,9 @@ grant lasts until the owner revokes it.
 The owner can grant and revoke it from a Terminal too:
 
 ```bash
-aura grant perms io.lakner.marklayer apps.view --target com.aura.sentinel
-aura revoke perms io.lakner.marklayer apps.view --target com.aura.sentinel
-aura revoke perms io.lakner.marklayer apps.view          # every target
+aura grant perms com.example.marklayer apps.view --target com.aura.sentinel
+aura revoke perms com.example.marklayer apps.view --target com.aura.sentinel
+aura revoke perms com.example.marklayer apps.view          # every target
 aura admin grants                                         # lists them; "stale" = reinstalled, grant again
 ```
 
@@ -89,7 +91,7 @@ What closes the gap is the target's own code, with two tools AuraOS gives it:
 
 ```
 x-aura-access: view
-x-aura-access-by: io.lakner.marklayer
+x-aura-access-by: com.example.marklayer
 ```
 
 2. In the target, refuse what must not be read this way:
@@ -115,7 +117,7 @@ Every refusal says what is missing and how to fix it, in AuraOS's error body
   "error": "access-denied",
   "reason": "missing-permission",
   "message": "MarkLayer lacks permission 'apps.view' for com.aura.sentinel: its app.manifest.json does not declare it in permissions[].",
-  "hint": "Add \"apps.view\" to permissions[] in io.lakner.marklayer's app.manifest.json; then approve the request in AuraOS, or the owner runs: aura grant perms io.lakner.marklayer apps.view --target com.aura.sentinel",
+  "hint": "Add \"apps.view\" to permissions[] in com.example.marklayer's app.manifest.json; then approve the request in AuraOS, or the owner runs: aura grant perms com.example.marklayer apps.view --target com.aura.sentinel",
   "permission": "apps.view",
   "holder": "caller",
   "manifestField": "permissions[]",

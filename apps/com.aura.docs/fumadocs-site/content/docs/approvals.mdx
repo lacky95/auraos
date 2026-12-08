@@ -1,6 +1,8 @@
 ---
 title: Approvals
 description: How the owner approves what apps, agents and the CLI ask for — the blocking dialog, forced and deferrable requests, Later and Review, denial feedback, credentials, the CLI and SDK results.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 Some actions are the **owner's decision**: installing or updating an app, granting a
@@ -118,7 +120,7 @@ Outcomes are distinguishable: `approved`, `denied` (with the owner's feedback, i
 
 ### The SDK
 
-| Call | D102 behaviour |
+| Call | Behaviour |
 |---|---|
 | `approvals.wait(id, { returnOnHold: true })` | Returns `{ outcome: 'on_hold', heldUntil }` at once when the owner chose Later. Without it, it keeps waiting until decided (up to 24 h). |
 | `approvals.request` / `wait` | A denial returns `{ outcome: 'denied', feedback? }`. |

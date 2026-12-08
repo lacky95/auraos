@@ -20,6 +20,16 @@ agents reach at `$OS_API_BASE/api/proxy/com.aura.docs/mcp`.
   does; a feature's page lands on the branch that ships the feature.
 - MDX is compiled: a bare `<Name>` or `{…}` in prose is JSX and breaks the
   whole build. Put such text in backticks or code blocks.
+- **Status markers:** every page's frontmatter has `status` (`alpha`,
+  `beta-planned`, `deprecated`, `internal-draft`) and, once its facts were
+  checked against the code, `verified: "<version> @ <commit>"`. Planned work
+  goes only in a `<Callout type="info" title="Beta: planned (not available)">`,
+  a limitation in `<Callout type="warn" title="Known limitation">`.
+- **Public pages only:** no decision ids, phases or trains, owner dates,
+  private hosts or apps (use `com.example.*`, `box.aura.example.com`), and no
+  internal process; maintainer policy lives in `tools/` and the AGENTS.md
+  files. `test/public-hygiene.test.mjs` holds a baseline that only shrinks
+  (`node scripts/public-hygiene.mjs --update`).
 - Test: `pnpm test` here (`node --test test/*.test.mjs`); in the AuraOS repo
   through `node tools/run-tests.mjs --only=docs`.
 

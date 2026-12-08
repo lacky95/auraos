@@ -1,6 +1,8 @@
 ---
 title: SDK Reference
 description: Every osClient.* method and loose @aura/app-sdk export, with copy-paste examples.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 A flat, scannable reference for `@aura/app-sdk`. Mirrors the source —
@@ -516,8 +518,8 @@ perch on a screen edge as a tab. The full guide is [Flights](/docs/flights).
 |---|---|---|
 | `context.get` | `(key: string) => Promise<string \| null>` | **(S)** A Context key the manifest declares in `context[]`; `null` when not set. Undeclared: `OsError` 403 `context-undeclared`. |
 | `approvals.request` | `(ask: { action, payload?, level?, reason? } \| { approvalId }) => Promise<{ approved, outcome, approvalId? }>` | **(B+S)** Asks the owner; the `approvalId` is a single-use grant for `X-Aura-Approval`. Creating one needs `user.confirm`. |
-| `credentials.request` | `(req: { name, label?, purpose?, scope?: 'app' \| { app } }, opts?) => Promise<{ ok: true, handle, name } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** The owner types the secret into AuraOS's dialog; you get a handle, never the value (D56). Needs `credentials.request`. |
-| `interfaces.request` | `(req: { appId, name, tools?, purpose? }, opts?) => Promise<{ ok: true, tools, expiresAt } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** D112: ask the owner to let this app use another app's protected interface (declared in `consumes[]`). The owner ticks the tools and picks the expiry (`expiresAt` null: Never) in AuraOS's dialog with the password. Never a token. Refusals (`interface-undeclared`, an unknown or never-delegable tool, grants off) are `OsError`. See [Interfaces](/docs/interfaces#protected-interfaces-and-grants). |
+| `credentials.request` | `(req: { name, label?, purpose?, scope?: 'app' \| { app } }, opts?) => Promise<{ ok: true, handle, name } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** The owner types the secret into AuraOS's dialog; you get a handle, never the value. Needs `credentials.request`. |
+| `interfaces.request` | `(req: { appId, name, tools?, purpose? }, opts?) => Promise<{ ok: true, tools, expiresAt } \| { ok: false, outcome, approvalId?, feedback?, heldUntil? }>` | **(B+S)** Ask the owner to let this app use another app's protected interface (declared in `consumes[]`). The owner ticks the tools and picks the expiry (`expiresAt` null: Never) in AuraOS's dialog with the password. Never a token. Refusals (`interface-undeclared`, an unknown or never-delegable tool, grants off) are `OsError`. See [Interfaces](/docs/interfaces#protected-interfaces-and-grants). |
 | `interfaces.grantStatus` | `({ appId, name }) => Promise<{ state, tools, expiresAt?, reason? }>` | **(B+S)** This app's grant as the kernel judges it now: `active`, or why not (`none`, `expired`, `suspended`, `undeclared`, …). Display only; every call is checked on its own. |
 | `interfaces.release` | `({ appId, name }) => Promise<{ ok: true, released }>` | **(B+S)** Give up this app's own grant (never another app's): idempotent (`released: false` when there was none), audited, and open MCP sessions and streams on it end at once, like the owner's revoke. Getting it back is a new request and approval. |
 | `credentials.get` | `(handle: string) => Promise<string \| null>` | **(S)** The value, on your server. The first read waits for the owner's `fresh` approval, which grants `credential.read:<NAME>` until revoked. `null`: refused, unknown or revoked. |
@@ -628,7 +630,7 @@ How a page reaches the shell. See [Building an app for App Hosts](/docs/building
 
 ### Relay context (`@aura/app-sdk/relay-context`, server only)
 
-For a provider whose `provides[]` entry has `delegation` (D112): its onward OS
+For a provider whose `provides[]` entry has `delegation`: its onward OS
 calls carry the shell's relay note, so the kernel judges them as the caller.
 
 | Export | Note |
@@ -637,13 +639,13 @@ calls carry the shell's relay note, so the kernel judges them as the caller.
 | `currentRelayNote()` | The note of the request being served, or `undefined`. |
 | `relayCallerKey()` | A per-caller key (caller, user, consumer app and instance) for state the provider keeps apart; read unverified, so it keys, never authorizes. |
 | `relayNoteOf(request)` | The well-formed inbound note, or `undefined`. |
-| `onBehalfOfHeaders()` | D113 F8: the inbound note as a header, for a forwarding call through `$OS_API_BASE/api/proxy/…` to another app's `access: grant` interface (with the app's own instance token). The shell grants the intersection of the caller's grant and yours. Empty outside a context. |
+| `onBehalfOfHeaders()` | The inbound note as a header, for a forwarding call through `$OS_API_BASE/api/proxy/…` to another app's `access: grant` interface (with the app's own instance token). The shell grants the intersection of the caller's grant and yours. Empty outside a context. |
 
 The package root never imports it, so a page bundle never loads `node:async_hooks`.
 
 ### Granted callers (`@aura/app-sdk/shell-peer`, server only)
 
-For an `access: grant` interface (D113): the shell relays every call there with its signed claim.
+For an `access: grant` interface: the shell relays every call there with its signed claim.
 
 | Export | Note |
 |---|---|
@@ -751,7 +753,7 @@ The OS runs the containers, via `osSidecars()` (needs `sidecars.spawn`):
 each service is spawned as `{ template: service.name, takeover: true }`
 with its `env` and `tools`, waiting for its `readiness` when declared.
 `containerName(name)` is the host the OS reported. `mode: 'os'` is the
-default and the only mode; the docker mode is removed (Phase 6b), so
+default and the only mode; the docker mode is removed, so
 `mode: 'docker'` / `'auto'`, `onSeed` (use `services[].seed`) and the volume
 and toolchain options are refused with `invalid-option`. Deprecated, kept
 for old imports: `defaultSidecarSubpath`, `HelperRun`, and `discoverHomeMount` /

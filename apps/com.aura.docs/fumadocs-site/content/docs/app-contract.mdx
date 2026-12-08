@@ -1,6 +1,8 @@
 ---
 title: The Aura app contract
 description: Contract 1, what an app on AuraOS relies on and declares — App Hosts, identity, data, storage, Context, approvals, permissions, the manifest — with a checklist per item. Later phases change only what sits behind it.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 **TL;DR.** Put `"auraContract": 1` in `app.manifest.json`, declare in the
@@ -136,7 +138,7 @@ const key = await osClient.context.get('OPENAI_API_KEY');   // null: the owner h
 - A declared key still needs the owner's grant (`context.read:<KEY>`, given
   with your app's install approval or by `aura admin grant <app> context.read:<KEY>`); until then the
   call is refused with 403 `context-not-granted`. For an instance acting for
-  a user, that user's vault is asked first (D56).
+  a user, that user's vault is asked first.
 - The same declared and granted keys are in your server's env. There is no
   `/run/context` for apps; `aura dev validate` warns about reads of it and of
   undeclared keys from the env.
@@ -184,7 +186,7 @@ a notice that the connection is not encrypted: use HTTPS for sensitive ones.
 | a sidecar's home (`none`, `app`, `owner-environment`) | `services[].home` (`inheritHome: true` is the alias of `app`) |
 | a setup value or secret in a sidecar's env | `services[].env` references `fromSetup` / `fromSecret`, never a literal secret |
 
-How these keys are classified (D108):
+How these keys are classified:
 
 | Key | Kind | What AuraOS does with it |
 |---|---|---|
@@ -198,7 +200,7 @@ An **operating profile** (an app's `profiles[]`) is not a **deployment
 profile** (how AuraOS itself is installed and composed): the two terms are
 kept apart.
 
-Undeclared use shows first in the access report (the D39 gate) and in
+Undeclared use shows first in the access report and in
 `aura dev validate`; access enforcement then refuses only what is undeclared.
 
 **Checklist**
@@ -394,7 +396,7 @@ every field `aura dev validate` notes is environment-bound here.
 | `provides` | requirement | the interfaces the app offers ([Interfaces](/docs/interfaces)) |
 | `consumes` | requirement | the interfaces the app needs (the resolution report) |
 | `hosts` | requirement | App Hosts of the app or of a sidecar, each its own origin |
-| `composition` | requirement | what other apps may do with this app (D104: `view`, `embed`); a target's refusal; never a grant by itself |
+| `composition` | requirement | what other apps may do with this app (`view`, `embed`); a target's refusal; never a grant by itself |
 | `repository` | informational | where the source is developed (`aura dev checkout`) |
 | `source` | requirement | the release's default source mode (a `closed` install is read-only) |
 | `publish` | informational | defaults for `aura nexus publish` |

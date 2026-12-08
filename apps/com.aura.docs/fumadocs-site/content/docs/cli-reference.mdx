@@ -1,6 +1,8 @@
 ---
 title: CLI Reference
 description: Every aura command — the kubectl-style grammar, the short forms, and the tools — with usage and flags.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The `aura` CLI drives AuraOS from a terminal: apps, instances, sidecars,
@@ -29,7 +31,7 @@ aura ps                                    # running instances
 aura run com.aura.notepad                  # start an app
 aura jump com.aura.terminal                # shell into its sandbox
 aura get apps -o wide                      # any resource as a table, json, yaml or names
-aura get inst io.lakner.hermes sidecars    # the sidecars of one instance, with their IDs
+aura get inst com.example.hermes sidecars    # the sidecars of one instance, with their IDs
 aura describe inst com.aura.terminal       # everything about one object
 aura stop app com.aura.notepad
 aura api-resources                         # every resource type + its verbs
@@ -72,7 +74,7 @@ Apps that still run as root, and PRoot apps, refuse `private` and `ephemeral`.
 
 ```bash
 aura jump                                     # picker over running apps + services
-aura jump io.lakner.hermes --sidecar runtime  # a sidecar of hermes
+aura jump com.example.hermes --sidecar runtime  # a sidecar of hermes
 aura jump --sidecar db                        # a sidecar of the app you are in
 aura jump com.aura.counter --home ephemeral   # an empty, throwaway home
 aura jump master                              # your isolated session on the master (owner)
@@ -94,7 +96,7 @@ aura jump -m                                  # = aura jump master --root --root
 | `aura get mounts [name]` | Cross-app mounts (INSTANCE, TARGET, KIND, MODE, PATH, ORIGIN). | `-a`, `-i <instance>` |
 | `aura get ports [name]` | Port exposes, app-to-app or host (OWNER, ID, KIND, SOURCE, LISTEN, STICKY). | `-a`, `-i` |
 | `aura get hosts [name]` | Manifest `hosts[]` entries (NAME, APP, TARGET, STATUS, URL). These names are not served; windows run on registry-assigned [App Hosts](/docs/app-hosts). The CLI reaches the shell by container name, so URL shows `{name}--<desktop host>`. | `-a` |
-| `aura get iface [app/name]` | The [Interface Registry](/docs/interfaces): what apps provide (MCP, REST/HTTP, WS …), with ID, KIND, STATUS and URL (`-o json` adds `access`: `open` or `grant`, D113). Any client reaches an entry at `$OS_API_BASE` + URL with `Authorization: Bearer $AURA_INSTANCE_TOKEN` ([Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool)). | `-a`, `-o wide` (+ VERSION, DESCRIPTION), `-o json` |
+| `aura get iface [app/name]` | The [Interface Registry](/docs/interfaces): what apps provide (MCP, REST/HTTP, WS …), with ID, KIND, STATUS and URL (`-o json` adds `access`: `open` or `grant`). Any client reaches an entry at `$OS_API_BASE` + URL with `Authorization: Bearer $AURA_INSTANCE_TOKEN` ([Connect from an agent or tool](/docs/interfaces#connect-from-an-agent-or-tool)). | `-a`, `-o wide` (+ VERSION, DESCRIPTION), `-o json` |
 | `aura get scopes [name]` | Install scopes (system / global / user). | `-o` |
 | `aura get themes [name]` | Theme presets; ACTIVE marks the dark/light slot in use. | `-o` |
 | `aura get perms [app]` | Declared manifest permissions per app. | `-o` |
@@ -115,9 +117,9 @@ for raw containers without an `aura.service` label).
 
 ```bash
 aura get inst -a com.aura.terminal -o name     # inst/com.aura.terminal-13 …
-aura get inst io.lakner.hermes sidecars        # IDs for --sidecar / -c
-aura describe sc runtime -i io.lakner.hermes
-aura logs inst io.lakner.hermes -c runtime --tail 100 -f
+aura get inst com.example.hermes sidecars        # IDs for --sidecar / -c
+aura describe sc runtime -i com.example.hermes
+aura logs inst com.example.hermes -c runtime --tail 100 -f
 aura events -f 'app:*'
 ```
 
@@ -209,7 +211,7 @@ aura rm port into-5173 -y                         # ids from: aura get ports
 
 ```bash
 aura exec inst com.aura.counter -- ls -la
-aura exec inst io.lakner.hermes -c runtime -- hermes --version
+aura exec inst com.example.hermes -c runtime -- hermes --version
 aura open inst com.aura.notepad -d '{"view":"x"}'
 ```
 
@@ -229,7 +231,7 @@ See [Cross-App Mounts](/docs/cross-app-mounts). `--instance` defaults to
 ```bash
 aura mount add com.aura.docs                   # read-only, at /mnt/aura/com.aura.docs
 aura mount add com.example.notes --data --wr   # its data dir, writable
-aura mount ls --instance io.lakner.hermes
+aura mount ls --instance com.example.hermes
 ```
 
 ### Ports — `aura port …`
@@ -243,7 +245,7 @@ aura mount ls --instance io.lakner.hermes
 
 ```bash
 aura port expose com.example.api:5173 --into com.aura.webviewer
-aura port expose at.oebb.opsconsole:5173 --host --sticky
+aura port expose com.example.opsconsole:5173 --host --sticky
 ```
 
 ### Content providers — `aura data …`
@@ -264,7 +266,7 @@ aura port expose at.oebb.opsconsole:5173 --host --sticky
 | `aura revoke caps <app> <names...>` | Remove capabilities from the app's manifest and restart its running instances. Also gone from every OS sidecar of the app. | — |
 | `aura grant\|revoke caps <app> <caps...> --template <tpl>` | Tools of a `services[]` template: every OS sidecar of it holds them at `/aura/my-tools`, capped at the app's own `tools[]`. Persistent (the app's settings overlay), works from anywhere, applied live. The app also needs the permission `sidecars.tools`; the CLI prints the `aura grant perms <app> sidecars.tools` command when it lacks it. | `--template <tpl>` |
 | `aura grant\|revoke caps <inst\|app> <caps...> --sidecar <name>` | Tools of one running OS sidecar (runtime; its template must declare `tools`). Needs the app's token: run it inside the app. Revoke removes runtime grants only. | `--sidecar <name>` |
-| `aura grant iface <app> <provider>/<interface>` | D112: ask the owner to let `<app>` use another app's protected (`access: grant`) interface (e.g. `com.aura.aurashelld/shell`, `com.aura.terminal/terminal`, `com.aura.console/logs`, or any app's own `access: grant` MCP). The app must declare it in `consumes[]`. The owner ticks the tools and picks the expiry in the desktop dialog with the password; the CLI waits and prints what was approved, never a token. More tools or a later expiry is a new request. | `--tools a,b` (a request; the owner may untick), `--purpose <text>` |
+| `aura grant iface <app> <provider>/<interface>` | Ask the owner to let `<app>` use another app's protected (`access: grant`) interface (e.g. `com.aura.aurashelld/shell`, `com.aura.terminal/terminal`, `com.aura.console/logs`, or any app's own `access: grant` MCP). The app must declare it in `consumes[]`. The owner ticks the tools and picks the expiry in the desktop dialog with the password; the CLI waits and prints what was approved, never a token. More tools or a later expiry is a new request. | `--tools a,b` (a request; the owner may untick), `--purpose <text>` |
 | `aura revoke iface <app> <provider>/<interface>` | Revoke it (one click in the desktop); open connections end. Remove single tools in Settings → Users & Identities → Interface grants. | — |
 | `aura get grants` | Every grant the owner gave: privileged permissions and interface grants with status (`active`, `suspended`, `expired`, …), tools and expiry. | `-a <app>`, `-o wide\|json` |
 | `aura cap ...` | Manage the capability registry (below). | — |
@@ -272,7 +274,7 @@ aura port expose at.oebb.opsconsole:5173 --host --sticky
 `install cap` adds a tool to the OS-wide toolchain; `grant cap` exposes it
 inside one app's sandbox.
 
-### Who may run them (D50)
+### Who may run them
 
 Grants, API keys (`aura apikey …`), the audit trail and the access report
 (`aura admin …`) and manifest edits are the **owner's**. There is no admin
@@ -288,11 +290,11 @@ login and no shared admin credential (`aura admin login`, `--save`,
   the server uses up once.
 - **On the host** (`docker exec -it aura-<scope>-shell aura …`, [find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)) the host operator acts
   directly, and `aura approve <id>` approves any pending request. For an
-  interface grant (D112), `--tools a,b` approves only those of the requested
+  interface grant, `--tools a,b` approves only those of the requested
   tools and `--expires 15m|1h|24h|7d|30d|90d|never|<date and time>` sets the
   expiry (default: every requested tool, 24h); the server checks both against
   the request again.
-- **Later** (D102): the owner may put a deferrable request (a grant, `aura dev
+- **Later**: the owner may put a deferrable request (a grant, `aura dev
   open`, `aura secret ask`, …) on hold. In a terminal the command keeps waiting
   (Ctrl-C withdraws the request); without one (an agent) it exits with code
   **75** and prints `{"approval":{"outcome":"on_hold","approvalId":…,"resume":…}}`.
@@ -306,7 +308,7 @@ login and no shared admin credential (`aura admin login`, `--save`,
 - **Other apps** are refused: they never manage AuraOS.
 - **Recovery** stays on the host: `aura user reset-password <username>` and
   `aura setup-code`.
-- **Member accounts** (D82) are the host operator's alone: `aura admin user …`
+- **Member accounts** are the host operator's alone: `aura admin user …`
   runs only on the host, and its routes take nothing but the host operator's
   one-time ticket, not your login, not the System Terminal. A member is never
   the owner: it reaches only its own instances of the apps you granted it
@@ -398,12 +400,12 @@ the owner first; the CLI waits for the decision in the desktop. See [Approvals](
 | `aura api-resources` | All resource types, short names, verbs. | — |
 | `aura setup-code` | Host command: a one-time code for creating the owner account at `/setup` (expires after 10 minutes). Run it as `docker exec -it aura-<scope>-shell aura setup-code`. | — |
 | `aura user reset-password <username>` | Host command: a one-time code for resetting an account's password at `/setup`. Signs that account out in every browser. | — |
-| `aura admin user add <username>` | Host command: a **member** account (D82) with no password yet, and its one-time enrolment code: the member enters it with a new password at `/setup`. There is one owner; `--role owner` is refused. Needs `AURA_ACCESS_ENFORCE=enforce` (members never act in `report` or `off`). A new member holds no app. | — |
+| `aura admin user add <username>` | Host command: a **member** account with no password yet, and its one-time enrolment code: the member enters it with a new password at `/setup`. There is one owner; `--role owner` is refused. Needs `AURA_ACCESS_ENFORCE=enforce` (members never act in `report` or `off`). A new member holds no app. | — |
 | `aura admin user ls` | Host command: every account by id, username, role, status, uid and app grants. Never a password hash. | `-o json` |
 | `aura admin user grant\|revoke <user> use\|jump <app>` | Host command: let a member open and start **its own** instance of an app (`use`, `app.use:<installation>`), or jump into it (`jump`, `app.jump:<installation>`). Nothing is granted implicitly; the owner's management UIs (Settings, Nexus) are not granted to members. | — |
 | `aura admin user disable\|enable <user>` | Host command: `disable` refuses sign-in, signs the user out everywhere (logins, App Host sign-ins, screens), stops its Terminal instances and ends its jump sessions. Nothing is deleted: `enable` restores the same id, uid, Private Home and grants. The owner is never disabled. | — |
 | `aura admin user reset-password <user>` | Host command: a one-time reset code bound to that account (by id or username). | — |
-| `aura system reidentify` | Host command, **only for a copy of `/data`** (a test instance, a clone), with the shell stopped (D47): a new `systemId` and system key; a new `identity.key`, `instance-token.key` and Context master key, with every record and value they seal re-sealed (a record that does not verify keeps its MAC and stays untrusted); login sessions, screens, API keys (revoked), open approvals (cancelled), setup codes and the session hosts' lifecycle tokens (the relay keys) invalidated, so the copy and the original cannot authenticate as each other. Passwords stay. It starts the embedded Valkey on `/data/kv` itself, refuses while one runs there or when the master key comes from `AURA_CONTEXT_KEY`, and prints categories and counts only. | `--yes` (no typed confirmation, for scripts) |
+| `aura system reidentify` | Host command, **only for a copy of `/data`** (a test instance, a clone), with the shell stopped: a new `systemId` and system key; a new `identity.key`, `instance-token.key` and Context master key, with every record and value they seal re-sealed (a record that does not verify keeps its MAC and stays untrusted); login sessions, screens, API keys (revoked), open approvals (cancelled), setup codes and the session hosts' lifecycle tokens (the relay keys) invalidated, so the copy and the original cannot authenticate as each other. Passwords stay. It starts the embedded Valkey on `/data/kv` itself, refuses while one runs there or when the master key comes from `AURA_CONTEXT_KEY`, and prints categories and counts only. | `--yes` (no typed confirmation, for scripts) |
 | `aura admin audit` | The audit trails, newest first. Default: the owner's changes (approvals, grant changes, revocations; about the newest 10,000 are kept). `--stream interface`: every call through an [interface grant](/docs/interfaces#protected-interfaces-and-grants) (consumer, provider, tool, user, result; never arguments or results), with how many entries the cap kept and trimmed; `--stream interface-refusals`: the refused requests, aggregated per minute with a count. `--action` / `--actor` search the whole trail on the shell (not only the newest `-n`). The host CLI's read requests (GET/HEAD) appear as one `auth.ticket-created` entry per minute with a count; every other ticket and every change has its own entry. The same view as Settings → Notifications & access → Audit. | `-n <limit>`, `--stream admin\|interface\|interface-refusals`, `--consumer <app>`, `--provider <app>[/<iface>]`, `--tool <name>`, `--action <name>[,…]`, `--actor <who>`, `--before <id>` |
 | `aura admin security [list\|options]` | Every [security option](/docs/security-options): its value, where it comes from (default, policy, `env AURA_…`) and how to change it. | `-o json` |
 | `aura runtime ls\|show <id>` | The runtimes apps run in (container, PRoot): version and ARI, enabled, default, health checks, capabilities, settings, the apps on each and the instances to restart. | `-o json` |
@@ -440,7 +442,7 @@ eval "$(aura completion bash)"        # add to ~/.bashrc
 | `mounts` | `mount` | get, delete | Cross-app mounts into a container instance (`aura mount`) |
 | `ports` | `port` | get, delete | Port exposes into another app or onto the host (`aura port`) |
 | `hosts` | `host` | get | Manifest `hosts[]` entries (not served; see [App hosts](/docs/app-hosts#labels)) |
-| `interfaces` | `interface`, `iface` | get, grant, revoke | Interface Registry; `grant`/`revoke` an app's use of a protected interface (D112) |
+| `interfaces` | `interface`, `iface` | get, grant, revoke | Interface Registry; `grant`/`revoke` an app's use of a protected interface |
 | `scopes` | `scope` | get | App installation scopes (system / global / user) |
 | `themes` | `theme` | get, set | Theme presets; ACTIVE marks the dark/light slot in use |
 | `permissions` | `permission`, `perms`, `perm` | get, grant, revoke | Apps' effective permissions: manifest permissions[] plus what an applied profile added (origin shown) |

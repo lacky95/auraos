@@ -1,6 +1,7 @@
 ---
 title: Onboard an existing app
 description: Bring a third-party app into AuraOS. Pick a strategy (native, direct process, sidecar, sidecar with a setup step), wire it in, and get its UI working on its App Host.
+status: alpha
 ---
 
 **TL;DR.** Most third-party apps come in one of three shapes: a single binary
@@ -29,8 +30,8 @@ Then pick:
 |---|---|---|
 | **A. Native app** | The UI is small, or you want it to feel like AuraOS. You rebuild it as an Astro app and call the original's API or library. | [Develop an app](/docs/develop-an-app) |
 | **B. Direct process** | A single binary or package, no foreign image. It runs inside the app container behind a small lifecycle wrapper. | `com.aura.registry` |
-| **C. Sidecar, zero-config** | A Docker image that starts without first-run input. `createSidecars().listen()` does everything. | [Bring-your-own-runtime](/docs/bring-your-own-runtime), `io.lakner.trilium` |
-| **D. Sidecar with a setup step** | A Docker image that needs generated secrets, a database, or a first-run form. | `io.lakner.litellm` |
+| **C. Sidecar, zero-config** | A Docker image that starts without first-run input. `createSidecars().listen()` does everything. | [Bring-your-own-runtime](/docs/bring-your-own-runtime) |
+| **D. Sidecar with a setup step** | A Docker image that needs generated secrets, a database, or a first-run form. | [App setup and profiles](/docs/app-setup-and-profiles) |
 
 ## A. Native app
 
@@ -213,8 +214,3 @@ Leave the UI's base-path setting (`basePath`, `PUBLIC_URL`, `ROOT_URL`, …) at
 ## Reference apps
 
 - `com.aura.registry`: direct process (zot) behind a lifecycle wrapper.
-- `com.aura.hermes`: zero-config sidecar with auto-login and native rendering.
-- `io.lakner.litellm`: sidecar with a setup step, Postgres and generated
-  secrets.
-- `builders/io.lakner.pocketbuilder/templates/pocketbase-react`: an OS-managed
-  sidecar inside an Astro app, with its own proxy route.
