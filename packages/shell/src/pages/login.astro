@@ -13,7 +13,14 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
   <form id="login" method="post" novalidate data-next={next}>
     <label>Username <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
-    <label class="check"><input name="stay" type="checkbox" /> Stay signed in for 30 days</label>
+    <label class="check" data-stay><input name="stay" type="checkbox" /> Stay signed in for 30 days</label>
+    <script is:inline nonce={gate.nonce}>
+      // A device host session: in a native desktop host (its bridge is injected into the
+      // main frame before any script runs) this sign-in is the device's login, like an OS
+      // login, so it is never kept for 30 days. Hidden before the first paint; in an
+      // ordinary browser nothing changes.
+      if (typeof window.auraNativeQuery === 'function') document.currentScript.previousElementSibling.hidden = true;
+    </script>
     <button type="submit">Sign in</button>
     <p class="error" role="alert"></p>
   </form>
@@ -24,6 +31,8 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
       const form = document.getElementById('login');
       const error = form.querySelector('.error');
       const button = form.querySelector('button');
+      // Hidden (a device host session): an ordinary session, whatever the box says.
+      const stay = form.querySelector('[data-stay]');
       // Back to the page that asked for the sign-in. Its fragment never reached
       // the server; the browser kept it across the redirect, so it is ours.
       const next = form.dataset.next || '/';
@@ -44,7 +53,7 @@ for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers
             body: JSON.stringify({
               username: form.elements.username.value,
               password: form.elements.password.value,
-              staySignedIn: form.elements.stay.checked,
+              staySignedIn: !stay.hidden && form.elements.stay.checked,
             }),
           });
           if (res.ok) { location.replace(back); return; }
