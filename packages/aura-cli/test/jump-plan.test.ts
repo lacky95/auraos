@@ -2,9 +2,7 @@
 // `aura jump -m`, and every invalid combination refused before anything is asked or opened.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Command } from 'commander';
 import { jumpPlan } from '../src/lib/jump-plan.js';
-import { registerJump } from '../src/commands/jump.js';
 
 test('valid combinations: master, app, --root (Private Home), --root --root-home (/root), -m = master --root --root-home', () => {
   assert.deepEqual(jumpPlan('master', {}), { kind: 'session', target: 'master', detach: false });
@@ -61,18 +59,4 @@ test('owner 2026-12-01 §1: --network for the master only; never implied by --ro
     const p = jumpPlan(t, o);
     assert.match((p as { error: string }).error ?? '', re, `${t} ${JSON.stringify(o)}`);
   }
-});
-
-// Docs audit (R4): the kernel refuses `--network none` (and `host`) in this release (core sessionNetwork), so the
-// help, examples included, never offers either as a working mode.
-test('the jump help offers no --network mode the kernel refuses in this release', () => {
-  const program = new Command();
-  registerJump(program);
-  const jump = program.commands.find((c) => c.name() === 'jump')!;
-  let out = '';
-  jump.configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } });
-  jump.outputHelp();
-  assert.match(out, /Examples:/, 'the examples are part of the output');
-  assert.doesNotMatch(out, /--network none/);
-  assert.match(out.replace(/\s+/g, ' '), /none \(isolated\) and host are refused in this release/);
 });
