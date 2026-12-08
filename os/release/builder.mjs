@@ -673,7 +673,11 @@ export async function build(o) {
         if (imageNet && (imageNet.verify.servers.length || imageNet.verify.search.length || infra.network.restricted) && !probe) {
           refuse('infra-dns-unverifiable', 'the image build needs the daemon\'s resolver checked (D94-DNS-1) but no base image is there to read it from');
         }
-        if (probe) await checkBuildResolver({ docker, share: imageNet, restricted: !!infra.network?.restricted, configuredServers: infra.network?.view?.servers ?? [], image: probe });
+        if (probe && await checkBuildResolver({ docker, share: imageNet, restricted: !!infra.network?.restricted, configuredServers: infra.network?.view?.servers ?? [], image: probe })) {
+          job.log.push(`images: D94-DNS-1 the daemon's resolver carries the configured name resolution (servers ${imageNet.verify.servers.join(',') || '-'}, search ${imageNet.verify.search.join(',') || '-'}, restricted ${!!infra.network?.restricted})`);
+          log(job.log[job.log.length - 1]);
+        }
+        if (imageNet?.apply.hosts.length) { job.log.push(`images: D94-DNS-1 host mappings ${imageNet.apply.hosts.map((h) => h.name).join(',')}`); log(job.log[job.log.length - 1]); }
         resolverChecked = true;
       }
       log(`images: build ${tag} (target ${target})`);
@@ -776,6 +780,7 @@ export async function build(o) {
       try {
         // D94-DNS-1: the only networked build container takes the release-deps share (--dns, --add-host).
         const networkFlags = dockerNetworkFlags(buildNetworkShare(infra, 'release-deps'));
+        if (networkFlags.length) { job.log.push(`deps: D94-DNS-1 ${networkFlags.join(' ')}`); log(job.log[job.log.length - 1]); }
         const online = await run(docker, [...buildContainerArgs({ ...base, secretsSub, name: shName('deps'), network: 'bridge', env: depEnv, networkFlags }), 'os/release/build.sh', 'deps'],
           { timeoutMs: timeouts.deps, name: shName('deps') });
         if (online.code) {
