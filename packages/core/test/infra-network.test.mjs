@@ -10,7 +10,7 @@
 // @security-test infra-public-fallback
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
 import { InfraPropagationError, resolveInfraNetwork } from '../dist/infra/propagate.js';
@@ -25,6 +25,7 @@ const P = await import(join(ROOT, 'os/infra/propagate.mjs'));
 const INST = await import(join(ROOT, 'os/install/installer.mjs'));
 const B = await import(join(ROOT, 'os/release/builder.mjs'));
 const CT = await import(join(ROOT, 'os/release/container.mjs'));
+const { DEFAULT_BUILD_LIMITS: LIMITS } = await import(join(ROOT, 'os/release/limits.mjs'));
 
 const NET = `version: 1
 network:
@@ -165,7 +166,7 @@ test('defaults unchanged: no config, or one without DNS, gives byte-identical ar
   const empty = C.networkFor(C.networkView(null), 'release-image');
   assert.equal(await B.checkBuildResolver({ ...d, share: empty, restricted: false, configuredServers: [], image: 'node:22' }), null);
   assert.equal(d.calls(), '', 'not restricted, nothing configured: the daemon is not even asked');
-  assert.deepEqual(CT.throwawayArgs({ name: 'n', image: 'i', network: 'bridge', workdir: '/w', entrypoint: 'sh' }).slice(0, 6), ['run', '--rm', '--name', 'n', '--network', 'bridge']);
+  assert.deepEqual(CT.throwawayArgs({ name: 'n', image: 'i', network: 'bridge', limits: LIMITS, workdir: '/w', entrypoint: 'sh' }).slice(0, 6), ['run', '--rm', '--name', 'n', '--network', 'bridge']);
 });
 
 test('runtime adapters render the shares: --dns/--dns-search/--add-host for containers, the hosts bind for PRoot', async () => {
@@ -175,8 +176,12 @@ test('runtime adapters render the shares: --dns/--dns-search/--add-host for cont
   const flags = ['--dns', '10.20.0.2', '--dns-search', 'corp.test', '--add-host', 'git.corp.test:10.20.0.6', '--add-host', 'nexus.corp.test:10.20.0.5'];
   assert.deepEqual(containerDnsArgs(view, 'app'), flags);
   assert.deepEqual(containerInfraArgs({ infra: view, appDataVolume: 'v', network: 'app-builder' }).slice(0, flags.length), flags);
-  // PRoot: verified against the shell's own files (here: the test host's, which lack the mappings) → refused.
-  assert.throws(() => prootInfraBinds({ infra: view, dataDir: '/data' }), (e) => e instanceof InfraNetworkRefusedError && e.code === 'infra-hosts-not-applied' && /aura restart os/.test(e.fix));
+  // PRoot: verified against the shell's own files (here: the test host's, which lack the server, the
+  // search domain and the mappings; which one is named first depends on the host) → refused.
+  assert.throws(() => prootInfraBinds({ infra: view, dataDir: '/data' }), (e) => e instanceof InfraNetworkRefusedError
+    && ['infra-dns-not-applied', 'infra-hosts-not-applied'].includes(e.code) && /nexus\.corp\.test/.test(e.message) && /aura restart os/.test(e.fix));
+  const lacking = resolveInfraNetwork({ config: C }, s.rendered, ['proot'], { restricted: false, shellFiles: { resolvConf: 'nameserver 10.20.0.2\nsearch corp.test\n', hostsFile: '127.0.0.1 localhost\n' } });
+  assert.throws(() => prootInfraBinds({ infra: { ...view, network: lacking }, dataDir: '/data' }), (e) => e.code === 'infra-hosts-not-applied');
   const ok = resolveInfraNetwork({ config: C }, s.rendered, ['proot'], { restricted: false, shellFiles: { resolvConf: 'nameserver 127.0.0.11\nsearch corp.test\n', hostsFile: '10.20.0.5 nexus.corp.test\n10.20.0.6 git.corp.test\n' } });
   assert.deepEqual(prootInfraBinds({ infra: { ...view, network: ok }, dataDir: '/data' }).slice(1), ['--bind=/etc/hosts:/etc/hosts']);
   // A consumer the resolution was not made for is refused, never silently unresolved.
@@ -216,7 +221,7 @@ test('release builder: configured DNS is checked on the daemon, hosts reach Buil
   assert.deepEqual(flags, ['--dns', '10.20.0.2', '--dns-search', 'corp.test', '--add-host', 'git.corp.test:10.20.0.6', '--add-host', 'nexus.corp.test:10.20.0.5']);
   const a = B.buildContainerArgs({ name: 'd', image: 'i', dataVolume: 'v', stagingSub: 's', storeSub: 'p', network: 'bridge', networkFlags: flags });
   assert.deepEqual(a.slice(4, 6 + flags.length), ['--network', 'bridge', ...flags]);
-  assert.throws(() => CT.throwawayArgs({ name: 'n', image: 'i', network: 'none', networkFlags: flags, workdir: '/w', entrypoint: 'sh' }), /--network none/);
+  assert.throws(() => CT.throwawayArgs({ name: 'n', image: 'i', network: 'none', networkFlags: flags, limits: LIMITS, workdir: '/w', entrypoint: 'sh' }), /--network none/);
   // A refused share stops the build with its D105 code (never another resolver).
   const refused = { network: { view: net.view, restricted: true, shares: { 'release-image': { ...img, refused: { code: 'infra-network-unsupported', message: 'm', fix: 'f' } } } } };
   assert.throws(() => B.buildNetworkShare(refused, 'release-image'), (e) => e.code === 'infra-network-unsupported' && e.message === 'm: f');
@@ -246,4 +251,19 @@ test('every build-input path carries the same resolution: install.sh, the update
   assert.match(ov, /extra_hosts:\n\s+- "git\.corp\.test:10\.20\.0\.6"\n\s+- "nexus\.corp\.test:10\.20\.0\.5"/);
   const dev = INST.renderInfraOverride(cfgOf(NET), { publicDir: '/x', hasCorporateCa: false });
   assert.match(dev, /aura-base:\n\s+build:[\s\S]*extra_hosts:/);
+});
+
+test('release build inputs: no DNS and not restricted = no network key; an unreadable D64 policy refuses with its D105 code', async () => {
+  const p = stored(PROXY_ONLY);
+  const allow = await releaseBuildInfra({ runId: 'dns-allow', dataDir: p.data, restricted: false });
+  assert.equal('network' in allow.inputs, false, 'the inputs are what they were before D94-DNS-1');
+  assert.equal('network' in JSON.parse(readFileSync(allow.file, 'utf8')), false);
+  const deny = await releaseBuildInfra({ runId: 'dns-deny', dataDir: p.data, restricted: true });
+  assert.equal(deny.inputs.network.restricted, true);
+  // Here no auth services exist: the policy store is unavailable. Never a guess (allow or a silent deny): an error.
+  await assert.rejects(releaseBuildInfra({ runId: 'dns-unknown', dataDir: p.data }),
+    (e) => e.code === 'infra-policy-unavailable' && /infra-public-fallback/.test(e.message) && /aura status/.test(e.fix));
+  assert.equal(existsSync(join(p.data, 'aura/infra/run/dns-unknown')), false, 'a refused build leaves nothing');
+  // No config: still null, the policy is not even read.
+  assert.equal(await releaseBuildInfra({ runId: 'dns-none', dataDir: tmp('aura-dns-none2-') }), null);
 });

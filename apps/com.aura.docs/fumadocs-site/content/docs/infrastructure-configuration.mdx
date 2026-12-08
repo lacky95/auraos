@@ -172,6 +172,8 @@ Each refusal names its code and the fix:
 | `infra-dns-no-resolver` | Restricted profile: the daemon has no resolver at all. | The same. |
 | `infra-dns-unverifiable` | The daemon's resolver could not be read, so the image build is not run on an unknown resolver. | Check Docker; `docker run --rm --network bridge <image> cat /etc/resolv.conf` must work. |
 | `infra-network-unsupported` | A runtime can't take a configured setting. | Remove the setting or use a runtime that supports it. |
+| `infra-policy-unavailable` | An update's release build: the `infra-public-fallback` option could not be read, so whether the build may use Docker's fallback is unknown. The build is refused, never guessed. | Check the kernel and Valkey (`aura status`, `aura admin infra doctor`), then start the update again. |
+| `infra-not-propagated` | A start (app, OS sidecar) whose rendered config can't be read. It is refused rather than started without the proxy, CA or name resolution. | `aura admin infra doctor`; re-apply with `aura admin infra apply`. |
 
 ### Limitations (alpha)
 

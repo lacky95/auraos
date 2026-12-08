@@ -223,7 +223,7 @@ test('the build paths record THE infraDigest: the updater\'s inputs and the buil
   const yaml = 'version: 1\nnetwork:\n  proxy:\n    http: http://proxy.corp.example:3128\n    https: http://proxy.corp.example:3128\nregistries:\n  npm: { url: https://npm.corp.example/ }\n';
   const s = stored(yaml);
   assert.notEqual(s.render, s.staged.digest);
-  const u = await releaseBuildInfra({ runId: 'idg-1', dataDir: s.data });
+  const u = await releaseBuildInfra({ runId: 'idg-1', dataDir: s.data, restricted: false });
   assert.equal(u.inputs.digest, s.staged.digest, 'updater (core infra/build.ts)');
   const job = tmp('aura-idg-job-');
   const b = await B.propagatedInfra({ dataRoot: s.data, jobDir: job });

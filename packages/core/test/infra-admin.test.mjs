@@ -70,7 +70,7 @@ test('release build inputs (U call site): an inputs file the builder reads, secr
   (await import(join(ROOT, 'os/infra/render.mjs'))).applyGenerated(STORE.infraDir(data));
   await assert.rejects(releaseBuildInfra({ runId: 'b0', dataDir: data, resolve: () => null }), (e) => e.code === 'infra-credential-unresolved');
   assert.equal(existsSync(join(data, 'aura/infra/run/b0')), false, 'a refused build leaves nothing');
-  const r = await releaseBuildInfra({ runId: 'b1', dataDir: data, resolve: SEC.bootstrapResolver(f.creds) });
+  const r = await releaseBuildInfra({ runId: 'b1', dataDir: data, resolve: SEC.bootstrapResolver(f.creds), restricted: false });
   assert.equal(statSync(r.dir).mode & 0o777, 0o700);
   const inputs = JSON.parse(readFileSync(r.file, 'utf8'));
   assert.equal(inputs.v, 1);
