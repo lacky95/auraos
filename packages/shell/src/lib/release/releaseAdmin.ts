@@ -383,18 +383,22 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
  * if it is not healthy. Never automatic (owner answer d: live stays Developer): the password, every time.
  * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
  */
+/** The updater's own precondition of the convert (core toNormalSource), checked before the approval (the updater checks again under its lock). */
+function convertSourceRefused(deps: ReleaseAdminDeps, shownHead: string): Response | null {
+  const source = deps.convertSource();
+  if (!source.ok) return json({ ok: false, error: 'convert-refused', message: source.reason }, 409);
+  if (source.head === shownHead) return null;
+  return json({ ok: false, error: 'convert-refused', message: `/workspace moved while the switch was prepared (HEAD ${source.head.slice(0, 12)}, shown ${shownHead.slice(0, 12)}): switch again.` }, 409);
+}
+
 /** `restartNotice` (D80 Option A): what the switch restarts, listed in the confirmation (lib/modeSwitchNotice.ts). */
 export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server', restartNotice: string[] = []): Promise<Response> {
   if (deps.trustedTree()) return json({ ok: false, error: 'already-normal', message: 'This install already runs from a release (the Normal layout).' }, 409);
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
   }
-  // The updater's own precondition, before the approval (it checks again under its lock).
-  const source = deps.convertSource();
-  if (!source.ok) return json({ ok: false, error: 'convert-refused', message: source.reason }, 409);
-  if (source.head !== tree.head) {
-    return json({ ok: false, error: 'convert-refused', message: `/workspace moved while the switch was prepared (HEAD ${source.head.slice(0, 12)}, shown ${tree.head.slice(0, 12)}): switch again.` }, 409);
-  }
+  const refused = convertSourceRefused(deps, tree.head);
+  if (refused) return refused;
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { op: 'system-mode.convert', head: tree.head, composition },
