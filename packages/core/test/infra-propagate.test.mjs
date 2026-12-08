@@ -428,7 +428,7 @@ test('builder call site (IC-5): propagatedInfra = core releaseBuildInfra field f
   const SEC = await import(join(ROOT, 'os/infra/secrets.mjs'));
   const d = renderedData();
   const resolve = SEC.bootstrapResolver(d.creds);
-  const viaKernel = await releaseBuildInfra({ runId: 'twin', dataDir: d.data, resolve });
+  const viaKernel = await releaseBuildInfra({ runId: 'twin', dataDir: d.data, resolve, restricted: false });
   const job = tmp('aura-bjob-');
   const viaBuilder = await B.propagatedInfra({ dataRoot: d.data, jobDir: job, resolve });
   const k = viaKernel.inputs, b = viaBuilder.inputs;

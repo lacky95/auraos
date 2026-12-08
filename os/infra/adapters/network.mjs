@@ -8,5 +8,9 @@ export const name = 'network';
 
 export function render(cfg) {
   const v = networkView(cfg);
-  return networkConfigured(v) ? { files: { 'network.json': `${JSON.stringify(v, null, 2)}\n` } } : {};
+  if (!networkConfigured(v)) return {};
+  const files = { 'network.json': `${JSON.stringify(v, null, 2)}\n` };
+  // The image build's in-step check (os/infra/build-env.sh): the mappings as `name<TAB>ip` lines (POSIX sh, no JSON).
+  if (v.hosts.length) files['network.hosts'] = v.hosts.map((h) => `${h.name}\t${h.ip}\n`).join('');
+  return { files };
 }

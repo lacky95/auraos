@@ -80,14 +80,14 @@ test('one function: the dependency-free systemKeyFor is the first-boot import\'s
 
 test('equivalence: bootstrap:X and system:INFRA_X give the same infraDigest, before and after the real first-boot import', async () => {
   const s = stored();
-  // The same config written with the imported refs.
-  let sys = EXAMPLE;
-  for (const n of ['artifactory-mtls-key', 'artifactory', 'proxy', 'git']) sys = sys.split(`"bootstrap:${n}"`).join(`"system:${systemKeyFor(n)}"`);
-  assert.doesNotMatch(sys, /bootstrap:/);
+  // The same (stored) config written with the imported refs.
   const staged = STORE.readStore(s.dir);
+  let sys = staged.text;
+  for (const n of ['artifactory-mtls-key', 'artifactory', 'proxy', 'git']) sys = sys.split(`bootstrap:${n}`).join(`system:${systemKeyFor(n)}`);
+  assert.doesNotMatch(sys, /bootstrap:/);
   assert.equal(digestOf(sys, staged.files), s.staged.digest, 'bootstrap refs ≡ system refs');
   // Mixed forms are the same config too.
-  assert.equal(digestOf(swap(EXAMPLE, '"bootstrap:git"', '"system:INFRA_GIT"'), staged.files), s.staged.digest);
+  assert.equal(digestOf(swap(staged.text, 'bootstrap:git', 'system:INFRA_GIT'), staged.files), s.staged.digest);
   // install.sh's build inputs (the first release's infraDigest) = the stored config's digest.
   const state = tmp('aura-idg-state-');
   assert.equal(INST.buildInputs({ stateDir: state, config: s.file }).digest, s.staged.digest);
@@ -223,7 +223,7 @@ test('the build paths record THE infraDigest: the updater\'s inputs and the buil
   const yaml = 'version: 1\nnetwork:\n  proxy:\n    http: http://proxy.corp.example:3128\n    https: http://proxy.corp.example:3128\nregistries:\n  npm: { url: https://npm.corp.example/ }\n';
   const s = stored(yaml);
   assert.notEqual(s.render, s.staged.digest);
-  const u = await releaseBuildInfra({ runId: 'idg-1', dataDir: s.data });
+  const u = await releaseBuildInfra({ runId: 'idg-1', dataDir: s.data, restricted: false });
   assert.equal(u.inputs.digest, s.staged.digest, 'updater (core infra/build.ts)');
   const job = tmp('aura-idg-job-');
   const b = await B.propagatedInfra({ dataRoot: s.data, jobDir: job });

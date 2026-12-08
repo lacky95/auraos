@@ -53,11 +53,13 @@ export async function releaseBuildInfra(o: {
       publicContext: rendered,
       caBundle: has('corporate-ca.pem') ? join(rendered, 'corporate-ca.pem') : null,
       gitConfig: has('gitconfig') ? join(rendered, 'gitconfig') : null,
-      // D94-DNS-1: the build's name resolution through the shared contract (the builder renders the Docker flags).
-      network: resolveInfraNetwork(osi, rendered, ['updater', 'release-image', 'release-deps'], {
-        restricted: o.restricted ?? await readInfraPolicy().then((p) => p.publicFallback === 'deny', () => true),
-      }) ?? null,
     };
+    // D94-DNS-1: the build's name resolution through the shared contract (the builder renders the Docker
+    // flags). Nothing configured and not restricted: no `network` key (the inputs stay as they were).
+    const network = resolveInfraNetwork(osi, rendered, ['updater', 'release-image', 'release-deps'], {
+      restricted: o.restricted ?? await restrictedByPolicy(),
+    });
+    if (network) inputs.network = network;
     const file = join(dir, 'inputs.json');
     writeFileSync(file, `${JSON.stringify({ v: 1, ...inputs }, null, 2)}\n`, { mode: 0o600 });
     return { file, dir, inputs };
@@ -65,6 +67,29 @@ export async function releaseBuildInfra(o: {
     rmSync(dir, { recursive: true, force: true });
     throw err;
   }
+}
+
+/** D105: the D64 policy could not be read, so whether the build may use Docker's public DNS fallback is unknown. */
+export class InfraPolicyUnavailableError extends Error {
+  readonly code = 'infra-policy-unavailable';
+  readonly category = 'unavailable' as const;
+  readonly fix = 'check the kernel and Valkey (`aura status`, `aura admin infra doctor`), then start the update again';
+  constructor(why: string) {
+    super(`the release build is refused: the security policy (infra-public-fallback) can't be read (${why}), so the build's name resolution can't be decided`);
+    this.name = 'InfraPolicyUnavailableError';
+  }
+}
+
+/**
+ * D64 infra-public-fallback=deny decides whether the image build must refuse Docker's public DNS
+ * fallback. An unreadable policy is an error here, never a guess (D117 OD6 forbids "allow"; a silent
+ * "deny" would change the build's inputs without saying why): the build stops with its D105 code.
+ */
+async function restrictedByPolicy(): Promise<boolean> {
+  let p: Awaited<ReturnType<typeof readInfraPolicy>>;
+  try { p = await readInfraPolicy(); } catch (err) { throw new InfraPolicyUnavailableError((err as Error).message || String(err)); }
+  if (p.unavailable) throw new InfraPolicyUnavailableError(p.unavailable);
+  return p.publicFallback === 'deny';
 }
 
 /** Boot: remove run dirs of builds that can't still be running (older than INFRA_RUN_MAX_AGE_MS). */

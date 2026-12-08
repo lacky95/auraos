@@ -682,7 +682,17 @@ export async function build(o) {
       }
       log(`images: build ${tag} (target ${target})`);
       const r = await run(docker, args, { timeoutMs: timeouts.image, env: { ...process.env, DOCKER_BUILDKIT: '1' } });
-      if (r.code) throw new BuildError('image-build', `building ${tag} failed: ${r.out.trim().split('\n').slice(-5).join(' / ')}`);
+      if (r.code) {
+        // D94-DNS-1: a build step that refused its name resolution names its own code (os/infra/build-env.sh).
+        const dns = /aura-infra: D94-DNS-1 (infra-hosts-[a-z-]+): (.*)$/m.exec(String(r.out));
+        if (dns) refuse(dns[1], `building ${tag}: ${dns[2].trim()}`);
+        throw new BuildError('image-build', `building ${tag} failed: ${r.out.trim().split('\n').slice(-5).join(' / ')}`);
+      }
+      // D94-DNS-1: the build steps' own name-resolution evidence (os/infra/build-env.sh), once per distinct line.
+      for (const e of new Set(String(r.out).split('\n').map((l) => /aura-infra: (D94-DNS-1 in-build .*)$/.exec(l)?.[1]?.trim()).filter(Boolean))) {
+        job.log.push(`images: ${tag} ${e}`);
+        log(job.log[job.log.length - 1]);
+      }
     }
     images.target = shellTarget;
     done('images', `${images.shell}, ${images.base}${shellTarget !== SHELL_TARGET ? ` (target ${shellTarget}: no release target yet, stream L)` : ''}`);
