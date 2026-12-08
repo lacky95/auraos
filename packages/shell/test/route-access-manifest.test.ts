@@ -109,6 +109,21 @@ test('kv is denied unless a namespace variant allows it', () => {
   assert.deepEqual(byId.get('app-write')!.rule.targetPermissions, ['storage.write']);
 });
 
+// Docs audit (R4): `/api/scopes/[id]/git-repo` has no `routes` row of its own.
+// It needs none: its rule is the `scopes` group baseline, owner only, the same
+// class as GET /api/scopes. A route with neither a row nor a group is
+// `no-effective-rule` above, so a gap here would fail the coverage test.
+test('the scope git-repo route takes the owner-only scopes baseline', () => {
+  const info = inventory.routes.find((r) => r.route === '/api/scopes/[id]/git-repo');
+  assert.ok(info, 'the route exists');
+  assert.deepEqual(info.methods, ['PUT']);
+  assert.equal(ROUTE_ACCESS_MANIFEST.routes['/api/scopes/[id]/git-repo'], undefined);
+  const r = effectiveRule(ROUTE_ACCESS_MANIFEST, info, 'PUT');
+  assert.equal(r, ROUTE_ACCESS_MANIFEST.groups['scopes']);
+  assert.deepEqual(r?.allow, ['owner']);
+  assert.deepEqual(r?.allow, ROUTE_ACCESS_MANIFEST.routes['/api/scopes']!.methods!.GET!.allow);
+});
+
 // ── the enumerator ──────────────────────────────────────────────────────────
 
 test('dispatch follows Astro: ALL takes everything, HEAD falls back to GET', () => {

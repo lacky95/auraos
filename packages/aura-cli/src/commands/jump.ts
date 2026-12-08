@@ -74,7 +74,7 @@ export function registerJump(program: Command): void {
     .option('--root',        'As Linux root inside the target (D116; fresh approval with your password): your Private Home, idmapped')
     .option('--root-home',   'With --root: HOME /root instead (your Private Home is not mounted)')
     .option('-m, --master',  'Legacy: = aura jump master --root --root-home (through the kernel, fresh approval)')
-    .option('--network <mode>', 'Master only: outbound (default) | none (isolated) | host (refused until secured)')
+    .option('--network <mode>', 'Master only: outbound (default); none (isolated) and host are refused in this release')
     .addHelpText('after', `
 Examples:
   aura jump                                   # picker
@@ -88,7 +88,6 @@ Examples:
   aura jump com.aura.counter --root           # root inside the app, your Private Home (idmapped); password approval
   aura jump master --root --root-home         # root on the master, HOME /root; password approval
   aura jump -m                                # = aura jump master --root --root-home
-  aura jump -m --network none                 # the same, isolated (no network)
   (the Docker socket: only \`aura master\`; host operator: \`aura exec master -- <cmd>\`)
 `)
     .action(async (target: string | undefined, opts: { services?: boolean; apps?: boolean; master?: boolean; sidecar?: string; home?: string; detach?: boolean; root?: boolean; rootHome?: boolean; network?: string }) => {

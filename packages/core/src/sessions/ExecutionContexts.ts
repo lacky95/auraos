@@ -628,7 +628,7 @@ export function sessionNetwork(target: string, mode: SessionNetworkMode | undefi
     return undefined;
   }
   if (mode === 'host') {
-    throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network host.\n\nTarget: master\nReason: the master\'s own network reaches its protected services (Valkey and others), which are not secured for sessions yet.\n\nUse --network outbound (the default: the reach of your own Terminal) or --network none (isolated).');
+    throw new ExecBridgeError(409, 'network-unavailable', 'Cannot create the session with --network host.\n\nTarget: master\nReason: the master\'s own network reaches its protected services (Valkey and others), which are not secured for sessions yet.\n\nUse --network outbound (the default: the reach of your own Terminal).');
   }
   if (mode === 'none') {
     // Owner 2026-12-01 §1/§2: every network mode keeps the controlled kernel IPC and the authorized capability tools.

@@ -316,7 +316,7 @@ test('§2.2/§6.1: the master target — owner only, the Private Home as the use
   assert.deepEqual([u.kind, u.uid, u.gid, u.groups, u.home.mode, u.home.path, u.env.HOME, u.env.USER], ['user', 1000, 1000, [1000], 'private', '/home/alice', '/home/alice', 'alice']);
   assert.deepEqual(u.isolation, { masks: [k.dataDir, '/run/context', '/run/secrets', '/var/run/docker.sock', '/run/docker.sock'], readOnly: ['/workspace'], network: 'outbound' }, 'default outbound');
   assert.equal((await k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'outbound' })).isolation.network, 'outbound');
-  await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'host' }), (e) => e.code === 'network-unavailable' && /--network host[\s\S]*protected services/.test(e.message), 'host: refused until secured');
+  await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'host' }), (e) => e.code === 'network-unavailable' && /--network host[\s\S]*protected services/.test(e.message) && !/--network none/.test(e.message), 'host: refused until secured; its hint names no mode this release refuses (docs audit R4)');
   await assert.rejects(k.ctx(MASTER_TARGET, 'private', OWNER, { network: 'none' }), (e) => e.code === 'network-unavailable' && /kernel IPC/.test(e.message), 'none: refused until the session IPC path (A11)');
   await assert.rejects(k.ctx('io.test.app-1', 'private', OWNER, { network: 'outbound' }), (e) => e.code === 'bad-request', 'a network mode is the master\'s only');
   await assert.rejects(k.sessions.rootSessionPlan(MASTER_TARGET, 'root', 'host'), (e) => e.code === 'network-unavailable', 'never implied by root, never approved');

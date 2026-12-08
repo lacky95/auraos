@@ -165,6 +165,11 @@ test('registry: every option has a title, a description, a source and the fresh 
   const ae = core.securityOption(core.ACCESS_ENFORCE_OPTION)!;
   assert.deepEqual([ae.source, ae.default, ae.change, ae.envStricterOnly, [...ae.values!]], ['policy', 'enforce', 'fresh', true, ['off', 'report', 'enforce']],
     'access-enforce: the owner\'s sealed policy, enforce by default, the password to change, the host only tightens');
+  // Docs audit (R4): the text says what the code does (access-mode.mjs `resolveAccessMode`, the sealed record):
+  // the owner's report/off choice persists across restarts and updates; everything else runs enforce.
+  const aeText = ae.description.replace(/\s+/g, ' ');
+  assert.match(aeText, /sealed report or off choice weakens it, and that choice persists across restarts and updates/);
+  assert.doesNotMatch(aeText, /an update, a restart or a recreated container is enforce/, 'a restart or an update keeps the owner\'s choice');
   assert.equal(core.securityOption('access-profile')?.source, 'reserved');
   assert.equal(core.securityOption('password-policy')?.record, core.PASSWORD_POLICY_KEY);
 });
@@ -356,6 +361,10 @@ test('docs: the Security options page lists every option with its default and so
     if (o.env) assert.ok(row.source.includes(o.env), `${o.id}: names ${o.env}`);
     if (o.source !== 'record') assert.equal(row.def, shown(o.default), `${o.id}: default`);
   }
+  // Docs audit (R4): the page states access-enforce persistence as the registry does.
+  const aeRow = page.split('\n').find((l) => l.startsWith('| `access-enforce`'))!;
+  assert.match(aeRow, /sealed `report` or `off` choice weakens it, and that choice persists across restarts and updates/);
+  assert.doesNotMatch(aeRow, /an update, a restart, a recreated container or Developer Mode is `enforce`/);
 });
 
 // ── access-enforce (access-enforcement incident, owner 2026-11-30) ──────────

@@ -7,7 +7,8 @@
  *   aura jump <target> --root --root-home Linux root inside the target, HOME /root (no Private Home); fresh approval
  *   aura jump -m                          = aura jump master --root --root-home (through the kernel, fresh approval)
  *   --network none|outbound|host          the master's network (owner 2026-12-01 §1): outbound (default; the reach of
- *                                         your own Terminal), none (isolated), host (explicit; refused until the
+ *                                         your own Terminal). The kernel refuses none (isolated; until the
+ *                                         session-bound kernel IPC path, core sessionNetwork) and host (until the
  *                                         master's protected services are secured). Never implied by --root.
  *
  * Invalid combinations are refused here, before anything is asked or opened. `--root` changes the identity only;
