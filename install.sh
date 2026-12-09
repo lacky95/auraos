@@ -445,11 +445,7 @@ if [ "$CHANNEL" = signed ]; then
         k=$(abspath "$k"); hmount "$(dirname "$k")" ro; BKEYMOUNTS="$BKEYMOUNTS -v $k:$k:ro"
         id=$(helper fingerprint "$k" 2>/dev/null | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
         [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key (PEM)"
-        # The release builder container binds only the installer, the state dir and $TMP: the pinned key goes in with
-        # this run's scratch copy (an operator path such as /tmp/x.pub or ~/key.pub is not visible in there).
-        mkdir -p "$TMP/keys" && cp "$k" "$TMP/keys/$id.pub" || die 1 "cannot copy $k"
-        hmount "$TMP/keys" ro
-        KEYARGS="$KEYARGS --key $TMP/keys/$id.pub"; PINS="$PINS --pin $id"
+        KEYARGS="$KEYARGS --key $k"; PINS="$PINS --pin $id"
         say "Pinned release key from $k (--trusted-key):"
         key_lines "$k" | tee -a "$LOG"
       else

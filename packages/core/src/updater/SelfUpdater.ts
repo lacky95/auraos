@@ -50,13 +50,13 @@
 import { artifactUrl } from '../infra/index.js';
 import { InfraPropagationError, loadedOsInfra, loadOsInfra, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { containerHolderShellOps, containerInfraArgs } from '../runtimes/index.js';
+import { containerHolderShellOps, containerInfraArgs, launchHolderContainer } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { localSystemId } from '../system/systemIdentity.js';
-import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { latestSnapshotInto, systemLockHolder } from '../release/index.js';
@@ -975,20 +975,8 @@ export class SelfUpdater {
     try {
       // Detached + unref: the updater must survive this process being killed
       // by the very recreate it is about to perform.
-      if (watch) {
-        mkdirSync(dirname(watch.logFile), { recursive: true });
-        const fd = openSync(watch.logFile, 'a');
-        let child: ReturnType<typeof spawn>;
-        try { child = spawn('docker', args, { stdio: ['ignore', fd, fd], detached: true }); } finally { closeSync(fd); }
-        let reported = false;
-        const report = (code: number | null) => { if (reported) return; reported = true; try { watch.onExit(code); } catch { /* best effort: the record is observability */ } };
-        child.on('exit', (code) => report(code));
-        child.on('error', () => report(null));
-        child.unref();
-      } else {
-        const child = spawn('docker', args, { stdio: 'ignore', detached: true });
-        child.unref();
-      }
+      // The launch itself is the container runtime's (G1-ARI-1): watched, it reports the engine's exit code.
+      launchHolderContainer(args, watch);
     } catch (err) {
       return { ok: false, reason: `could not launch updater: ${(err as Error).message}` };
     }

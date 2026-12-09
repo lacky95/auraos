@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
-import { containerHolderShellOps } from '../dist/runtimes/index.js';
+import { containerHolderShellOps, launchHolderContainer } from '../dist/runtimes/index.js';
 import { renderReleaseScript, RELEASE_STEPS } from '../dist/updater/SelfUpdater.js';
 
 /** A fake docker: logs its argv; `ps -q` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
@@ -99,4 +99,69 @@ test('under pipefail: nothing bound and a vanished last container are success wi
   const out2 = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws); then echo "ok:[$left]"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'ok:[]', 'no container answers its inspect (all vanished)');
   assert.equal(out2.trim(), 'ok:[]', 'c3, the last one, vanished; nothing binds the path');
+});
+
+// G1-ARI-1 (C1-sel, owner decision 1B + clarification 2026-12-09 ~14:30Z): the kernel's launch of a holder container
+// (updater, release builder; D94-DNS-1 added the watched builder launch) is the container runtime's, not SelfUpdater's.
+/** A fake docker for the launch: `RC` its exit code, `MSG` its stderr; logs its argv. */
+function fakeLauncher(dir) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
+echo "$*" >> ${dir}/argv.log
+echo "out:$1"
+[ -z "\${MSG:-}" ] || echo "$MSG" >&2
+exit "\${RC:-0}"`);
+  chmodSync(join(dir, 'docker'), 0o755);
+  return dir;
+}
+
+/** Launches watched with PATH = only `pathDir` + coreutils; resolves with every onExit call (must be exactly one). */
+function launchWatched(pathDir, env = {}) {
+  const saved = { PATH: process.env.PATH, RC: process.env.RC, MSG: process.env.MSG };
+  const logFile = join(tmp('aura-holder-launch-'), 'nested', 'builder.log');
+  const calls = [];
+  return new Promise((resolve) => {
+    Object.assign(process.env, { PATH: `${pathDir}:/usr/bin:/bin`, RC: '', MSG: '' }, env);
+    try {
+      launchHolderContainer(['run', '--rm', '--name', 'aura-x-release-builder', 'img', 'node', 'b.mjs'], {
+        logFile, onExit: (code) => { calls.push(code); setTimeout(() => resolve({ calls, logFile }), 50); },
+      });
+    } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  });
+}
+
+test('launchHolderContainer: watched, the exact run args reach docker, output goes to the log, onExit gets 0 once', async () => {
+  const dir = fakeLauncher(tmp('aura-holder-l-'));
+  const { calls, logFile } = await launchWatched(dir);
+  assert.deepEqual(calls, [0]);
+  assert.equal(readFileSync(join(dir, 'argv.log'), 'utf8'), 'run --rm --name aura-x-release-builder img node b.mjs\n');
+  assert.match(readFileSync(logFile, 'utf8'), /^out:run$/m);
+});
+
+test('fault: the docker CLI missing is reported (null), once, never a silent success', async () => {
+  const empty = tmp('aura-holder-nodocker-');
+  mkdirSync(empty, { recursive: true });
+  const { calls } = await launchWatched(empty);
+  assert.deepEqual(calls, [null]);
+});
+
+test('fault: 127 (cannot run) and an engine refusal (125) reach onExit with the engine\'s message in the log', async () => {
+  const dir = fakeLauncher(tmp('aura-holder-l-'));
+  assert.deepEqual((await launchWatched(dir, { RC: '127' })).calls, [127]);
+  const r = await launchWatched(dir, { RC: '125', MSG: 'docker: Error response from daemon: Conflict. The container name is already in use.' });
+  assert.deepEqual(r.calls, [125]);
+  assert.match(readFileSync(r.logFile, 'utf8'), /Error response from daemon/);
+});
+
+test('fault: an SELinux denial on the socket is a non-zero exit with the denial in the log (fails closed)', async () => {
+  const dir = fakeLauncher(tmp('aura-holder-l-'));
+  const r = await launchWatched(dir, { RC: '1', MSG: 'permission denied while trying to connect to the Docker daemon socket (avc: denied { write } for container_t)' });
+  assert.deepEqual(r.calls, [1]);
+  assert.match(readFileSync(r.logFile, 'utf8'), /avc: denied/);
+});
+
+test('G1-ARI-1: SelfUpdater launches holders only through the container runtime (no spawn of docker in the kernel)', () => {
+  const src = readFileSync(join(ROOT, 'packages/core/src/updater/SelfUpdater.ts'), 'utf8');
+  assert.doesNotMatch(src, /spawn\(\s*['"`]docker/);
+  assert.match(src, /launchHolderContainer\(args, watch\)/);
 });

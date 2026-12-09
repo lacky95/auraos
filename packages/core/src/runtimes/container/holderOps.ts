@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 /**
  * The container runtime's operations for the trusted holder that acts WITHOUT the kernel (D121): the updater
  * container. Its generated scripts (core/src/updater/SelfUpdater.ts) stop, replace, roll back and recover the
@@ -32,4 +36,34 @@ rt_compose_up_no_build() {
   local dir="$1" project="$2" service="$3"; shift 3
   (cd "$dir" && docker compose -p "$project" "$@" --project-directory "$dir" up -d --no-build "$service")
 }`;
+}
+
+
+/**
+ * Launches a holder container (the updater, the release builder) from the kernel: `docker <runArgs>`, detached, so
+ * it survives the kernel being killed by the very recreate it performs (D121; G1-ARI-1: the Docker CLI call lives
+ * here, in the container runtime, not in core/src/updater). The kernel names what to run; this module runs it.
+ *
+ * Unwatched: output ignored, nothing reported (the updater reports through its own job record).
+ * Watched (D94-DNS-1, the builder): stdout/stderr appended to `watch.logFile`, and `watch.onExit` gets the engine's
+ * exit code exactly once: the container's status, 125 (engine refusal), 126/127 (cannot run), or `null` when the
+ * docker CLI itself could not be started (missing helper). The caller turns a non-zero/null into a failed record:
+ * fails closed, never silent. A throwing `onExit` is ignored (the record is observability).
+ * Throws only when the launch itself throws synchronously (the caller reports "could not launch").
+ */
+export function launchHolderContainer(runArgs: readonly string[],
+  watch?: { logFile: string; onExit: (code: number | null) => void }): void {
+  if (!watch) {
+    spawn('docker', [...runArgs], { stdio: 'ignore', detached: true }).unref();
+    return;
+  }
+  mkdirSync(dirname(watch.logFile), { recursive: true });
+  const fd = openSync(watch.logFile, 'a');
+  let child: ReturnType<typeof spawn>;
+  try { child = spawn('docker', [...runArgs], { stdio: ['ignore', fd, fd], detached: true }); } finally { closeSync(fd); }
+  let reported = false;
+  const report = (code: number | null) => { if (reported) return; reported = true; try { watch.onExit(code); } catch { /* best effort: the record is observability */ } };
+  child.on('exit', (code) => report(code));
+  child.on('error', () => report(null));
+  child.unref();
 }
