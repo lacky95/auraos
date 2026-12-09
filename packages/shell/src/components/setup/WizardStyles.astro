@@ -19,7 +19,10 @@ import '@aura/ui/styles/setup.css';
   .wz-title { margin: 0; font-size: 0.8rem; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--aura-color-primary); }
   .wz-sub, .wz-note { margin: 0; font-size: 0.65rem; line-height: 1.5; color: var(--aura-color-text-dim); }
   .wz-steps { flex-shrink: 0; }
-  .wz-body { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+  /* The body scrolls inside the window; the header, steps and actions keep their place, so the actions (NEXT, APPLY)
+     stay reachable in a small (tiled) window. Before, the body shrank below its content (min-height: 0) without
+     scrolling and long option details overflowed onto the actions (R4 RC10, vol-c87453fa77cf). */
+  .wz-body { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
   .wz-step-title, .wz-notice-title { margin: 0; font-size: 0.65rem; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--aura-color-primary); }
   .wz-notice, .wz-pending, .wz-progress, .wz-blocked { display: flex; flex-direction: column; gap: 8px; }
   .wz-problem { padding: 6px 8px; border: 1px solid var(--aura-color-danger); }
