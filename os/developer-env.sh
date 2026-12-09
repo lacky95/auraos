@@ -45,6 +45,20 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$DIR" ] && [ -d "$DIR" ] || die 64 "--dir must name the checkout"
+# docker-compose.yml relabels the checkout bind (`.:/workspace:z`, SELinux F1): the checkout must be a directory of
+# its own, never the filesystem root, a system directory, /root, /home or a whole home (its ~/.ssh, keys and tokens
+# would get the shared container label). Docker refuses some of these itself; this refuses all of them first.
+REAL=$(cd "$DIR" && pwd -P) || die 64 "--dir must name the checkout"
+case "$REAL" in
+  /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|/var/home) home_like=1 ;;
+  /home/*/*|/var/home/*/*) home_like= ;;
+  /home/*|/var/home/*) home_like=1 ;;
+  *) home_like= ;;
+esac
+[ -z "$home_like" ] || die 1 "the checkout $REAL is a system or home directory: its bind is relabelled on SELinux hosts (:z); use a directory of its own (e.g. ~/auraos)"
+for h in "${HOME:-}" "$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)"; do
+  [ -n "$h" ] && [ -d "$h" ] && [ "$REAL" = "$(cd "$h" && pwd -P)" ] && die 1 "the checkout $REAL is your home directory: its bind is relabelled on SELinux hosts (:z); use a directory of its own (e.g. ~/auraos)"
+done
 ENV="$DIR/.env"
 NO_PROOT_FILES=docker-compose.yml:docker-compose.no-proot.yml
 

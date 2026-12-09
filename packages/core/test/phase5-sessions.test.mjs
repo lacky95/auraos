@@ -93,14 +93,35 @@ test('the launcher compiles warning-free and accepts what enterSpec builds', () 
   assert.equal(spawnSync(helper, ['version'], { encoding: 'utf-8' }).stdout.trim(), '5', 'D115 Stage B: fs');
   const ok = check(enterSpec(spec(), { containerId: CID, pid: 4321 }));
   assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible$/m,
+  assert.match(ok.stdout, /^kind=user home=private uid=1000 gid=1000 groups=1 tty=1 argv0=bash socket=0 procfs=invisible selinux=app$/m,
     'a user session\'s procfs lists its own processes only: no other user\'s session (owner answer 1)');
   const root = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], dockerSocket: true, home: { mode: 'master', hostPath: '/data/aura/home/master', path: '/root' } }), { containerId: CID, pid: 4321 }));
   assert.equal(root.status, 0, root.stderr);
-  assert.match(root.stdout, /kind=root .* socket=1 procfs=full$/m, 'a root tab sees its own Terminal');
+  assert.match(root.stdout, /kind=root .* socket=1 procfs=full selinux=broker$/m, 'a root tab sees its own Terminal');
+  // F5 (owner 2026-12-02 §2, ADR-selinux): only the root tab that holds the socket keeps the broker's SELinux context;
+  // a root session without the socket (an ordinary root jump), a user session (private/ephemeral) and an app session
+  // (--home app) take the app's context, whatever else their spec says.
+  const rootNoSocket = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], homeOwner: { uid: 1000, gid: 1000 } }), { containerId: CID, pid: 4321 }));
+  assert.equal(rootNoSocket.status, 0, rootNoSocket.stderr);
+  assert.match(rootNoSocket.stdout, /kind=root .* socket=0 procfs=full selinux=app$/m);
+  // A root jump with the target's own /root (D116 --root-home) has no socket: the app's context too.
+  const rootHome = check(enterSpec(spec({ kind: 'root', uid: 0, gid: 0, groups: [], home: { mode: 'root', hostPath: null, path: '/root' } }), { containerId: CID, pid: 4321 }));
+  assert.equal(rootHome.status, 0, rootHome.stderr);
+  assert.match(rootHome.stdout, /kind=root home=root .* socket=0 procfs=full selinux=app$/m);
+  // The exception is keyed on the `aura master` session (master home, from the consumed owner grant) WITH the socket,
+  // never on kind root alone, and never for a master-target session (review L1).
+  const src = readFileSync(join(REPO, 'os', 'session-enter', 'session-enter.c'), 'utf-8');
+  assert.match(src, /return sp->kind == KIND_ROOT && sp->home == HOME_MASTER && sp->socket != NULL && !sp->master;/);
+  assert.match(src, /if \(!keeps_broker_label\(sp\) && \(!self \|\| strcmp\(self, cur\)\)\)/, 'only that session skips the app\'s context');
+  assert.match(src, /if \(\(sp->socket \|\| sp->docker_cli\) && sp->home != HOME_MASTER\) \{ errno = 0; die\(/, 'the socket is the master home\'s only');
+  // D116: the socket outside the master home is refused before the launcher (and by it: read_spec).
+  assert.throws(() => enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' }, dockerSocket: true }), { containerId: CID, pid: 4321 }), /the Docker socket is the `aura master` session's only/);
+  const ephemeral = check(enterSpec(spec({ home: { mode: 'ephemeral', hostPath: null, path: '/home/alice' } }), { containerId: CID, pid: 4321 }));
+  assert.equal(ephemeral.status, 0, ephemeral.stderr);
+  assert.match(ephemeral.stdout, /kind=user home=ephemeral .* socket=0 .* selinux=app$/m);
   const app = check(enterSpec(spec({ kind: 'app', home: { mode: 'app', hostPath: null }, uid: 200001, gid: 200001, groups: [] }), { containerId: CID, pid: 4321 }));
   assert.equal(app.status, 0, app.stderr);
-  assert.match(app.stdout, /procfs=invisible$/m, 'an app session sees the app, never a user\'s session');
+  assert.match(app.stdout, /procfs=invisible selinux=app$/m, 'an app session sees the app, never a user\'s session');
   // M1: a root session's processes (uid 0, the socket) never outlive it, also not a client loss (`end`); a user's
   // or the app's detached workload survives a client loss and ends only on an explicit end (owner part 4.3).
   assert.match(root.stdout, /^detach=0 ring=\d+ sweep=always$/m, 'a root session is always swept');
@@ -257,7 +278,7 @@ test('an --home app session exposes no user\'s private session or credentials: n
     assert.equal(spec.homePath, undefined);
     const r = check(spec);
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /procfs=invisible$/m, 'its /proc lists the app\'s uid only: no user session');
+    assert.match(r.stdout, /procfs=invisible selinux=app$/m, 'its /proc lists the app\'s uid only: no user session');
   }
 });
 

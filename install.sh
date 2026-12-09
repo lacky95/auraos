@@ -445,7 +445,11 @@ if [ "$CHANNEL" = signed ]; then
         k=$(abspath "$k"); hmount "$(dirname "$k")" ro; BKEYMOUNTS="$BKEYMOUNTS -v $k:$k:ro"
         id=$(helper fingerprint "$k" 2>/dev/null | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
         [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key (PEM)"
-        KEYARGS="$KEYARGS --key $k"; PINS="$PINS --pin $id"
+        # The release builder container binds only the installer, the state dir and $TMP: the pinned key goes in with
+        # this run's scratch copy (an operator path such as /tmp/x.pub or ~/key.pub is not visible in there).
+        mkdir -p "$TMP/keys" && cp "$k" "$TMP/keys/$id.pub" || die 1 "cannot copy $k"
+        hmount "$TMP/keys" ro
+        KEYARGS="$KEYARGS --key $TMP/keys/$id.pub"; PINS="$PINS --pin $id"
         say "Pinned release key from $k (--trusted-key):"
         key_lines "$k" | tee -a "$LOG"
       else
@@ -519,7 +523,12 @@ fi
 # The record of what was installed (Stage 1b: /data/aura/release/source.json).
 PROV=$REL_PROVENANCE
 [ "$MODE" = developer ] && PROV=locally-modified
-cat > "$TMP/source.json" <<EOF
+# The handoff inputs that a labelled container reads (source.json for write_data, the patch series for the runner) live
+# in their own subdirectory: on a labelling SELinux host only it gets `z` (F7, review L2), never net/ (client keys,
+# curlrc), keys/, the log or the rest of $TMP.
+HANDOFF="$TMP/handoff"
+mkdir -p "$HANDOFF"; chmod 700 "$HANDOFF"
+cat > "$HANDOFF/source.json" <<EOF
 {"v":1,"url":"$(printf '%s' "$SOURCE" | sed 's#://[^/@]*@#://#')","channel":"$CHANNEL","maturity":"$REL_MATURITY","ref":"$REL_REF","commit":"$REL_COMMIT","gitTree":"$REL_TREE","version":"$REL_VERSION","signed":$([ "$REL_SIGNED" = 1 ] && echo true || echo false),"keyId":"$REL_KEYID","metaDigest":"$REL_META_DIGEST","provenance":"$PROV","mode":"$MODE","installedAt":"$TS","installer":"install.sh"}
 EOF
 
@@ -588,10 +597,14 @@ write_data() {
   [ -d "$STATE_DIR/credentials" ] && seedargs="$seedargs --credentials $STATE_DIR/credentials"
   # The Normal layout's runtime override (network.dns), kept on the data volume for os/release-ctl.sh.
   [ "$MODE" = normal ] && [ -f "$STATE_DIR/compose.release-infra.yml" ] && seedargs="$seedargs --release-override $STATE_DIR/compose.release-infra.yml"
+  # $HANDOFF (in this run's own mktemp scratch, removed at exit) carries `z`: on a labelling SELinux host the helper
+  # (container_t) cannot open the host's user_tmp_t source.json otherwise (vm7 AVC, ADR-selinux F7); what is created in
+  # it later (the patch series) inherits the label for the runner's bind. Only that subdirectory is relabelled
+  # (review L2). No effect without SELinux.
   # shellcheck disable=SC2086
   logged docker run --rm --network none -e HOME=/tmp -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$STATE_DIR:$STATE_DIR:ro" \
-    -v "$TMP:$TMP:ro" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
-    --system-mode "$MODE" --source-json "$TMP/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
+    -v "$HANDOFF:$HANDOFF:ro,z" -v "$vol:/data" "$NODE_IMAGE" node "$HELPER" write-data --data /data $seedargs \
+    --system-mode "$MODE" --source-json "$HANDOFF/source.json" --system-id "$SYSTEM_ID" || die 1 "writing the first-boot handoff into $vol failed (see the log; exit 3: the volume holds another systemId)"
 }
 
 wait_ready() {
@@ -624,9 +637,10 @@ finish_credentials() {
 # The series is read and validated by the release builder's own copy of the patch library
 # (series-plan, --network none) AFTER the upstream release was verified and BEFORE anything is
 # built; the operator authorizes the exact series digest; the store keeps its history.
-runner() { docker run --rm --network none -e HOME=/tmp -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" "$@"; }
+# The runner (labelled) reads only the patch series, in $HANDOFF (relabelled by write_data, which runs first).
+runner() { docker run --rm --network none -e HOME=/tmp -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" -v "$HANDOFF:$HANDOFF:ro" "$RUNNER_TAG" "$@"; }
 install_patches() {
-  SDIR="$TMP/patches"
+  SDIR="$HANDOFF/patches"
   case $PATCHES in
     *://*|*@*:*)
       say "Fetching the system patch series $PATCHES at $PATCHES_REF (through the install's Git settings)"
@@ -724,7 +738,14 @@ if [ "$MODE" = normal ]; then
   say "Building release $REL_VERSION ($REL_COMMIT) with the release builder (this takes a while)"
   # shellcheck disable=SC2086
   # shellcheck disable=SC2046
-  { brc=0; docker run --rm --network none --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
+  # The builder holds the Docker socket (= host root): like the shell and SelfUpdater's builder it runs unlabelled
+  # (`label=disable`, spc_t) on a labelling SELinux host, where container_t could not read the state dir's source
+  # mirror (vm7: admin_home_t, silenced by dontaudit; ADR-selinux F8) nor write the socket. No effect without SELinux.
+  # TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E2 (release builder): binds the Docker socket, so host root
+  # by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+  # or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+  # "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
+  { brc=0; docker run --rm --network none --security-opt label=disable --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
       -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" $BKEYMOUNTS "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \
@@ -751,11 +772,17 @@ if [ "$MODE" = normal ]; then
   say "Starting AuraOS from release $REL_ID (Normal layout, image $REL_IMAGE)"
   # The deployment decisions (D117.6, D117.7) go into compose.env through release-ctl.sh, its one writer.
   # shellcheck disable=SC2046
-  if ! logged docker run --rm --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
+  # release-ctl holds the Docker socket: unlabelled on a labelling SELinux host (vm7 AVC container_t -> docker.sock
+  # write, ADR-selinux F9), as the builder above; the same in the printed retry and host-recovery commands.
+  # TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E3 (release-ctl and its printed retry/recovery commands): binds the Docker socket, so host root
+  # by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+  # or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+  # "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
+  if ! logged docker run --rm --security-opt label=disable --name "aura-$SCOPE-release-ctl" $(own_labels updater release-ctl) -e COMPOSE_PROJECT_NAME="$P" -e AURA_APP_DATA_VOLUME="$VOL" \
       -e AURA_SYSTEM_ID="$SYSTEM_ID" -e AURA_SCOPE="$SCOPE" -e AURA_BIND="$BIND" -e AURA_PROOT_HOST="$PROOT_HOST" \
       -v "$VOL:/data" -v "$SOCK:/var/run/docker.sock" "$REL_IMAGE" /os/release-ctl.sh up; then
     tail -20 "$LOG"
-    die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
+    die 1 "starting release $REL_ID failed (see above); the release stays built and current: retry with docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh up"
   fi
   wait_ready
   finish_credentials
@@ -764,7 +791,7 @@ if [ "$MODE" = normal ]; then
   say "AuraOS $REL_VERSION is running (Normal Mode, release $REL_ID, $(release_trust)) at $WHERE"
   say "PRoot on this host: $([ "$PROOT_HOST" = true ] && echo 'on (--proot)' || echo 'off (apps run in containers)')"
   say "Owner setup code: docker exec $SHELL_CTR aura setup-code"
-  say "Host recovery (no shell needed): docker run --rm -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
+  say "Host recovery (no shell needed): docker run --rm --security-opt label=disable -v $VOL:/data -v $SOCK:/var/run/docker.sock $REL_IMAGE /os/release-ctl.sh status|rollback|use <id>"
   exit 0
 fi
 

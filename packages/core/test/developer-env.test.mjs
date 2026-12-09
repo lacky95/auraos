@@ -155,11 +155,48 @@ test('check: missing, invalid or inconsistent settings fail (PRoot off without t
   assert.equal(run(['check', '--dir', dir]).status, 0);
 });
 
+test('SELinux: only the checkout bind is relabelled (:z, shared, never :Z); no data, home or socket bind carries a label option', () => {
+  const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /^\s+- \.:\/workspace:z$/m);
+  const relabelled = compose.split('\n').filter((l) => /^\s+- [^#]*:[zZ](,|$)/.test(l) || /:Z\b/.test(l.replace(/#.*/, '')));
+  assert.deepEqual(relabelled.map((l) => l.trim()), ['- .:/workspace:z']);
+  for (const f of ['docker-compose.release.yml', 'docker-compose.no-proot.yml']) assert.doesNotMatch(readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, ''), /:[zZ]\b/, f);
+});
+
+test('SELinux: a checkout that is the root, a system directory or a whole home is refused (its bind is relabelled, :z)', () => {
+  for (const dir of ['/', '/home', '/etc', '/usr', '/var', '/tmp']) {
+    const r = run(['check', '--dir', dir]);
+    assert.equal(r.status, 1, `${dir}: ${r.out}`);
+    assert.match(r.out, /is a system or home directory: its bind is relabelled on SELinux hosts/, dir);
+  }
+  const home = tmp();
+  const own = spawnSync('sh', [SCRIPT, 'write', '--dir', home, '--bind', '127.0.0.1', '--proot', 'false'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  assert.equal(own.status, 1, own.stdout + own.stderr);
+  assert.match(own.stderr, /is your home directory/);
+  assert.ok(!existsSync(join(home, '.env')), 'nothing written');
+  // A checkout below a home or anywhere else is fine.
+  const ok = tmp();
+  assert.equal(run(['write', '--dir', ok, '--bind', '127.0.0.1', '--proot', 'false']).status, 0);
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.match(src, /\/home\/\*\/\*\|\/var\/home\/\*\/\*\) home_like= ;;\n\s+\/home\/\*\|\/var\/home\/\*\) home_like=1 ;;/, '/home/<user> itself is refused, below it is not');
+});
+
+test('SELinux: the shell (the Docker socket holder) runs unlabelled in every layout and with PRoot off; nothing else does', () => {
+  const body = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/#.*/g, '');
+  for (const f of ['docker-compose.yml', 'docker-compose.release.yml']) {
+    const c = body(f);
+    assert.match(c, /security_opt:\n\s+- seccomp:unconfined\n\s+- label=disable\n/, f);
+    assert.equal(c.match(/label=/g).length, 1, `${f}: only the shell's label=disable`);
+    assert.match(c, /\/var\/run\/docker\.sock:\/var\/run\/docker\.sock/, `${f}: it is the socket holder`);
+  }
+  assert.match(body('docker-compose.no-proot.yml'), /security_opt: !override\n\s+- label=disable\n/, 'PRoot off drops seccomp unconfined, keeps the label exception');
+});
+
 test('docker-compose.yml requires both values (a missing one refuses the start) and .env stays out of git', () => {
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /- "\$\{AURA_BIND:\?[^}]+\}:3000:3000"/);
   assert.match(compose, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:\?[^}]+\}"/);
   assert.doesNotMatch(compose, /AURA_USE_PROOT: "true"|"3000:3000"|AURA_BIND:-|AURA_PROOT_HOST:-/, 'no default');
-  assert.match(readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8'), /cap_add: !reset \[\]\n\s+security_opt: !reset \[\]/);
+  assert.match(readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8'), /cap_add: !reset \[\]\n(\s+#.*\n)*\s+security_opt: !override\n\s+- label=disable\n/);
   assert.match(readFileSync(join(ROOT, '.gitignore'), 'utf8'), /^\.env$/m);
 });

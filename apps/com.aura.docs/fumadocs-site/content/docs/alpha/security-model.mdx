@@ -59,6 +59,70 @@ mandatory beta work.
 | Your System Terminal as your agent (`inv.delegation.owner-agent`, D29) | your own System Terminal instance acts at your level; its shells (the `aura` CLI, agents) inherit its token and its granted Context keys. Owner management changes still ask you | the Terminal instance | stop the instance | a scoped agent identity, session-bound credentials |
 | API keys (`inv.delegation.owner-api-key`, D50) | a key acts for your user, with only its scopes and the permissions you granted to it; never the owner level | the key | revoke it in Settings | keys as their own scoped subject |
 
+## Temporary SELinux label exceptions (E1-E3)
+
+**Temporary alpha compatibility, owner-approved 2026-12-07.** On a host where
+Docker labels containers (SELinux enforcing, see
+[Hosts with SELinux](/docs/installation#hosts-with-selinux-fedora-rhel)), the
+containers that bind the Docker socket run unlabelled (`label=disable`,
+`spc_t`). The host stays enforcing. Every code and config site carries the
+marker `TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07)`
+and points here.
+
+| Id | Socket holder | Sites |
+|---|---|---|
+| E1 | the shell (`aura-os`, the Application Kernel) | `docker-compose.yml`, `docker-compose.release.yml`, `docker-compose.no-proot.yml` |
+| E2 | the release builder: `install.sh`'s, and the updater and release builder of a self-update | `install.sh`; `SelfUpdater.ts` `SOCKET_HOLDER_ARGS` (F6) |
+| E3 | `release-ctl`: `install.sh`'s, the updater's Developer to Normal switch, and the printed retry and host-recovery commands | `install.sh`; `SelfUpdater.ts` `ctl()`; `os/release-entry.sh`; `os/release-ctl.sh` |
+
+**Why.** The Docker socket is host root: whoever can write it can start a
+privileged container that mounts `/`. These containers hold it by design, so
+SELinux confinement adds no boundary there, and a labelled `container_t` may
+not write the socket at all.
+
+**Security limitation.** These containers are not confined by SELinux. A
+compromise of any of them is a compromise of the host, as it already is
+through the socket.
+
+**What stays enforced now** (`pnpm security`, `node tools/dep-check.mjs`,
+`packages/core/test/socket-holders.test.mjs`):
+
+- `label=disable` exists only at the sites above, each with its own allowlist
+  row that names the privilege `label-disable` and carries the marker. A new
+  one, or one on an app, sidecar, sandbox, Terminal, PRoot or app-builder
+  container, fails.
+- An allowlist row covers only the privilege kinds it names, so a second
+  privilege on an allowlisted line fails until it is reviewed (G2).
+- The set of Docker socket holders and binds is a closed list; a new holder
+  fails. The container runtime and the app manager have no label option.
+- Every existing Docker call site in the kernel (outside the container
+  runtime) is frozen in `tools/dep-baseline.json`; a new one fails (G1).
+- Ordinary workloads keep `container_t` with their own MCS pair and cannot
+  write the socket.
+
+**Replacement.** The early-Beta work item "Kernel/ARI runtime security
+boundary & Docker socket dependency removal" (runtime/host security
+extensibility ADR, section 8): an engine-specific privileged execution boundary
+behind ARI, or a separate bootstrap/system interface for install, update and
+recovery; parameter-aware authorization (a broker enforcing operation
+parameters, ownership, mounts, privilege, networks and identity) or equivalent
+native runtime controls (rootless Podman, Kubernetes RBAC and admission); no
+unrestricted socket in the Application Kernel.
+
+**Retirement criteria.**
+
+| Id | Removed when | Proven by |
+|---|---|---|
+| E1 | Beta M3 (beta.2): the privileged runtime executor runs outside the kernel process and the shell container no longer binds the socket. | no socket bind and no `label=disable` in any compose file; the E1 allowlist row and closed-list entries deleted; the SELinux-enforcing matrix cell installs, starts, updates and recovers with the shell as `container_t`, zero AVC denials; `diagnose/shell-hardening` passes without its SELinux exception. |
+| E2 | Beta M2/M3: builds for install and self-update run through the bootstrap/system interface's executor, and the builder container no longer holds the socket. | the E2 rows and the `SOCKET_HOLDER_ARGS` label removed; the same matrix cell green for a Normal-layout install and a self-update; the closed holder list shrinks. |
+| E3 | Beta M2/M3: `release-ctl` (install start, Developer to Normal switch, host recovery) runs through the bootstrap interface or a confined executor. | the E3 rows and hint texts updated; host recovery without the shell still works on the enforcing host (rollback, status, use); closed holder list shrinks. |
+
+If a bootstrap holder must keep the socket after M3, its exception is replaced
+by a dedicated SELinux type or native control where one exists, or it stays
+only as a named trusted bootstrap exception with a new owner decision. No
+exception carries over to the Beta release without that review, and none is
+ever widened to a workload.
+
 ## What the alpha does not cover
 
 These are planned for the beta. Until then, treat them as not provided:

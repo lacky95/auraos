@@ -3,8 +3,11 @@
 # shell, from any kept shell image, with only the data volume and the Docker
 # socket:
 #
-#   docker run --rm -v aura-<scope>-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
+#   docker run --rm --security-opt label=disable -v aura-<scope>-app-data:/data -v /var/run/docker.sock:/var/run/docker.sock \
 #     aura-shell:<any kept tag> /os/release-ctl.sh <command>
+#   (label=disable: TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E3: binds the Docker socket,
+#   so host root by design, SELinux-unconfined (spc_t). Replacement and retirement criteria: /docs/alpha/security-model
+#   "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.)
 #
 #   status                     the pointer, the releases on disk, the activation lock
 #   rollback [--force-insecure]  switch back to the previous release, then restart the shell

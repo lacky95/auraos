@@ -826,6 +826,31 @@ if (!RUNTIME_OWNERSHIP_ENFORCED && flag('report') && !flag('json')) {
   if (flag('ownership')) for (const x of ownershipFindings) console.log(`  ${x.rule}: ${x.from}:${x.line}  ${x.detail}  [${x.owner}]`);
 }
 
+// ── kernel-docker-call-site (G1 ratchet; owner guardrail 2026-12-07) ─────────
+// No NEW direct Docker dependency in the kernel: every Docker CLI call, Docker Engine API client and Docker socket
+// reference outside the container runtime (core/src/runtimes/container/**) is one baseline entry
+// (`<file> -> <kind> #<n>`, the n-th of that kind in the file). The existing sites are frozen as debt; a new one fails,
+// a removed one is reported fixed. Beta M1-M3 (~/aura-work/beta/RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8) moves
+// them behind ARI or a bootstrap/system interface and empties this list. Enforced, never report-only.
+Object.assign(RULES, {
+  'kernel-docker-call-site': 'G1 (owner guardrail 2026-12-07, ADR runtime/host security section 8): no new Docker CLI call, Docker Engine API client or Docker socket reference in the kernel and its clients (core/src, shell server/lib/API, aura-cli) outside core/src/runtimes/container/**. Existing sites are frozen as baseline debt; Beta M1-M3 removes them.',
+});
+{
+  const KINDS = [
+    ['docker-cli', /(['"`])docker\1\s*,\s*(?:\[|[A-Za-z_$])|\bdocker\s+(?:run|exec|create|build|buildx|compose|inspect|rm|rmi|ps|start|stop|kill|restart|pull|push|tag|images?|volume|network|cp|commit|load|save|container|system|info|version|logs|wait|update|rename|stats|events|login)\b/g],
+    ['engine-api', /\bnew\s+DockerApi\s*\(/g],
+    ['docker-socket', /docker\.sock\b|\bDOCKER_SOCKET_PATH\b|\bAURA_DOCKER_SOCKET\b/g],
+  ];
+  for (const f of files.values()) {
+    if (!/^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src)\//.test(f.rel) || /^core\/src\/runtimes\/container\//.test(f.rel)) continue;
+    const code = stripComments(readFileSync(f.path, 'utf8'));
+    for (const [kind, re] of KINDS) {
+      let n = 0;
+      for (const m of code.matchAll(re)) add('kernel-docker-call-site', `${f.rel} -> ${kind} #${++n}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `${m[0]}: a new direct Docker dependency in the kernel; go through the container runtime (ARI) or a reviewed bootstrap interface` });
+    }
+  }
+}
+
 // ── baseline ────────────────────────────────────────────────────────────────
 
 let baseline = { about: '', rules: RULES, entries: {} };

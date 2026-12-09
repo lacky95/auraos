@@ -350,6 +350,20 @@ export function updaterLabelArgs(systemId: string, own: { kind: 'updater' | 'bui
   return Object.entries(ownershipMetadata({ systemId, ...own } as OwnershipInput)).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
 }
 
+/**
+ * The Docker socket of an updater or release-builder container, which runs unlabelled (`label=disable`, spc_t)
+ * where Docker labels containers (SELinux): a labelled container_t may not write the socket (vm7 AVC
+ * container_t -> container_var_run_t sock_file write: the rebuild failed at once). The socket is host root
+ * already, so the label adds no confinement; Docker ignores the option where it does not label (as the shell's
+ * compose security_opt).
+ *
+ * TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E2 (F6: the updater and release builder): binds the Docker socket, so host root
+ * by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+ * or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+ * "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
+ */
+export const SOCKET_HOLDER_ARGS: readonly string[] = ['--security-opt', 'label=disable', '-v', '/var/run/docker.sock:/var/run/docker.sock'];
+
 /** A job id: its start time, `new Date().toISOString()` with `:` and `.` as `-`. Never a path. */
 export const UPDATE_JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A branch to update from. Never an option: it is passed to git. */
@@ -930,7 +944,7 @@ export class SelfUpdater {
       '--name', name,
       ...labels,
       '--network', probed.network,
-      '-v', '/var/run/docker.sock:/var/run/docker.sock',
+      ...SOCKET_HOLDER_ARGS,
       // Mount the checkout at its HOST path, not /workspace. Compose runs in
       // HERE but the daemon runs out THERE: every bind in docker-compose.yml
       // is resolved by the daemon against the host filesystem, so compose has
@@ -1715,14 +1729,19 @@ running_image() { docker inspect -f '{{.Config.Image}}' "$SHELL_CT" 2>/dev/null 
 # release, then a plain start when the image is the same (release-entry.sh
 # reads the pointer), else "up" (a recreate from the release's own compose file).
 # Developer → Normal: the updater's image is the Developer one (no release-ctl.sh), so the release's own
-# image runs it in a throwaway container with the data volume and the socket (stream L's recovery form).
+# image runs it in a throwaway container with the data volume and the socket (stream L's recovery form). It holds the
+# socket: unlabelled on a labelling SELinux host, as install.sh's release-ctl (ADR-selinux F9).
 # The first Normal start has no compose.env yet: release-ctl.sh refuses a fresh install that names no port binding
 # (D117.6, never all interfaces by default), so the switch hands it the checkout's recorded deployment decisions
 # (DEPLOY_BIND / DEPLOY_PROOT, read before anything changes).
+# TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07), E3 (F9: the updater's Developer -> Normal release-ctl): binds the Docker socket, so host root
+# by design; the label exception leaves it SELinux-unconfined (spc_t). Replacement (privileged execution boundary behind ARI
+# or a bootstrap/system interface, no raw socket in the kernel) and retirement criteria: /docs/alpha/security-model
+# "Temporary SELinux label exceptions (E1-E3)"; ADR RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8.
 DEPLOY_BIND="" DEPLOY_PROOT=""
 ctl() {
   if [ "$MODE" = "to-normal" ] && [ "$RELEASE_CTL" = /os/release-ctl.sh ]; then
-    docker run --rm -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
+    docker run --rm --security-opt label=disable -v "$VOL:/data" -v /var/run/docker.sock:/var/run/docker.sock \
       -e AURA_APP_DATA_VOLUME="$VOL" -e COMPOSE_PROJECT_NAME="$PROJECT" -e AURA_BIND="$DEPLOY_BIND" -e AURA_PROOT_HOST="$DEPLOY_PROOT" \
       "$TO_IMAGE" /os/release-ctl.sh "$@"
   elif [ "$MODE" = "to-normal" ]; then
