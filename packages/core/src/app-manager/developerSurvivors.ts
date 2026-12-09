@@ -18,7 +18,8 @@
  */
 import type { AppManifest } from '../types/manifest.js';
 import type { RuntimeSurvivor } from '../runtimes/ari.js';
-import type { DeveloperSurvivorReport, ModeSwitchScope, ModeSwitchScopeEntry } from './lifecycle-types.js';
+import type { DeveloperSurvivorReport, ModeSwitchScope, ModeSwitchScopeEntry, SwitchBuildRefusal } from './lifecycle-types.js';
+import { buildFailureReason, type ServeState } from '../builds/index.js';
 
 /** A survivor adopted with Developer-layout mounts. */
 export interface DeveloperSurvivor {
@@ -155,6 +156,66 @@ function errorOf(r: DeveloperSurvivorReport): NonNullable<DeveloperSurvivorRepor
     error: 'mode-switch-restart-failed', category: 'restart-required',
     message: `The switch to Normal mode stopped ${ids.join(', ')} but could not start ${ids.length === 1 ? 'it' : 'them'} again: no Developer mount is left, ${ids.length === 1 ? 'that app is' : 'those apps are'} stopped.`,
     hint: `Start ${ids.length === 1 ? 'it' : 'them'} again (aura start app ${r.failed[0]!.appId}); aura logs inst shows why the start failed.`,
+  };
+}
+
+/** What the switch-off's build preflight calls: the build service through the lifecycle (the same builder as Update/Rebuild). */
+export interface SwitchBuildPorts {
+  manifest(appId: string): AppManifest | undefined;
+  isEnabled(appId: string): boolean;
+  /** The app's code is part of the system tree: read-only outside Developer Mode (ContainerRunner `appCodeReadOnly`). */
+  systemCode(appId: string): boolean;
+  serveState(appId: string): ServeState | null;
+  /** BuildService.buildApp: the throwaway builder, the build stamp (appFingerprint); a current build is not rebuilt. */
+  build(appId: string): Promise<{ ok: boolean; built: boolean; skipped?: string; output?: string; state: ServeState | null }>;
+  log?(line: string): void;
+}
+
+/**
+ * D80/D57 Option A, before the switch-off restarts anything: every system app the switch restarts runs with its code
+ * read-only in Normal mode, and an Astro app without a build that matches its sources starts as a dev server, which
+ * writes into its own dir (`.astro/`, the vite cache) and cannot start read-only. A fresh checkout has no builds (the
+ * build pass runs after Update/Rebuild only), so those apps are built here first, with the regular build
+ * (BuildService.buildApp: same builder, same stamp; a current build costs nothing). An app that still has no current
+ * build afterwards refuses the switch with `mode-switch-needs-build`: nothing has been restarted or switched yet.
+ */
+export async function ensureSwitchBuilds(
+  todo: readonly DeveloperSurvivor[], ports: SwitchBuildPorts,
+): Promise<{ built: string[]; refusal: SwitchBuildRefusal | null }> {
+  const log = ports.log ?? ((l: string) => console.log(l));
+  const need: string[] = [];
+  for (const s of todo) {
+    if (need.includes(s.appId)) continue;
+    if (notRestartedWhy(s, ports.manifest(s.appId), ports.isEnabled(s.appId), false)) continue;
+    if (!ports.systemCode(s.appId)) continue;
+    const st = ports.serveState(s.appId);
+    // own-entrypoint: the app starts itself (no dev server); prod: its build is current.
+    if (!st || st.mode === 'prod' || st.reason === 'own-entrypoint') continue;
+    need.push(s.appId);
+  }
+  const built: string[] = [];
+  const failed: Array<{ appId: string; reason: string }> = [];
+  for (const appId of need) {
+    log(`[AppManager] D80: ${appId} restarts with read-only code and has no current build: building it first`);
+    try {
+      const r = await ports.build(appId);
+      const after = r.state ?? ports.serveState(appId);
+      if (r.ok && after?.mode === 'prod') { if (r.built) built.push(appId); continue; }
+      failed.push({ appId, reason: r.ok ? `no build it can serve (${r.skipped ?? after?.reason ?? 'unknown'})` : `the build failed: ${buildFailureReason(r)}` });
+    } catch (err) {
+      failed.push({ appId, reason: `the build failed: ${(err as Error).message}` });
+    }
+  }
+  if (!failed.length) return { built, refusal: null };
+  const ids = failed.map((f) => f.appId);
+  for (const f of failed) log(`[AppManager] D80: ${f.appId}: ${f.reason}`);
+  return {
+    built,
+    refusal: {
+      error: 'mode-switch-needs-build', category: 'provisioning-failed', apps: failed,
+      message: `Developer Mode is not turned off: ${ids.join(', ')} would restart with read-only code but ${ids.length === 1 ? 'has' : 'have'} no current build (${failed.map((f) => `${f.appId}: ${f.reason}`).join('; ')}). Nothing was restarted.`,
+      hint: `Build ${ids.length === 1 ? 'it' : 'them'} (aura build app ${ids[0]}, or aura dev rebuild), fix what the build output names, then turn Developer Mode off again.`,
+    },
   };
 }
 

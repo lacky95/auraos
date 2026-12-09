@@ -129,3 +129,15 @@ test('Settings: no switch request leaves before the explicit confirmation listin
   assert.match(confirm, /go\?\.\(\)/, 'CONFIRM runs the switch, which then asks for the owner\'s approval as before');
   assert.match(page, /Your password confirms it in the next step/);
 });
+
+test('D80 switch-off on a fresh checkout: the builds are checked in Developer Mode, before detaching, recording Normal or restarting; a refusal is 409 mode untouched', () => {
+  const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
+  const put = src.slice(src.indexOf('export const PUT'), src.indexOf('export const POST'));
+  const at = (x: string) => put.indexOf(x);
+  assert.ok(at('lifecycle.prepareReadOnlyCode()') > 0);
+  assert.ok(at('lifecycle.prepareReadOnlyCode()') < at('const detached = await detachWorkspaceMounts();'));
+  assert.ok(at('if (needsBuild)') < at("writeSystemMode('normal')"));
+  assert.match(put.slice(at('if (needsBuild)'), at('const detached')), /ok: false, \.\.\.needsBuild, mode: systemModeState\(\)\.mode[\s\S]*\}, 409\);/);
+  const caught = put.slice(at('lifecycle.prepareReadOnlyCode()'), at('if (needsBuild)'));
+  assert.match(caught, /catch \(err\)[\s\S]*error: 'mode-switch-needs-build'/, 'a throwing check refuses, never passes');
+});

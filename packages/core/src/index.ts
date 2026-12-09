@@ -15,7 +15,7 @@ export * from './ipc/OsEventBus.js';
 export * from './ipc/topicMatcher.js';
 export * from './ipc/kvChanged.js';
 export { AppManager, getAppManager, initAppManager } from './app-manager/AppManager.js';
-export type { DeveloperSurvivorReport, ModeSwitchScope, ModeSwitchScopeEntry } from './app-manager/lifecycle-types.js';
+export type { DeveloperSurvivorReport, ModeSwitchScope, ModeSwitchScopeEntry, SwitchBuildRefusal } from './app-manager/lifecycle-types.js';
 export { prodCapability, buildFailureReason, serveState, serveLabel } from './builds/appBuild.js';
 export * from './capabilities/tool-allowlist.js';
 export {

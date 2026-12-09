@@ -166,7 +166,8 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   // D80 Option A: the restart notice before the request (the approval and fresh-auth steps are unchanged).
   await printRestartNotice(mode === 'developer' ? 'enable' : 'switchBack');
   try {
-    s = await api.put(ROUTE, { mode, ...(moveToBranch ? { cleanup: 'branch' } : {}) });
+    // Switching off may first build the system apps it restarts (D80/D57: read-only code needs a build).
+    s = await api.put(ROUTE, { mode, ...(moveToBranch ? { cleanup: 'branch' } : {}) }, mode === 'normal' ? { waitUpTo: 30 * 60_000 } : undefined);
   } catch (err) {
     const r = refusalOf(err);
     if (r?.error === 'tree-not-clean' && r.tree) {

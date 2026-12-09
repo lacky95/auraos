@@ -141,6 +141,7 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  opts: { waitUpTo?: number } = {},
 ): Promise<T> {
   const send = async (approvalId?: string): Promise<Response> => {
     const headers: Record<string, string> = {};
@@ -153,6 +154,7 @@ async function request<T>(
         headers,
         intent: 'self',
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(opts.waitUpTo ? { waitUpTo: opts.waitUpTo } : {}),
       });
     } catch (err) {
       const e = new Error(
@@ -205,7 +207,7 @@ async function request<T>(
 export const api = {
   get:    <T>(path: string)               => request<T>('GET',    path),
   post:   <T>(path: string, body?: unknown) => request<T>('POST',   path, body),
-  put:    <T>(path: string, body?: unknown) => request<T>('PUT',    path, body),
+  put:    <T>(path: string, body?: unknown, opts?: { waitUpTo?: number }) => request<T>('PUT', path, body, opts),
   del:    <T>(path: string)               => request<T>('DELETE', path),
 };
 

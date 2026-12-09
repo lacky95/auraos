@@ -30,7 +30,7 @@ import type { AppCatalogService, AppRegistry } from '../catalog/index.js';
 import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
-import { buildSpawnSpec, runnerContextOf } from '../runtimes/index.js';
+import { buildSpawnSpec, runnerContextOf, systemTreeRel } from '../runtimes/index.js';
 import { ContainerRunner } from './ContainerRunner.js';
 import {
   BASE_IMAGE, INSTANCE_LIB_DIR, clearBuildSnapshot, currentToolsMode, needsProvisioning, readLibMap, serveState, sweepBuildSnapshots, toolchainMirrorBin, type BaseImage, type BuildLifecycleSteps, type BuildService, type ProvisionResult,
@@ -50,9 +50,9 @@ import {
 } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
 import { runningRelease } from '../runtimes/index.js';
-import { replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
+import { ensureSwitchBuilds, replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
 import type { DeveloperMount } from '../runtimes/spawn/systemTreeArgs.js';
-import type { DeveloperSurvivorReport, ModeSwitchScope } from './lifecycle-types.js';
+import type { DeveloperSurvivorReport, ModeSwitchScope, SwitchBuildRefusal } from './lifecycle-types.js';
 import type { RuntimeSurvivor } from '../runtimes/ari.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, isRuntimePolicyFailedClosed, runtimeSettingsRevision } from '../runtimes/index.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/index.js';
@@ -283,7 +283,7 @@ export interface LifecycleModules {
   /** The scopes the catalog resolves (instance data dirs). */
   scopeRegistry: ScopeRegistry;
   /** builds (D4): provisioning and production builds inside a spawn. */
-  builds: Pick<BuildService & BuildLifecycleSteps, 'provisionApp' | 'provisionInBuilder' | 'ensureProductionBuild'>;
+  builds: Pick<BuildService & BuildLifecycleSteps, 'provisionApp' | 'provisionInBuilder' | 'ensureProductionBuild' | 'buildApp' | 'serveStateOf'>;
   /** interfaces (R1): the internal writer, for spawn, stop and reconcile. */
   interfaceWriter: Pick<InterfaceRegistryWriter, 'registerInstance' | 'unregisterInstance' | 'reconcile'>;
   /** D7: the restart orchestration (`restart.ts` `createInstanceRestart`, built by the composition root over the facade). */
@@ -945,16 +945,7 @@ export class LifecycleEngine {
         },
       };
     }
-    const todo: DeveloperSurvivor[] = [];
-    for (const s of all) {
-      const mounts = this.offendingDeveloperMounts(s.developerMounts);
-      if (!mounts.length) continue;
-      const inst = this.instances.get(s.instanceId);
-      todo.push({
-        instanceId: s.instanceId, appId: s.appId, ...(inst?.owner ? { owner: inst.owner } : {}),
-        inPool: !!inst?.inPool, preview: !!(inst?.preview ?? s.preview), mounts,
-      });
-    }
+    const todo = this.switchOffTodo(all, (ms) => this.offendingDeveloperMounts(ms));
     const report = await replaceDevSurvivors(todo, {
       stop: (id) => this.stop(id, { reason: 'restart' }),
       forceKill: (id) => this.forceKill(id),
@@ -969,6 +960,42 @@ export class LifecycleEngine {
       replaced: (from, to, appId) => { if (to) OsEventBus.emit('app:respawned', { from, to, appId }); },
     }, null);
     return { ...report, layout: 'checkout' };
+  }
+
+  /** The workloads a checkout switch-off restarts: those with an offending (writable checkout) mount. */
+  private switchOffTodo(all: readonly RuntimeSurvivor[], offending: (ms: readonly DeveloperMount[] | undefined) => DeveloperMount[]): DeveloperSurvivor[] {
+    const todo: DeveloperSurvivor[] = [];
+    for (const s of all) {
+      const mounts = offending(s.developerMounts);
+      if (!mounts.length) continue;
+      const inst = this.instances.get(s.instanceId);
+      todo.push({
+        instanceId: s.instanceId, appId: s.appId, ...(inst?.owner ? { owner: inst.owner } : {}),
+        inPool: !!inst?.inPool, preview: !!(inst?.preview ?? s.preview), mounts,
+      });
+    }
+    return todo;
+  }
+
+  /**
+   * D80/D57 Option A, still in Developer Mode, before the switch-off records Normal or restarts anything: every
+   * system app the switch will restart (a writable checkout mount, exactly `enforceReadOnlyCode`'s scope) gets a
+   * build matching its sources (`ensureSwitchBuilds`, the regular build). Null when every one can start with
+   * read-only code; else the `mode-switch-needs-build` refusal (the caller refuses, nothing switched). Never throws.
+   */
+  async prepareReadOnlyCode(): Promise<SwitchBuildRefusal | null> {
+    const all = await this.listAllSurvivors();
+    // Unlisted: enforceReadOnlyCode refuses it as unverified (its own D105 body), before any restart.
+    if (!all) return null;
+    const todo = this.switchOffTodo(all, (ms) => (ms ?? []).filter((m) => m.writable));
+    const { refusal } = await ensureSwitchBuilds(todo, {
+      manifest: (appId) => this.registry.getById(appId),
+      isEnabled: (appId) => this.isEnabled(appId),
+      systemCode: (appId) => { const d = this.registry.getById(appId)?.appDir; return !!d && systemTreeRel(d) !== null; },
+      serveState: (appId) => this.builds.serveStateOf(appId),
+      build: (appId) => this.builds.buildApp(appId),
+    });
+    return refusal;
   }
 
   /** What a switch Developer -> Normal restarts, from the running workloads' real mounts (the notices, D80 Option A). */
