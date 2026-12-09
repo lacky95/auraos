@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { developerLayoutMounts } from '../dist/runtimes/spawn/systemTreeArgs.js';
-import { replaceDeveloperSurvivors, restartScope } from '../dist/app-manager/developerSurvivors.js';
+import { ensureSwitchBuilds, replaceDeveloperSurvivors, restartScope } from '../dist/app-manager/developerSurvivors.js';
 import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { PortAllocator } from '../dist/app-manager/PortAllocator.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -293,6 +293,7 @@ function checkoutEngine(lists, { startFails = false, manifests = {}, live = [] }
       ['com.aura.terminal-2', { instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', owner: 'u1' }]]),
     releaseLayout: () => false, codeReadOnly: () => true,
     offendingDeveloperMounts: LifecycleEngine.prototype.offendingDeveloperMounts,
+    switchOffTodo: LifecycleEngine.prototype.switchOffTodo,
     listAllSurvivors: async () => lists[Math.min(n++, lists.length - 1)],
     stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); },
     forceKill: (id) => { calls.push(`kill ${id}`); },
@@ -375,4 +376,79 @@ test('D80/D57 offending mounts: release layout every Developer mount; checkout o
   assert.deepEqual(f(true, true), RW);
   assert.deepEqual(f(false, true), [RW[0]]);
   assert.deepEqual(f(false, false), []);
+});
+
+// ── ALPHA-CLOSE-1 / D80: a switch-off on a fresh checkout (no builds) builds the system apps it restarts first ──
+
+/** An engine for prepareReadOnlyCode: survivors `listed`, serve states `states` (changed by a successful build). */
+function prepEngine(listed, { states = {}, buildOk = true, buildThrows = false, appDirs = {}, manifests = {} } = {}) {
+  const calls = [];
+  const st = { ...states };
+  const fake = {
+    instances: new Map(),
+    listAllSurvivors: async () => listed,
+    switchOffTodo: LifecycleEngine.prototype.switchOffTodo,
+    registry: { getById: (appId) => ({ id: appId, appDir: appDirs[appId] ?? `/workspace/apps/${appId}`, ...(manifests[appId] ?? {}) }) },
+    isEnabled: () => true,
+    stop: async (id) => { calls.push(`stop ${id}`); }, start: async (appId) => { calls.push(`start ${appId}`); return `${appId}-9`; },
+    builds: {
+      serveStateOf: (appId) => st[appId] ?? { mode: 'prod', reason: 'built' },
+      buildApp: async (appId) => {
+        calls.push(`build ${appId}`);
+        if (buildThrows) throw new Error('builder unavailable');
+        if (buildOk) st[appId] = { mode: 'prod', reason: 'built' };
+        return buildOk ? { appId, ok: true, built: true, ms: 1, state: st[appId] }
+          : { appId, ok: false, built: false, output: 'x\nerror: Cannot find module astro', ms: 1, state: st[appId] };
+      },
+    },
+  };
+  return { calls, st, run: () => LifecycleEngine.prototype.prepareReadOnlyCode.call(fake) };
+}
+const NOB = { mode: 'dev', reason: 'no-build' };
+const RWS = (id) => [{ target: `/workspace/apps/${id}`, writable: true }];
+
+test('D80 switch-off on a fresh checkout: a restarted system app with no build is built first (the regular build), then the switch may go on', async () => {
+  const e = prepEngine([sv('com.aura.settings-1', 'com.aura.settings', RWS('com.aura.settings')), sv('com.aura.counter-2', 'com.aura.counter', RWS('com.aura.counter'))],
+    { states: { 'com.aura.settings': NOB, 'com.aura.counter': { mode: 'dev', reason: 'changed' } } });
+  assert.equal(await e.run(), null);
+  assert.deepEqual(e.calls, ['build com.aura.settings', 'build com.aura.counter'], 'built, nothing stopped or started here');
+});
+
+test('D80 switch-off: builds present = no rebuild (no extra cost); read-only binds, own-entrypoint and data-volume apps need none', async () => {
+  const e = prepEngine([
+    sv('com.aura.settings-1', 'com.aura.settings', RWS('com.aura.settings')),
+    sv('com.aura.notepad-1', 'com.aura.notepad', [{ target: '/workspace/apps/com.aura.notepad', writable: false }]),
+    sv('com.aura.terminal-1', 'com.aura.terminal', RWS('com.aura.terminal')),
+    sv('io.x-1', 'io.x', RWS('io.x')),
+  ], { states: { 'com.aura.notepad': NOB, 'com.aura.terminal': { mode: 'dev', reason: 'own-entrypoint' }, 'io.x': NOB }, appDirs: { 'io.x': '/data/scopes/global/apps/io.x' } });
+  assert.equal(await e.run(), null);
+  assert.deepEqual(e.calls, [], 'no build at all');
+});
+
+test('D80 switch-off fails closed BEFORE any restart: a build that fails (or throws) refuses with mode-switch-needs-build naming the apps and the fix', async () => {
+  const listed = [sv('com.aura.nexus-1', 'com.aura.nexus', RWS('com.aura.nexus')), sv('com.aura.console-1', 'com.aura.console', RWS('com.aura.console'))];
+  const e = prepEngine(listed, { states: { 'com.aura.nexus': NOB, 'com.aura.console': NOB }, buildOk: false });
+  const r = await e.run();
+  assert.equal(r.error, 'mode-switch-needs-build');
+  assert.equal(r.category, 'provisioning-failed');
+  assert.deepEqual(r.apps.map((a) => a.appId), ['com.aura.nexus', 'com.aura.console']);
+  assert.match(r.apps[0].reason, /the build failed: error: Cannot find module astro/);
+  assert.match(r.message, /Nothing was restarted/);
+  assert.match(r.hint, /aura build app com\.aura\.nexus|aura dev rebuild/);
+  assert.ok(!e.calls.some((c) => c.startsWith('stop') || c.startsWith('start')), 'no restart');
+  const t = await prepEngine(listed, { states: { 'com.aura.nexus': NOB }, buildThrows: true }).run();
+  assert.equal(t.error, 'mode-switch-needs-build');
+  assert.match(t.apps[0].reason, /builder unavailable/);
+  // A dev-only system app cannot get a build: refused too (it could not start read-only either).
+  const d = await ensureSwitchBuilds([{ instanceId: 'a-1', appId: 'a', inPool: false, preview: false, mounts: [] }], {
+    manifest: () => ({ id: 'a' }), isEnabled: () => true, systemCode: () => true,
+    serveState: () => ({ mode: 'dev', reason: 'dev-only' }), build: async () => ({ ok: true, built: false, skipped: 'dev-only', state: { mode: 'dev', reason: 'dev-only' } }), log: () => {},
+  });
+  assert.equal(d.refusal?.error, 'mode-switch-needs-build');
+  assert.match(d.refusal.apps[0].reason, /no build it can serve \(dev-only\)/);
+});
+
+test('D80 switch-off: RO stays forced in Normal for system code whatever the serve mode (the build is what makes it startable)', () => {
+  const runner = readFileSync(new URL('../src/app-manager/ContainerRunner.ts', import.meta.url), 'utf-8');
+  assert.match(runner, /if \(systemCodeReadOnly && systemTreeRel\(ctx\.appDir\) !== null\) return true;/);
 });

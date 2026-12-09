@@ -36,7 +36,10 @@ import { enableNotice, readRestartScope, switchBackNotice } from '../../../lib/m
  *          (POST export-patches), (c) `cleanup: 'branch'`, the automatic
  *          clean-up (a `dev/<date>` branch, a 30-day backup, reset to the
  *          release), which needs the password. Every `aura mount workspace`
- *          is detached. One click otherwise.
+ *          is detached. One click otherwise. A system app the switch restarts
+ *          with read-only code is built first when it has no current build;
+ *          one that cannot be is 409 mode-switch-needs-build, before anything
+ *          is detached, recorded or restarted (D80/D57).
  *   POST { action: 'export-patches' } → { dir, files } (one click)
  *
  * In the Developer layout (a checkout) Normal mode is recorded and shown; it
@@ -200,6 +203,23 @@ export const PUT: APIRoute = async (ctx) => {
       await auditOwner(actor, 'system-mode.normal', { outcome: 'failed', detail: { cleanup, error: (err as Error).message } });
       return json({ ok: false, error: 'cleanup-failed', message: (err as Error).message }, 409);
     }
+  }
+  // D80/D57 Option A: still Developer Mode, nothing detached or restarted: every system app the switch restarts gets a
+  // build matching its sources first (it cannot start with read-only code as a dev server). One that has none
+  // refuses the switch here (D105 mode-switch-needs-build), before anything is half-switched.
+  let needsBuild: core.SwitchBuildRefusal | null;
+  try { needsBuild = await core.getAppManager().lifecycle.prepareReadOnlyCode(); }
+  catch (err) {
+    console.warn(`[system-mode] the build check before switching off failed: ${(err as Error).message}`);
+    needsBuild = { error: 'mode-switch-needs-build', category: 'provisioning-failed', apps: [],
+      message: 'Developer Mode is not turned off: the builds the switch needs could not be checked. Nothing was restarted.',
+      hint: 'Check aura status and the build output (aura build app <id>), then turn Developer Mode off again.' };
+  }
+  if (needsBuild) {
+    await auditOwner(actor, 'system-mode.normal', {
+      outcome: 'failed', detail: { before: before.mode, needsBuild: needsBuild.apps.map((a) => a.appId) },
+    });
+    return json({ ok: false, ...needsBuild, mode: systemModeState().mode, ...(moved ? { cleanup: moved } : {}) }, 409);
   }
   const detached = await detachWorkspaceMounts();
   const state = writeSystemMode('normal');

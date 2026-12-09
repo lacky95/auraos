@@ -200,6 +200,12 @@ export interface ModeSwitchScope {
   entries: ModeSwitchScopeEntry[];
 }
 
+/** D80/D57 (D105): a switch-off refused before any restart: a system app that restarts read-only has no build it can serve. */
+export interface SwitchBuildRefusal {
+  error: 'mode-switch-needs-build'; category: 'provisioning-failed'; message: string; hint: string;
+  apps: Array<{ appId: string; reason: string }>;
+}
+
 /** D80 Option A: the restart of Developer-layout survivors, and the scope a switch restarts. */
 export interface DeveloperLayoutExit {
   /** Boot step (after the migrations, before the respawn): restart the survivors that carry Developer mounts; null in the Developer layout. */
@@ -210,6 +216,11 @@ export interface DeveloperLayoutExit {
   modeSwitchRestartScope(): Promise<ModeSwitchScope>;
   /** D80/D57: Developer Mode off in a checkout install: restart every workload with a writable checkout mount, verified. */
   enforceReadOnlyCode(): Promise<DeveloperSurvivorReport>;
+  /**
+   * D80/D57: before that (still in Developer Mode, nothing restarted): build every system app it will restart that
+   * has no current build (it could not start with read-only code otherwise). Null = ready; else the refusal.
+   */
+  prepareReadOnlyCode(): Promise<SwitchBuildRefusal | null>;
 }
 
 /**
