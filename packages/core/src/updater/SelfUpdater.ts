@@ -50,7 +50,7 @@
 import { artifactUrl } from '../infra/index.js';
 import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { containerInfraArgs } from '../runtimes/index.js';
+import { containerHolderShellOps, containerInfraArgs } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { localSystemId } from '../system/systemIdentity.js';
 import { execFileSync, spawn } from 'node:child_process';
@@ -1597,6 +1597,7 @@ mkdir -p "$(dirname "$LOGFILE")"; : > "$LOGFILE"
 
 ${JOB_HELPERS}
 ${ACCESS_GATE}
+${containerHolderShellOps()}
 act() { node "$ACT" "$@" --data "$DATA" 2>>"$LOGFILE"; }
 field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(v==null?"":String(v));}catch{}})' "$1"; }
 ping_ok() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$HEALTH" 2>/dev/null)" = 200 ]; }
@@ -1634,7 +1635,7 @@ start_cmd() {
   HEALTH_REASON="$what failed (exit $rc): $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1)"
   return 1
 }
-compose_developer() { (cd "$WS" && docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --no-build aura-os); }
+compose_developer() { rt_compose_up_no_build "$WS" "$PROJECT" aura-os "\${COMPOSE_ARGS[@]}"; }
 start_shell() {
   local img="$1" id="$2"
   if [ "$MODE" = "to-normal" ]; then
@@ -1691,8 +1692,11 @@ mounts_gate() {
     "safe "*) ;;
     *) step mounts failed "$dev"; HEALTH_REASON="Developer mounts left (kernel: $dev)"; return 1 ;;
   esac
-  left=$(for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null; done \
-    | grep -F -e " bind:$WS/" -e " bind:$WS:" | awk '{print $1}' | tr '\n' ' ')
+  if ! left=$(rt_containers_binding "$WS" 2>>"$LOGFILE"); then
+    step mounts failed "the container runtime could not list the running containers"
+    HEALTH_REASON="Developer mounts unverified: the running containers could not be listed (container runtime refused; see the job log)"
+    return 1
+  fi
   if [ -n "$left" ]; then
     step mounts failed "still binding the checkout: $left"
     HEALTH_REASON="Developer mounts left: $left still bind the checkout $WS (restart them through the lifecycle: aura restart inst <id>)"
