@@ -12,8 +12,8 @@ import { createPrivateKey, createPublicKey, sign as edSign, verify as edVerify }
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs, parseMeta, parsePublicKey, signedMessage } from '../../os/release-verify.mjs';
+import { isMainModule } from '../../os/main-module.mjs';
 
 export class SignRefused extends Error { constructor(code, message) { super(message); this.code = code; } }
 const refuse = (code, message) => { throw new SignRefused(code, message); };
@@ -86,4 +86,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();

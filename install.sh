@@ -77,6 +77,7 @@ PROOT_HOST=false
 KEEP_CREDS=0
 ACCEPT_SHIPPED=0
 TRUSTED_KEYS=
+BKEYMOUNTS=
 NODE_IMAGE=${AURA_INSTALL_NODE_IMAGE:-node:22.23.5-bookworm}
 MIN_DOCKER=26.0.0      # volume-subpath mounts (sibling containers)
 MIN_COMPOSE=2.24.4     # additional_contexts and build secrets in the rendered overrides
@@ -304,7 +305,7 @@ preflight() {
   fi
   # The Git source, through the configured proxy, CA and credentials.
   if git_net ls-remote --exit-code "$SOURCE" refs/heads/main >/dev/null 2>"$TMP/git"; then ok "git source reachable: $SOURCE"
-  else check_fail "$(git_category "$TMP/git")" "$SOURCE" "$(git_fix "$TMP/git")"; fi
+  else check_fail "$(git_category "$TMP/git")" "$SOURCE" "$(git_fix "$TMP/git")$(git_said "$TMP/git")"; fi
   if [ -n "$CONFIG" ]; then
     if helper audit-public --repo "$INSTALLER_ROOT" --config "$CONFIG" >"$TMP/audit" 2>&1; then ok "no public build inputs under publicFallback: deny (or allow)"
     else redact < "$TMP/audit" | tee -a "$LOG"; check_fail policy "public build inputs" "add mirrors for them, or set policy.publicFallback: allow"; fi
@@ -314,6 +315,14 @@ preflight() {
 # git with the per-operation network config (never the operator's own global config).
 git_net() {
   if [ -f "$TMP/net/gitconfig" ]; then
+    # network.proxy.noProxy: the same list curl's probes get (curlrc `noproxy`); git hands NO_PROXY to libcurl as
+    # CURLOPT_NOPROXY, so a host the preflight reached directly is also reached directly by git (and the rest
+    # still goes through http.proxy). Without a proxy there is no list and nothing changes.
+    if [ -s "$TMP/net/noproxy" ]; then
+      np=$(head -1 "$TMP/net/noproxy")
+      NO_PROXY="$np" no_proxy="$np" GIT_CONFIG_GLOBAL="$TMP/net/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git "$@"
+      return
+    fi
     GIT_CONFIG_GLOBAL="$TMP/net/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git "$@"
   else
     GIT_TERMINAL_PROMPT=0 git "$@"
@@ -340,6 +349,13 @@ git_fix() {
     network) echo "no route: set network.proxy, or allow the host through the firewall" ;;
     *) echo "see the log: $(tail -1 "$1" | redact)" ;;
   esac
+}
+# What git said last (redacted), for every category but the catch-all (which shows it already).
+git_said() {
+  [ "$(git_category "$1")" = git ] && return 0
+  l=$(grep -v '^[[:space:]]*$' "$1" | tail -1 | redact)
+  [ -n "$l" ] && printf ' (git: %s)' "$l"
+  return 0
 }
 
 # probe KIND URL [CLIENT-CERT-NAME]: TLS-verified reachability through the configured proxy.
@@ -424,7 +440,9 @@ if [ "$CHANNEL" = signed ]; then
     KEYARGS= PINS=
     for k in $TRUSTED_KEYS; do
       if [ -f "$k" ]; then
-        k=$(abspath "$k"); hmount "$(dirname "$k")" ro
+        # The helper gets the key's directory; the release builder (which reads the same --key path) gets
+        # exactly the key file, read-only (BKEYMOUNTS), nothing broader.
+        k=$(abspath "$k"); hmount "$(dirname "$k")" ro; BKEYMOUNTS="$BKEYMOUNTS -v $k:$k:ro"
         id=$(helper fingerprint "$k" 2>/dev/null | sed -n 's/.*"keyId": "\([0-9a-f]*\)".*/\1/p')
         [ -n "$id" ] || die 3 "--trusted-key $k is not an Ed25519 public key (PEM)"
         KEYARGS="$KEYARGS --key $k"; PINS="$PINS --pin $id"
@@ -598,7 +616,7 @@ finish_credentials() {
   if docker exec "$SHELL_CTR" grep -q '"credentialsImported": *true' /data/aura/boot/status.json 2>/dev/null; then
     rm -rf "$STATE_DIR/credentials"; say "Bootstrap credentials imported by AuraOS and deleted from $STATE_DIR (D94 O3)."
   else
-    say "Bootstrap credentials kept in $STATE_DIR/credentials: this release does not import them into the vault yet (D94 IC-5)."
+    say "Bootstrap credentials kept in $STATE_DIR/credentials: AuraOS has not reported importing them (the infrastructure config was not applied, or the import failed: aura admin infra doctor). Delete them once it has."
   fi
 }
 
@@ -708,7 +726,7 @@ if [ "$MODE" = normal ]; then
   # shellcheck disable=SC2046
   { brc=0; docker run --rm --network none --name "aura-$SCOPE-release-builder" $(own_labels builder release-builder) -e HOME=/tmp \
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
-      -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" "$RUNNER_TAG" \
+      -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" $BKEYMOUNTS "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \
       --channel "$CHANNEL" --maturity "$MATURITY" --ref "$BREF" --expect-commit "$REL_COMMIT" $KEYARGS \
       --infra "$TMP/infra.json" --first-install $SERIES_ARGS 2>&1 >"$TMP/build.json" || brc=$?; echo "$brc" > "$TMP/.brc"; } | redact | sed 's/^/  /' | tee -a "$LOG"

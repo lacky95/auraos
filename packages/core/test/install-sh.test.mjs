@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ROOT, V, commitAll, git, makeRepo, release, throwawayKey, tmp, write } from './release-fixtures.mjs';
 import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
 import { auraSource, fakeDocker } from './release-builder-fixtures.mjs';
@@ -205,6 +205,49 @@ test('an invalid config stops before any download, build or fetch', () => {
   assert.equal(existsSync(join(r.state, 'source.git')), false);
 });
 
+/** A git shim in front of the real one: records the env and proxy git sees for ls-remote; FAKE_GIT_FAIL makes it fail. */
+function gitShim(fake) {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(fake.bin, 'git'), `#!/bin/sh
+case " $* " in *" ls-remote "*)
+  printf 'gitenv NO_PROXY=%s no_proxy=%s http.proxy=%s\\n' "\${NO_PROXY-<unset>}" "\${no_proxy-<unset>}" "$('${real}' config --global http.proxy 2>/dev/null)" >> '${fake.log}'
+  if [ -n "\${FAKE_GIT_FAIL:-}" ]; then
+    echo "fatal: unable to access 'https://${CANARY.git}@git.corp.example/aura.git/': Failed to connect to proxy.corp.example port 3128" >&2
+    exit 128
+  fi ;;
+esac
+exec '${real}' "$@"
+`);
+  chmodSync(join(fake.bin, 'git'), 0o755);
+  return fake;
+}
+
+test('D94: git honours network.proxy.noProxy exactly as the curl probes do; the proxy stays for the rest', () => {
+  const src = signedSource();
+  const f = exampleFixture();
+  const fake = gitShim(fakeBin());
+  const r = install(['--check-only', '--config', f.file, '--credentials-dir', f.creds, '--source', src.url], { fake });
+  const rc = readFileSync(`${fake.log}.curlrc`, 'utf8');
+  const curlNo = /^noproxy = "([^"]*)"$/m.exec(rc)?.[1];
+  assert.ok(curlNo && curlNo.includes('.corp.example') && curlNo.includes('artifactory.corp.example'), rc);
+  const seen = /^gitenv NO_PROXY=(\S*) no_proxy=(\S*) http\.proxy=(\S*)$/m.exec(r.calls);
+  assert.ok(seen, `git ls-remote ran through git_net: ${r.out}`);
+  assert.equal(seen[1], curlNo, 'git gets exactly the probes\' noProxy list');
+  assert.equal(seen[2], curlNo);
+  assert.match(seen[3], /^http:\/\/.*proxy\.corp\.example:3128/, 'every other host still goes through the proxy');
+  for (const v of Object.values(CANARY)) assert.ok(!seen[1].includes(v.split(':')[1]), 'no credential in NO_PROXY');
+});
+
+test('a failing git source check names what git said, redacted', () => {
+  const src = signedSource();
+  const f = exampleFixture();
+  const fake = gitShim(fakeBin());
+  const r = install(['--check-only', '--config', f.file, '--credentials-dir', f.creds, '--source', src.url], { fake, env: { FAKE_GIT_FAIL: '1' } });
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /FAIL +\[network\] .*\n +fix: no route: .*\(git: fatal: unable to access 'https:\/\/\*\*\*@git\.corp\.example\/aura\.git\/': Failed to connect to proxy\.corp\.example port 3128\)/);
+  for (const v of Object.values(CANARY)) assert.ok(!r.out.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]), 'no credential on stdout or in the log');
+});
+
 test('a group-readable credential file is refused, naming the file but no value', () => {
   const src = signedSource();
   const f = exampleFixture();
@@ -288,6 +331,12 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(id, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${sc}$`, 'm'));
   assert.match(runner, new RegExp(`^docker run --rm --network none --name aura-${sc}-release-builder --label aura\\.system-id=${sid} .*-v \\S+:/var/run/docker\\.sock -v aura-${sc}-app-data:/data `));
   assert.match(runner, new RegExp(`--data-root /data --data-volume aura-${sc}-app-data .*--expect-commit [0-9a-f]{40} .*--first-install`));
+  // A pinned key file outside the installer, state and temp dirs reaches the builder container: exactly that
+  // file, read-only, never its directory (rehearsal 20261205-095637-vm5: ENOENT, the install failed closed).
+  const keyArgs = [...runner.matchAll(/ --key (\S+)/g)].map((m) => m[1]);
+  assert.deepEqual(keyArgs, [keyFile], runner);
+  for (const k of keyArgs) assert.ok(runner.includes(` -v ${k}:${k}:ro `), `the builder mounts ${k} read-only: ${runner}`);
+  assert.ok(!runner.includes(` -v ${dirname(keyFile)}:`), `not the key's directory: ${runner}`);
   assert.match(r.calls, new RegExp(`^docker volume create --label aura\\.system-id=${sid} --label aura\\.managed-by=auraos --label aura\\.kind=volume --label aura\\.logical=app-data --label aura\\.contract=1 --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data$`, 'm'));
   assert.match(r.calls, new RegExp(`^docker network create --driver bridge --label aura\\.system-id=${sid} .*--label aura\\.kind=network --label aura\\.logical=net .*aura-${sc}-net$`, 'm'));
   assert.match(r.out, /stage: staged tree = verified tree/);
@@ -349,7 +398,7 @@ test('the trust anchor: the shipped keys are listed with their fingerprints and 
   const root = tmp('aura-inst-copy-');
   mkdirSync(join(root, 'os/release-keys'), { recursive: true });
   spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
-  for (const d of ['install', 'infra', 'release-verify.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
+  for (const d of ['install', 'infra', 'release-verify.mjs', 'main-module.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
   writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
   const src = signedSource();
   const run = (args) => {
@@ -414,7 +463,7 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.match(r.calls, new RegExp(`docker volume create --label aura\\.system-id=${sid} .* --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data`));
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
   assert.match(r.out, /AuraOS 0\.1\.0-alpha\.1 is running \(Developer Mode, locally-modified\)/);
-  assert.match(r.out, /kept in .*credentials: this release does not import them/);
+  assert.match(r.out, /kept in .*credentials: AuraOS has not reported importing them/);
   for (const v of Object.values(CANARY)) assert.ok(!r.calls.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]));
   assert.equal(existsSync(join(r.state, 'rendered/secrets')), false, 'build secrets removed after the build');
 });

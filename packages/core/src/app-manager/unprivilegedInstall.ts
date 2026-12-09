@@ -14,9 +14,10 @@
  *   • with a minimal environment (no shell secrets, tokens or context);
  *   • with SCAFFOLD_INSTALL_ARGS (no lifecycle scripts, no pnpmfile), after
  *     refusedScaffoldFiles has refused the files that could steer it.
- * pnpm comes from corepack's cache under root's home, which nobody cannot
- * read, so its package is copied once into a root-owned, world-readable
- * tools dir and run with node directly. Anything missing fails closed: the
+ * pnpm is the package of the `pnpm` on PATH, run with node directly: the
+ * image's (os/pnpm/install.mjs, D94-PNPM) is root-owned and world-readable and
+ * runs in place; a package nobody cannot reach is copied once into a
+ * root-owned, world-readable tools dir. Anything missing fails closed: the
  * install is reported as not done and the app's own sandbox installs at its
  * first start (the entrypoint fallback), never root.
  *
@@ -24,9 +25,9 @@
  * shell network namespace, no loopback services) instead of a uid drop.
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { SCAFFOLD_INSTALL_ARGS } from '../scopes/index.js';
 
 /** nobody:nogroup. Owns nothing on the system besides what an install hands it. */
@@ -57,28 +58,44 @@ export function unprivilegedInstallEnv(env: NodeJS.ProcessEnv, home: string): Re
     npm_config_ignore_scripts: 'true',
     npm_config_ignore_pnpmfile: 'true',
     npm_config_update_notifier: 'false',
-    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
   });
   return out;
 }
 
 export type InstallStep = { ok: boolean; error?: string };
 
+/** True when `file` and every directory above it are readable (and the directories searchable) by any user. */
+function readableByAll(file: string): boolean {
+  try {
+    if ((statSync(file).mode & 0o004) === 0) return false;
+    for (let d = dirname(file); ; d = dirname(d)) {
+      if ((statSync(d).mode & 0o005) !== 0o005) return false;
+      if (dirname(d) === d) return true;
+    }
+  } catch { return false; }
+}
+
 /**
- * The pnpm entry point an unprivileged install runs: corepack's cached pnpm
- * package for `version`, copied once into `toolsDir`. Null when it cannot be
- * found (the caller fails closed).
+ * The pnpm entry point an unprivileged install runs: `bin/pnpm.mjs` of the
+ * pnpm package the `pnpm` on PATH belongs to (the image's: os/pnpm/install.mjs,
+ * with its native binary package beside it). Used in place when any user can
+ * read it, else copied once into `toolsDir`. Null when there is none (the
+ * caller fails closed).
  */
 export function unprivilegedPnpm(toolsDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  const v = spawnSync('pnpm', ['--version'], { cwd: tmpdir(), encoding: 'utf-8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const opts = { cwd: tmpdir(), env, encoding: 'utf-8' as const, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] };
+  const v = spawnSync('pnpm', ['--version'], opts);
   const version = (v.stdout ?? '').trim();
   if (v.status !== 0 || !/^\d+\.\d+\.\d+$/.test(version)) return null;
+  const found = (spawnSync('sh', ['-c', 'command -v pnpm'], opts).stdout ?? '').trim();
+  let source: string;
+  try { source = dirname(realpathSync(found)); } catch { return null; }
+  const own = join(source, 'bin', 'pnpm.mjs');
+  if (!existsSync(own)) return null;
+  if (readableByAll(own) && readableByAll(join(source, 'native-binary.mjs'))) return own;
   const copy = join(toolsDir, `pnpm-${version}`);
   const entry = join(copy, 'bin', 'pnpm.mjs');
   if (existsSync(entry)) return entry;
-  const home = env['COREPACK_HOME'] ?? join(env['HOME'] ?? '/root', '.cache', 'node', 'corepack');
-  const source = join(home, 'v1', 'pnpm', version);
-  if (!existsSync(join(source, 'bin', 'pnpm.mjs'))) return null;
   const staging = `${copy}.tmp-${process.pid}`;
   try {
     mkdirSync(toolsDir, { recursive: true, mode: 0o755 });

@@ -48,15 +48,15 @@
  * detached container.
  */
 import { artifactUrl } from '../infra/index.js';
-import { readInfraManifest, renderDigest, renderedSubpath } from '../infra/index.js';
+import { InfraPropagationError, loadedOsInfra, loadOsInfra, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { containerHolderShellOps, containerInfraArgs } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { localSystemId } from '../system/systemIdentity.js';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { latestSnapshotInto, systemLockHolder } from '../release/index.js';
@@ -259,6 +259,56 @@ function readJsonFile<T>(file: string): T | null {
 /** POSIX single-quoting for a generated command line. */
 const shq = (w: string): string => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
+/**
+ * The release builder container's script (SelfUpdater.startBuild). Its own output (the trap, mkdir, a shell
+ * error before node) goes to `jobs/<id>.out` from the first line on, so nothing it does is lost; the build's
+ * secret files go when it ends, whatever the outcome (D94 §6.3).
+ */
+export function builderScript(o: { jobId: string; argv: readonly string[]; infraDir: string | null }): string {
+  const out = `/data/aura/release/jobs/${o.jobId}.out`;
+  return [
+    'set -uo pipefail',
+    'mkdir -p /data/aura/release/jobs || exit 70',
+    `exec >>${out} 2>&1`,
+    ...(o.infraDir ? [`trap ${shq(`rm -rf ${shq(o.infraDir)}`)} EXIT`] : []),
+    o.argv.map(shq).join(' '),
+    '',
+  ].join('\n');
+}
+
+/** The last `n` non-empty lines of a file (missing: none). */
+function tailLines(file: string, n: number): string[] {
+  try { return readFileSync(file, 'utf-8').split('\n').map((l) => l.trimEnd()).filter(Boolean).slice(-n).map((l) => l.slice(0, 400)); } catch { return []; }
+}
+
+/**
+ * The failed job of a release builder that ended without having saved its own (code `builder-start`): its
+ * container's exit code and the last lines of its output (`<id>.out`, the script's; `<id>.start.log`, the
+ * container's own, docker's start errors included). Null when the builder saved a job: that one is the record.
+ */
+export function builderStartFailure(o: { jobId: string; exitCode: number | null; out: string[]; start: string[]; now?: Date }): Record<string, unknown> {
+  const lines = [...o.start.map((l) => `container: ${l}`), ...o.out.map((l) => `builder: ${l}`)].slice(-20);
+  const why = lines.length ? lines.slice(-3).join(' / ') : 'no output';
+  const at = (o.now ?? new Date()).toISOString();
+  return {
+    id: o.jobId, kind: 'release-build', phase: 'failed', code: 'builder-start', exitCode: o.exitCode,
+    startedAt: at, finishedAt: at,
+    steps: [{ key: 'lock', status: 'failed', at, detail: `the builder ended (exit ${o.exitCode ?? 'unknown'}) before it saved its job` }],
+    error: `the release builder ended (exit ${o.exitCode ?? 'unknown'}) before it saved its job: ${why}`.slice(0, 1200),
+    log: lines,
+  };
+}
+
+/** startBuild's watcher: the builder container ended; no job of its own → the builder-start record. */
+export function recordBuilderStart(dataDir: string, jobId: string, exitCode: number | null): boolean {
+  const L = layout(dataDir);
+  if (existsSync(L.job(jobId))) return false;
+  const rec = builderStartFailure({ jobId, exitCode, out: tailLines(join(L.jobs, `${jobId}.out`), 15), start: tailLines(join(L.jobs, `${jobId}.start.log`), 10) });
+  mkdirSync(L.jobs, { recursive: true });
+  writeFileSync(L.job(jobId), `${JSON.stringify(rec, null, 2)}\n`);
+  return true;
+}
+
 /** The Developer-Mode refusal of local commits (D4/5.2, D36: no rebase). */
 export const developerAheadMessage = (ahead: number, branch: string): string =>
   `Developer Mode: ${ahead} local commit(s) are not on ${branch}; the owner manages git (push or move them, then update). The updater only fast-forwards.`;
@@ -343,7 +393,10 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: tru
 }
 
 export class SelfUpdater {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string) {
+    // D94-DNS-1: the updater's argv is built synchronously; the shared contract (os/infra) is loaded ahead.
+    void loadOsInfra().catch(() => undefined);
+  }
 
   jobsDir(): string { return join(this.dataDir, 'aura', 'update'); }
 
@@ -838,16 +891,33 @@ export class SelfUpdater {
       ...(opts.ref ? ['--ref', opts.ref] : []),
       ...(opts.infra ? ['--infra', opts.infra.file] : []),
     ];
-    // The build's secret files go when it ends, whatever the outcome (D94 §6.3).
-    const cleanup = opts.infra ? `trap ${shq(`rm -rf ${shq(opts.infra.dir)}`)} EXIT\n` : '';
-    const script = `set -uo pipefail\n${cleanup}mkdir -p /data/aura/release/jobs\n${argv.map(shq).join(' ')} > /data/aura/release/jobs/${jobId}.out 2>&1\n`;
-    const launched = this.launch(`aura-release-build-${jobId}`, probed, script, { kind: 'builder', logical: `release-build/${jobId}` });
+    const script = builderScript({ jobId, argv, infraDir: opts.infra?.dir ?? null });
+    // Fail closed, observable (D94-DNS-1, restricted lane 20261208-170826-vm6): the builder container is watched
+    // (`docker run` attached, its own output to jobs/<id>.start.log); one that ends without having saved its job
+    // leaves a failed job (code builder-start) with its exit code and last lines, never a job id without a job.
+    const jobs = layout(this.dataDir).jobs;
+    let launched: { ok: true } | { ok: false; reason: string };
+    try {
+      launched = this.launch(`aura-release-build-${jobId}`, probed, script, { kind: 'builder', logical: `release-build/${jobId}` }, {
+        logFile: join(jobs, `${jobId}.start.log`),
+        onExit: (code) => recordBuilderStart(this.dataDir, jobId, code),
+      });
+    } catch (err) {
+      // e.g. the updater's name-resolution share refused (InfraNetworkRefusedError): a refusal, not a crash.
+      launched = { ok: false, reason: `could not start the release builder: ${(err as Error).message}` };
+    }
     return launched.ok ? { ok: true, jobId } : launched;
   }
 
   /** One detached updater container (`--rm`; the job file is the record). */
   private launch(name: string, probed: Extract<ReturnType<SelfUpdater['probe']>, { ok: true }>, script: string,
-    own: { kind: 'updater' | 'builder'; logical: string }): { ok: true } | { ok: false; reason: string } {
+    own: { kind: 'updater' | 'builder'; logical: string },
+    /**
+     * Watched (the release builder): `docker run` stays attached (no --detach; still --rm), the container's
+     * output goes to `logFile` and `onExit` gets its exit code. Unwatched (the updater): detached, because
+     * it recreates the very shell this process runs in.
+     */
+    watch?: { logFile: string; onExit: (code: number | null) => void }): { ok: true } | { ok: false; reason: string } {
     // D121 (C11): this installation's ownership labels; no identity, no launch (fail closed).
     let labels: string[];
     try { labels = updaterLabelArgs(localSystemId(this.dataDir), own); }
@@ -856,7 +926,7 @@ export class SelfUpdater {
     // The host workspace is bound at /workspace (same path the shell sees) so
     // git and the build act on the real checkout, not a copy.
     const args = [
-      'run', '--detach', '--rm',
+      'run', ...(watch ? [] : ['--detach']), '--rm',
       '--name', name,
       ...labels,
       '--network', probed.network,
@@ -867,11 +937,10 @@ export class SelfUpdater {
       // to see the project at the same absolute path the host does. Mounting
       // it at /workspace instead would make `.:/workspace` bind the updater's
       // view — a path that doesn't exist on the host — into the new shell.
-      '-v', `${probed.workDir}:${probed.workDir}`,
       // A compose file outside the checkout (an explicit -f elsewhere) at its
       // host path too, read-only: compose must read every file the shell was
       // created from. The script refuses to recreate when one is missing.
-      ...composeFileDirs(probed.composeFiles, probed.workDir).flatMap((d) => ['-v', `${d}:${d}:ro`]),
+      ...updaterHostBinds(probed.workDir, probed.composeFiles),
       '-v', `${probed.appDataVolume}:/data`,
       '-w', probed.workDir,
       // The image's HOME (/home/master) is a symlink its CMD creates, and we
@@ -885,15 +954,27 @@ export class SelfUpdater {
       '-e', `HOME=${updaterHome(this.dataDir)}`,
       // D94 IC-5: the infrastructure defaults (proxy without credentials, CA, git/npm config) for its
       // git fetch and builds; the render read-only at /etc/aura/infra. None without a config.
-      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'] }),
+      ...containerInfraArgs({ infra: updaterInfraView(this.dataDir), appDataVolume: probed.appDataVolume, noProxyExtra: ['aura-shell'], network: 'updater' }),
       probed.image,
       'bash', '-lc', script,
     ];
     try {
       // Detached + unref: the updater must survive this process being killed
       // by the very recreate it is about to perform.
-      const child = spawn('docker', args, { stdio: 'ignore', detached: true });
-      child.unref();
+      if (watch) {
+        mkdirSync(dirname(watch.logFile), { recursive: true });
+        const fd = openSync(watch.logFile, 'a');
+        let child: ReturnType<typeof spawn>;
+        try { child = spawn('docker', args, { stdio: ['ignore', fd, fd], detached: true }); } finally { closeSync(fd); }
+        let reported = false;
+        const report = (code: number | null) => { if (reported) return; reported = true; try { watch.onExit(code); } catch { /* best effort: the record is observability */ } };
+        child.on('exit', (code) => report(code));
+        child.on('error', () => report(null));
+        child.unref();
+      } else {
+        const child = spawn('docker', args, { stdio: 'ignore', detached: true });
+        child.unref();
+      }
     } catch (err) {
       return { ok: false, reason: `could not launch updater: ${(err as Error).message}` };
     }
@@ -938,6 +1019,22 @@ export function composeConfigFiles(label: string | undefined): string[] {
 }
 
 /** The directories of compose files outside `workDir`, deduplicated. */
+/**
+ * The updater's host binds: the checkout (read-write) and every compose file's directory outside it (read-only), each
+ * at its own path. A path at or under /data is not a host path: the Normal layout's compose files and project directory
+ * are on the app-data volume (release-ctl.sh ran compose in a container with the volume at /data:
+ * /data/releases/<id>, /data/aura/release/compose.infra.yml), which this container mounts at /data itself. A host bind
+ * there would shadow the volume with an empty host directory, read-only for the compose dirs (D94-DNS-1, restricted lane
+ * 20261209-080526-vm6: the release builder's `mkdir /data/aura/release/jobs` failed, Read-only file system).
+ */
+export function updaterHostBinds(workDir: string, composeFiles: readonly string[]): string[] {
+  const onVolume = (p: string) => p === '/data' || p.startsWith('/data/');
+  return [
+    ...(workDir && !onVolume(workDir) ? ['-v', `${workDir}:${workDir}`] : []),
+    ...composeFileDirs(composeFiles, workDir).filter((d) => !onVolume(d)).flatMap((d) => ['-v', `${d}:${d}:ro`]),
+  ];
+}
+
 function composeFileDirs(files: readonly string[], workDir: string): string[] {
   const inside = (f: string) => workDir !== '' && (f === workDir || f.startsWith(workDir.endsWith('/') ? workDir : `${workDir}/`));
   return [...new Set(files.filter((f) => !inside(f)).map((f) => f.slice(0, Math.max(f.lastIndexOf('/'), 1))))];
@@ -1042,7 +1139,16 @@ compose_files_kept() {
 /** The rendered infrastructure config for an updater container (the system's own: no infra-inherit). */
 function updaterInfraView(dataDir: string): InfraSpawnView | null {
   const m = readInfraManifest(dataDir);
-  return m ? { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } } : null;
+  if (!m) return null;
+  const view: InfraSpawnView = { digest: m.digest, subpath: renderedSubpath(dataDir)!, env: { ...m.env } };
+  // D94-DNS-1: the updater container's name resolution (`--dns`, `--add-host`), through the shared contract.
+  if (m.files.includes('network.json')) {
+    const osi = loadedOsInfra();
+    if (!osi) throw new InfraPropagationError('the name resolution of the infrastructure config is not loaded yet: retry in a moment');
+    const network = resolveInfraNetwork(osi, join(dataDir, view.subpath), ['updater'], { restricted: false });
+    if (network) view.network = network;
+  }
+  return view;
 }
 
 /** Human label for a release activation or rollback. */

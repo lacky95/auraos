@@ -1,0 +1,8 @@
+{
+  "name": "aura-image-pnpm",
+  "private": true,
+  "description": "The image's pnpm (D94-PNPM): installed by os/pnpm/install.sh with npm ci from package-lock.json, which pins every tarball's sha512.",
+  "dependencies": {
+    "pnpm": "12.18.0"
+  }
+}

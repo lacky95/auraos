@@ -16,11 +16,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import {
   SEVERITIES, addKeyDir, maturityOfVersion, compareSemver, emptyTrust, extendTrust, isSemver, parseArgs, readTreeKeys,
   resolveCommit, tagMessage, validateMeta, verifyMeta, verifyTag,
 } from '../../os/release-verify.mjs';
+import { isMainModule } from '../../os/main-module.mjs';
 
 export class CutRefused extends Error { constructor(code, message) { super(message); this.code = code; } }
 const refuse = (code, message) => { throw new CutRefused(code, message); };
@@ -128,4 +128,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();

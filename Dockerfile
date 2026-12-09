@@ -256,19 +256,25 @@ RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-
  && install -m 0755 /tmp/proot-src/src/proot /usr/local/bin/proot \
  && rm -rf /tmp/proot-src
 
-# pnpm, pinned (no @latest): corepack fetches it from registries.npm
-# (COREPACK_NPM_REGISTRY in the rendered env) with the build's credentials.
-# `pnpm --version` makes pnpm 12's launcher fetch its native binary now, through
-# the same config, instead of on the first boot.
+# pnpm, pinned (no @latest) by version AND sha512 (owner decision D94-PNPM,
+# option C): npm installs it from registries.npm (the build's npmrc: registry,
+# credentials, proxy, CA) with `npm ci --ignore-scripts` from os/pnpm's lock.
+# os/pnpm/install.mjs fails the build unless the lock, PNPM_INTEGRITY below and
+# the registry's packument agree, and npm checks every tarball against the lock.
+# Not corepack: it reads the registry's version document, which a Nexus npm
+# proxy answers with a wrong dist.tarball. yarn stays on corepack as before.
 ARG PNPM_VERSION=12.18.0
+ARG PNPM_INTEGRITY=sha512-nXiC1dyCFH7PxOBiqjSDTgrQKWcQoYN6ERWuASEn02txCeMhrBWYod0KZVl2gbHpmRfhLtDXSerpEYeUM2O+sw==
 RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
     --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
     --mount=type=secret,id=infra_proxy --mount=type=secret,id=infra_proxy_http --mount=type=secret,id=infra_mtls \
     --mount=type=tmpfs,target=/run/aura-build \
-    --mount=type=secret,id=infra_npm_basic --mount=type=secret,id=infra_npmrc \
+    --mount=type=secret,id=infra_npmrc \
+    --mount=type=bind,source=os/pnpm,target=/run/aura-pnpm \
     . /run/aura-infra/build-env.sh \
- && corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate \
- && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm --version
+ && corepack enable yarn \
+ && node /run/aura-pnpm/install.mjs "pnpm@${PNPM_VERSION}" "${PNPM_INTEGRITY}" \
+ && [ "$(pnpm --version)" = "${PNPM_VERSION}" ]
 
 WORKDIR /workspace
 
@@ -409,15 +415,13 @@ COPY os/toolchain-path.sh /etc/profile.d/aura-toolchain.sh
 # kernel Home Resolver as its user (D65, D70), never here as root.
 ENV HOME=/home/master
 
-# Corepack caches the pnpm binary under $HOME. The image already baked one
-# (`corepack prepare pnpm@${PNPM_VERSION} --activate` → /root/.cache/node/corepack);
-# moving HOME onto the volume orphaned it, so corepack tried to re-download
-# pnpm and BLOCKED on its interactive "Do you want to continue? [Y/n]" prompt
-# — compose gives this container a TTY, so nothing answered it and the OS
-# never finished booting. Pin COREPACK_HOME at the image's cache: the package
-# manager belongs to the IMAGE, only user/tool state belongs to the volume.
-# The prompt is disabled too, so a pnpm version bump downloads unattended
-# instead of hanging the boot again.
+# Corepack (yarn only since D94-PNPM; pnpm is os/pnpm's npm install, which
+# has no cache under $HOME) caches what it downloads under $HOME. Moving HOME
+# onto the volume once made corepack re-download and BLOCK on its interactive
+# "Do you want to continue? [Y/n]" prompt (compose gives this container a TTY),
+# so the OS never finished booting. Pin COREPACK_HOME at the image's cache and
+# disable the prompt: the package manager belongs to the IMAGE, only
+# user/tool state belongs to the volume.
 ENV COREPACK_HOME=/root/.cache/node/corepack
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
@@ -459,8 +463,9 @@ CMD ["sh", "/workspace/os/boot.sh"]
 # image's own copies of the dependency-free release modules, never a release's.
 FROM development AS release
 COPY os/release/layout.mjs os/release/lock.mjs os/release/durable.mjs os/release/activate.mjs /os/release/
-# activate.mjs (stream U: the one pointer writer; release-ctl.sh imports it) needs the verifier beside it.
-COPY os/release-verify.mjs /os/release-verify.mjs
+# activate.mjs (stream U: the one pointer writer; release-ctl.sh imports it) needs the verifier beside it,
+# and both the main-module check.
+COPY os/release-verify.mjs os/main-module.mjs /os/
 COPY os/release-entry.sh os/release-ctl.sh /os/
 RUN chmod 0755 /os/release-entry.sh /os/release-ctl.sh
 ENV NODE_ENV=production

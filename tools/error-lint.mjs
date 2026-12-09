@@ -29,6 +29,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../os/main-module.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const BASELINE_FILE = 'tools/error-baseline.json';
@@ -148,7 +149,7 @@ function main(argv) {
   return over.length ? 1 : 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch (e) { process.stderr.write(`error-lint: ${e.message}\n`); process.exitCode = 2; }
 }

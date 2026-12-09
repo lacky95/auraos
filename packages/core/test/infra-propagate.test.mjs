@@ -258,6 +258,54 @@ test('boot step 0 with a proxy (as os/boot.sh starts the shell): internal traffi
   assert.equal(out.external, '9', 'an external fetch goes to the configured proxy (127.0.0.1:9)');
 });
 
+const STEP0_CHILD = `
+import { spawnSync } from 'node:child_process';
+const { loadInfrastructure, infraNoProxyExtra } = await import(process.argv[1]);
+const before = infraNoProxyExtra();
+const st = loadInfrastructure({ dataDir: process.argv[2], noProxyExtra: ['aura-com.aura.registry'] });
+const extra = { before, after: infraNoProxyExtra() };
+const child = spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify([process.env.NO_PROXY, process.env.no_proxy]))'], { encoding: 'utf8' }).stdout.trim();
+console.log(JSON.stringify({ st, extra, own: [process.env.NO_PROXY, process.env.no_proxy], child: JSON.parse(child) }));
+`;
+
+test('boot step 0 noProxyExtra (IC-5, D94 §5.4): the kernel-known internal names reach its own env and every child\'s NO_PROXY', () => {
+  const d = renderedData('version: 1\nnetwork:\n  proxy:\n    http: http://127.0.0.1:9\n    https: http://127.0.0.1:9\n');
+  const env = Object.fromEntries(readFileSync(join(d.data, 'aura/infra/generated/current/env'), 'utf8').trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  assert.doesNotMatch(env.NO_PROXY, /aura-com\.aura\.registry/, 'the render itself cannot list a Docker name');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', STEP0_CHILD, join(ROOT, 'packages/core/dist/infra/kernel.js'), d.data], {
+    env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.st.state, 'ok');
+  assert.deepEqual(out.extra, { before: [], after: ['aura-com.aura.registry'] }, 'the spawn view reads the names step 0 was given');
+  for (const v of [...out.own, ...out.child]) {
+    assert.ok(v.split(',').includes('aura-com.aura.registry'), `NO_PROXY carries the local registry: ${v}`);
+    assert.ok(v.startsWith(env.NO_PROXY), 'the rendered list is kept, the extra appended');
+  }
+  // No config: nothing is added (the process stays as it is).
+  const none = spawnSync(process.execPath, ['--input-type=module', '-e', STEP0_CHILD, join(ROOT, 'packages/core/dist/infra/kernel.js'), tmp('aura-step0-x-')], { env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(none.status, 0, none.stderr);
+  const n = JSON.parse(none.stdout.trim().split('\n').pop());
+  assert.equal(n.st.state, 'none');
+  assert.deepEqual([...n.own, ...n.child], [null, null, null, null], 'no NO_PROXY anywhere');
+});
+
+test('infraSpawnView noProxyExtra: every workload view (app, PRoot, session, sidecar) carries the local registry; none without a config', async () => {
+  const d = renderedData();
+  const view = await infraSpawnView(d.data, { inherit: 'defaults' }, { noProxyExtra: ['aura-com.aura.registry'] });
+  for (const k of ['NO_PROXY', 'no_proxy']) assert.match(view.env[k], /aura-shell.*,aura-com\.aura\.registry$/);
+  const plain = await infraSpawnView(d.data, { inherit: 'defaults' });
+  assert.doesNotMatch(plain.env.NO_PROXY, /aura-com\.aura\.registry/);
+  assert.equal(await infraSpawnView(d.data, { inherit: 'none' }, { noProxyExtra: ['aura-com.aura.registry'] }), null, 'infra-inherit none: still nothing');
+  assert.equal(await infraSpawnView(tmp('aura-view-none-'), { inherit: 'defaults' }, { noProxyExtra: ['aura-com.aura.registry'] }), null, 'no config: still nothing');
+  assert.equal(view.env.HTTPS_PROXY, plain.env.HTTPS_PROXY, 'the proxy itself is unchanged');
+  // The defaults the kernel wires: LifecycleEngine's view and bootSystem's step 0 name the local registry.
+  const src = (f) => readFileSync(join(ROOT, 'packages/core/src', f), 'utf8');
+  assert.match(src('app-manager/LifecycleEngine.ts'), /infraSpawnView\(this\.dataDir, undefined, \{ noProxyExtra: infraNoProxyExtra\(\) \}\)/);
+  assert.match(src('system/bootstrap.ts'), /loadInfrastructure\(\{[\s\S]{0,300}noProxyExtra: \[LOCAL_REGISTRY_HOST\]/);
+});
+
 test('boot step 0: a proxy configured after the shell started is reported (restart required), never half-applied', () => {
   const d = renderedData('version: 1\nnetwork:\n  proxy:\n    https: http://127.0.0.1:9\n');
   const out = step0(d.data, {});
@@ -380,7 +428,7 @@ test('builder call site (IC-5): propagatedInfra = core releaseBuildInfra field f
   const SEC = await import(join(ROOT, 'os/infra/secrets.mjs'));
   const d = renderedData();
   const resolve = SEC.bootstrapResolver(d.creds);
-  const viaKernel = await releaseBuildInfra({ runId: 'twin', dataDir: d.data, resolve });
+  const viaKernel = await releaseBuildInfra({ runId: 'twin', dataDir: d.data, resolve, restricted: false });
   const job = tmp('aura-bjob-');
   const viaBuilder = await B.propagatedInfra({ dataRoot: d.data, jobDir: job, resolve });
   const k = viaKernel.inputs, b = viaBuilder.inputs;
@@ -502,4 +550,46 @@ test('D117 OD3: a failed-closed security policy takes infra-proxy from D94; a va
   assert.deepEqual([down.proxy, down.publicFallback], ['configured', 'deny']);
   const ok = await readInfraPolicy(() => ({ state: async () => ({ state: 'ok', policy: { 'infra-proxy': 'off' }, initialized: true }) }), configured);
   assert.equal(ok.proxy, 'off', 'a valid record: the owner\'s choice');
+});
+
+// ── IC-5: the app dependency builder (ContainerRunner.provisionApp) gets the same non-secret view ──
+import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
+import { deriveScope } from '../dist/runtimes/container/ownership.js';
+import { BASE_IMAGE } from '../dist/builds/BaseImage.js';
+const IC5_SYSTEM = '11111111-2222-4333-8444-555555555555';
+const builderRunner = (dataDir) => {
+  const runner = new ContainerRunner({ baseRootfs: '/nonexistent', toolchainDir: '/nonexistent', appsDir: '/nonexistent', dataDir, osApiBase: 'http://127.0.0.1:3000' });
+  Object.assign(runner, { appDataVolume: 'aura_aura-app-data', nodeModulesVolume: 'nm' });
+  runner.ownedBy = { systemId: () => IC5_SYSTEM, scope: () => deriveScope(IC5_SYSTEM) };
+  runner.baseImage = { whenReady: async () => {} };
+  return runner;
+};
+
+test('IC-5 builder: provisionAppArgs carries the render mount and the proxy env when configured, nothing without, never a credential', async () => {
+  const d = renderedData();
+  const runner = builderRunner(d.data);
+  const view = await infraSpawnView(d.data, { inherit: 'defaults' });
+  const plain = runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro');
+  assert.deepEqual(runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro', undefined, [], null), plain, 'no infra: today\'s argv');
+  assert.ok(!plain.some((a) => /\/etc\/aura\/infra|_PROXY=|_proxy=/.test(a)));
+  const argv = runner.provisionAppArgs('io.x.app', '/nonexistent', 'astro', undefined, [], view);
+  assert.ok(argv.includes(`type=volume,source=aura_aura-app-data,target=/etc/aura/infra,volume-subpath=${view.subpath},readonly`));
+  for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy', 'NO_PROXY', 'no_proxy']) assert.ok(argv.some((a) => a.startsWith(`${k}=`)), k);
+  assert.ok(argv.includes('HTTPS_PROXY=http://proxy.corp.example:3128'), 'the proxy without its credential');
+  assert.ok(argv.includes('NPM_CONFIG_USERCONFIG=/etc/aura/infra/npmrc'), 'pnpm 11+ reads the render npmrc only as its user config');
+  assert.ok(!argv.some((a) => a.startsWith('NPM_CONFIG_GLOBALCONFIG=')), 'npm refuses one file in both layers (lane 20261207-180709-vm6)');
+  assert.ok(view.env.NPM_CONFIG_GLOBALCONFIG, 'the apps\' view is unchanged');
+  assert.ok(!plain.some((a) => a.startsWith('NPM_CONFIG_')));
+  noCanary(argv.join(' '), 'the builder argv');
+  assert.ok(!argv.some((a) => /@proxy|\/run\/aura-infra-secret|_authToken|_auth=/.test(a)), 'no secret mount or credential env (O4)');
+  // The builder's own HOME and caches win over the render's env (later -e).
+  const at = (k) => argv.findLastIndex((a) => a.startsWith(`${k}=`));
+  assert.ok(at('HOME') > at('HTTPS_PROXY'));
+  assert.equal(argv.slice(argv.indexOf(BASE_IMAGE)).join(' '), plain.slice(plain.indexOf(BASE_IMAGE)).join(' '), 'same image and shell');
+});
+
+test('IC-5 builder: an unreadable render fails closed before anything runs (infra-not-propagated)', async () => {
+  const d = renderedData();
+  writeFileSync(join(d.data, 'aura/infra/generated/current/manifest.json'), '{');
+  await assert.rejects(builderRunner(d.data).provisionApp('io.x.app', '/nonexistent', 'astro'), (e) => e.code === 'infra-not-propagated');
 });

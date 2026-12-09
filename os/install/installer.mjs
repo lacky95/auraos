@@ -31,15 +31,16 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   InfraConfigError, computeNoProxy, endpointsOf, parseInfraConfig, rewriteImage, rewriteUrl, toYaml, clientCertFor,
+  networkFor, networkView, resolveNetwork,
 } from '../infra/config.mjs';
 import { INFRA_ROOT, oci, proxy, renderInfra, trust } from '../infra/adapters/index.mjs';
 import { renderTree, writeTree } from '../infra/render.mjs';
 import { CredentialError, bootstrapName, checkConfigCredentials, knownSecretValues, readBootstrapCredential, redactSecrets, renderBuildSecrets } from '../infra/secrets.mjs';
 import { importSeedIfAbsent, infraDir, readStore, stageConfig, writeSeed } from '../infra/store.mjs';
 import { ReleaseVerifyError, gitTreeOfDir, main as verifierMain, parseArgs, selectRelease, emptyTrust, trustFrom } from '../release-verify.mjs';
+import { isMainModule } from '../main-module.mjs';
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 const fail = (s) => process.stderr.write(`${s}\n`);
@@ -62,19 +63,23 @@ export const proxyEnv = (cfg) => proxy.render(cfg, { noProxyExtra: [] }).env ?? 
 const readText = (f) => (f && existsSync(f) ? readFileSync(f, 'utf8') : null);
 
 /**
- * The shell container's compose DNS keys. O11: the host (Docker's) resolver is
- * the default, so `host`/`default` set nothing; servers and search domains
- * only when configured.
+ * The shell container's compose keys for its name resolution (D94-DNS-1: the `shell` share of the shared
+ * contract, os/infra/config.mjs). O11: the host (Docker's) resolver is the default, so `host`/`default`
+ * set nothing; servers, search domains and host mappings only when configured.
  */
 function dnsOf(cfg) {
+  const { apply } = networkFor(networkView(cfg), 'shell');
   const out = {};
-  const dns = cfg.network?.dns;
-  if (Array.isArray(dns)) out.dns = dns;
-  else if (dns && typeof dns === 'object') {
-    if (dns.servers) out.dns = dns.servers;
-    if (dns.search) out.dns_search = dns.search;
-  }
+  if (apply.servers.length) out.dns = apply.servers;
+  if (apply.search.length) out.dns_search = apply.search;
+  if (apply.hosts.length) out.extra_hosts = apply.hosts.map((h) => `${h.name}:${h.ip}`);
   return out;
+}
+
+/** The compose image builds' host mappings (BuildKit RUN steps: `build.extra_hosts`; servers are the daemon's). */
+function buildHostsOf(cfg) {
+  const { apply } = networkFor(networkView(cfg), 'release-image');
+  return apply.hosts.length ? { extra_hosts: apply.hosts.map((h) => `${h.name}:${h.ip}`) } : {};
 }
 
 /**
@@ -89,6 +94,7 @@ export function renderInfraOverride(cfg, { publicDir, hasCorporateCa }) {
   const args = oci.buildArgs(cfg);
   if (Object.keys(args).length) build.args = args;
   build.additional_contexts = { 'aura-infra-public': publicDir };
+  Object.assign(build, buildHostsOf(cfg));
   const os = { build: { ...build } };
   const runtimeEnv = { ...env };
   if (hasCorporateCa) runtimeEnv.NODE_EXTRA_CA_CERTS = '/etc/aura/infra-install/corporate-ca.pem';
@@ -172,6 +178,9 @@ function cmdNetConfig(a) {
     if (!git.includes('[http]')) git.push('[http]');
     git.push(`\tproxy = ${gitProxy}`);
     curl.push(`noproxy = "${computeNoProxy(cfg)}"`);
+    // git honours the same list through NO_PROXY (git hands it to libcurl as CURLOPT_NOPROXY, the option curl's
+    // `noproxy` sets): install.sh's git_net exports it, so a noProxy host goes direct for git as for the probes.
+    writeFileSync(join(out, 'noproxy'), `${computeNoProxy(cfg)}\n`, { mode: 0o644 });
   }
   for (const [from, to] of Object.entries(cfg.registries?.git?.rewrites ?? {})) git.push(`[url "${to}"]`, `\tinsteadOf = ${from}`);
   const gitSecret = renderBuildSecrets({ registries: { git: cfg.registries?.git } }, a['credentials-dir']).infra_git;
@@ -396,6 +405,9 @@ export function buildInputs({ stateDir, config }) {
   if (!config) return out;
   const staged = stageConfig(config);
   out.digest = staged.digest;
+  // D94-DNS-1: the build's name resolution (restricted from the config's own policy seed: install time, before D64).
+  const network = resolveNetwork(networkView(staged.config), ['release-image', 'release-deps'], { restricted: staged.config.policy?.publicFallback === 'deny' });
+  if (network) out.network = network;
   out.buildArgs = proxyEnv(staged.config);
   out.env = proxyEnv(staged.config);
   const secDir = join(S, 'rendered', 'secrets');
@@ -572,4 +584,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();

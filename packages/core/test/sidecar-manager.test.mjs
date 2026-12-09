@@ -150,6 +150,7 @@ function fixture(t, opts = {}) {
       logicalPath: '/home/aura', uid: 200001, gid: 200001, mode: 0o700,
     } : null),
     ...(opts.pullCredential ? { pullCredential: opts.pullCredential } : {}),
+    ...(opts.infraView ? { infraView: opts.infraView } : {}),
   });
   return { mgr, tokens, mountCalls, dataDir, perms };
 }
@@ -836,4 +837,21 @@ test('L5: no secret, Context value or token on any docker command line (create, 
   }
   assert.deepEqual(d.calls.filter((a) => a[1] === '--env-file').map((a) => a[0]).sort(), ['create', 'exec', 'run'], 'create, seed and exec each use an env file');
   for (const a of d.calls.filter((x) => x[1] === '--env-file')) assert.ok(!existsSync(a[2]), 'the env file is removed after the call');
+});
+
+test('D94 fail closed: an unreadable infrastructure render refuses the sidecar spawn (D105 code + fix), nothing is created', async (t) => {
+  const d = fakeDocker(t);
+  const broken = Object.assign(new Error('the rendered infrastructure config (sha256:ab) is tampered'), { code: 'infra-not-propagated' });
+  const { mgr } = fixture(t, { infraView: async () => { throw broken; } });
+  await assert.rejects(mgr.spawn(INST, { template: 'box' }, { instanceId: INST }), (e) => e.code === 'infra-not-propagated'
+    && e.status === 503 && /sidecar 'box' of io\.test\.app not started/.test(e.message) && /tampered/.test(e.message)
+    && e.body?.error === 'infra-not-propagated' && /aura admin infra doctor/.test(e.body?.hint));
+  assert.equal(d.containers.has(`${SC}${INST}--box`), false, 'no sidecar without its infrastructure defaults');
+  // A refusal that names its own code and fix (a DNS share the runtime can't take) keeps them.
+  const dns = Object.assign(new Error('m'), { code: 'infra-network-unsupported', fix: 'drop network.hosts' });
+  const { mgr: m2 } = fixture(t, { infraView: async () => { throw dns; } });
+  await assert.rejects(m2.spawn(INST, { template: 'box' }, { instanceId: INST }), (e) => e.code === 'infra-network-unsupported' && e.body.hint === 'drop network.hosts');
+  // No config (null): the spawn goes ahead exactly as before.
+  const { mgr: m3 } = fixture(t, { infraView: async () => null });
+  assert.equal((await m3.spawn(INST, { template: 'box' }, { instanceId: INST })).created, true);
 });

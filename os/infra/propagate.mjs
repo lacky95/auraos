@@ -6,9 +6,12 @@
 // packages/core/test/infra-propagate.test.mjs runs both on the same data roots.
 //
 //   renderDigest(dataDir)               `sha256:<hex>` of generated/current, or null without a config
+//   infraDigest(dataDir)                THE infraDigest (config.mjs configDigest) of the stored config, or null
 //   infraExecEnv(consumer, { dataDir }) the non-secret env for a child process of that consumer
 //   buildSecrets({ jobDir, dataDir, resolve | credentialsDir })
 //                                       the secret files of one build (0400); dispose() removes them
+//   resolveInfraNetwork(renderedDir, consumers, { restricted })
+//                                       D94-DNS-1: the name resolution per consumer (config.mjs resolveNetwork)
 //
 // No rendered config: exactly today's behaviour (an empty env, no secrets: D94
 // acceptance 6). A rendered dir that can't be read is refused
@@ -17,8 +20,8 @@
 // bootstrap credentials dir of an install.
 import { chmodSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { refsOf } from './config.mjs';
-import { BUILD_SECRET_IDS } from './adapters/index.mjs';
+import { readNetworkView, refsOf, resolveNetwork } from './config.mjs';
+import { BUILD_SECRET_IDS, INFRA_ROOT, isEmptyRender, renderInfra } from './adapters/index.mjs';
 import { bootstrapResolver, renderBuildSecrets } from './secrets.mjs';
 import { infraDir, readStore } from './store.mjs';
 
@@ -41,6 +44,30 @@ export function renderDigest(dataDir) {
   } catch {
     return null;
   }
+}
+
+/** Stands in for the system roots when only asking whether a config renders anything (never written). */
+const PROBE_BUNDLE = '# probe\n';
+
+/**
+ * THE infraDigest (D94, owner decision 2026-12-08 option (a); the contract is config.mjs
+ * configDigest): the canonical digest of the STORED config, what a build records in release.json
+ * and what activation compares a release's binding with. Null without a config. A stored config
+ * that can't be read, or that renders something but was never rendered (no `generated/current`,
+ * the IC-5 failure), is refused (`infra-not-propagated`): a build without its inputs never records
+ * the config's digest.
+ */
+export function infraDigest(dataDir) {
+  const root = dataRootOf(dataDir);
+  let store;
+  try { store = readStore(infraDir(root)); } catch (e) {
+    throw new InfraPropagationError(`the stored infrastructure config can't be read: ${e.message}`);
+  }
+  if (!store) return null;
+  if (renderDigest(root) === null && !isEmptyRender(renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: PROBE_BUNDLE }))) {
+    throw new InfraPropagationError('the stored infrastructure config is not rendered (no aura/infra/generated/current): apply it first (aura admin infra apply)');
+  }
+  return store.digest;
 }
 
 /** The rendered manifest, or null without a config; throws `infra-not-propagated` when unreadable. */
@@ -92,4 +119,21 @@ export async function buildSecrets(opts) {
     secrets[id] = f;
   }
   return { secrets, dispose: async () => { rmSync(dir, { recursive: true, force: true }); } };
+}
+
+/** D94-DNS-1, = core infra/propagate.ts resolveInfraNetwork: a rendered dir's `network.json` resolved per consumer. */
+export function resolveInfraNetwork(renderedDir, consumers, opts = {}) {
+  const f = renderedDir ? join(renderedDir, 'network.json') : null;
+  let view = null;
+  let text = null;
+  try { text = f ? readFileSync(f, 'utf8') : null; } catch (e) { if (e.code !== 'ENOENT') throw new InfraPropagationError(`the rendered name resolution (${f}) can't be read: ${e.message}`); }
+  if (text !== null) {
+    try { view = readNetworkView(text); } catch (e) { throw new InfraPropagationError(`the rendered name resolution (${f}) can't be read: ${e.message}`); }
+  }
+  return resolveNetwork(view, consumers, opts);
+}
+
+/** The config's `policy:` seed (install time, before the kernel moves it to D64), or null. */
+export function storedPolicySeed(dataDir) {
+  try { return readStore(infraDir(dataRootOf(dataDir)))?.config?.policy ?? null; } catch { return null; }
 }
