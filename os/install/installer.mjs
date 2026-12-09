@@ -178,6 +178,9 @@ function cmdNetConfig(a) {
     if (!git.includes('[http]')) git.push('[http]');
     git.push(`\tproxy = ${gitProxy}`);
     curl.push(`noproxy = "${computeNoProxy(cfg)}"`);
+    // git honours the same list through NO_PROXY (git hands it to libcurl as CURLOPT_NOPROXY, the option curl's
+    // `noproxy` sets): install.sh's git_net exports it, so a noProxy host goes direct for git as for the probes.
+    writeFileSync(join(out, 'noproxy'), `${computeNoProxy(cfg)}\n`, { mode: 0o644 });
   }
   for (const [from, to] of Object.entries(cfg.registries?.git?.rewrites ?? {})) git.push(`[url "${to}"]`, `\tinsteadOf = ${from}`);
   const gitSecret = renderBuildSecrets({ registries: { git: cfg.registries?.git } }, a['credentials-dir']).infra_git;
