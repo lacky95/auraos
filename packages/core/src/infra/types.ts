@@ -38,6 +38,8 @@ export interface InfraConfig {
   network?: {
     proxy?: { http?: string; https?: string; noProxy?: string[]; credential?: InfraRef };
     dns?: 'host' | 'default' | string[] | { servers?: string[]; search?: string[] };
+    /** D94-DNS-1: corporate host mappings, name → IP. */
+    hosts?: Record<string, string>;
   };
   trust?: {
     caCertificates?: Array<{ name: string; file: string }>;
@@ -123,6 +125,40 @@ export interface InfraSpawnView {
   subpath: string;
   /** The non-secret env (proxy without credentials, NO_PROXY, CA and config pointers). */
   env: Record<string, string>;
+  /** D94-DNS-1: the resolved name resolution per runtime consumer; absent when the config sets none (runtime-native resolver). */
+  network?: InfraNetworkResolution;
+}
+
+// ── name resolution (D94-DNS-1: os/infra/config.mjs networkView/networkFor/checkResolver) ──
+
+/** The config's name resolution, runtime-neutral (`network.json` of the render). Empty lists: the runtime-native resolver. */
+export interface InfraNetworkView {
+  v: 1;
+  servers: string[];
+  search: string[];
+  hosts: Array<{ name: string; ip: string }>;
+}
+
+/** Who resolves names on behalf of the system; each has its own capabilities (config.mjs NETWORK_CAPABILITIES). */
+export type InfraNetworkConsumer =
+  | 'shell' | 'updater' | 'release-image' | 'release-deps' | 'app-builder' | 'app' | 'sidecar' | 'proot';
+
+/** A refused network setting, D105 shape: the start fails with it instead of resolving elsewhere. */
+export interface InfraNetworkRefusal { code: string; message: string; fix: string }
+
+/** One consumer's share: what its adapter sets (`apply`) and what must already hold where it resolves (`verify`). */
+export interface InfraNetworkShare {
+  apply: { servers: string[]; search: string[]; hosts: Array<{ name: string; ip: string }> };
+  verify: { servers: string[]; search: string[]; hosts: Array<{ name: string; ip: string }> };
+  /** Set when the consumer can not take the config (unsupported, or its resolver does not match): fail closed. */
+  refused?: InfraNetworkRefusal;
+}
+
+export interface InfraNetworkResolution {
+  view: InfraNetworkView;
+  /** D64 infra-public-fallback=deny: Docker's public fallback resolver is refused, never used silently. */
+  restricted: boolean;
+  shares: Partial<Record<InfraNetworkConsumer, InfraNetworkShare>>;
 }
 
 /** Who an environment is for: each consumer gets the non-secret layer; secrets only per operation. */
@@ -131,6 +167,7 @@ export type InfraConsumer =
 
 /** The D94 inputs of a release build (os/release/builder.mjs `infraInputs`, the `--infra FILE` JSON). */
 export interface BuildInfraInputs {
+  /** THE infraDigest (os/infra/config.mjs configDigest): the stored config's, refs normalised; never the render digest. */
   digest: string | null;
   buildArgs: Record<string, string>;
   env: Record<string, string>;
@@ -139,6 +176,8 @@ export interface BuildInfraInputs {
   publicContext: string | null;
   caBundle: string | null;
   gitConfig: string | null;
+  /** D94-DNS-1: the build's name resolution (shares for updater, release-image, release-deps); null without one. */
+  network?: InfraNetworkResolution | null;
 }
 
 /** Secret files rendered for one build; `dispose()` removes them (in a `finally`). */

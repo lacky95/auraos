@@ -13,7 +13,7 @@ import type { AppManifest } from '../types/manifest.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { infraImageRef } from '../infra/index.js';
-import { sidecarInfraEnv } from '../runtimes/index.js';
+import { networkShare, sidecarInfraEnv } from '../runtimes/index.js';
 import { listToolchainBinaries, provisionAllowlist, readAliasMap, readSidecarMap, toolchainMirrorBin } from '../builds/index.js';
 import { SIDECAR_TOOL_RE, effectiveSidecarTools } from '../builds/index.js';
 import { privateHomeSidecarRefusal } from './privateHomeNetwork.js';
@@ -240,6 +240,26 @@ export class ImageAuthError extends SpecError {
   }
 }
 
+/**
+ * D94 / D105: a sidecar spawn whose infrastructure defaults (the rendered config: proxy, CA, OCI
+ * mirror, name resolution) can't be read is refused, never started without them (fail closed, as an
+ * app start is). The cause's code is kept when it names one (`infra-not-propagated`, a DNS refusal).
+ */
+export class SidecarInfraError extends SpecError {
+  readonly code: string;
+  constructor(appId: string, sidecar: string, err: unknown) {
+    const e = err as { code?: unknown; message?: unknown; fix?: unknown } | null;
+    const code = typeof e?.code === 'string' && e.code.startsWith('infra-') ? e.code : 'infra-not-propagated';
+    const hint = typeof e?.fix === 'string' && e.fix
+      ? e.fix
+      : 'run `aura admin infra doctor`; re-apply the config with `aura admin infra apply`, then spawn the sidecar again';
+    const why = typeof e?.message === 'string' ? e.message : String(err);
+    super(503, `sidecar '${sidecar}' of ${appId} not started: its infrastructure defaults can't be read (${why})`, { error: code, category: 'unavailable', hint });
+    this.name = 'SidecarInfraError';
+    this.code = code;
+  }
+}
+
 export class SidecarManager {
   /** consumerKey → what fan-out (and tool refresh) needs about each live OS sidecar. */
   private live = new Map<string, { instanceId: string; name: string; mounts: SidecarMountsView; template?: string; ownTools?: boolean }>();
@@ -399,11 +419,25 @@ export class SidecarManager {
     }
     // D94 IC-5: the parent's infrastructure defaults (a foreign image gets the proxy env only, and
     // its image through the configured OCI mirror); none without a config. Part of the spec hash,
-    // so a config change recreates the sidecar at its next spawn.
-    const infra = await this.opts.infraView?.().catch(() => null) ?? null;
+    // so a config change recreates the sidecar at its next spawn. An unreadable render refuses the
+    // spawn (fail closed, as an app start does), never a sidecar without the configured proxy/CA/DNS.
+    let infra: InfraSpawnView | null = null;
+    try {
+      infra = await this.opts.infraView?.() ?? null;
+    } catch (err) {
+      throw new SidecarInfraError(inst.appId, spec.name, err);
+    }
     if (infra) {
       spec.env = { ...sidecarInfraEnv(infra, (manifest.services ?? []).map((s) => this.hostOf(instanceId, s.name))), ...spec.env };
       spec.image = infraImageRef(spec.image);
+      // D94-DNS-1: the config's name resolution (the sidecar's share; a refusal fails the spawn). A server list
+      // the template itself sets stays its own; search domains and host mappings are added.
+      const net = networkShare(infra, 'sidecar');
+      if (net) {
+        if (!spec.dns.length && net.apply.servers.length) spec.dns = [...net.apply.servers];
+        if (net.apply.search.length) spec.dnsSearch = [...net.apply.search];
+        if (net.apply.hosts.length) spec.extraHosts = net.apply.hosts.map((h: { name: string; ip: string }) => `${h.name}:${h.ip}`);
+      }
     }
     const hash = specHash(spec);
     const container = this.wl().ref(instanceId, spec.name);

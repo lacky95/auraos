@@ -29,6 +29,10 @@ export function osInfraDir(): string | null {
 }
 
 let loaded: Promise<OsInfra> | null = null;
+let resolved: OsInfra | null = null;
+
+/** The os/infra modules when already loaded (sync callers: the updater's argv), else null. */
+export function loadedOsInfra(): OsInfra | null { return resolved; }
 
 /** The os/infra modules (loaded once per module copy). Throws `infra-unavailable` when the tree has none. */
 export function loadOsInfra(): Promise<OsInfra> {
@@ -39,7 +43,8 @@ export function loadOsInfra(): Promise<OsInfra> {
     const [config, store, render, secrets, adapters] = await Promise.all(
       ['config.mjs', 'store.mjs', 'render.mjs', 'secrets.mjs', 'adapters/index.mjs'].map(imp),
     );
-    return { config, store, render, secrets, adapters };
+    resolved = { config, store, render, secrets, adapters };
+    return resolved;
   })();
   loaded.catch(() => { loaded = null; });
   return loaded;

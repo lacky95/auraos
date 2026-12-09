@@ -4,4 +4,5 @@
 export { DEFAULT_ENDPOINTS, infraEndpoints } from './endpoints.js';
 export { infraImageRef } from './images.js';
 export { artifactUrl, infraSpawnView, readInfraPolicy, refusePublic } from './policy.js';
-export { infraExecEnv, readInfraManifest, renderDigest, renderedSubpath } from './propagate.js';
+export { InfraPropagationError, infraExecEnv, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from './propagate.js';
+export { loadedOsInfra, loadOsInfra } from './osInfra.js';

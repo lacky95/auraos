@@ -252,6 +252,8 @@ export async function sidecarCreateArgs(
     '--label', `aura.sidecar.owner=${req.owner ?? '-'}`,
     '--label', `aura.sidecar.spec=${req.record}`,
     ...spec.dns.flatMap((d) => ['--dns', d]),
+    ...(spec.dnsSearch ?? []).flatMap((d) => ['--dns-search', d]),
+    ...(spec.extraHosts ?? []).flatMap((h) => ['--add-host', h]),
     ...spec.publish.flatMap((p) => ['-p', `${p.host}:${p.container}`]),
     ...volumeArgs(spec),
     // inheritHome: the app's own App Home (spawn/homeArgs.ts): the sidecar doesn't exceed its app.

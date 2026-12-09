@@ -36,6 +36,7 @@ network:
     noProxy: [".corp.example", "10.0.0.0/8"]        # AuraOS's internal names are added for you
     credential: { ref: "bootstrap:proxy" }         # Basic auth, by reference only
   dns: host                                        # host (default) | [10.1.1.1] | { servers, search }
+  hosts: { "nexus.corp.example": "10.1.2.3" }      # host mappings, for names no resolver serves
 trust:
   caCertificates:
     - { name: corp-root, file: ./certs/corp-root.pem }
@@ -93,6 +94,100 @@ over the system gitconfig, a venv's `pip.conf` over the system one.
 
 **Credentials never reach an app** in the alpha (security option `infra-credential-grants` is
 reserved for the beta). An app behind an authenticating proxy has no proxy access until then.
+
+### The config digest (infraDigest)
+
+Every release records the infrastructure config it was built with as one digest, `infraDigest`
+in `release.json`. The same function computes it everywhere: `install.sh --config`, the release
+builder, updates, `aura admin infra show` ("config …") and the activation approval.
+
+- **It covers the configuration:** every field (endpoints, proxies, mirrors, no-proxy lists,
+  policies, which credential reference serves which use) and the bytes of the CA and client
+  certificates the config imports.
+- **One normalisation only:** a credential reference `bootstrap:<name>` counts the same as
+  `system:INFRA_<NAME>`, the reference the first boot imports it as. Two different bootstrap names
+  that would import as the same key are refused.
+- **It does not cover the render:** the CA bundle merged with the system's public roots, the
+  internal no-proxy names or the adapter files. Credential values are never part of it.
+
+A release activates only when its `infraDigest` is the digest of the stored config. After
+`aura admin infra apply`, a release built with the old config is refused
+(`infra-config-changed`); build it again. An unreadable stored config also refuses
+(`infra-config-unreadable`).
+
+The render keeps its own checks: `generated/<digest>` names its content and a changed file is
+caught. The CA files are checked when the config is staged, and
+release verification (signature, tree digest) is unchanged.
+
+## Name resolution (DNS and host mappings)
+
+**Alpha status:** in the alpha (D94-DNS-1). The forms below are stable; per-runtime
+capabilities may grow in the beta.
+
+`network.dns` sets the DNS servers and search domains, `network.hosts` maps names to IP addresses:
+
+```yaml
+network:
+  dns: { servers: ["10.1.1.1", "10.1.1.2"], search: ["corp.example"] }   # or: dns: ["10.1.1.1"]
+  hosts:
+    nexus.corp.example: 10.1.2.3
+    git.corp.example: 10.1.2.4
+```
+
+- **No setting is the default.** `dns: host` (or no `dns`) keeps the host's resolver, as Docker
+  passes it on, and no host mapping is added: everything resolves exactly as on a default install.
+- **Public DNS only when you name it.** AuraOS never adds a public resolver. Under
+  `infra-public-fallback=deny` it also refuses Docker's own fallback (Docker uses `8.8.8.8` and
+  `8.8.4.4` when the host has no usable resolver) and a missing resolver, instead of using them.
+- **Host mappings can't redirect AuraOS's own names:** `localhost`, `*.localhost` and `aura-*`
+  are refused.
+- Both fields are part of the [config digest](#the-config-digest-infradigest): changing them means
+  rebuilding a release before it can be activated.
+
+### Who gets what
+
+The config is resolved once into one view (the render's `network.json`). Each consumer takes
+its share according to what its runtime can do:
+
+| Consumer | DNS servers and search domains | Host mappings |
+|---|---|---|
+| The shell (compose) | `dns`, `dns_search` in the install's compose override | `extra_hosts` |
+| Apps, OS sidecars, the app dependency builder, the updater container | `--dns`, `--dns-search` (Docker's embedded DNS keeps the internal names) | `--add-host` |
+| The release builder's dependency step | `--dns`, `--dns-search` | `--add-host` |
+| Image builds (release builder, `install.sh`) | **The Docker daemon's.** BuildKit has no per-build DNS, so the builder checks the daemon's resolver before the first image build and refuses when it lacks the configured servers or search domains | `--add-host` (compose: `build.extra_hosts`) |
+| PRoot apps | The shell's resolver (they share its network) | The shell's hosts file, bound in; the start is refused if the shell doesn't have the mappings |
+
+A sidecar template that sets its own `dns` keeps it. With `infra-inherit=none`, apps get no
+servers or mappings either, like the rest of the defaults.
+
+### Errors
+
+Each refusal names its code and the fix:
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `infra-dns-not-applied` | Image builds: the daemon's resolver lacks a configured server or search domain. PRoot: the shell doesn't use them. | Image builds: set the same `dns`/`dns-search` in `/etc/docker/daemon.json`, or give the host that resolver, then restart dockerd (the daemon is the operator's). PRoot: `aura restart os`. |
+| `infra-hosts-not-applied` | The shell's hosts file lacks a configured mapping (PRoot). | `aura restart os` (after `install.sh --config` re-rendered the override). |
+| `infra-dns-public-fallback` | Restricted profile, no `network.dns`: the daemon would resolve through Docker's public fallback. | Configure `network.dns`, or give the host a resolver. |
+| `infra-dns-no-resolver` | Restricted profile: the daemon has no resolver at all. | The same. |
+| `infra-dns-unverifiable` | The daemon's resolver could not be read, so the image build is not run on an unknown resolver. | Check Docker; `docker run --rm --network bridge <image> cat /etc/resolv.conf` must work. |
+| `infra-network-unsupported` | A runtime can't take a configured setting. | Remove the setting or use a runtime that supports it. |
+| `infra-policy-unavailable` | An update's release build: the `infra-public-fallback` option could not be read, so whether the build may use Docker's fallback is unknown. The build is refused, never guessed. | Check the kernel and Valkey (`aura status`, `aura admin infra doctor`), then start the update again. |
+| `infra-not-propagated` | A start (app, OS sidecar) whose rendered config can't be read. It is refused rather than started without the proxy, CA or name resolution. | `aura admin infra doctor`; re-apply with `aura admin infra apply`. |
+
+### Limitations (alpha)
+
+- The **shell's** DNS and mappings come from the compose override that `install.sh --config`
+  writes. `aura admin infra apply` updates apps, builders and the updater at their next start,
+  but not the running shell. For the shell, re-run `install.sh --config` and restart.
+- **Image builds** can't take DNS servers per build. They resolve through the Docker daemon,
+  which AuraOS checks but never changes.
+- **The restricted-profile check of Docker's fallback** runs for image builds, and for PRoot when
+  the shell's resolver is visible. Containers on AuraOS's network resolve through Docker's
+  embedded DNS, which forwards to the host's resolver. Give a restricted host a resolver, or
+  configure `network.dns`.
+- **A build started without the kernel** (the builder's own propagation, not `install.sh` or an
+  update) knows the restricted profile only from the config's `policy:` seed.
 
 ## Security options
 
