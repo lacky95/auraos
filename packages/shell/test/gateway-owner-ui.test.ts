@@ -118,6 +118,21 @@ test('owner through system Settings: owner routes are allowed, and the audit nam
   });
 });
 
+// Docs audit (R4): Settings → Scopes saves a scope's git repo with
+// PUT /api/scopes/[id]/git-repo, which has no `routes` row: the `scopes` group
+// baseline (owner) decides it. Held in `enforce`, the mode the audit asked about.
+test('Settings → Scopes sets a git repo in enforce; an ordinary app is refused', async () => {
+  const strict = (c: ReturnType<typeof apiCtx>) =>
+    enforceGateway(c, { mgr, decide, ownerServices, audit: async () => {}, mode: () => 'enforce' });
+  for (const id of ['global', 'user']) {
+    const path = `/api/scopes/${id}/git-repo`;
+    const route = '/api/scopes/[id]/git-repo';
+    assert.equal(await strict(apiCtx(settings, 'PUT', path, route, { params: { id } })), null, path);
+    assert.equal((await strict(apiCtx(notes, 'PUT', path, route, { params: { id } })))?.status, 403, path);
+    assert.equal((await strict(apiCtx(settings, 'PUT', path, route, { params: { id }, owner: null })))?.status, 403, path);
+  }
+});
+
 test('the owner-action audit is written after the route, with its final status', async () => {
   audits.length = 0;
   const [method, path, route] = OWNER_ROUTES[1]!;
