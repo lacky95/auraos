@@ -26,6 +26,7 @@ import {
   type ResolvedSidecarSpec, type SidecarSetupValues, type SidecarSpawnRequest,
 } from './sidecar-spec.js';
 import { isEnvValueRef } from '../types/setupManifest.js';
+import { handOverSidecarVolumes, volumeOwnerRecordDir, volumeOwnerTarget } from './sidecarVolumeOwner.js';
 
 /**
  * OS-managed sidecars: the official way for an app to run a foreign image
@@ -517,6 +518,14 @@ export class SidecarManager {
       }
       const permissions = this.opts.registry.getById(inst.appId)?.permissions;
       const parentIdentity = this.opts.instance(instanceId)?.identity;
+      // D19 (owner, D57): a home sidecar's own volume subdirectories go to the identity it runs as (guarded, fail
+      // closed: sidecarVolumeOwner.ts), after every home check above. No capability, mount option or privilege changes.
+      try { this.handOverVolumes(inst.appId, spec, appDataSubpath, rt.dataDir, parentIdentity); }
+      catch (err) {
+        if (token) this.opts.tokens.forget(instanceId, spec.name);
+        undoTools();
+        throw err;
+      }
       // A refused create (B12b: the runtime's identity checks) leaves no token or tool grant behind.
       const id = await this.wl().create({
         instanceId, appId: inst.appId, spec, record: JSON.stringify(record), ...(record.owner ? { owner: record.owner } : {}),
@@ -1000,6 +1009,24 @@ export class SidecarManager {
     }
     if (!(await this.opts.ownerEnvironment?.(instanceId, spec.template).catch(() => false))) {
       refuse(`sidecar ${spec.name}: template ${spec.template} holds no home.private.sidecar:${spec.template} grant, so it gets no home; not created`, 'requirement-unauthorized');
+    }
+  }
+
+  /**
+   * D19: a home sidecar's own volumes go to the kernel identity it runs as (`handOverSidecarVolumes`). A sidecar
+   * without a home keeps its image user and its volumes as they are (G-B, Beta); a root identity: unchanged.
+   */
+  private handOverVolumes(appId: string, spec: ResolvedSidecarSpec, appDataSubpath: string, dataDir: string, identity: SpawnIdentity | undefined): void {
+    if (!spec.inheritHome || !spec.volumes.some((v) => v.subpath)) return;
+    const target = volumeOwnerTarget(identity ?? null);
+    if (!target) return;
+    const r = handOverSidecarVolumes({
+      dataDir, appDataSubpath, appId, template: spec.template, volumes: spec.volumes, target, recordDir: volumeOwnerRecordDir(dataDir),
+    });
+    for (const v of r.volumes) {
+      if (v.unchanged) continue;
+      console.log(`[SidecarManager] ${appId} ${spec.name}: volume ${v.name} handed to uid ${target.uid} (${v.changed} entries from uid ${v.from.join(',')})`
+        + (v.skipped.length ? `; left as they are: ${v.skipped.slice(0, 5).join('; ')}${v.skipped.length > 5 ? ` (+${v.skipped.length - 5})` : ''}` : ''));
     }
   }
 
