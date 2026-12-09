@@ -1692,7 +1692,11 @@ mounts_gate() {
     "safe "*) ;;
     *) step mounts failed "$dev"; HEALTH_REASON="Developer mounts left (kernel: $dev)"; return 1 ;;
   esac
-  left=$(rt_containers_binding "$WS")
+  if ! left=$(rt_containers_binding "$WS" 2>>"$LOGFILE"); then
+    step mounts failed "the container runtime could not list the running containers"
+    HEALTH_REASON="Developer mounts unverified: the running containers could not be listed (container runtime refused; see the job log)"
+    return 1
+  fi
   if [ -n "$left" ]; then
     step mounts failed "still binding the checkout: $left"
     HEALTH_REASON="Developer mounts left: $left still bind the checkout $WS (restart them through the lifecycle: aura restart inst <id>)"
