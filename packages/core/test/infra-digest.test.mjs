@@ -241,7 +241,8 @@ test('the image\'s host-recovery copy of activate.mjs (Dockerfile: /os/release/ 
   const root = tmp('aura-idg-img-');
   mkdirSync(join(root, 'os/release'), { recursive: true });
   for (const f of files) writeFileSync(join(root, f), readFileSync(join(ROOT, f)));
-  writeFileSync(join(root, 'os/release-verify.mjs'), readFileSync(join(ROOT, 'os/release-verify.mjs')));
+  // the Dockerfile's `COPY os/release-verify.mjs os/main-module.mjs /os/` (activate.mjs and release-verify.mjs import main-module.mjs)
+  for (const f of ['os/release-verify.mjs', 'os/main-module.mjs']) writeFileSync(join(root, f), readFileSync(join(ROOT, f)));
   const m = await import(join(root, 'os/release/activate.mjs'));
   assert.equal(typeof m.activationSecurity, 'function');
   assert.equal(m.infraCheck(tmp('aura-idg-img-d-'), { id: 'x', infraDigest: null }).code, 'infra-config-unreadable');
