@@ -7,6 +7,7 @@ export {
   IDMAP_HELPER_PATH, type ContainerMountBackend, type ContainerPortBackend, type ContainerSidecarBackend,
   type FacilityProbe, type SidecarRuntimeFacts,
 } from './container/backends.js';
+export { containerHolderShellOps } from './container/holderOps.js';
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
 export {
