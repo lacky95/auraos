@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ROOT, V, commitAll, git, makeRepo, release, throwawayKey, tmp, write } from './release-fixtures.mjs';
 import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
 import { auraSource, fakeDocker } from './release-builder-fixtures.mjs';
@@ -288,6 +288,12 @@ test('Normal Mode (default): the release builder builds the verified release, th
   assert.match(id, new RegExp(`^COMPOSE_PROJECT_NAME=aura-${sc}$`, 'm'));
   assert.match(runner, new RegExp(`^docker run --rm --network none --name aura-${sc}-release-builder --label aura\\.system-id=${sid} .*-v \\S+:/var/run/docker\\.sock -v aura-${sc}-app-data:/data `));
   assert.match(runner, new RegExp(`--data-root /data --data-volume aura-${sc}-app-data .*--expect-commit [0-9a-f]{40} .*--first-install`));
+  // A pinned key file outside the installer, state and temp dirs reaches the builder container: exactly that
+  // file, read-only, never its directory (rehearsal 20261205-095637-vm5: ENOENT, the install failed closed).
+  const keyArgs = [...runner.matchAll(/ --key (\S+)/g)].map((m) => m[1]);
+  assert.deepEqual(keyArgs, [keyFile], runner);
+  for (const k of keyArgs) assert.ok(runner.includes(` -v ${k}:${k}:ro `), `the builder mounts ${k} read-only: ${runner}`);
+  assert.ok(!runner.includes(` -v ${dirname(keyFile)}:`), `not the key's directory: ${runner}`);
   assert.match(r.calls, new RegExp(`^docker volume create --label aura\\.system-id=${sid} --label aura\\.managed-by=auraos --label aura\\.kind=volume --label aura\\.logical=app-data --label aura\\.contract=1 --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data$`, 'm'));
   assert.match(r.calls, new RegExp(`^docker network create --driver bridge --label aura\\.system-id=${sid} .*--label aura\\.kind=network --label aura\\.logical=net .*aura-${sc}-net$`, 'm'));
   assert.match(r.out, /stage: staged tree = verified tree/);
