@@ -26,10 +26,11 @@ esac`);
 }
 
 /** Runs one holder op in a bare bash: only the ops, the fake docker and coreutils; no kernel, API or node. */
+/** Under the updater scripts' own shell options (`set -uo pipefail`, SelfUpdater): the ops must hold there. */
 function op(dir, call, running = '', extra = {}) {
   writeFileSync(join(dir, 'running'), running);
   const env = { PATH: `${dir}:/usr/bin:/bin`, ...extra };
-  return execFileSync('bash', ['-c', `${containerHolderShellOps()}\n${call}`], { env, encoding: 'utf8' });
+  return execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\n${call}`], { env, encoding: 'utf8' });
 }
 
 test('rt_containers_binding: names the running containers that bind the path or below it, nothing else', () => {
@@ -75,7 +76,7 @@ test('G1-ARI-1: the release script names the runtime ops; the D80 Docker listing
 
 test('fault: a refused listing (socket/SELinux denial) exits 1, never an empty "nothing binds it"', () => {
   const dir = fakeDocker(tmp('aura-holder-'));
-  const out = execFileSync('bash', ['-c', `${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws 2>/dev/null); then echo "ok:$left"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws 2>/dev/null); then echo "ok:$left"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
   assert.equal(out.trim(), 'refused');
 });
 
@@ -87,6 +88,15 @@ test('fault: a container gone between listing and inspect binds nothing (no fals
 test('fault: a refused compose start is the engine\'s non-zero exit (the caller reports a failed start)', () => {
   const dir = fakeDocker(tmp('aura-holder-'));
   const ws = tmp('aura-holder-ws-');
-  const out = execFileSync('bash', ['-c', `${containerHolderShellOps()}\nrt_compose_up_no_build ${ws} aura aura-os 2>/dev/null; echo "rc=$?"`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nrt_compose_up_no_build ${ws} aura aura-os 2>/dev/null; echo "rc=$?"`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
   assert.equal(out.trim(), 'rc=1');
+});
+
+test('under pipefail: nothing bound and a vanished last container are success with an empty list, not a refusal', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws); then echo "ok:[$left]"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' });
+  writeFileSync(join(dir, 'running'), 'c1 /a bind:/elsewhere:/w:true\n');
+  const out2 = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws); then echo "ok:[$left]"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'ok:[]', 'no container answers its inspect (all vanished)');
+  assert.equal(out2.trim(), 'ok:[]', 'c3, the last one, vanished; nothing binds the path');
 });
