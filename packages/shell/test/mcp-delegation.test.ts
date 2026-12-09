@@ -146,6 +146,25 @@ test('tools/call: an ungranted, a never-delegable (not in the effective set), a 
   assert.equal((await refusal(rpc('tools/call', 1, { name: 'focus_window' }), { grant: narrow })).reason, 'tool-not-granted');
 });
 
+// AURASHELLD-ACTIVITY-TERMS-1: aurashelld's window tools became activity tools (focus_window -> focus_activity, …).
+// A grant binds tool NAMES: a grant recorded before the rename authorizes neither the new names (no silent
+// carry-over, re-approval needed) nor shows them in tools/list; a grant of the new names never reaches the old ones.
+test('activity rename: a pre-rename grant (window tools) authorizes no activity tool; a new grant no window tool', async () => {
+  const old = grantRef({ tools: ['focus_window', 'list_windows'] });
+  for (const name of ['focus_activity', 'list_activities', 'close_activity', 'rename_activity', 'reload_activity']) {
+    assert.equal((await refusal(rpc('tools/call', 1, { name, arguments: { activity: PROBE_ARG } }), { grant: old })).reason, 'tool-not-granted', name);
+  }
+  const plan = await planOf(rpc('tools/list', 7), old);
+  const renamed = [{ name: 'focus_activity' }, { name: 'list_activities' }, { name: 'close_activity' }];
+  assert.deepEqual(JSON.parse(filterJsonText(JSON.stringify({ jsonrpc: '2.0', id: 7, result: { tools: renamed } }), filterContext(plan, old))!).result.tools, [],
+    'the renamed tools are not discovered under a pre-rename grant');
+  const fresh = grantRef({ tools: ['focus_activity', 'list_activities'] });
+  for (const name of ['focus_window', 'list_windows', 'close_window', 'close_activity']) {
+    assert.equal((await refusal(rpc('tools/call', 1, { name, arguments: {} }), { grant: fresh })).reason, 'tool-not-granted', name);
+  }
+  assert.ok((await check(rpc('tools/call', 2, { name: 'focus_activity', arguments: { activity: PROBE_ARG } }), { grant: fresh })).ok);
+});
+
 test('JSON-RPC batch smuggling: one refused element refuses the whole batch, nothing is forwarded in part', async () => {
   const cases: Array<[unknown[], string]> = [
     [[rpc('tools/call', 1, { name: 'focus_window' }), rpc('tools/call', 2, { name: 'stop_process' })], 'tool-not-granted'],

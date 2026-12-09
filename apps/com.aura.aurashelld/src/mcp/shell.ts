@@ -2,15 +2,15 @@
  * `aura-shell` — the AuraOS shell UI as one MCP server.
  *
  * An agent's remote control for the desktop: an overview in one call, apps
- * by name, workspaces and their windows, layouts, zoom, fullscreen, the lock
+ * by name, workspaces and their activities, layouts, zoom, fullscreen, the lock
  * screen, the launcher, the process manager, and stopping a process behind
  * a confirmation code. Everything speaks in the words a person uses: apps
  * by display name (the id only when two share a name), workspaces by number
- * or name, windows by the name the user gave them. Ambiguity is answered
+ * or name, activities by the name the user gave them. Ambiguity is answered
  * with candidates, never a guess.
  *
  * The daemon owns no state of its own. Reads come from the shell's HTTP API;
- * anything that lives only in the browser (zoom, panels, window names, the
+ * anything that lives only in the browser (zoom, panels, activity labels, the
  * live view list) goes through the shell's UI command channel
  * (packages/shell/src/lib/uiCommandBroker.ts) and falls back to the KV /
  * REST routes when no browser is connected — or says so plainly when there
@@ -46,8 +46,8 @@ import { callerKey, isDelegatedCall } from '../caller.ts';
 const INSTRUCTIONS =
   'Remote control for the AuraOS shell (the desktop in the browser). Start with get_shell_overview. '
   + 'Refer to apps by their display name; an id is only needed when a result says a name is shared. '
-  + 'Workspaces are addressed by number (as on the status bar, 1-based) or name; windows by the name the user '
-  + 'gave them, the app name, or the viewId from list_windows. When a reference matches several things the '
+  + 'Workspaces are addressed by number (as on the status bar, 1-based) or name; activities (the open app '
+  + 'screens) by the name the user gave them, the app name, or the activityId / viewId from list_activities. When a reference matches several things the '
   + 'result lists candidates — pick one and call again. Results that change something carry `workspace`, the '
   + 'workspace that is current afterwards. Stopping or killing a process is a two-step call with a challenge '
   + 'code: put the returned question to the user and only call again with the code once they agree. '
@@ -133,8 +133,8 @@ const KILL:  ToolAnnotations = { readOnlyHint: false, destructiveHint: true };
 
 const WS_REF = z.union([z.number().int().min(1), z.string().min(1)])
   .describe('Workspace number (1-based, as on the status bar) or name.');
-const WINDOW_REF = z.string().min(1)
-  .describe('The name the user gave the window, the app name, or a viewId from list_windows.');
+const ACTIVITY_REF = z.string().min(1)
+  .describe('The name the user gave the activity, the app name, or an activityId / viewId from list_activities.');
 
 /**
  * One moment, phrased the four ways a person asks for it. Built here rather
@@ -193,7 +193,7 @@ async function patchWorkspacesKv(mutate: (ws: WorkspaceState) => void): Promise<
   await putWorkspaces(next);
 }
 
-function windowsOf(state: ShellState, w: WorkspaceSummary) {
+function activitiesOf(state: ShellState, w: WorkspaceSummary) {
   return state.windows.filter((x) => x.workspace?.number === w.number).map(windowView);
 }
 
@@ -525,10 +525,10 @@ const TOOLS: OwnTool[] = [
     title: 'Shell overview',
     description:
       'The cockpit view of the desktop, in one call. Answer the user from `summary`, `workspace` (the current one '
-      + 'with its windows), `focusedWindow`, `attention` and `runningApps`; `otherWorkspaces` says what is elsewhere; '
+      + 'with its activities), `focusedActivity`, `attention` and `runningApps`; `otherWorkspaces` says what is elsewhere; '
       + '`lastUsedApps` are the dock\'s recent apps. `details` (zoom, viewport profile, light/dark mode, layout, fullscreen, launcher and process-manager '
       + 'state) is there for completeness — mention it only when asked or when `attention` flags it. '
-      + '`ui: "not connected"` (in details) means no browser has the shell open: window names, zoom and panel state '
+      + '`ui: "not connected"` (in details) means no browser has the shell open: activity labels, zoom and panel state '
       + 'are then unavailable. Call this once per turn; the answer stays valid until you change something.',
     schema: z.object({}),
     annotations: READ,
@@ -543,7 +543,7 @@ const TOOLS: OwnTool[] = [
         .map((p) => p.app).filter((n, i, arr) => arr.indexOf(n) === i);
       const focused = state.windows.find((w) => w.focused) ?? null;
       const locked = snap?.lockScreen?.active ?? (lockKv ? (lockKv.lockAt ?? 0) > (lockKv.unlockAt ?? 0) : false);
-      const here = windowsOf(state, state.active);
+      const here = activitiesOf(state, state.active);
       const line = workspaceLine(state.active, state.layouts);
       const zoom = snap?.statusBar?.zoom.percent ?? null;
 
@@ -555,27 +555,27 @@ const TOOLS: OwnTool[] = [
       if (zoom !== null && zoom !== 100) attention.push(`the shell is zoomed to ${zoom}%`);
       if (snap?.launcher?.open) attention.push('the launcher is open');
       if (snap?.processManager?.open) attention.push('the process manager is open');
-      if (!snap) attention.push('no shell UI is connected — window names, zoom and panels are unknown');
+      if (!snap) attention.push('no shell UI is connected — activity labels, zoom and panels are unknown');
       const broken = processes(state).filter((p) => p.label === 'ERR').map((p) => p.app);
       if (broken.length) attention.push(`in error: ${broken.join(', ')}`);
 
-      const windowWord = (n: number) => `${n} window${n === 1 ? '' : 's'}`;
+      const activityWord = (n: number) => `${n} activit${n === 1 ? 'y' : 'ies'}`;
       const summary =
         `Workspace ${line.number} "${line.name}"`
         + (focused ? ` — focused: ${focused.name ? `${focused.app} "${focused.name}"` : focused.app}` : ' — nothing focused')
-        + `. ${windowWord(here.length)} here, ${running.length} app${running.length === 1 ? '' : 's'} running, `
+        + `. ${activityWord(here.length)} here, ${running.length} app${running.length === 1 ? '' : 's'} running, `
         + `${state.wsSummaries.length} workspace${state.wsSummaries.length === 1 ? '' : 's'}.`
         + (attention.length ? ` Note: ${attention.join('; ')}.` : '');
 
       return ok({
         summary,
         ...(attention.length ? { attention } : {}),
-        workspace: { number: line.number, name: line.name, windows: here },
-        focusedWindow: focused ? windowView(focused) : null,
+        workspace: { number: line.number, name: line.name, activities: here },
+        focusedActivity: focused ? windowView(focused) : null,
         runningApps: running,
         otherWorkspaces: state.wsSummaries.filter((w) => w.id !== state.active.id).map((w) => {
           const wins = state.windows.filter((x) => x.workspace?.number === w.number);
-          return { number: w.number, name: w.name, windows: wins.map((x) => x.name ? `${x.app} "${x.name}"` : x.app) };
+          return { number: w.number, name: w.name, activities: wins.map((x) => x.name ? `${x.app} "${x.name}"` : x.app) };
         }),
         lastUsedApps: lastUsed,
         details: {
@@ -655,7 +655,7 @@ const TOOLS: OwnTool[] = [
     title: 'List apps',
     description:
       'Installed apps by display name, with how many instances are running. `id` appears only when two apps '
-      + 'share a name — pass it to start_app then. `service: true` marks headless backends, which have no window.',
+      + 'share a name — pass it to start_app then. `service: true` marks headless backends, which have no activity.',
     schema: z.object({}),
     annotations: READ,
     run: async () => {
@@ -681,7 +681,7 @@ const TOOLS: OwnTool[] = [
     description:
       'Open an app by name (or id) in the CURRENT workspace — exactly like clicking it in the launcher. If the '
       + 'name is shared, the result lists candidates with ids: call again with the id. Without a connected shell '
-      + 'UI the backend is started but no window can appear.',
+      + 'UI the backend is started but no activity can appear.',
     schema: z.object({ app: z.string().min(1).describe('App display name, or id when the name is shared.') }),
     annotations: WRITE,
     run: async ({ app }) => {
@@ -690,7 +690,7 @@ const TOOLS: OwnTool[] = [
       const miss = unresolved(m, 'apps', 'call again with the id', (a) => ({ name: a.name, id: a.id }));
       if (miss) return miss;
       const a = (m as { value: typeof state.appSummaries[number] }).value;
-      if (a.service) return fail(`${a.name} is a service: it runs in the background and has no window. See list_processes.`);
+      if (a.service) return fail(`${a.name} is a service: it runs in the background and has no activity. See list_processes.`);
       if (!a.enabled) return fail(`${a.name} is disabled. Enable it in Settings first.`);
       const r = await ui('launchApp', { appId: a.id, workspaceId: state.active.id }, 15_000);
       if (r.ok) return ok({ started: appLabel(state, a.id), workspace: await currentWorkspace(state) });
@@ -698,7 +698,7 @@ const TOOLS: OwnTool[] = [
       const res = await startApp(a.id);
       return ok({
         started: appLabel(state, a.id), instanceId: res.instanceId,
-        note: 'no shell UI is connected: the backend was started but no window opened',
+        note: 'no shell UI is connected: the backend was started but no activity opened',
         workspace: await currentWorkspace(state),
       });
     },
@@ -707,7 +707,7 @@ const TOOLS: OwnTool[] = [
   define({
     name: 'list_workspaces',
     title: 'List workspaces',
-    description: 'Workspaces in status-bar order: number, name, layout, which is active, and the windows in each.',
+    description: 'Workspaces in status-bar order: number, name, layout, which is active, and the activities in each.',
     schema: z.object({}),
     annotations: READ,
     run: async () => {
@@ -715,9 +715,9 @@ const TOOLS: OwnTool[] = [
       return ok({
         current: workspaceLine(state.active, state.layouts),
         workspaces: state.wsSummaries.map((w) => ({
-          ...workspaceLine(w, state.layouts), active: w.id === state.active.id, windows: windowsOf(state, w),
+          ...workspaceLine(w, state.layouts), active: w.id === state.active.id, activities: activitiesOf(state, w),
         })),
-        ...(state.ui ? {} : { note: 'no shell UI is connected: windows are reconstructed from the OS, without names' }),
+        ...(state.ui ? {} : { note: 'no shell UI is connected: activities are reconstructed from the OS, without labels' }),
       });
     },
   }),
@@ -739,7 +739,7 @@ const TOOLS: OwnTool[] = [
         if (!noUi(r)) return fail(r.message);
         await patchWorkspacesKv((ws) => { ws.activeWorkspaceId = target.id; });
       }
-      return ok({ switched: true, workspace: await currentWorkspace(state), windows: windowsOf(state, target) });
+      return ok({ switched: true, workspace: await currentWorkspace(state), activities: activitiesOf(state, target) });
     },
   }),
 
@@ -1038,7 +1038,7 @@ const TOOLS: OwnTool[] = [
     description:
       'Running processes as the process manager shows them: app name, instance id, state (RUN, PSE, BOOT, STOP, '
       + 'TERM, OFF, ERR), pid, port, whether it is an app or a service, how many sidecars (runtimes such as a database '
-      + 'or headless browser the app runs next to itself) it has, and its open windows (activities).',
+      + 'or headless browser the app runs next to itself) it has, and its open activities.',
     schema: z.object({}),
     annotations: READ,
     run: async () => {
@@ -1072,7 +1072,7 @@ const TOOLS: OwnTool[] = [
       const miss = unresolved(m, 'processes', 'use the instance id', (p) => ({ app: p.app, instanceId: p.instanceId, state: p.label, kind: p.kind }));
       if (miss) return miss;
       const p = (m as { value: typeof procs[number] }).value;
-      const summary = { app: p.app, instanceId: p.instanceId, state: p.label, kind: p.kind, windows: p.activities.length };
+      const summary = { app: p.app, instanceId: p.instanceId, state: p.label, kind: p.kind, activities: p.activities.length };
       if (!challenge) {
         const code = issueChallenge(p.instanceId, mode, caller);
         return ok({
@@ -1093,10 +1093,11 @@ const TOOLS: OwnTool[] = [
   }),
 
   define({
-    name: 'list_windows',
-    title: 'List windows',
+    name: 'list_activities',
+    title: 'List activities',
     description:
-      'Every open window across all workspaces: app, the name the user gave it (if any), title, viewId, workspace, '
+      'Every open activity (app screen) across all workspaces: app, the name the user gave it (if any), title, '
+      + 'activityId, viewId, workspace, '
       + 'and — with a connected browser — state and focus.',
     schema: z.object({}),
     annotations: READ,
@@ -1104,23 +1105,23 @@ const TOOLS: OwnTool[] = [
       const state = await loadState({ snapshot: true });
       return ok({
         current: workspaceLine(state.active, state.layouts),
-        windows: state.windows.map(windowView),
-        ...(state.ui ? {} : { note: 'no shell UI is connected: windows are reconstructed from the OS, without names or focus' }),
+        activities: state.windows.map(windowView),
+        ...(state.ui ? {} : { note: 'no shell UI is connected: activities are reconstructed from the OS, without labels or focus' }),
       });
     },
   }),
 
   define({
-    name: 'focus_window',
-    title: 'Focus a window',
-    description: 'Bring a window to the front, switching to its workspace if it lives elsewhere.',
-    schema: z.object({ window: WINDOW_REF }),
+    name: 'focus_activity',
+    title: 'Focus an activity',
+    description: 'Bring an activity to the front, switching to its workspace if it lives elsewhere.',
+    schema: z.object({ activity: ACTIVITY_REF }),
     annotations: WRITE,
-    run: async ({ window: ref }) => {
+    run: async ({ activity: ref }) => {
       const state = await loadState({ snapshot: true });
       if (!state.ui) return fail(NO_UI_MESSAGE);
       const m = resolveWindow(state.windows, ref);
-      const miss = unresolved(m, 'windows', 'use the viewId', windowView);
+      const miss = unresolved(m, 'activities', 'use the activityId', windowView);
       if (miss) return miss;
       const w = (m as { value: typeof state.windows[number] }).value;
       const r = await ui('focusWindow', { viewId: w.viewId });
@@ -1130,38 +1131,38 @@ const TOOLS: OwnTool[] = [
   }),
 
   define({
-    name: 'rename_window',
-    title: 'Name a window',
+    name: 'rename_activity',
+    title: 'Name an activity',
     description:
-      'Set the label shown in a window\'s title bar — the same one the ✎ button edits. It lives in the browser '
-      + 'only: gone when the window closes or the page reloads. An empty `name` clears it.',
-    schema: z.object({ window: WINDOW_REF, name: z.string().max(60).describe('The label; empty to clear.') }),
+      'Set the label shown in an activity\'s title bar — the same one the ✎ button edits. It lives in the browser '
+      + 'only: gone when the activity closes or the page reloads. An empty `name` clears it.',
+    schema: z.object({ activity: ACTIVITY_REF, name: z.string().max(60).describe('The label; empty to clear.') }),
     annotations: WRITE,
-    run: async ({ window: ref, name }) => {
+    run: async ({ activity: ref, name }) => {
       const state = await loadState({ snapshot: true });
       if (!state.ui) return fail(NO_UI_MESSAGE);
       const m = resolveWindow(state.windows, ref);
-      const miss = unresolved(m, 'windows', 'use the viewId', windowView);
+      const miss = unresolved(m, 'activities', 'use the activityId', windowView);
       if (miss) return miss;
       const w = (m as { value: typeof state.windows[number] }).value;
       const r = await ui<{ name: string | null }>('renameWindow', { viewId: w.viewId, name });
       if (!r.ok) return fail(r.message);
-      return ok({ window: { app: w.app, viewId: w.viewId }, name: r.result.name, workspace: await currentWorkspace(state) });
+      return ok({ activity: { app: w.app, activityId: w.activityId, viewId: w.viewId }, name: r.result.name, workspace: await currentWorkspace(state) });
     },
   }),
 
   define({
-    name: 'close_window',
-    title: 'Close a window',
+    name: 'close_activity',
+    title: 'Close an activity',
     description:
-      'Close a window. Its backend stops too unless the app keeps running in the background. For a running '
-      + 'process with no window use stop_process.',
-    schema: z.object({ window: WINDOW_REF }),
+      'Close an activity. Its backend stops too unless the app keeps running in the background. For a running '
+      + 'process with no activity use stop_process.',
+    schema: z.object({ activity: ACTIVITY_REF }),
     annotations: KILL,
-    run: async ({ window: ref }) => {
+    run: async ({ activity: ref }) => {
       const state = await loadState({ snapshot: true });
       const m = resolveWindow(state.windows, ref);
-      const miss = unresolved(m, 'windows', 'use the viewId', windowView);
+      const miss = unresolved(m, 'activities', 'use the activityId', windowView);
       if (miss) return miss;
       const w = (m as { value: typeof state.windows[number] }).value;
       const r = await ui('closeWindow', { viewId: w.viewId });
@@ -1175,16 +1176,16 @@ const TOOLS: OwnTool[] = [
   }),
 
   define({
-    name: 'reload_window',
-    title: 'Reload a window',
-    description: 'Reload the app inside a window (like refreshing its page) without closing it.',
-    schema: z.object({ window: WINDOW_REF }),
+    name: 'reload_activity',
+    title: 'Reload an activity',
+    description: 'Reload the app inside an activity (like refreshing its page) without closing it.',
+    schema: z.object({ activity: ACTIVITY_REF }),
     annotations: WRITE,
-    run: async ({ window: ref }) => {
+    run: async ({ activity: ref }) => {
       const state = await loadState({ snapshot: true });
       if (!state.ui) return fail(NO_UI_MESSAGE);
       const m = resolveWindow(state.windows, ref);
-      const miss = unresolved(m, 'windows', 'use the viewId', windowView);
+      const miss = unresolved(m, 'activities', 'use the activityId', windowView);
       if (miss) return miss;
       const w = (m as { value: typeof state.windows[number] }).value;
       const r = await ui('reloadWindow', { viewId: w.viewId });
