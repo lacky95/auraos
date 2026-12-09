@@ -104,7 +104,7 @@ export function contractFindings(m: ContractManifest): ContractFinding[] {
   });
   if (d.docker) {
     out.push({ severity: 'warn', code: 'docker-socket-removed', path: 'tools',
-      message: 'tools[] lists docker: apps get no Docker socket any more (the owner\'s master root session, `aura master`, has it); drive containers through OS sidecars (sidecars.spawn)' });
+      message: 'tools[] lists docker: apps get no Docker socket any more (the owner\'s `aura root` tab has it); drive containers through OS sidecars (sidecars.spawn)' });
   }
   if ((m.services ?? []).length > 0 && !d.docker && !d.permissions.includes('sidecars.spawn')) {
     out.push({ severity: 'warn', code: 'sidecars-undeclared', path: 'services',

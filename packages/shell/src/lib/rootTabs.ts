@@ -64,14 +64,14 @@ export async function postRootTab(ctx: Ctx, deps: RootTabDeps = liveRootTabDeps(
   const inst = deps.mgr.getInstance(instanceId) as (ReturnType<Mgr['getInstance']> & { owner?: string; inPool?: boolean }) | undefined;
   // P5-4: only into the owner's own Terminal instance, its session context.
   if (!inst || !core.isUserEnvironment(inst) || inst.inPool || !core.isOwnerUserId(inst.owner)) {
-    return json({ error: 'not-a-terminal', message: 'aura master (alias aura root) opens only in your own System Terminal' }, 409);
+    return json({ error: 'not-a-terminal', message: 'aura root opens only in your own System Terminal' }, 409);
   }
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', payload: { root: { instanceId } }, level: 'fresh',
     title: 'Open a master root session in your Terminal',
     details: [
       'A dedicated tab runs as root (Docker\'s default capabilities) with the Docker socket, in this Terminal instance only.',
-      'The socket gives full control of the host. The tab ends with `exit`, `aura master end`, or a Terminal restart.',
+      'The socket gives full control of the host. The tab ends with `exit`, `aura root end`, or a Terminal restart.',
     ],
   });
   if (actor instanceof Response) return actor;
