@@ -1,10 +1,12 @@
 ---
 title: Quick Start
 description: First moves inside AuraOS — launcher, window selection, workspaces, Process Manager, the aura CLI.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
-Once `docker compose up` is running and `http://localhost:3000` shows
-the desktop, you're in. Six things to know before you go further.
+Once AuraOS is [installed](/docs/installation) and its address (by default
+`http://localhost:3000`) shows the desktop, you're in. Six things to know before you go further.
 
 ## 1. The launcher
 
@@ -55,8 +57,10 @@ keyboard focus to their first interactive element automatically.
 ## 3. Workspaces
 
 The status bar shows numbered pills for each workspace. Click a pill
-to switch; the `+` adds a new one. **`Ctrl+Tab`** cycles forward,
-**`Ctrl+Shift+Tab`** backward. **`Ctrl+1` ... `Ctrl+9`** jumps direct.
+to switch; the `+` adds a new one (**`Ctrl+Shift+N`**).
+**`Ctrl+Shift+→`** cycles forward, **`Ctrl+Shift+←`** backward.
+**`Ctrl+1` ... `Ctrl+9`** jumps direct. Every shortcut can be changed in
+Settings.
 
 Each workspace remembers its own layout, focused view, and (in Free
 Window mode) per-window rectangles. Switching workspaces is instant

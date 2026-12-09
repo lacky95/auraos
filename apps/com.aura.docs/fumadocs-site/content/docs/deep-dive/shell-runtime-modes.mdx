@@ -1,6 +1,8 @@
 ---
 title: Shell runtime modes & hot reload
 description: How the AuraOS shell runs — `astro dev` with HMR for shell development, or the production build for speed — how to switch, and how changes get picked up in each mode.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 **TL;DR.** The shell (`packages/shell`) runs in one of two modes, picked when the
@@ -107,7 +109,7 @@ pnpm --filter @aura/shell start        # HOST/PORT, default 0.0.0.0:3000
 ```
 
 Only one shell may own the KV server and the apps. The kernel boots when the
-shell starts, never on a request (Phase 6): `server.mjs` starts it before it
+shell starts, never on a request: `server.mjs` starts it before it
 loads the request handler, `astro dev` from its boot plugin. Until it is
 ready, requests get `503 starting` (`/api/auth/status` answers
 `{"login":"starting"}`), and `/data/aura/boot/status.json` shows its progress

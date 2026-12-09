@@ -1,6 +1,8 @@
 ---
 title: Icons
 description: Lucide is the AuraOS default icon set — served by the shell, themed through currentColor, recommended for every app.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 **TL;DR.** AuraOS uses [Lucide](https://lucide.dev/icons) (~2000 line
@@ -45,7 +47,12 @@ Names are always Lucide's kebab-case ids, e.g. `settings`, `rotate-cw`,
 - An unknown symbol id renders nothing; it doesn't throw an error. If an icon doesn't show up, check
   that it's in the sprite: `curl "$OS_API_BASE/api/os/icons.svg"`.
 
-Works in plain HTML, Astro and React alike. This is the default choice.
+This is the default choice. On an App Host, `/api/os/…` is your own app's
+path: an Astro app with `auraAppIntegration()` forwards it to the shell for
+you. Any other app (plain HTML, React, a raw runtime) writes the gateway path
+`/_aura/os/api/os/icons.svg#lucide-settings`, or builds it with `osUrl()`
+([Building an app for App Hosts](/docs/building-for-app-hosts)). The same
+holds for the single icons below.
 
 ### 2. A single icon — the full Lucide catalogue
 

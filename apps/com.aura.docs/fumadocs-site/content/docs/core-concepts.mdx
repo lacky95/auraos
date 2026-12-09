@@ -1,6 +1,8 @@
 ---
 title: Core Concepts
 description: The mental model — shell vs apps, instances vs activities, runtimes, sandboxes, proxy, theme, keymap, intents.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The shapes that recur across the codebase. Once these click, every
@@ -12,7 +14,7 @@ Two layers. That's it.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│   aura-shell  (Astro SSR, port 3000)                         │
+│   shell container (Astro SSR, port 3000)                     │
 │                                                              │
 │   • AppManager: lifecycle FSM, port allocator                │
 │   • App Hosts:       {label}--{host}, one origin per app     │
@@ -24,15 +26,15 @@ Two layers. That's it.
      ▼                                                     ▼
 ┌──────────────────────┐                    ┌──────────────────────────┐
 │  PRoot sandbox       │                    │  Sibling Docker container│
-│  ptrace, ~3 ms spawn │                    │  kernel namespaces       │
-│  shared kernel       │                    │  ~80-150 ms spawn        │
+│  opt-in per host     │                    │  the default runtime     │
+│  shared kernel       │                    │  kernel namespaces       │
 └──────────────────────┘                    └──────────────────────────┘
        ▲                                              ▲
        └──── apps choose via `sandbox: 'proot' | 'container'` ────┘
 ```
 
-The shell is one Astro server. Apps are many, each its own dev server
-on its own port. The shell never embeds an app's code; it just
+The shell is one Astro server. Apps are many, each its own server (its
+production build, or a dev server while you edit it) on its own port. The shell never embeds an app's code; it just
 forwards HTTP + WebSocket to it.
 
 ## Instance vs activity
@@ -92,7 +94,7 @@ primitive differs. Apps migrate between them with no source change.
   The `pool` placement (one shared runner container) is not available yet:
   choosing it is refused, never replaced by `master`.
 - **`sandbox: 'container'`** — kernel-namespace container spawned as a
-  sibling of `aura-shell`, sharing the host filesystem only via sliced
+  sibling of the shell container, sharing the host filesystem only via sliced
   bind mounts. Real PID/net/mount namespaces. Heavier (~80-150 ms
   spawn) but actually isolated.
 
@@ -127,8 +129,8 @@ capabilities. An app that really needs root inside its container can
   mechanism (`services[]` templates and `sidecars.privileged`); installing
   dependencies stays in the throwaway builder. PRoot refuses root.
 - `aura admin apps privileges` lists approved root, root requests that are
-  not approved, and installations still running as legacy root from before
-  5-apps (a migration state, not an approval).
+  not approved, and installations still running as legacy root from an earlier
+  release (a migration state, not an approval).
 
 ## Proxy and iframe
 
@@ -160,8 +162,8 @@ protection). Details: [Proxy + iframe](/docs/deep-dive/proxy-and-iframe).
 ## Theme system
 
 The OS palette lives in `packages/core/src/theme/ThemeManager.ts`.
-Nine themes — six dark (sci-fi, star-wars, alien, amber, red-alert,
-cyan), three light (paper, parchment, mist). User picks two — one
+Twelve themes, nine dark and three light (the picker in Settings lists
+them). User picks two — one
 light, one dark — plus a color mode (`light` / `dark` / `auto`).
 
 `manifest.themeStrategy` chooses how an app participates:
@@ -256,10 +258,15 @@ Read provider data from another app:
 ```ts
 import { OsClient } from '@aura/app-sdk';
 const os = new OsClient();
-const notes = await os.queryProvider('com.example.notes', '/api/data/notes');
-await os.writeProvider('com.example.notes', '/api/data/notes', { title: '…' });
-const stop  = os.watchProvider('com.example.notes', '/api/data/notes', (rows) => {});
+// the resource is the path after /api/data/<authority>/
+const notes = await os.data.query('com.example.notes', 'notes');
+await os.data.write('com.example.notes', 'notes', { title: '…' });
+const es = os.data.watch('com.example.notes', 'notes');   // a page only: an EventSource
+es.onmessage = (e) => { /* … */ };
 ```
+
+The flat `queryProvider`, `writeProvider` and `watchProvider` are deprecated
+aliases of these.
 
 ## Intent system
 
@@ -280,28 +287,14 @@ directly via `start()` + `openActivity()`.
 
 ## Permissions
 
-Whitelist-based. The built-in list:
+An app declares the permissions it needs in `manifest.permissions`. The
+[Permissions reference](/docs/reference/permissions) lists every one, generated
+from the code: what it gates, whether declaring it is enough or the owner must
+grant it, and how it is granted. Content providers add their own permissions of
+the form `data:<authority>:<perm-name>`.
 
-```
-storage.read           storage.write
-network.internet       network.local
-system.notifications   system.clipboard
-system.overlay         system.theme.broadcast
-ipc.broadcast
-apps.mount             apps.port
-sidecars.spawn         sidecars.anyImage
-sidecars.privileged    sidecars.mounts
-sidecars.tools         sidecars.manageAll
-```
-
-Reserved: the namespace `system.provider.*` (app-provided system services,
-later). No permission in it exists, and nothing grants one by a wildcard;
-activating a provider will be the owner's own decision.
-
-Plus dynamic content-provider perms in the form
-`data:<authority>:<perm-name>`. Declare what you need in
-`manifest.permissions`; the `PermissionManager` checks them at the
-call site (provider router, theme broadcaster, etc.).
+Reserved: the namespace `system.provider.*` (app-provided system services).
+No permission in it exists, and nothing grants one by a wildcard.
 
 ### Access enforcement modes
 
@@ -323,30 +316,25 @@ every mode: an anonymous caller is refused (401) outside the public routes
 purpose: `aura admin security set access-enforce report`, with the
 password and an audit row; the desktop shows a red warning, and `aura status`
 and the diagnostics flag it, until `enforce` is back. The mode is
-**fail-closed**: a missing or damaged record, an update, a restart or a
-recreated container is `enforce`, and the host variable `AURA_ACCESS_ENFORCE`
-can only make it stricter. Calls an app makes through its App Host gateway
+**fail-closed**: only the owner's choice, stored in the sealed security policy
+record, can make it `report` or `off`. That choice stays in force across
+restarts and updates until the owner changes it. Anything else is `enforce`:
+no stored choice (a new installation, or an upgraded one where the owner never
+set it), a missing or damaged record, a record that cannot be read. The host
+variable `AURA_ACCESS_ENFORCE` and the compose files can only make it
+stricter, never weaker. Calls an app makes through its App Host gateway
 (`/_aura/os/*`) and the security options, approval and password routes are
 enforced in every mode. Read the report with `aura admin access-report` (an
 owner view; `--days` up to 14). A change applies to the next request, no
 restart.
 
-Most permissions are still **auto-granted** (logged as "would deny in v2").
-The ones in `ENFORCED_PERMISSIONS` really answer 403 when undeclared:
+Not every permission refuses yet: one outside the enforced set is still
+granted with a warning in the log. The **Enforced** column of the
+[Permissions reference](/docs/reference/permissions) says which ones answer
+403 when they are missing.
 
-| Permission | Guards |
-|---|---|
-| `apps.mount` | Mounting another app's files into this one ([Cross-App Mounts](/docs/cross-app-mounts)) |
-| `apps.port` | Exposing ports into another app or onto the host |
-| `sidecars.spawn` | Having the OS start, list, exec in and remove sidecars from the app's `services[]` templates ([Sidecars](/docs/sidecars)) |
-| `sidecars.anyImage` | …from an image that isn't a template's |
-| `sidecars.privileged` | …from a template with `privileged`, `capabilities`, `devices` or `publish` |
-| `sidecars.mounts` | Managing the own mounts of the app's sidecars (together with `apps.mount`) |
-| `sidecars.tools` | Granting tools to the app's sidecars: templates with `tools`, spawn-time and runtime grants (never more than the app's own `tools[]`) |
-| `sidecars.manageAll` | Letting the app's sidecars manage all its OS sidecars, not only the ones they spawned |
-
-The sidecar routes check them against the app the **instance** belongs to,
-never an app id taken from the request. Manage them live, no restart:
+They are checked against the app the calling **instance** belongs to, never
+an app id taken from the request. Manage them live, no restart:
 
 ```bash
 aura get perms com.example.app
@@ -356,12 +344,13 @@ aura revoke perm com.example.app sidecars.spawn
 
 ### Instance tokens
 
-Most `/api/instances/:id/*` routes trust the instance id in the URL. Routes
-that act for an app in a stronger way (today: the OS-managed sidecar routes,
-which start containers) need proof that the caller **is** that instance. The
-OS gives every instance a bearer at spawn, `AURA_INSTANCE_TOKEN`, and those
-routes require `Authorization: Bearer $AURA_INSTANCE_TOKEN` from that
-instance (an OS sidecar with `inheritIdentity` gets a token of its own).
+An app's server proves who it is with its instance token. The OS gives every
+instance a bearer at spawn, `AURA_INSTANCE_TOKEN`, and the shell identifies a
+server-side caller by `Authorization: Bearer $AURA_INSTANCE_TOKEN`, never by
+its network address or an app id in the request. The instance routes for
+sidecars, mounts and ports (`/api/instances/:id/…`) answer only that instance
+itself or the owner (an OS sidecar with `inheritIdentity` gets a token of its
+own).
 
 - The SDK (`osSidecars()`) sends it for you; keep it server-side, never in a
   browser.
@@ -427,8 +416,8 @@ is the day-to-day command.
 
 An app process sees its home at `/home/aura`; your own sessions (your System
 Terminal, `aura jump --home private`) see your Private Home at
-`/home/<your username>` (being rolled out with D116; until then also
-`/home/aura`). Which directory that is depends on who it belongs to (the
+`/home/<your username>` (an installation that has not switched yet still
+uses `/home/aura`). Which directory that is depends on who it belongs to (the
 kernel's Home Resolver decides; runtimes only mount it):
 
 - **App Home**: an app's own home, per installation. `environmentScope:
@@ -511,8 +500,6 @@ apps/<id>             Each app, including this one
 
 - Lifecycle FSM + allowed transitions:
   `packages/core/src/app-manager/LifecycleStateMachine.ts`
-- How the shell builds your iframe URL:
-  `packages/shell/src/pages/index.astro` (`buildView`)
 - How a window's requests reach your app:
   `packages/shell/server/app-hosts.mjs`; the runtime script and
   gateway: `packages/shell/server/app-gateway.mjs`

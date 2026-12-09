@@ -1,0 +1,71 @@
+---
+title: Updates and rollback
+description: "How an AuraOS installation is updated and rolled back: what you can rely on in this alpha, and what is present but not validated in this release."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
+---
+
+How an installation changes version depends on its layout ([Configuration](/docs/configuration)):
+
+- **Normal layout** (the default install): AuraOS runs from **releases** kept in its data volume. An update
+  builds a new release and switches to it; a rollback switches back.
+- **Developer layout** (`install.sh --developer`, or [Developer Mode](/docs/developer-mode)): AuraOS runs from
+  a git checkout. You change it with git; Settings → About fast-forwards the checkout and rebuilds.
+
+<Callout type="warn" title="Known limitation">
+In this alpha, the switch between releases (`aura release build`, `activate`, `rollback`, `accept`), the
+Developer-layout update from Settings → About, and the host recovery below are present but **have not passed
+their end-to-end validation** for this release. Do not rely on them to update an installation you cannot
+reinstall. Before trying one, keep a copy of the data volume. Installing a newer version fresh with
+`install.sh` is the supported path.
+</Callout>
+
+## See the current release
+
+These only read, and are supported:
+
+```bash
+aura release status     # current and previous release, channel, provenance, held state, the last job
+aura release ls         # the releases on disk
+aura release job <id>   # one build or activation job, step by step
+```
+
+Settings → About shows the same. In the Developer layout `aura release status` says that the installation runs
+a checkout, not a release.
+
+**Provenance** says where a release comes from: a signed upstream release, the unsigned `main` channel, or
+locally modified (built with [system patches](/docs/system-patches)). The channel is the `update-channel`
+security option (`signed` by default: an unsigned or untrusted release is refused, never a fallback); a
+release flagged as a security update follows the `security-update-policy` option ([Security
+options](/docs/security-options)).
+
+## How the release switch works
+
+What the commands do, for when they are validated. Each one that changes the installation is the owner's: in
+a Terminal it waits for your approval in the desktop.
+
+| Command | What it does |
+|---|---|
+| `aura release build [ref]` | Builds a release from the update channel (`--maturity alpha\|beta\|stable`: the signed channel's floor). |
+| `aura release activate <id>` | Switches to a built release. You approve the exact release; a release that is not maintainer-signed, or one that brings back a fixed vulnerability, needs your password. AuraOS restarts on it, holds changes until it is healthy, and rolls back on its own (data included) when it fails before that. `--now` ends active Terminal sessions now instead of at their next start. |
+| `aura release rollback` | Switches back to the previous release; your data is kept. `--restore-data` also restores the data snapshot taken before the switch: every change since then is lost. |
+| `aura release accept` | Keeps a release whose activation was interrupted before AuraOS checked it, with every change from then on. The alternative is `aura release rollback --restore-data`. |
+
+An older release than the current one is a rollback for the security rules: past a critical security fix it is
+refused; past another security fix only with `--confirm-insecure <advisories>`, naming them.
+
+**Host recovery**, for a shell that no longer starts: the release images carry `/os/release-ctl.sh`, which runs
+with only the data volume and the Docker socket (`status`, `rollback`, `use <id>`, `up`). It never restores
+data.
+
+## System patches
+
+[System patches](/docs/system-patches) change AuraOS itself in the Normal layout. Building a patched release
+works; activating it needs the release switch, which system patches do not use yet in this release. See the
+Known limitation on that page.
+
+## Apps
+
+Apps update on their own track: `aura nexus app update` or the store, each with your approval
+([Nexus](/docs/nexus)). An app that needs a newer app contract than the running AuraOS supports does not start;
+the activation dialog lists such apps.

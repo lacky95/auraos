@@ -8,26 +8,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { bracketAfter, nestedObjectKeys, objectKeys, read } from '../scripts/source-scan.mjs';
+import { read } from '../scripts/source-scan.mjs';
+import { classificationRows, schemaFields } from '../scripts/reference-manifest.mjs';
 
 const PAGE = fileURLToPath(new URL('../fumadocs-site/content/docs/app-contract.mdx', import.meta.url));
 const KINDS = new Set(['requirement', 'presentation', 'environment-bound', 'informational']);
 
-/** The table rows between the page's classification markers: [{ field, kind }]. */
-export function classificationRows(text) {
-  const m = /\{\/\* manifest-classification:start \*\/\}([\s\S]*?)\{\/\* manifest-classification:end \*\/\}/.exec(text);
-  if (!m) throw new Error('app-contract.mdx: no manifest-classification markers');
-  return m[1].split('\n').filter((l) => /^\|\s*`/.test(l)).map((l) => {
-    const cells = l.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
-    return { field: cells[0].replace(/^`|`$/g, ''), kind: cells[1] };
-  });
-}
-
-/** The schema's fields: the top-level keys and `services[].<key>`. */
-export function schemaFields() {
-  const { text } = bracketAfter(read('packages/core/src/types/manifest.ts'), 'export const AppManifestSchema', '{');
-  return [...objectKeys(text), ...nestedObjectKeys(text, 'services').map((k) => `services[].${k}`)];
-}
+// The readers are shared with the generated manifest reference (scripts/reference-manifest.mjs).
+export { classificationRows, schemaFields };
 
 /** The fields requirementsOf() notes as environment-bound, in the table's spelling. */
 export function notedFields() {

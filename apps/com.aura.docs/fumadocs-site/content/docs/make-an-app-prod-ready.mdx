@@ -1,6 +1,8 @@
 ---
 title: Make an App Prod Ready
 description: Run your app from its production build instead of astro dev — check where it stands, build it, and port dev-server hooks (WebSockets, proxies) to a server.mjs.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 An Astro app can run two ways:
@@ -222,5 +224,4 @@ nothing. Nothing marks it as a prod problem.
 - Source: `packages/core/src/builds/appBuild.ts` (serve state,
   prod-capability check), `AppManager.buildApp` (builds),
   `builds/provisioning.ts` (prod start command).
-- Examples: `apps/com.aura.terminal` (pattern B), SteelAIBrowser
-  `io.lakner.steelaibrowser` (pattern A).
+- Example: `apps/com.aura.terminal` (pattern B).

@@ -125,8 +125,11 @@ beta.
 ## After the install
 
 ```bash
-docker exec aura-shell aura admin infra doctor
+docker exec aura-<scope>-shell aura admin infra doctor
 ```
+
+The installer prints the container's name; see
+[Find the AuraOS container on the host](/docs/troubleshooting#find-the-auraos-container-on-the-host).
 
 The doctor checks the config, its render, certificate expiry, the security options against the
 config, the credential references (names only) and every configured endpoint through the proxy
@@ -135,7 +138,8 @@ and CA. See [Infrastructure configuration](/docs/infrastructure-configuration#tr
 ## What is not in the alpha
 
 Network-level enforcement (a relay that blocks direct egress), proxy credentials for apps,
-Maven/Gradle/Go/Cargo registries, developer `docker pull` and app or user credentials arrive with
-the beta (track BT-I). In the alpha, apps get the CA, the proxy without credentials and the
+Maven/Gradle/Go/Cargo registries, developer `docker pull`, app or user credentials and
+authenticated package mirrors for app dependency builds (for example an Artifactory that requires a
+login) are planned for the beta and not available in the alpha. In the alpha, apps get the CA, the proxy without credentials and the
 registry pointers; an authenticated proxy is used by the installer, the system builders and the
 updater only.

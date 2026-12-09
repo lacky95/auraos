@@ -1,0 +1,95 @@
+---
+title: Platforms and deployment profiles
+description: "What a host needs to run AuraOS in this release, what is not supported, and the deployment choices you make at install time (layout, port binding, runtimes, restricted networks)."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
+---
+
+This page is the overview. Each choice links to the page that owns the details.
+
+## Host requirements
+
+The installer's preflight (`sh install.sh --check-only`) checks every item and
+names the fix for each one that fails:
+
+| Requirement | Minimum | Why |
+|---|---|---|
+| Docker Engine | 26.0.0 | apps run as sibling containers with volume-subpath mounts |
+| Docker Compose plugin | 2.24.4 | the shell and its services are a compose project |
+| buildx (BuildKit) | any | the release build; credentials reach a build only through BuildKit secret mounts |
+| Free disk for Docker | 15 GB | images and the first build |
+| Writable state and install directories | `/etc/auraos`, `/opt/auraos` | change them with `--state-dir` / `--dir` |
+| Node.js on the host | optional | without node 20 or newer the installer runs its helpers in a Node image |
+
+AuraOS runs on a Linux host with these installed by your own package
+management; it never installs or reconfigures Docker or DNS for you.
+
+**One installation per Docker daemon.** The installer refuses when an AuraOS
+shell already runs on the same daemon.
+
+**Not supported in this release:**
+
+- **Podman** and its Docker emulation, and **rootless Docker**: not validated;
+  use Docker Engine running as root.
+- Hosts other than Linux (Docker Desktop on macOS or Windows): not validated.
+
+<Callout type="info" title="Beta: planned (not available)">
+Several AuraOS installations on one Docker daemon.
+</Callout>
+
+{/* W6: add the SELinux-enforcing host row when the SELinux support lands in this release. */}
+
+## Deployment profiles
+
+You choose these at install time. Each is recorded, and the installer prints
+what it chose.
+
+### Layout: Normal or Developer
+
+| Layout | Install | Runs from |
+|---|---|---|
+| **Normal** (default) | `sh install.sh` | a verified, signed release; updates come as signed releases (`--channel signed`, the default) |
+| **Developer** | `sh install.sh --developer` | a git checkout at `--dir`, for working on AuraOS itself |
+
+The system mode (Developer Mode on or off) is a separate switch on top of the
+layout; see [Developer Mode](/docs/developer-mode).
+
+### Port binding: who can reach the desktop
+
+`--bind` sets where the shell's port 3000 is published:
+
+| Value | Reachable from |
+|---|---|
+| `loopback` (unattended default) | this host only (`127.0.0.1`) |
+| `all` | every network the host is on: other devices, a tablet |
+| an IPv4 address | that one interface |
+
+Interactive installs ask. Addresses, domains and reverse proxies are on
+[Reaching AuraOS](/docs/reaching-auraos); the recorded value shows as the
+security option `deploy.port-binding` ([Security options](/docs/security-options)).
+
+### Runtimes: containers, PRoot opt-in
+
+Apps run in their own containers. The PRoot runtime (a lighter filesystem
+sandbox inside the shell container, weaker isolation) is **off** unless you
+install with `--proot`; the shell then runs with `SYS_PTRACE` and without the
+default seccomp profile. See [Runtimes](/docs/runtimes) and
+[Sandbox modes](/docs/core-concepts#sandbox-modes).
+
+### Network: open or restricted
+
+A default install needs direct internet access for the release source, base
+images and package downloads. Behind a proxy, with a corporate CA or internal
+mirrors, install with `--config <file>`; `sh install.sh --print-requirements
+--config <file>` lists what a restricted network must mirror. See
+[Enterprise integration](/docs/enterprise).
+
+## Check before you install
+
+```bash
+sh install.sh --check-only            # preflight only, no writes
+sh install.sh --help                  # every option
+```
+
+Exit codes: `0` ok, `1` install failed, `2` preflight failed, `3` refused
+(verification or policy), `64` usage.

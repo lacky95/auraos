@@ -1,6 +1,8 @@
 ---
 title: Publish an App
 description: Package your app and ship it to an AuraOS registry with the aura CLI, so anyone can find and install it from the Nexus app store.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 You've built an app (see [Develop an App](./develop-an-app)). Now put it
@@ -202,9 +204,10 @@ aura nexus app install com.example.hello
 ```
 
 Installs default to the **global** [scope](./scopes); add `--scope user` for
-a per-user install, or `--channel beta` to pin a channel. First install of an
-app prompts to approve the tools/permissions it declares — pass `-y` to
-auto-approve (right for CI, not for user-driven installs).
+a per-user install, or `--channel beta` to pin a channel. Every install and
+update waits for the owner's approval in the desktop, which shows the tools
+and permissions the app declares
+([Nexus → Permission gating](/docs/nexus#permission-gating)).
 
 AuraOS installs the app's dependencies in a throwaway builder, from the
 lockfile you published: `pnpm install --frozen-lockfile` for a

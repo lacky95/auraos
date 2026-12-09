@@ -1,6 +1,8 @@
 ---
 title: Interfaces
 description: The Interface Registry — declare what your app provides, discover what others provide, and connect directly.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The **Interface Registry** is the OS's phone book. An app declares what it
@@ -90,7 +92,7 @@ doesn't this work?".
 ### What `consumes[]` means (normative)
 
 **Declaration is not authorization. Discovery is not access. Only an explicit
-grant permits execution.** (owner decision 2026-12-02; registry invariant
+grant permits execution.** (registry invariant
 `inv.consumes-declaration-only`.) AuraOS keeps five concepts apart:
 
 | Concept | Question | Decided by |
@@ -243,12 +245,9 @@ ever register under your own instance. In a page, the App Host gateway
 (`/_aura/os/`) signs the call with your app and instance; on your server, the
 SDK sends your instance token (`osAuthHeaders`).
 
-<Callout type="warn">
-App identity is **self-asserted**, exactly as it is for `/api/kv` and
-`/api/data` — apps here are assumed cooperating, not adversarial. The
-containment is that entries die with their instance, so a bad registration is
-one wrong address until that app stops, never a persistent lie.
-</Callout>
+A write is verified: the shell registers or withdraws an entry only for the
+instance whose token or App Host made the call. Runtime entries also die with
+their instance, so a stale registration never outlives the app that made it.
 
 ---
 
@@ -267,7 +266,7 @@ one source, and the access is the same for every caller.
 instance (each Terminal included) its own, and the shell names the caller by
 it. It is not the internal **lifecycle token** (`AURA_LIFECYCLE_TOKEN`), which
 only the shell uses to drive an app's lifecycle endpoints and which no client
-should ever send. Calls without a credential are refused from release 5-main.
+should ever send. Calls without a credential are refused.
 
 **Write the reference, never the value.** The home (`~`) is shared by every
 app, so a token written into a config there would let all of them act as that
@@ -283,9 +282,9 @@ the client's own business; AuraOS ships no client-specific helper.
 ## Protected interfaces and grants
 
 Most interfaces are open to every app, as above. **Any app can protect one of
-its MCP interfaces** with `access: grant` (D113; the default is `open`, as
+its MCP interfaces** with `access: grant` (the default is `open`, as
 before). Another app reaches a protected interface only with your explicit
-**interface grant** (D112): one app, one interface, the tools you tick, until
+**interface grant**: one app, one interface, the tools you tick, until
 the expiry you choose. The registry shows it (`access` on every app entry;
 `aura get iface`), and never hands out its direct `upstream` address:
 discovery is not authorization.
@@ -308,7 +307,7 @@ app `delegation` alone also means `grant`, on any other app it is ignored.
 
 **The built-in protected interfaces:** the Aura Shell MCP
 (`com.aura.aurashelld/shell`), the Webviewer MCP (`com.aura.webviewer/mcp`),
-and (owner decision B) the **Terminal MCP** (`com.aura.terminal/terminal`) and
+and the **Terminal MCP** (`com.aura.terminal/terminal`) and
 the **Console's logs MCP** (`com.aura.console/logs`). The Terminal's and the
 Console's are granted only with your password and the tools you tick, like
 every grant; their PTY, sessions, files and every other route stay yours
@@ -440,7 +439,7 @@ await fetch(`${process.env.OS_API_BASE}/api/proxy/${target}${address}`, {
 });
 ```
 
-The shell then grants the **intersection** (confused deputy, D113 F8): the
+The shell then grants the **intersection** (confused deputy): the
 original caller must hold a live grant to your interface for the tool you are
 serving, and your app a live grant to the target, whose tools bound what
 passes. The target's claim names both (`onBehalfOf`), and the audit records

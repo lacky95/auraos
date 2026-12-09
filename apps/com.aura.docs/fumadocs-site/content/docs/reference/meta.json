@@ -1,7 +1,9 @@
 {
   "title": "Reference",
-  "description": "Generated from the code: every error code and every permission.",
+  "description": "Generated from the code: every command, every manifest field, every error code and every permission.",
   "pages": [
+    "cli",
+    "manifest",
     "errors",
     "permissions"
   ]

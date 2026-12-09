@@ -91,7 +91,7 @@ pnpm typecheck
 - **Known violations:** `tools/dep-baseline.json`, each with an owning phase; it must shrink, only new ones fail.
 - **System and VM tests:** the `auraos-e2e` repository (D95 levels L1–L5).
 
-**Features, fixes, hotfixes (owner, 2026-11-28):** features and fixes go through the planned release train; hotfixes (live security, regressions, critical defects) through L5 on the exact SHA, then deploy. Never bypass a gate; unclear: ask the owner. Docs: Release policy.
+**Features, fixes, hotfixes (owner, 2026-11-28):** features and fixes go through the planned release train; hotfixes (live security, regressions, critical defects) through L5 on the exact SHA, then deploy. Never bypass a gate; unclear: ask the owner. Policy: `tools/release-policy.md`.
 
 ---
 

@@ -1,0 +1,71 @@
+---
+title: Concepts
+description: "The few ideas you need to use AuraOS - the shell, apps and windows, sandboxes, the owner and approvals, homes, scopes and the store - each with a link to the full page."
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
+---
+
+A short tour of the words the rest of the docs use. For the developer's and
+architect's view of the same ideas, see [Core concepts](/docs/core-concepts).
+
+## The shell and the desktop
+
+AuraOS is a desktop in your browser. One server, **the shell**, runs on your
+host in its own container: it draws the desktop (dock, launcher, windows),
+serves the API, and starts and stops apps. Everything you do goes through it.
+See [Introduction](/docs/introduction).
+
+## Apps, instances and windows
+
+- An **app** is an installed package with a manifest (`app.manifest.json`) and
+  a reverse-domain id such as `com.example.notes`.
+- An **instance** is a running copy of an app: its server process.
+- A **window** (an *activity*) shows an instance. Several windows can share
+  one instance.
+
+Each app opens on its own web origin, its [App Host](/docs/app-hosts), so apps
+cannot read each other's pages or cookies.
+
+## Sandboxes and runtimes
+
+Every app runs in a sandbox beside the shell: by default its **own container**.
+A lighter PRoot runtime exists, but only if the host was installed with it
+(it is off by default). An app runs as its own identity, never as root unless
+you approve its request. See [Runtimes](/docs/runtimes).
+
+## The owner and approvals
+
+The **owner** is the account that set AuraOS up. Changes that affect the system
+or other apps (installing or updating an app, privileged grants, secrets, API
+keys) are the owner's decision: AuraOS opens **its own approval dialog** in the
+desktop, and privileged ones need your password. A request from an app, an
+agent or the CLI waits for that decision. See [Approvals](/docs/approvals) and
+[Security options](/docs/security-options).
+
+## Homes
+
+- Your **Private Home** holds your own files, logins and keys. Only your own
+  sessions (your System Terminal) see it; no app ever gets it.
+- Each app has its own **App Home**, which survives restarts and updates.
+
+See [Homes](/docs/core-concepts#homes).
+
+## Scopes
+
+Where an installed app lives: `system` (built into AuraOS, changed only with
+AuraOS itself), `global` (installed for everyone, the default) or `user`
+(your own, highest priority). See [Scopes](/docs/scopes).
+
+## The store (Nexus) and interfaces
+
+- **Nexus** installs, updates and publishes apps, from public or
+  [private stores](/docs/private-stores). Every install and update asks the
+  owner. See [Nexus](/docs/nexus).
+- Apps can offer **interfaces** to each other and to agents (MCP servers,
+  HTTP APIs); the Interface Registry lists them. See [Interfaces](/docs/interfaces).
+
+## Normal and Developer Mode
+
+AuraOS normally runs a signed release that apps cannot change. **Developer
+Mode** runs it from its source checkout, for working on AuraOS itself. See
+[Developer Mode](/docs/developer-mode).

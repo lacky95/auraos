@@ -1,6 +1,8 @@
 ---
 title: Introduction
 description: AuraOS — the OS for everywhere. One coherent surface, any device, any input.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 > AuraOS — the OS for everywhere. Phone, desktop, TV, AR, VR — one
@@ -10,11 +12,12 @@ description: AuraOS — the OS for everywhere. One coherent surface, any device,
 
 ## What it is
 
-AuraOS is a browser-based WebOS that runs inside one Docker container.
-The shell draws the desktop — status bar, dock, launcher, layout
-manager, process manager — and every app you launch boots inside its
-own sandbox (PRoot or container) and is rendered in an iframe on its
-own origin, an [App Host](/docs/app-hosts) (`{label}--{desktop host}`).
+AuraOS is a browser-based WebOS. Its shell runs in one Docker container
+and draws the desktop — status bar, dock, launcher, layout manager,
+process manager. Every app you launch runs in its own sandbox, by default
+its own container ([Runtimes](/docs/runtimes)), and is rendered in an
+iframe on its own origin, an [App Host](/docs/app-hosts)
+(`{label}--{desktop host}`).
 
 Apps never reach the browser directly: the shell streams each App
 Host's requests to its app, with identity headers and nothing
@@ -36,31 +39,33 @@ shortcuts and a console relay, and reaches the shell through
                                     │ http://shell:3000
                                     ▼
    ┌──────────────────────────────────────────────────────────┐
-   │  aura-shell  (Astro SSR + AppManager + SSE event bus)    │
+   │  shell container (Astro SSR + kernel + event bus)        │
    │                                                          │
    │  {label}--{host}/*       ──────► (App Host: the app,     │
    │                                    /_aura/runtime.js)    │
    │  /api/proxy/<id>/<path>  ──────► (machine calls)         │
    │  /api/data/<authority>/* ──────► (content provider router)│
-   │  /api/apps, /api/events  ──────► (lifecycle + bus)        │
+   │  /api/apps, /api/apps/events ──► (lifecycle + bus)       │
    └────────────┬────────────────────────────┬────────────────┘
                 │                            │
                 ▼                            ▼
    ┌────────────────────────┐    ┌───────────────────────────┐
-   │  PRoot sandbox         │    │  Docker sibling container │
-   │  apps/<id>             │    │  aura-<id>                │
-   │  Astro dev / raw rt    │    │  full kernel namespaces   │
+   │  PRoot sandbox         │    │  container (default)      │
+   │  opt-in per host       │    │  one per app instance     │
+   │  process in the shell  │    │  own namespaces, cgroups  │
    └────────────────────────┘    └───────────────────────────┘
 ```
 
-The shell is one process. Apps are many — each one its own dev server
-listening on its own port, reached only through the shell.
+The shell is one process. Apps are many — each one its own server
+(its production build, or a dev server while you edit it) listening on
+its own port, reached only through the shell.
 
 ## Why
 
-- **Per-app isolation without per-app VMs.** PRoot keeps the spawn
-  cost at a few ms; container mode adds real kernel namespaces when
-  you need them. Manifest field flips between the two.
+- **Per-app isolation without per-app VMs.** Each app runs in its own
+  container with its own namespaces and resource limits. PRoot, a
+  lighter process sandbox, is off unless the host enables it at install
+  (`install.sh --proot`); see [Runtimes](/docs/runtimes).
 - **One SDK across every app.** Lifecycle hooks, content providers,
   keymap actions, intents, themes — all the same surface, whether the
   app is Astro, Next.js, or anything else that speaks HTTP.
@@ -73,7 +78,7 @@ listening on its own port, reached only through the shell.
 - [Quick Start](/docs/quick-start) — first time inside the OS.
 - [Develop an App](/docs/develop-an-app) — scaffold one in a minute.
 - [Develop in the App Sandbox](/docs/develop-in-sandbox) — the
-  `aura jump` + Claude Code workflow.
+  `aura jump` workflow, with your editor or coding agent.
 - [Core Concepts](/docs/core-concepts) — the mental model.
 - [CLI Reference](/docs/cli-reference) — the `aura` command, grouped the
   way `aura --help` shows it.

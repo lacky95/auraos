@@ -1,6 +1,7 @@
 ---
 title: Sandbox runners
 description: How ProotRunner + ContainerRunner spawn an app — entrypoints, bind mounts, tools allowlist, identity health check.
+status: alpha
 ---
 
 **TL;DR.** Two `SandboxRunner` implementations, one interface. Both spawn
@@ -54,7 +55,7 @@ const pid = await runtime.module.runner.spawn(instanceId, appId, port, manifest,
 ```
 
 Instances survive a shell restart through their runtime's `adoption`
-group (ARI, Phase 5b): at boot the kernel asks every runtime that has one
+group (ARI): at boot the kernel asks every runtime that has one
 for its survivors and adopts them (for `container`: sibling containers
 tagged `aura-*`). A survivor without a workload token is not kept: it is
 stopped through its lifecycle and starts fresh. PRoot instances end with
@@ -206,7 +207,7 @@ docker run -d --rm
 The aura-net network is what lets the shell reach each app by
 hostname. The shell joins the same network at compose time.
 
-### The System Terminal's private network (D58)
+### The System Terminal's private network
 
 The System Terminal is on two networks. Its own servers (PTY, MCP, session
 control) listen only on a private, internal network per user,
@@ -221,9 +222,9 @@ start in it work as before.
   the container's own address in that subnet and refuses to start without one.
 - The shell dials the Terminal at that address (`getUpstreamUrl`), not by
   name. Its calls to the shell carry its instance token: an address is never
-  a caller (D89 B6).
+  a caller.
 
-### The System Terminal as each user's session host (D69)
+### The System Terminal as each user's session host
 
 Every Terminal instance belongs to one user from its spawn on, and is that
 user's session host:
@@ -281,7 +282,7 @@ user's session host:
   service uid's, with the user's group.
 - **Before the ownership apply** (`aura admin homes ownership --apply`), the
   owner's Private Home is still root's and the owner's Terminal does not start
-  (no root fallback). Only inside the 5-main deploy's migration window (the
+  (no root fallback). Only inside the one-time migration window of an upgrade (the
   `terminal-root-transition` switch file, root-owned, under 6 hours old) does
   it start as root; a member's never.
 
@@ -296,7 +297,7 @@ init. For each surviving container it:
 - re-learns the instance's token nonce from its `aura.token.nonce` label
 - dials a System Terminal at its private address again (`aura.term.net` label)
 
-This is why `docker compose restart aura-shell` doesn't kill your
+This is why restarting the shell container doesn't kill your
 running terminal/console — the containers outlive the shell.
 
 PRoot apps don't survive: they're direct children of the shell node and
@@ -569,7 +570,7 @@ $ less packages/core/src/app-manager/SidecarManager.ts     # OS-managed sidecars
 $ less packages/core/src/app-manager/InstanceTokens.ts     # per-instance bearer
 ```
 
-## Personal homes and sessions (D116, normative)
+## Personal homes and sessions (normative)
 
 - A runtime mounts every home at `ResolvedHome.logicalPath` and sets `HOME` to it; it never computes a
   home path, and refuses anything but `/home/<one segment>`. App processes, sidecars and

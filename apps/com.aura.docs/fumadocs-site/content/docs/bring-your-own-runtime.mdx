@@ -1,6 +1,7 @@
 ---
 title: Bring-your-own-runtime apps
 description: Wrap a foreign Docker image (an agent, a model server, a dashboard) as an AuraOS app whose window is that image's own UI.
+status: alpha
 ---
 
 Some apps aren't a web server of their own. They wrap a whole external
@@ -136,12 +137,6 @@ the Hermes dashboard.
 
 ## Reference apps
 
-- `builders/io.lakner.pocketbuilder/templates/pocketbase-react`: PocketBase
-  as an OS-managed sidecar of an Astro app (`mode: 'os'`, lifecycle hooks,
-  its own proxy route instead of `listen()`).
-- `io.lakner.trilium` and `io.lakner.steelaibrowser`: `createSidecars` on
-  the OS path, each with its own proxy around the SDK's server (migrated
-  from the docker mode in 0.0.60).
 - `com.aura.whisper` (no longer bundled; a store app): the original
   hand-rolled pattern (two sibling images).
 - `com.aura.registry`: a third-party binary behind a lifecycle/proxy shim.

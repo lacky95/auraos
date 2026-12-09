@@ -1,6 +1,8 @@
 ---
 title: System patches
 description: Change AuraOS itself on a Normal-mode install with aura system patch start, save and activate — the exact diff, your password, a checked build, an atomic switch and automatic rollback; how patches survive updates, what "needs repair" means, security updates, and install-time patches.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 A Normal-mode AuraOS runs a **read-only, verified release**. To change AuraOS
@@ -62,9 +64,8 @@ Activation is always yours.
    A series that touches the Terminal warns that active sessions end; by
    default it switches on the next start.
 
-<Callout type="warn">
-**Alpha status:** the release switch (step 4) arrives with Phase 6's release
-activation. Until then `activate` validates, asks for your approval, builds the
+<Callout type="warn" title="Known limitation">
+The release switch (step 4) is not available in this release: `activate` validates, asks for your approval, builds the
 approved release and stops; the audit trail records that it was not activated.
 </Callout>
 

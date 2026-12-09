@@ -28,6 +28,9 @@ interface DocPage {
   url: string;
   title: string;
   description: string;
+  /** Frontmatter status marker (alpha, beta-planned, deprecated, internal-draft) and the release it was checked against. */
+  status?: string;
+  verified?: string;
   /** Path of the .mdx file relative to content/docs. */
   file: string;
 }
@@ -37,6 +40,8 @@ function pages(): DocPage[] {
     url: p.url,
     title: String(p.data.title ?? p.path.replace(/^.*\//, '').replace(/\.mdx?$/, '')),
     description: String(p.data.description ?? ''),
+    status: p.data.status,
+    verified: p.data.verified,
     file: p.path,
   }));
 }
@@ -139,7 +144,7 @@ export function buildDocsServer(): Server {
     const all = pages();
 
     if (req.params.name === 'list_docs') {
-      return text(JSON.stringify({ total: all.length, pages: all.map(({ url, title, description }) => ({ url, title, description })) }, null, 2));
+      return text(JSON.stringify({ total: all.length, pages: all.map(({ url, title, description, status }) => ({ url, title, description, status })) }, null, 2));
     }
 
     if (req.params.name === 'search_docs') {
@@ -170,7 +175,7 @@ export function buildDocsServer(): Server {
       if (!page) {
         return failure(`No page '${parsed.data.page}'. Known pages: ${all.map((p) => p.url).join(', ')}`);
       }
-      return text(JSON.stringify({ url: page.url, title: page.title, description: page.description, content: await body(page) }, null, 2));
+      return text(JSON.stringify({ url: page.url, title: page.title, description: page.description, status: page.status, verified: page.verified, content: await body(page) }, null, 2));
     }
 
     return failure(`Unknown tool: ${req.params.name}`);

@@ -1,6 +1,7 @@
 ---
 title: OS-managed sidecars
 description: Add a sidecar to your app step by step — declare a template, ask the OS to start it, keep it in step with your app's lifecycle, and spawn more at runtime.
+status: alpha
 ---
 
 This is the guide for app developers. You put a template in your manifest,
@@ -11,10 +12,6 @@ removes it when your instance goes away.
 **Requirements:** `"sandbox": "container"` and the `sidecars.spawn`
 permission. No `docker` tool. The calls are server-side only (they carry a
 secret token).
-
-Reference app: `builders/io.lakner.pocketbuilder/templates/pocketbase-react`
-runs PocketBase this way (manifest `services[]`, `createSidecars` in
-`mode: 'os'`, lifecycle hooks, a reverse proxy route).
 
 ## 1. Declare a template
 

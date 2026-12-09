@@ -1,6 +1,8 @@
 ---
 title: Cross-App Mounts
 description: aura mount — attach another app's files into a running container, live, with no restart.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 An app container only sees its own slice of `/workspace/apps`. So from
@@ -75,11 +77,9 @@ Required by the **consumer** — the app being mounted *into*, not the app
 being mounted. Without it, `POST`/`DELETE` on the mounts API return
 **403** (listing still works).
 
-Most permissions are still auto-granted by the `PermissionManager`'s MVP
-path; only the names in its `ENFORCED_PERMISSIONS` list really 403 —
-`apps.mount`, `apps.port` and the four `sidecars.*` permissions (see
-[Sidecars → Permissions](/docs/sidecars/permissions)). Handing one app read/write access
-to another app's source tree is not defensible to auto-grant.
+`apps.mount` is one of the enforced permissions (the **Enforced** column of
+the [Permissions reference](/docs/reference/permissions) lists them all):
+handing one app access to another app's files is never granted by default.
 
 Declare it in the manifest:
 
@@ -110,7 +110,7 @@ Read these before you rely on it.
   capability, not its name: a runtime without `mounts` (PRoot) has nothing
   to receive a live bind, and the API answers **409** `capability-missing`
   with `missing: ["mounts"]`.
-- **Writable between different uids (D80).** Apps run under their own
+- **Writable between different uids.** Apps run under their own
   uids, so a `--wr` mount into a consumer that runs as another uid than the
   files' owner is an **idmapped bind**: inside the bind the owner's files
   show as the consumer's, on disk they stay the owner's, and the bind is

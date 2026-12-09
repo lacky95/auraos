@@ -1,6 +1,7 @@
 ---
 title: Alpha release notes
 description: "DRAFT. The first AuraOS alpha: what is in it, how to upgrade, and its known limitations. Filled in at the alpha release gate."
+status: internal-draft
 ---
 
 <Callout type="warn">
@@ -58,16 +59,17 @@ what is new; re-read at the gate)*:
 - **One owner, one system.** Members, connected systems, OIDC and
   production headless are beta ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
 - **Enforcement:** not every permission is enforced yet. Route enforcement
-  (`access-enforce`) is `enforce` on a new installation; an installation
-  upgraded from before keeps its mode (`report` unless you set it)
-  ([Security model](/docs/alpha/security-model#what-the-alpha-does-not-cover)).
+  (`access-enforce`) is `enforce` unless the owner chose `report` or `off`;
+  an owner's choice stays in force across upgrades, and an installation
+  without one runs `enforce`
+  ([Access enforcement modes](/docs/core-concepts#access-enforcement-modes)).
 - **Manifest `dependencies`** are declarations only: the installer does not
   install or refuse by them.
 - **Interface permissions** (`provides[].permission`) are advisory.
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
-- **`apps.embed` (D104), known limits until R3** (owner-acknowledged limits, not
+- **`apps.embed`, known limits until R3** (owner-acknowledged limits, not
   waivers):
   1. When two apps embed the same target, the most recent one's grant applies.
      Revoking one breaks the other's open frame until it asks again.

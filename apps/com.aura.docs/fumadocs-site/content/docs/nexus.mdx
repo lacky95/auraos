@@ -1,6 +1,8 @@
 ---
 title: Nexus
 description: AuraOS's app store and distribution layer — sources, registries, and how apps are installed, updated, and published via the aura CLI.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 Nexus is how apps get on and off AuraOS. It's both the **distribution
@@ -190,12 +192,19 @@ Over the API, `/api/nexus/install` (and `/update/<id>`) reply
 
 ## Permission gating
 
-Before an install lands, Nexus diffs the incoming manifest's `permissions[]`,
-`tools[]`, and `dataProvider` against the currently-installed version. Pure
-code updates go through silently; anything that **adds** a permission, a
-tool, or a content-provider authority pauses and asks for approval. Pass
-`-y` / `--yes` to skip the gate (right for CI, never for user-driven
-installs).
+Every install and every update needs the owner's approval of exactly that
+artifact; nothing in a request can approve it by itself. Before it lands,
+Nexus diffs the incoming manifest's `permissions[]`, `tools[]` and
+`dataProvider` against the installed version, and the approval dialog shows
+what the update **adds** (a permission, a tool, a content-provider authority,
+Context keys, a request to run as root), so you see what you are approving.
+
+- **In the desktop or a Terminal**, `aura nexus app install …` sends the
+  request to the desktop and waits; approve it there and the command finishes.
+- **On the host**, the host operator can approve without the dialog:
+  `aura nexus app install -y …` inside the AuraOS container. `-y` is refused
+  inside an app sandbox, so an agent or script in a Terminal can't skip the
+  owner.
 
 ## The pipeline
 

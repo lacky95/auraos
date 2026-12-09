@@ -1,6 +1,7 @@
 ---
 title: Sidecars
 description: Run a database, an agent or any foreign image next to your app. What a sidecar is, the two ways to get one, and which to pick.
+status: alpha
 ---
 
 **TL;DR.** A **sidecar** is a container that runs next to your app instance
@@ -39,7 +40,7 @@ The OS runs every sidecar, on your app's request:
 | `aura get sc` shows | `MANAGED os` |
 
 Apps no longer run docker themselves: app containers have no docker socket,
-and the SDK's docker mode is removed (Phase 6b). Trilium and Steel, the
+and the SDK's docker mode is removed. Trilium and Steel, the
 apps that used it, are migrated. An older app still on it:
 [From the SDK docker mode](/docs/sidecars/app-managed).
 

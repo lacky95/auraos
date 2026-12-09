@@ -1,6 +1,8 @@
 ---
 title: Develop an App
 description: Scaffold a new Aura app — manifest, lifecycle, first run.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The shortest path from idea to running iframe. Every step happens
@@ -9,12 +11,12 @@ inside the OS — open a Terminal, scaffold, launch, jump in to edit.
 ## The workflow at a glance
 
 ```
-1. Open the Terminal app (launcher → Terminal, or Ctrl+Alt+Space)
+1. Open the Terminal app (launcher → Terminal; Ctrl+Alt+Space opens the launcher)
 2. aura dev new                          → wizard scaffolds the app
 3. aura run com.example.hello            → backend boots, prints the instance id
 4. aura open inst com.example.hello      → iframe loads (or click the launcher icon)
 5. aura jump com.example.hello           → drop into the sandbox to edit
-                                           → run `claude` for Claude Code
+                                           → with your editor or coding agent
 6. aura restart app com.example.hello    → fresh start after a change
 ```
 
@@ -37,18 +39,19 @@ Run it without an app id and the wizard walks you through:
 | **Shape preset** | `activity` (default, has a UI) · `activity-bg` (UI + stays alive when last window closes) · `service` (headless backend, no UI). |
 | **Instance mode** | `single` (reuse one backend) · `multi` (new backend per launch). |
 | **Runtime** | `Default` (writes no `sandbox`: the app follows the default runtime, `container` unless changed) or one of the enabled runtimes the shell lists: `container` (kernel-namespace isolation) · `proot` (cheap, weak isolation, open apps only). |
-| **Tools** | Allowlist of binaries bind-mounted into `/aura/my-tools`. Pick from the registry; `bash` and `node` are almost always wanted. |
+| **Tools** | Allowlist of binaries bind-mounted into `/aura/my-tools`. Pick from the registry; the wizard pre-selects `bash` and `git`. |
 
 To script it instead, pass the id plus flags — `aura dev new
 com.example.hello --shape activity --sandbox container --tools bash,node`
 never prompts (`aura dev new --help` lists every flag). Apps land in the
 **user** [scope](/docs/scopes) unless you pass `--scope global`.
 
-The scaffold writes a minimal manifest (only the fields you actually
-chose differ from defaults), the Astro config wired to
+The scaffold writes a small manifest (your choices plus the fields every app
+states: `version`, `auraContract`, `description`, the instance and activity
+mode, and what the shape implies), the Astro config wired to
 `auraAppIntegration()`, lifecycle stubs that call SDK factories, and an
-`AGENTS.md` primer for agents working on the new app (with a one-line
-`CLAUDE.md` that points to it), all in a git repository.
+`AGENTS.md` primer for agents working on the new app, all in a git
+repository.
 
 ## What the scaffold ships
 
@@ -58,7 +61,6 @@ chose differ from defaults), the Astro config wired to
 ├── astro.config.mjs
 ├── package.json
 ├── AGENTS.md         (the agent primer)
-├── CLAUDE.md         (only `@AGENTS.md`)
 ├── .gitignore
 └── src/
     ├── pages/
@@ -71,7 +73,9 @@ chose differ from defaults), the Astro config wired to
     │           ├── onPause.ts
     │           ├── onStop.ts
     │           ├── onDestroy.ts
-    │           └── onActivityCreate.ts        (activity-mode only)
+    │           ├── onSaveState.ts
+    │           ├── onActivityCreate.ts        (activity-mode only)
+    │           └── onActivityDestroy/[activityId].ts  (activity-mode only)
 ```
 
 You don't need to ship `entrypoint.sh` or `health.ts` — the runner
@@ -165,9 +169,12 @@ no docker tool in your app. See [Sidecars](/docs/sidecars).
 
 ## Lifecycle hooks
 
-Six plain hooks + two activity hooks. Every one is a one-line
-`createLifecycleHandler` call from `@aura/app-sdk`. Add behaviour by
-passing `impl`:
+Six plain hooks, `onSaveState` and two activity hooks. Each is a one-line
+call of an SDK factory from `@aura/app-sdk` (`createLifecycleHandler`,
+`createSaveStateHandler`, `createActivityCreateHandler`,
+`createActivityDestroyHandler`); `createIntentHandler`, `createAssignHandler`
+and `createUpdateHandler` serve the optional intent, assign and update hooks.
+Add behaviour by passing `impl`:
 
 ```ts
 // src/pages/api/lifecycle/onDestroy.ts
@@ -294,9 +301,12 @@ The `com.aura.docs` app you're reading right now runs on Next.js +
 fumadocs via `runtime: 'raw'`. Set `runtime: "raw"` in the manifest,
 ship an `entrypoint.sh` that execs your framework on `$APP_PORT`,
 serve `/api/lifecycle/{onCreate,onStart,onResume,health}` from inside
-the framework, and the rest is identical to an Astro app. Until that
-gets its own page, the docs app is the working reference —
-`apps/com.aura.docs/` in the repo.
+the framework, and the rest is identical to an Astro app. Declare how it is
+built in a release with `build.release` (or `"build": { "release": {} }` when
+it runs from its sources as is): without it, a Normal-mode installation does
+not build the app, and `aura dev validate` says so. See
+[Bring-your-own-runtime apps](/docs/bring-your-own-runtime); the docs app
+(`apps/com.aura.docs/` in the repo) is a working reference.
 
 ## Reference apps to learn from
 

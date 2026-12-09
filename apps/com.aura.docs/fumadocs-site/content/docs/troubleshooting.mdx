@@ -1,6 +1,8 @@
 ---
 title: Troubleshooting
 description: Common AuraOS dev issues — port conflicts, stuck iframes, missing routes, log namespaces.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 When things break, look here first. Each recipe is the actual fix, not
@@ -10,23 +12,41 @@ An error with a code (`access-denied`, `capability-missing`, `setup-required`,
 …) is explained, with its fix, in [Errors by code](/docs/reference/errors); a
 missing permission in the [Permissions reference](/docs/reference/permissions).
 
+## Find the AuraOS container on the host
+
+Some recipes run a command on the host, in the container that runs AuraOS (the
+shell). Its name is `aura-<scope>-shell`, where `<scope>` is the eight
+characters the installer derives from your installation's identity; the
+installer prints the name at the end. To find it again:
+
+```sh
+docker ps --filter label=aura.kind=shell --format '{{.Names}}'
+```
+
+With more than one AuraOS on the host, add
+`--filter label=aura.system-id=<system id>`. The pages write it as
+`aura-<scope>-shell`, for example
+`docker exec -it aura-<scope>-shell aura setup-code`. Installations from
+before this naming keep the name `aura-shell`.
+
 ## `localhost:3000` is already in use
 
-The shell binds to `3000`. If another process owns it, `docker compose
-up` fails or the shell crash-loops.
-
-Remap in `docker-compose.yml`:
+The shell binds to port `3000` on the host. If another process owns it, the
+shell does not start. AuraOS never moves to another port by itself: free port
+`3000`, or, in a Developer checkout, change the host side of the mapping in
+`docker-compose.yml` and keep its address prefix:
 
 ```yaml
 services:
   aura-os:
     ports:
-      - "3030:3000"   # host:container — change the host side
+      - "${AURA_BIND}:3030:3000"   # host port 3030; AURA_BIND limits who can reach it
 ```
 
 Then `docker compose up -d` and open `http://localhost:3030`. App
 instances bind container-internal ports (4000+) only, so no other
-ports need changing.
+ports need changing. Dropping the `${AURA_BIND}:` prefix would publish the
+port on every interface of the host.
 
 ## `pull access denied for aura-base`
 
@@ -36,16 +56,16 @@ login'`. It isn't a login problem: `aura-base` is never published, it is
 built locally from the `aura-base` stage of the `Dockerfile`, and Docker
 tried to pull it because it was missing.
 
-`docker compose up` builds it, and a running shell builds it by itself
-when it is missing (the **Setting up AuraOS** notification). To check or
-build it by hand:
+The installation builds it, and a running shell builds it by itself
+when it is missing (the **Setting up AuraOS** notification). To check it:
 
 ```sh
-curl -s localhost:3000/api/admin/first-boot          # phase, progress, error
-curl -s 'localhost:3000/api/admin/first-boot?log=1'  # build log
-curl -s -X POST localhost:3000/api/admin/first-boot  # retry a failed build
-docker compose build aura-base                       # on the host
+curl -s localhost:3000/api/admin/first-boot          # phase, progress, error (no login needed)
 ```
+
+The build log (`?log=1`) and a retry (`POST`) are owner-only: open them from
+the notification while signed in as the owner. In a Developer checkout you can
+also build the image on the host with `docker compose build aura-base`.
 
 ## App's iframe stuck on the boot skeleton
 
@@ -110,17 +130,11 @@ Two reasons you might still see a fresh prompt:
 Every namespace ships its own log channel, gated by `AURA_LOG`. None
 of them print by default.
 
-Server-side (host shell that runs the container):
-
-```sh
-AURA_LOG=app-manager,sse docker compose up
-```
-
-Or live for a running container:
-
-```sh
-docker exec aura-shell sh -c 'export AURA_LOG=ws-proxy; …'
-```
+Server-side, the shell reads `AURA_LOG` from its container's environment
+when it starts, for example `AURA_LOG=app-manager,sse`. Neither compose file
+passes it through: in a Developer checkout, add it under the `aura-os`
+service's `environment:` in `docker-compose.yml` and recreate the container
+(`docker compose up -d`). A running shell cannot change it.
 
 Browser-side, three ways (first one wins):
 
@@ -196,8 +210,11 @@ If the install record exists but the entry is missing from `aura get
 apps`, restart the shell container:
 
 ```sh
-docker restart aura-shell
+aura restart os
 ```
+
+(On the host: `docker restart aura-<scope>-shell`; see
+[Find the AuraOS container on the host](#find-the-auraos-container-on-the-host).)
 
 Shell-side caches re-seed from disk on boot; the app shows up
 immediately after.
@@ -209,7 +226,7 @@ Earlier releases could install "agent hooks" from the Terminal: a script at
 CLI's own settings file (for example the `hooks` block of
 `~/.claude/settings.json`) and a `notify` line in another CLI's config (for
 example `~/.codex/config.toml`). The System Terminal no longer installs,
-refreshes or reads any of these (D96: AuraOS knows no agent product), and
+refreshes or reads any of these (AuraOS has no built-in knowledge of any agent product), and
 `terminal.agent.transcript.read` is retired: a stored grant of it is removed
 when the shell starts.
 

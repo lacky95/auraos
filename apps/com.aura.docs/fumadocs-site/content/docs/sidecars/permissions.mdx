@@ -1,6 +1,8 @@
 ---
 title: Permissions & tokens
 description: What an app may ask the OS to run, how the OS knows who is asking, and what every 401, 403 and 409 means.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The OS path exists so that an app can run containers **without** holding the
@@ -70,9 +72,9 @@ aura grant perms com.example.app sidecars.manageAll
 
 ## Instance tokens
 
-The older `/api/instances/:id/*` routes (mounts, ports, …) trust the instance
-id in the URL. Routes that start containers can't, so every sidecar route
-requires a bearer:
+The shell identifies an app's server by its instance token, never by its
+network address or an id in the URL. Every sidecar route requires the
+instance's own bearer:
 
 ```http
 POST /api/instances/com.example.app/sidecars
@@ -106,7 +108,7 @@ Every sidecar route runs the same gate, in this order:
 | bearer present and valid | 401 `missing bearer token` / `invalid or expired token` / `has no current token` |
 | token belongs to this instance | 403 `token belongs to …` |
 | the app holds the route's permission(s) | 403 `… is not granted '<permission>'` |
-| the instance is a container sandbox | 409 (PRoot apps can't have OS sidecars) |
+| the instance's runtime offers OS sidecars | 409 (PRoot apps can't have OS sidecars) |
 
 Then the request itself:
 
@@ -117,7 +119,7 @@ Then the request itself:
 | 404 | No such template (the message lists yours), no such sidecar |
 | 409 | Name taken by an app-managed container (use `takeover`), spec changed with `replace: false`, sidecar not running (exec), own mount on a sidecar without `mounts.own`, removing an inherited mount, mount already there, a tool grant to a sidecar whose template has no `tools`, revoking a template tool at runtime |
 | 413 | exec stdin over 64 KiB |
-| 429 | The instance runs the maximum number of OS sidecars (running ones count; 32 by default, OS setting `os:sidecars`) |
+| 429 | The instance runs the maximum number of OS sidecars (running ones count; 32 by default, OS setting `maxPerInstance` in `os:sidecars`, or the host variable `AURA_SIDECAR_MAX_PER_INSTANCE`) |
 | 500 | docker failed: pull, start, a container that exited right after start (with its logs), seed |
 
 In the SDK these arrive as `OsSidecarError` with `.status` (0 when the shell

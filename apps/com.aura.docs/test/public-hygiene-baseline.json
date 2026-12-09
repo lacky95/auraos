@@ -1,0 +1,52 @@
+{
+  "note": "Public-hygiene debt per docs page and rule (scripts/public-hygiene.mjs). It only shrinks: `node scripts/public-hygiene.mjs --update` after removing hits.",
+  "pages": {
+    "alpha/release-notes.mdx": {
+      "phase-label": 5
+    },
+    "alpha/security-model.mdx": {
+      "decision-id": 4,
+      "owner-date": 1,
+      "planned-wording": 1
+    },
+    "app-composition.mdx": {
+      "planned-wording": 2
+    },
+    "context.mdx": {
+      "planned-wording": 1
+    },
+    "deep-dive/content-providers-and-intents.mdx": {
+      "planned-wording": 1
+    },
+    "developer-mode.mdx": {
+      "decision-id": 1,
+      "phase-label": 2,
+      "owner-date": 1,
+      "container-name": 2
+    },
+    "infrastructure-configuration.mdx": {
+      "private-ref": 2,
+      "container-name": 1,
+      "private-ip": 1
+    },
+    "install-corporate-network.mdx": {
+      "planned-wording": 1
+    },
+    "installation.mdx": {
+      "private-ref": 1,
+      "container-name": 4
+    },
+    "interfaces.mdx": {
+      "planned-wording": 2
+    },
+    "restarts.mdx": {
+      "planned-wording": 2
+    },
+    "runtimes.mdx": {
+      "planned-wording": 1
+    },
+    "security-options.mdx": {
+      "planned-wording": 6
+    }
+  }
+}

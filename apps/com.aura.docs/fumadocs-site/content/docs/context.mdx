@@ -1,6 +1,8 @@
 ---
 title: Context
 description: Aura Context — the OS-wide store for environment variables and secrets. An app gets a key only when it declares it and the owner grants it.
+status: alpha
+verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 **Aura Context** is where AuraOS keeps environment variables and secrets —
@@ -48,7 +50,7 @@ There is no `/run/context` in apps any more.
 ## Granting keys to one installation (no manifest change)
 
 The owner can give one **installation** of an app, acting for one **user**,
-a key or the keys of a prefix without the app declaring them (D120). The
+a key or the keys of a prefix without the app declaring them. The
 manifest declares what an app needs; a grant like this is your decision for
 this installation only.
 
@@ -151,18 +153,15 @@ Adding a key that already exists prompts for override.
 
 ### API
 
-```sh
-# list (secret values are withheld)
-curl localhost:3000/api/os/context
+Settings uses these routes; they are the **owner's** only (an anonymous caller
+or an app is refused), and every write needs the owner's fresh approval
+(the password), like a change in Settings:
 
-# upsert
-curl -X POST localhost:3000/api/os/context \
-  -H 'Content-Type: application/json' \
-  -d '{"key":"GITHUB_TOKEN","value":"ghp_...","kind":"secret","inject":["env","file"]}'
-
-# delete
-curl -X DELETE localhost:3000/api/os/context/GITHUB_TOKEN
-```
+| Route | Does |
+|---|---|
+| `GET /api/os/context` | list the entries (secret values are withheld) |
+| `POST /api/os/context` | add or replace one: `{"key":"GITHUB_TOKEN","value":"…","kind":"secret","inject":["env","file"]}` |
+| `DELETE /api/os/context/<KEY>` | delete one |
 
 `kind` defaults to `secret`, `inject` defaults to both targets. Setting a
 value grants it to nobody: grant `context.read:<KEY>` per app.
@@ -178,7 +177,7 @@ value grants it to nobody: grant `context.read:<KEY>` per app.
   `openssl rand -base64 32`), else from the key file `/data/context/.masterkey`,
   which a fresh install generates once. Set `AURA_CONTEXT_KEY` to keep the key
   apart from the data volume.
-- **The key is never replaced over existing data** (owner decision Q8). A
+- **The key is never replaced over existing data**. A
   fingerprint of it (`/data/context/.masterkey.fpr`, never the key) records
   which key sealed the values. If the key is missing, damaged or a different
   one while sealed values exist, Context is refused (`context-key-unavailable`),
