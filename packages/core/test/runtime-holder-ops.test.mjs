@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmp } from './release-fixtures.mjs';
+import { ROOT, tmp } from './release-fixtures.mjs';
 import { containerHolderShellOps } from '../dist/runtimes/index.js';
+import { renderReleaseScript, RELEASE_STEPS } from '../dist/updater/SelfUpdater.js';
 
 /** A fake docker: logs its argv; `ps -q` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
 function fakeDocker(dir) {
@@ -58,6 +59,11 @@ test('the ops need no kernel: no API call, no node, no aura CLI; only the docker
   execFileSync('bash', ['-n', '-c', s]);
 });
 
+test('G1-ARI-1: the release script names the runtime ops; the D80 Docker listing and compose are not in the kernel source', () => {
+  const s = renderReleaseScript({
+    jobFile: '/j.json', logFile: '/j.log', jobId: 'J', mode: 'to-normal', from: 'developer', to: '', restoreSnapshot: null,
+    fromImage: 'x', toImage: 'y', confirmInsecure: '', workDir: '/srv/ws',
+  });
   assert.ok(s.includes(containerHolderShellOps()), 'the runtime module\'s ops are embedded verbatim');
   assert.match(s, /left=\$\(rt_containers_binding "\$WS"\)/);
   assert.match(s, /compose_developer\(\) \{ rt_compose_up_no_build "\$WS" "\$PROJECT" aura-os "\$\{COMPOSE_ARGS\[@\]\}"; \}/);

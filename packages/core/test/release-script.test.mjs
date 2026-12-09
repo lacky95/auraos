@@ -77,7 +77,10 @@ case "$*" in
   *) : ;;
 esac`);
   // The health probe answers; an anonymous owner-route probe is refused (401) unless STUB_ANON says otherwise.
-  put('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
+  // STUB_API_FOLLOWS_KERNEL: the API answers only while a kernel runs and is ready (000 = down, connection refused);
+  // otherwise every other probe answers 200.
+  put('curl', `case "$*" in *"/api/os/context"*) echo "\${STUB_ANON:-401}" ;; *)
+  if [ -n "\${STUB_API_FOLLOWS_KERNEL:-}" ] && { [ "$(cat ${dir}/state 2>/dev/null)" != running ] || grep -q '"kernelReadyAt":null' ${data}/aura/boot/status.json 2>/dev/null; }; then echo 000; else echo 200; fi ;; esac`);
   // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
   put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; echo "AURA_BIND=\${AURA_BIND:-} AURA_PROOT_HOST=\${AURA_PROOT_HOST:-}" >> ${dir}/ctl-env.log
 if [ "$1" = up ] && [ -n "\${STUB_CTL_FAIL:-}" ]; then echo "release-ctl: $STUB_CTL_FAIL" >&2; exit 1; fi
@@ -346,6 +349,36 @@ test('to-normal fails before accepting writes: back to the Developer layout with
 });
 
 // ── D80 #8 (run 20261208-140115-vm4): the first Normal start through the updater ──
+// G1-ARI-1 (owner decision 2026-12-09): the D80 recovery runs through the container runtime's holder ops
+// (runtimes/container/holderOps.ts) inside the updater container, so it works with the kernel and its API DOWN.
+test('G1-ARI-1 to-normal, kernel and API down: the Developer layout comes back through the runtime ops, data restored', () => {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = checkout();
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID, STUB_API_FOLLOWS_KERNEL: '1' }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.notEqual(r.step('accept').status, 'done');
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+  assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 developer');
+  const lines = r.dockerLog.split('\n');
+  const stop = lines.findIndex((l) => /^stop -t 15 aura-shell$/.test(l));
+  const up = lines.findIndex((l) => new RegExp(`^compose -p aura -f /workspace/docker-compose\\.yml --project-directory ${ws} up -d --no-build aura-os$`).test(l));
+  assert.ok(stop >= 0 && up > stop, `the shell is stopped, then started again by rt_compose_up_no_build:\n${r.dockerLog}`);
+});
+
+test('G1-ARI-1 release, kernel and API down: the automatic rollback still stops and starts the shell container', () => {
+  const data = setup();
+  const r = run(data, { env: { FAIL_RELEASE: BID, STUB_API_FOLLOWS_KERNEL: '1' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.equal(pointer(data).current, AID);
+  const ops = r.dockerLog.split('\n').filter((l) => /^(stop|start) /.test(l));
+  assert.deepEqual(ops.slice(-2).map((l) => l.split(' ')[0]), ['stop', 'start'], r.dockerLog);
+});
+
 test('to-normal: release-ctl gets the checkout\'s recorded port binding and PRoot setting (a first install names its binding, D117.6)', () => {
   const { r } = toNormal();
   assert.equal(r.status, 0, r.log);
