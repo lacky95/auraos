@@ -570,3 +570,34 @@ test('stage: git archive | tar waits for both processes (git exiting after tar f
   assert.match(bad.err, /git archive exit 128/);
 });
 
+
+// D80 to-normal (run 20261208-123031-vm3): the first release is fetched from the host checkout, which belongs to
+// another uid than the builder (root in the updater): upload-pack refused it as dubious ownership.
+test('D80 fetch: a local source of another owner is fetched (upload-pack gets safe.directory for that path only); an URL gets nothing; the error names git\'s cause', () => {
+  assert.deepEqual(B.localUploadPack('https://example.org/aura.git'), []);
+  assert.deepEqual(B.localUploadPack(undefined), []);
+  assert.deepEqual(B.localUploadPack('/srv/auraos-test/'), ["--upload-pack=git -c safe.directory='/srv/auraos-test' -c safe.directory='/srv/auraos-test/.git' upload-pack"]);
+  assert.match(B.localUploadPack("/srv/it's")[0], /safe\.directory='\/srv\/it'\\''s'/, 'shell-quoted');
+  assert.ok(!B.localUploadPack('/srv/x')[0].includes("safe.directory='*'"), 'never every directory');
+
+  const d = tmp('aura-d80-fetch-');
+  const src = join(d, 'src'); const mirror = join(d, 'mirror.git');
+  mkdirSync(src);
+  git(src, 'init', '-q');
+  git(src, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+  git(src, 'branch', '-M', 'main');
+  const fetch = (extra) => {
+    rmSync(mirror, { recursive: true, force: true });
+    spawnSync('git', ['init', '-q', '--bare', mirror]);
+    // Every repository reads as another uid's; the mirror (the builder's own) is allowed for this process only.
+    const env = { ...process.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: mirror };
+    const r = spawnSync('git', ['-C', mirror, 'fetch', '-q', ...extra, '--', src, '+refs/heads/main:refs/heads/main'], { env, encoding: 'utf8' });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const plain = fetch([]);
+  assert.notEqual(plain.code, 0, 'without the exception git refuses the foreign source (the VM failure)');
+  assert.match(B.fetchFailure(plain.out), /^fatal: .*dubious ownership/);
+  const fixed = fetch(B.localUploadPack(src));
+  assert.equal(fixed.code, 0, fixed.out);
+  rmSync(d, { recursive: true, force: true });
+});

@@ -15,6 +15,7 @@ export * from './ipc/OsEventBus.js';
 export * from './ipc/topicMatcher.js';
 export * from './ipc/kvChanged.js';
 export { AppManager, getAppManager, initAppManager } from './app-manager/AppManager.js';
+export type { DeveloperSurvivorReport, ModeSwitchScope, ModeSwitchScopeEntry } from './app-manager/lifecycle-types.js';
 export { prodCapability, buildFailureReason, serveState, serveLabel } from './builds/appBuild.js';
 export * from './capabilities/tool-allowlist.js';
 export {
@@ -68,7 +69,7 @@ export {
 } from './contract/appContract.js';
 export { type DataDirAppInput, type DataDirAppReport, dataDirReport, liveDataDirDeps } from './contract/dataDirReport.js';
 export { type ContractSourceFinding, scanContractSources } from './contract/sourceScan.js';
-export { UPDATE_JOB_ID_RE, UPDATE_BRANCH_RE, SelfUpdater } from './updater/SelfUpdater.js';
+export { UPDATE_JOB_ID_RE, UPDATE_BRANCH_RE, SelfUpdater, toNormalSource } from './updater/SelfUpdater.js';
 export * from './notifications/index.js';
 export * from './auth/index.js';
 export * from './approvals/index.js';
@@ -149,7 +150,7 @@ export type {
 } from './identity/execution.js';
 export { personalLinuxAccount } from './runtimes/spawn/identityArgs.js';
 // Phase 6 L: the release this process serves (Normal layout), and whether a path lies in a release tree (D80).
-export { runningRelease, inReleaseTree } from './runtimes/spawn/systemTreeArgs.js';
+export { runningRelease, inReleaseTree, developerLayoutMounts, type DeveloperMount } from './runtimes/spawn/systemTreeArgs.js';
 export { type ImportReportInstallation, type ImportReport, buildImportReport } from './homes/importReport.js';
 export { HomeImportMarkersError, loadHomeImportMarkers } from './homes/importMarkers.js';
 export { type HomePlanInstance, type HomePlanReport, homePlan } from './homes/plan.js';

@@ -51,9 +51,10 @@ test('CR: AppManager reaches adoption, sessions, workloads and usage only throug
   assert.doesNotMatch(src, /this\.container\.(listOrphanRecords|registerAdopted|measureAdopted|killAllForApp|reapSiblingsOf|listSidecars|removeSidecars|usage|openSessions|endSession|clearMountRoot|onExit)\b/);
   // What stays on the runner: the managers' wiring and the D80 idmap probe of the mount backend
   // (5b G; both move behind the `mounts` group with D-M), and (D4) the process-wide base image it waits for.
-  // Builds go through the `build` group (5b-2 D-B).
+  // Builds go through the `build` group (5b-2 D-B). D80/D57 (owner 2026-12-07): the read-only-code predicate,
+  // wired like survivorsUnknown (the shell's mode, through the lifecycle).
   const left = [...src.matchAll(/this\.container\.(\w+)/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(left)].sort(), ['baseImage', 'probeIdmappedMounts', 'survivorsUnknown']);
+  assert.deepEqual([...new Set(left)].sort(), ['baseImage', 'codeReadOnly', 'probeIdmappedMounts', 'survivorsUnknown']);
 });
 
 test('CR (D77): the kernel adopts survivors from any provider with the adoption group: the reference mock, no Docker', async () => {

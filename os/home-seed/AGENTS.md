@@ -99,6 +99,7 @@ The grammar is kubectl-style: `aura <verb> <resource> [name]`. Short resource na
   4. `aura dev patch activate` installs it. The owner approves it in the desktop; the previous version is kept for rollback.
 - **Built-in apps** (Settings, Terminal, …) are read-only: you can read their source. They are patched by system patches (Phase 7) or in Developer Mode; to change an app now, use a normal app (installed from Nexus, or your own) or Developer Mode.
 - **An open install** (the owner ran `aura dev open <app>`) and **your own apps** (`aura dev new`) are writable: `status` prints the writable path.
+- **System read-only and app read-only are separate.** Normal mode (Developer Mode off) keeps the AuraOS system code read-only. An installed app's own open/closed state is its own and works in Normal mode too; opening an app never makes system code writable.
 - Never open an app yourself to make a change easier. Opening is the owner's decision.
 - Upstream updates keep your patches: `aura dev update <app>`. If a patch no longer applies, the working version keeps running and the patch is marked "needs repair" (you also get a notification naming the patch, the files and the repair command).
 - Old patch workspaces pile up: `aura dev patch clean [app]` deletes all but the bound one and the newest three (`--keep N`).

@@ -139,6 +139,8 @@ test(`${label} init: the boot order as module calls (the boot-order golden, run)
     'lifecycle.initializeRuntimeSettingsOnce',
     'lifecycle.migrateRuntimes',
     'lifecycle.migrateContext',
+    // D80 Option A: Developer-layout survivors restarted before the respawn.
+    'lifecycle.replaceDeveloperSurvivors',
     'lifecycle.respawnFromRecord',
     'supervisor.startReconciler',
     'lifecycle.prePullAll',

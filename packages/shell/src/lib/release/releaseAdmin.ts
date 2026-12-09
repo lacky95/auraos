@@ -119,6 +119,11 @@ export interface ReleaseAdminDeps {
   /** Step 11: changed system apps onto the new release (M's updateInstance; D35 for the Terminal). */
   switchSystemApps(appIds: string[], when: 'now' | 'next-start'): Promise<void>;
   notify(title: string, text: string): Promise<void>;
+  /**
+   * D80: the source check of Developer -> Normal (core toNormalSource: clean, HEAD == refs/heads/main), the same
+   * the updater's startToNormal runs: the convert asks for no approval the updater would then refuse.
+   */
+  convertSource(): { ok: true; head: string } | { ok: false; reason: string };
   /** D94: the build's infrastructure inputs (core releaseBuildInfra); null without a config. Optional: absent = none. */
   buildInfra?(runId: string): Promise<{ file: string; dir: string } | null>;
 }
@@ -378,11 +383,22 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
  * if it is not healthy. Never automatic (owner answer d: live stays Developer): the password, every time.
  * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
  */
-export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server'): Promise<Response> {
+/** The updater's own precondition of the convert (core toNormalSource), checked before the approval (the updater checks again under its lock). */
+function convertSourceRefused(deps: ReleaseAdminDeps, shownHead: string): Response | null {
+  const source = deps.convertSource();
+  if (!source.ok) return json({ ok: false, error: 'convert-refused', message: source.reason }, 409);
+  if (source.head === shownHead) return null;
+  return json({ ok: false, error: 'convert-refused', message: `/workspace moved while the switch was prepared (HEAD ${source.head.slice(0, 12)}, shown ${shownHead.slice(0, 12)}): switch again.` }, 409);
+}
+
+/** `restartNotice` (D80 Option A): what the switch restarts, listed in the confirmation (lib/modeSwitchNotice.ts). */
+export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server', restartNotice: string[] = []): Promise<Response> {
   if (deps.trustedTree()) return json({ ok: false, error: 'already-normal', message: 'This install already runs from a release (the Normal layout).' }, 409);
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
   }
+  const refused = convertSourceRefused(deps, tree.head);
+  if (refused) return refused;
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { op: 'system-mode.convert', head: tree.head, composition },
@@ -391,6 +407,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
       `Builds ${tree.head.slice(0, 12)} (the clean checkout) as the first locked release, then restarts AuraOS from it: no /workspace bind, system code read-only.`,
       'Your data, users and apps stay. Changes are held until the release is healthy; if it does not come up, AuraOS goes back to the Developer layout with its data.',
       'Going back to Developer Mode later is a host command (docker compose up of the checkout).',
+      ...restartNotice,
     ],
     highRisk: [{ item: 'Developer Mode ends: /workspace is no longer what runs', why: 'the Normal layout runs the locked release only (D1, D4)', added: true }],
   });
@@ -401,7 +418,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   const res = await deps.plannedRestart({ mode: 'to-normal', composition, ...(infra ? { infra } : {}) });
   if (!res.ok && infra) rmSync(infra.dir, { recursive: true, force: true });
   await deps.audit(actor, 'system-mode.convert', { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { head: tree.head, composition, ...(res.ok ? {} : { reason: res.error }) } });
-  return res.ok ? json({ ok: true, job: res.job, head: tree.head }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
+  return res.ok ? json({ ok: true, job: res.job, head: tree.head, restartNotice }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
 }
 
 // ── the boot report ─────────────────────────────────────────────────────────
@@ -499,6 +516,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
     },
     trustedTree,
     updater: () => new core.SelfUpdater(dataDir),
+    convertSource: () => core.toNormalSource(),
     // @security-control update-channel
     channel: async () => ((await policyValue(core.UPDATE_CHANNEL, 'signed')) === 'main' ? 'main' : 'signed'),
     // @security-control security-update-policy

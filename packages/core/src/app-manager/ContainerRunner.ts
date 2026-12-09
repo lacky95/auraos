@@ -31,6 +31,7 @@ import type { ResourceLimits } from '../runtimes/ari.js';
 import { MOUNT_ROOT_PATH } from '../runtimes/spawn/paths.js';
 import {
   resolveSystemTree, systemTreeHostPath, systemTreeMount, systemTreeNodeModules, systemTreeRel, systemTreeSlice, type SystemTree,
+  developerLayoutMounts, type DeveloperMount, type InspectedMount,
 } from '../runtimes/index.js';
 import { KEEP_RESTART_LABEL, keptAcrossRestart, type KeepSiblings } from './sidecarParking.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
@@ -216,7 +217,17 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
   const deadline = Date.now() + timeoutMs;
   let last = 'unknown';
   for (;;) {
-    const st = await deps.inspect(name);
+    // A failed inspect (not "no such container") is no answer: a slow daemon during a restart storm (the D80 boot
+    // pass stops and starts survivors 4 at a time while `--rm` removes the old containers; run 20261208-063314-vm3:
+    // `docker inspect` killed at its 5 s timeout, no stderr) is asked again until the deadline, never read as free.
+    let st: ContainerNameState | null;
+    try { st = await deps.inspect(name); }
+    catch (err) {
+      last = `inspect failed: ${String((err as { killed?: boolean }).killed ? 'timed out' : (err as Error).message).split('\n')[0]}`;
+      if (Date.now() >= deadline) break;
+      await deps.sleep(pollMs);
+      continue;
+    }
     if (!st) return;
     last = st.status;
     if (deps.isLive(st.id)) {
@@ -242,7 +253,9 @@ export async function clearContainerName(name: string, deps: ClearContainerNameD
     if (Date.now() >= deadline) break;
     await deps.sleep(pollMs);
   }
-  throw new Error(`container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
+  throw new Error(last.startsWith('inspect failed')
+    ? `container name ${name} could not be checked within ${timeoutMs} ms (${last}); nothing was started`
+    : `container name ${name} still taken after ${timeoutMs} ms (state=${last})`);
 }
 
 /** Mount points in this process's mount namespace (`/proc/self/mountinfo` field 5, octal escapes decoded); null if unreadable. */
@@ -469,6 +482,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * the AppManager; spawns then never remove a running container by name (M6).
    */
   public survivorsUnknown: () => boolean = () => false;
+  /**
+   * D80/D57 Option A: outside Developer Mode the AuraOS system code is read-only: a system-scope app's own source
+   * (part of the system tree: the checkout, or the release) is mounted read-only. It never applies to a data-volume
+   * app (user/global/Nexus): that one keeps its own app write protection (`ownSourceReadOnly`, Track P open/closed),
+   * independent of the system mode (owner 2026-12-08). See `appCodeReadOnly`.
+   */
+  public codeReadOnly: () => boolean = () => false;
   /**
    * D121 O4: throws the D105 refusal while the runtime's ownership guard blocks (duplicate identity, a conflicting
    * installation, or not verified yet); set by the container module (`runtimes/container/guard.ts`). Every mutating
@@ -945,7 +965,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // a release (Normal layout) serves the release's own dist/: it never
     // changes (D80), so it gets no copy.
     const serve = prepareServe(ctx.appDir, manifest, buildSnapshotTarget(ctx.appDir, this.dataDir, instanceId));
-    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, ownSourceReadOnly(ctx, manifest, serve.mode));
+    const appDirMount = this.buildAppDirMount(ctx.appDir, appId, appDataVolume, undefined, appCodeReadOnly(ctx, manifest, serve.mode, this.codeReadOnly()));
     const buildMount = serve.snapshot
       ? ['--mount', `type=volume,source=${appDataVolume},target=/workspace/apps/${appId}/dist,volume-subpath=${buildSnapshotSubpath(instanceId)},readonly`]
       : [];
@@ -1398,10 +1418,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     user?: string;
     /** A session host's session uid:gid (stream T2). */
     sessionUser?: string;
+    /** D80 Option A: the Developer-layout mounts it carries (targets only; systemTreeArgs.ts `developerLayoutMounts`). */
+    developerMounts?: DeveloperMount[];
   }> | null> {
     type DockerInspect = {
       Config: { Env: string[]; Labels?: Record<string, string>; User?: string }; State: { Pid: number };
       NetworkSettings?: { Networks?: DockerNetworks };
+      Mounts?: InspectedMount[];
     };
     // F1 (D121): only workloads labelled as this installation's instances are candidates; a name or prefix is
     // never ownership. Unset ownership: the survivors are unknown (null), nothing is adopted.
@@ -1427,7 +1450,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       return null;
     }
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
-    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
+    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string; developerMounts?: DeveloperMount[] }> = [];
     for (const name of names) {
       let inspect: DockerInspect | null = null;
       for (const timeout of [3_000, 10_000]) {
@@ -1470,6 +1493,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // A Terminal listens on its private network (D58): dial it there.
       const termNet = inspect.Config?.Labels?.[TERM_NETWORK_CONTAINER_LABEL];
       const networks = inspect.NetworkSettings?.Networks;
+      const developerMounts = developerLayoutMounts(inspect.Mounts ?? [], { dataVolume: this.appDataVolume });
       out.push({
         instanceId,
         appId,
@@ -1489,6 +1513,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         // A session host runs as root (its launcher): its session identity is the label's (stream T2).
         ...(inspect.Config?.Labels?.[SESSION_IDENTITY_LABEL] ? { user: inspect.Config.Labels[SESSION_IDENTITY_LABEL], sessionUser: inspect.Config.Labels[SESSION_IDENTITY_LABEL] }
           : inspect.Config?.User ? { user: inspect.Config.User } : {}),
+        ...(developerMounts.length ? { developerMounts } : {}),
       });
     }
     return out;
@@ -2090,8 +2115,13 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   /** D121 F7: refuses while a volume this runtime mounts into workloads is unresolved (fail closed, never a guessed name). */
+  // The node_modules volume only where a workload mounts it: the Developer layout's checkout tree. A Normal-layout
+  // release mounts its own node_modules from the data volume (systemTreeNodeModules) and its shell has no such volume
+  // (docker-compose.release.yml), so requiring it refused every spawn on a fresh Normal install (lane run
+  // 20261205-143743-vm6). The app-data volume is required in both layouts; still no fallback name for either.
   private requireVolumes(what: string): void {
-    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
+    const needsNodeModules = this.systemTree?.kind !== 'release';
+    const missing = [!this.appDataVolume && 'AURA_APP_DATA_VOLUME (/data)', needsNodeModules && !this.nodeModulesVolume && 'AURA_NODE_MODULES_VOLUME (/workspace/node_modules)'].filter(Boolean);
     if (missing.length) {
       throw new Error(`${what}: the shell's ${missing.join(' and ')} volume is unknown (not discovered from its own mounts); set the override. No fallback name is used (D121)`);
     }
@@ -2154,6 +2184,22 @@ export function ownSourceReadOnly(
 ): boolean {
   if (ctx.sourceMode !== 'closed' || !(manifest.tools ?? []).includes('*')) return false;
   return (mode ?? serveState(ctx.appDir, manifest).mode) === 'prod';
+}
+
+/**
+ * Whether an app's own source is mounted read-only (owner decision 2026-12-08, D80/D57 Option A): two separate
+ * protections, either one makes it read-only.
+ *  - System write protection: outside Developer Mode (`systemCodeReadOnly`) the AuraOS system tree is immutable, so a
+ *    system-scope app (source under /workspace: the checkout or the release) is mounted read-only whatever its source
+ *    mode. An app's "open" never makes system code writable.
+ *  - App write protection: the app's own existing rule (`ownSourceReadOnly`, Track P `source.mode` via `aura dev
+ *    open`/close), in every system mode. The system mode never forces a data-volume app's own code read-only.
+ */
+export function appCodeReadOnly(
+  ctx: { appDir: string; sourceMode?: 'closed' | 'open' }, manifest: AppManifest, mode: ServeMode | undefined, systemCodeReadOnly: boolean,
+): boolean {
+  if (systemCodeReadOnly && systemTreeRel(ctx.appDir) !== null) return true;
+  return ownSourceReadOnly(ctx, manifest, mode);
 }
 
 /** `docker run` of the D80 idmap probe (paths are daemon host paths; nothing comes from a request). */

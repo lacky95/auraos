@@ -447,3 +447,73 @@ test('Normal layout: container and build argv match golden/spawn-args-normal.jso
   }
   assert.deepEqual(out, JSON.parse(readFileSync(NORMAL_GOLDEN, 'utf-8')));
 });
+
+// D80/D57 Option A, owner decision 2026-12-08 (binding): system write protection and app write protection are separate.
+// Outside Developer Mode (the runner's codeReadOnly) the AuraOS system tree is read-only; a data-volume app keeps its
+// own existing app write protection (Track P open/closed + the prod rule, ownSourceReadOnly) in every system mode.
+test('D80/D57 Normal mode (checkout layout): system code read-only; a data-volume app per its own source mode; app open never makes system paths writable', async () => {
+  const { appFingerprint, writeBuildStamp } = await import('../dist/builds/appBuild.js');
+  const { appCodeReadOnly } = await import('../dist/app-manager/ContainerRunner.js');
+  const argvOf = (fx, normal) => {
+    const runner = owned(new ContainerRunner(opts));
+    runner.codeReadOnly = () => normal;
+    const appDir = typeof fx.appDir === 'function' ? fx.appDir() : fx.appDir;
+    const m = manifest(fx.manifest);
+    const instanceId = `${m.id}-1`;
+    const ctx = { appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, instanceId), contextEnv: {}, ...fx.ctx };
+    return runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, [], null);
+  };
+  /** The app's own source mount ('-v'/'--mount' value with target /workspace/apps/<id>) and whether it is read-only. */
+  const own = (argv, id) => {
+    for (let i = 0; i < argv.length; i++) {
+      const v = String(argv[i + 1] ?? '');
+      if (argv[i] === '-v' && v.split(':')[1] === `/workspace/apps/${id}`) return { v, ro: v.endsWith(':ro') };
+      if (argv[i] === '--mount' && v.includes(`target=/workspace/apps/${id},`)) return { v, ro: v.endsWith(',readonly') };
+    }
+    assert.fail(`no own-source mount for ${id}`);
+  };
+  /** Every mount of the system tree (a bind of /workspace or a node_modules volume) except a data-volume app's own dir. */
+  const systemMountsReadOnly = (argv, id) => {
+    for (let i = 0; i < argv.length; i++) {
+      const v = String(argv[i + 1] ?? '');
+      if (argv[i] === '-v' && (v.startsWith('/workspace') || v.includes(':/workspace'))) assert.ok(v.endsWith(':ro'), `${id}: system bind writable: ${v}`);
+      if (argv[i] === '--mount' && /target=\/workspace(\/|,)/.test(v) && !v.includes(`target=/workspace/apps/${id},`) && !v.includes(`target=/workspace/apps/${id}/`)) {
+        assert.ok(v.includes('readonly'), `${id}: system tree mount writable: ${v}`);
+      }
+    }
+  };
+
+  // System tree: read-only in Normal, whatever the app's source mode (an "open" never reaches system code); RW in Developer Mode.
+  const sys = { manifest: { id: 'org.golden.system' }, appDir: '/workspace/apps/org.golden.system', ctx: { home: appHome('inst-system') } };
+  assert.equal(own(argvOf(sys, true), 'org.golden.system').ro, true, 'Normal: a system app\'s code is read-only');
+  assert.equal(own(argvOf({ ...sys, ctx: { ...sys.ctx, sourceMode: 'open' } }, true), 'org.golden.system').ro, true, 'Normal: "open" never makes system code writable');
+  assert.equal(own(argvOf(sys, false), 'org.golden.system').ro, false, 'Developer Mode: the checkout is writable as before');
+
+  // A projector-like data-volume app (Nexus/global, no dist → astro dev writes .astro/): writable in Normal, so it starts.
+  const projector = { manifest: { id: 'io.golden.projector', runtime: 'astro' }, appDir: () => userApp('io.golden.projector', { 'astro.config.mjs': 'export default {}\n' }), ctx: { home: appHome('inst-proj'), sourceMode: 'closed' } };
+  const pArgv = argvOf(projector, true);
+  assert.equal(own(pArgv, 'io.golden.projector').ro, false, 'Normal: a dev-server data-volume app keeps its own dir writable (no EROFS on .astro)');
+  systemMountsReadOnly(pArgv, 'io.golden.projector');
+
+  // A data-volume app with the existing app write protection (closed agent workspace, tools '*', serving its build):
+  // read-only when closed, writable when opened (aura dev open), in Normal and in Developer Mode alike.
+  const wsDir = userApp('io.golden.agentws', { 'astro.config.mjs': 'export default {}\n' });
+  mkdirSync(join(wsDir, 'src', 'pages'), { recursive: true });
+  writeFileSync(join(wsDir, 'src', 'pages', 'index.astro'), 'a');
+  mkdirSync(join(wsDir, 'dist', 'server'), { recursive: true });
+  writeFileSync(join(wsDir, 'dist', 'server', 'entry.mjs'), '');
+  writeBuildStamp(wsDir, appFingerprint(wsDir));
+  const ws = (mode) => ({ manifest: { id: 'io.golden.agentws', runtime: 'astro', tools: ['*'] }, appDir: wsDir, ctx: { home: appHome('inst-ws'), sourceMode: mode } });
+  for (const normal of [true, false]) {
+    assert.equal(own(argvOf(ws('closed'), normal), 'io.golden.agentws').ro, true, `closed → read-only (normal=${normal})`);
+    const opened = argvOf(ws('open'), normal);
+    assert.equal(own(opened, 'io.golden.agentws').ro, false, `open → writable (normal=${normal})`);
+    if (normal) systemMountsReadOnly(opened, 'io.golden.agentws');
+  }
+
+  // The rule itself: the system mode reaches only the system tree.
+  const m = manifest({ id: 'io.x' });
+  assert.equal(appCodeReadOnly({ appDir: '/workspace/apps/io.x', sourceMode: 'open' }, m, 'dev', true), true);
+  assert.equal(appCodeReadOnly({ appDir: '/workspace/apps/io.x' }, m, 'dev', false), false);
+  assert.equal(appCodeReadOnly({ appDir: join(dataDir, 'scopes', 'global', 'apps', 'io.x'), sourceMode: 'closed' }, m, 'dev', true), false);
+});

@@ -96,6 +96,7 @@ function fake(principal: CallerPrincipal, o: { developer?: boolean; running?: bo
     ownerAction: async (_ctx, req) => { f.asked.push(req); return o.approve === false ? new Response('{"error":"needs-approval"}', { status: 202 }) : actor; },
     audit: async (_a, action, opts) => { f.audits.push({ action, ...(opts.detail ? { detail: opts.detail } : {}) }); },
     plannedRestart: async (opts) => { f.restarts.push(opts); return { ok: true, job: { id: JOB } }; },
+    convertSource: () => ({ ok: true, head: 'h'.repeat(40) }),
     incompatibleApps: (c) => (c === 1 ? ['io.e2e.contract2'] : []),
     acceptWrites: () => { f.accepted++; },
     switchSystemApps: async () => undefined,
@@ -251,4 +252,22 @@ test('Developer -> Normal: refused on a release or a dirty tree; the password, t
   assert.deepEqual(dev.asked[0]!.payload, { op: 'system-mode.convert', head: 'h'.repeat(40), composition: 'server' });
   assert.deepEqual(dev.restarts, [{ mode: 'to-normal', composition: 'server' }]);
   assert.equal(dev.audits[0]!.action, 'system-mode.convert');
+});
+
+test('Developer -> Normal: the updater\'s source check (HEAD == main) runs BEFORE the approval, with its reason (D80)', async () => {
+  const dev = fake(owner);
+  dev.deps.trustedTree = () => null;
+  const reason = '/workspace has no branch main: the first release is built from main, and HEAD is branch e2e/x at hhhhhhhhhhhh. Make main the commit to release (check out main, or create it there), then switch again.';
+  dev.deps.convertSource = () => ({ ok: false, reason });
+  const r = await postConvert(ctx, dev.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop');
+  assert.equal(r.status, 409);
+  assert.deepEqual(await r.json(), { ok: false, error: 'convert-refused', message: reason });
+  assert.equal(dev.asked.length, 0, 'no approval is asked for a switch the updater refuses');
+  assert.equal(dev.restarts.length, 0);
+  // A HEAD that moved after the tree was read: refused too, nothing asked.
+  dev.deps.convertSource = () => ({ ok: true, head: 'a'.repeat(40) });
+  const moved = await postConvert(ctx, dev.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop');
+  assert.equal(moved.status, 409);
+  assert.match(((await moved.json()) as { message: string }).message, /moved while the switch was prepared/);
+  assert.equal(dev.asked.length, 0);
 });
