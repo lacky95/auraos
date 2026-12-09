@@ -116,15 +116,18 @@ exit "\${RC:-0}"`);
 }
 
 /** Launches watched with PATH = only `pathDir` + coreutils; resolves with every onExit call (must be exactly one). */
-function launchWatched(pathDir, env = {}) {
+function launchWatched(pathDir, env = {}, bare = false) {
   const saved = { PATH: process.env.PATH, RC: process.env.RC, MSG: process.env.MSG };
   const logFile = join(tmp('aura-holder-launch-'), 'nested', 'builder.log');
   const calls = [];
   return new Promise((resolve) => {
-    Object.assign(process.env, { PATH: `${pathDir}:/usr/bin:/bin`, RC: '', MSG: '' }, env);
+    // The launcher's child is unref'd (it must outlive the kernel): hold the event loop open until onExit reports,
+    // else the runner sees a pending promise with an empty loop and cancels the test.
+    const hold = setInterval(() => {}, 1000);
+    Object.assign(process.env, { PATH: bare ? pathDir : `${pathDir}:/usr/bin:/bin`, RC: '', MSG: '' }, env);
     try {
       launchHolderContainer(['run', '--rm', '--name', 'aura-x-release-builder', 'img', 'node', 'b.mjs'], {
-        logFile, onExit: (code) => { calls.push(code); setTimeout(() => resolve({ calls, logFile }), 50); },
+        logFile, onExit: (code) => { calls.push(code); setTimeout(() => { clearInterval(hold); resolve({ calls, logFile }); }, 50); },
       });
     } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   });
@@ -141,7 +144,7 @@ test('launchHolderContainer: watched, the exact run args reach docker, output go
 test('fault: the docker CLI missing is reported (null), once, never a silent success', async () => {
   const empty = tmp('aura-holder-nodocker-');
   mkdirSync(empty, { recursive: true });
-  const { calls } = await launchWatched(empty);
+  const { calls } = await launchWatched(empty, {}, true);
   assert.deepEqual(calls, [null]);
 });
 
