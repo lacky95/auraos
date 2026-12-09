@@ -6,7 +6,8 @@
  * guardrail 2026-12-07 and its decision G1-ARI-1 2026-12-09): the updater names an operation, this module says how
  * the engine does it. Plain bash + the docker CLI the updater image already carries; no node, no kernel, no API.
  *
- * Contract (every function): arguments only, never the caller's variables; exit status is the engine's.
+ * Contract (every function): arguments only, never the caller's variables; exit status is the engine's. They run
+ * under the caller's `set -uo pipefail` (the updater scripts): no match and a vanished container are not failures.
  *   rt_containers_binding <hostPath>        names (one line, space separated) of the RUNNING containers that bind
  *                                           <hostPath> or anything below it, read-only or writable (D80 Option A:
  *                                           no container may keep the Developer checkout after a switch to Normal).
@@ -24,8 +25,8 @@ rt_containers_binding() {
   local path="$1" ids c
   ids=$(docker ps -q) || return 1
   for c in $ids; do
-    docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null
-  done | grep -F -e " bind:$path/" -e " bind:$path:" | awk '{print $1}' | tr '\\n' ' '
+    docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null || true
+  done | { grep -F -e " bind:$path/" -e " bind:$path:" || true; } | awk '{print $1}' | tr '\\n' ' '
 }
 rt_compose_up_no_build() {
   local dir="$1" project="$2" service="$3"; shift 3
