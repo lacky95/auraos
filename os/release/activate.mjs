@@ -51,7 +51,7 @@ import {
   existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
   ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, parseArgs, readTagRelease, verifyMeta,
 } from '../release-verify.mjs';
@@ -64,6 +64,7 @@ import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout,
 } from './layout.mjs';
+import { isMainModule } from '../main-module.mjs';
 
 export const WRITES_HELD_VERSION = 1;
 /** The kernel's KV directory under the data root (kvServer `${dataDir}/kv`): always snapshotted. */
@@ -702,4 +703,4 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main();
+if (isMainModule(import.meta.url)) process.exitCode = await main();

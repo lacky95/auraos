@@ -616,7 +616,7 @@ finish_credentials() {
   if docker exec "$SHELL_CTR" grep -q '"credentialsImported": *true' /data/aura/boot/status.json 2>/dev/null; then
     rm -rf "$STATE_DIR/credentials"; say "Bootstrap credentials imported by AuraOS and deleted from $STATE_DIR (D94 O3)."
   else
-    say "Bootstrap credentials kept in $STATE_DIR/credentials: this release does not import them into the vault yet (D94 IC-5)."
+    say "Bootstrap credentials kept in $STATE_DIR/credentials: AuraOS has not reported importing them (the infrastructure config was not applied, or the import failed: aura admin infra doctor). Delete them once it has."
   fi
 }
 

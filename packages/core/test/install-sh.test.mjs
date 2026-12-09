@@ -398,7 +398,7 @@ test('the trust anchor: the shipped keys are listed with their fingerprints and 
   const root = tmp('aura-inst-copy-');
   mkdirSync(join(root, 'os/release-keys'), { recursive: true });
   spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
-  for (const d of ['install', 'infra', 'release-verify.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
+  for (const d of ['install', 'infra', 'release-verify.mjs', 'main-module.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
   writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
   const src = signedSource();
   const run = (args) => {
@@ -463,7 +463,7 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   assert.match(r.calls, new RegExp(`docker volume create --label aura\\.system-id=${sid} .* --label com\\.docker\\.compose\\.project=aura-${sc} --label com\\.docker\\.compose\\.volume=aura-app-data aura-${sc}-app-data`));
   assert.match(r.out, /Verified alpha release 0\.1\.0-alpha\.1/);
   assert.match(r.out, /AuraOS 0\.1\.0-alpha\.1 is running \(Developer Mode, locally-modified\)/);
-  assert.match(r.out, /kept in .*credentials: this release does not import them/);
+  assert.match(r.out, /kept in .*credentials: AuraOS has not reported importing them/);
   for (const v of Object.values(CANARY)) assert.ok(!r.calls.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]));
   assert.equal(existsSync(join(r.state, 'rendered/secrets')), false, 'build secrets removed after the build');
 });

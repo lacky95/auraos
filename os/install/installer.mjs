@@ -31,7 +31,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   InfraConfigError, computeNoProxy, endpointsOf, parseInfraConfig, rewriteImage, rewriteUrl, toYaml, clientCertFor,
   networkFor, networkView, resolveNetwork,
@@ -41,6 +40,7 @@ import { renderTree, writeTree } from '../infra/render.mjs';
 import { CredentialError, bootstrapName, checkConfigCredentials, knownSecretValues, readBootstrapCredential, redactSecrets, renderBuildSecrets } from '../infra/secrets.mjs';
 import { importSeedIfAbsent, infraDir, readStore, stageConfig, writeSeed } from '../infra/store.mjs';
 import { ReleaseVerifyError, gitTreeOfDir, main as verifierMain, parseArgs, selectRelease, emptyTrust, trustFrom } from '../release-verify.mjs';
+import { isMainModule } from '../main-module.mjs';
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 const fail = (s) => process.stderr.write(`${s}\n`);
@@ -584,4 +584,4 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (isMainModule(import.meta.url)) process.exitCode = main();

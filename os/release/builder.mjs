@@ -68,7 +68,6 @@ import {
   chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   ReleaseVerifyError, gitTreeOfDir, parseArgs, provenanceOf, selectRelease, emptyTrust, trustFrom,
 } from '../release-verify.mjs';
@@ -89,6 +88,7 @@ import {
 import * as infraPropagation from '../infra/propagate.mjs';
 import { checkResolver } from '../infra/config.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
+import { isMainModule } from '../main-module.mjs';
 
 export { gc, listReleases, readPointer, removeTree, run };
 
@@ -1108,4 +1108,4 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main();
+if (isMainModule(import.meta.url)) process.exitCode = await main();
