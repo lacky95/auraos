@@ -66,8 +66,8 @@ case "$*" in
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
   "ps -q") if [ -n "\${STUB_PS_DENIED:-}" ]; then echo "permission denied while trying to connect to the Docker daemon socket (avc: denied)" >&2; exit 1; fi
-    [ -n "\${STUB_LEFT:-}" ] && echo c1 ;;
-  *"inspect -f {{.Name}}"*) [ -n "\${STUB_LEFT:-}" ] && printf '%s\\n' "$STUB_LEFT" ;;
+    [ -z "\${STUB_LEFT:-}" ] || echo c1 ;;
+  *"inspect -f {{.Name}}"*) [ -z "\${STUB_LEFT:-}" ] || printf '%s\\n' "$STUB_LEFT" ;;
   stop*)  echo stopped > $STATE ;;
   start*) ${dir}/boot ;;
   rm*) echo removed > $STATE ;;

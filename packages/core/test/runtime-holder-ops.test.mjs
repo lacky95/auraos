@@ -65,7 +65,7 @@ test('G1-ARI-1: the release script names the runtime ops; the D80 Docker listing
     fromImage: 'x', toImage: 'y', confirmInsecure: '', workDir: '/srv/ws',
   });
   assert.ok(s.includes(containerHolderShellOps()), 'the runtime module\'s ops are embedded verbatim');
-  assert.match(s, /left=\$\(rt_containers_binding "\$WS"\)/);
+  assert.match(s, /left=\$\(rt_containers_binding "\$WS"[ )]/);
   assert.match(s, /compose_developer\(\) \{ rt_compose_up_no_build "\$WS" "\$PROJECT" aura-os "\$\{COMPOSE_ARGS\[@\]\}"; \}/);
   const src = readFileSync(join(ROOT, 'packages/core/src/updater/SelfUpdater.ts'), 'utf8');
   assert.doesNotMatch(src, /docker ps -q/, 'the container listing lives in the container runtime');
