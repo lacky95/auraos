@@ -293,6 +293,7 @@ function checkoutEngine(lists, { startFails = false, manifests = {}, live = [] }
       ['com.aura.terminal-2', { instanceId: 'com.aura.terminal-2', appId: 'com.aura.terminal', owner: 'u1' }]]),
     releaseLayout: () => false, codeReadOnly: () => true,
     offendingDeveloperMounts: LifecycleEngine.prototype.offendingDeveloperMounts,
+    switchOffTodo: LifecycleEngine.prototype.switchOffTodo,
     listAllSurvivors: async () => lists[Math.min(n++, lists.length - 1)],
     stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); },
     forceKill: (id) => { calls.push(`kill ${id}`); },
