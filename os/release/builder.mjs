@@ -440,6 +440,7 @@ const readVersionConst = (dir, rel, name) => {
  *   expectCommit               refuse unless the selection resolves to it (install.sh verified it already)
  *   composition                desktop | server
  *   infra                      D94 build inputs (infraInputs)
+ *   infraFile                  the same as a JSON file (`--infra`), read after the job is saved
  *   series                     Phase 7: the series to apply; refused in Phase 6 when non-empty
  *   firstInstall               write the first pointer (no current release yet)
  *   lock                       a lock handle the caller (U) already holds; else taken here
@@ -481,6 +482,12 @@ export async function build(o) {
   const jobFiles = L.jobFiles(jobId);
   let finalized = false;
   try {
+    // D94 (`--infra FILE`): read once the job is saved, so a missing or broken inputs file fails this job.
+    if (o.infraFile !== undefined) {
+      try { infra = infraInputs(JSON.parse(readFileSync(o.infraFile, 'utf8'))); } catch (e) {
+        throw new BuildError('infra-inputs', `the build's infrastructure inputs (${o.infraFile}) can not be read: ${e.message}`, { exit: 3 });
+      }
+    }
     // 1. lock
     begin('lock');
     if (ownLock) {
@@ -989,7 +996,8 @@ export async function main(argv = process.argv.slice(2)) {
           expectCommit: typeof a['expect-commit'] === 'string' ? a['expect-commit'] : undefined,
           trust: (a.channel ?? 'signed') === 'main' ? emptyTrust() : trustFrom(a),
           composition: a.composition ?? 'desktop',
-          infra: typeof a.infra === 'string' ? JSON.parse(readFileSync(a.infra, 'utf8')) : null,
+          // Read in build(), after its job is saved: an unreadable file is a failed job, not a crash without one.
+          infraFile: typeof a.infra === 'string' ? a.infra : undefined,
           firstInstall: a['first-install'] === true,
           jobId: typeof a.job === 'string' ? a.job : undefined,
           // Stream U's job (Developer → Normal) holds the activation lock for the whole switch; the build runs under it.
