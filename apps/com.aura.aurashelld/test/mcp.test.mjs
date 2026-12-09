@@ -59,6 +59,7 @@ function fakeOs({ uiMode = 'no-ui', uiResult = {}, region = {}, theme = null } =
       case 'POST /api/os/lock':          return json({ locked: true });
       case 'POST /api/apps/com.aura.terminal/start': return json({ instanceId: 'com.aura.terminal-3' });
       case 'POST /api/instances/com.aura.terminal-2/stop': return json({ stopped: true });
+      case 'POST /api/activities/com.aura.terminal-2%23a1/close': return json({ ok: true });
       case 'POST /api/os/ui/command':
         if (uiMode === 'no-ui') return json({ error: 'no-ui', message: 'no shell UI is connected — open the shell in a browser' }, 504);
         if (uiMode === 'refuse') return json({ error: 'ui-error', message: 'the browser refused to enter fullscreen: it only allows that from a user gesture' }, 500);
@@ -87,19 +88,57 @@ test('the tool list is the documented 35, all with object schemas', async () => 
   assert.equal(tools.find((t) => t.name === 'stop_process').annotations.destructiveHint, true);
 });
 
+// AURASHELLD-ACTIVITY-TERMS-1: Aura's shell-level unit is the Activity. The tools that act on one are named
+// for it, take `activity`, and the former window names are gone (no alias: no consumer needs one, and a
+// hidden alias would be a second name a grant could bind). Snapshot of names and parameters.
+test('activity tools: canonical names and the `activity` parameter; no window-named tool or parameter is left', async () => {
+  fakeOs();
+  const { tools } = await (await connect()).listTools();
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const ACTIVITY = { list_activities: [], focus_activity: ['activity'], rename_activity: ['activity', 'name'], close_activity: ['activity'], reload_activity: ['activity'] };
+  for (const [name, params] of Object.entries(ACTIVITY)) {
+    const t = byName.get(name);
+    assert.ok(t, `${name} is listed`);
+    assert.deepEqual(Object.keys(t.inputSchema.properties ?? {}).sort(), [...params].sort(), `${name} parameters`);
+    assert.deepEqual([...(t.inputSchema.required ?? [])].sort(), [...params].sort(), `${name} required`);
+    assert.doesNotMatch(`${t.title} ${t.description}`, /\bwindows?\b/i, `${name}: says activity, not window`);
+  }
+  assert.equal(byName.get('close_activity').annotations.destructiveHint, true, 'close_activity stays destructive');
+  assert.equal(byName.get('list_activities').annotations.readOnlyHint, true);
+  for (const t of tools) {
+    assert.doesNotMatch(t.name, /window/, 'no window-named tool');
+    assert.ok(!('window' in (t.inputSchema.properties ?? {})), `${t.name}: no window parameter`);
+  }
+  const client = await connect();
+  for (const old of ['list_windows', 'focus_window', 'rename_window', 'close_window', 'reload_window']) {
+    const r = await client.callTool({ name: old, arguments: { window: 'Terminal' } });
+    assert.equal(r.isError, true, `${old} is no tool any more`);
+    assert.match(r.content[0].text, /Unknown tool/);
+  }
+});
+
+test('close_activity: the same close as before: the shell UI first, the OS activity route only without a browser', async () => {
+  const { calls } = fakeOs();
+  const r = await (await connect()).callTool({ name: 'close_activity', arguments: { activity: 'com.aura.terminal-2#a1' } });
+  assert.notEqual(r.isError, true, JSON.stringify(r.content));
+  assert.equal(r.structuredContent.closed.activityId, 'com.aura.terminal-2#a1');
+  assert.ok(calls.some((c) => c.method === 'POST' && c.path === '/api/os/ui/command' && c.body?.action === 'closeWindow'), 'the shell UI is asked first');
+  assert.ok(calls.some((c) => c.method === 'POST' && c.path === '/api/activities/com.aura.terminal-2%23a1/close'), JSON.stringify(calls.map((c) => c.path)));
+});
+
 test('overview without a browser: server-side facts, ui "not connected", names not ids', async () => {
   fakeOs();
   const r = await call(await connect(), 'get_shell_overview');
   assert.ok(!r.isError, r.content[0].text);
   const o = r.structuredContent;
   assert.equal(o.details.ui, 'not connected');
-  assert.deepEqual(o.workspace, { number: 1, name: 'Main', windows: [{ app: 'Terminal', name: null, title: 'Terminal', viewId: 'com.aura.terminal-2#a1', workspace: '1 Main' }] });
-  assert.deepEqual(o.otherWorkspaces, [{ number: 2, name: 'Work', windows: [] }]);
+  assert.deepEqual(o.workspace, { number: 1, name: 'Main', activities: [{ app: 'Terminal', name: null, title: 'Terminal', activityId: 'com.aura.terminal-2#a1', viewId: 'com.aura.terminal-2#a1', workspace: '1 Main' }] });
+  assert.deepEqual(o.otherWorkspaces, [{ number: 2, name: 'Work', activities: [] }]);
   assert.equal(o.details.lockScreen, false);
   assert.deepEqual(o.lastUsedApps, ['Terminal', 'Notes (io.x.notes)']);
   assert.deepEqual(o.runningApps, ['Terminal']);   // pool member hidden, service not an app
-  assert.match(o.summary, /^Workspace 1 "Main" — nothing focused\. 1 window here, 1 app running, 2 workspaces\./);
-  assert.deepEqual(o.attention, ['no shell UI is connected — window names, zoom and panels are unknown']);
+  assert.match(o.summary, /^Workspace 1 "Main" — nothing focused\. 1 activity here, 1 app running, 2 workspaces\./);
+  assert.deepEqual(o.attention, ['no shell UI is connected — activity labels, zoom and panels are unknown']);
 });
 
 test('overview with a browser merges the snapshot: names, zoom, panels', async () => {
@@ -113,7 +152,7 @@ test('overview with a browser merges the snapshot: names, zoom, panels', async (
   assert.equal(o.details.ui, 'connected');
   assert.equal(o.details.zoom, '120%');
   assert.equal(o.details.lockScreen, true);
-  assert.equal(o.focusedWindow.name, 'build');
+  assert.equal(o.focusedActivity.name, 'build');
   assert.equal(o.details.processManager.open, true);
   assert.match(o.summary, /focused: Terminal "build"/);
   assert.deepEqual(o.attention, ['the lock screen is active', 'the shell is zoomed to 120%', 'the process manager is open']);

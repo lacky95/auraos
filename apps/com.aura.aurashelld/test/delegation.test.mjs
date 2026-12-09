@@ -149,8 +149,8 @@ const CASES = {
   get_viewport_info: {}, set_viewport: { viewport: 'TV big' }, set_light_mode: {}, set_dark_mode: {},
   lock_screen: { mode: 'on' }, open_launcher: {}, close_launcher: {}, search_launcher: { query: 'no' },
   open_process_manager: {}, close_process_manager: {}, list_processes: {}, stop_process: { process: 'Terminal' },
-  list_windows: {}, focus_window: { window: 'Terminal' }, rename_window: { window: 'Terminal', name: 'x' },
-  close_window: { window: 'Terminal' }, reload_window: { window: 'Terminal' },
+  list_activities: {}, focus_activity: { activity: 'Terminal' }, rename_activity: { activity: 'Terminal', name: 'x' },
+  close_activity: { activity: 'Terminal' }, reload_activity: { activity: 'Terminal' },
 };
 
 beforeEach(() => { resetDedupe(); resetChallenges(); });
@@ -216,7 +216,7 @@ test('overlapping requests each carry their own note; a request without a note s
 test('cached: the owner\'s deduplicated answer never reaches a delegated caller, and vice versa', async () => {
   const calls = fakeOs();
   // The two that show window titles prove the content; every read proves its own execution.
-  const TITLED = ['list_windows', 'get_shell_overview'];
+  const TITLED = ['list_activities', 'get_shell_overview'];
   for (const tool of [...TITLED, 'list_apps', 'list_processes', 'list_workspaces', 'list_layouts', 'get_datetime', 'get_viewport_info', 'list_notifications']) {
     const secret = TITLED.includes(tool) ? new RegExp(SECRET) : /(?!)/;
     resetDedupe();
@@ -258,7 +258,7 @@ test('cached: two consumers never share an answer; the same caller still gets it
 
 test('cached: concurrent identical calls are shared within one caller only', async () => {
   const calls = fakeOs({ delayMs: 30 });
-  const [a, b, c] = await Promise.all([callTool(OWNER, 'list_windows'), callTool(DELEGATED, 'list_windows'), callTool(OWNER, 'list_windows')]);
+  const [a, b, c] = await Promise.all([callTool(OWNER, 'list_activities'), callTool(DELEGATED, 'list_activities'), callTool(OWNER, 'list_activities')]);
   assert.match(text(a), new RegExp(SECRET));
   assert.doesNotMatch(text(b), new RegExp(SECRET), 'the in-flight owner execution was not shared with the delegated caller');
   assert.equal(c.structuredContent?.deduplicated, true, 'the owner\'s own concurrent repeat shares its execution');

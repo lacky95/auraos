@@ -101,14 +101,14 @@ export function nextLayout(layouts: readonly LayoutMeta[], currentId: string): L
 export function resolveWindow(windows: readonly WindowSummary[], ref: string): Match<WindowSummary> {
   const raw = String(ref ?? '').trim();
   const q = norm(raw);
-  if (!q) return { kind: 'none', message: 'give a window name, app name or window id' };
+  if (!q) return { kind: 'none', message: 'give an activity name, app name or activity id' };
   return byTiers(windows, [
     (w) => w.viewId === raw || w.activityId === raw || w.instanceId === raw,
     (w) => norm(w.name) === q,
     (w) => norm(w.app) === q,
     (w) => norm(w.title) === q,
     (w) => norm(w.name).includes(q) || norm(w.app).includes(q) || norm(w.title).includes(q),
-  ], `no open window matches "${raw}"`);
+  ], `no open activity matches "${raw}"`);
 }
 
 export function resolveProcess(procs: readonly ProcessSummary[], ref: string): Match<ProcessSummary> {
