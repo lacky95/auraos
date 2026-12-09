@@ -1,0 +1,102 @@
+// G1-ARI-1 (owner decision 2026-12-09): the Docker operations the D80 Developer -> Normal switch added to the
+// updater's release script live in the container runtime (core/src/runtimes/container/holderOps.ts), not in the
+// kernel's SelfUpdater. They run in the updater container (the D121 trusted holder) while the kernel is DOWN, so
+// they are plain bash + the docker CLI: these tests run them with a fake docker, no kernel, no API, no node.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, tmp } from './release-fixtures.mjs';
+import { containerHolderShellOps } from '../dist/runtimes/index.js';
+import { renderReleaseScript, RELEASE_STEPS } from '../dist/updater/SelfUpdater.js';
+
+/** A fake docker: logs its argv; `ps -q` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
+function fakeDocker(dir) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
+echo "$*" >> ${dir}/docker.log
+case "$1" in
+  ps) if [ -n "\${DENY:-}" ]; then echo "permission denied (avc: denied { connectto })" >&2; exit 1; fi; printf 'c1\\nc2\\nc3\\n' ;;
+  inspect) c="\${@: -1}"; grep "^$c " ${dir}/running | cut -d' ' -f2- ;;
+  compose) echo "cwd=$PWD" >> ${dir}/docker.log; [ -z "\${DENY:-}" ] || { echo "Error response from daemon: denied" >&2; exit 1; } ;;
+esac`);
+  chmodSync(join(dir, 'docker'), 0o755);
+  return dir;
+}
+
+/** Runs one holder op in a bare bash: only the ops, the fake docker and coreutils; no kernel, API or node. */
+/** Under the updater scripts' own shell options (`set -uo pipefail`, SelfUpdater): the ops must hold there. */
+function op(dir, call, running = '', extra = {}) {
+  writeFileSync(join(dir, 'running'), running);
+  const env = { PATH: `${dir}:/usr/bin:/bin`, ...extra };
+  return execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\n${call}`], { env, encoding: 'utf8' });
+}
+
+test('rt_containers_binding: names the running containers that bind the path or below it, nothing else', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const running = [
+    'c1 /aura-p-counter-2 volume:/v:/data:true bind:/srv/ws/apps/com.aura.counter:/workspace/apps/com.aura.counter:false',
+    'c2 /aura-p-notes-1 bind:/srv/ws-other/apps:/x:true bind:/srv/wsx:/y:true',
+    'c3 /aura-p-shell bind:/srv/ws:/workspace:true',
+  ].join('\n') + '\n';
+  assert.equal(op(dir, 'rt_containers_binding /srv/ws', running), '/aura-p-counter-2 /aura-p-shell ');
+  assert.equal(op(dir, 'rt_containers_binding /srv/none', running), '', 'a sibling with the same prefix is not the checkout');
+  const log = readFileSync(join(dir, 'docker.log'), 'utf8');
+  assert.match(log, /^ps -q$/m, 'read on the containers themselves');
+});
+
+test('rt_compose_up_no_build: the compose project starts from its own directory, no build, the given files', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const ws = tmp('aura-holder-ws-');
+  op(dir, `rt_compose_up_no_build ${ws} aura aura-os -f ${ws}/docker-compose.yml -f ${ws}/x.yml`);
+  const log = readFileSync(join(dir, 'docker.log'), 'utf8');
+  assert.equal(log, `compose -p aura -f ${ws}/docker-compose.yml -f ${ws}/x.yml --project-directory ${ws} up -d --no-build aura-os\ncwd=${ws}\n`);
+});
+
+test('the ops need no kernel: no API call, no node, no aura CLI; only the docker CLI', () => {
+  const s = containerHolderShellOps();
+  assert.doesNotMatch(s, /\bcurl\b|\bnode\b|\baura\s|OS_API_BASE|AURA_INSTANCE_TOKEN/);
+  execFileSync('bash', ['-n', '-c', s]);
+});
+
+test('G1-ARI-1: the release script names the runtime ops; the D80 Docker listing and compose are not in the kernel source', () => {
+  const s = renderReleaseScript({
+    jobFile: '/j.json', logFile: '/j.log', jobId: 'J', mode: 'to-normal', from: 'developer', to: '', restoreSnapshot: null,
+    fromImage: 'x', toImage: 'y', confirmInsecure: '', workDir: '/srv/ws',
+  });
+  assert.ok(s.includes(containerHolderShellOps()), 'the runtime module\'s ops are embedded verbatim');
+  assert.match(s, /left=\$\(rt_containers_binding "\$WS"[ )]/);
+  assert.match(s, /compose_developer\(\) \{ rt_compose_up_no_build "\$WS" "\$PROJECT" aura-os "\$\{COMPOSE_ARGS\[@\]\}"; \}/);
+  const src = readFileSync(join(ROOT, 'packages/core/src/updater/SelfUpdater.ts'), 'utf8');
+  assert.doesNotMatch(src, /docker ps -q/, 'the container listing lives in the container runtime');
+  assert.doesNotMatch(src, /docker compose -p "\$PROJECT"[^\n]*--no-build/, 'the Developer layout start lives in the container runtime');
+  assert.ok(RELEASE_STEPS.some((x) => x.key === 'mounts'));
+});
+
+test('fault: a refused listing (socket/SELinux denial) exits 1, never an empty "nothing binds it"', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws 2>/dev/null); then echo "ok:$left"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'refused');
+});
+
+test('fault: a container gone between listing and inspect binds nothing (no false refusal)', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  assert.equal(op(dir, 'rt_containers_binding /srv/ws', 'c2 /aura-p-a bind:/srv/ws:/w:true\n'), '/aura-p-a ', 'c1 and c3 vanished: their inspect fails, c2 still counts');
+});
+
+test('fault: a refused compose start is the engine\'s non-zero exit (the caller reports a failed start)', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const ws = tmp('aura-holder-ws-');
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nrt_compose_up_no_build ${ws} aura aura-os 2>/dev/null; echo "rc=$?"`], { env: { PATH: `${dir}:/usr/bin:/bin`, DENY: '1' }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'rc=1');
+});
+
+test('under pipefail: nothing bound and a vanished last container are success with an empty list, not a refusal', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const out = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws); then echo "ok:[$left]"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' });
+  writeFileSync(join(dir, 'running'), 'c1 /a bind:/elsewhere:/w:true\n');
+  const out2 = execFileSync('bash', ['-c', `set -uo pipefail\n${containerHolderShellOps()}\nif left=$(rt_containers_binding /srv/ws); then echo "ok:[$left]"; else echo refused; fi`], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'ok:[]', 'no container answers its inspect (all vanished)');
+  assert.equal(out2.trim(), 'ok:[]', 'c3, the last one, vanished; nothing binds the path');
+});

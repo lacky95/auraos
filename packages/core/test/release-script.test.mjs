@@ -65,19 +65,24 @@ case "$*" in
   *"exec aura-shell aura admin security"*) if [ -n "\${STUB_ACCESS:-}" ]; then printf %s "$STUB_ACCESS"; else printf %s '[{"id":"access-enforce","value":"enforce","effectiveSource":"default"}]'; fi ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
-  "ps -q") [ -n "\${STUB_LEFT:-}" ] && echo c1 ;;
-  *"inspect -f {{.Name}}"*) [ -n "\${STUB_LEFT:-}" ] && printf '%s\\n' "$STUB_LEFT" ;;
+  "ps -q") if [ -n "\${STUB_PS_DENIED:-}" ]; then echo "permission denied while trying to connect to the Docker daemon socket (avc: denied)" >&2; exit 1; fi
+    [ -z "\${STUB_LEFT:-}" ] || echo c1 ;;
+  *"inspect -f {{.Name}}"*) [ -z "\${STUB_LEFT:-}" ] || printf '%s\\n' "$STUB_LEFT" ;;
   stop*)  echo stopped > $STATE ;;
   start*) ${dir}/boot ;;
   rm*) echo removed > $STATE ;;
   *compose*)
+    if [ -n "\${STUB_COMPOSE_FAIL:-}" ]; then echo "Error response from daemon: $STUB_COMPOSE_FAIL" >&2; exit 1; fi
     # only the Developer layout's own compose (the fallback of Developer -> Normal) may run here
     [ -f "${data}/aura/release/pointer.json" ] && { echo "compose must not run with a release pointer" >&2; exit 9; }
     ${dir}/boot ;;
   *) : ;;
 esac`);
   // The health probe answers; an anonymous owner-route probe is refused (401) unless STUB_ANON says otherwise.
-  put('curl', 'case "$*" in *"/api/os/context"*) echo "${STUB_ANON:-401}" ;; *) echo 200 ;; esac');
+  // STUB_API_FOLLOWS_KERNEL: the API answers only while a kernel runs and is ready (000 = down, connection refused);
+  // otherwise every other probe answers 200.
+  put('curl', `case "$*" in *"/api/os/context"*) echo "\${STUB_ANON:-401}" ;; *)
+  if [ -n "\${STUB_API_FOLLOWS_KERNEL:-}" ] && { [ "$(cat ${dir}/state 2>/dev/null)" != running ] || grep -q '"kernelReadyAt":null' ${data}/aura/boot/status.json 2>/dev/null; }; then echo 000; else echo 200; fi ;; esac`);
   // os/release-ctl.sh (stream L, the one compose.env writer): env <id> / up are logged; up boots the release.
   put('release-ctl.sh', `echo "$*" >> ${dir}/ctl.log; echo "AURA_BIND=\${AURA_BIND:-} AURA_PROOT_HOST=\${AURA_PROOT_HOST:-}" >> ${dir}/ctl-env.log
 if [ "$1" = up ] && [ -n "\${STUB_CTL_FAIL:-}" ]; then echo "release-ctl: $STUB_CTL_FAIL" >&2; exit 1; fi
@@ -102,7 +107,7 @@ function setup() {
   return data;
 }
 
-function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = null, env = {}, extra = {} } = {}) {
+function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = null, env = {}, extra = {}, edit = (x) => x } = {}) {
   const work = tmp('aura-relscript-run-');
   const jobFile = join(work, 'job.json');
   writeFileSync(jobFile, JSON.stringify({
@@ -113,7 +118,7 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
     confirmInsecure: '', dataDir: data, activate: ACT, releaseCtl: join(work, 'bin', 'release-ctl.sh'), builder: join(work, 'bin', 'builder'), dataVolume: 'p_aura-app-data', ...extra, shellUrl: 'http://shell.invalid', healthBudget: 4, poll: 1,
   });
   const file = join(work, 'run.sh');
-  writeFileSync(file, script);
+  writeFileSync(file, edit(script));
   execFileSync('bash', ['-n', file]);
   const bin = stubs(join(work, 'bin'), data);
   let status = 0;
@@ -346,6 +351,77 @@ test('to-normal fails before accepting writes: back to the Developer layout with
 });
 
 // ── D80 #8 (run 20261208-140115-vm4): the first Normal start through the updater ──
+// G1-ARI-1 (owner decision 2026-12-09): the D80 recovery runs through the container runtime's holder ops
+// (runtimes/container/holderOps.ts) inside the updater container, so it works with the kernel and its API DOWN.
+test('G1-ARI-1 to-normal, kernel and API down: the Developer layout comes back through the runtime ops, data restored', () => {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = checkout();
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID, STUB_API_FOLLOWS_KERNEL: '1' }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.notEqual(r.step('accept').status, 'done');
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+  assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 developer');
+  const lines = r.dockerLog.split('\n');
+  const stop = lines.findIndex((l) => /^stop -t 15 aura-shell$/.test(l));
+  const up = lines.findIndex((l) => new RegExp(`^compose -p aura -f /workspace/docker-compose\\.yml --project-directory ${ws} up -d --no-build aura-os$`).test(l));
+  assert.ok(stop >= 0 && up > stop, `the shell is stopped, then started again by rt_compose_up_no_build:\n${r.dockerLog}`);
+});
+
+test('G1-ARI-1 release, kernel and API down: the automatic rollback still stops and starts the shell container', () => {
+  const data = setup();
+  const r = run(data, { env: { FAIL_RELEASE: BID, STUB_API_FOLLOWS_KERNEL: '1' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.equal(pointer(data).current, AID);
+  const ops = r.dockerLog.split('\n').filter((l) => /^(stop|start) /.test(l));
+  assert.deepEqual(ops.slice(-2).map((l) => l.split(' ')[0]), ['stop', 'start'], r.dockerLog);
+});
+
+// G1-ARI-1 fault tests: a refused, missing or failing runtime op is never a success.
+function toNormalRun(env = {}, edit) {
+  const data = tmp('aura-relscript-dev-');
+  const CID = 'main-cccccccccccc-33333333';
+  putRelease(data, CID);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  const ws = checkout();
+  return { data, r: run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40) }, edit }) };
+}
+
+test('G1-ARI-1 fault, SELinux/socket denial: a refused container listing fails the mounts gate (never "no container binds")', () => {
+  const { r, data } = toNormalRun({ STUB_PS_DENIED: '1' });
+  assert.equal(r.status, 1);
+  assert.equal(r.step('mounts').status, 'failed');
+  assert.match(r.step('mounts').detail, /could not list the running containers/);
+  assert.match(r.job.error, /Developer mounts unverified/);
+  assert.match(r.log, /avc: denied/, 'the engine\'s refusal is in the job log');
+  assert.equal(r.job.phase, 'rolled-back', r.log);
+  assert.notEqual(r.step('accept').status, 'done');
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+});
+
+test('G1-ARI-1 fault, helper missing: without the runtime ops the gate and the Developer start fail, nothing reports done', () => {
+  const { r, data } = toNormalRun({}, (script) => script.replace(/^rt_containers_binding\(\) \{[\s\S]*?^\}\n^rt_compose_up_no_build\(\) \{[\s\S]*?^\}$/m, '# (runtime ops missing)'));
+  assert.equal(r.status, 1);
+  assert.equal(r.step('mounts').status, 'failed');
+  assert.notEqual(r.job.phase, 'done');
+  assert.notEqual(r.step('complete').status, 'done');
+  assert.equal(r.step('rollback').status, 'failed', 'the Developer start through the missing op fails: no false recovery');
+  assert.match(r.step('rollback').detail, /docker compose up of the Developer layout failed \(exit 127\)/);
+  assert.equal(readFileSync(join(data, 'aura/system-mode'), 'utf8').trim(), 'developer');
+});
+
+test('G1-ARI-1 fault, the Developer start fails (engine/SELinux refusal): rollback failed with the engine\'s reason, never rolled-back', () => {
+  const { r } = toNormalRun({ FAIL_RELEASE: 'main-cccccccccccc-33333333', STUB_COMPOSE_FAIL: 'SELinux relabeling of /workspace is not allowed' });
+  assert.equal(r.status, 1);
+  assert.notEqual(r.job.phase, 'rolled-back');
+  assert.equal(r.step('rollback').status, 'failed');
+  assert.match(r.step('rollback').detail, /docker compose up of the Developer layout failed \(exit 1\): Error response from daemon: SELinux relabeling/);
+});
+
 test('to-normal: release-ctl gets the checkout\'s recorded port binding and PRoot setting (a first install names its binding, D117.6)', () => {
   const { r } = toNormal();
   assert.equal(r.status, 0, r.log);
