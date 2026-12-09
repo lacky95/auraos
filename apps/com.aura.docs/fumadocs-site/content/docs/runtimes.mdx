@@ -38,7 +38,12 @@ another runtime**, and nothing is picked for you: a capability refusal names
 the runtimes that could run it ("… it could run on: container"), and you
 decide.
 
-## Capabilities: fail closed
+## Runtime capabilities: fail closed
+
+A **runtime capability** is something a runtime can technically provide
+(sidecars, mounts, read-only binds, …). It is not an Aura capability (a
+shared CLI tool, `aura cap`) and not a permission: it says what is
+feasible, never what is allowed.
 
 What an app needs is derived from its manifest and installation, in one
 place (`aura dev validate` prints it):
@@ -54,16 +59,17 @@ place (`aura dev validate` prints it):
 
 A runtime that lacks a capability **fails closed**: the request is refused,
 never run with a weaker substitute. Settings → Runtimes shows every
-capability of the selected runtime; a missing one reads "no, fails closed".
+runtime capability of the selected runtime; a missing one reads "no, fails closed".
 `survivesShellRestart` and `usage` are facts, not needs: PRoot instances are
 started again after a shell restart, and a runtime without usage metering
 simply shows no usage.
 
 **Features** describe what a runtime can technically do (supported,
 conditional or unsupported, and whether a change applies live or needs a
-restart). They are shown next to the capabilities. They never authorize
-anything: an app still needs the capability and the permission, and both
-must hold. A conditional feature with an advisory constraint (for example
+restart). They are shown next to the runtime capabilities. Neither
+authorizes anything: authorization stays with the app's permissions and
+granted capabilities (CLI tools), and feasibility and authorization must
+both hold. A conditional feature with an advisory constraint (for example
 the legacy symlink tool mode) is shown as advisory, never as enforced.
 
 ## Overrides

@@ -22,7 +22,7 @@ export const BUILTIN_PERMISSIONS = [
   'system.notifications',
   /**
    * Request Locked notifications (the user can't dismiss them). Privileged:
-   * takes effect only once an admin grants it (`aura grant notif-perms <app> locked`
+   * takes effect only once the owner grants it (`aura grant notif-perms <app> locked`
    * or Settings → Notifications & access). Without the grant a Locked request
    * is downgraded to Simple with a warning.
    */
@@ -34,7 +34,7 @@ export const BUILTIN_PERMISSIONS = [
   'notifications.popup',
   /**
    * Request read access to OTHER senders' notifications (phase 5). Every app
-   * reads its own anyway. Privileged: an admin grants it with an explicit
+   * reads its own anyway. Privileged: the owner grants it with an explicit
    * scope (apps / senders / all; secret items only with includeSecret) —
    * `aura grant nperm <app> read --scope app:<id>|sender:<key>|all`.
    */
@@ -42,7 +42,7 @@ export const BUILTIN_PERMISSIONS = [
   /**
    * Request system modals (phase 6): `scope:'system'` +
    * `blocking:true` blocks the whole Aura shell until answered. Privileged:
-   * off until an admin grants it (`aura grant nperm <app> systemModal`);
+   * off until the owner grants it (`aura grant nperm <app> systemModal`);
    * without it the request is downgraded with a warning. The app stays the
    * sender ("Requested by <App>"), and the user can always force-hide it.
    */

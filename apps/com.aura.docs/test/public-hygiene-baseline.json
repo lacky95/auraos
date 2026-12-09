@@ -19,9 +19,7 @@
       "planned-wording": 1
     },
     "developer-mode.mdx": {
-      "decision-id": 1,
       "phase-label": 2,
-      "owner-date": 1,
       "container-name": 2
     },
     "infrastructure-configuration.mdx": {
@@ -38,6 +36,9 @@
     },
     "interfaces.mdx": {
       "planned-wording": 2
+    },
+    "publish-an-app.mdx": {
+      "stale-term": 4
     },
     "restarts.mdx": {
       "planned-wording": 2

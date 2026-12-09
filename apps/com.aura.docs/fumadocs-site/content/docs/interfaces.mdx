@@ -370,7 +370,7 @@ acts as your app, never as the owner. Sidecars and calls without a token get
 nothing. The first successful use notifies the owner once.
 
 **Audit.** The owner's decisions (requests, approvals, revocations, expiry,
-first use) are in the admin trail. Every delegated call goes to its own
+first use) are in the change audit (`aura admin audit`). Every delegated call goes to its own
 interface-call trail with its own cap, so calls never push owner changes out:
 consumer and instance, provider and interface, tool, user and result, never
 arguments or results. Refused requests go to a third trail of their own,

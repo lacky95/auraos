@@ -132,7 +132,7 @@ export interface NotificationAuthorizer {
   authorize(principal: NotificationPrincipal & { actor?: { name: string; verification: 'unverified' } }, action: string): Promise<{ allow: boolean; reason: string }>;
   /**
    * Phase 5: the `notifications.read` grant of an app / API key (requested
-   * in the manifest AND granted by an admin), or null.
+   * in the manifest AND granted by the owner), or null.
    */
   readGrant?(principal: NotificationPrincipal): Promise<ReadGrant | null>;
 }
@@ -683,7 +683,7 @@ export class NotificationService {
       if (!d.allow) {
         fields.type = 'simple';
         warnings.push({ code: 'downgraded', field: 'type', from: 'locked', to: 'simple',
-          message: `type 'locked' requires the '${LOCKED_PERMISSION}' permission (requested in the manifest and granted by an admin): ${d.reason}` });
+          message: `type 'locked' requires the '${LOCKED_PERMISSION}' permission (requested in the manifest and granted by the owner): ${d.reason}` });
       }
     }
     if (fields.popup === true) {
@@ -691,7 +691,7 @@ export class NotificationService {
       if (!d.allow) {
         fields.popup = false;
         warnings.push({ code: 'downgraded', field: 'popup', from: true, to: false,
-          message: `popup requires the '${POPUP_PERMISSION}' permission (requested in the manifest and granted by an admin): ${d.reason}` });
+          message: `popup requires the '${POPUP_PERMISSION}' permission (requested in the manifest and granted by the owner): ${d.reason}` });
       }
     }
   }
@@ -714,7 +714,7 @@ export class NotificationService {
       if (pd.allow || (await ask(SYSTEM_MODAL_PERMISSION)).allow) return;
       fields.scope = 'auto';
       warnings.push({ code: 'downgraded', field: 'scope', from: 'system', to: 'auto',
-        message: `a system dialog opens by itself, so it requires the '${POPUP_PERMISSION}' (or '${SYSTEM_MODAL_PERMISSION}') permission (requested in the manifest and granted by an admin): ${pd.reason}` });
+        message: `a system dialog opens by itself, so it requires the '${POPUP_PERMISSION}' (or '${SYSTEM_MODAL_PERMISSION}') permission (requested in the manifest and granted by the owner): ${pd.reason}` });
       return;
     }
     const downgrade = (why: string) => {
@@ -722,11 +722,11 @@ export class NotificationService {
       warnings.push({ code: 'downgraded', field: 'scope', from: 'system', to: 'auto',
         message: `a desktop-wide modal (scope system + blocking) ${why}` });
     };
-    if (caller.kind !== 'instance' && caller.kind !== 'apiKey') { downgrade('needs a verified sender (an app or API key) with an admin grant'); return; }
+    if (caller.kind !== 'instance' && caller.kind !== 'apiKey') { downgrade('needs a verified sender (an app or API key) with a grant from the owner'); return; }
     const d = this.authorizer
       ? await this.authorizer.authorize(this.withActor(caller, actorName), SYSTEM_MODAL_PERMISSION)
       : { allow: false, reason: 'phase 1: AuraOS core only' };
-    if (!d.allow) { downgrade(`requires the '${SYSTEM_MODAL_PERMISSION}' permission (requested in the manifest and granted by an admin): ${d.reason}`); return; }
+    if (!d.allow) { downgrade(`requires the '${SYSTEM_MODAL_PERMISSION}' permission (requested in the manifest and granted by the owner): ${d.reason}`); return; }
     // The limit: an explicit override (tests / embedders), else the user's
     // `os/notifications.systemModal` (default 5 per sender per 10 min).
     const sk = senderKeyFor(caller);

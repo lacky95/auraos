@@ -9,6 +9,13 @@ Every app in AuraOS lives in exactly one **scope**. The scope determines
 where the app is installed on disk, where its runtime data lives, and
 whether Nexus is allowed to touch it.
 
+This page is about the **installation scope**. The manifest's
+`environmentScope` (one App Home for the installation, or one per user; see
+[Homes](/docs/core-concepts#homes)) and a profile's `instanceScope`
+(`shared` or `per-user` instances; see
+[App setup and profiles](/docs/app-setup-and-profiles)) are separate
+settings that only share the word.
+
 Three fixed scopes ship today:
 
 | Scope | Priority | Mutable | Backed by |
@@ -71,16 +78,17 @@ where to push when that feature lands.
 ## user — per-user tier
 
 Identical to global in behaviour, but sits at
-`/data/scopes/users/default/` and has a higher priority, so a user-scoped
-install shadows the global one for the same app id.
+`/data/scopes/users/<owner user id>/` and has a higher priority, so a
+user-scoped install shadows the global one for the same app id.
 
 ```sh
 aura nexus app install com.example.foo --scope user
 ```
 
-The `default` user id is a placeholder for the single-user model. When
-multi-user support arrives the path becomes
-`/data/scopes/users/<userId>/` — nothing else in the scope model changes.
+The directory is named after the owner's user id: `default` on an
+installation whose owner id has not been migrated yet
+(`aura admin user-id report`), the owner's own id after the migration. In
+the alpha the user scope holds the owner's installs.
 
 ---
 
@@ -93,7 +101,7 @@ stored under the scope's own data directory, not the shared `/data/` root:
 |---|---|
 | system | `/data/scopes/system/apps/<id>/<instanceId>/` |
 | global | `/data/scopes/global/apps/<id>/<instanceId>/` |
-| user | `/data/scopes/users/default/apps/<id>/<instanceId>/` |
+| user | `/data/scopes/users/<owner user id>/apps/<id>/<instanceId>/` |
 
 Inside the sandbox this path is always bind-mounted as `/data`, so an
 app's code never needs to know which scope it came from.

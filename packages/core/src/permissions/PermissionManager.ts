@@ -28,7 +28,7 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   // instance token). Declaring it is enough.
   'system.notifications',
   // Privileged notification features: declaring them only REQUESTS them —
-  // they take effect once an admin grants them (core auth `Authorizer` +
+  // they take effect once the owner grants them (core auth `Authorizer` +
   // `GrantStore`). Listed here so this gate never auto-grants them.
   'notifications.locked',
   'notifications.popup',

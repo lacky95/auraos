@@ -346,7 +346,7 @@ Placement, blocking and opening by itself are separate permissions:
 | `notifications.popup` | open a dialogue by itself (`popup: true`), at most 3 per sender per 10 min |
 | `notifications.systemModal` | a dialogue that **opens at once and blocks the whole Aura shell** (`scope: 'system'` + `blocking: true`; `notifications.popup` is not needed), at most 5 per sender per 10 min by default ([configurable](#system-modal-limit)) |
 
-- `systemModal` is privileged like `locked` / `popup`: the manifest requests it, it is **off** until an admin grants it
+- `systemModal` is privileged like `locked` / `popup`: the manifest requests it, it is **off** until the owner grants it
   (`aura grant nperm <app> systemModal`, or Settings → Notifications & access), pinned to the install scope, and revocable.
   Without it the request is downgraded to `scope: 'auto'` with a warning.
 - A system dialog **always opens at once** — there is no "waits in the list" mode. A blocking one counts only against
@@ -434,9 +434,9 @@ another app's window gets no badge and no in-window panel.
 | Permission | Who grants it | Without it |
 |---|---|---|
 | `system.notifications` | Manifest permission (`aura grant perms <app> system.notifications`) | 403 on create. |
-| `notifications.locked` | Requested in the manifest **and** granted by an admin | `type: 'locked'` is downgraded to `simple`, with a warning. |
-| `notifications.popup` | Requested in the manifest **and** granted by an admin | `popup` is turned off, with a warning. The dialogue waits in the list. |
-| `notifications.read` | Requested in the manifest **and** granted by an admin with a scope | The app reads only its own notifications. |
+| `notifications.locked` | Requested in the manifest **and** granted by the owner | `type: 'locked'` is downgraded to `simple`, with a warning. |
+| `notifications.popup` | Requested in the manifest **and** granted by the owner | `popup` is turned off, with a warning. The dialogue waits in the list. |
+| `notifications.read` | Requested in the manifest **and** granted by the owner with a scope | The app reads only its own notifications. |
 
 - `blocking` needs no grant, but only works on the sender's **own** window. The server checks
   that the activity or instance belongs to the calling app; it never trusts `context.appId`.
@@ -609,7 +609,7 @@ Ask, then keep working:
 3. Call `wait_for_answer` now and then until it is no longer `pending`.
 4. `remove_notification` when the task is done.
 
-For agents, `popup`, `locked` and `systemModal` need admin grants for the
+For agents, `popup`, `locked` and `systemModal` need the owner's grants for the
 daemon. Window `blocking` is always downgraded (agents have no window); a
 system modal needs `systemModal` for the daemon and shows "Requested by
 Aura Shell Daemon".

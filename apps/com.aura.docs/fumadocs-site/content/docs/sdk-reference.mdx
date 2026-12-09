@@ -145,7 +145,7 @@ remove its own notifications.
   **403**.
 - `notifications.locked` (Locked: the user can't dismiss it) and
   `notifications.popup` (a dialogue opens as a pop-up) are privileged. The
-  manifest only **requests** them; an admin grants them with
+  manifest only **requests** them; the owner grants them with
   `aura grant nperm <app> locked|popup` or in Settings → Notifications &
   access.
   - Without the grant the request is **downgraded**: locked becomes simple,
@@ -199,7 +199,7 @@ confirmation. The sender then sees `state: 'removed'` with
   gets 429.
 
 **Reading other senders' notifications** needs the privileged
-`notifications.read`: the manifest requests it, and an admin grants it
+`notifications.read`: the manifest requests it, and the owner grants it
 with an explicit scope:
 
 ```sh
@@ -357,7 +357,7 @@ const stop = os.notifications.subscribe((ev) => {
 });
 ```
 
-API keys (`Authorization: Bearer aura_k1_…`, created by an admin with
+API keys (`Authorization: Bearer aura_k1_…`, created by the owner with
 `aura apikey create`) let external REST callers send verified
 notifications too. They don't use the SDK.
 

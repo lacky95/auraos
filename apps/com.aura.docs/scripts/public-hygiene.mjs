@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Public hygiene of the product docs (DOCS-1 W2). The docs describe the shipped AuraOS for its users; internal
-// planning labels (decision ids, phases, trains, owner dates), private hosts and apps, the shell's container name and
-// private addresses do not belong there. `scan()` counts them per page and rule; test/public-hygiene.test.mjs fails
+// planning labels (decision ids, phases, trains, owner dates), private hosts and apps, the shell's container name,
+// private addresses and superseded domain terms (`stale-term`) do not belong there. `scan()` counts them per page and rule; test/public-hygiene.test.mjs fails
 // on a count above test/public-hygiene-baseline.json and only reports a count below it. The baseline only shrinks:
 // after removing hits run `node scripts/public-hygiene.mjs --update` (in apps/com.aura.docs) and commit it.
 // `stripLabels()` removes decision/phase labels from source-comment text; gen-reference.mjs uses it, so the
@@ -30,6 +30,11 @@ export const RULES = {
   'container-name': /\bdocker(?: compose)? (?:exec|restart|logs|inspect|stop|start|cp|top)(?: -{1,2}[\w=-]+)* aura-shell\b/g,
   // Private IPv4 literals other than the shared examples.
   'private-ip': /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?:\/\d+)?\b/g,
+  // Superseded domain terms (DOMAIN-LANGUAGE-AUDIT-1). The owner grants, not "an admin" (the shared admin
+  // credential is gone; owner authority); user-scope/system-app overlays were removed (patches replace them); the
+  // user scope lives under the owner's user id, not a fixed `default`; every app has its own App Home, not one
+  // shared home; the default runtime is `container`, not PRoot.
+  'stale-term': /\b(?:an|the) admin grants?\b|\b(?:granted|created) by an admin\b|(?<!aura )\badmin (?:grants|trail)\b|\b(?:per-user|user-scope|system-app) overlays?\b|\/data\/scopes\/users\/default\b|\bone home shared\b|\bshared by every app\b|`?proot`? \(default\)/gi,
   // Future wording outside a "Beta: planned" or "Known limitation" callout: planned work presented in prose.
   'planned-wording': /\b(?:not yet(?! `)|planned(?! restart| or approved)|coming soon|in a later (?:release|phase)|will (?:arrive|land|follow|come)|arrives with)\b/gi,
 };

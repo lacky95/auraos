@@ -1,5 +1,6 @@
 // Public hygiene (DOCS-1 W2): the product docs carry no internal planning labels (decision ids, phases, trains,
-// owner dates), private hosts or apps, the shell's container name in host commands, private addresses, or
+// owner dates), private hosts or apps, the shell's container name in host commands, private addresses, superseded
+// domain terms (`stale-term`: admin for the owner, removed overlays, the fixed `default` user path, one shared home), or
 // planned work outside a "Beta: planned" / "Known limitation" callout. Today's debt is
 // test/public-hygiene-baseline.json; a count above it fails, a count below it is paid off: shrink the baseline with
 // `node scripts/public-hygiene.mjs --update` (in apps/com.aura.docs). The baseline only shrinks.
@@ -14,6 +15,9 @@ test('the rules catch the labels they name and leave ordinary prose alone', () =
   assert.deepEqual(scanText('Open http://10.0.0.2:3000; not 192.168.7.4.'), { 'private-ip': 1 });
   assert.deepEqual(scanText('io.lakner.notes'), { 'private-ref': 1 });
   assert.deepEqual(scanText('<Callout type="info" title="Beta: planned (not available)">Planned for the beta.</Callout>'), {});
+  assert.deepEqual(scanText('Off until an admin grants it; granted by an admin; in the admin trail; a per-user overlay.'), { 'stale-term': 4 });
+  assert.deepEqual(scanText('cd /data/scopes/users/default/apps/x; `~` is one home shared by every app; `proot` (default).'), { 'stale-term': 3 });
+  assert.deepEqual(scanText('Off until the owner grants it; a profile overlay; the settings overlay; /data/scopes/users/<owner user id>/.'), {});
   assert.deepEqual(scanText('The DNS alias aura-shell resolves on the installation network. A 3D view, H264, ID 42.'), {});
 });
 
