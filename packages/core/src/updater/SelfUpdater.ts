@@ -905,11 +905,10 @@ export class SelfUpdater {
       // to see the project at the same absolute path the host does. Mounting
       // it at /workspace instead would make `.:/workspace` bind the updater's
       // view — a path that doesn't exist on the host — into the new shell.
-      '-v', `${probed.workDir}:${probed.workDir}`,
       // A compose file outside the checkout (an explicit -f elsewhere) at its
       // host path too, read-only: compose must read every file the shell was
       // created from. The script refuses to recreate when one is missing.
-      ...composeFileDirs(probed.composeFiles, probed.workDir).flatMap((d) => ['-v', `${d}:${d}:ro`]),
+      ...updaterHostBinds(probed.workDir, probed.composeFiles),
       '-v', `${probed.appDataVolume}:/data`,
       '-w', probed.workDir,
       // The image's HOME (/home/master) is a symlink its CMD creates, and we
@@ -988,6 +987,22 @@ export function composeConfigFiles(label: string | undefined): string[] {
 }
 
 /** The directories of compose files outside `workDir`, deduplicated. */
+/**
+ * The updater's host binds: the checkout (read-write) and every compose file's directory outside it (read-only), each
+ * at its own path. A path at or under /data is not a host path: the Normal layout's compose files and project directory
+ * are on the app-data volume (release-ctl.sh ran compose in a container with the volume at /data:
+ * /data/releases/<id>, /data/aura/release/compose.infra.yml), which this container mounts at /data itself. A host bind
+ * there would shadow the volume with an empty host directory, read-only for the compose dirs (D94-DNS-1, restricted lane
+ * 20261209-080526-vm6: the release builder's `mkdir /data/aura/release/jobs` failed, Read-only file system).
+ */
+export function updaterHostBinds(workDir: string, composeFiles: readonly string[]): string[] {
+  const onVolume = (p: string) => p === '/data' || p.startsWith('/data/');
+  return [
+    ...(workDir && !onVolume(workDir) ? ['-v', `${workDir}:${workDir}`] : []),
+    ...composeFileDirs(composeFiles, workDir).filter((d) => !onVolume(d)).flatMap((d) => ['-v', `${d}:${d}:ro`]),
+  ];
+}
+
 function composeFileDirs(files: readonly string[], workDir: string): string[] {
   const inside = (f: string) => workDir !== '' && (f === workDir || f.startsWith(workDir.endsWith('/') ? workDir : `${workDir}/`));
   return [...new Set(files.filter((f) => !inside(f)).map((f) => f.slice(0, Math.max(f.lastIndexOf('/'), 1))))];

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { builderScript, builderStartFailure, recordBuilderStart } from '../dist/updater/SelfUpdater.js';
+import { builderScript, builderStartFailure, recordBuilderStart, updaterHostBinds } from '../dist/updater/SelfUpdater.js';
 import { ROOT } from './release-fixtures.mjs';
 
 const ID = '2026-12-08T18-38-45-400Z';
@@ -70,4 +70,22 @@ test('builder.mjs build --infra <missing file>: the job is saved and failed (inf
   assert.equal(j.phase, 'failed');
   assert.equal(j.code, 'infra-inputs');
   assert.match(j.error, /infrastructure inputs .*missing\/inputs\.json/);
+});
+
+// D94-DNS-1 (restricted lane 20261209-080526-vm6): in the Normal layout the shell's compose files and project directory
+// are app-data volume paths (release-ctl.sh ran compose with the volume at /data). Bound as host paths they shadowed
+// the volume: /data/aura/release read-only in the builder, `mkdir /data/aura/release/jobs` failed (exit 70).
+test('updater host binds: Normal layout (compose paths on the data volume) binds nothing over /data', () => {
+  const args = updaterHostBinds('/data/releases/r1', ['/data/releases/r1/docker-compose.release.yml', '/data/aura/release/compose.infra.yml']);
+  assert.deepEqual(args, []);
+  assert.deepEqual(updaterHostBinds('/data', ['/data/docker-compose.yml']), []);
+});
+
+test('updater host binds: Developer layout keeps the checkout rw and outside compose dirs ro at their host paths', () => {
+  assert.deepEqual(updaterHostBinds('/srv/auraos-test', ['/srv/auraos-test/docker-compose.yml', '/srv/auraos-test/docker-compose.override.yml']),
+    ['-v', '/srv/auraos-test:/srv/auraos-test']);
+  assert.deepEqual(updaterHostBinds('/srv/a', ['/srv/a/docker-compose.yml', '/etc/aura/compose.infra.yml', '/etc/aura/x.yml']),
+    ['-v', '/srv/a:/srv/a', '-v', '/etc/aura:/etc/aura:ro']);
+  // only the volume's own prefix: a sibling like /database is a host path
+  assert.deepEqual(updaterHostBinds('/database/aura', ['/database/aura/docker-compose.yml']), ['-v', '/database/aura:/database/aura']);
 });
