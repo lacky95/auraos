@@ -175,10 +175,10 @@ export function processes(state: Pick<ShellState, 'apps' | 'nameConflicts'>): Pr
   return out;
 }
 
-/** A window the way the overview and the window tools print it. */
+/** An activity the way the overview and the activity tools print it. */
 export function windowView(w: WindowSummary) {
   return {
-    app: w.app, name: w.name, title: w.title, viewId: w.viewId,
+    app: w.app, name: w.name, title: w.title, activityId: w.activityId, viewId: w.viewId,
     workspace: w.workspace ? `${w.workspace.number} ${w.workspace.name}` : null,
     ...(w.state ? { state: w.state } : {}), ...(w.focused ? { focused: true } : {}),
   };

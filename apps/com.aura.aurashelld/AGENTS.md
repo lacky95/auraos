@@ -11,7 +11,7 @@ what is specific to Aura Shell Daemon.
 
 ## What it is
 
-Headless service hosting the `shell` MCP — an agent's remote control for the AuraOS shell UI: overview, apps, workspaces, layouts, windows, zoom, viewports, light/dark mode, fullscreen, lock, launcher, processes, notifications (markdown reports too).
+Headless service hosting the `shell` MCP — an agent's remote control for the AuraOS shell UI: overview, apps, workspaces, layouts, activities, zoom, viewports, light/dark mode, fullscreen, lock, launcher, processes, notifications (markdown reports too).
 
 - An Astro app on the default app path (`auraAppIntegration()`, SDK lifecycle factories).
 - Built-in apps are read-only on an installed AuraOS; they change only in the AuraOS repo, on a branch.
