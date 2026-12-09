@@ -62,7 +62,7 @@ Normal mode the system tree (checkout or release) is read-only, and it changes
 only through system patches or a regular system update. An app installed in
 the data volume (your own apps, `user`/`global` scope, Nexus installs) keeps
 its own app write protection in every mode: its source is open or closed
-(`aura dev open` / `aura dev close`, with the permissions these always need),
+(`aura dev open` / `aura dev open --close`, with the permissions these always need),
 and that rule applies in Normal mode just as in Developer Mode. Normal mode
 does not make such an app's code read-only (an app that runs a dev server,
 for example, keeps writing its own `.astro/` cache), and opening an app never
