@@ -2,7 +2,7 @@
  * com.aura.nativeterminal: the web side of a native app (Aura Native).
  *
  * The app's manifest names `nativeApp: "foot"`. A Web Shell running in a
- * native host with ADI presentation shows each activity of this app as that
+ * native host with ANDI presentation shows each activity of this app as that
  * native window and never loads this page. Everywhere else (any ordinary
  * browser) the activity's window loads `/`, which says a native host is
  * needed. The server only answers the lifecycle contract and that page:
