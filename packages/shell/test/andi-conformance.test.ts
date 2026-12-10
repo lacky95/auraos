@@ -29,7 +29,8 @@ function mockHost(opts: { states?: AndiCapabilityState[]; answers?: Record<strin
     async request(r) {
       calls.push(r);
       if (opts.throws) throw new Error('/host/secret failed');
-      return (opts.answers ?? { 'session.state': { state: 'active' }, 'appearance.hints': contract.valid['appearance.hints'].result })[r.capability] ?? { ok: true };
+      const answers: Record<string, unknown> = opts.answers ?? { 'session.state': { state: 'active' }, 'appearance.hints': contract.valid['appearance.hints'].result };
+      return answers[r.capability] ?? { ok: true };
     },
   };
 }
