@@ -100,6 +100,14 @@ export function describeRuntime(name, makeModule, harness = {}) {
     }
   });
 
+  // D144: ANI-labelled row for an existing check (the GROUP_FEATURE rule above, restated for the ANI feature).
+  test(`[ANI ${name}] network.endpointExposure declared <=> the endpoints group present (D100)`, () => {
+    const m = makeModule();
+    const f = moduleFeatures(m, settingsList()[0]).find((x) => x.id === 'network.endpointExposure');
+    assert.equal(GROUP_FEATURE.endpoints, 'network.endpointExposure');
+    assert.equal(m.endpoints !== undefined, f?.support !== 'unsupported');
+  });
+
   test(`[ARI ${name}] group results are plain data: opaque refs, no PIDs or engine handles; terminal operation states`, async () => {
     const m = makeModule();
     if (m.adoption) {
@@ -194,7 +202,7 @@ export function describeRuntime(name, makeModule, harness = {}) {
   });
 
   // D107: workload network isolation and nested sandboxes are declared honestly and enforced or refused.
-  test(`[ARI ${name}] network.isolation and userNamespaces (D107): declared; a mandatory isolation it lacks is refused (D105 shape), nothing created; never downgraded`, async () => {
+  test(`[ANI ${name}] network.isolation and userNamespaces (D107): declared; a mandatory isolation it lacks is refused (D105 shape), nothing created; never downgraded`, async () => {
     const m = makeModule();
     const settings = settingsList()[0];
     const features = moduleFeatures(m, settings);

@@ -419,6 +419,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/auth/privileged.ts',
   // D141: the ASI contract (Aura System Interface: catalogue, availability, codes).
   'core/src/asi/contract.ts',
+  // D144: the ANI contract (Aura Network Interface v1, type-only).
+  'core/src/runtimes/ani.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);
@@ -712,6 +714,12 @@ for (const e of edges) {
   const spec = e.spec ?? '';
   const allowed = isAndi(e.to) || files.get(e.to)?.pkg === 'core' || spec === '@aura/core' || spec.startsWith('@aura/core/');
   if (!e.type || !allowed) add('andi-contract-leaf', `${e.from} -> ${e.to ?? spec}`, { from: e.from, line: e.line, detail: e.type ? 'the ANDI contract imports outside @aura/core and lib/andi' : 'the ANDI contract has a runtime import' });
+}
+// ani-leaf (D144): the ANI contract is a leaf in the strict sense: it imports nothing, except the contract majors.
+RULES['ani-leaf'] = 'The ANI contract (core/src/runtimes/ani.ts, D144) imports nothing but contract/types.ts: no other core module, no package, type-only or not.';
+for (const e of edges) {
+  if (e.from !== 'core/src/runtimes/ani.ts' || e.to === 'core/src/contract/types.ts') continue;
+  add('ani-leaf', `${e.from} -> ${e.to ?? e.spec}`, { from: e.from, line: e.line, detail: `the ANI contract imports ${e.spec}` });
 }
 const OS_TERMS = [
   /os-release/i, /\bd-?bus\b/i, /\bwayland\b/i, /\bx11\b/i, /\bxdg\b/i, /\bsystemd\b/i, /\blogind\b/i, /\bpipewire\b/i,

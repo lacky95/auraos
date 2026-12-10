@@ -36,6 +36,10 @@ import {
   type RuntimeCapabilities, type RuntimeRefusal, type RuntimeRefusalCode, type RuntimeSettings,
 } from './types.js';
 import { refuseUnknownMajor } from '../contract/types.js';
+import { ANI_FEATURE_IDS } from './ani.js';
+import type { RuntimeEndpoint, RuntimeExposeRequest, RuntimeExposure, RuntimeEndpoints, WorkloadNetworkIsolation, SessionNetworkMode, SessionNetwork } from './ani.js';
+// D144: the network types live in the ANI contract leaf; every name stays importable from here.
+export type { RuntimeEndpoint, RuntimeExposeRequest, RuntimeExposure, RuntimeEndpoints, WorkloadNetworkIsolation, SessionNetworkMode, SessionNetwork } from './ani.js';
 import { requestNeeds } from './requirements.js';
 
 /** The contract major this kernel implements (ARI §4.3, like `auraContract`). */
@@ -73,12 +77,6 @@ export interface RuntimeHealth {
  */
 export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string; code?: string; hint?: string }
 
-/**
- * Where to dial an instance (D88: an object, so a replica list can be added
- * later without breaking callers; no replica field now). For dialing only,
- * never an identity (D89: identity is the workload token).
- */
-export interface RuntimeEndpoint { host: string; port: number; address?: string }
 
 /** A workload exit, as a record (G1: the kernel turns it into the events). */
 export interface RuntimeExit { instanceId: string; code: number | null }
@@ -159,14 +157,6 @@ export interface SessionSpec {
   detach?: SessionDetach;
 }
 
-/**
- * A master session's network (owner 2026-12-01 §1): `none` isolated, `outbound` (default), `host` (the master's
- * own network) only explicitly authorized and refused until Valkey and the other protected master services are
- * secured. Never implied by root or the runtime.
- */
-export type SessionNetworkMode = 'none' | 'outbound' | 'host';
-/** The network modes a runtime may be handed today (`host` is refused in the kernel). */
-export type SessionNetwork = Exclude<SessionNetworkMode, 'host'>;
 
 /** The limits of a detachable session (D116 WP-S), decided by the kernel. */
 export interface SessionDetach {
@@ -235,6 +225,9 @@ const FEATURE_ORDER = {
   'sessions.identity.root': 32,
 } as const;
 export type RuntimeFeatureId = keyof typeof FEATURE_ORDER;
+/** Compile-time only: the ANI feature ids are runtime feature ids (ani.ts is a leaf and cannot import this). */
+const _aniFeatureIds: readonly RuntimeFeatureId[] = ANI_FEATURE_IDS;
+void _aniFeatureIds;
 export const RUNTIME_FEATURE_IDS: readonly RuntimeFeatureId[] = Object.freeze(
   (Object.keys(FEATURE_ORDER) as RuntimeFeatureId[]).sort((a, b) => FEATURE_ORDER[a] - FEATURE_ORDER[b]),
 );
@@ -808,42 +801,6 @@ export interface RuntimeMounts {
   verify(consumer: string, expect: { path: string; mode: 'ro' | 'rw'; idmap: boolean }): RuntimeMountCheck;
 }
 /**
- * One port exposure (`aura port expose`, 5b-2 D-P): a source instance's port
- * made reachable `into` the owner's loopback or on the `host`. The kernel
- * decides the request (who, which id, persistence); the runtime realises it.
- */
-export interface RuntimeExposeRequest {
-  /** The kernel's id of the exposure, unique per owner (`into-<port>`, `host-<addr>-<port>`). */
-  id: string;
-  kind: 'into' | 'host';
-  /** `into`: the instance whose loopback gets the port; `host`: the source instance. */
-  ownerInstanceId: string;
-  sourceAppId: string;
-  sourceInstanceId: string;
-  sourcePort: number;
-  /** The listen port (into) or the published host port (host). */
-  port: number;
-  /** `host` only: the host address bound. */
-  bindAddr?: string;
-  sticky: boolean;
-}
-/**
- * A live exposure as the runtime keeps it (its record of what runs, D100 §13
- * actual state). `containerName` is the runtime's opaque handle of it (the
- * container module: its forwarder), named so for the stored records and the
- * port API, which keep their shape (5b-2 is refactor only).
- */
-export interface RuntimeExposure extends RuntimeExposeRequest { containerName: string; createdAt: string }
-/** `network.endpointExposure` (present ⇔ `portExpose`; 5b-2 D-P). */
-export interface RuntimeEndpoints {
-  /** Every live exposure; [] when they can't be read. */
-  list(): RuntimeExposure[];
-  /** Realises one; throws (nothing left behind) when it can't. */
-  expose(req: RuntimeExposeRequest): Promise<RuntimeExposure>;
-  /** Ends one by its handle; throws when the runtime could not. */
-  remove(containerName: string): void;
-}
-/**
  * `build.execute` (5b-2 D-B): app builds and dependency provisioning in a
  * throwaway sandbox of this runtime, never in the app and never in the
  * kernel. The kernel decides when and stages the result; the runtime only
@@ -899,8 +856,6 @@ export function unenforcedLimits(features: readonly RuntimeFeature[], limits: Re
     && (f?.support !== 'supported' || !scoped || (f.constraints?.[k] ?? 'supported') !== 'supported')).map((k) => `resources.limits.${k}`);
 }
 
-/** The network isolation a workload may require (D107): its instance's own network only. */
-export type WorkloadNetworkIsolation = 'instance';
 
 /** `network.isolation.<level>` when the runtime does not enforce `level` for associated workloads, else []. */
 export function unenforcedNetworkIsolation(features: readonly RuntimeFeature[], level: WorkloadNetworkIsolation): string[] {
