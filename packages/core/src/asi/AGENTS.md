@@ -9,3 +9,5 @@ System Management sector. The platform contract between the kernel and a provide
 - **Not here:** data resources (ADI), application execution (ARI), DecisionTickets or any second authorization path (owner question ASI-Q1), desktop presentation (ANDI, `packages/shell/src/lib/andi`), release install/activation/recovery (the updater path, D80).
 - **No state, no events, no routes.** Wiring a provider or exposing `describe` is a later, separately approved change.
 - **Tests:** `test/asi-conformance.test.mjs` (kit + mock + fixtures under `test/asi-conformance/`), `test/asi-security.test.mjs` (real Authorizer, negative paths).
+- **Docs:** product page `apps/com.aura.docs/.../deep-dive/native-interfaces.mdx` (contracts, naming guideline, what is not in the Alpha).
+- **Naming note (open):** the beta docs use "ASI" provisionally for the System/Bootstrap interface (RHSE §8.3.2 P5, beta-roadmap). D141 gives ASI this meaning; that one is to be renamed, proposed **ABRI** (Aura Bootstrap and Recovery Interface: specialized, works while the kernel is down; avoids "ABI"). Owner decision; the beta docs are not edited here.
