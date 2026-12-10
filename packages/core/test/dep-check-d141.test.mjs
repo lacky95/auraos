@@ -1,4 +1,4 @@
-// D141 WP4: the dep-check rules andi-optional (core and headless never import ANDI: decided on the import graph,
+// D141 WP4: the dep-check rules andi-optional, andi-contract-leaf (owner ANDI-Q2) (core and headless never import ANDI: decided on the import graph,
 // never on a name) and contract-os-neutral (no OS-specific term in the canonical ASI/ANDI contract files), on a
 // synthetic repo.
 import { test } from 'node:test';
@@ -20,7 +20,7 @@ function run(files) {
   execFileSync('git', ['-C', root, 'init', '-q']);
   execFileSync('git', ['-C', root, 'add', '-A']);
   const r = spawnSync(process.execPath, [DEP_CHECK, `--root=${root}`, '--json'], { encoding: 'utf8' });
-  return JSON.parse(r.stdout).new.map((v) => v.key).filter((k) => /^(andi-optional|contract-os-neutral):/.test(k)).sort();
+  return JSON.parse(r.stdout).new.map((v) => v.key).filter((k) => /^(andi-optional|andi-contract-leaf|contract-os-neutral):/.test(k)).sort();
 }
 
 const BASE = {
@@ -64,4 +64,16 @@ test('contract-os-neutral: OS-specific terms in the canonical contract files fai
     "contract-os-neutral: shell/src/lib/andi/contract.ts -> 'foot'",
     'contract-os-neutral: shell/src/lib/andi/contract.ts -> wayland',
   ]);
+});
+
+test('andi-contract-leaf: the ANDI contract imports only types, only from @aura/core or lib/andi', () => {
+  assert.deepEqual(run({ ...BASE,
+    'packages/shell/src/lib/andi/contract.ts': "import type { AuraErrorBody } from '@aura/core';\nexport const ANDI_VERSION = 1;\nexport type E = AuraErrorBody;\n",
+  }), []);
+  const keys = run({ ...BASE,
+    'packages/shell/src/lib/access/x.ts': 'export type X = 1;\n',
+    'packages/shell/src/lib/andi/contract.ts': "import { AuraError } from '@aura/core';\nimport type { X } from '../access/x.ts';\nexport const ANDI_VERSION = 1;\nexport const e = AuraError;\nexport type Y = X;\n",
+  });
+  assert.ok(keys.some((k) => k.startsWith('andi-contract-leaf: shell/src/lib/andi/contract.ts -> ') && k.includes('@aura/core')), keys.join('\n'));
+  assert.ok(keys.includes('andi-contract-leaf: shell/src/lib/andi/contract.ts -> shell/src/lib/access/x.ts'), keys.join('\n'));
 });
