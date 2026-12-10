@@ -704,6 +704,15 @@ for (const e of edges) {
   const serverRuntime = from?.pkg === 'shell' && (from.layer === 'server' || from.layer === 'shared') && !e.type;
   if (headless || serverRuntime) add('andi-optional', `${e.from} -> ${e.to ?? e.spec}`, { from: e.from, line: e.line, detail: headless ? 'a headless package imports ANDI' : 'the server layer imports ANDI at runtime' });
 }
+// andi-contract-leaf (owner ANDI-Q2): Alpha keeps ANDI in the Shell (placement A) until its Beta extraction to a
+// standalone @aura/andi package; the contract file stays an exportable leaf so that move is a copy, not a rewrite.
+RULES['andi-contract-leaf'] = 'The ANDI contract (shell/src/lib/andi/contract.ts) is an exportable leaf (owner ANDI-Q2: placement A in the Alpha, extracted to @aura/andi in the Beta): only type-only imports, only from @aura/core or within lib/andi; nothing of the Shell and no runtime import.';
+for (const e of edges) {
+  if (e.from !== `${ANDI_DIR}contract.ts`) continue;
+  const spec = e.spec ?? '';
+  const allowed = isAndi(e.to) || files.get(e.to)?.pkg === 'core' || spec === '@aura/core' || spec.startsWith('@aura/core/');
+  if (!e.type || !allowed) add('andi-contract-leaf', `${e.from} -> ${e.to ?? spec}`, { from: e.from, line: e.line, detail: e.type ? 'the ANDI contract imports outside @aura/core and lib/andi' : 'the ANDI contract has a runtime import' });
+}
 const OS_TERMS = [
   /os-release/i, /\bd-?bus\b/i, /\bwayland\b/i, /\bx11\b/i, /\bxdg\b/i, /\bsystemd\b/i, /\blogind\b/i, /\bpipewire\b/i,
   /\bpulseaudio\b/i, /\bnetworkmanager\b/i, /\/proc\//, /\/sys\//, /\bwin32\b/i, /\bhkey_/i, /\bcocoa\b/i, /\bdarwin\b/i,
