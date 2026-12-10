@@ -417,6 +417,8 @@ const CONTRACT_LEAVES = new Set([
   'core/src/sessions/fsContracts.ts',
   // D139 / 5-main item 3: the privileged permissions and the high-risk approval items (install, admin, setup).
   'core/src/auth/privileged.ts',
+  // D141: the ASI contract (Aura System Interface: catalogue, availability, codes).
+  'core/src/asi/contract.ts',
 ]);
 // Every module's keys.ts is a leaf (D97 A3); a leaf may import another module's keys.ts.
 const isKeysFile = (r) => /^core\/src\/[^/]+\/keys\.ts$/.test(r);
@@ -681,6 +683,39 @@ for (const f of files.values()) {
   for (const [re, what] of hits) {
     const m = re.exec(code);
     if (m) add('interface-registry-readonly', `${f.rel}: ${what}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: what });
+  }
+}
+
+// ── andi-optional, contract-os-neutral (D141) ───────────────────────────────
+// ANDI (the Aura Native Desktop Interface) is optional and Shell-facing: it lives in shell/src/lib/andi/ and nothing
+// headless depends on it. The canonical ASI and ANDI contract directories name no particular operating system,
+// desktop stack or application (a small denylist, matched in code and comments: the prototype leaked them in both).
+Object.assign(RULES, {
+  'andi-optional': 'ANDI (D141) lives only in packages/shell/src/lib/andi/: no core/src/andi/ module, and no file of @aura/core, the CLI, the SDK or kv-store imports it (type-only included); the shell server layer imports it only for types. Core and headless need nothing from it.',
+  'contract-os-neutral': 'The canonical ASI and ANDI contract files (core/src/asi/, shell/src/lib/andi/) contain no OS-specific term (D141): no OS release files, desktop buses, display servers, init systems, audio stacks, kernel pseudo-filesystems, OS product names or native application ids. Platform mapping belongs to a provider outside the kernel.',
+});
+const ANDI_DIR = 'shell/src/lib/andi/';
+const isAndi = (r) => typeof r === 'string' && r.startsWith(ANDI_DIR);
+for (const f of files.values()) if (f.rel.startsWith('core/src/andi/')) add('andi-optional', `${f.rel}: ANDI in core`, { from: f.rel, line: 1, detail: 'ANDI is Shell-facing (shell/src/lib/andi/), never a core module' });
+for (const e of edges) {
+  if (isAndi(e.from) || !(isAndi(e.to) || /(^|\/)andi(\/|\.ts$|$)/.test(e.spec ?? ''))) continue;
+  const from = files.get(e.from);
+  const headless = ['core', 'aura-cli', 'app-sdk', 'kv-store'].includes(from?.pkg);
+  const serverRuntime = from?.pkg === 'shell' && (from.layer === 'server' || from.layer === 'shared') && !e.type;
+  if (headless || serverRuntime) add('andi-optional', `${e.from} -> ${e.to ?? e.spec}`, { from: e.from, line: e.line, detail: headless ? 'a headless package imports ANDI' : 'the server layer imports ANDI at runtime' });
+}
+const OS_TERMS = [
+  /os-release/i, /\bd-?bus\b/i, /\bwayland\b/i, /\bx11\b/i, /\bxdg\b/i, /\bsystemd\b/i, /\blogind\b/i, /\bpipewire\b/i,
+  /\bpulseaudio\b/i, /\bnetworkmanager\b/i, /\/proc\//, /\/sys\//, /\bwin32\b/i, /\bhkey_/i, /\bcocoa\b/i, /\bdarwin\b/i,
+  /\blaunchd\b/i, /\blinux\b/i, /\bwindows\b/i, /\bmacos\b/i, /\bandroid\b/i, /\bios\b/, /\bfedora\b/i, /\bubuntu\b/i, /\bdebian\b/i,
+  /['"`]foot['"`]/,
+];
+for (const f of files.values()) {
+  if (!(f.rel.startsWith('core/src/asi/') || isAndi(f.rel))) continue;
+  const text = readFileSync(f.path, 'utf8');
+  for (const re of OS_TERMS) {
+    const m = re.exec(text);
+    if (m) add('contract-os-neutral', `${f.rel} -> ${m[0].toLowerCase()}`, { from: f.rel, line: text.slice(0, m.index).split('\n').length, detail: `OS-specific term '${m[0]}' in a canonical contract file` });
   }
 }
 
