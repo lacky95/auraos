@@ -209,8 +209,6 @@ export function containerIdentityArgs(identity: SpawnIdentity | undefined, opts?
     ...(isSessionHostIdentity(identity) ? sessionHostFlags() : processIdentityFlags(identity)),
     ...identityFileMounts(opts.appDataVolume, opts.instanceId),
     '-e', `AURA_RUN_AS=${isSessionIdentity(identity) ? 'user' : 'app'}`,
-    // No Astro telemetry state in the App Home (and no first-run notice).
-    '-e', 'ASTRO_TELEMETRY_DISABLED=1',
   ];
 }
 
