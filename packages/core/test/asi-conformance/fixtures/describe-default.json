@@ -1,0 +1,48 @@
+{
+  "interface": "asi",
+  "version": 1,
+  "provider": {
+    "id": "aura.asi.default",
+    "version": "1.0.0",
+    "asi": 1,
+    "title": "No system integration"
+  },
+  "target": {
+    "kind": "host",
+    "id": "local"
+  },
+  "capabilities": [
+    {
+      "id": "system.info",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "availability": "unavailable",
+      "reason": "no-provider"
+    },
+    {
+      "id": "system.power",
+      "version": 1,
+      "access": "control",
+      "scope": "system",
+      "availability": "unavailable",
+      "reason": "reserved"
+    },
+    {
+      "id": "host-network.status",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "availability": "unavailable",
+      "reason": "reserved"
+    },
+    {
+      "id": "host-storage.status",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "availability": "unavailable",
+      "reason": "reserved"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "interface": "andi",
+  "version": 1,
+  "provider": { "id": "aura.andi.default", "version": "1.0.0", "andi": 1, "title": "No native desktop host" },
+  "capabilities": [
+    { "id": "session.state", "version": 1, "access": "read", "availability": "unavailable", "reason": "no-host" },
+    { "id": "presentation.surface", "version": 1, "access": "control", "availability": "unavailable", "reason": "no-host" },
+    { "id": "input.focus", "version": 1, "access": "control", "availability": "unavailable", "reason": "no-host" },
+    { "id": "appearance.hints", "version": 1, "access": "read", "availability": "unavailable", "reason": "no-host" }
+  ]
+}
