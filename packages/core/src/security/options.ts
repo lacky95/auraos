@@ -1005,6 +1005,82 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     restartRequired: false, change: 'fresh', since: '2026-12-02', phase: 'R4 RC3 candidate (consumes wildcard)',
   },
   {
+    id: 'inv.native-interfaces-fail-closed', class: 'invariant', decisions: ['D141'],
+    title: 'System and native-desktop interfaces fail closed',
+    description: 'ASI (the Aura System Interface, core) and ANDI (the Aura Native Desktop Interface, the Shell) report '
+      + 'every capability nobody provides as unavailable, and refuse an unknown, unavailable or conditional capability '
+      + 'on call. Discovery never authorizes: an ASI call is decided by the Authorizer, where no app or API-key '
+      + 'permission exists for it in this release; a provider cannot change a capability\'s access or scope, and ASI '
+      + 'executes no system-changing (control) capability. Nothing activates native execution or system control '
+      + 'silently. An invariant: listed here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'alpha (D141)',
+  },
+  {
+    id: 'asi-provider',
+    class: 'control', decisions: ['D141'], secure: 'built-in-only',
+    title: 'System interface providers (ASI)',
+    description: 'Providers that integrate the host operating system behind ASI (capability discovery, host information, later '
+      + 'more). Not yet available: only the built-in provider runs, and it reports every capability unavailable; another '
+      + 'provider is refused (asi-provider-not-allowed).',
+    type: 'enum', values: ['built-in-only'], default: 'built-in-only', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'andi-bridge',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Native desktop bridge (ANDI)',
+    description: 'The bridge between the Shell and a native desktop host for session, presentation, input focus and appearance '
+      + 'hints. Not yet available: the Shell uses only the built-in provider, which reports every capability unavailable.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'native-host-bridge',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Native host query bridge',
+    description: 'A host-injected page bridge through which the Shell would call a native host directly. Not yet available and '
+      + 'not part of the Alpha: script in the Shell page never reaches host functions.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'remote-provider-enrollment',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Remote runtime and system provider enrollment',
+    description: 'Providers on another machine that dial in and enroll (keys, one-time codes). Not yet available: every runtime and '
+      + 'system provider runs in this installation.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'host-account-identity',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Workloads under a host account',
+    description: 'Running an app as an account of the host instead of its own app identity and App Home. Not yet available: every '
+      + 'app runs under its sealed execution identity; enabling this needs its own owner security decision.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'native-app-launch',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Unconfined native applications',
+    description: 'Launching a host application named in a manifest outside any sandbox. Not yet available: no manifest field starts '
+      + 'a host application.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'decision-tickets',
+    class: 'control', decisions: ['D141'], secure: 'off',
+    title: 'Decision tickets',
+    description: 'Short-lived tickets that would carry an authorization decision from the kernel to a native host. Not yet '
+      + 'available: authorization stays with the Authorizer and the access decision; no ticket is issued.',
+    type: 'enum', values: ['off'], default: 'off', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
     id: 'test-fault-points',
     class: 'deployment', decisions: ['Q23'], secure: [], failClosed: [],
     title: 'Test crash points',
