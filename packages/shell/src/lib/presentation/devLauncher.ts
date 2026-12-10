@@ -2,7 +2,7 @@
  * TEMPORARY DEVELOPMENT LAUNCHER (Aura Native milestone 1). NOT a contract.
  *
  * Starting native applications is execution, which belongs to ARI (ADR 0024),
- * never to ADI; the permanent path is an ARI runtime provider in the native
+ * never to ANDI; the permanent path is an ARI runtime provider in the native
  * host (open decision D5). Until then, the native host offers a separate
  * development bridge interface, `aura-native-dev`, that this module alone
  * speaks. It is deliberately not part of `@aura/core`, and native
@@ -13,7 +13,7 @@
  *   describe: {interface:'aura-native-dev', version:1, operation:'describe'}
  *             → {capabilities:{launch:'supported'|'unsupported'}}
  *   launch:   {interface:'aura-native-dev', version:1, operation:'launch', id, app}
- *             → {}   (the window arrives as an ADI `mapped` event for `id`)
+ *             → {}   (the window arrives as an ANDI `mapped` event for `id`)
  *             → {existing}  the launch was handed to an already running
  *               instance, which showed the window of activity `existing`
  *               instead (compositor presentation protocol 4): `id` gets no

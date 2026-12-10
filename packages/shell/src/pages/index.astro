@@ -1473,19 +1473,19 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     },
   };
 
-  // ---- Native activities (Aura Native, ADI presentation) ----
+  // ---- Native activities (Aura Native, ANDI presentation) ----
   // An activity of an app whose manifest names a `nativeApp`, or a
   // `runtimeEntry` (an app a runtime provider supplies to the catalog, ADR 0052
   // of the native host; its runtime starts its window), is shown as that
-  // native window when the native host supports ADI presentation: its slot
+  // native window when the native host supports ANDI presentation: its slot
   // keeps the chrome, the body stays empty (no iframe) and the native window
   // is composed into it (lib/presentation/nativePresentation.ts). Everywhere
   // else (any ordinary browser) the app's own web page loads as usual.
   // Nothing native is persisted: the activity is an ordinary kernel activity.
   let nativePresentation: NativePresentation | null = null;
-  /** The provider declared ADI 3 native windows (close asks the app, see userCloseView_). */
+  /** The provider declared ANDI 3 native windows (close asks the app, see userCloseView_). */
   let nativeWindows = false;
-  /** ADI 4 hierarchy: activity id of a window's own activity → the activity it was opened from (placement hint). */
+  /** ANDI 4 hierarchy: activity id of a window's own activity → the activity it was opened from (placement hint). */
   const nativeOpener = new Map<string, string>();
   function openerViewOf(v: AppView): string | undefined {
     const opener = v.activityId ? nativeOpener.get(v.activityId) : undefined;
@@ -1497,7 +1497,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   }
   /**
    * A USER close (title bar, a layout's close control). A native window
-   * (ADI 3) is asked to close and its activity stays until the window is
+   * (ANDI 3) is asked to close and its activity stays until the window is
    * gone (`unmapped` → closeView_), so a confirmation the application shows
    * stays visible; while a modal dialog blocks it, the activity is brought
    * to the front too. A second close while the request is still pending and
@@ -1568,7 +1568,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       body.appendChild(status);
     }
   }
-  // ADI 3 (native windows): the window's own size hints and requests, handed
+  // ANDI 3 (native windows): the window's own size hints and requests, handed
   // to the Layout Manager, which stays authoritative.
   /** activityId → the native window's size hints (surface px, 0 = none). */
   const nativeSizeHints = new Map<string, NativeSizeHints>();
@@ -1587,7 +1587,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const px = (n: number, extra: number) => (n > 0 ? Math.ceil((n + extra) / scale) : 0);
     return { minW: px(h.minWidth, chrome.w), minH: px(h.minHeight, chrome.h), maxW: px(h.maxWidth, chrome.w), maxH: px(h.maxHeight, chrome.h) };
   }
-  const ADI_EDGE: Record<string, ActivityEdge> = {
+  const ANDI_EDGE: Record<string, ActivityEdge> = {
     'top': 'n', 'bottom': 's', 'left': 'w', 'right': 'e', 'top-left': 'nw', 'top-right': 'ne', 'bottom-left': 'sw', 'bottom-right': 'se',
   };
   /** A native window's own request: the same Layout Manager actions as the activity's Shell chrome. */
@@ -1600,7 +1600,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         // Window); a layout without free geometry (tiling) ignores it.
         nativeGestures.get(activityId)?.();
         if (maximizedViewId === v.viewId) return;
-        const kind = req.type === 'move-requested' ? 'move' as const : ADI_EDGE[req.edges]!;
+        const kind = req.type === 'move-requested' ? 'move' as const : ANDI_EDGE[req.edges]!;
         const end = currentStrategy?.beginPointerGesture?.(v.viewId, kind, req.x, req.y, layoutHost) ?? null;
         if (end) nativeGestures.set(activityId, () => { nativeGestures.delete(activityId); end(); });
         return;
@@ -1632,9 +1632,9 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   }
   async function startNativeActivities(discovered: Promise<nativeConnectors.NativeConnectors>): Promise<void> {
     const found = await discovered;
-    const support = nativeConnectors.presentationSupport(found.adi);
-    if (found.adi.status !== 'available' || !support.scene) return;
-    const target = found.adi.describe.target.id;
+    const support = nativeConnectors.presentationSupport(found.andi);
+    if (found.andi.status !== 'available' || !support.scene) return;
+    const target = found.andi.describe.target.id;
     // Native apps on a remote ARI runtime are started by the kernel (the runtime
     // launches the window under the activity id): never through the dev launcher.
     // Unknown runtimes (no owner view, an error): the dev launcher as before.
@@ -1680,7 +1680,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         if (v) closeView_(v.viewId, { user: reason === 'closed' });
       },
       notRunning: (id, message) => setNativeStatus(id, message.toUpperCase()),
-      // ---- ADI 3 (only called when the provider declares presentation.windows) ----
+      // ---- ANDI 3 (only called when the provider declares presentation.windows) ----
       sizeHints: (id, hints) => {
         if (hints.minWidth || hints.minHeight || hints.maxWidth || hints.maxHeight) nativeSizeHints.set(id, hints);
         else nativeSizeHints.delete(id);
@@ -1697,7 +1697,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       // same app instance (the kernel opens it), bound to that window. The
       // activity says it presents an existing window, so the app's runtime
       // starts nothing for it (no second launch taking the activity id).
-      // ADI 4: `opener` (the activity the user worked in) is a placement hint
+      // ANDI 4: `opener` (the activity the user worked in) is a placement hint
       // for the Layout Manager (LayoutViewInfo.openerViewId).
       openWindowActivity: async (ownerId, title, opener) => {
         const owner = viewOfActivity(ownerId);
@@ -1706,12 +1706,12 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         if (id) { nativeOpener.set(id, opener && viewOfActivity(opener) ? opener : ownerId); renderLayout(); }
         return id;
       },
-      // ---- ADI 4 hierarchy (only called when the provider declares presentation.hierarchy) ----
+      // ---- ANDI 4 hierarchy (only called when the provider declares presentation.hierarchy) ----
       modalChanged: (id) => {
         const slot = dynamicLayout.querySelector<HTMLElement>(`:scope > .app-slot[data-activity-id="${CSS.escape(id)}"]`);
         if (slot) applyNativeModal(slot, id);
       },
-    // TEMPORARY development launcher (not ADI; ARI decision D5 pending): null when the host offers none.
+    // TEMPORARY development launcher (not ANDI; ARI decision D5 pending): null when the host offers none.
     }, await devLauncher(), undefined, { windows: support.windows, hierarchy: support.hierarchy });
     nativeWindows = support.windows;
     renderLayout();
@@ -1724,12 +1724,12 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const slot = layoutHost.slotOf(updated.viewId);
     if (slot) updateSlot(slot, updated);
   }
-  // Native appearance (ADI 4): native applications follow the Theme Manager's
+  // Native appearance (ANDI 4): native applications follow the Theme Manager's
   // theme and mode, only when the provider declares `appearance`.
   async function startNativeAppearanceIfSupported(discovered: Promise<nativeConnectors.NativeConnectors>): Promise<void> {
     const found = await discovered;
-    if (found.adi.status !== 'available' || !nativeConnectors.appearanceSupported(found.adi)) return;
-    const target = found.adi.describe.target.id;
+    if (found.andi.status !== 'available' || !nativeConnectors.appearanceSupported(found.andi)) return;
+    const target = found.andi.describe.target.id;
     startNativeAppearance({
       initial: selectionFromDocument(document),
       send: (body) => nativeConnectors.appearanceApply(target, body),
@@ -4413,7 +4413,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
        trails would force the slot wider than its grid cell. */
     min-width: 0;
   }
-  /* ADI 4: a native activity blocked by a modal dialog (its frame actions
+  /* ANDI 4: a native activity blocked by a modal dialog (its frame actions
      stay; close asks the application). */
   .app-slot[data-native-modal] .slot-chrome { opacity: 0.6; }
   .app-slot[data-native-modal] .slot-close-btn { opacity: 0.5; }

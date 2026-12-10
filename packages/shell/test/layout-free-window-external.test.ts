@@ -1,5 +1,5 @@
 // Free Window `beginPointerGesture`: a move or resize the user started inside
-// an activity's content (a native window's own title bar or border, ADI 3
+// an activity's content (a native window's own title bar or border, ANDI 3
 // move-requested / resize-requested). There is no pointerdown in the Shell
 // document: document-level motion drives it, the first release or the
 // returned function ends it. The activity's own size limits are honoured,

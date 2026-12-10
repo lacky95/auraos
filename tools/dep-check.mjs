@@ -40,7 +40,7 @@ const RULES = {
   'server-webshell': 'The server layer of @aura/shell (API routes, middleware, server/, and the lib modules they reach) never imports Web Shell code (components, layouts, stores, desktop pages) or UI libraries.',
   'foundation-leaf': 'Foundation modules of @aura/core (sector map in packages/core/AGENTS.md) import no other sector at runtime, except the barrel (src/index.ts) and the composition root (src/system/bootstrap.ts).',
   'kernel-presentation': 'Kernel sectors never import presentation-contract modules (theme, layout, keymap) at runtime.',
-  'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids; the ADI and ASI contracts) import no other core module at runtime, so any module may depend on them without a cycle (D97, 5b).',
+  'contract-leaf': 'Declared contract leaf files of @aura/core (the ARI contract, runtimes/ari.ts, types.ts and requirements.ts; the system app ids; the ANDI and ASI contracts) import no other core module at runtime, so any module may depend on them without a cycle (D97, 5b).',
   'runtime-no-bus': 'Runtime provider code (core/src/runtimes/** and the runners and engine files behind them) never imports the event bus (ipc/OsEventBus) at runtime: a runtime reports exits through onExit and the kernel emits app:* (D93 G1, 5b-2 D).',
   'agent-agnostic': 'Agent-aware, agent-agnostic, vendor-independent (owner invariant, D96): AuraOS works whether or not any AI agent product exists; no product-specific agent knowledge (claude, codex, anthropic, openai, .claude/.codex paths, CLAUDE_CONFIG_DIR, CODEX_HOME, config.toml) in the code of @aura/core src or the shell server infrastructure (src/lib, server/), and no directory exemption: moving product logic into another core package, adapter or layer is no fix. Comments and the repo AGENTS.md/CLAUDE.md convention do not count. A baselined entry cites its D96 finding ID.',
   'agents-docs': 'Every repo AGENTS.md (not the app template) has a sibling CLAUDE.md that is exactly `@AGENTS.md`; the chain of AGENTS.md files from the root to any directory stays under 28 KiB (agent tools load a bounded instruction chain); the sector map in packages/core/AGENTS.md names every core module exactly once.',
@@ -379,7 +379,7 @@ if (existsSync(kernelDoc)) {
 
 // ── contract-leaf (D97 §4.2, 5b K): declared contract files stay leaves ───────
 // Type-only imports are free; a runtime import inside the same module is allowed.
-const CONTRACT_LEAVES = new Set(['core/src/runtimes/ari.ts', 'core/src/runtimes/types.ts', 'core/src/runtimes/requirements.ts', 'core/src/runtimes/workloadEnv.ts', 'core/src/system/systemApps.ts', 'core/src/adi/adi.ts', 'core/src/adi/core.ts', 'core/src/adi/session.ts', 'core/src/adi/presentation.ts', 'core/src/adi/appearance.ts', 'core/src/asi/asi.ts']);
+const CONTRACT_LEAVES = new Set(['core/src/runtimes/ari.ts', 'core/src/runtimes/types.ts', 'core/src/runtimes/requirements.ts', 'core/src/runtimes/workloadEnv.ts', 'core/src/system/systemApps.ts', 'core/src/andi/andi.ts', 'core/src/andi/core.ts', 'core/src/andi/session.ts', 'core/src/andi/presentation.ts', 'core/src/andi/appearance.ts', 'core/src/asi/asi.ts']);
 for (const e of coreRuntime) {
   if (!CONTRACT_LEAVES.has(e.from)) continue;
   const a = files.get(e.from).module, b = files.get(e.to).module;

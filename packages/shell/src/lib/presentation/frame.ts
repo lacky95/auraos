@@ -19,7 +19,7 @@ export interface NativeFrameInput {
   /** Ancestors that clip the body (discovery, occlusion.ts clipAncestors). */
   clips?: readonly Element[];
   /**
-   * ADI 4 window hierarchy: where the activity's dialogs and popups are drawn
+   * ANDI 4 window hierarchy: where the activity's dialogs and popups are drawn
    * (provider `child-surfaces`, client px). When set, the measure keeps
    * slots, overlays and own grips apart (scene.ts decides what is patched
    * over children).

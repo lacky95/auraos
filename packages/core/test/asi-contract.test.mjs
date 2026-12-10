@@ -1,4 +1,4 @@
-// The ASI contract; the rules ASI shares with ADI are in
+// The ASI contract; the rules ASI shares with ANDI are in
 // `interface-contract-suite.mjs`.
 // Run via: node tools/run-tests.mjs --only=core
 

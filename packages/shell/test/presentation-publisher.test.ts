@@ -96,14 +96,14 @@ async function hangingWindow(windows: boolean): Promise<Scene> {
   return scenes.at(-1)!;
 }
 
-test('live layout (ADI 2 provider): a native window hanging below the desktop area is clipped to it (not drawn over the dock); its edge zone insets it; an unregistered popup is a patch', async () => {
+test('live layout (ANDI 2 provider): a native window hanging below the desktop area is clipped to it (not drawn over the dock); its edge zone insets it; an unregistered popup is a patch', async () => {
   const s = await hangingWindow(false);
   assert.deepEqual(s.surfaces, [{ id: 'n#1', rect: { x: 440, y: 372, width: 652, height: 365 }, z: 2, visible: true }],
     'clipped to the desktop area (bottom 737, not 787), right edge zone inset');
   assert.deepEqual(s.patches, [{ rect: { x: 440, y: 600, width: 160, height: 100 }, z: 3 }], 'the popup; the dock is outside the visible window');
 });
 
-test('live layout (ADI 3 provider): the hanging window keeps its full rect and is clipped by `clip`; patches stay inside the clip', async () => {
+test('live layout (ANDI 3 provider): the hanging window keeps its full rect and is clipped by `clip`; patches stay inside the clip', async () => {
   const s = await hangingWindow(true);
   assert.deepEqual(s.surfaces, [{
     id: 'n#1', rect: { x: 440, y: 372, width: 652, height: 415 }, clip: { x: 440, y: 372, width: 652, height: 365 }, z: 2, visible: true,
@@ -111,7 +111,7 @@ test('live layout (ADI 3 provider): the hanging window keeps its full rect and i
   assert.deepEqual(s.patches, [{ rect: { x: 440, y: 600, width: 160, height: 100 }, z: 3 }]);
 });
 
-// ---- ADI 3: native window events ----------------------------------------------------------
+// ---- ANDI 3: native window events ----------------------------------------------------------
 
 type Launch = import('../src/lib/presentation/devLauncher.ts').DevLaunch;
 function windowsFixture(opts: { windows: boolean; hierarchy?: boolean; answer?: (req: Req) => string | null; existing?: string[]; launch?: Launch; startedBy?: 'runtime' }) {
@@ -155,7 +155,7 @@ function windowsFixture(opts: { windows: boolean; hierarchy?: boolean; answer?: 
   return { host, log, state, launches, p, views };
 }
 
-test('ADI 3: an independent window becomes a new activity of the same app and is bound to it; never started by the launcher', async () => {
+test('ANDI 3: an independent window becomes a new activity of the same app and is bound to it; never started by the launcher', async () => {
   const f = windowsFixture({ windows: true });
   f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
   // Replayed before the stream settled: handled once it settles.
@@ -173,7 +173,7 @@ test('ADI 3: an independent window becomes a new activity of the same app and is
   delete w.auraNativeQuery;
 });
 
-test('ADI 3: a window closed before it is bound closes the new activity; a refused bind closes it too; window-closed forgets', async () => {
+test('ANDI 3: a window closed before it is bound closes the new activity; a refused bind closes it too; window-closed forgets', async () => {
   const f = windowsFixture({ windows: true, answer: (req) => (req.operation === 'presentation.bindWindow' ? null : '{}') });
   await settle();
   f.host.emit({ type: 'window-opened', id: 'a#1', window: 'w1', title: 'A', appHint: 'x' });
@@ -188,7 +188,7 @@ test('ADI 3: a window closed before it is bound closes the new activity; a refus
   delete w.auraNativeQuery;
 });
 
-test('ADI 3: size hints and window requests go to the host; window state is reported on map and on change', async () => {
+test('ANDI 3: size hints and window requests go to the host; window state is reported on map and on change', async () => {
   const f = windowsFixture({ windows: true });
   await settle();
   f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
@@ -218,7 +218,7 @@ test('ADI 3: size hints and window requests go to the host; window state is repo
   delete w.auraNativeQuery;
 });
 
-test('ADI 2 provider: window events are ignored, nothing ADI 3 is sent', async () => {
+test('ANDI 2 provider: window events are ignored, nothing ANDI 3 is sent', async () => {
   const f = windowsFixture({ windows: false });
   await settle();
   f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
@@ -277,7 +277,7 @@ test('runtime-started activity (remote ARI runtime): never dev-launched; its win
   delete w.auraNativeQuery;
 });
 
-test('ADI 4 hierarchy: child-surfaces drive the modal hint and the native area; close asks the app; the opener reaches the host', async () => {
+test('ANDI 4 hierarchy: child-surfaces drive the modal hint and the native area; close asks the app; the opener reaches the host', async () => {
   const f = windowsFixture({ windows: true, hierarchy: true });
   await settle();
   f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });
@@ -319,7 +319,7 @@ test('ADI 4 hierarchy: child-surfaces drive the modal hint and the native area; 
   delete w.auraNativeQuery;
 });
 
-test('ADI 3 provider without hierarchy: child-surfaces and opener are ignored', async () => {
+test('ANDI 3 provider without hierarchy: child-surfaces and opener are ignored', async () => {
   const f = windowsFixture({ windows: true });
   await settle();
   f.host.emit({ type: 'mapped', id: 'a#1', title: 'Calc', width: 400, height: 300 });

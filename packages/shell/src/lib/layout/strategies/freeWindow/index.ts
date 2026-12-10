@@ -522,7 +522,7 @@ export function createFreeWindow(): ShellLayoutStrategy {
         // The activity's own minimum (size hints) enlarges it as it opens or
         // when the limits change; the stored rect is only rewritten by a gesture.
         // An activity opened from another one (a native window's opener,
-        // ADI 4) starts next to it, once: the place is stored like a moved one.
+        // ANDI 4) starts next to it, once: the place is stored like a moved one.
         const opener = !saved && v.openerViewId ? H().slotOf(v.openerViewId) : null;
         if (opener && opener.dataset['fwPlaced'] === '1' && opener.style.display !== 'none') {
           const r = clampRect(nearRect(readRect(opener), A), A, v.sizeLimits);

@@ -199,7 +199,7 @@ export function discoverAbove(
 }
 
 /**
- * DISCOVERY for a native activity's children drawn outside its body (ADI 4
+ * DISCOVERY for a native activity's children drawn outside its body (ANDI 4
  * window hierarchy: dialogs and popups, `rects` in client px): the elements
  * painted above the owner slot there. There is no body under those points,
  * so an element is a candidate when it is stacked above the owner slot

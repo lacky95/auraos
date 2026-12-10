@@ -132,7 +132,7 @@ test('budget: a resize gesture (body and own chrome change every frame) stays re
   assert.equal(calls / N, 1 + 1 + 2, 'body, the web window above, 2 own elements: rect reads only');
 });
 
-test('per frame with hierarchy (ADI 4): slots, overlays and own grips stay apart; children pass through', () => {
+test('per frame with hierarchy (ANDI 4): slots, overlays and own grips stay apart; children pass through', () => {
   const l = layout();
   const rects = new Map<Element, R>([
     [l.native, { x: 200, y: 170, width: 560, height: 400 }], [l.body, { x: 201, y: 199, width: 558, height: 370 }],

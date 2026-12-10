@@ -1,4 +1,4 @@
-// lib/nativeConnectors: optional discovery of the ADI and ASI providers a
+// lib/nativeConnectors: optional discovery of the ANDI and ASI providers a
 // native host (Aura Native) offers through `window.auraNativeQuery`. Absent
 // in ordinary browsers (no request); both interfaces discovered
 // independently; refusals read by code; timeouts become
@@ -15,8 +15,8 @@ type Args = { request: string; onSuccess: (r: string) => void; onFailure: (c: nu
 const w = dom as unknown as Record<string, unknown>;
 
 const DESCRIBE = {
-  adi: {
-    interface: 'adi', version: 1, provider: { id: 'aura-native.linux-desktop', version: '0.1.0', title: 'Linux Desktop Connector' },
+  andi: {
+    interface: 'andi', version: 1, provider: { id: 'aura-native.linux-desktop', version: '0.1.0', title: 'Linux Desktop Connector' },
     capabilities: { 'session.info': 'supported' }, target: { id: 'sess-1', kind: 'desktop-session', label: 'seat0' },
   },
   asi: {
@@ -37,31 +37,31 @@ const refuse = (a: Args, code: string, message = 'no') => a.onFailure(403, JSON.
 test('absent in an ordinary browser: no request, both absent', async () => {
   delete w.auraNativeQuery;
   assert.equal(nc.isSupported(), false);
-  assert.deepEqual(await nc.discover(), { adi: { status: 'absent' }, asi: { status: 'absent' } });
+  assert.deepEqual(await nc.discover(), { andi: { status: 'absent' }, asi: { status: 'absent' } });
 });
 
 test('both providers discovered with one describe each, independently', async () => {
-  const seen = fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
+  const seen = fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'andi' | 'asi'])));
   assert.equal(nc.isSupported(), true);
   const r = await nc.discover();
-  assert.equal(r.adi.status, 'available');
+  assert.equal(r.andi.status, 'available');
   assert.equal(r.asi.status, 'available');
-  assert.deepEqual(seen.map((s) => `${s.interface}:${s.version}:${s.operation}`).sort(), ['adi:1:describe', 'asi:1:describe']);
+  assert.deepEqual(seen.map((s) => `${s.interface}:${s.version}:${s.operation}`).sort(), ['andi:1:describe', 'asi:1:describe']);
   assert.ok(seen.every((s) => s.target === undefined), 'describe names no target');
 });
 
 test('one interface refused, the other still available', async () => {
-  fakeHost((req, a) => (req.interface === 'asi' ? refuse(a, 'unauthorized-caller') : a.onSuccess(JSON.stringify(DESCRIBE.adi))));
+  fakeHost((req, a) => (req.interface === 'asi' ? refuse(a, 'unauthorized-caller') : a.onSuccess(JSON.stringify(DESCRIBE.andi))));
   const r = await nc.discover();
-  assert.equal(r.adi.status, 'available');
+  assert.equal(r.andi.status, 'available');
   assert.deepEqual(r.asi, { status: 'refused', refusal: { code: 'unauthorized-caller', category: 'permission-denied', message: 'no' } });
 });
 
 test('unknown failures and malformed answers fail closed', async () => {
-  fakeHost((req, a) => (req.interface === 'adi' ? a.onFailure(-1, 'gibberish') : a.onSuccess('{"interface":"asi"}')));
+  fakeHost((req, a) => (req.interface === 'andi' ? a.onFailure(-1, 'gibberish') : a.onSuccess('{"interface":"asi"}')));
   const r = await nc.discover();
-  assert.equal(r.adi.status, 'refused');
-  assert.equal(r.adi.status === 'refused' && r.adi.refusal.code, 'provider-unavailable');
+  assert.equal(r.andi.status, 'refused');
+  assert.equal(r.andi.status === 'refused' && r.andi.refusal.code, 'provider-unavailable');
   assert.equal(r.asi.status === 'refused' && r.asi.refusal.code, 'invalid-request');
 });
 
@@ -70,35 +70,35 @@ test('no answer within the timeout counts as provider-unavailable and is cancell
   w.auraNativeQueryCancel = (id: number) => { cancelled.push(id); };
   fakeHost(() => { /* never answers */ });
   const r = await nc.discover(20);
-  assert.equal(r.adi.status === 'refused' && r.adi.refusal.code, 'provider-unavailable');
+  assert.equal(r.andi.status === 'refused' && r.andi.refusal.code, 'provider-unavailable');
   assert.equal(r.asi.status === 'refused' && r.asi.refusal.code, 'provider-unavailable');
   assert.equal(cancelled.length, 2);
   delete w.auraNativeQueryCancel;
 });
 
 test('presentation: support read from describe; a version-1 provider has none', async () => {
-  fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'adi' | 'asi'])));
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(DESCRIBE[req.interface as 'andi' | 'asi'])));
   const r = await nc.discover();
-  assert.deepEqual(nc.presentationSupport(r.adi), { scene: false, windows: false, hierarchy: false });
-  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
-    ? { ...DESCRIBE.adi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' } }
+  assert.deepEqual(nc.presentationSupport(r.andi), { scene: false, windows: false, hierarchy: false });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'andi'
+    ? { ...DESCRIBE.andi, version: 2, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false, hierarchy: false });
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).andi), { scene: true, windows: false, hierarchy: false });
   assert.deepEqual(nc.presentationSupport({ status: 'absent' }), { scene: false, windows: false, hierarchy: false });
-  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
-    ? { ...DESCRIBE.adi, version: 3, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported' } }
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'andi'
+    ? { ...DESCRIBE.andi, version: 3, capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported' } }
     : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true, hierarchy: false });
-  // ADI 4 hierarchy (additive): only with windows and the capability.
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).andi), { scene: true, windows: true, hierarchy: false });
+  // ANDI 4 hierarchy (additive): only with windows and the capability.
   const v4 = { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported', 'presentation.hierarchy': 'supported' };
-  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi' ? { ...DESCRIBE.adi, version: 4, capabilities: v4 } : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: true, hierarchy: true });
-  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'adi'
-    ? { ...DESCRIBE.adi, version: 4, capabilities: { ...v4, 'presentation.windows': 'unsupported' } } : DESCRIBE.asi)));
-  assert.deepEqual(nc.presentationSupport((await nc.discover()).adi), { scene: true, windows: false, hierarchy: false });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'andi' ? { ...DESCRIBE.andi, version: 4, capabilities: v4 } : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).andi), { scene: true, windows: true, hierarchy: true });
+  fakeHost((req, a) => a.onSuccess(JSON.stringify(req.interface === 'andi'
+    ? { ...DESCRIBE.andi, version: 4, capabilities: { ...v4, 'presentation.windows': 'unsupported' } } : DESCRIBE.asi)));
+  assert.deepEqual(nc.presentationSupport((await nc.discover()).andi), { scene: true, windows: false, hierarchy: false });
 });
 
-test('presentation (ADI 3): bindWindow and windowState send version 3; a scene with clip is applied at version 3', async () => {
+test('presentation (ANDI 3): bindWindow and windowState send version 3; a scene with clip is applied at version 3', async () => {
   const seen = fakeHost((req, a) => {
     if (req.operation === 'presentation.apply') a.onSuccess(JSON.stringify({ serial: (req.scene as { serial: number }).serial }));
     else a.onSuccess('{}');
@@ -170,7 +170,7 @@ test('presentation: without a host, subscribe ends at once and sends nothing', (
   assert.equal(ends[0]?.code, 'provider-unavailable');
 });
 
-test('dev launcher (temporary, not ADI): describe then launch over its own interface; absent or unsupported → null', async () => {
+test('dev launcher (temporary, not ANDI): describe then launch over its own interface; absent or unsupported → null', async () => {
   const { devLauncher } = await import('../src/lib/presentation/devLauncher.ts');
   const seen = fakeHost((req, a) => {
     if (req.operation === 'describe') a.onSuccess(JSON.stringify({ capabilities: { launch: 'supported' } }));
@@ -197,10 +197,10 @@ test('dev launcher (temporary, not ADI): describe then launch over its own inter
 
 test('info calls name the target and reject answers for another target', async () => {
   const seen = fakeHost((req, a) => {
-    if (req.operation === 'session.info') a.onSuccess(JSON.stringify({ target: DESCRIBE.adi.target, sessionType: 'wayland', seat: 'seat0', sessionId: '3', outputs: [] }));
+    if (req.operation === 'session.info') a.onSuccess(JSON.stringify({ target: DESCRIBE.andi.target, sessionType: 'wayland', seat: 'seat0', sessionId: '3', outputs: [] }));
     else a.onSuccess(JSON.stringify({ target: { ...DESCRIBE.asi.target, id: 'someone-else' }, prettyName: 'Fedora', kernelName: 'Linux', kernelRelease: '7', hostname: 'h', chassis: 'vm' }));
   });
-  assert.equal((await nc.adiSessionInfo('sess-1'))?.sessionType, 'wayland');
+  assert.equal((await nc.andiSessionInfo('sess-1'))?.sessionType, 'wayland');
   assert.equal(await nc.asiOsInfo('os-1'), null, 'a different target is not accepted');
   assert.deepEqual(seen.map((s) => s.target), ['sess-1', 'os-1']);
   delete w.auraNativeQuery;

@@ -1,9 +1,9 @@
-// The rules ADI and ASI share as two independent, transport-neutral leaf
+// The rules ANDI and ASI share as two independent, transport-neutral leaf
 // contracts (Aura Native milestone 1): the version and request rules a
 // provider applies before it looks at a target, the exhaustive code -> category
 // table, the shape checks a client applies to a `describe` answer, JSON round
 // trips, and that the contract files stay leaves independent of each other.
-// Not a test file itself: `adi-contract.test.mjs` and `asi-contract.test.mjs`
+// Not a test file itself: `andi-contract.test.mjs` and `asi-contract.test.mjs`
 // run it with their contract.
 
 import { test } from 'node:test';
@@ -44,7 +44,7 @@ test(`${c.name}: malformed or foreign requests are refused with stable codes`, (
   assert.equal(code(null), 'invalid-request');
   assert.equal(code([]), 'invalid-request');
   assert.equal(code('describe'), 'invalid-request');
-  assert.equal(code({ interface: c.name === 'adi' ? 'asi' : 'adi', version: 1, operation: 'describe' }), 'unsupported-interface');
+  assert.equal(code({ interface: c.name === 'andi' ? 'asi' : 'andi', version: 1, operation: 'describe' }), 'unsupported-interface');
   assert.equal(code({ interface: 'ari', version: 1, operation: 'describe' }), 'unsupported-interface');
   assert.equal(code({ interface: c.name, version: '1', operation: 'describe' }), 'invalid-request');
   assert.equal(code({ interface: c.name, version: c.MAX + 1, operation: 'describe' }), 'unsupported-version');
@@ -67,7 +67,7 @@ test(`${c.name}: describe answers are checked for shape and survive a JSON round
     target: { id: 'abc', kind: c.kind, label: 'this machine' },
   };
   const read = c.describe(JSON.parse(JSON.stringify(good)));
-  if (c.name === 'adi') assert.deepEqual(read, good);
+  if (c.name === 'andi') assert.deepEqual(read, good);
   else assert.deepEqual(read, { ...good, modules: ['os'], operations: { 'os.info': 'available' } }, 'a version-1 answer is read into the ASI 2 view too');
   assert.equal(c.describe(null), null);
   assert.equal(c.describe({ ...good, interface: 'x' }), null);
@@ -92,7 +92,7 @@ test(`${c.name}: the contract files are leaves and independent of the other inte
     const specs = [...src.matchAll(/^\s*(?:import|export)\b[^;]*?from\s*'([^']+)'/gm)].map((m) => m[1]);
     for (const s of specs) assert.match(s, /^\.\/[\w-]+\.js$/, `${f}: imports only files of its own folder (${s})`);
     assert.doesNotMatch(src, /^\s*import\s*['"(]/m, `${f}: no side-effect or dynamic imports`);
-    const other = c.name === 'adi' ? /\bASI_|\bAsi[A-Z]/ : /\bADI_|\bAdi[A-Z]/;
+    const other = c.name === 'andi' ? /\bASI_|\bAsi[A-Z]/ : /\bADI_|\bAndi[A-Z]/;
     assert.doesNotMatch(src, other, f);
     assert.doesNotMatch(src, /\bRuntime(Module|Descriptor|Refusal)\b/, f);
   }

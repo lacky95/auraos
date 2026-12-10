@@ -131,7 +131,7 @@ test('clampRect keeps an activity reachable', () => {
   assert.equal(r.x, 32 - r.w);
 });
 
-test('nearRect: an activity opened from another one starts one cascade step from its opener (ADI 4 opener)', () => {
+test('nearRect: an activity opened from another one starts one cascade step from its opener (ANDI 4 opener)', () => {
   const opener = { x: 100, y: 80, w: 700, h: 500 };
   assert.deepEqual(nearRect(opener, AREA), { x: 100 + OPENER_STEP, y: 80 + OPENER_STEP, w: 700, h: 500 });
   // near the right/bottom edge it goes up-left instead

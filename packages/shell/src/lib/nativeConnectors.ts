@@ -1,9 +1,9 @@
 /**
- * Native connectors — optional discovery of the ADI and ASI providers a
+ * Native connectors — optional discovery of the ANDI and ASI providers a
  * native host offers to the Web Shell.
  *
  * Aura Native (a native C++/CEF host) can expose an Aura Desktop Interface
- * (ADI, one graphical session) and an Aura System Interface (ASI, one
+ * (ANDI, one graphical session) and an Aura System Interface (ASI, one
  * operating-system instance) provider. The host injects one query function,
  * `window.auraNativeQuery`, into top-level documents (never into frames). Its
  * presence says nothing about trust: the host checks every request itself
@@ -15,12 +15,12 @@
  * missing or refuse while the other works. Capability support says what a
  * provider can do, never what this caller may do; the host decides that per
  * request. The contracts (shapes, codes, categories) are the leaf files
- * `@aura/core/adi` and `@aura/core/asi`; this module only transports them.
+ * `@aura/core/andi` and `@aura/core/asi`; this module only transports them.
  */
 import {
-  ADI_INTERFACE, ADI_OPERATION_SINCE, adiRefusal, adiSceneNeedsVersion3, asAdiAppearanceResult, asAdiDescribe, asAdiPresentationEvent, asAdiRefusal,
-  type AdiAppearanceApplyRequest, type AdiAppearanceResult, type AdiDescribe, type AdiOperation, type AdiPresentationEvent, type AdiRefusal, type AdiScene, type AdiSessionInfo,
-} from '@aura/core/adi';
+  ANDI_INTERFACE, ANDI_OPERATION_SINCE, andiRefusal, andiSceneNeedsVersion3, asAndiAppearanceResult, asAndiDescribe, asAndiPresentationEvent, asAndiRefusal,
+  type AndiAppearanceApplyRequest, type AndiAppearanceResult, type AndiDescribe, type AndiOperation, type AndiPresentationEvent, type AndiRefusal, type AndiScene, type AndiSessionInfo,
+} from '@aura/core/andi';
 import {
   ASI_INTERFACE, ASI_OPERATION_SINCE, ASI_VERSION, asiRefusal, asAsiDescribe, asAsiOsInfo, asAsiRefusal,
   type AsiDescribe, type AsiOperation, type AsiOsInfo, type AsiRefusal,
@@ -55,7 +55,7 @@ type Answer = { ok: true; value: unknown } | { ok: false; code: number; text: st
 /**
  * One request over the host bridge; never throws, never waits past the
  * timeout. Exported for the temporary development launcher
- * (lib/presentation/devLauncher.ts), which is not an ADI/ASI interface.
+ * (lib/presentation/devLauncher.ts), which is not an ANDI/ASI interface.
  */
 export function queryNative(request: Record<string, unknown>, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<NativeAnswer> {
   return send(request, timeoutMs);
@@ -99,25 +99,25 @@ export type ProviderState<D, R> =
   | { status: 'refused'; refusal: R };
 
 export interface NativeConnectors {
-  adi: ProviderState<AdiDescribe, AdiRefusal>;
+  andi: ProviderState<AndiDescribe, AndiRefusal>;
   asi: ProviderState<AsiDescribe, AsiRefusal>;
 }
 
 const TIMED_OUT = 'no answer from the native host';
 
-/** An ADI request, sent with the version that introduced its operation (a version-1 provider keeps working). */
-function adiRequest(operation: AdiOperation, fields: Record<string, unknown> = {}): Record<string, unknown> {
-  return { interface: ADI_INTERFACE, version: ADI_OPERATION_SINCE[operation], operation, ...fields };
+/** An ANDI request, sent with the version that introduced its operation (a version-1 provider keeps working). */
+function andiRequest(operation: AndiOperation, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { interface: ANDI_INTERFACE, version: ANDI_OPERATION_SINCE[operation], operation, ...fields };
 }
 
-async function describeAdi(timeoutMs: number): Promise<NativeConnectors['adi']> {
-  const a = await send(adiRequest('describe'), timeoutMs);
+async function describeAndi(timeoutMs: number): Promise<NativeConnectors['andi']> {
+  const a = await send(andiRequest('describe'), timeoutMs);
   if (a.ok) {
-    const d = asAdiDescribe(a.value);
-    return d ? { status: 'available', describe: d } : { status: 'refused', refusal: adiRefusal('invalid-request', 'malformed describe answer') };
+    const d = asAndiDescribe(a.value);
+    return d ? { status: 'available', describe: d } : { status: 'refused', refusal: andiRefusal('invalid-request', 'malformed describe answer') };
   }
-  const r = asAdiRefusal(parseJson(a.text));
-  return { status: 'refused', refusal: r ?? adiRefusal('provider-unavailable', a.text || TIMED_OUT) };
+  const r = asAndiRefusal(parseJson(a.text));
+  return { status: 'refused', refusal: r ?? andiRefusal('provider-unavailable', a.text || TIMED_OUT) };
 }
 
 /**
@@ -144,18 +144,18 @@ async function describeAsi(timeoutMs: number): Promise<NativeConnectors['asi']> 
  * returns `absent` for both without sending anything.
  */
 export async function discover(timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<NativeConnectors> {
-  if (!isSupported()) return { adi: { status: 'absent' }, asi: { status: 'absent' } };
-  const [adi, asi] = await Promise.all([describeAdi(timeoutMs), describeAsi(timeoutMs)]);
-  return { adi, asi };
+  if (!isSupported()) return { andi: { status: 'absent' }, asi: { status: 'absent' } };
+  const [andi, asi] = await Promise.all([describeAndi(timeoutMs), describeAsi(timeoutMs)]);
+  return { andi, asi };
 }
 
-/** `session.info` for the ADI target named by `describe`; null when refused or malformed. */
-export async function adiSessionInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<AdiSessionInfo | null> {
-  const a = await send(adiRequest('session.info', { target }), timeoutMs);
+/** `session.info` for the ANDI target named by `describe`; null when refused or malformed. */
+export async function andiSessionInfo(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<AndiSessionInfo | null> {
+  const a = await send(andiRequest('session.info', { target }), timeoutMs);
   if (!a.ok || !a.value || typeof a.value !== 'object') return null;
-  const v = a.value as Partial<AdiSessionInfo>;
+  const v = a.value as Partial<AndiSessionInfo>;
   if (v.target?.id !== target || typeof v.sessionType !== 'string' || !Array.isArray(v.outputs)) return null;
-  return v as AdiSessionInfo;
+  return v as AndiSessionInfo;
 }
 
 /** `os.info` for the ASI target named by `describe`; null when refused or malformed. */
@@ -194,22 +194,22 @@ export async function asiCall(
   return value ? { ok: true, value } : { ok: false, refusal: asiRefusal('invalid-request', `malformed ${operation} answer`) };
 }
 
-// ---- ADI presentation (ADI 2 and 3) ---------------------------------------
+// ---- ANDI presentation (ANDI 2 and 3) ---------------------------------------
 //
 // Used by the Shell's scene publisher (lib/presentation). Only meaningful when
 // `describe` reported the capabilities; `presentationSupport` reads them.
 
-/** Which presentation capabilities the ADI provider declared. */
+/** Which presentation capabilities the ANDI provider declared. */
 export interface PresentationSupport {
   scene: boolean;
   /**
-   * ADI 3 native windows: the window events, `presentation.bindWindow` and
+   * ANDI 3 native windows: the window events, `presentation.bindWindow` and
    * `presentation.windowState`, and scene surfaces with a full rect plus
-   * `clip`. False for an ADI 2 provider, which keeps getting clipped rects.
+   * `clip`. False for an ANDI 2 provider, which keeps getting clipped rects.
    */
   windows: boolean;
   /**
-   * ADI 4 window hierarchy (additive, `presentation.hierarchy`, Aura Native
+   * ANDI 4 window hierarchy (additive, `presentation.hierarchy`, Aura Native
    * ADR 0076): the provider sends `child-surfaces` (dialog and popup extents,
    * modal state) and the optional `opener` of `window-opened`. Only together
    * with `windows`.
@@ -217,53 +217,53 @@ export interface PresentationSupport {
   hierarchy: boolean;
 }
 
-export function presentationSupport(adi: NativeConnectors['adi']): PresentationSupport {
-  if (adi.status !== 'available') return { scene: false, windows: false, hierarchy: false };
-  const caps = adi.describe.capabilities;
+export function presentationSupport(andi: NativeConnectors['andi']): PresentationSupport {
+  if (andi.status !== 'available') return { scene: false, windows: false, hierarchy: false };
+  const caps = andi.describe.capabilities;
   const scene = caps['presentation.scene'] === 'supported';
-  const windows = scene && adi.describe.version >= 3 && caps['presentation.windows'] === 'supported';
-  const hierarchy = windows && adi.describe.version >= 4 && caps['presentation.hierarchy'] === 'supported';
+  const windows = scene && andi.describe.version >= 3 && caps['presentation.windows'] === 'supported';
+  const hierarchy = windows && andi.describe.version >= 4 && caps['presentation.hierarchy'] === 'supported';
   return { scene, windows, hierarchy };
 }
 
-export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AdiRefusal };
+export type PresentationResult<T> = { ok: true; value: T } | { ok: false; refusal: AndiRefusal };
 
-function refusalOf(a: Extract<Answer, { ok: false }>): AdiRefusal {
-  return asAdiRefusal(parseJson(a.text)) ?? adiRefusal('provider-unavailable', a.text || TIMED_OUT);
+function refusalOf(a: Extract<Answer, { ok: false }>): AndiRefusal {
+  return asAndiRefusal(parseJson(a.text)) ?? andiRefusal('provider-unavailable', a.text || TIMED_OUT);
 }
 
 /**
  * `presentation.apply`: resolves once the provider reports the scene
- * applied. A scene with ADI 3 fields (`clip`) is sent with version 3; the
- * caller only builds one for an ADI 3 provider (`PresentationSupport.windows`).
+ * applied. A scene with ANDI 3 fields (`clip`) is sent with version 3; the
+ * caller only builds one for an ANDI 3 provider (`PresentationSupport.windows`).
  */
-export async function presentationApply(target: string, scene: AdiScene, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<{ serial: number }>> {
-  const request = adiRequest('presentation.apply', { target, scene });
-  if (adiSceneNeedsVersion3(scene)) request['version'] = 3;
+export async function presentationApply(target: string, scene: AndiScene, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<{ serial: number }>> {
+  const request = andiRequest('presentation.apply', { target, scene });
+  if (andiSceneNeedsVersion3(scene)) request['version'] = 3;
   const a = await send(request, timeoutMs);
   if (!a.ok) return { ok: false, refusal: refusalOf(a) };
   const serial = (a.value as { serial?: unknown } | null)?.serial;
-  if (typeof serial !== 'number') return { ok: false, refusal: adiRefusal('invalid-request', 'malformed apply answer') };
+  if (typeof serial !== 'number') return { ok: false, refusal: andiRefusal('invalid-request', 'malformed apply answer') };
   return { ok: true, value: { serial } };
 }
 
 /** `presentation.close`: asks the surface bound to `id` to close. */
 export async function presentationClose(target: string, id: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
-  const a = await send(adiRequest('presentation.close', { target, id }), timeoutMs);
+  const a = await send(andiRequest('presentation.close', { target, id }), timeoutMs);
   return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
 }
 
-/** `presentation.bindWindow` (ADI 3): make an announced independent window the main window of activity `id`. */
+/** `presentation.bindWindow` (ANDI 3): make an announced independent window the main window of activity `id`. */
 export async function presentationBindWindow(target: string, window: string, id: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<Record<string, never>>> {
-  const a = await send(adiRequest('presentation.bindWindow', { target, window, id }), timeoutMs);
+  const a = await send(andiRequest('presentation.bindWindow', { target, window, id }), timeoutMs);
   return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
 }
 
-/** `presentation.windowState` (ADI 3): how the Layout Manager shows activity `id` (its window's own controls follow). */
+/** `presentation.windowState` (ANDI 3): how the Layout Manager shows activity `id` (its window's own controls follow). */
 export async function presentationWindowState(
   target: string, id: string, state: { maximized: boolean; fullscreen: boolean }, timeoutMs = NATIVE_QUERY_TIMEOUT_MS,
 ): Promise<PresentationResult<Record<string, never>>> {
-  const a = await send(adiRequest('presentation.windowState', { target, id, maximized: state.maximized, fullscreen: state.fullscreen }), timeoutMs);
+  const a = await send(andiRequest('presentation.windowState', { target, id, maximized: state.maximized, fullscreen: state.fullscreen }), timeoutMs);
   return a.ok ? { ok: true, value: {} } : { ok: false, refusal: refusalOf(a) };
 }
 
@@ -275,27 +275,27 @@ export async function presentationWindowState(
  */
 export function presentationSubscribe(
   target: string,
-  onEvent: (event: AdiPresentationEvent) => void,
-  onEnd: (refusal: AdiRefusal) => void,
+  onEvent: (event: AndiPresentationEvent) => void,
+  onEnd: (refusal: AndiRefusal) => void,
 ): () => void {
   const q = queryFn();
-  if (!q) { onEnd(adiRefusal('provider-unavailable', 'no native host')); return () => undefined; }
+  if (!q) { onEnd(andiRefusal('provider-unavailable', 'no native host')); return () => undefined; }
   let ended = false;
   let id = 0;
-  const end = (r: AdiRefusal) => { if (!ended) { ended = true; onEnd(r); } };
+  const end = (r: AndiRefusal) => { if (!ended) { ended = true; onEnd(r); } };
   try {
     id = q({
-      request: JSON.stringify(adiRequest('presentation.subscribe', { target })),
+      request: JSON.stringify(andiRequest('presentation.subscribe', { target })),
       persistent: true,
       onSuccess: (response) => {
         if (ended) return;
-        const ev = asAdiPresentationEvent(parseJson(response));
+        const ev = asAndiPresentationEvent(parseJson(response));
         if (ev) onEvent(ev);
       },
       onFailure: (code, text) => end(refusalOf({ ok: false, code, text })),
     });
   } catch {
-    end(adiRefusal('provider-unavailable', 'the native host refused the subscription'));
+    end(andiRefusal('provider-unavailable', 'the native host refused the subscription'));
   }
   return () => {
     if (ended) return;
@@ -305,30 +305,30 @@ export function presentationSubscribe(
   };
 }
 
-// ---- ADI appearance (ADI 4) ---------------------------------------------------
+// ---- ANDI appearance (ANDI 4) ---------------------------------------------------
 //
 // Used by lib/nativeAppearance.ts, only when `describe` declared `appearance`.
 
-/** True when the ADI provider can apply the Aura appearance to native applications. */
-export function appearanceSupported(adi: NativeConnectors['adi']): boolean {
-  return adi.status === 'available' && adi.describe.version >= ADI_OPERATION_SINCE['appearance.apply']
-    && adi.describe.capabilities['appearance'] === 'supported';
+/** True when the ANDI provider can apply the Aura appearance to native applications. */
+export function appearanceSupported(andi: NativeConnectors['andi']): boolean {
+  return andi.status === 'available' && andi.describe.version >= ANDI_OPERATION_SINCE['appearance.apply']
+    && andi.describe.capabilities['appearance'] === 'supported';
 }
 
-type AppearanceFields = Omit<AdiAppearanceApplyRequest, 'interface' | 'version' | 'operation' | 'target'>;
+type AppearanceFields = Omit<AndiAppearanceApplyRequest, 'interface' | 'version' | 'operation' | 'target'>;
 
-function appearanceResult(a: Answer): PresentationResult<AdiAppearanceResult> {
+function appearanceResult(a: Answer): PresentationResult<AndiAppearanceResult> {
   if (!a.ok) return { ok: false, refusal: refusalOf(a) };
-  const r = asAdiAppearanceResult(a.value);
-  return r ? { ok: true, value: r } : { ok: false, refusal: adiRefusal('invalid-request', 'malformed appearance answer') };
+  const r = asAndiAppearanceResult(a.value);
+  return r ? { ok: true, value: r } : { ok: false, refusal: andiRefusal('invalid-request', 'malformed appearance answer') };
 }
 
-/** `appearance.apply` (ADI 4): the full appearance; the answer says what applied live, after a restart, or not at all. */
-export async function appearanceApply(target: string, fields: AppearanceFields, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AdiAppearanceResult>> {
-  return appearanceResult(await send(adiRequest('appearance.apply', { ...fields, target }), timeoutMs));
+/** `appearance.apply` (ANDI 4): the full appearance; the answer says what applied live, after a restart, or not at all. */
+export async function appearanceApply(target: string, fields: AppearanceFields, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AndiAppearanceResult>> {
+  return appearanceResult(await send(andiRequest('appearance.apply', { ...fields, target }), timeoutMs));
 }
 
-/** `appearance.reset` (ADI 4): native applications return to their own defaults. */
-export async function appearanceReset(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AdiAppearanceResult>> {
-  return appearanceResult(await send(adiRequest('appearance.reset', { target }), timeoutMs));
+/** `appearance.reset` (ANDI 4): native applications return to their own defaults. */
+export async function appearanceReset(target: string, timeoutMs = NATIVE_QUERY_TIMEOUT_MS): Promise<PresentationResult<AndiAppearanceResult>> {
+  return appearanceResult(await send(andiRequest('appearance.reset', { target }), timeoutMs));
 }

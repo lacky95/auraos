@@ -1,4 +1,4 @@
-// lib/presentation: the ADI scene as a projection of the rendered Shell.
+// lib/presentation: the ANDI scene as a projection of the rendered Shell.
 // scene.ts (pure): z ranks, clipping, focus, change detection.
 // occlusion.ts (DOM): Shell elements painted above a native slot body are
 // found generically by hit testing (an overlay nobody registered still
@@ -9,7 +9,7 @@
 //   cd packages/shell && npx tsx --test test/presentation-scene.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { adiSceneProblem } from '@aura/core/adi';
+import { andiSceneProblem } from '@aura/core/andi';
 import { dom, resetDom } from './dom.ts';
 
 const { buildScene, clipAll, insetForOwnChrome, roundOut, roundNear, sameScene, subtractRects } = await import('../src/lib/presentation/scene.ts');
@@ -27,10 +27,10 @@ test('buildScene: z interleaves natives and their patches bottom to top; hidden 
   assert.deepEqual(s.patches, [{ rect: { x: 300, y: 28, width: 100, height: 172 }, z: 3 }], 'clipped to the body, between a and b');
   assert.equal(s.focus, 'b#1');
   assert.equal(s.serial, 7);
-  assert.equal(adiSceneProblem(s), null, 'a valid ADI scene');
+  assert.equal(andiSceneProblem(s), null, 'a valid ANDI scene');
 });
 
-test('buildScene: a clipped native keeps its full rect plus `clip` only with the ADI 3 option; patches stay inside the clip', () => {
+test('buildScene: a clipped native keeps its full rect plus `clip` only with the ANDI 3 option; patches stay inside the clip', () => {
   const natives = [{
     id: 'a#1', body: { x: 0, y: 28, width: 300, height: 300 }, full: { x: -100, y: 28, width: 400, height: 300 },
     above: [{ x: -100, y: 40, width: 200, height: 20 }],
@@ -38,11 +38,11 @@ test('buildScene: a clipped native keeps its full rect plus `clip` only with the
   const v3 = buildScene(natives, null, 1, 1, { clip: true });
   assert.deepEqual(v3.surfaces, [{ id: 'a#1', rect: { x: -100, y: 28, width: 400, height: 300 }, clip: { x: 0, y: 28, width: 300, height: 300 }, z: 2, visible: true }]);
   assert.deepEqual(v3.patches, [{ rect: { x: 0, y: 40, width: 100, height: 20 }, z: 3 }]);
-  assert.equal(adiSceneProblem(v3, 3), null);
-  assert.notEqual(adiSceneProblem(v3, 2), null, 'an ADI 2 provider must not get it');
+  assert.equal(andiSceneProblem(v3, 3), null);
+  assert.notEqual(andiSceneProblem(v3, 2), null, 'an ANDI 2 provider must not get it');
   const v2 = buildScene(natives, null, 1, 1);
-  assert.deepEqual(v2.surfaces, [{ id: 'a#1', rect: { x: 0, y: 28, width: 300, height: 300 }, z: 2, visible: true }], 'ADI 2: the shown part only');
-  assert.equal(adiSceneProblem(v2, 2), null);
+  assert.deepEqual(v2.surfaces, [{ id: 'a#1', rect: { x: 0, y: 28, width: 300, height: 300 }, z: 2, visible: true }], 'ANDI 2: the shown part only');
+  assert.equal(andiSceneProblem(v2, 2), null);
   const unclipped = buildScene([{ id: 'b', body: { x: 0, y: 0, width: 10, height: 10 }, above: [] }], null, 1, 1, { clip: true });
   assert.equal('clip' in unclipped.surfaces[0]!, false, 'no clip when nothing is clipped');
 });
@@ -190,7 +190,7 @@ test('limitation: an unregistered element smaller than the grid step, between sa
   assert.equal(elementsAbove(slot, body, bodyRect, env, () => true).others.length, 1);
 });
 
-// ---- ADI 4 window hierarchy: child extents in the scene ----
+// ---- ANDI 4 window hierarchy: child extents in the scene ----
 
 const area = (rs: R[]) => rs.reduce((s, r) => s + r.width * r.height, 0);
 const covered = (patches: { rect: R }[], x: number, y: number) =>

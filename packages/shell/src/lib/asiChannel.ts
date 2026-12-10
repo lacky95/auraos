@@ -12,7 +12,7 @@
  *      the kernel spends it only when it is theirs, unspent and unexpired, so
  *      a ticket sent from the wrong window is neither used nor burnt;
  *   4. the Shell sends the request with `interface: 'asi'` fixed
- *      (nativeConnectors `asiCall`): ADI presentation and the development
+ *      (nativeConnectors `asiCall`): ANDI presentation and the development
  *      launcher are not reachable from here.
  * `auraChannelShell.ts` already admits this type only from an App Host window
  * itself (APP_WINDOW_ONLY). Every refusal is a stable ASI code: a ticket that

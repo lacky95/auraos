@@ -1,6 +1,6 @@
 /**
  * Native appearance — projects the Aura Theme Manager's state to a native
- * host's ADI provider (`appearance.apply`, ADI 4), so native applications
+ * host's ANDI provider (`appearance.apply`, ANDI 4), so native applications
  * follow the active theme, light/dark mode and accent.
  *
  * The Theme Manager stays the only authority: this module keeps no theme of
@@ -10,7 +10,7 @@
  * event, and resolves palettes through `ThemeManager` (`@aura/core/theme`).
  * `auto` is resolved like the page's CSS: by `prefers-color-scheme`.
  *
- * Only started when the ADI provider declares `appearance` (an ordinary
+ * Only started when the ANDI provider declares `appearance` (an ordinary
  * browser has no provider and never gets here). Every send carries the full
  * state (no deltas); an unchanged state is not sent again; a failed send is
  * retried with a back-off, and the state is sent again when the OS event
@@ -18,9 +18,9 @@
  */
 import { ThemeManager, type ColorMode, type ColorPalette, type OsTheme } from '@aura/core/theme';
 import {
-  ADI_APPEARANCE_TOKENS,
-  type AdiAppearancePalette, type AdiAppearanceResult, type AdiColorScheme, type AdiRefusal,
-} from '@aura/core/adi';
+  ANDI_APPEARANCE_TOKENS,
+  type AndiAppearancePalette, type AndiAppearanceResult, type AndiColorScheme, type AndiRefusal,
+} from '@aura/core/andi';
 
 /** What the Theme Manager selected: one theme per tone and the colour mode. */
 export interface ThemeSelection {
@@ -32,8 +32,8 @@ export interface ThemeSelection {
 /** The body of `appearance.apply` without the envelope (interface, version, operation, target). */
 export interface AppearanceBody {
   serial: number;
-  colorScheme: AdiColorScheme;
-  palettes: { dark: AdiAppearancePalette; light: AdiAppearancePalette };
+  colorScheme: AndiColorScheme;
+  palettes: { dark: AndiAppearancePalette; light: AndiAppearancePalette };
   accent: string;
   windowControls: 'host';
 }
@@ -64,20 +64,20 @@ export function selectionFromEvent(ev: unknown, current: ThemeSelection): ThemeS
 }
 
 /** The theme of one tone, as the Theme Manager resolves it (falls back to the tone's default). */
-function themeOf(id: string, tone: AdiColorScheme): OsTheme {
+function themeOf(id: string, tone: AndiColorScheme): OsTheme {
   const wanted = ThemeManager.getTheme(id);
   if (wanted && wanted.tone === tone) return wanted;
   return ThemeManager.getTheme(ThemeManager.getDefaultForTone(tone)) ?? ThemeManager.getTheme(ThemeManager.DEFAULT_THEME_ID)!;
 }
 
-function tokensOf(palette: ColorPalette): AdiAppearancePalette {
-  const out: AdiAppearancePalette = {};
-  for (const key of ADI_APPEARANCE_TOKENS) out[key] = palette[key];
+function tokensOf(palette: ColorPalette): AndiAppearancePalette {
+  const out: AndiAppearancePalette = {};
+  for (const key of ANDI_APPEARANCE_TOKENS) out[key] = palette[key];
   return out;
 }
 
 /** The colour scheme a selection resolves to; `auto` follows `prefers-color-scheme` like the page's CSS. */
-export function resolvedScheme(sel: ThemeSelection, prefersDark: boolean): AdiColorScheme {
+export function resolvedScheme(sel: ThemeSelection, prefersDark: boolean): AndiColorScheme {
   if (sel.colorMode === 'auto') return prefersDark ? 'dark' : 'light';
   return sel.colorMode;
 }
@@ -101,7 +101,7 @@ export function appearanceOf(sel: ThemeSelection, prefersDark: boolean, serial: 
   };
 }
 
-export type AppearanceSend = (body: AppearanceBody) => Promise<{ ok: true; value: AdiAppearanceResult } | { ok: false; refusal: AdiRefusal }>;
+export type AppearanceSend = (body: AppearanceBody) => Promise<{ ok: true; value: AndiAppearanceResult } | { ok: false; refusal: AndiRefusal }>;
 
 export interface NativeAppearanceDeps {
   /** The selection the page was rendered with. */

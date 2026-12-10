@@ -29,7 +29,7 @@ resource: context users homes
 communication: interfaces app-hosts content
 system-management: nexus patches updater contract capabilities
 platform-services: notifications asi
-presentation-contracts: theme layout keymap adi
+presentation-contracts: theme layout keymap andi
 ```
 
 | Sector | Responsibility | Not here |
@@ -41,7 +41,7 @@ presentation-contracts: theme layout keymap adi
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; `AppRegistry.ts`, `appBuild.ts`, `BaseImage.ts` and `tool-provision.ts` sit in `app-manager` (they move in the Phase 8 decomposition) | grants (Identity & Security) |
 | **Platform services** (`notifications`, `asi`) | a system service reached through its contract; not a kernel sector (D97 §4). `asi`: the ASI contract (OS integration by an external provider), `src/asi/AGENTS.md`; the kernel does not consume it | kernel decisions; ASI providers (outside AuraOS, e.g. Aura Native) |
-| **Presentation contracts** (`theme`, `layout`, `keymap`, `adi`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; `adi`: the ADI contract (one graphical session), `src/adi/AGENTS.md`; **outside the kernel boundary** (relocated after the alpha) | anything the headless kernel needs; ADI providers (outside AuraOS) |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `andi`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; `andi`: the ANDI contract (one graphical session), `src/andi/AGENTS.md`; **outside the kernel boundary** (relocated after the alpha) | anything the headless kernel needs; ANDI providers (outside AuraOS) |
 
 ## Dependency direction
 
@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap adi
 
 ## Public contract
 
-- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `adi`, `asi` (contract leaves: no runtime imports outside their own folder, codes with categories; ADI, ASI and ARI share no types, and no permission in one implies another).
+- **Today:** other packages import the root `@aura/core` (`src/index.ts`, 78 `export *` lines) or the declared leaf subpaths in `package.json` `exports`: `theme`, `keymap`, `setup-tickets`, `system-identity`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `andi`, `asi` (contract leaves: no runtime imports outside their own folder, codes with categories; ANDI, ASI and ARI share no types, and no permission in one implies another).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, cross-module imports go straight to implementation files today (131 imports, none through an `index.ts`). New code imports another module's leaf contract file or its `index.ts`. Phase 7 adds the `core-deep-import` rule with a baseline.
 
@@ -111,7 +111,7 @@ Each module creates its own lazily today. Add no new one; Phase 6 K moves their 
 | What | Where |
 |---|---|
 | Core suites | `node tools/run-tests.mjs --only=core`, or `pnpm --filter @aura/core test`. A test file must be listed in `package.json` `scripts.test` to run |
-| Contract and golden tests | `test/*golden*`; ARI conformance (`test/ari-conformance/**`) from 5b; ASI and ADI conformance fixtures (`test/asi-conformance/`, `test/adi-conformance/`), replayed by Aura Native. Reuse that pattern for module contract tests |
+| Contract and golden tests | `test/*golden*`; ARI conformance (`test/ari-conformance/**`) from 5b; ASI and ANDI conformance fixtures (`test/asi-conformance/`, `test/andi-conformance/`), replayed by Aura Native. Reuse that pattern for module contract tests |
 | Known failures | the auraos-e2e repo, `docs/known-failures.md` |
 
 ## Extending or replacing a module

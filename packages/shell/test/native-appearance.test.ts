@@ -1,4 +1,4 @@
-// lib/nativeAppearance + the ADI 4 appearance calls of lib/nativeConnectors:
+// lib/nativeAppearance + the ANDI 4 appearance calls of lib/nativeConnectors:
 // the Theme Manager's selection becomes one full `appearance.apply` (both
 // palettes, resolved scheme, accent, host window controls), sent at start,
 // on theme/mode events, on `prefers-color-scheme` changes in `auto`, again
@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dom } from './dom.ts';
 import { ThemeManager } from '@aura/core/theme';
-import { adiRequestRefusal } from '@aura/core/adi';
+import { andiRequestRefusal } from '@aura/core/andi';
 
 const na = await import('../src/lib/nativeAppearance.ts');
 const nc = await import('../src/lib/nativeConnectors.ts');
@@ -44,7 +44,7 @@ function harness(opts: { fail?: number; prefersDark?: boolean } = {}) {
   return { p, sent, media, theme: (ev: unknown) => themeCb(ev), reconnect: () => reconnectCb(), scheme: () => schemeCb(), timers };
 }
 
-test('appearanceOf: both palettes as Aura tokens, resolved scheme, accent, host controls; a valid ADI 4 request', () => {
+test('appearanceOf: both palettes as Aura tokens, resolved scheme, accent, host controls; a valid ANDI 4 request', () => {
   const body = na.appearanceOf(SEL, false, 7);
   const cyan = ThemeManager.getTheme('cyan')!.palette, mist = ThemeManager.getTheme('mist')!.palette;
   assert.equal(body.serial, 7);
@@ -55,7 +55,7 @@ test('appearanceOf: both palettes as Aura tokens, resolved scheme, accent, host 
   assert.equal(body.palettes.light.surface, mist.surface);
   assert.equal(body.palettes.dark.border, cyan.border);
   assert.ok(!('glowPrimary' in body.palettes.dark), 'glows are not tokens of the contract');
-  assert.equal(adiRequestRefusal({ interface: 'adi', version: 4, operation: 'appearance.apply', target: 't', ...body }), null);
+  assert.equal(andiRequestRefusal({ interface: 'andi', version: 4, operation: 'appearance.apply', target: 't', ...body }), null);
   const light = na.appearanceOf({ ...SEL, colorMode: 'light' }, true, 1);
   assert.equal(light.colorScheme, 'light');
   assert.equal(light.accent, mist.primary);
@@ -144,16 +144,16 @@ test('a failed send is retried with a back-off', async () => {
   assert.equal(h.timers.length, 2, 'no retry after success');
 });
 
-// ---- nativeConnectors: ADI 4 calls ----------------------------------------------
+// ---- nativeConnectors: ANDI 4 calls ----------------------------------------------
 
 type Args = { request: string; onSuccess: (r: string) => void; onFailure: (c: number, m: string) => void };
 const w = dom as unknown as Record<string, unknown>;
 
-test('appearanceSupported needs ADI 4 and the appearance capability', () => {
+test('appearanceSupported needs ANDI 4 and the appearance capability', () => {
   const describe = (version: number, appearance?: string) => ({
     status: 'available' as const,
     describe: {
-      interface: 'adi' as const, version, provider: { id: 'p', version: '1', title: 'P' },
+      interface: 'andi' as const, version, provider: { id: 'p', version: '1', title: 'P' },
       capabilities: { 'session.info': 'supported', 'presentation.scene': 'supported', 'presentation.windows': 'supported', appearance: appearance ?? 'unsupported' } as never,
       target: { id: 't', kind: 'desktop-session' as const, label: 'x' },
     },
@@ -176,7 +176,7 @@ test('appearanceApply / appearanceReset: version 4, the target, the answer read 
   const r = await nc.appearanceApply('sess-1', body);
   assert.deepEqual(r, { ok: true, value: { serial: 5, applied: ['colorScheme'], restartRequired: [], unsupported: ['accent'], adapters: { qt: {} } } });
   assert.equal(seen[0]!.version, 4);
-  assert.equal(seen[0]!.interface, 'adi');
+  assert.equal(seen[0]!.interface, 'andi');
   assert.equal(seen[0]!.target, 'sess-1');
   const refused = await nc.appearanceApply('sess-1', na.appearanceOf({ ...SEL, colorMode: 'light' }, true, 6));
   assert.equal(refused.ok, false);

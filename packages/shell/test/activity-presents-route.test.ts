@@ -1,6 +1,6 @@
 // POST /api/instances/<id>/activities with `presents: 'existing-window'`: the
 // desktop opens an activity for a window the instance already has (a native
-// app's own second window, ADI `window-opened`). The route hands `presents`
+// app's own second window, ANDI `window-opened`). The route hands `presents`
 // to AppManager.openActivity (which forwards it as the onActivityCreate
 // body's `presents`, so a runtime starts nothing for it); it is never mistaken
 // for the legacy data bag, and an unknown value is ignored.

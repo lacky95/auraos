@@ -106,7 +106,7 @@ test('the close routes answer what the close did; Stop is the lifecycle stop and
 test('the desktop asks only on a user close: chrome and layout close yes, an agent\'s closeWindow no', () => {
   const page = readFileSync(new URL('../src/pages/index.astro', import.meta.url), 'latin1');
   // Chrome and layout close go through userCloseView_ (a native window is asked
-  // first, ADI 4 hierarchy); every other path still ends in a user closeView_.
+  // first, ANDI 4 hierarchy); every other path still ends in a user closeView_.
   assert.match(page, /if \(action === 'close'\)\s+\{ e\.preventDefault\(\); userCloseView_\(viewId\); \}/);
   assert.match(page, /close: \(viewId\) => userCloseView_\(viewId\)/);
   const user = page.slice(page.indexOf('function userCloseView_('), page.indexOf('function userCloseView_(') + 1200);

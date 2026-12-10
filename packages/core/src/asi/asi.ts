@@ -7,7 +7,7 @@
  * Scope: operating-system integration independent of any graphical desktop
  * (system information, hardware, network, audio devices, power, services,
  * updates). It never covers application execution (ARI) or desktop
- * presentation (ADI); an ASI permission grants neither. A provider must work
+ * presentation (ANDI); an ASI permission grants neither. A provider must work
  * headless: no compositor, browser engine or graphical session.
  *
  * A system-service contract (sector `platform-services`), not kernel code,

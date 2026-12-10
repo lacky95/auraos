@@ -1,15 +1,15 @@
 /**
- * Native presentation: the Shell side of ADI presentation (Aura Native M1).
+ * Native presentation: the Shell side of ANDI presentation (Aura Native M1).
  *
- * Active only when the ADI provider's `describe` reports `presentation.scene`
+ * Active only when the ANDI provider's `describe` reports `presentation.scene`
  * (lib/nativeConnectors.ts); in an ordinary browser nothing here is created.
- * ADI never starts applications (ADR 0024).
+ * ANDI never starts applications (ADR 0024).
  *
  * A native activity is an ordinary AuraOS activity of an app whose manifest
  * names a `nativeApp`. The desktop renders its slot with an empty body (no
  * iframe); this module
  *   - starts the native application for the activity id through the
- *     TEMPORARY development launcher (devLauncher.ts, not ADI; the permanent
+ *     TEMPORARY development launcher (devLauncher.ts, not ANDI; the permanent
  *     path is an ARI runtime provider, open decision D5) when the host offers
  *     one — without it the slot says the application is not running — and
  *     closes the window when the activity's view is gone, by whatever path. Native windows survive a Shell reload: the
@@ -25,7 +25,7 @@
  *     closed (`host.ended(id, 'activated-existing')`) and the existing one
  *     focused.
  *
- * ADI 3 (`windows`, only when the provider declares `presentation.windows`):
+ * ANDI 3 (`windows`, only when the provider declares `presentation.windows`):
  *   - scene surfaces keep their full rect and carry `clip` (a window dragged
  *     past the desktop edge moves its content out instead of shrinking it);
  *   - `size-hints` and the window's own requests (move, resize, maximize,
@@ -40,9 +40,9 @@
  *     `presentation.bindWindow`. While such an activity is being opened no
  *     native activity is started (its view must be bound, not started); a
  *     window that closes before it is bound closes the new activity again.
- *     Without ADI 3 none of this is sent and old providers behave as before.
+ *     Without ANDI 3 none of this is sent and old providers behave as before.
  *
- * ADI 4 window hierarchy (only when the provider declares
+ * ANDI 4 window hierarchy (only when the provider declares
  * `presentation.hierarchy`, additive; Aura Native ADR 0076):
  *   - `child-surfaces`: where a native activity's dialogs and popups are
  *     drawn and whether a modal dialog blocks it. The extents become part of
@@ -59,7 +59,7 @@
  *
  * Coordinates are top-level Shell CSS pixels (after page zoom).
  */
-import type { AdiPresentationEvent, AdiScene } from '@aura/core/adi';
+import type { AndiPresentationEvent, AndiScene } from '@aura/core/andi';
 import {
   presentationApply, presentationBindWindow, presentationClose, presentationSubscribe, presentationWindowState,
 } from '../nativeConnectors.ts';
@@ -99,7 +99,7 @@ export interface NativePresentationHost {
   /** No window for this activity: not started (no launcher) or the start failed. */
   notRunning(id: string, message: string): void;
 
-  // ---- ADI 3 (optional: a host without them ignores the events) ----
+  // ---- ANDI 3 (optional: a host without them ignores the events) ----
   /** The window's minimum and maximum content size in surface pixels (0 = unconstrained). */
   sizeHints?(id: string, hints: NativeSizeHints): void;
   /** The window asked to be moved, resized, maximized, minimized or made fullscreen (advisory). */
@@ -113,21 +113,21 @@ export interface NativePresentationHost {
    */
   openWindowActivity?(ownerId: string, title: string, opener?: string): Promise<string | null>;
 
-  // ---- ADI 4 hierarchy (optional) ----
+  // ---- ANDI 4 hierarchy (optional) ----
   /** A modal dialog started (true) or stopped (false) blocking the activity; `isModal(id)` already says so. */
   modalChanged?(id: string, modal: boolean): void;
 }
 
 export interface NativeSizeHints { minWidth: number; minHeight: number; maxWidth: number; maxHeight: number }
 export interface NativeWindowState { maximized: boolean; fullscreen: boolean }
-export type NativeWindowRequest = Extract<AdiPresentationEvent, {
+export type NativeWindowRequest = Extract<AndiPresentationEvent, {
   type: 'move-requested' | 'resize-requested' | 'pointer-drag-ended' | 'maximize-requested' | 'minimize-requested' | 'fullscreen-requested';
 }>;
 
 export interface NativePresentationOptions {
-  /** The provider declared ADI 3 `presentation.windows`. */
+  /** The provider declared ANDI 3 `presentation.windows`. */
   windows?: boolean;
-  /** The provider declared ADI 4 `presentation.hierarchy` (child extents, modal state, opener). */
+  /** The provider declared ANDI 4 `presentation.hierarchy` (child extents, modal state, opener). */
   hierarchy?: boolean;
 }
 
@@ -153,7 +153,7 @@ export interface NativePresentation {
   requestClose(id: string): boolean;
   /** A close request for `id` is waiting for the application. */
   closeRequested(id: string): boolean;
-  /** The activity is blocked by a modal dialog (ADI 4 hierarchy). */
+  /** The activity is blocked by a modal dialog (ANDI 4 hierarchy). */
   isModal(id: string): boolean;
 }
 
@@ -176,7 +176,7 @@ export const RUNTIME_START_MS = 25_000;
 export const NATIVE_BODY_SELECTOR = '.slot-body[data-native-body]';
 
 /**
- * The modal hint on a native activity's frame (ADI 4 hierarchy):
+ * The modal hint on a native activity's frame (ANDI 4 hierarchy):
  * `data-native-modal` on the slot (dimmed chrome) and the close button titled
  * "asks the application"; its title is restored when the modal state ends.
  * `modal` is `NativePresentation.isModal(id)`, the only modal state.
@@ -200,7 +200,7 @@ export function startNativePresentation(
 ): NativePresentation {
   const windows = !!opts.windows;
   const hierarchy = windows && !!opts.hierarchy;
-  /** ADI 4: the latest child extents and modal state per mapped id. */
+  /** ANDI 4: the latest child extents and modal state per mapped id. */
   const children = new Map<string, { modal: boolean; dialogs: Rect[]; popups: Rect[]; key: string }>();
   /** User close requests waiting for the application (`requestClose`). */
   const asked = new Set<string>();
@@ -216,14 +216,14 @@ export function startNativePresentation(
   let settled = false;
   let focus: string | null = null;
   let serial = 0;
-  let last: AdiScene | null = null;
+  let last: AndiScene | null = null;
   let frame = 0;
   let gesture = false;
   let transitions = 0;
   // A transition whose element is removed never ends: stop sampling after this.
   let transitionsUntil = 0;
   let observer: MutationObserver | null = null;
-  // ADI 3 windows: announced independent windows not bound yet (window ref →
+  // ANDI 3 windows: announced independent windows not bound yet (window ref →
   // owner activity and title), those waiting for the replay to settle, the
   // number of activities being opened for them, and the activity ids bound
   // (or being bound) to one, until their `mapped` arrives.
@@ -237,7 +237,7 @@ export function startNativePresentation(
   const log = (...a: unknown[]) => console.warn('[presentation]', ...a);
 
   // ---- events ----------------------------------------------------------------
-  const onEvent = (ev: AdiPresentationEvent): void => {
+  const onEvent = (ev: AndiPresentationEvent): void => {
     switch (ev.type) {
       case 'applied': return;
       case 'mapped':
@@ -262,7 +262,7 @@ export function startNativePresentation(
         host.ended(ev.id, ev.reason);
         request();
         return;
-      // ---- ADI 3 ----
+      // ---- ANDI 3 ----
       case 'size-hints':
         if (windows) host.sizeHints?.(ev.id, { minWidth: ev.minWidth, minHeight: ev.minHeight, maxWidth: ev.maxWidth, maxHeight: ev.maxHeight });
         return;
@@ -283,7 +283,7 @@ export function startNativePresentation(
         if (settled) void openForWindow(ev.window); else queued.push(ev.window);
         return;
       case 'window-closed': unbound.delete(ev.window); return;
-      // ---- ADI 4 hierarchy ----
+      // ---- ANDI 4 hierarchy ----
       case 'child-surfaces': {
         if (!hierarchy) return;
         const dialogs = ev.surfaces.filter((c) => c.kind === 'dialog').map((c) => c.rect);
@@ -452,7 +452,7 @@ export function startNativePresentation(
     }, DISCOVERY_DEBOUNCE_MS);
   }
 
-  function measure(): AdiScene | null {
+  function measure(): AndiScene | null {
     const views = host.nativeViews();
     // With no native views, publish one explicit empty scene (also the first
     // scene of this document), then nothing until that changes.
@@ -478,7 +478,7 @@ export function startNativePresentation(
     return buildScene(natives, focus, serial + 1, scale || 1, { clip: windows });
   }
 
-  /** ADI 3: tell every mapped window how the Layout Manager shows it, when that changed. */
+  /** ANDI 3: tell every mapped window how the Layout Manager shows it, when that changed. */
   function reportWindowStates(): void {
     if (!windows || !host.windowState) return;
     for (const id of mapped) {

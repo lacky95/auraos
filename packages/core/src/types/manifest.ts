@@ -634,12 +634,12 @@ export const AppManifestSchema = z.object({
   preferredLayout: z.string().default('any'),
   /**
    * The app's UI is a native host application, not its web page: the id of
-   * an application the desktop presentation provider (ADI, e.g. Aura Native)
+   * an application the desktop presentation provider (ANDI, e.g. Aura Native)
    * resolves itself (for example `foot`). Plain data: the kernel validates it
    * and never interprets it; the app's activities keep their normal lifecycle.
-   * A client whose desktop provider supports ADI `presentation.scene` shows
+   * A client whose desktop provider supports ANDI `presentation.scene` shows
    * the activity as that native window (started, for now, by the native
-   * host's temporary development launcher `aura-native-dev`, never by ADI);
+   * host's temporary development launcher `aura-native-dev`, never by ANDI);
    * every other client shows the app's own web page (which should say that a
    * native host is needed).
    * TEMPORARY DEVELOPMENT FIELD (Aura Native milestone 1), pending open

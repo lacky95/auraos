@@ -12,7 +12,7 @@
  * can surface a compact "update available" chip when a newer commit exists.
  *
  * Inside a native host that offers connectors (Aura Native), a "Native host"
- * block also shows the ADI and ASI providers (lib/nativeConnectors). It
+ * block also shows the ANDI and ASI providers (lib/nativeConnectors). It
  * describes the machine the native host runs on, which can differ from the
  * container `/api/os/about` reports. In an ordinary browser it is absent and
  * nothing is requested.
@@ -22,9 +22,9 @@ import { Icon } from '@aura/ui';
 import { onOpenRequest } from '../../lib/openRequest';
 import { Btn, CheckBox, NativeDialog } from './nativeDialog';
 import {
-  adiSessionInfo, asiOsInfo, discover, isSupported as nativeConnectorsSupported, type NativeConnectors,
+  andiSessionInfo, asiOsInfo, discover, isSupported as nativeConnectorsSupported, type NativeConnectors,
 } from '../../lib/nativeConnectors';
-import type { AdiSessionInfo } from '@aura/core/adi';
+import type { AndiSessionInfo } from '@aura/core/andi';
 import type { AsiOsInfo } from '@aura/core/asi';
 
 interface AboutData {
@@ -90,7 +90,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }):
 
 interface NativeHost {
   connectors: NativeConnectors;
-  session: AdiSessionInfo | null;
+  session: AndiSessionInfo | null;
   os: AsiOsInfo | null;
 }
 
@@ -98,13 +98,13 @@ interface NativeHost {
 async function loadNativeHost(): Promise<NativeHost> {
   const connectors = await discover();
   const [session, os] = await Promise.all([
-    connectors.adi.status === 'available' ? adiSessionInfo(connectors.adi.describe.target.id) : Promise.resolve(null),
+    connectors.andi.status === 'available' ? andiSessionInfo(connectors.andi.describe.target.id) : Promise.resolve(null),
     connectors.asi.status === 'available' ? asiOsInfo(connectors.asi.describe.target.id) : Promise.resolve(null),
   ]);
   return { connectors, session, os };
 }
 
-function providerText(p: NativeConnectors['adi'] | NativeConnectors['asi']): string {
+function providerText(p: NativeConnectors['andi'] | NativeConnectors['asi']): string {
   if (p.status === 'absent') return 'not offered';
   if (p.status === 'refused') return `refused · ${p.refusal.code}`;
   const d = p.describe;
@@ -404,7 +404,7 @@ export function AboutDialog(): React.JSX.Element {
               <div style={{ padding: '6px 0 2px', color: 'var(--text-muted)', letterSpacing: '0.12em', fontSize: '0.6rem' }}>
                 NATIVE HOST
               </div>
-              <Row label="DESKTOP">{providerText(nativeHost.connectors.adi)}</Row>
+              <Row label="DESKTOP">{providerText(nativeHost.connectors.andi)}</Row>
               {nativeHost.session ? (
                 <Row label="SESSION">
                   {nativeHost.session.sessionType} · {nativeHost.session.seat}

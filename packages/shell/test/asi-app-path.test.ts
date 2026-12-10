@@ -1,7 +1,7 @@
 // ASI for apps (ADR 0043): the ticket route at the edge and in the kernel,
 // the desktop's redeem, the Shell's AuraChannel handler (ticket misuse: other
 // app, reuse, expiry, other operation) and that nothing but the ASI
-// operations of the contract leaf is reachable (no ADI presentation, no
+// operations of the contract leaf is reachable (no ANDI presentation, no
 // development launcher).
 //
 //   cd packages/shell && npx tsx --test test/asi-app-path.test.ts
@@ -358,12 +358,12 @@ test('handler: ticket misuse is permission-denied and never reaches the host', a
   assert.deepEqual(sh.sent.filter((x) => x.operation === 'os.info').length, 2, 'only the two valid calls reached the host');
 });
 
-test('handler: ADI presentation and the development launcher are unreachable', async () => {
+test('handler: ANDI presentation and the development launcher are unreachable', async () => {
   const s = setup();
   const sh = shell(s);
   const t = String((await s.ticket('describe')).body.ticket);
   for (const operation of ['presentation.apply', 'presentation.close', 'presentation.subscribe', 'launch', 'aura-native-dev']) {
-    const a = await answerAsiRequest({ operation, ticket: t, interface: 'adi', params: { scene: {} } }, sender('com.ex.monitor'), sh.deps);
+    const a = await answerAsiRequest({ operation, ticket: t, interface: 'andi', params: { scene: {} } }, sender('com.ex.monitor'), sh.deps);
     assert.equal(a.ok ? 'ok' : a.refusal.code, 'unsupported-operation', operation);
   }
   assert.equal(sh.sent.length, 0);

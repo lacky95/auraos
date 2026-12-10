@@ -1,7 +1,7 @@
 /**
- * The ADI presentation scene as a pure projection (no DOM): native surfaces
+ * The ANDI presentation scene as a pure projection (no DOM): native surfaces
  * in stacking order plus, for each, the rects of whatever the Shell paints
- * above it, become one `AdiScene` with z ranks and clipped patches.
+ * above it, become one `AndiScene` with z ranks and clipped patches.
  *
  * Composition model (Aura Native M1): the Shell page is one surface at the
  * bottom; native surfaces sit above it; a patch re-shows a region of the Shell
@@ -12,16 +12,16 @@
  * one it is above, and the patch for the topmost of them wins there.
  *
  * Coordinates: integer CSS pixels of the top-level Shell page (after its
- * zoom). See `@aura/core/adi` for the wire contract.
+ * zoom). See `@aura/core/andi` for the wire contract.
  *
  * Clipping: a native body partly outside what the Shell paints (a window
- * dragged past the desktop edge) is clipped. For an ADI 3 provider the
+ * dragged past the desktop edge) is clipped. For an ANDI 3 provider the
  * surface keeps its full rect and the shown part travels as `clip`, so the
- * native content moves out with its window; an ADI 2 provider gets the shown
+ * native content moves out with its window; an ANDI 2 provider gets the shown
  * part as the rect (its content shrinks to it). Patches are always clipped
  * to the shown part.
  *
- * Window hierarchy (ADI 4 `presentation.hierarchy`, Aura Native ADR 0076):
+ * Window hierarchy (ANDI 4 `presentation.hierarchy`, Aura Native ADR 0076):
  * a native activity's dialogs and popups (`child-surfaces`) may be drawn
  * outside its body. Dialogs belong to the activity's z band: whatever the
  * Shell paints above the activity (other slots stacked above it, overlays)
@@ -33,9 +33,9 @@
  * not holed by that activity's frame. Own chrome is never patched over the
  * activity's own children.
  */
-import type { AdiRect, AdiScene, AdiScenePatch, AdiSceneSurface } from '@aura/core/adi';
+import type { AndiRect, AndiScene, AndiScenePatch, AndiSceneSurface } from '@aura/core/andi';
 
-export type Rect = AdiRect;
+export type Rect = AndiRect;
 
 /** One native activity, as measured. */
 export interface NativeSlotMeasure {
@@ -47,7 +47,7 @@ export interface NativeSlotMeasure {
   full?: Rect;
   /** Rects of Shell elements painted above this body (unclipped). With children: overlays only. */
   above: Rect[];
-  // ---- window hierarchy (ADI 4), set only when the provider reports children ----
+  // ---- window hierarchy (ANDI 4), set only when the provider reports children ----
   /** Other window slots stacked above this one (never patched under a popup). */
   slotsAbove?: Rect[];
   /** The slot's own elements over its body that stay (grips; never over children or popups). */
@@ -158,7 +158,7 @@ function dedupe(rects: Rect[]): Rect[] {
   return out;
 }
 
-/** True when a measure carries window-hierarchy data (ADI 4). */
+/** True when a measure carries window-hierarchy data (ANDI 4). */
 function hasHierarchy(n: NativeSlotMeasure): boolean {
   return n.slotsAbove !== undefined || n.ownAbove !== undefined || n.dialogs !== undefined || n.popups !== undefined;
 }
@@ -176,7 +176,7 @@ function hierarchyPatches(n: NativeSlotMeasure, body: Rect, allPopups: readonly 
 }
 
 export interface SceneOptions {
-  /** ADI 3: full rects plus `clip` instead of clipped rects. */
+  /** ANDI 3: full rects plus `clip` instead of clipped rects. */
   clip?: boolean;
 }
 
@@ -184,9 +184,9 @@ export interface SceneOptions {
  * Build the scene. `natives` is bottom-to-top (stacking order of their
  * slots); `focus` is the focused activity id or null.
  */
-export function buildScene(natives: NativeSlotMeasure[], focus: string | null, serial: number, scale: number, opts: SceneOptions = {}): AdiScene {
-  const surfaces: AdiSceneSurface[] = [];
-  const patches: AdiScenePatch[] = [];
+export function buildScene(natives: NativeSlotMeasure[], focus: string | null, serial: number, scale: number, opts: SceneOptions = {}): AndiScene {
+  const surfaces: AndiSceneSurface[] = [];
+  const patches: AndiScenePatch[] = [];
   const shown = (n: NativeSlotMeasure) => !!n.body && n.body.width > 0 && n.body.height > 0;
   const allPopups = natives.filter(shown).flatMap((n) => n.popups ?? []);
   natives.forEach((n, i) => {
@@ -204,7 +204,7 @@ export function buildScene(natives: NativeSlotMeasure[], focus: string | null, s
 }
 
 /** Equality of two scenes ignoring `serial` (publish only on change). */
-export function sameScene(a: AdiScene | null, b: AdiScene): boolean {
+export function sameScene(a: AndiScene | null, b: AndiScene): boolean {
   if (!a) return false;
   const { serial: _a, ...ra } = a;
   const { serial: _b, ...rb } = b;
