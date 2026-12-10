@@ -1,0 +1,95 @@
+{
+  "about": "Requests every provider behind AsiService refuses the same way (the in-process system principal, so authorization never decides these). `target` null: the provider's own target.",
+  "cases": [
+    {
+      "name": "unknown capability",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "system.secret",
+        "target": null
+      },
+      "error": "asi-capability-unknown"
+    },
+    {
+      "name": "wrong interface",
+      "request": {
+        "interface": "ari",
+        "version": 1,
+        "capability": "system.info",
+        "target": null
+      },
+      "error": "asi-invalid-request"
+    },
+    {
+      "name": "malformed capability id",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "info",
+        "target": null
+      },
+      "error": "asi-invalid-request"
+    },
+    {
+      "name": "no target",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "system.info",
+        "target": ""
+      },
+      "error": "asi-invalid-request"
+    },
+    {
+      "name": "newer major",
+      "request": {
+        "interface": "asi",
+        "version": 2,
+        "capability": "system.info",
+        "target": null
+      },
+      "error": "asi-unsupported-version"
+    },
+    {
+      "name": "reserved control capability (system-changing)",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "system.power",
+        "target": null
+      },
+      "error": "asi-capability-reserved"
+    },
+    {
+      "name": "foreign target",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "system.info",
+        "target": "another-host"
+      },
+      "error": "asi-target-unknown"
+    },
+    {
+      "name": "reserved host network",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "host-network.status",
+        "target": null
+      },
+      "error": "asi-capability-reserved"
+    },
+    {
+      "name": "reserved host storage",
+      "request": {
+        "interface": "asi",
+        "version": 1,
+        "capability": "host-storage.status",
+        "target": null
+      },
+      "error": "asi-capability-reserved"
+    }
+  ]
+}

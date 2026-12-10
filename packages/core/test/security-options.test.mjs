@@ -146,6 +146,8 @@ const GOLDEN_IDS = [
   'inv.interface-access-grant', 'inv.interface-relay-mandatory', 'inv.interface-delegation-chain', // D113 interface access grant (RC3 candidate)
   'inv.interface-grant-release', // owner 2026-12-02 SMG track 2 decision 2
   'inv.consumes-declaration-only', // owner 2026-12-02 consumes semantics
+  'inv.native-interfaces-fail-closed', 'asi-provider', 'andi-bridge', 'native-host-bridge', 'remote-provider-enrollment', // D141
+  'host-account-identity', 'native-app-launch', 'decision-tickets', // D141 (reserved doors of the native prototype)
 ];
 
 test('D117 golden ids: no id is removed or renamed without an alias', () => {

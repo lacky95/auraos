@@ -97,6 +97,9 @@ export * from './patches/index.js';
 export * from './release/index.js';
 export * from './runtimes/types.js';
 export * from './runtimes/ari.js';
+// D141: ASI, the Aura System Interface (contract, default provider, the fail-closed service).
+export * from './asi/index.js';
+export { refuseUnknownMajor, type ContractKind, type MajorRefusal } from './contract/types.js';
 export * from './runtimes/ownership.js';
 export * from './runtimes/requirements.js';
 export { RuntimeRegistry } from './runtimes/registry.js';

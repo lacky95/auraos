@@ -1,0 +1,34 @@
+{
+  "about": "ANDI 1 (D141), language-neutral: what a native desktop host and any client check themselves against. The TypeScript contract (src/lib/andi/contract.ts) must equal it (andi-conformance.test.ts).",
+  "interface": "andi",
+  "version": 1,
+  "availabilities": ["available", "unavailable", "conditional"],
+  "unavailableReasons": ["no-host", "not-implemented", "temporarily-unavailable", "disabled-by-policy"],
+  "capabilities": [
+    { "id": "session.state", "area": "session", "version": 1, "access": "read", "since": 1, "title": "Native session state" },
+    { "id": "presentation.surface", "area": "presentation", "version": 1, "access": "control", "since": 1, "title": "Shell surface presentation" },
+    { "id": "input.focus", "area": "input", "version": 1, "access": "control", "since": 1, "title": "Keyboard focus hand-over" },
+    { "id": "appearance.hints", "area": "appearance", "version": 1, "access": "read", "since": 1, "title": "Host appearance hints" }
+  ],
+  "codes": {
+    "andi-capability-unknown": "unsupported-operation",
+    "andi-capability-unavailable": "unavailable",
+    "andi-capability-conditional": "unavailable",
+    "andi-unsupported-version": "unsupported-operation",
+    "andi-invalid-request": "invalid-request",
+    "andi-provider-failed": "unavailable",
+    "andi-provider-not-allowed": "not-grantable"
+  },
+  "valid": {
+    "session.state": { "result": { "state": "locked" } },
+    "presentation.surface": { "params": { "mode": "fullscreen" } },
+    "input.focus": { "params": { "to": "host" } },
+    "appearance.hints": { "result": { "colorScheme": "dark", "contrast": "more", "reducedMotion": true, "textScale": 1.25 } }
+  },
+  "invalid": {
+    "session.state": { "result": { "state": "sleeping" } },
+    "presentation.surface": { "params": { "mode": "maximized-over-everything" } },
+    "input.focus": { "params": { "to": "another-app" } },
+    "appearance.hints": { "result": { "colorScheme": "dark", "contrast": "more", "reducedMotion": "yes", "textScale": 9 } }
+  }
+}

@@ -27,7 +27,7 @@ execution: app-manager scopes runtimes activities supervisor previews sessions
 identity-security: auth permissions approvals security identity
 resource: context users homes
 communication: interfaces app-hosts content
-system-management: nexus patches release infra updater contract capabilities setup catalog builds
+system-management: nexus patches release infra updater contract capabilities setup catalog builds asi
 platform-services: notifications
 presentation-contracts: theme layout keymap flight
 ```
@@ -39,7 +39,7 @@ presentation-contracts: theme layout keymap flight
 | **Identity & Security** (`auth`, `permissions`, `approvals`, `security`, `identity`) | users, sessions, principals; grants; the authorizer; the approval state machine; the D64 security options and policy records; the credential vault lives in `context/CredentialVault.ts` | transport-side enforcement, which is `packages/shell/src/lib/access` |
 | **Resource** (`context`, `users`, `homes`) | Context env and secrets (sealed), volumes, per-user data, Private and App Homes | mounts and ports (Execution until 5b G) |
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers | sockets, HTTP and WS, which are server-layer transport |
-| **System Management** (`nexus`, `patches`, `release`, `infra`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`) | install and remove, sources, app contract checks, patch series, releases (incl. the 7a activation lock and crash points) and D94 infra, the self-updater, the capability registry, the `tools[]` allowlist (`capabilities/tool-allowlist.ts`, a leaf) and provisioning; app setup (D108); installed apps and builds (Phase 8) | grants (Identity & Security) |
+| **System Management** (`nexus`, `patches`, `release`, `infra`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`, `asi`) | install and remove, sources, app contract checks, patch series, releases (incl. the 7a activation lock and crash points) and D94 infra, the self-updater, the capability registry, the `tools[]` allowlist (`capabilities/tool-allowlist.ts`, a leaf) and provisioning; app setup (D108); installed apps and builds (Phase 8); `asi`, the host-system interface contract (D141) | grants (Identity & Security) |
 | **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
 | **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`) | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
 

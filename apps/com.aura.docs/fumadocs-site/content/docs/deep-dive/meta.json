@@ -1,6 +1,6 @@
 {
   "title": "Deep Dive",
-  "description": "OS internals — every wire, every state machine.",
+  "description": "OS internals \u2014 every wire, every state machine.",
   "pages": [
     "index",
     "architecture",
@@ -13,6 +13,7 @@
     "content-providers-and-intents",
     "keymap-dispatcher",
     "theme-pipeline",
-    "nexus-pipeline"
+    "nexus-pipeline",
+    "native-interfaces"
   ]
 }

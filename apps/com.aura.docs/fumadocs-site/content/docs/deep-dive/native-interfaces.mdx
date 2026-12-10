@@ -1,0 +1,66 @@
+---
+title: System and native interfaces (ASI, ANDI)
+description: The two contracts that let AuraOS integrate a host operating system and a native desktop host later, what they define today, and why every capability reads unavailable.
+status: alpha
+---
+
+AuraOS defines two contracts for working with the machine it runs on. Both are
+**contracts only** in this release: they are versioned, tested and documented,
+but nothing in AuraOS uses a provider for them yet, and every capability they
+describe reports **unavailable**.
+
+| Contract | Where | Who uses it | What it covers |
+|---|---|---|---|
+| **ASI**, Aura System Interface | core `packages/core/src/asi/` | the kernel (headless, no Web Shell needed) | the host's system functions: host information; host network, host storage and power are declared as reserved |
+| **ANDI**, Aura Native Desktop Interface | Shell `packages/shell/src/lib/andi/` | the Shell only (optional) | a native desktop host: session state, presentation of the Shell's surface, keyboard focus hand-over, appearance hints |
+
+## Naming
+
+Three-letter names are for fundamental domains: **ARI** (runtimes), **ADI**
+(data), **ASI** (the host system). Four-letter names are for specialized
+interfaces: **ANDI**. This is a naming guideline, not a hierarchy: ANDI is not
+"below" ASI, and neither depends on the other. ADI stays the Aura Data
+Interface; ASI never defines data, storage or network resources that belong to
+ADI or ARI.
+
+## What a contract defines
+
+Both contracts share one shape:
+
+- a **version** (a major); a provider or request for a newer major is refused;
+- a **capability catalogue**: each capability has an id (`system.info`,
+  `appearance.hints`), its own schema version and its access (`read` or
+  `control`); ASI capabilities also have a scope (`system` or `user`) and a
+  target (the host instance a provider serves);
+- **discovery** (`describe`): every catalogue capability with its
+  availability, `available`, `unavailable` or `conditional`, and a reason when
+  it is not available (`no-provider`, `no-host`, `reserved`, …);
+- **refusals** in the one AuraOS error format, with closed codes (`asi-*`,
+  `andi-*`) and a category clients branch on;
+- **language-neutral fixtures** and a conformance suite every provider passes.
+
+## Fail closed, always
+
+- A capability nobody provides reads `unavailable`. A reserved capability is
+  always `unavailable` and is refused on call, whatever a provider claims.
+- An unknown capability is refused; a provider cannot add one, or change a
+  capability's access or scope.
+- **Discovery never authorizes.** An ASI call is decided by the same
+  authorizer as every other permission. No app or API-key permission for ASI
+  exists in this release, so only AuraOS itself could call a provider.
+- ASI executes no system-changing (`control`) capability in this release.
+- Only the built-in providers run: they integrate nothing and say so. The
+  security options `asi-provider` and `andi-bridge` are reserved and closed
+  ([Security options](/docs/security-options)).
+
+Layout, themes and activities stay with the Shell: an ANDI appearance hint is
+input the Shell may follow, never a theme. Window composition and input
+routing belong to a native compositor, outside these contracts.
+
+<Callout type="info" title="Beta: planned (not available)">
+Providers for a real host (system information, then more), the native desktop
+bridge, providers on another machine, and any app-facing permission for these
+interfaces. None of them is available now: a native host bridge, workloads
+under a host account, unconfined native applications and decision tickets are
+listed in [Security options](/docs/security-options) as reserved and off.
+</Callout>

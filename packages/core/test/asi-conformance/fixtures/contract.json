@@ -1,0 +1,82 @@
+{
+  "about": "ASI 1 (D141), language-neutral: what any provider and any client implementation checks itself against. The TypeScript contract (src/asi/contract.ts) must equal it (asi-conformance.test.mjs).",
+  "interface": "asi",
+  "version": 1,
+  "availabilities": [
+    "available",
+    "unavailable",
+    "conditional"
+  ],
+  "unavailableReasons": [
+    "no-provider",
+    "not-implemented",
+    "backend-unavailable",
+    "hardware-absent",
+    "temporarily-unavailable",
+    "disabled-by-policy",
+    "reserved"
+  ],
+  "capabilities": [
+    {
+      "id": "system.info",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "since": 1,
+      "title": "Host system information"
+    },
+    {
+      "id": "system.power",
+      "version": 1,
+      "access": "control",
+      "scope": "system",
+      "since": 1,
+      "title": "Host power state",
+      "reserved": true
+    },
+    {
+      "id": "host-network.status",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "since": 1,
+      "title": "Host network status",
+      "reserved": true
+    },
+    {
+      "id": "host-storage.status",
+      "version": 1,
+      "access": "read",
+      "scope": "system",
+      "since": 1,
+      "title": "Host storage status",
+      "reserved": true
+    }
+  ],
+  "codes": {
+    "asi-capability-unknown": "unsupported-operation",
+    "asi-capability-reserved": "unsupported-operation",
+    "asi-capability-unavailable": "unavailable",
+    "asi-capability-conditional": "unavailable",
+    "asi-control-not-available": "not-grantable",
+    "asi-not-authorized": "permission-denied",
+    "asi-unsupported-version": "unsupported-operation",
+    "asi-invalid-request": "invalid-request",
+    "asi-target-unknown": "not-found",
+    "asi-provider-failed": "unavailable",
+    "asi-provider-not-allowed": "not-grantable"
+  },
+  "results": {
+    "system.info": {
+      "required": [
+        "osFamily",
+        "osName",
+        "osVersion",
+        "architecture"
+      ],
+      "optional": [
+        "kernelVersion"
+      ]
+    }
+  }
+}

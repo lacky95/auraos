@@ -23,8 +23,8 @@ export const AURA_CONTRACT = 1;
 /** Which contract an app was built for: `none` before the contract, `incompatible` for a newer major. */
 export type ContractStatus = 'current' | 'none' | 'incompatible';
 
-/** The versioned contracts with a major: the app contract and the Aura Runtime Interface. */
-export type ContractKind = 'auraContract' | 'ari';
+/** The versioned contracts with a major: the app contract, the Aura Runtime Interface, and (D141) ASI and ANDI. */
+export type ContractKind = 'auraContract' | 'ari' | 'asi' | 'andi';
 
 const MAJOR_REFUSALS = {
   auraContract: {
@@ -36,6 +36,17 @@ const MAJOR_REFUSALS = {
     code: 'ari-unsupported',
     message: (subject: string, declared: number, implemented: number) =>
       `runtime ${subject} needs ARI ${declared} (this AuraOS implements ARI ${implemented})`,
+  },
+  // D141: a system-interface provider (core asi/) and a native-desktop-interface provider (the Shell's lib/andi/).
+  asi: {
+    code: 'asi-unsupported-version',
+    message: (subject: string, declared: number, implemented: number) =>
+      `system interface provider ${subject} needs ASI ${declared} (this AuraOS implements ASI ${implemented})`,
+  },
+  andi: {
+    code: 'andi-unsupported-version',
+    message: (subject: string, declared: number, implemented: number) =>
+      `native desktop interface provider ${subject} needs ANDI ${declared} (this Shell implements ANDI ${implemented})`,
   },
 } as const;
 
