@@ -185,6 +185,10 @@ export const PROOT_HOST = 'proot-host';
 export const UPDATE_CHANNEL = 'update-channel';
 export const SECURITY_UPDATE_POLICY = 'security-update-policy';
 export const RELEASE_AUTO_UPDATE = 'release-auto-update';
+/** D141: the ASI provider boundary (reserved: only the built-in provider, which integrates nothing). */
+export const ASI_PROVIDER_OPTION = 'asi-provider';
+/** D141: the ANDI bridge between the Shell and a native desktop host (reserved: off). */
+export const ANDI_BRIDGE_OPTION = 'andi-bridge';
 export const RELEASE_TRUSTED_KEYS = 'release-trusted-keys';
 /** D94 infrastructure switches (IC-6; the config itself is /data/aura/infra/config.yaml). */
 export const INFRA_PUBLIC_FALLBACK = 'infra-public-fallback';
