@@ -1,0 +1,81 @@
+---
+title: Networking (ANI)
+description: How AuraOS describes workload networking to a runtime today, which guarantees it makes, and what it does not enforce.
+status: alpha
+---
+
+ANI, the **Aura Network Interface**, is the name of the workload-networking
+part of the runtime contract. In this release it is a **type-only contract**:
+the network vocabulary that runtimes already used now lives in one versioned
+file, `packages/core/src/runtimes/ani.ts`, and nothing about how apps are
+networked has changed.
+
+## What ANI covers
+
+| Concept | What it is today |
+|---|---|
+| **Endpoint** | Where the kernel dials an instance: a host, a port and optionally an address. For dialing only, never an identity (identity is the workload token). |
+| **Isolation level** | The isolation a workload may require. One level exists: `instance`, the workload's own network only. A runtime that cannot enforce a required level refuses the start; it never falls back to a shared network. |
+| **Exposure** | A port of one instance made reachable inside another instance's loopback (`into`) or on the host (`host`), as created by `aura port expose`. The kernel decides the request; the runtime carries it out. |
+| **Session network** | The network a terminal session is handed: `none` or `outbound`. |
+
+Runtimes declare what they support through two features of the runtime
+contract: `network.isolation` and `network.endpointExposure`. The exposure
+operations exist on a runtime exactly when `network.endpointExposure` is
+supported. Network names, networks and attachments are internal to a runtime
+and never cross the contract: callers see endpoints, exposures and levels.
+
+## Who owns what
+
+- **ASI** owns the host machine's own network. Its host network status is
+  reserved and reports unavailable (see [System and native interfaces](/docs/deep-dive/native-interfaces)).
+- **ANI** owns workload connectivity, isolation and resources.
+- The **interface registry** owns the meaning of what an app provides (MCP,
+  HTTP, WebSocket); it holds no network objects.
+- **Multi-System** owns trust and federation between systems.
+- The **kernel** authorizes every request and coordinates lifecycle.
+
+Runtime modules implement ANI as a facet of their runtime module: there is one
+module per runtime and one registry entry. A separate network provider is not
+part of this release; whether one is ever useful is open research and is not
+ruled out.
+
+## What is guaranteed today
+
+- **Isolation is enforced or refused.** If a workload requires `instance`
+  isolation and the runtime does not enforce it, the start fails with a
+  `feature-unsupported` refusal and nothing is created. A Private Home is
+  allowed only where workloads are isolated per instance.
+- **Capabilities are declared honestly.** A runtime reports `supported` or
+  `unsupported` for each network feature; the contract tests check that the
+  exposure operations and the feature agree.
+- **Identity does not depend on the network address.** Workloads are
+  identified by their token.
+
+## What is not enforced
+
+- **App egress is not enforced.** An app can reach whatever the runtime's
+  network lets it reach. The permissions `network.internet` and
+  `network.local` are **informational declarations**: nothing reads them to
+  allow or deny traffic.
+- **Port exposure** follows the rules it had before this contract existed:
+  `aura port expose` is an owner operation; an app's manifest can declare
+  exposures, and a host publish from the manifest is limited to the loopback
+  address. This page does not add consent or restrictions.
+
+<Callout type="info" title="Beta: planned (not available)">
+Enforced egress policy with a refusal where a runtime cannot enforce it; a
+consent step for exposing one app's port into another; a second runtime
+provider checked against the same conformance tests; endpoint lists for
+replicated workloads; renaming the exposure handle that still carries a
+container-specific name. Whether a separate network provider or a logical
+network resource is needed is open research. None of this is available now.
+</Callout>
+
+## For developers
+
+The contract is `packages/core/src/runtimes/ani.ts` (`ANI_VERSION`,
+`ANI_FEATURE_IDS` and the types above). The runtime contract file and its types
+file re-export every ANI name, so existing imports keep working. The
+dependency check (`ani-leaf`) keeps the file free of imports, and the runtime
+conformance tests carry ANI-labelled rows for the two network checks.

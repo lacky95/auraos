@@ -8,6 +8,9 @@
  * resolver (stream R) are built on these types: registry.ts, settingsStore.ts.
  */
 import type { AuraErrorBody, ErrorCategory } from '../errors/contracts.js';
+import type { RuntimeNetwork } from './ani.js';
+// D144: RuntimeNetwork lives in the ANI contract leaf; it stays importable from here.
+export type { RuntimeNetwork } from './ani.js';
 
 /** A runtime id, and so a manifest `sandbox` value (ARI §2.1). */
 export const RUNTIME_ID_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
@@ -68,7 +71,6 @@ export interface RuntimeCapabilities {
   userNamespaces: boolean;
 }
 
-export type RuntimeNetwork = 'shell-netns' | 'bridge' | 'remote';
 
 export type RuntimeCapability = keyof RuntimeCapabilities;
 
