@@ -1107,6 +1107,9 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
       // apart. Apps with their own entrypoint ignore it.
       '-e', `AURA_SERVE=${serve.mode}`,
+      // Every identity (root, approved root, legacy, app uid): no Astro telemetry
+      // state in the App Home (and no first-run notice, no outbound telemetry).
+      '-e', 'ASTRO_TELEMETRY_DISABLED=1',
       // Hostname override read by bashrc.aura.sh's PS1. We also set the
       // kernel hostname via --hostname above, but a process can sethostname()
       // away from that; the env stays put across `docker exec` invocations

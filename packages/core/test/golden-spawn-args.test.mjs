@@ -517,3 +517,16 @@ test('D80/D57 Normal mode (checkout layout): system code read-only; a data-volum
   assert.equal(appCodeReadOnly({ appDir: '/workspace/apps/io.x' }, m, 'dev', false), false);
   assert.equal(appCodeReadOnly({ appDir: join(dataDir, 'scopes', 'global', 'apps', 'io.x'), sourceMode: 'closed' }, m, 'dev', true), false);
 });
+
+test('ASTRO_TELEMETRY_DISABLED=1 reaches every identity: legacy root, approved root, app uid, owner uid; PRoot (app identity)', async () => {
+  const legacy = { ...FIXTURES[0], ctx: { ...FIXTURES[0].ctx, identity: { uid: 0, gid: 0, range: 'root' } } };
+  const fixtures = [FIXTURES[0], legacy, ...FIXTURES.filter((f) => f.ctx?.identity)];
+  assert.ok(FIXTURES.some((f) => f.ctx?.identity?.approvedRoot), 'an approved-root fixture');
+  assert.ok(FIXTURES.some((f) => f.ctx?.identity?.range === 'app'), 'an app-uid fixture');
+  for (const fx of fixtures) {
+    const argv = await containerArgv(fx);
+    assert.equal(argv.filter((a) => a === 'ASTRO_TELEMETRY_DISABLED=1').length, 1, `container ${fx.name}`);
+  }
+  const l = await prootLaunch(FIXTURES[0]);
+  assert.equal(l.env.ASTRO_TELEMETRY_DISABLED, '1');
+});
