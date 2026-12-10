@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sessionBootInfo } from '../../../lib/desktopSession';
+import { runningRelease } from '../../../lib/systemMode';
 
 /**
  * GET /api/os/about — the single source of truth for the About panel.
@@ -33,11 +34,24 @@ interface GitInfo {
 }
 
 function resolveVersion(): string {
+  // Normal layout: the active release's release.json (the same record `aura status` shows).
+  const rel = releaseIdentity();
+  if (rel?.version) return rel.version;
   try {
     const pkg = JSON.parse(readFileSync(join(WORKSPACE, 'package.json'), 'utf-8')) as { version?: string };
     return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
   } catch {
     return '0.0.0';
+  }
+}
+
+/** version + commit of the running release (Normal layout, no .git), from its release.json; null in a checkout. */
+function releaseIdentity(): { version: string | null; commit: string | null } | null {
+  try {
+    const r = runningRelease();
+    return r ? { version: r.version, commit: r.commit } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -58,6 +72,11 @@ function resolveGit(): GitInfo {
   // One call for the commit fields (unit-separated), one for the branch.
   const line = git(['log', '-1', '--format=%h%x1f%H%x1f%cI%x1f%s']);
   const [commit, commitFull, committedAt, subject] = line ? line.split('\x1f') : [];
+  if (!commit) {
+    // No git (release layout): the release record identifies the build.
+    const full = releaseIdentity()?.commit ?? null;
+    if (full) return { commit: full.slice(0, 7), commitFull: full, branch: null, subject: null, committedAt: null };
+  }
   return {
     commit: commit ?? null,
     commitFull: commitFull ?? null,
