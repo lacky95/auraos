@@ -289,36 +289,57 @@ const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
 export const MANIFEST_SCRIPT = String.raw`
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
 const root = process.argv[1], skip = JSON.parse(process.argv[2]);
-const lines = [], inodes = new Map(), sockets = [];
+// Streaming (a data volume holds millions of entries): no list of lines is kept, so no joined string can pass V8's
+// string limit (~2^29 chars, ~3.5M lines) and the heap holds only the hardlink map and the symlink set. The lines are
+// hashed as they are walked, byte for byte what lines.join('\n') hashed.
+const inodes = new Map(), sockets = new Set(), links = new Set(), parts = {}, lh = crypto.createHash('sha256');
+let entries = 0;
 // A directory that holds a volatile entry changes while the job runs (the journal, the lock's tmp+rename): its mtime is not compared.
 const volatileParents = new Set(skip.map((s) => path.dirname(s)).map((d) => (d === '.' ? '' : d)));
-const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); const b = Buffer.alloc(1 << 20); let n; while ((n = fs.readSync(fd, b, 0, b.length, null)) > 0) h.update(b.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
+const buf = Buffer.alloc(1 << 20);
+const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); let n; while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
+const emit = (l, rel) => {
+  lh.update(entries++ ? '\n' + l : l);
+  const top = rel.split('/')[0]; (parts[top] ??= crypto.createHash('sha256')).update(l + '\n');
+};
 const walk = (rel) => {
   const abs = path.join(root, rel); const st = fs.lstatSync(abs);
   const t = st.isFile() ? 'f' : st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : st.isFIFO() ? 'p' : st.isSocket() ? 's' : st.isCharacterDevice() ? 'c' : 'b';
   let extra = '';
   if (t === 'f') { const k = st.dev + ':' + st.ino; if (st.nlink > 1) { if (!inodes.has(k)) inodes.set(k, rel); extra = 'link=' + inodes.get(k) + ' '; } extra += hash(abs); }
-  if (t === 'l') extra = 'to=' + fs.readlinkSync(abs);
+  if (t === 'l') { extra = 'to=' + fs.readlinkSync(abs); links.add(rel || '.'); }
   if (t === 'c' || t === 'b') extra = 'rdev=' + st.rdev;
-  if (t === 's') { sockets.push(rel); return; }
-  lines.push([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' || (t === 'd' && volatileParents.has(rel)) ? '' : Math.floor(st.mtimeMs), extra].join('\t'));
+  if (t === 's') { sockets.add(rel); return; }
+  emit([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' || (t === 'd' && volatileParents.has(rel)) ? '' : Math.floor(st.mtimeMs), extra].join('\t'), rel || '.');
   if (t === 'd') for (const n of fs.readdirSync(abs).sort()) { const r = rel ? rel + '/' + n : n; if (!skip.some((s) => r === s || r.startsWith(s + '/') || r.startsWith(s + '.'))) walk(r); }
 };
 walk('');
-const xa = cp.spawnSync('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
+// getfattr's dump is streamed and parsed block by block (one 1 GiB buffer held a full SELinux-labelled volume's dump
+// only up to ~8M entries, and its string only up to ~4M). Its -R order is the directory order, which differs between
+// a volume and its copy: each block is hashed and the block hashes are summed (mod 2^256), an order-independent
+// combination that needs no sorted list of blocks.
+const blockOk = (b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.has(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); };
+const M = (1n << 256n) - 1n;
+let sum = 0n, blocks = 0, xaErrors = 0, xaLast = [], out = '', errOut = '';
+const block = (b) => { if (!b.trim() || !blockOk(b)) return; blocks++; sum = (sum + BigInt('0x' + crypto.createHash('sha256').update(b).digest('hex'))) & M; };
 // getfattr -R reports a dangling symlink (pnpm's node_modules has many) as "No such file or directory" and exits 1 even
 // with -P; Linux keeps no user xattrs on a symlink. Those lines are accepted for paths the walk saw as symlinks, every
 // other error fails the verification (vm2 2026-12-02: the node-modules volume).
-const links = new Set(lines.filter((l) => l.split('\t')[1] === 'l').map((l) => l.split('\t')[0]));
-const xaErrors = String(xa.stderr || '').split('\n').filter((l) => l.trim()).filter((l) => { const m = /^getfattr: \.\/(.*): No such file or directory$/.exec(l); return !(m && links.has(m[1])); });
-if (!xa.error && xa.status === 1 && !xaErrors.length) xa.status = 0;
-if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed (exit ' + xa.status + '): ' + xaErrors.slice(-2).join(' | ').slice(0, 300)) })); process.exit(0); }
-const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.includes(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); }).sort();
-const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0').update(blocks.join('\n\n')).digest('hex');
-// Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).
-const parts = {};
-for (const l of lines) { const top = l.split('\t')[0].split('/')[0]; (parts[top] ??= crypto.createHash('sha256')).update(l + '\n'); }
-console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length, sockets: sockets.length, parts: Object.fromEntries(Object.entries(parts).map(([k, h]) => [k, h.digest('hex').slice(0, 16)])) }));
+const errLine = (l) => { if (!l.trim()) return; const m = /^getfattr: \.\/(.*): No such file or directory$/.exec(l); if (m && links.has(m[1])) return; xaErrors++; xaLast = [xaLast.at(-1), l].filter((x) => x !== undefined); };
+const xa = cp.spawn('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+xa.stdout.setEncoding('utf8'); xa.stderr.setEncoding('utf8');
+const split = (s, sep, each) => { let p = 0, i; while ((i = s.indexOf(sep, p)) >= 0) { each(s.slice(p, i)); p = i + sep.length; } return s.slice(p); };
+xa.stdout.on('data', (c) => { out = split(out + c, '\n\n', block); });
+xa.stderr.on('data', (c) => { errOut = split(errOut + c, '\n', errLine); });
+const fail = (why) => { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + why })); process.exit(0); };
+xa.on('error', () => fail('is missing'));
+xa.on('close', (code) => {
+  block(out); errLine(errOut);
+  if (!(code === 0 || (code === 1 && !xaErrors))) fail('failed (exit ' + code + '): ' + xaLast.join(' | ').slice(0, 300));
+  const digest = lh.update('\0').update(sum.toString(16).padStart(64, '0') + ':' + blocks).digest('hex');
+  // Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).
+  console.log(JSON.stringify({ digest, entries, xattrBlocks: blocks, sockets: sockets.size, parts: Object.fromEntries(Object.entries(parts).map(([k, h]) => [k, h.digest('hex').slice(0, 16)])) }));
+});
 `;
 
 export async function manifestOf(ops, plan, volume, step) {
