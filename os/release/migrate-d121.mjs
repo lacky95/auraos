@@ -874,7 +874,7 @@ export async function acceptanceOf(ops, plan, id) {
  * A killed job leaves its helper running (a copy keeps writing the target, a manifest keeps reading): before a resume
  * or R-a, this installation's own migration helpers (labels: system-id, kind helper, logical migration-d121-*) go.
  */
-async function removeStaleHelpers(ops, plan) {
+export async function removeStaleHelpers(ops, plan) {
   const ids = must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.kind=helper']), 'listing migration helpers').trim().split('\n').filter(Boolean);
   for (const id of ids) {
     const l = (await inspect(ops, 'container', id))?.Config?.Labels ?? {};
