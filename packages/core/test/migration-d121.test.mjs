@@ -11,8 +11,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEV_STEPS, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
-  scopedVolumeName,
+  DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
+  scopedVolumeName, helperName,
   holderContainerGone,
 } from '../../../os/release/migrate-d121.mjs';
 
@@ -252,6 +252,50 @@ test('D121 O11 run: quiesce → copy+verify → retag → project → first boot
   assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
   assert.ok(f.st.log.slice(-(f.st.calls - calls)).every((l) => !/^(stop|start|rm|rename|compose|tag|volume create)/.test(l)), 'a finished job resumed changes nothing');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 manifest version: a journal whose copy another build\'s manifest verified refuses to resume and to report (never a mixed comparison); R-a still works', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  const j0 = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j0.state, 'applied');
+  assert.ok(j0.steps.find((s) => s.id === 'copy-volumes').post.volumes.every((v) => v.manifest === MANIFEST_VERSION), 'the copy records its manifest version');
+  // What a trains/r4-c7 build leaves: copy-volumes verified by manifest v1 (no field), a later step unfinished.
+  const file = join(dir, MIGRATION_DIR, `${made.id}.json`);
+  const jf = JSON.parse(readFileSync(file, 'utf8'));
+  for (const v of jf.steps.find((s) => s.id === 'copy-volumes').post.volumes) delete v.manifest;
+  jf.state = 'running'; jf.steps.at(-1).state = 'applying';
+  writeFileSync(file, JSON.stringify(jf));
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), (e) => e.code === 'manifest-version' && e.exit === 3 && /manifest v1, this build measures v2/.test(e.message));
+  await assert.rejects(report(dir, { id: made.id, ops: f.ops }), (e) => e.code === 'manifest-version');
+  const rb = await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.equal(rb.state, 'rolled-back');
+  assert.equal(f.st.containers.get('shell0').running, true, 'R-a restores the legacy installation');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 helpers: one deterministic name per step; an exited one of ours is removed, a running or foreign one refuses (never removed)', async () => {
+  const own = { 'aura.system-id': SID, 'aura.kind': 'helper', 'aura.logical': 'migration-d121-copy', 'aura.managed-by': 'auraos' };
+  const name = helperName({ scope: SCOPE }, 'copy');
+  assert.equal(name, `aura-${SCOPE}-migrate-copy`);
+  let f = legacy(); let r = setup(f);
+  f.c('leftover', name, { running: false, labels: own });
+  assert.equal((await run(r.dir, { id: r.made.id, planDigest: r.made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.ok(!f.st.containers.has('leftover'), 'a killed job\'s helper went before the copy (no name clash)');
+  // Outside the lock (report): an exited helper of ours is removed by name, a running one refuses.
+  const man = helperName({ scope: SCOPE }, 'manifest');
+  f.c('exited', man, { running: false, labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await report(r.dir, { id: r.made.id, ops: f.ops });
+  assert.ok(!f.st.containers.has('exited') && f.st.log.includes(`rm -f ${man}`), 'the exited helper removed by its name');
+  f.c('busy', man, { running: true, labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await assert.rejects(report(r.dir, { id: r.made.id, ops: f.ops }), /is still running/);
+  assert.ok(f.st.containers.get('busy').running, 'a running helper is not removed outside the lock');
+  rmSync(r.dir, { recursive: true, force: true });
+  f = legacy(); r = setup(f);
+  f.c('alien', name, { running: false, labels: {} });
+  await assert.rejects(run(r.dir, { id: r.made.id, planDigest: r.made.planDigest, ops: f.ops, ...opts }), /not this installation's migration helper/);
+  assert.ok(f.st.containers.has('alien'), 'a foreign container is never removed');
+  rmSync(r.dir, { recursive: true, force: true });
 });
 
 test('D121 O11 quiesce shell-first (PLAN O11-Q): the respawn record the recreate uses holds EVERY claimed workload that ran, even one the kernel dropped', async () => {

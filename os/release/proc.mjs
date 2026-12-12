@@ -6,14 +6,20 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Runs a command asynchronously; resolves { code, out }. */
-export function run(cmd, args, { env, cwd, input, timeoutMs = 0, onLine, name, uid, gid } = {}) {
+/**
+ * Runs a command asynchronously; resolves { code, out }. timeoutMs: a hard ceiling; idleTimeoutMs: a progress
+ * watchdog (no output for that long ends it). Either one removes the container `name` (a killed docker client
+ * leaves its container running) and kills the command.
+ */
+export function run(cmd, args, { env, cwd, input, timeoutMs = 0, idleTimeoutMs = 0, onLine, name, uid, gid } = {}) {
   return new Promise((resolve) => {
     let out = '';
+    let idle = null;
     const keep = (d) => {
       const s = d.toString();
       out = (out + s).slice(-64_000);
       if (onLine) for (const l of s.split('\n')) if (l) onLine(l);
+      if (idle) idle.refresh();
     };
     // uid/gid: a root caller runs the command as that user (the D121 switch job's git on the owner's checkout).
     const child = spawn(cmd, args, { env: env ?? process.env, cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(uid !== undefined ? { uid, gid } : {}) });
@@ -21,15 +27,17 @@ export function run(cmd, args, { env, cwd, input, timeoutMs = 0, onLine, name, u
     child.stderr.on('data', keep);
     if (input) input(child.stdin);
     let timer = null;
-    if (timeoutMs) {
-      timer = setTimeout(() => {
-        keep(`\n[builder] timed out after ${Math.round(timeoutMs / 1000)} s\n`);
-        if (name) spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 });
-        child.kill('SIGKILL');
-      }, timeoutMs);
-    }
-    child.on('error', (e) => { if (timer) clearTimeout(timer); resolve({ code: 127, out: `${out}\n${e.message}` }); });
-    child.on('close', (code) => { if (timer) clearTimeout(timer); resolve({ code: code ?? 1, out }); });
+    const stop = (why) => {
+      if (idle) { clearTimeout(idle); idle = null; }
+      keep(`\n[builder] ${why}\n`);
+      if (name) spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 20_000 });
+      child.kill('SIGKILL');
+    };
+    if (timeoutMs) timer = setTimeout(() => stop(`timed out after ${Math.round(timeoutMs / 1000)} s`), timeoutMs);
+    if (idleTimeoutMs) idle = setTimeout(() => stop(`no progress for ${Math.round(idleTimeoutMs / 1000)} s`), idleTimeoutMs);
+    const done = () => { if (timer) clearTimeout(timer); if (idle) clearTimeout(idle); idle = null; };
+    child.on('error', (e) => { done(); resolve({ code: 127, out: `${out}\n${e.message}` }); });
+    child.on('close', (code) => { done(); resolve({ code: code ?? 1, out }); });
   });
 }
 

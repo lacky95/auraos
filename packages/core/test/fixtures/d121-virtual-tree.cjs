@@ -6,10 +6,19 @@ const root = process.env.D121_VROOT, N = Number(process.env.D121_N), FAN = Numbe
 const D = Math.max(1, Math.ceil((N - 1) / (FAN + 1)));
 const FD = 1e6;
 const rel = (p) => (p === root ? '' : typeof p === 'string' && p.startsWith(root + '/') ? p.slice(root.length + 1) : null);
-const st = (dir, ino) => ({ isFile: () => !dir, isDirectory: () => dir, isSymbolicLink: () => false, isFIFO: () => false, isSocket: () => false, isCharacterDevice: () => false, mode: dir ? 0o40755 : 0o100644, uid: 1000, gid: 1000, size: dir ? 4096 : 1234, mtimeMs: 1_700_000_000_123.4, nlink: 1, dev: 2049, ino, rdev: 0 });
+// D121_HL=<nlink>: pnpm-like hardlinks, file j of directories 2m and 2m+1 share one inode (nlink 2: every group closes
+// in the walk; 3: none does, the table only grows). D121_SALT=1 permutes the inode numbers (same structure),
+// D121_SWAP=1 swaps the partners of d00001's first two files (another structure).
+const HL = Number(process.env.D121_HL || 0), SALT = process.env.D121_SALT === '1', SWAP = process.env.D121_SWAP === '1';
+const fileIno = (r) => {
+  const d = Number(r.slice(1, 6)), j = Number(r.slice(8, 15));
+  let g = (d >> 1) * FAN + j; if (SWAP && d === 1 && j < 2) g = 1 - j;
+  return 1e9 + (SALT ? Math.imul(g, 0x9e3779b1) >>> 0 : g);
+};
+const st = (dir, ino, nlink = 1) => ({ isFile: () => !dir, isDirectory: () => dir, isSymbolicLink: () => false, isFIFO: () => false, isSocket: () => false, isCharacterDevice: () => false, mode: dir ? 0o40755 : 0o100644, uid: 1000, gid: 1000, size: dir ? 4096 : 1234, mtimeMs: 1_700_000_000_123.4, nlink, dev: 2049, ino, rdev: 0 });
 let ino = 0;
 const { lstatSync, readdirSync, openSync, readSync, closeSync } = fs;
-fs.lstatSync = (p, ...a) => { const r = rel(p); if (r === null) return lstatSync(p, ...a); return st(!r.includes('/'), ++ino); };
+fs.lstatSync = (p, ...a) => { const r = rel(p); if (r === null) return lstatSync(p, ...a); const dir = !r.includes('/'); return HL && !dir ? st(false, fileIno(r), HL) : st(dir, ++ino); };
 fs.readdirSync = (p, ...a) => {
   const r = rel(p); if (r === null) return readdirSync(p, ...a);
   if (r === '') return Array.from({ length: D }, (_, i) => 'd' + String(i).padStart(5, '0'));
