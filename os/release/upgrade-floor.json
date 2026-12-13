@@ -1,0 +1,6 @@
+{
+  "about": "The supported upgrade floor of this revision (owner D9 D #2 = C, option A for the alpha, 2026-12-05): an installation updates to this revision only from `minFrom` or later. Read by os/release/floor.mjs on every supported upgrade path (Normal activation os/release/activate.mjs, the Developer-mode SelfUpdater, the D121 switch os/release/migrate-d121.mjs). R1 = 0.0.70 (a9fd1bc5): the one-shot 5-main migrations ran there. No bypass.",
+  "minFrom": "0.0.70",
+  "release": "R1",
+  "commit": "a9fd1bc5"
+}

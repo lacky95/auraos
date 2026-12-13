@@ -462,7 +462,7 @@ CMD ["sh", "/workspace/os/boot.sh"]
 # run from any kept tag with only the data volume and the socket; it uses the
 # image's own copies of the dependency-free release modules, never a release's.
 FROM development AS release
-COPY os/release/layout.mjs os/release/lock.mjs os/release/durable.mjs os/release/activate.mjs /os/release/
+COPY os/release/layout.mjs os/release/lock.mjs os/release/durable.mjs os/release/activate.mjs os/release/floor.mjs /os/release/
 # activate.mjs (stream U: the one pointer writer; release-ctl.sh imports it) needs the verifier beside it,
 # and both the main-module check.
 COPY os/release-verify.mjs os/main-module.mjs /os/
