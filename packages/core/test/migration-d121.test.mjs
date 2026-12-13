@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
+  DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, composeFilesOf, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName, helperName,
   holderContainerGone,
 } from '../../../os/release/migrate-d121.mjs';
@@ -20,6 +20,8 @@ const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
 const SCOPE = '1ed9012b';
 const IMG = `sha256:${'a'.repeat(64)}`;
 const DEVIMG = `sha256:${'d'.repeat(64)}`;
+const BASE0 = `sha256:${'b'.repeat(64)}`; // aura-base before the window (the legacy checkout's build)
+const BASE1 = `sha256:${'c'.repeat(64)}`; // aura-base the window's build makes
 const C0 = '0'.repeat(40); // the checkout's HEAD (the legacy revision)
 const C1 = '1'.repeat(40); // the release's commit (a fast-forward of C0)
 const hex = (s) => createHash('sha256').update(s).digest('hex');
@@ -71,7 +73,7 @@ function fakeDocker() {
       return ok();
     }
     if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
-    if (a0 === 'tag') { st.images.get(args[1]).add(args[2]); return ok(); }
+    if (a0 === 'tag') { for (const t of st.images.values()) t.delete(args[2]); st.images.get(args[1]).add(args[2]); return ok(); } // a tag moves
     if (a0 === 'rmi') { for (const t of st.images.values()) t.delete(args.at(-1)); return ok(); }
     if (a0 === 'network' && a1 === 'inspect') { const n = st.networks.get(args.at(-1)); return n ? ok(args.includes('-f') ? (n['aura.system-id'] ?? '') : '[]') : no(); }
     if (a0 === 'network' && a1 === 'create') { const l = {}; for (let i = 2; i < args.length - 1; i++) if (args[i] === '--label') { const [k, v] = args[++i].split('='); l[k] = v; } st.networks.set(args.at(-1), l); return ok(); }
@@ -83,7 +85,12 @@ function fakeDocker() {
     if (a0 === 'compose') {
       const project = args[args.indexOf('-p') + 1];
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
-      if (args.includes('build')) { st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`])); return ok(); }
+      if (args.includes('build')) {
+        st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`]));
+        for (const t of st.images.values()) t.delete('aura-base'); // the build re-points the shared tag; the old image stays (dangling)
+        st.images.set(BASE1, new Set([...(st.images.get(BASE1) ?? []), 'aura-base']));
+        return ok();
+      }
       env.AURA_APP_DATA_VOLUME ??= `aura-${env.AURA_SCOPE}-app-data`; // the Developer compose derives it from the scope
       if (args.includes('--project-directory')) {
         // The Developer compose file owns its networks (and refuses an existing one it did not create).
@@ -479,7 +486,10 @@ function legacyDev() {
   const co = mkdtempSync(join(tmpdir(), 'd121-co-'));
   writeFileSync(join(co, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', { mode: 0o640 });
   f.c('shell0', 'aura-shell', {
-    labels: { 'com.docker.compose.project': 'auraos-test', 'com.docker.compose.project.working_dir': co, 'com.docker.compose.service': 'aura-os' },
+    labels: {
+      'com.docker.compose.project': 'auraos-test', 'com.docker.compose.project.working_dir': co, 'com.docker.compose.service': 'aura-os',
+      'com.docker.compose.project.config_files': `${co}/docker-compose.yml,${co}/docker-compose.override.yml`,
+    },
     mounts: [
       { Type: 'bind', Source: co, Destination: '/workspace' },
       { Type: 'volume', Name: 'auraos-test_aura-node-modules', Destination: '/workspace/node_modules' },
@@ -491,6 +501,7 @@ function legacyDev() {
   f.c('other', 'unrelated');
   f.vol('auraos-test_aura-app-data', { 'aura/system.json': `{"systemId":"${SID}"}`, 'kv/dump.rdb': 'rdb' });
   f.vol('auraos-test_aura-node-modules', { 'node_modules/a/index.js': 'a' });
+  f.st.images.set(BASE0, new Set(['aura-base']));
   f.co = co;
   return f;
 }
@@ -522,7 +533,7 @@ test('D121 O11 Developer layout: plan from the shell\'s compose labels and mount
   const { made } = await setupDev(f);
   const p = made.plan;
   assert.equal(p.layout, 'developer');
-  assert.deepEqual(p.legacy, { project: 'auraos-test', dataVolume: 'auraos-test_aura-app-data', current: null, shell: { id: 'shell0', name: 'aura-shell' }, checkout: f.co, commit: C0, ref: 'refs/heads/main' });
+  assert.deepEqual(p.legacy, { project: 'auraos-test', dataVolume: 'auraos-test_aura-app-data', current: null, shell: { id: 'shell0', name: 'aura-shell' }, checkout: f.co, commit: C0, ref: 'refs/heads/main', composeFiles: ['docker-compose.yml', 'docker-compose.override.yml'] });
   assert.deepEqual(p.volumes, [{ from: 'auraos-test_aura-app-data', to: `aura-${SCOPE}-app-data` }, { from: 'auraos-test_aura-node-modules', to: `aura-${SCOPE}-node-modules` }]);
   assert.equal(p.target.commit, C1);
   assert.equal(p.target.shellImage, `aura-${SCOPE}-shell:dev`);
@@ -558,8 +569,9 @@ test('D121 O11 Developer layout run: quiesce → checkout (ff, as the owner) →
   assert.ok(order >= 0);
   const env = readFileSync(join(f.co, '.env'), 'utf8');
   assert.equal(env, `AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\nAURA_SYSTEM_ID=${SID}\nAURA_SCOPE=${SCOPE}\nCOMPOSE_PROJECT_NAME=aura-${SCOPE}\n`);
-  assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml build aura-base aura-os$/.test(l)));
-  assert.ok(f.st.log.some((l) => /--project-directory .* up -d --no-build aura-os$/.test(l)));
+  assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml -f \S+\/docker-compose\.override\.yml build aura-base aura-os$/.test(l)));
+  // B3: the new project starts from the legacy shell's compose files, in order (the host override is kept).
+  assert.ok(f.st.log.some((l) => /--project-directory \S+ --env-file \S+ -f \S+\/docker-compose\.yml -f \S+\/docker-compose\.override\.yml up -d --no-build aura-os$/.test(l)));
   assert.ok(f.st.log.some((l) => /^exec new\S* cat \/data\/aura\/boot\/status\.json$/.test(l)), 'health from the new kernel\'s boot status');
   assert.ok(f.st.images.get(DEVIMG).has(`aura-${SCOPE}-shell:dev`));
   assert.deepEqual(new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]), before, 'legacy data volume untouched');
@@ -608,9 +620,39 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     assert.deepEqual([got.head, got.ref], [C0, 'refs/heads/main'], `R-a after ${DEV_STEPS[k - 1]}: the checkout is back (branch kept)`);
     assert.equal(norm(got).env, 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', `R-a after ${DEV_STEPS[k - 1]}: the .env exactly as before`);
     assert.equal([...(f.st.images.get(DEVIMG) ?? [])].length, 0, `R-a after ${DEV_STEPS[k - 1]}: the scoped dev tag removed`);
+    // Q6: R-a points the shared aura-base tag back at the pre-window image (no manual retag).
+    assert.ok(f.st.images.get(BASE0).has('aura-base') && !f.st.images.get(BASE1)?.has('aura-base'), `R-a after ${DEV_STEPS[k - 1]}: aura-base is the pre-window image`);
     assert.equal(f.st.containers.get('shell0').running, true);
     rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
   }
+});
+
+test('D121 B3/Q6 Developer layout: compose files kept in order (refused when unknown or outside the checkout); R-a restores aura-base, fails closed when it is gone', async () => {
+  const co = '/srv/auraos';
+  const L = (v) => ({ 'com.docker.compose.project.config_files': v });
+  assert.deepEqual(composeFilesOf(L(`${co}/docker-compose.yml,${co}/docker-compose.override.yml`), co), ['docker-compose.yml', 'docker-compose.override.yml']);
+  assert.deepEqual(composeFilesOf(L(`${co}/docker-compose.yml`), co), ['docker-compose.yml']);
+  for (const bad of [undefined, '', `/etc/x.yml,${co}/docker-compose.yml`, `${co}/docker-compose.yml,/etc/override.yml`, `${co}/docker-compose.yml,${co}/../x.yml`,
+    `${co}/docker-compose.override.yml`, `${co}/docker-compose.yml,${co}/docker-compose.yml`, `${co}/docker-compose.yml,${co}/a b.yml`]) {
+    assert.equal(composeFilesOf(L(bad), co), null, String(bad));
+  }
+  // The plan refuses (nothing changed) when the legacy shell's files are not known.
+  const f = legacyDev();
+  f.st.containers.get('shell0').labels['com.docker.compose.project.config_files'] = '/etc/evil.yml';
+  await assert.rejects(setupDev(f), (e) => e.code === 'compose-files');
+  assert.equal(f.st.containers.get('shell0').running, true);
+  rmSync(f.co, { recursive: true, force: true });
+  // Q6 fail closed: the pre-window aura-base image is gone → R-a does not claim success.
+  const g = legacyDev();
+  const { dir, made } = await setupDev(g);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: g.ops, ...opts });
+  assert.ok(g.st.images.get(BASE1).has('aura-base'));
+  g.st.images.delete(BASE0);
+  await assert.rejects(rollback(dir, { id: made.id, ops: g.ops, ...opts }), /pre-window aura-base image b{12} is gone/);
+  g.st.images.set(BASE0, new Set());
+  assert.equal((await rollback(dir, { id: made.id, ops: g.ops, ...opts })).state, 'rolled-back', 'once the image is back, R-a finishes');
+  assert.ok(g.st.images.get(BASE0).has('aura-base'));
+  rmSync(dir, { recursive: true, force: true }); rmSync(g.co, { recursive: true, force: true });
 });
 
 test('D121 O11 Developer layout R-a: networks the new kernel made at its first boot (new systemId) are removed; others stay', async () => {

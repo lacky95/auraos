@@ -89,6 +89,8 @@ export const DEV_STEPS = Object.freeze(['quiesce', 'checkout', 'copy-volumes', '
 export const stepsOf = (plan) => (plan.layout === 'developer' ? DEV_STEPS : STEPS);
 /** Disk headroom the copy needs on the volumes' filesystem: 1.2 × the source's bytes (PLAN L2 disk check). */
 export const DISK_FACTOR_PCT = 120;
+/** The checkout's shared base image tag (docker-compose.yml service aura-base, `image: aura-base`). */
+export const BASE_IMAGE = 'aura-base';
 const COMMIT = /^[0-9a-f]{40}$/;
 /** Never part of a copy or a manifest: they change while the job runs (its own journal, the activation lock). */
 export const VOLATILE = Object.freeze([MIGRATION_DIR, 'aura/release/lock']);
@@ -140,7 +142,24 @@ export function developerSource(shellInspect) {
   if (!project || !checkout || !checkout.startsWith('/') || data?.Type !== 'volume' || !data.Name) return null;
   if (ws?.Type !== 'bind' || ws.Source !== checkout) return null;
   const nm = at('/workspace/node_modules');
-  return { project, checkout, dataVolume: data.Name, nodeModulesVolume: nm?.Type === 'volume' ? nm.Name : null };
+  return { project, checkout, dataVolume: data.Name, nodeModulesVolume: nm?.Type === 'volume' ? nm.Name : null, composeFiles: composeFilesOf(labels, checkout) };
+}
+
+/**
+ * The compose files the legacy shell was created from (label `com.docker.compose.project.config_files`, in order),
+ * relative to the checkout (R4 deploy package B3; owner rule 2026-12-02 §6 "Preserve existing host-side Compose
+ * overrides"): the switch starts the new project from the same files, so a host docker-compose.override.yml (live:
+ * AURA_ACCESS_ENFORCE, port lines) is kept. null when the label is missing or names a file that is not a plain file
+ * of the checkout (outside it, `..`, not starting with docker-compose.yml): the plan refuses then (fail closed).
+ */
+export function composeFilesOf(labels, checkout) {
+  const raw = labels?.['com.docker.compose.project.config_files'];
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const files = raw.split(',').map((f) => f.trim());
+  const rel = files.map((f) => (f.startsWith(`${checkout}/`) ? f.slice(checkout.length + 1) : null));
+  if (rel.some((f) => !f || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(f) || f.split('/').some((x) => x === '..' || x === '.'))) return null;
+  if (rel[0] !== 'docker-compose.yml' || new Set(rel).size !== rel.length) return null;
+  return rel;
 }
 
 /**
@@ -170,6 +189,7 @@ export function planFrom(inventory, ctx) {
     if (!COMMIT.test(dev.head ?? '')) refuse('checkout-unreadable', `the checkout ${dev.checkout} has no readable HEAD`);
     if (!dev.hasTarget) refuse('target-commit-missing', `the checkout ${dev.checkout} does not have ${ctx.releaseRecord.commit.slice(0, 12)}: fetch it first (no working tree change)`);
     if (dev.dirty) refuse('checkout-dirty', `the checkout ${dev.checkout} has uncommitted changes in tracked files: commit them into the target (the window's OWNER_WIP capture) first (R-a could not restore them); nothing changed`);
+    if (!Array.isArray(dev.composeFiles) || !dev.composeFiles.length) refuse('compose-files', `the legacy shell's compose files (label com.docker.compose.project.config_files) are missing or not plain files of the checkout ${dev.checkout} starting with docker-compose.yml: the switch would not start the new shell from the same files (host overrides, B3); nothing changed`);
     if (!dev.fastForward) refuse('not-fast-forward', `${ctx.releaseRecord.commit.slice(0, 12)} is not a fast-forward of the checkout's HEAD ${dev.head.slice(0, 12)} (Developer Mode updates fast-forward only)`);
   }
   // The supported upgrade floor (owner D9 D #2): the one check of every upgrade path (floor.mjs); before anything moves.
@@ -208,7 +228,7 @@ export function planFrom(inventory, ctx) {
     ...(dev ? { layout: 'developer' } : {}),
     legacy: {
       project: legacyProject, dataVolume: legacyVolume, current: ctx.legacyCurrent ?? null, shell: { id: idOf(shell.ref), name: shell.name },
-      ...(dev ? { checkout: dev.checkout, commit: dev.head, ref: dev.ref ?? null } : {}),
+      ...(dev ? { checkout: dev.checkout, commit: dev.head, ref: dev.ref ?? null, composeFiles: dev.composeFiles } : {}),
     },
     target: {
       project: `aura-${scope}`, dataVolume: `aura-${scope}-app-data`, network: `aura-${scope}-net`, imageId: ctx.imageId,
@@ -512,7 +532,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
   const compose = () => {
     if (dev) {
       const co = plan.legacy.checkout;
-      return { args: ['compose', '-p', plan.target.project, '--project-directory', co, '--env-file', dotenvPath(plan), '-f', join(co, 'docker-compose.yml')], env: { AURA_HOST_WORKSPACE: co } };
+      // B3: the legacy shell's compose files, in order (a plan from before B3 has none: the checkout's compose file only).
+      const files = plan.legacy.composeFiles ?? ['docker-compose.yml'];
+      return { args: ['compose', '-p', plan.target.project, '--project-directory', co, '--env-file', dotenvPath(plan), ...files.flatMap((f) => ['-f', join(co, f)])], env: { AURA_HOST_WORKSPACE: co } };
     }
     const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
     writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
@@ -640,7 +662,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     {
       id: 'build',
       // Developer only: the checkout's images (aura-base, then the shell's `development` stage), as `make up` builds them.
-      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null }),
+      // Q6: the build re-points the shared tag aura-base (the legacy installation's base too); its pre-window image is
+      // captured so R-a points it back (no manual retag).
+      capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null, base: (await inspect(ops, 'image', BASE_IMAGE))?.Id ?? null }),
       apply: async () => {
         const c = compose();
         must(await ops.docker([...c.args, 'build', 'aura-base', 'aura-os'], { timeoutMs: 3_600_000, env: c.env }), 'building the shell image of the checkout');
@@ -649,8 +673,13 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
         return { ref: plan.target.shellImage, id };
       },
       revert: async (p) => {
-        // Only the scoped tag this job made; aura-base is the legacy installation's too and stays.
+        // The scoped tag this job made goes; aura-base (the legacy installation's too) goes back to its pre-window image.
         if (p.tagged === null && await inspect(ops, 'image', plan.target.shellImage)) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
+        if (p.base && (await inspect(ops, 'image', BASE_IMAGE))?.Id !== p.base) {
+          // Fail closed: a pre-window image that is gone cannot be restored by a retag (rebuild the legacy checkout's base).
+          if (!await inspect(ops, 'image', p.base)) throw new Error(`the pre-window ${BASE_IMAGE} image ${p.base.slice(7, 19)} is gone: R-a cannot point ${BASE_IMAGE} back (rebuild it from the legacy checkout: docker compose build aura-base), then roll back again`);
+          must(await ops.docker(['tag', p.base, BASE_IMAGE]), `restoring ${BASE_IMAGE} to ${p.base.slice(7, 19)}`);
+        }
       },
     },
     {
