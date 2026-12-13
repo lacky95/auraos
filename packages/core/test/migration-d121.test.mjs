@@ -73,8 +73,11 @@ function fakeDocker() {
       return ok();
     }
     if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
-    if (a0 === 'tag') { for (const t of st.images.values()) t.delete(args[2]); st.images.get(args[1]).add(args[2]); return ok(); } // a tag moves
-    if (a0 === 'rmi') { for (const t of st.images.values()) t.delete(args.at(-1)); return ok(); }
+    // Docker 29 (containerd image store), as probed on vm6: a plain tag moves and the old image stays dangling; rmi of the
+    // last tag deletes the image; `image prune` deletes every untagged image.
+    if (a0 === 'tag') { const src = [...st.images.keys()].find((id) => id === args[1] || st.images.get(id).has(args[1])); if (!src) return no('No such image'); for (const t of st.images.values()) t.delete(args[2]); st.images.get(src).add(args[2]); return ok(); }
+    if (a0 === 'rmi') { for (const [id, t] of st.images) if (t.delete(args.at(-1)) && !t.size) st.images.delete(id); return ok(); }
+    if (a0 === 'image' && a1 === 'prune') { for (const [id, t] of st.images) if (!t.size) st.images.delete(id); return ok(); }
     if (a0 === 'network' && a1 === 'inspect') { const n = st.networks.get(args.at(-1)); return n ? ok(args.includes('-f') ? (n['aura.system-id'] ?? '') : '[]') : no(); }
     if (a0 === 'network' && a1 === 'create') { const l = {}; for (let i = 2; i < args.length - 1; i++) if (args[i] === '--label') { const [k, v] = args[++i].split('='); l[k] = v; } st.networks.set(args.at(-1), l); return ok(); }
     if (a0 === 'network' && a1 === 'rm') { st.networks.delete(args.at(-1)); return ok(); }
@@ -87,7 +90,8 @@ function fakeDocker() {
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
       if (args.includes('build')) {
         st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`]));
-        for (const t of st.images.values()) t.delete('aura-base'); // the build re-points the shared tag; the old image stays (dangling)
+        // The build re-points the shared tag; containerd's image store DROPS the old image when that was its only tag.
+        for (const [id, t] of st.images) if (t.delete('aura-base') && !t.size) st.images.delete(id);
         st.images.set(BASE1, new Set([...(st.images.get(BASE1) ?? []), 'aura-base']));
         return ok();
       }
@@ -203,7 +207,8 @@ function setup(f, inv = inventory()) {
 function endState(f) {
   const cs = [...f.st.containers.values()].map((x) => `${x.id.startsWith('n') ? x.id.slice(0, 2) : x.id}:${x.name.replace(/x\d+$/, 'x')}:${x.running ? 'up' : 'down'}:${x.labels['aura.app'] ?? ''}`).sort();
   const vs = [...f.st.volumes.entries()].map(([n, v]) => `${n}:${[...v.files.keys()].filter((p) => !p.startsWith(MIGRATION_DIR)).sort().join(',')}`).sort();
-  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].sort().join(',')}`);
+  // The Q6 keep-tag carries the job id (one per job): compared as the role, not the id.
+  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].map((x) => x.replace(/:prewindow-d121-[0-9a-f]{12}$/, ':prewindow-<job>')).sort().join(',')}`);
   const ns = [...f.st.networks.keys()].sort();
   return { cs, vs, is, ns };
 }
@@ -642,17 +647,59 @@ test('D121 B3/Q6 Developer layout: compose files kept in order (refused when unk
   await assert.rejects(setupDev(f), (e) => e.code === 'compose-files');
   assert.equal(f.st.containers.get('shell0').running, true);
   rmSync(f.co, { recursive: true, force: true });
-  // Q6 fail closed: the pre-window aura-base image is gone → R-a does not claim success.
+  // Q6 fail closed: the pre-window aura-base image AND its keep-tag are gone → R-a does not claim success, stops at the
+  // build step (resumable) and names the operator's way back.
   const g = legacyDev();
   const { dir, made } = await setupDev(g);
   await run(dir, { id: made.id, planDigest: made.planDigest, ops: g.ops, ...opts });
+  const keep = `aura-base:prewindow-${made.id}`;
   assert.ok(g.st.images.get(BASE1).has('aura-base'));
+  assert.ok(g.st.images.get(BASE0).has(keep), 'the pre-window image survives the build under its keep-tag');
   g.st.images.delete(BASE0);
-  await assert.rejects(rollback(dir, { id: made.id, ops: g.ops, ...opts }), /pre-window aura-base image b{12} is gone/);
-  g.st.images.set(BASE0, new Set());
-  assert.equal((await rollback(dir, { id: made.id, ops: g.ops, ...opts })).state, 'rolled-back', 'once the image is back, R-a finishes');
-  assert.ok(g.st.images.get(BASE0).has('aura-base'));
+  await assert.rejects(rollback(dir, { id: made.id, ops: g.ops, ...opts }), (e) => /pre-window aura-base image b{12} is gone \(no aura-base:prewindow-d121-[0-9a-f]{12}\): R-a stopped at the build step/.test(e.message)
+    && e.message.includes(`legacy commit ${C0.slice(0, 12)}`) && e.message.includes(`docker tag aura-base ${keep}`) && e.message.includes(`migrate-d121 rollback ${made.id}`));
+  const stuck = JSON.parse(readFileSync(join(dir, MIGRATION_DIR, `${made.id}.json`), 'utf8'));
+  assert.equal(stuck.state, 'rolling-back');
+  assert.equal(stuck.steps.find((x) => x.id === 'build').state, 'reverting', 'the next rollback resumes at the build step');
+  // The operator follows the message: a rebuild of the legacy base under the keep-tag; R-a then finishes from it.
+  const REBUILT = `sha256:${'e'.repeat(64)}`;
+  g.st.images.set(REBUILT, new Set([keep]));
+  assert.equal((await rollback(dir, { id: made.id, ops: g.ops, ...opts })).state, 'rolled-back', 'once the keep-tag is back, R-a finishes');
+  assert.ok(g.st.images.get(REBUILT).has('aura-base'));
+  assert.equal([...g.st.images.values()].some((t) => t.has(keep)), false, 'R-a removed the keep-tag');
+  assert.equal(g.st.containers.get('shell0').running, true);
   rmSync(dir, { recursive: true, force: true }); rmSync(g.co, { recursive: true, force: true });
+});
+
+test('D121 Q6 Developer layout: the build drops the untagged pre-window aura-base (containerd store); the keep-tag survives build + prune; R-a restores and removes it; acceptance removes it', async () => {
+  // Without the keep-tag (the regression of vm6 20261213-102256-vm6): the fake's build drops BASE0 exactly like Docker 29.
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  const keep = `aura-base:prewindow-${made.id}`;
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  const iKeep = f.st.log.indexOf(`tag ${BASE0} ${keep}`); const iBuild = f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l));
+  assert.ok(iKeep >= 0 && iKeep < iBuild, 'the keep-tag is set before the build re-points aura-base');
+  assert.ok(f.st.images.get(BASE1).has('aura-base'));
+  // A dangling-image prune in the window (deploy.sh / disk relief: `docker image prune -f`) keeps a tagged image.
+  await f.ops.docker(['image', 'prune', '-f']);
+  assert.deepEqual([...f.st.images.get(BASE0)], [keep], 'the pre-window image is still there, only under its keep-tag');
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.deepEqual([...f.st.images.get(BASE0)], ['aura-base'], 'R-a: aura-base is the pre-window image, the keep-tag is gone');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+
+  // Acceptance: finalize (only with the kernel's record) removes the keep-tag; the window is closed, nothing else changes.
+  const a = legacyDev();
+  const sa = await setupDev(a);
+  const keepA = `aura-base:prewindow-${sa.made.id}`;
+  await run(sa.dir, { id: sa.made.id, planDigest: sa.made.planDigest, ops: a.ops, ...opts });
+  assert.ok(a.st.images.get(BASE0).has(keepA));
+  const rep = await report(sa.dir, { id: sa.made.id, ops: a.ops });
+  a.st.volumes.get(`aura-${SCOPE}-app-data`).files.set(`${MIGRATION_DIR}/${sa.made.id}.accepted.json`, JSON.stringify({ journalId: sa.made.id, planDigest: sa.made.planDigest, reportDigest: rep.reportDigest, acceptedAt: 'now' }));
+  assert.equal((await finalize(sa.dir, { id: sa.made.id, ops: a.ops })).state, 'finalized');
+  assert.equal([...a.st.images.values()].some((t) => t.has(keepA)), false, 'acceptance removed the keep-tag');
+  assert.ok(a.st.images.get(BASE1).has('aura-base'), 'aura-base stays the accepted build');
+  assert.equal((await finalize(sa.dir, { id: sa.made.id, ops: a.ops })).state, 'finalized', 'a repeated finalize is a no-op');
+  rmSync(sa.dir, { recursive: true, force: true }); rmSync(a.co, { recursive: true, force: true });
 });
 
 test('D121 O11 Developer layout R-a: networks the new kernel made at its first boot (new systemId) are removed; others stay', async () => {

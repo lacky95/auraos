@@ -91,6 +91,15 @@ export const stepsOf = (plan) => (plan.layout === 'developer' ? DEV_STEPS : STEP
 export const DISK_FACTOR_PCT = 120;
 /** The checkout's shared base image tag (docker-compose.yml service aura-base, `image: aura-base`). */
 export const BASE_IMAGE = 'aura-base';
+/**
+ * Q6: the keep-tag of the pre-window aura-base image for journal `jid`, set before the build re-points aura-base.
+ * Docker 29's containerd image store DROPS an image whose only tag a build moves away (no dangling copy is kept;
+ * vm6 run 20261213-102256-vm6, probed on vm6: `docker build -t x` twice → the first image is "No such image"; a plain
+ * `docker tag` keeps it dangling, and `docker image prune` removes a dangling one). A second tag keeps it, through the
+ * build and any dangling-image prune. Named after the job (an image tag carries no labels): R-a points aura-base back at
+ * it and removes it; finalize (acceptance) removes it.
+ */
+export const prewindowTag = (jid) => `${BASE_IMAGE}:prewindow-${jid}`;
 const COMMIT = /^[0-9a-f]{40}$/;
 /** Never part of a copy or a manifest: they change while the job runs (its own journal, the activation lock). */
 export const VOLATILE = Object.freeze([MIGRATION_DIR, 'aura/release/lock']);
@@ -516,6 +525,8 @@ async function healthOf(ops, plan, shellId, since) {
 
 export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000, recreateTimeoutMs = 15 * 60_000 } = {}) {
   const pre = (id) => journal().steps.find((s) => s.id === id)?.pre;
+  // Q6: the operator's way back when the pre-window aura-base image is gone (the checkout may still be at the target).
+  const goneNext = (keep) => `Next: build aura-base from the legacy commit ${plan.legacy.commit.slice(0, 12)} (e.g. \`git -C ${plan.legacy.checkout} worktree add /tmp/aura-legacy ${plan.legacy.commit}\`, then \`docker compose build aura-base\` there), tag it \`docker tag aura-base ${keep}\`, then roll back again: release-ctl.sh migrate-d121 rollback ${journal().id}`;
   const wait = async (what, timeoutMs, probe) => {
     const until = ops.now() + timeoutMs;
     for (;;) {
@@ -663,9 +674,15 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
       id: 'build',
       // Developer only: the checkout's images (aura-base, then the shell's `development` stage), as `make up` builds them.
       // Q6: the build re-points the shared tag aura-base (the legacy installation's base too); its pre-window image is
-      // captured so R-a points it back (no manual retag).
+      // captured and kept by a second tag (prewindowTag: the build would otherwise drop it), so R-a points it back.
       capture: async () => ({ tagged: (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null, base: (await inspect(ops, 'image', BASE_IMAGE))?.Id ?? null }),
-      apply: async () => {
+      apply: async (p) => {
+        const keep = prewindowTag(journal().id);
+        if (p?.base && !await inspect(ops, 'image', keep)) {
+          // A resume after a build that already dropped it: nothing is built without a way back.
+          if (!await inspect(ops, 'image', p.base)) throw new Error(`the pre-window ${BASE_IMAGE} image ${p.base.slice(7, 19)} is gone before the build: nothing built (${goneNext(keep)})`);
+          must(await ops.docker(['tag', p.base, keep]), `keeping the pre-window ${BASE_IMAGE} as ${keep}`);
+        }
         const c = compose();
         must(await ops.docker([...c.args, 'build', 'aura-base', 'aura-os'], { timeoutMs: 3_600_000, env: c.env }), 'building the shell image of the checkout');
         const id = (await inspect(ops, 'image', plan.target.shellImage))?.Id ?? null;
@@ -675,11 +692,17 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
       revert: async (p) => {
         // The scoped tag this job made goes; aura-base (the legacy installation's too) goes back to its pre-window image.
         if (p.tagged === null && await inspect(ops, 'image', plan.target.shellImage)) must(await ops.docker(['rmi', '--no-prune', plan.target.shellImage]), `untagging ${plan.target.shellImage}`);
-        if (p.base && (await inspect(ops, 'image', BASE_IMAGE))?.Id !== p.base) {
-          // Fail closed: a pre-window image that is gone cannot be restored by a retag (rebuild the legacy checkout's base).
-          if (!await inspect(ops, 'image', p.base)) throw new Error(`the pre-window ${BASE_IMAGE} image ${p.base.slice(7, 19)} is gone: R-a cannot point ${BASE_IMAGE} back (rebuild it from the legacy checkout: docker compose build aura-base), then roll back again`);
-          must(await ops.docker(['tag', p.base, BASE_IMAGE]), `restoring ${BASE_IMAGE} to ${p.base.slice(7, 19)}`);
+        if (!p.base) return;
+        const keep = prewindowTag(journal().id);
+        if ((await inspect(ops, 'image', BASE_IMAGE))?.Id !== p.base) {
+          // The keep-tag first (it is the pre-window image, or the operator's rebuild of it after the message below).
+          const src = (await inspect(ops, 'image', keep))?.Id ?? ((await inspect(ops, 'image', p.base)) ? p.base : null);
+          // Fail closed: R-a stops here (journal rolling-back, this step `reverting`); the next rollback resumes from it.
+          if (!src) throw new Error(`the pre-window ${BASE_IMAGE} image ${p.base.slice(7, 19)} is gone (no ${keep}): R-a stopped at the build step, before the project, copy, checkout and quiesce steps (journal rolling-back, resumable). ${goneNext(keep)}`);
+          must(await ops.docker(['tag', src, BASE_IMAGE]), `restoring ${BASE_IMAGE} to ${src.slice(7, 19)}`);
         }
+        // aura-base names it again: the keep-tag goes (only a tag: the image stays).
+        if (await inspect(ops, 'image', keep)) must(await ops.docker(['rmi', '--no-prune', keep]), `removing ${keep}`);
       },
     },
     {
@@ -1042,10 +1065,19 @@ export async function finalize(dataDir, { id, ops = dockerOps() }) {
   if (acc.journalId !== id || acc.planDigest !== made.planDigest) refuse('acceptance-mismatch', `the acceptance record names another plan (${acc.planDigest})`);
   const { StepJournal } = await journalModule();
   const j = StepJournal.open(dirOf(dataDir), id);
-  if (j.view().state === 'finalized') return j.view();
+  if (j.view().state === 'finalized') { await dropPrewindowTag(ops, id); return j.view(); }
   const out = j.finalize();
   await mirror(ops, made.plan, out);
+  await dropPrewindowTag(ops, id);
   return out;
+}
+
+/** Q6: after acceptance no R-a needs the pre-window aura-base; its keep-tag goes (best effort: the window is closed). */
+async function dropPrewindowTag(ops, id) {
+  const keep = prewindowTag(id);
+  if (!await inspect(ops, 'image', keep)) return;
+  const r = await ops.docker(['rmi', '--no-prune', keep]);
+  if (r.status !== 0) console.error(`migrate-d121: ${keep} kept (${(r.stderr || r.stdout).trim().slice(0, 200)}): remove it with docker rmi ${keep}`);
 }
 
 export function status(dataDir) {
