@@ -89,6 +89,52 @@ test('record refuses when it cannot tell: no container, an ambiguous or IPv6-onl
   }
 });
 
+test('B4 (owner option a): a legacy shell whose only 3000 binding had an empty HostIp keeps both families (AURA_BIND= + marker)', () => {
+  const dir = tmp();
+  const r = run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) });
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(values(dir), { AURA_BIND: '', AURA_BIND_LEGACY: 'all-families', AURA_PROOT_HOST: 'true' });
+  assert.match(r.out, /all interfaces, IPv4 and IPv6 \(empty legacy HostIp, kept as before\)/);
+  assert.equal(run(['check', '--dir', dir]).status, 0);
+  // Idempotent, and never re-read or widened by a second record; write cannot replace it silently.
+  const before = envOf(dir);
+  assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp|127.0.0.1|3000'] }) }).status, 0);
+  assert.equal(envOf(dir), before);
+  assert.equal(run(['write', '--dir', dir, '--bind', '0.0.0.0', '--proot', 'true']).status, 1);
+  assert.equal(envOf(dir), before);
+});
+
+test('B4: an explicit legacy bind stays exactly that IPv4 (never wider); an empty HostIp next to another binding is not the legacy case', () => {
+  for (const [bindings, want] of [[['3000/tcp|127.0.0.1|3000'], '127.0.0.1'], [['3000/tcp|0.0.0.0|3000'], '0.0.0.0'], [['3000/tcp|10.0.0.5|3000', '3000/tcp|::1|3000'], '10.0.0.5'], [['3000/tcp||3000', '3000/tcp|::|3000'], '0.0.0.0']]) {
+    const dir = tmp();
+    const r = run(['record', '--dir', dir], { bin: fakeDocker({ bindings }) });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(values(dir).AURA_BIND, want, bindings.join(' '));
+    assert.equal(values(dir).AURA_BIND_LEGACY, undefined, 'no marker outside the empty-HostIp case');
+  }
+  for (const bindings of [['3000/tcp||3000', '3000/tcp|127.0.0.1|3000'], ['3000/tcp||8080'], ['3000/tcp|::|3000']]) {
+    const dir = tmp();
+    assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings }) }).status, 1, bindings.join(' '));
+    assert.equal(existsSync(join(dir, '.env')), false);
+  }
+});
+
+test('B4: an empty AURA_BIND is refused unless recorded from the legacy empty HostIp (fail closed, never a wider default)', () => {
+  for (const env of ['AURA_BIND=\nAURA_PROOT_HOST=true\n', 'AURA_BIND=\nAURA_BIND_LEGACY=yes\nAURA_PROOT_HOST=true\n', 'AURA_BIND=127.0.0.1\nAURA_BIND_LEGACY=all-families\nAURA_PROOT_HOST=true\n', 'AURA_BIND_LEGACY=all-families\nAURA_PROOT_HOST=true\n']) {
+    const dir = tmp();
+    writeFileSync(join(dir, '.env'), env);
+    assert.equal(run(['check', '--dir', dir]).status, 1, env);
+    // record never fills it in from the container (an explicit operator edit is needed).
+    assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) }).status, 1, env);
+    assert.equal(envOf(dir), env, 'unchanged');
+  }
+  // A fresh install cannot choose it.
+  const d = tmp();
+  assert.equal(run(['write', '--dir', d, '--bind', '', '--proot', 'false']).status !== 0, true);
+  assert.equal(run(['write', '--dir', d, '--bind', '-', '--proot', 'false']).status, 1);
+  assert.equal(existsSync(join(d, '.env')), false);
+});
+
 test('record on a D121 scoped install reads the shell labelled for this system id (aura-shell is only its DNS alias)', () => {
   const dir = tmp();
   writeFileSync(join(dir, '.env'), 'AURA_SCOPE=1a2b3c4d\nAURA_SYSTEM_ID=sys-a\n');
@@ -194,7 +240,8 @@ test('SELinux: the shell (the Docker socket holder) runs unlabelled in every lay
 
 test('docker-compose.yml requires both values (a missing one refuses the start) and .env stays out of git', () => {
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
-  assert.match(compose, /- "\$\{AURA_BIND:\?[^}]+\}:3000:3000"/);
+  // B4: AURA_BIND must be set (unset refuses); empty is the legacy all-families bind, which developer-env.sh check guards.
+  assert.match(compose, /- "\$\{AURA_BIND\?[^}]+\}:3000:3000"/);
   assert.match(compose, /AURA_USE_PROOT: "\$\{AURA_PROOT_HOST:\?[^}]+\}"/);
   assert.doesNotMatch(compose, /AURA_USE_PROOT: "true"|"3000:3000"|AURA_BIND:-|AURA_PROOT_HOST:-/, 'no default');
   assert.match(readFileSync(join(ROOT, 'docker-compose.no-proot.yml'), 'utf8'), /cap_add: !reset \[\]\n(\s+#.*\n)*\s+security_opt: !override\n\s+- label=disable\n/);

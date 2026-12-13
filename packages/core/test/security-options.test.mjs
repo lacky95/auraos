@@ -275,6 +275,9 @@ test('D117.9 deployment entries: probed from what the install recorded, shown (n
   assert.deepEqual(fresh, { 'deploy.port-binding': 'loopback', 'deploy.shell-hardening': 'hardened', 'deploy.compose-files': [], 'deploy.context-key-origin': 'none' });
   assert.equal(deploymentProbeValues({ layout: 'developer', recorded: {}, overrideFilePresent: true, contextKeyOrigin: null })['deploy.compose-files'][0], 'docker-compose.override.yml', 'compose loads the override by itself');
   assert.equal(deploymentProbeValues({ layout: 'unknown', recorded: null, contextKeyOrigin: null })['deploy.shell-hardening'], 'proot-relaxed', 'unknown is never shown as hardened');
+  // B4 (owner option a): the empty legacy bind (both families) is all interfaces; an empty AURA_BIND without the marker stays unknown.
+  assert.equal(deploymentProbeValues({ layout: 'developer', recorded: parseEnvFile('AURA_BIND=\nAURA_BIND_LEGACY=all-families\nAURA_PROOT_HOST=true'), contextKeyOrigin: null })['deploy.port-binding'], 'all-interfaces');
+  assert.equal(deploymentProbeValues({ layout: 'developer', recorded: parseEnvFile('AURA_BIND=\nAURA_PROOT_HOST=true'), contextKeyOrigin: null })['deploy.port-binding'], 'unknown');
   const shown = resolveSecurityOptions({}, {}, () => null, { probes: live });
   const by = (id) => shown.find((o) => o.id === id);
   assert.deepEqual(['deploy.port-binding', 'deploy.shell-hardening', 'deploy.compose-files', 'deploy.context-key-origin'].map((id) => [by(id).weakened ?? false, by(id).writable]),
