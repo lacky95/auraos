@@ -228,10 +228,11 @@ export function planFrom(inventory, ctx) {
 export function dockerOps({ docker = 'docker' } = {}) {
   return {
     // The release tooling's one docker CLI runner (proc.mjs; outputs are small: ids, inspect JSON, a manifest line).
-    docker: async (args, { input, timeoutMs = 600_000, env } = {}) => {
+    // idleTimeoutMs/name: the long helpers' progress watchdog; a timeout removes the container `name` too.
+    docker: async (args, { input, timeoutMs = 600_000, idleTimeoutMs = 0, name, env } = {}) => {
       // cwd '/': release-ctl.sh replaces the ctl container's /workspace (its WORKDIR) with the release link, and
       // `docker compose` fails `getwd: no such file or directory` in a removed cwd (vm2 run 20261202-032946-vm2).
-      const r = await runProc(docker, args, { timeoutMs, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+      const r = await runProc(docker, args, { timeoutMs, idleTimeoutMs, name, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     // git on the Developer checkout, as the checkout's owner (a root job never leaves root-owned files there).
@@ -264,19 +265,80 @@ async function inspect(ops, type, id) {
   try { return JSON.parse(r.stdout)[0] ?? null; } catch { return null; }
 }
 
+/**
+ * The copy and the manifest scale with the volume (live: >8.7M entries, hours), so they get no fixed timeout: a
+ * progress watchdog (the helper prints `d121-progress` lines: tar checkpoints, the manifest's entry count and
+ * getfattr's CPU time) ends one that stalls for HELPER_IDLE_MS, and HELPER_CEILING_MS bounds the whole run.
+ */
+export const HELPER_IDLE_MS = 30 * 60_000;
+export const HELPER_CEILING_MS = 72 * 3_600_000;
+const PROGRESS = 'd121-progress';
+/** The helpers this process runs: a cancelled job (SIGTERM/SIGINT/SIGHUP) removes them, not only its docker client. */
+const liveHelpers = new Set();
+/** The deterministic name of a step's helper: one per installation and step (the activation lock serialises jobs). */
+export const helperName = (plan, step) => `aura-${plan.scope}-migrate-${step}`;
+const ownHelper = (plan, c) => c?.Config?.Labels?.['aura.system-id'] === plan.systemId && c?.Config?.Labels?.['aura.kind'] === 'helper'
+  && String(c?.Config?.Labels?.['aura.logical'] ?? '').startsWith('migration-d121-');
+
 /** Runs `script` (sh) in a throwaway helper of the release image with the named volume mounts. */
-async function helper(ops, plan, step, mounts, script, { input, capAdd = [] } = {}) {
+async function helper(ops, plan, step, mounts, script, { input, capAdd = [], long = false } = {}) {
+  const name = helperName(plan, step);
+  // A helper left by a killed job: an exited one of ours goes; a running one (a job or report still running, or a
+  // killed job's: `run`/`rollback` remove those under the lock first) or a foreign container of that name refuses.
+  const left = await inspect(ops, 'container', name);
+  if (left) {
+    if (!ownHelper(plan, left)) throw new Error(`the container ${name} exists and is not this installation's migration helper: never removed`);
+    if (running(left)) throw new Error(`the migration helper ${name} is still running (a job in progress, or a killed one: migrate-d121 run|rollback removes it under the lock)`);
+    must(await ops.docker(['rm', '-f', name]), `removing the exited helper ${name}`);
+  }
   const args = throwawayArgs({
-    name: `aura-${plan.scope}-migrate-${step}-${process.pid}`, image: plan.target.imageId, network: 'none',
+    name, image: plan.target.imageId, network: 'none',
     limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts,
     labels: ownershipLabels(plan.systemId, 'helper', `migration-d121-${step}`), entrypoint: 'sh',
   });
-  return await ops.docker([...args, '-c', script], { input });
+  liveHelpers.add(name);
+  try {
+    const r = await ops.docker([...args, '-c', script], { input, name, ...(long ? { timeoutMs: HELPER_CEILING_MS, idleTimeoutMs: HELPER_IDLE_MS } : {}) });
+    // A failed helper whose docker client died may still run (it would keep writing the target): it goes.
+    if (r.status !== 0) await ops.docker(['rm', '-f', name]);
+    const clean = (t) => (t ?? '').split('\n').filter((l) => !l.includes(PROGRESS)).join('\n');
+    return { ...r, stdout: clean(r.stdout), stderr: clean(r.stderr) };
+  } finally { liveHelpers.delete(name); }
+}
+
+/** Cancellation: removes this process's running helpers (the copy stops writing, the manifest stops reading). */
+export async function cancelHelpers(ops) {
+  for (const name of [...liveHelpers]) { await ops.docker(['rm', '-f', name], { timeoutMs: 30_000 }); liveHelpers.delete(name); }
 }
 
 const COPY_CAPS = ['CHOWN', 'DAC_OVERRIDE', 'DAC_READ_SEARCH', 'FOWNER', 'FSETID', 'MKNOD', 'SETFCAP', 'SYS_ADMIN'];
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
+
+/**
+ * The copy helper's script (/from read-only → /to). Every long part reports progress to the watchdog: emptying the
+ * target (a resumed job's earlier copy: millions of entries) counts deleted entries, tar prints a checkpoint every
+ * 2000 records (20 MB of archive; a header-only hardlink/symlink member with its xattr header is ~1.5 KB, so ≤ ~14k
+ * entries between lines). du is one linear walk (vm6: 1.9M entries in 18 s).
+ * The extracting tar runs with --absolute-names (-P). Without it GNU tar (1.34, the release image) extracts every
+ * symlink whose target contains ".." (all of pnpm's node_modules links) as a placeholder in a linked list and scans
+ * that whole list for every hard link it creates: O(hard links × symlinks). The 9.36M-entry vm6 run (7M hard links,
+ * 0.8M symlinks) went silent for 30 min inside the extraction after 2.2 h; at 1.9M entries the extracting tar ran
+ * CPU-bound (163 s CPU vs 10 s for the creating one) with checkpoint gaps growing to 12 s, and with -P copied all of
+ * it in 67 s, the longest gap 0.9 s (vm6, 2026-12-13).
+ * The placeholders guard against an archive that plants a symlink and then writes through it; this archive is the
+ * create side of the same pipe, which never follows a symlink and names every member ./<path> with no ".." and no
+ * leading "/", so no member can lie beneath a symlink member. Whatever the stream held could only reach this
+ * throwaway helper (no network, the source read-only), and the copy is verified against the source's manifest.
+ */
+const TAR_FLAGS = "--numeric-owner --xattrs --xattrs-include='*' --acls --sparse";
+export const copyScript = (from) => `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
+find /to -mindepth 1 -delete -print | awk 'NR % 100000 == 0 { print "${PROGRESS} emptied " NR; fflush() }' >&2
+[ -z "$(find /to -mindepth 1 -print -quit)" ] || { echo "could not empty the copy target" >&2; exit 2; }
+need=$(du -sB1 /from | cut -f1); avail=$(df -PB1 /to | awk 'NR==2 {print $4}')
+[ "$avail" -ge $((need / 100 * ${DISK_FACTOR_PCT})) ] || { echo "not enough disk for ${from}: $need bytes need ${DISK_FACTOR_PCT} % headroom, $avail free" >&2; exit 28; }
+cd /from && tar ${TAR_FLAGS} ${excludes} --checkpoint=2000 --checkpoint-action=echo='${PROGRESS} %u' -cpf - . | (cd /to && tar ${TAR_FLAGS} --absolute-names -xpf -)
+sync`;
 
 /**
  * The verification manifest of a mounted volume (node in the helper): one line per entry (path, type, mode,
@@ -289,43 +351,110 @@ const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
 export const MANIFEST_SCRIPT = String.raw`
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
 const root = process.argv[1], skip = JSON.parse(process.argv[2]);
-const lines = [], inodes = new Map(), sockets = [];
+// Streaming (a data volume holds millions of entries): no list of lines is kept, so no joined string can pass V8's
+// string limit (~2^29 chars, ~3.5M lines); the lines are hashed as they are walked. Nothing grows per entry on the
+// heap: the hardlink groups sit in typed arrays (below), symlinks are not collected (getfattr's errors are checked
+// against the volume itself, which is read-only and quiesced).
+const sockets = new Set(), parts = {}, lh = crypto.createHash('sha256');
+let entries = 0;
+const progress = (what) => process.stderr.write('d121-progress ' + what + '\n');
+// Hardlink groups (pnpm stores hardlink millions of files): a file whose nlink > 1 names its group by the ordinal of
+// the group's first line in the walk ("link=#<n>"), which identifies the same first member as its path did (the walk
+// order is fixed and every earlier line is in the digest), so the verdicts are the same. The open groups live in an
+// open-addressing table of typed arrays, off the V8 heap (24 bytes a slot, at most half full); a group leaves the
+// table when its last link inside the volume is walked. Inodes of another device (never in one volume) use a Map.
+const rootDev = fs.lstatSync(root).dev, other = new Map();
+let cap = 1 << 16, used = 0, hk = new Float64Array(cap), ho = new Float64Array(cap), hr = new Float64Array(cap);
+const hof = (k) => (Math.imul((k % 4294967296) | 0, 0x9e3779b1) ^ Math.imul((k / 4294967296) | 0, 0x85ebca77)) >>> 0;
+const find = (k) => { let i = hof(k) & (cap - 1); while (hk[i] !== 0 && hk[i] !== k) i = (i + 1) & (cap - 1); return i; };
+const grow = () => {
+  const [k0, o0, r0] = [hk, ho, hr]; cap *= 2; hk = new Float64Array(cap); ho = new Float64Array(cap); hr = new Float64Array(cap);
+  for (let j = 0; j < k0.length; j++) if (k0[j] !== 0) { const i = find(k0[j]); hk[i] = k0[j]; ho[i] = o0[j]; hr[i] = r0[j]; }
+};
+const drop = (i) => { // backward-shift deletion keeps every probe chain whole
+  for (let j = (i + 1) & (cap - 1); hk[j] !== 0; j = (j + 1) & (cap - 1)) {
+    const h = hof(hk[j]) & (cap - 1);
+    if (j > i ? (h <= i || h > j) : (h <= i && h > j)) { hk[i] = hk[j]; ho[i] = ho[j]; hr[i] = hr[j]; i = j; }
+  }
+  hk[i] = 0; used--;
+};
+const group = (st, ord) => {
+  if (st.dev !== rootDev) { const k = st.dev + ':' + st.ino, g = other.get(k); if (g === undefined) { other.set(k, ord); return ord; } return g; }
+  const k = st.ino + 1, i = find(k);
+  if (hk[i] === k) { const g = ho[i]; if (--hr[i] <= 0) drop(i); return g; }
+  hk[i] = k; ho[i] = ord; hr[i] = st.nlink - 1; if (++used * 2 > cap) grow();
+  return ord;
+};
 // A directory that holds a volatile entry changes while the job runs (the journal, the lock's tmp+rename): its mtime is not compared.
 const volatileParents = new Set(skip.map((s) => path.dirname(s)).map((d) => (d === '.' ? '' : d)));
-const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); const b = Buffer.alloc(1 << 20); let n; while ((n = fs.readSync(fd, b, 0, b.length, null)) > 0) h.update(b.subarray(0, n)); fs.closeSync(fd); return h.digest('hex'); };
+const buf = Buffer.alloc(1 << 20);
+let bytes = 0; // a large file is progress too (one GiB at a time)
+const hash = (f) => { const h = crypto.createHash('sha256'); const fd = fs.openSync(f, 'r'); let n; while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) { h.update(buf.subarray(0, n)); if ((bytes += n) >= 1 << 30) { bytes = 0; progress(entries + ' +1GiB'); } } fs.closeSync(fd); return h.digest('hex'); };
+const emit = (l, rel) => {
+  lh.update(entries++ ? '\n' + l : l);
+  if (entries % 100000 === 0) progress(entries);
+  const top = rel.split('/')[0]; (parts[top] ??= crypto.createHash('sha256')).update(l + '\n');
+};
 const walk = (rel) => {
   const abs = path.join(root, rel); const st = fs.lstatSync(abs);
   const t = st.isFile() ? 'f' : st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : st.isFIFO() ? 'p' : st.isSocket() ? 's' : st.isCharacterDevice() ? 'c' : 'b';
   let extra = '';
-  if (t === 'f') { const k = st.dev + ':' + st.ino; if (st.nlink > 1) { if (!inodes.has(k)) inodes.set(k, rel); extra = 'link=' + inodes.get(k) + ' '; } extra += hash(abs); }
+  if (t === 'f') { if (st.nlink > 1) extra = 'link=#' + group(st, entries) + ' '; extra += hash(abs); }
   if (t === 'l') extra = 'to=' + fs.readlinkSync(abs);
   if (t === 'c' || t === 'b') extra = 'rdev=' + st.rdev;
-  if (t === 's') { sockets.push(rel); return; }
-  lines.push([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' || (t === 'd' && volatileParents.has(rel)) ? '' : Math.floor(st.mtimeMs), extra].join('\t'));
+  if (t === 's') { sockets.add(rel); return; }
+  emit([rel || '.', t, (st.mode & 0o7777).toString(8), st.uid, st.gid, t === 'f' ? st.size : '', t === 'l' || (t === 'd' && volatileParents.has(rel)) ? '' : Math.floor(st.mtimeMs), extra].join('\t'), rel || '.');
   if (t === 'd') for (const n of fs.readdirSync(abs).sort()) { const r = rel ? rel + '/' + n : n; if (!skip.some((s) => r === s || r.startsWith(s + '/') || r.startsWith(s + '.'))) walk(r); }
 };
 walk('');
-const xa = cp.spawnSync('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
+// getfattr's dump is streamed and parsed block by block (one 1 GiB buffer held a full SELinux-labelled volume's dump
+// only up to ~8M entries, and its string only up to ~4M). Its -R order is the directory order, which differs between
+// a volume and its copy: each block is hashed and the block hashes are summed (mod 2^256), an order-independent
+// combination that needs no sorted list of blocks.
+const blockOk = (b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.has(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); };
+const M = (1n << 256n) - 1n;
+let sum = 0n, blocks = 0, xaErrors = 0, xaLast = [], out = '', errOut = '';
+const block = (b) => { if (!b.trim() || !blockOk(b)) return; blocks++; sum = (sum + BigInt('0x' + crypto.createHash('sha256').update(b).digest('hex'))) & M; };
 // getfattr -R reports a dangling symlink (pnpm's node_modules has many) as "No such file or directory" and exits 1 even
 // with -P; Linux keeps no user xattrs on a symlink. Those lines are accepted for paths the walk saw as symlinks, every
 // other error fails the verification (vm2 2026-12-02: the node-modules volume).
-const links = new Set(lines.filter((l) => l.split('\t')[1] === 'l').map((l) => l.split('\t')[0]));
-const xaErrors = String(xa.stderr || '').split('\n').filter((l) => l.trim()).filter((l) => { const m = /^getfattr: \.\/(.*): No such file or directory$/.exec(l); return !(m && links.has(m[1])); });
-if (!xa.error && xa.status === 1 && !xaErrors.length) xa.status = 0;
-if (xa.error || xa.status !== 0) { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + (xa.error ? 'is missing' : 'failed (exit ' + xa.status + '): ' + xaErrors.slice(-2).join(' | ').slice(0, 300)) })); process.exit(0); }
-const blocks = xa.stdout.split('\n\n').filter((b) => b.trim()).filter((b) => { const m = /^# file: \.\/(.*)$/m.exec(b); return !m || (!sockets.includes(m[1]) && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/') || m[1].startsWith(s + '.'))); }).sort();
-const digest = crypto.createHash('sha256').update(lines.join('\n')).update('\0').update(blocks.join('\n\n')).digest('hex');
-// Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).
-const parts = {};
-for (const l of lines) { const top = l.split('\t')[0].split('/')[0]; (parts[top] ??= crypto.createHash('sha256')).update(l + '\n'); }
-console.log(JSON.stringify({ digest, entries: lines.length, xattrBlocks: blocks.length, sockets: sockets.length, parts: Object.fromEntries(Object.entries(parts).map(([k, h]) => [k, h.digest('hex').slice(0, 16)])) }));
+const isLink = (rel) => { try { return fs.lstatSync(path.join(root, rel)).isSymbolicLink(); } catch { return false; } };
+const errLine = (l) => { if (!l.trim()) return; const m = /^getfattr: \.\/(.*): No such file or directory$/.exec(l); if (m && !skip.some((s) => m[1] === s || m[1].startsWith(s + '/')) && isLink(m[1])) return; xaErrors++; xaLast = [xaLast.at(-1), l].filter((x) => x !== undefined); };
+const xa = cp.spawn('getfattr', ['-R', '-P', '-d', '-m', '-', '-e', 'hex', '.'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+xa.stdout.setEncoding('utf8'); xa.stderr.setEncoding('utf8');
+const split = (s, sep, each) => { let p = 0, i; while ((i = s.indexOf(sep, p)) >= 0) { each(s.slice(p, i)); p = i + sep.length; } return s.slice(p); };
+xa.stdout.on('data', (c) => { out = split(out + c, '\n\n', block); });
+// getfattr prints nothing for a volume without xattrs: its CPU time is the progress the watchdog sees.
+let cpu = -1;
+const tick = setInterval(() => { try { const f = fs.readFileSync('/proc/' + xa.pid + '/stat', 'utf8').split(') ')[1].split(' '); const t = Number(f[11]) + Number(f[12]); if (t !== cpu) { cpu = t; progress('getfattr ' + blocks); } } catch {} }, 60000);
+xa.stderr.on('data', (c) => { errOut = split(errOut + c, '\n', errLine); });
+const fail = (why) => { console.log(JSON.stringify({ error: 'xattrs-unverifiable: getfattr ' + why })); process.exit(0); };
+xa.on('error', () => fail('is missing'));
+xa.on('close', (code) => {
+  clearInterval(tick); block(out); errLine(errOut);
+  if (!(code === 0 || (code === 1 && !xaErrors))) fail('failed (exit ' + code + '): ' + xaLast.join(' | ').slice(0, 300));
+  const digest = lh.update('\0').update(sum.toString(16).padStart(64, '0') + ':' + blocks).digest('hex');
+  // Per top-level entry (diagnosis only: a failed verification names the subtrees that differ).
+  console.log(JSON.stringify({ digest, entries, xattrBlocks: blocks, sockets: sockets.size, parts: Object.fromEntries(Object.entries(parts).map(([k, h]) => [k, h.digest('hex').slice(0, 16)])) }));
+});
 `;
+
+/**
+ * The manifest format, recorded with every verified copy. 1 = trains/r4-c7 and before (no field: joined lines, sorted
+ * getfattr blocks, hardlinks by path); 2 = this script (streamed, block sum, hardlinks by ordinal). Digests of
+ * different versions never compare: within one job the source and the copy (and the report's re-verification) are
+ * measured by the same version, and a journal whose copy another manifest version verified refuses to resume and to
+ * report (`manifest-version`): R-a (unaffected) and a new job, never a mixed comparison.
+ */
+export const MANIFEST_VERSION = 2;
+const manifestVersionOf = (v) => v?.manifest ?? 1;
 
 export async function manifestOf(ops, plan, volume, step) {
   const r = await helper(ops, plan, step, [{ type: 'volume', source: volume, target: '/v', readonly: true }],
-    `exec node -e ${sq(MANIFEST_SCRIPT)} /v ${sq(JSON.stringify(VOLATILE))}`, { capAdd: ['DAC_READ_SEARCH'] });
-  const out = must(r, `the manifest of ${volume}`).trim().split('\n').pop();
-  const m = JSON.parse(out);
+    `exec node -e ${sq(MANIFEST_SCRIPT)} /v ${sq(JSON.stringify(VOLATILE))}`, { capAdd: ['DAC_READ_SEARCH'], long: true });
+  const out = must(r, `the manifest of ${volume}`).trim().split('\n').filter((l) => l.startsWith('{')).pop();
+  const m = JSON.parse(out ?? 'null');
+  if (!m) throw new Error(`the manifest of ${volume}: no result`);
   if (m.error) throw new Error(`the manifest of ${volume}: ${m.error}`);
   return m;
 }
@@ -447,26 +576,20 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
             must(await ops.docker(['volume', 'create', ...Object.entries(labels).flatMap(([k, x]) => ['--label', `${k}=${x}`]), v.to]), `creating ${v.to}`);
           }
           // Idempotent: the target is emptied, then the whole source copied again (the source is quiesced).
-          const tarFlags = '--numeric-owner --xattrs --xattrs-include=\'*\' --acls --sparse';
           must(await helper(ops, plan, 'copy', [
             { type: 'volume', source: v.from, target: '/from', readonly: true }, { type: 'volume', source: v.to, target: '/to' },
-          ], `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
-find /to -mindepth 1 -delete
-need=$(du -sB1 /from | cut -f1); avail=$(df -PB1 /to | awk 'NR==2 {print $4}')
-[ "$avail" -ge $((need / 100 * ${DISK_FACTOR_PCT})) ] || { echo "not enough disk for ${v.from}: $need bytes need ${DISK_FACTOR_PCT} % headroom, $avail free" >&2; exit 28; }
-cd /from && tar ${tarFlags} ${excludes} -cpf - . | (cd /to && tar ${tarFlags} -xpf -)
-sync`, { capAdd: COPY_CAPS }), `copying ${v.from} → ${v.to}`);
+          ], copyScript(v.from), { capAdd: COPY_CAPS, long: true }), `copying ${v.from} → ${v.to}`);
           const a = await manifestOf(ops, plan, v.from, 'manifest');
           const b = await manifestOf(ops, plan, v.to, 'manifest');
           if (a.digest !== b.digest || a.entries !== b.entries) {
             const differ = [...new Set([...Object.keys(a.parts ?? {}), ...Object.keys(b.parts ?? {})])].filter((k) => a.parts?.[k] !== b.parts?.[k]);
             throw new Error(`verification failed: the manifest of ${v.to} differs from ${v.from} (${b.entries}/${a.entries} entries; differing: ${differ.slice(0, 12).join(', ') || (a.xattrBlocks !== b.xattrBlocks ? `xattr blocks ${b.xattrBlocks}/${a.xattrBlocks}` : 'xattrs')})`);
           }
-          out.push({ from: v.from, to: v.to, digest: a.digest, entries: a.entries, xattrBlocks: a.xattrBlocks });
+          out.push({ from: v.from, to: v.to, digest: a.digest, entries: a.entries, xattrBlocks: a.xattrBlocks, manifest: MANIFEST_VERSION });
         }
         return { volumes: out };
       },
-      verify: async (post) => post.volumes.length === plan.volumes.length && post.volumes.every((v) => /^[0-9a-f]{64}$/.test(v.digest)),
+      verify: async (post) => post.volumes.length === plan.volumes.length && post.volumes.every((v) => /^[0-9a-f]{64}$/.test(v.digest) && manifestVersionOf(v) === MANIFEST_VERSION),
       revert: async (p) => {
         for (const v of [...p.volumes].reverse()) {
           if (v.existed) continue; // not ours to remove: it was there before this job
@@ -770,12 +893,19 @@ export async function acceptanceOf(ops, plan, id) {
  * A killed job leaves its helper running (a copy keeps writing the target, a manifest keeps reading): before a resume
  * or R-a, this installation's own migration helpers (labels: system-id, kind helper, logical migration-d121-*) go.
  */
-async function removeStaleHelpers(ops, plan) {
+export async function removeStaleHelpers(ops, plan) {
   const ids = must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.kind=helper']), 'listing migration helpers').trim().split('\n').filter(Boolean);
   for (const id of ids) {
     const l = (await inspect(ops, 'container', id))?.Config?.Labels ?? {};
     if (String(l['aura.logical'] ?? '').startsWith('migration-d121-')) must(await ops.docker(['rm', '-f', id]), `removing the stale helper ${id.slice(0, 12)}`);
   }
+}
+
+/** A copy another build's manifest verified is never compared with this build's (see MANIFEST_VERSION). */
+function assertManifestVersion(view, id) {
+  const copy = view.steps.find((s) => s.id === 'copy-volumes');
+  const other = (copy?.post?.volumes ?? []).filter((v) => manifestVersionOf(v) !== MANIFEST_VERSION);
+  if (other.length) refuse('manifest-version', `migration ${id}: ${other.map((v) => v.to).join(', ')} verified with manifest v${manifestVersionOf(other[0])}, this build measures v${MANIFEST_VERSION}: resume with the build that started it, or roll back (release-ctl.sh migrate-d121 rollback ${id}) and start a new job`);
 }
 
 export async function run(dataDir, { id, planDigest, ops = dockerOps(), lock = true, ...opts }) {
@@ -787,6 +917,7 @@ export async function run(dataDir, { id, planDigest, ops = dockerOps(), lock = t
   try { j = StepJournal.open(dir, id); } catch { j = StepJournal.create(dir, { kind: MIGRATION_KIND, id, planDigest: made.planDigest, steps: [...stepsOf(made.plan)] }); }
   // A finished job resumed again is a no-op (the mirror may have missed its last state).
   if (j.view().state === 'applied' || j.view().state === 'finalized') { await mirror(ops, made.plan, j.view()); return j.view(); }
+  assertManifestVersion(j.view(), id);
   const held = lock ? await takeLock(dataDir, id, ops) : null;
   try {
     await removeStaleHelpers(ops, made.plan);
@@ -823,6 +954,7 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   const plan = made.plan;
   const { StepJournal } = await journalModule();
   const j = StepJournal.open(dirOf(dataDir), id).view();
+  assertManifestVersion(j, id);
   const step = (s) => j.steps.find((x) => x.id === s);
   const checks = [];
   const check = (cid, ok, detail) => checks.push({ id: cid, ok: Boolean(ok), detail });
@@ -938,6 +1070,13 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
   const dataDir = flag(argv, '--data') ?? process.env.AURA_DATA_DIR ?? '/data';
   const id = flag(argv, '--id');
   const print = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
+  // Cancellation: a stopped job removes its running helper (a killed docker client alone leaves it copying); the
+  // journal keeps the step unfinished, so `run` resumes it (from an emptied target) or `rollback` undoes it.
+  const onSignal = (sig, code) => async () => {
+    try { await cancelHelpers(ops); } finally { print({ ok: false, code: 'cancelled', message: `${sig}: helpers removed; resume with run or roll back` }); process.exit(code); }
+  };
+  const handlers = [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]].map(([sig, code]) => [sig, onSignal(sig, code)]);
+  for (const [sig, h] of handlers) process.once(sig, h);
   try {
     switch (cmd) {
       case 'plan': {
@@ -987,7 +1126,7 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
   } catch (e) {
     print({ ok: false, code: e.code ?? 'failed', message: e.message });
     return e.exit ?? 1;
-  }
+  } finally { for (const [sig, h] of handlers) process.removeListener(sig, h); }
 }
 
 // release-ctl.sh runs it as /workspace/os/release/… with /workspace a symlink to the release tree (vm2 2026-12-02:
