@@ -91,14 +91,18 @@ test('record refuses when it cannot tell: no container, an ambiguous or IPv6-onl
 
 test('B4 (owner option a): a legacy shell whose only 3000 binding had an empty HostIp keeps both families (AURA_BIND= + marker)', () => {
   const dir = tmp();
-  const r = run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) });
+  // Without --legacy-families (the updater, any other caller): unchanged, IPv4 all interfaces.
+  const d0 = tmp();
+  assert.equal(run(['record', '--dir', d0], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) }).status, 0);
+  assert.deepEqual(values(d0), { AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true' });
+  const r = run(['record', '--dir', dir, '--legacy-families'], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) });
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(values(dir), { AURA_BIND: '', AURA_BIND_LEGACY: 'all-families', AURA_PROOT_HOST: 'true' });
   assert.match(r.out, /all interfaces, IPv4 and IPv6 \(empty legacy HostIp, kept as before\)/);
   assert.equal(run(['check', '--dir', dir]).status, 0);
   // Idempotent, and never re-read or widened by a second record; write cannot replace it silently.
   const before = envOf(dir);
-  assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp|127.0.0.1|3000'] }) }).status, 0);
+  assert.equal(run(['record', '--dir', dir, '--legacy-families'], { bin: fakeDocker({ bindings: ['3000/tcp|127.0.0.1|3000'] }) }).status, 0);
   assert.equal(envOf(dir), before);
   assert.equal(run(['write', '--dir', dir, '--bind', '0.0.0.0', '--proot', 'true']).status, 1);
   assert.equal(envOf(dir), before);
@@ -107,14 +111,14 @@ test('B4 (owner option a): a legacy shell whose only 3000 binding had an empty H
 test('B4: an explicit legacy bind stays exactly that IPv4 (never wider); an empty HostIp next to another binding is not the legacy case', () => {
   for (const [bindings, want] of [[['3000/tcp|127.0.0.1|3000'], '127.0.0.1'], [['3000/tcp|0.0.0.0|3000'], '0.0.0.0'], [['3000/tcp|10.0.0.5|3000', '3000/tcp|::1|3000'], '10.0.0.5'], [['3000/tcp||3000', '3000/tcp|::|3000'], '0.0.0.0']]) {
     const dir = tmp();
-    const r = run(['record', '--dir', dir], { bin: fakeDocker({ bindings }) });
+    const r = run(['record', '--dir', dir, '--legacy-families'], { bin: fakeDocker({ bindings }) });
     assert.equal(r.status, 0, r.out);
     assert.equal(values(dir).AURA_BIND, want, bindings.join(' '));
     assert.equal(values(dir).AURA_BIND_LEGACY, undefined, 'no marker outside the empty-HostIp case');
   }
   for (const bindings of [['3000/tcp||3000', '3000/tcp|127.0.0.1|3000'], ['3000/tcp||8080'], ['3000/tcp|::|3000']]) {
     const dir = tmp();
-    assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings }) }).status, 1, bindings.join(' '));
+    assert.equal(run(['record', '--dir', dir, '--legacy-families'], { bin: fakeDocker({ bindings }) }).status, 1, bindings.join(' '));
     assert.equal(existsSync(join(dir, '.env')), false);
   }
 });
@@ -125,7 +129,7 @@ test('B4: an empty AURA_BIND is refused unless recorded from the legacy empty Ho
     writeFileSync(join(dir, '.env'), env);
     assert.equal(run(['check', '--dir', dir]).status, 1, env);
     // record never fills it in from the container (an explicit operator edit is needed).
-    assert.equal(run(['record', '--dir', dir], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) }).status, 1, env);
+    assert.equal(run(['record', '--dir', dir, '--legacy-families'], { bin: fakeDocker({ bindings: ['3000/tcp||3000'] }) }).status, 1, env);
     assert.equal(envOf(dir), env, 'unchanged');
   }
   // A fresh install cannot choose it.

@@ -866,7 +866,7 @@ test('D121 O11 Developer layout: a pre-D117.6 checkout gets AURA_BIND/AURA_PROOT
   mkdirSync(join(f.co, 'os'), { recursive: true }); writeFileSync(join(f.co, 'os', 'developer-env.sh'), '# stand-in\n');
   const { dir, made } = await setupDev(f);
   assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
-  assert.ok(f.st.log.includes(`sh record --dir ${f.co} --container shell0`), 'record from the legacy shell, by id');
+  assert.ok(f.st.log.includes(`sh record --dir ${f.co} --container shell0 --legacy-families`), 'record from the legacy shell, by id');
   const iRec = f.st.log.findIndex((l) => l.startsWith('sh record')); const iBuild = f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l));
   assert.ok(iRec >= 0 && iRec < iBuild, 'recorded before the build/up that needs them');
   assert.match(readFileSync(join(f.co, '.env'), 'utf8'), /^X=1\nAURA_SYSTEM_ID=.*\nAURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\n$/s);

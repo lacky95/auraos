@@ -5,7 +5,8 @@
 # it never falls back to all interfaces or to PRoot.
 #   AURA_BIND        the address the shell's port 3000 is published on: 127.0.0.1 (this host only),
 #                    0.0.0.0 (all interfaces) or one IPv4 address. One exception (owner B4 option a, 2026-12-13,
-#                    D117.6 amended for this migration case only): `record` from a legacy shell whose only binding
+#                    D117.6 amended for this migration case only): `record --legacy-families` (only the D121
+#                    migration, os/release/migrate-d121.mjs, passes it) from a legacy shell whose only binding
 #                    of 3000/tcp had an empty HostIp (both address families) records AURA_BIND= (empty) together
 #                    with AURA_BIND_LEGACY=all-families; compose then publishes 3000:3000 on both families, exactly
 #                    as before, never wider. `write` never records it; an empty AURA_BIND without that marker is refused.
@@ -17,7 +18,8 @@
 #   write  --dir DIR --bind ADDR --proot true|false   a fresh install (install.sh --developer). A value already
 #                                                     recorded is never changed here: an explicit change is an
 #                                                     edit of .env, then a recreate.
-#   record --dir DIR [--container NAME]               an install from before D117.6: records what its running shell
+#   record --dir DIR [--container NAME] [--legacy-families]
+#                                                     an install from before D117.6: records what its running shell
 #                                                     has (docker inspect: the published address of 3000/tcp and
 #                                                     AURA_USE_PROOT) before the first compose up of a
 #                                                     docker-compose.yml that needs them. Nothing to do when both
@@ -37,13 +39,14 @@ usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 [ $# -ge 1 ] || usage
 CMD=$1; shift
-DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-}
+DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-} LEGACY_FAMILIES=
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) DIR=${2:?}; shift ;;
     --bind) BIND=${2:?}; shift ;;
     --proot) PROOT=${2:?}; shift ;;
     --container) CONTAINER=${2:?}; shift ;;
+    --legacy-families) LEGACY_FAMILIES=1; shift; continue ;;
     *) usage ;;
   esac
   shift
@@ -165,7 +168,7 @@ case $CMD in
     # (Docker publishes it on both families), it is recorded as the empty legacy bind ("-"): both families, as before.
     raw=$(docker container inspect -f '{{range $k, $v := .HostConfig.PortBindings}}{{range $v}}{{$k}}|{{.HostIp}}|{{.HostPort}}{{"\n"}}{{end}}{{end}}' "$CONTAINER" \
       | awk -F'|' '$1 == "3000/tcp" { print $2 "|" $3 }' | sort -u)
-    if [ "$raw" = "|3000" ]; then binds="-|3000"
+    if [ -n "$LEGACY_FAMILIES" ] && [ "$raw" = "|3000" ]; then binds="-|3000"
     else binds=$(printf '%s\n' "$raw" | awk -F'|' 'NF == 2 { ip = ($1 == "" ? "0.0.0.0" : $1); if (ip !~ /:/) print ip "|" $2 }' | sort -u)
     fi
     [ "$(printf '%s\n' "$binds" | grep -c .)" = 1 ] && [ "${binds#*|}" = 3000 ] \

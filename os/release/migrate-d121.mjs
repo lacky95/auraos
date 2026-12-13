@@ -738,7 +738,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
           // says; nothing to do when both are recorded. R-a restores the captured .env exactly.
           const devEnv = join(plan.legacy.checkout, 'os', 'developer-env.sh');
           if (existsSync(devEnv)) {
-            must(await ops.sh([devEnv, 'record', '--dir', plan.legacy.checkout, '--container', plan.legacy.shell.id]), 'recording the deployment decisions (os/developer-env.sh record)');
+            // B4 (owner option a, 2026-12-13): --legacy-families keeps a legacy empty HostIp on both address families
+            // (AURA_BIND= + AURA_BIND_LEGACY=all-families), exactly as before and never wider; every other binding as before.
+            must(await ops.sh([devEnv, 'record', '--dir', plan.legacy.checkout, '--container', plan.legacy.shell.id, '--legacy-families']), 'recording the deployment decisions (os/developer-env.sh record)');
             const o = ops.ownerOf(plan.legacy.checkout);
             if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(dotenvPath(plan), o.uid, o.gid);
           }
