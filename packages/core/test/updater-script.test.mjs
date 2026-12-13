@@ -81,6 +81,8 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
     mkdirSync(join(work, 'os', 'release'), { recursive: true });
     copyFileSync(new URL('../../../os/release/floor.mjs', import.meta.url), join(work, 'os/release/floor.mjs'));
     copyFileSync(new URL('../../../os/release-verify.mjs', import.meta.url), join(work, 'os/release-verify.mjs'));
+    // release-verify.mjs imports ./main-module.mjs (D94 IC-5, 57a14c29): the closure a real checkout has.
+    copyFileSync(new URL('../../../os/main-module.mjs', import.meta.url), join(work, 'os/main-module.mjs'));
   }
   writeFileSync(join(work, 'stub-from-pkg.json'), JSON.stringify({ name: 'aura', ...(from ? { version: from } : {}) }));
   writeFileSync(join(work, 'stub-to-pkg.json'), JSON.stringify({ name: 'aura', version: '0.1.0-alpha.2' }));
